@@ -17,6 +17,7 @@ import os
 import shlex
 from pathlib import Path
 
+from ..claude_auth import seed_credentials
 from ..claude_md import ClaudeMdContext, render_claude_md
 from ..input import WorkerSettings
 from ..session import TMUX_SESSION, read_session_record, tmux_session_alive
@@ -114,6 +115,7 @@ def seed_launcher_config(settings: WorkerSettings) -> None:
 
 def render_and_install_claude(settings: WorkerSettings) -> None:
     seed_launcher_config(settings)
+    seed_credentials(settings)  # shared claude.ai OAuth identity (synced back by the watcher)
 
     claude_dir = settings.home / ".claude"
     (claude_dir / "kubecoder").mkdir(parents=True, exist_ok=True)

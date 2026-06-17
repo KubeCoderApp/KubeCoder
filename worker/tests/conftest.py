@@ -19,11 +19,13 @@ def _make_settings(
     *,
     control_token: str | None = "env-token",
     tunnel: bool = True,
+    tunnel_name: str = "ns-proj-abc123",
     github_level: str = "rw",
     home: Path | None = None,
     vscode_data_dir: Path | None = None,
     vscode_shared_dir: Path | None = None,
     status_file: Path | None = None,
+    claude_auth_file: Path | None = None,
 ) -> WorkerSettings:
     home = home or Path("/tmp/kubecoder-test-home")
     env = WorkerEnvConfig(
@@ -31,7 +33,7 @@ def _make_settings(
         cwd="proj",
         github=WorkerGithub(level=github_level),  # type: ignore[arg-type]
         code_tunnel=(
-            WorkerCodeTunnel(auto_start=False, tunnel_name="ns-proj-abc123") if tunnel else None
+            WorkerCodeTunnel(auto_start=False, tunnel_name=tunnel_name) if tunnel else None
         ),
         preamble=WorkerPreamble(facts=[]),
         setup=[],
@@ -47,6 +49,7 @@ def _make_settings(
         vscode_data_dir=vscode_data_dir,
         vscode_shared_dir=vscode_shared_dir,
         status_file=status_file or home / ".claude" / "kubecoder" / "status.json",
+        claude_auth_file=claude_auth_file,
     )
 
 

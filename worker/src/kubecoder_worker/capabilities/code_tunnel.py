@@ -16,16 +16,19 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
 
 from kubecoder_contracts import TunnelState, TunnelStatus
 
+from ..fsutil import mirror_dir
 from ..input import WorkerSettings
 
 logger = logging.getLogger(__name__)
+
+# VS Code tunnel names are capped at 20 chars (lowercase alnum + hyphen).
+TUNNEL_NAME_MAX = 20
 
 # Parsed from the CLI's stdout. Refined against the real CLI in de-risk B.
 _DEVICE_URI_RE = re.compile(r"(https://\S*github\.com/login/device)")
@@ -50,7 +53,16 @@ class CodeTunnel:
 
     @property
     def tunnel_name(self) -> str | None:
-        return self._cfg.tunnel_name if self._cfg else None
+        if not self._cfg:
+            return None
+        name = self._cfg.tunnel_name
+        if len(name) > TUNNEL_NAME_MAX:
+            # VS Code rejects >20-char names. The controller should generate a short
+            # unique name; truncate as a safety net (and warn) so we don't hard-fail.
+            truncated = name[:TUNNEL_NAME_MAX].rstrip("-")
+            logger.warning("tunnel name %r > %d chars; using %r", name, TUNNEL_NAME_MAX, truncated)
+            return truncated
+        return name
 
     def status(self) -> TunnelStatus:
         with self._lock:
@@ -68,7 +80,7 @@ class CodeTunnel:
             return
         data.mkdir(parents=True, exist_ok=True)
         if shared.is_dir() and any(shared.iterdir()):
-            shutil.copytree(shared, data, dirs_exist_ok=True)
+            mirror_dir(shared, data)
             logger.info("seeded tunnel data dir from shared auth")
 
     def _writeback_to_shared(self) -> None:
@@ -76,8 +88,8 @@ class CodeTunnel:
         if not data or not shared or not data.is_dir():
             return
         shared.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(data, shared, dirs_exist_ok=True)
-        logger.info("wrote first-login auth back to shared dir")
+        mirror_dir(data, shared)
+        logger.info("wrote tunnel auth back to shared dir")
 
     # -- process management ----------------------------------------------------------------
 
@@ -98,7 +110,7 @@ class CodeTunnel:
             return self.status()
 
         self._seed_from_shared()
-        cmd = ["code", "tunnel", "--name", self._cfg.tunnel_name, "--accept-server-license-terms"]
+        cmd = ["code", "tunnel", "--name", self.tunnel_name, "--accept-server-license-terms"]
         logger.info("starting tunnel: %s", " ".join(cmd))
         self._proc = subprocess.Popen(
             cmd,
@@ -136,10 +148,10 @@ class CodeTunnel:
     def _handle_line(self, line: str) -> None:
         url = _TUNNEL_URL_RE.search(line)
         if url:
-            was_login = self.status().state is TunnelState.login_required
             self._set(TunnelStatus(state=TunnelState.active, url=url.group(1)))
-            if was_login:
-                self._writeback_to_shared()
+            # Persist auth to the shared identity dir whenever we reach active (the token
+            # may have just been obtained or refreshed), so other env pods reuse it.
+            self._writeback_to_shared()
             return
 
         uri = _DEVICE_URI_RE.search(line)

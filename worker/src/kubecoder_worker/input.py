@@ -35,6 +35,8 @@ class WorkerSettings:
     vscode_shared_dir: Path | None
     # the status file the controller reads for archival reconcile (D034)
     status_file: Path
+    # shared canonical claude.ai OAuth credential (seeded in, refreshes synced back)
+    claude_auth_file: Path | None
 
     @property
     def launch_cwd(self) -> Path:
@@ -67,6 +69,7 @@ def load_settings(
 
     data_dir = environ.get("VSCODE_CLI_DATA_DIR")
     shared_dir = environ.get("KUBECODER_TUNNEL_AUTH_DIR")
+    claude_auth = environ.get("KUBECODER_CLAUDE_AUTH_FILE")
     home = Path(environ.get("HOME", "/root"))
     status_file_env = environ.get("KUBECODER_STATUS_FILE")
     status_file = (
@@ -85,4 +88,5 @@ def load_settings(
         vscode_data_dir=Path(data_dir) if data_dir else None,
         vscode_shared_dir=Path(shared_dir) if shared_dir else None,
         status_file=status_file,
+        claude_auth_file=Path(claude_auth) if claude_auth else None,
     )

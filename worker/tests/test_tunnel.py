@@ -58,6 +58,14 @@ def test_seed_from_shared_copies_existing_auth(
     assert (data / "token.json").read_text(encoding="utf-8") == "seed"
 
 
+def test_tunnel_name_capped_at_20(make_settings: Callable[..., WorkerSettings]) -> None:
+    short = CodeTunnel(make_settings(tunnel_name="ns-proj-abc123"))
+    assert short.tunnel_name == "ns-proj-abc123"
+    long = CodeTunnel(make_settings(tunnel_name="pvginkel-designassistant-test"))
+    assert long.tunnel_name == "pvginkel-designassis"  # 20 chars, hyphen-stripped
+    assert len(long.tunnel_name) <= 20
+
+
 def test_start_stop_require_capability_enabled(
     make_context: Callable[..., WorkerContext],
 ) -> None:
