@@ -1,0 +1,38 @@
+"""RFC 9457 problem+json — the error body for every non-2xx on every REST surface.
+
+`type` is a stable slug. Extension members (e.g. the admission gate's three memory
+quantities) are carried via `extra="allow"`. See KubeCoderSpecs/api/README.md.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from pydantic import BaseModel, ConfigDict
+
+
+class ProblemType(StrEnum):
+    """Canonical, stable `type` slugs."""
+
+    unauthenticated = "unauthenticated"
+    forbidden = "forbidden"
+    not_found = "not-found"
+    validation_error = "validation-error"
+    namespace_not_whitelisted = "namespace-not-whitelisted"
+    no_config = "no-config"
+    admission_blocked = "admission-blocked"
+    conflict = "conflict"
+    worker_unreachable = "worker-unreachable"
+    capability_unavailable = "capability-unavailable"
+    internal = "internal"
+
+
+class Problem(BaseModel):
+    """An RFC 9457 problem document. Extension members are allowed."""
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+    type: str
+    title: str
+    status: int
+    detail: str | None = None

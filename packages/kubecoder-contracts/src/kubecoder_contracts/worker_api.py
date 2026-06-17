@@ -1,0 +1,64 @@
+"""Surface ③ — the worker REST API responses (served by the worker, parsed by the
+controller). See KubeCoderSpecs/api/worker-api.md.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+
+from pydantic import Field
+
+from ._base import CamelModel
+
+
+class TunnelState(StrEnum):
+    inactive = "inactive"
+    starting = "starting"
+    login_required = "login_required"
+    active = "active"
+
+
+class TunnelStatus(CamelModel):
+    state: TunnelState
+    url: str | None = None
+    # present only on the first-ever device login across all envs (D042)
+    verification_uri: str | None = None
+    user_code: str | None = None
+    expires_at: datetime | None = None
+
+
+class StepStatus(StrEnum):
+    pending = "pending"
+    in_progress = "in-progress"
+    done = "done"
+    skipped = "skipped"
+
+
+class ReadyStep(CamelModel):
+    name: str
+    status: StepStatus
+
+
+class ReadyzReport(CamelModel):
+    """`/readyz` — the load-bearing env-ready signal (worker setup only, no services)."""
+
+    ready: bool
+    phase: str
+    steps: list[ReadyStep] = Field(default_factory=list)
+
+
+class ClaudeCodeStatus(CamelModel):
+    enabled: bool
+    session_state: str  # running | stopped
+    tmux_session: str | None = None
+    session_id: str | None = None  # captured via the SessionStart hook (D041)
+    resumed_from: str | None = None  # null on a fresh session
+    last_activity_at: datetime | None = None
+
+
+class WorkerStatus(CamelModel):
+    env_id: str
+    phase: str
+    claude_code: ClaudeCodeStatus
+    code_tunnel: TunnelStatus

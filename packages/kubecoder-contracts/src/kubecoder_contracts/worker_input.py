@@ -1,0 +1,43 @@
+"""The worker input contract (mounted), non-HTTP half of surface ③.
+
+The controller authors a per-env ConfigMap (this model, e.g. at
+`/etc/kubecoder/env.json`) + pod-spec env vars; the worker reads them and does not
+fetch from the controller (D003).
+
+NOTE: the controller now clones the repos itself onto the ZFS share before composing
+the pod, so the worker no longer clones — there is no `repos` field here. The worker's
+job is: wire github auth, run `setup`, render CLAUDE.md + launch/resume Claude in
+`cwd`, and run the tunnel. (Refines worker.md R2 / D005.)
+"""
+
+from __future__ import annotations
+
+from pydantic import Field
+
+from ._base import CamelModel
+from .environment import GithubLevel
+
+
+class WorkerGithub(CamelModel):
+    level: GithubLevel
+
+
+class WorkerCodeTunnel(CamelModel):
+    auto_start: bool = False
+    tunnel_name: str
+
+
+class WorkerPreamble(CamelModel):
+    facts: list[str] = Field(default_factory=list)
+
+
+class WorkerEnvConfig(CamelModel):
+    """Content of the per-env ConfigMap the worker reads at startup."""
+
+    env_id: str
+    cwd: str  # relative to /work; Claude launches here (D041)
+    github: WorkerGithub
+    code_tunnel: WorkerCodeTunnel
+    preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
+    setup: list[str] = Field(default_factory=list)
+    control_port: int = 9000

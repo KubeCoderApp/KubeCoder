@@ -1,0 +1,135 @@
+"""The `Environment` resource — the central object of surface ① (controller REST API)
+and the `data` payload of surface ② (events). One schema for reads *and* events.
+
+See KubeCoderSpecs/api/controller-api.md.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+
+from pydantic import Field
+
+from ._base import CamelModel
+
+
+class EnvStatus(StrEnum):
+    """Environment lifecycle state machine (D012)."""
+
+    provisioning = "provisioning"
+    running = "running"
+    stopping = "stopping"
+    stopped = "stopped"
+    starting = "starting"
+    deleting = "deleting"
+    error = "error"
+
+    @property
+    def counts_against_admission(self) -> bool:
+        """Running set for the admission gate (D013): provisioning|starting|running."""
+        return self in {EnvStatus.provisioning, EnvStatus.starting, EnvStatus.running}
+
+
+class PortType(StrEnum):
+    http = "http"
+    https = "https"
+    other = "other"
+
+
+class GithubLevel(StrEnum):
+    none = "none"
+    ro = "ro"
+    rw = "rw"
+
+
+class PodInfo(CamelModel):
+    phase: str  # mirrors k8s pod phase
+    ready: bool  # k8s pod Ready = AND of all containers
+    node_name: str | None = None
+    started_at: datetime | None = None
+    restart_count: int = 0
+
+
+class ClaudeCodeCapability(CamelModel):
+    enabled: bool
+    session_state: str | None = None  # running | stopped | None
+
+
+class CodeTunnelCapability(CamelModel):
+    enabled: bool
+    auto_start: bool = False
+    state: str = "inactive"  # inactive | starting | login_required | active
+    url: str | None = None
+
+
+class GithubCapability(CamelModel):
+    level: GithubLevel
+
+
+class Capabilities(CamelModel):
+    claude_code: ClaudeCodeCapability
+    code_tunnel: CodeTunnelCapability
+    github: GithubCapability
+
+
+class ExposedPort(CamelModel):
+    port: int
+    type: PortType
+    url: str | None = None
+
+
+class ServiceStatus(CamelModel):
+    name: str
+    state: str  # ready | ... (derived from the native sidecar)
+    exposed_ports: list[ExposedPort] = Field(default_factory=list)
+
+
+class Port(CamelModel):
+    name: str
+    port: int
+    type: PortType
+    url: str | None = None
+
+
+class Endpoints(CamelModel):
+    dns_name: str
+    # explicit alias: to_camel would yield "loadBalancerIp", but the wire key is
+    # "loadBalancerIP" (controller-api.md). Held for the env's lifetime, even stopped.
+    load_balancer_ip: str | None = Field(default=None, alias="loadBalancerIP")
+
+
+class Storage(CamelModel):
+    env_folder: str
+
+
+class ErrorInfo(CamelModel):
+    type: str
+    title: str
+    detail: str | None = None
+    time: datetime
+
+
+class Environment(CamelModel):
+    """The full environment snapshot returned by reads and embedded in events."""
+
+    env_id: str  # <slug>-<6 hex>; slug = lower(namespace-project) (D027)
+    repo: str  # owner/Name — the create reference
+    ref: str | None = None  # branch from the manifest (D027), not a create input
+    profile: str
+    status: EnvStatus
+    status_reason: str | None = None
+
+    pod: PodInfo | None = None  # null while stopped/deleting
+
+    capabilities: Capabilities
+    services: list[ServiceStatus] = Field(default_factory=list)
+    ports: list[Port] = Field(default_factory=list)
+    endpoints: Endpoints
+
+    memory_limit: str  # k8s quantity, from the main-container YAML (D030)
+    storage: Storage
+
+    created_at: datetime
+    updated_at: datetime
+    last_error: ErrorInfo | None = None
