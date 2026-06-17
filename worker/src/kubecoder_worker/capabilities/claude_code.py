@@ -9,47 +9,24 @@ which session id is current.
 
 from __future__ import annotations
 
-import json
 import logging
-import subprocess
 from datetime import datetime
-from pathlib import Path
 
 from kubecoder_contracts import ClaudeCodeStatus
 
 from ..input import WorkerSettings
+from ..session import TMUX_SESSION, read_session_record, tmux_session_alive
 
 logger = logging.getLogger(__name__)
-
-TMUX_SESSION = "claude"
-
-
-def session_record_path(settings: WorkerSettings) -> Path:
-    """Where the SessionStart hook records the current session (persisted with ~/.claude)."""
-
-    return settings.home / ".claude" / "kubecoder" / "session.json"
-
-
-def _tmux_session_alive(name: str) -> bool:
-    try:
-        return subprocess.run(["tmux", "has-session", "-t", name], check=False).returncode == 0
-    except FileNotFoundError:
-        return False
 
 
 class ClaudeCode:
     def __init__(self, settings: WorkerSettings) -> None:
         self._settings = settings
 
-    def _read_record(self) -> dict[str, object]:
-        try:
-            return json.loads(session_record_path(self._settings).read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError):
-            return {}
-
     def status(self) -> ClaudeCodeStatus:
-        record = self._read_record()
-        alive = _tmux_session_alive(TMUX_SESSION)
+        record = read_session_record(self._settings)
+        alive = tmux_session_alive()
         last_activity = record.get("lastActivityAt")
         return ClaudeCodeStatus(
             enabled=True,
