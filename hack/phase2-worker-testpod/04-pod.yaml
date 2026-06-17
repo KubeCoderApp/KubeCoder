@@ -61,7 +61,8 @@ spec:
   containers:
     - name: dev
       image: registry:5000/kube-coder-dev:latest
-      command: ["/usr/bin/tini", "-s", "--", "/opt/kc/venv/bin/kubecoder-worker"]
+      # Rely on the image's ENTRYPOINT (tini -s --); args become tini's command.
+      args: ["/opt/kc/venv/bin/kubecoder-worker"]
       env:
         - { name: HOME, value: /home/ubuntu }
         - { name: PATH, value: "/home/ubuntu/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" }
