@@ -1,0 +1,101 @@
+# Hand-crafted env pod mimicking what the Phase-3 controller will compose:
+#   - seed-repo init    : the controller's job (D045) — clone the repo into /work, then
+#                         reset the remote to the clean URL so the push test exercises the
+#                         worker's credential wiring, not an embedded token.
+#   - worker-app init   : map the self-contained worker into a shared emptyDir (D055).
+#   - dev (main)        : kube-coder-dev running the mapped-in worker as uid 1000 (D056).
+#
+# Runs as uid 1000 (ubuntu): Claude lives on ubuntu's PATH and won't run as root. HOME stays
+# /home/ubuntu; ~/.claude + the shared tunnel auth are persisted via PVC subPaths (D056).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kubecoder-worker-test
+  namespace: kubecoder-dev
+  labels:
+    app: kubecoder-worker-test
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  volumes:
+    - name: state
+      persistentVolumeClaim:
+        claimName: kubecoder-worker-test
+    - name: worker-app
+      emptyDir: {}
+    - name: tunnel-data        # per-env writable CLI data dir (seeded from shared on start)
+      emptyDir: {}
+    - name: env-config
+      configMap:
+        name: kubecoder-worker-env
+  initContainers:
+    - name: seed-repo
+      image: registry:5000/kube-coder-dev:latest
+      command: ["bash", "-lc"]
+      args:
+        - |
+          set -euo pipefail
+          if [ ! -d /work/DesignAssistant/.git ]; then
+            git clone --depth 1 \
+              "https://x-access-token:${GH_TOKEN}@github.com/pvginkel/DesignAssistant.git" \
+              /work/DesignAssistant
+            git -C /work/DesignAssistant remote set-url origin \
+              https://github.com/pvginkel/DesignAssistant.git
+          fi
+      env:
+        - name: GH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: kubecoder-worker-secrets
+              key: ghToken
+      volumeMounts:
+        - { name: state, mountPath: /work, subPath: work }
+    - name: worker-app
+      image: registry:5000/kubecoder-worker:latest
+      command: ["sh", "-c", "cp -a /opt/kc/. /dst/"]
+      volumeMounts:
+        - { name: worker-app, mountPath: /dst }
+  containers:
+    - name: dev
+      image: registry:5000/kube-coder-dev:latest
+      command: ["/usr/bin/tini", "-s", "--", "/opt/kc/venv/bin/kubecoder-worker"]
+      env:
+        - { name: HOME, value: /home/ubuntu }
+        - { name: PATH, value: "/home/ubuntu/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" }
+        - { name: KUBECODER_ENV_JSON, value: /etc/kubecoder/env.json }
+        - { name: KUBECODER_CONTROL_PORT, value: "9000" }
+        - { name: KUBECODER_WORK_ROOT, value: /work }
+        - { name: KUBECODER_STATUS_FILE, value: /work/.kubecoder/worker-status.json }
+        - { name: VSCODE_CLI_DATA_DIR, value: /home/ubuntu/.vscode-cli-data }
+        - { name: KUBECODER_TUNNEL_AUTH_DIR, value: /var/lib/kubecoder/tunnel-shared }
+        - { name: VSCODE_CLI_USE_FILE_KEYCHAIN, value: "1" }
+        - { name: VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT, value: "1" }
+        - name: KUBECODER_CONTROL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: kubecoder-worker-secrets
+              key: controlToken
+        - name: GH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: kubecoder-worker-secrets
+              key: ghToken
+      ports:
+        - { containerPort: 9000, name: control }
+      readinessProbe:
+        httpGet:
+          path: /readyz
+          port: 9000
+        initialDelaySeconds: 5
+        periodSeconds: 5
+        failureThreshold: 60
+      volumeMounts:
+        - { name: worker-app, mountPath: /opt/kc }
+        - { name: env-config, mountPath: /etc/kubecoder }
+        - { name: state, mountPath: /work, subPath: work }
+        - { name: state, mountPath: /home/ubuntu/.claude, subPath: claude }
+        - { name: state, mountPath: /var/lib/kubecoder/tunnel-shared, subPath: tunnel-shared }
+        - { name: tunnel-data, mountPath: /home/ubuntu/.vscode-cli-data }

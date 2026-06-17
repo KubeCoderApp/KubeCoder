@@ -1,0 +1,39 @@
+# The per-env input contract (the controller authors this in Phase 3; hand-crafted here).
+# setup is a trivial echo so the setup-hooks step is verifiable without coupling the test
+# to DesignAssistant's toolchain. codeTunnel.autoStart is false so we drive the one-login
+# flow on demand via the API.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kubecoder-worker-env
+  namespace: kubecoder-dev
+data:
+  env.json: |
+    {
+      "envId": "pvginkel-designassistant-test",
+      "cwd": "DesignAssistant",
+      "github": { "level": "rw" },
+      "codeTunnel": { "autoStart": false, "tunnelName": "pvginkel-designassistant-test" },
+      "preamble": {
+        "facts": [
+          "This is a KubeCoder Phase-2 worker test environment.",
+          "The web app serves on :5000."
+        ]
+      },
+      "setup": ["echo kubecoder-setup-hook-ran"],
+      "controlPort": 9000
+    }
+---
+# Tokens are the operator's to fill in (kubectl create secret, or edit before apply).
+# controlToken: any random string (the per-env bearer). ghToken: a GitHub token for
+# pvginkel/DesignAssistant — rw to test push-accepted, ro to test push-rejected (#2).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kubecoder-worker-secrets
+  namespace: kubecoder-dev
+type: Opaque
+stringData:
+  controlToken: "REPLACE_WITH_RANDOM_TOKEN"
+  ghToken: "REPLACE_WITH_GITHUB_TOKEN"

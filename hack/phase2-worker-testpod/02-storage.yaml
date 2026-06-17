@@ -1,0 +1,16 @@
+# One RWO PVC, subPath-ed into the pod as /work (checkout), ~/.claude (persisted Claude
+# state), and the shared tunnel-auth dir. Persisting across a pod delete/recreate is what
+# the resume + shared-tunnel acceptance tests exercise.
+#
+# storageClassName is left to the cluster default (Ceph RBD works on any node). The worker
+# test is node-agnostic — placement/affinity is a controller (Phase 3) concern.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kubecoder-worker-test
+  namespace: kubecoder-dev
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
