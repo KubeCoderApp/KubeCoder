@@ -66,7 +66,46 @@ def _install_session_start_hook(settings_path: Path, hook_path: Path) -> None:
     settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+def seed_launcher_config(settings: WorkerSettings) -> None:
+    """Pre-seed ``~/.claude.json`` so Claude launches fully unattended (D041).
+
+    Claude's first run otherwise blocks on interactive prompts that
+    ``--dangerously-skip-permissions`` does not cover: the theme/onboarding picker, the
+    per-folder trust dialog, and the bypass-permissions warning. We mark them done:
+    ``hasCompletedOnboarding`` + a ``theme`` (onboarding), ``numStartups >= 1`` (the
+    bypass warning is first-run-only), and ``projects[cwd].hasTrustDialogAccepted``
+    (folder trust). ``~/.claude.json`` lives in ``$HOME`` (ephemeral, not the persisted
+    ``~/.claude``), so this runs on every startup.
+    """
+
+    path = settings.home / ".claude.json"
+    data: dict[str, object] = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            data = {}
+
+    data["hasCompletedOnboarding"] = True
+    data.setdefault("theme", "dark")
+    startups = data.get("numStartups")
+    if not isinstance(startups, int) or startups < 1:
+        data["numStartups"] = 1
+
+    projects = data.setdefault("projects", {})
+    assert isinstance(projects, dict)
+    project = projects.setdefault(str(settings.launch_cwd), {})
+    assert isinstance(project, dict)
+    project["hasTrustDialogAccepted"] = True
+    project["hasCompletedProjectOnboarding"] = True
+
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    logger.info("seeded %s for unattended launch", path)
+
+
 def render_and_install_claude(settings: WorkerSettings) -> None:
+    seed_launcher_config(settings)
+
     claude_dir = settings.home / ".claude"
     (claude_dir / "kubecoder").mkdir(parents=True, exist_ok=True)
 

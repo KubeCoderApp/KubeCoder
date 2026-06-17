@@ -8,6 +8,7 @@ from kubecoder_worker.input import WorkerSettings
 from kubecoder_worker.setup.claude import (
     build_claude_command,
     render_and_install_claude,
+    seed_launcher_config,
 )
 
 
@@ -42,6 +43,32 @@ def test_render_merges_existing_settings(
     merged = json.loads((claude_dir / "settings.json").read_text())
     assert merged["theme"] == "dark"  # preserved
     assert "SessionStart" in merged["hooks"]
+
+
+def test_seed_launcher_config_writes_unattended_flags(
+    make_settings: Callable[..., WorkerSettings], tmp_path: Path
+) -> None:
+    seed_launcher_config(make_settings(home=tmp_path))  # cwd "proj" → /work/proj
+    data = json.loads((tmp_path / ".claude.json").read_text())
+    assert data["hasCompletedOnboarding"] is True
+    assert data["theme"]
+    assert data["numStartups"] >= 1
+    assert data["projects"]["/work/proj"]["hasTrustDialogAccepted"] is True
+
+
+def test_seed_launcher_config_merges_existing(
+    make_settings: Callable[..., WorkerSettings], tmp_path: Path
+) -> None:
+    # the image bakes a ~/.claude.json with machine/install fields that must survive
+    (tmp_path / ".claude.json").write_text(
+        json.dumps({"installMethod": "native", "machineID": "abc", "numStartups": 0})
+    )
+    seed_launcher_config(make_settings(home=tmp_path))
+    data = json.loads((tmp_path / ".claude.json").read_text())
+    assert data["installMethod"] == "native"
+    assert data["machineID"] == "abc"
+    assert data["numStartups"] >= 1  # bumped from 0
+    assert data["hasCompletedOnboarding"] is True
 
 
 def test_build_claude_command_fresh_vs_resume(
