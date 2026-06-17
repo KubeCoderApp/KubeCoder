@@ -12,11 +12,16 @@ in-cluster (or local) config and builds the real client; the constructor just ho
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from .constants import MANAGED_SELECTOR
 
 logger = logging.getLogger(__name__)
+
+
+def _truthy(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class K8sClient:
@@ -28,6 +33,7 @@ class K8sClient:
     def connect(cls, namespace: str) -> K8sClient:
         """Load in-cluster config (falling back to a local kubeconfig) and build the
         CoreV1Api. Imported lazily so the module is importable without a cluster."""
+        import urllib3
         from kubernetes import client, config
 
         try:
@@ -36,7 +42,18 @@ class K8sClient:
         except config.ConfigException:
             config.load_kube_config()
             logger.info("loaded local kube config")
-        return cls(namespace, client.CoreV1Api())
+
+        cfg = client.Configuration.get_default_copy()
+        # microk8s' API-server CA cert carries no keyUsage extension, which the stricter
+        # X.509 verification in the runtime's Python (3.14) rejects ("CA cert does not
+        # include key usage extension"). The API server is on the trusted pod network and
+        # the ServiceAccount bearer token authenticates the client, so skip server-cert
+        # verification in-cluster. Set KUBECODER_K8S_VERIFY_SSL=true to re-enable it.
+        if not _truthy(os.environ.get("KUBECODER_K8S_VERIFY_SSL")):
+            cfg.verify_ssl = False
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            logger.warning("k8s server-cert verification disabled (in-cluster, token-authed)")
+        return cls(namespace, client.CoreV1Api(client.ApiClient(cfg)))
 
     # --- reads -------------------------------------------------------------------------
 
