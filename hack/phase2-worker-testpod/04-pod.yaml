@@ -55,6 +55,10 @@ spec:
         - { name: state, mountPath: /work, subPath: work }
     - name: worker-app
       image: registry:5000/kubecoder-worker:latest
+      # Run as root so cp -a can preserve the root-owned /opt/kc (mode/symlinks/times);
+      # the copied tree is world-readable, so the uid-1000 main container runs it fine.
+      securityContext:
+        runAsUser: 0
       command: ["sh", "-c", "cp -a /opt/kc/. /dst/"]
       volumeMounts:
         - { name: worker-app, mountPath: /dst }
@@ -72,6 +76,7 @@ spec:
         - { name: KUBECODER_STATUS_FILE, value: /work/.kubecoder/worker-status.json }
         - { name: VSCODE_CLI_DATA_DIR, value: /home/ubuntu/.vscode-cli-data }
         - { name: KUBECODER_TUNNEL_AUTH_DIR, value: /var/lib/kubecoder/tunnel-shared }
+        - { name: KUBECODER_CLAUDE_AUTH_FILE, value: /var/lib/kubecoder/claude-shared/.credentials.json }
         - { name: VSCODE_CLI_USE_FILE_KEYCHAIN, value: "1" }
         - { name: VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT, value: "1" }
         - name: KUBECODER_CONTROL_TOKEN
@@ -99,4 +104,5 @@ spec:
         - { name: state, mountPath: /work, subPath: work }
         - { name: state, mountPath: /home/ubuntu/.claude, subPath: claude }
         - { name: state, mountPath: /var/lib/kubecoder/tunnel-shared, subPath: tunnel-shared }
+        - { name: state, mountPath: /var/lib/kubecoder/claude-shared, subPath: claude-shared }
         - { name: tunnel-data, mountPath: /home/ubuntu/.vscode-cli-data }

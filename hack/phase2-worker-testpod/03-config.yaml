@@ -14,7 +14,7 @@ data:
       "envId": "pvginkel-designassistant-test",
       "cwd": "DesignAssistant",
       "github": { "level": "rw" },
-      "codeTunnel": { "autoStart": false, "tunnelName": "pvginkel-designassistant-test" },
+      "codeTunnel": { "autoStart": false, "tunnelName": "kc-da-test" },
       "preamble": {
         "facts": [
           "This is a KubeCoder Phase-2 worker test environment.",
