@@ -4,11 +4,32 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
-from kubecoder_contracts import RepoItem, RepoSort
-from kubecoder_controller.metadata import MetadataStore
-from kubecoder_controller.repos import RepoService
+import httpx
+import pytest
 
-from .conftest import FakeRepoFetcher
+from kubecoder_contracts import RepoItem, RepoSort
+from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.metadata import MetadataStore
+from kubecoder_controller.repos import GithubRepoFetcher, GithubUnavailable, RepoService
+
+from .conftest import SAMPLE_CONFIG, FakeRepoFetcher
+
+
+def _settings() -> Settings:
+    return Settings(
+        config_path=Path("/tmp/x.yaml"),
+        namespace="kubecoder-prd",
+        node_name="srvk8s4",
+        api_token="t",
+        github_token="gh",
+        catalog_secret_name="cat",
+    )
+
+
+def _gh_client(handler) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url="https://api.github.com", transport=httpx.MockTransport(handler)
+    )
 
 
 def _items() -> list[RepoItem]:
@@ -75,6 +96,42 @@ def test_fuzzy_search_ranks_and_thresholds(tmp_path: Path) -> None:
 
 def test_fuzzy_search_empty_query(tmp_path: Path) -> None:
     assert asyncio.run(_service(tmp_path).search("   ")) == []
+
+
+def test_fetcher_skips_forbidden_namespace() -> None:
+    # whitelist: pvginkel(user), netide(org)
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/users/pvginkel/repos":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "full_name": "pvginkel/DA",
+                        "name": "DA",
+                        "owner": {"login": "pvginkel"},
+                        "description": None,
+                        "pushed_at": None,
+                    }
+                ],
+            )
+        return httpx.Response(403, json={"message": "forbidden"})  # /orgs/netide/repos
+
+    fetcher = GithubRepoFetcher(config, _settings(), _gh_client(handler))
+    items = asyncio.run(fetcher.fetch_all())
+    assert [i.repo for i in items] == ["pvginkel/DA"]  # netide skipped, pvginkel kept
+
+
+def test_fetcher_raises_when_all_namespaces_fail() -> None:
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"message": "forbidden"})
+
+    fetcher = GithubRepoFetcher(config, _settings(), _gh_client(handler))
+    with pytest.raises(GithubUnavailable):
+        asyncio.run(fetcher.fetch_all())
 
 
 def test_recents_from_mru(tmp_path: Path) -> None:

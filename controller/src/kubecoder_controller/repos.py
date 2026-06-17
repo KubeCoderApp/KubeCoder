@@ -29,6 +29,10 @@ GITHUB_MAX_PAGES = 20  # safety cap (~2000 repos/namespace)
 FUZZY_DISTANCE_DIVISOR = 3  # max Levenshtein distance = floor(len(q) / divisor) — tunable
 
 
+class GithubUnavailable(Exception):
+    """GitHub enumeration failed for every whitelisted namespace → surfaced as 502."""
+
+
 class RepoFetcher(Protocol):
     async def fetch_all(self) -> list[RepoItem]: ...
 
@@ -65,8 +69,18 @@ class GithubRepoFetcher:
 
     async def fetch_all(self) -> list[RepoItem]:
         items: list[RepoItem] = []
+        failures = 0
         for entry in self._config.whitelist:
-            items.extend(await self._fetch_namespace(entry))
+            try:
+                items.extend(await self._fetch_namespace(entry))
+            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                # A namespace the controller's token can't read (e.g. a 403 on a private
+                # org) must not sink the whole listing — skip it and keep the reachable
+                # repos. Only a total wipeout is surfaced (handled by the caller).
+                failures += 1
+                logger.warning("repo enumeration failed for %s: %s", entry.namespace, exc)
+        if failures and failures == len(self._config.whitelist):
+            raise GithubUnavailable("all whitelisted namespaces failed to enumerate")
         return items
 
     async def _fetch_namespace(self, entry: WhitelistNamespace) -> list[RepoItem]:

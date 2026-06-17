@@ -33,6 +33,7 @@ from .auth import make_token_dependency
 from .config import profile_memory_limit
 from .context import ControllerContext
 from .errors import ProblemException, problem_exception_handler
+from .repos import GithubUnavailable
 
 
 def create_app(context: ControllerContext) -> FastAPI:
@@ -90,9 +91,14 @@ def create_app(context: ControllerContext) -> FastAPI:
         page: int = Query(1, ge=1),
         per_page: int = Query(50, ge=1, le=200, alias="perPage"),
     ) -> ListResponse:
-        if q is not None:
-            return ListResponse(items=await context.repo_service.search(q))
-        return ListResponse(items=await context.repo_service.list(sort, page, per_page))
+        try:
+            if q is not None:
+                return ListResponse(items=await context.repo_service.search(q))
+            return ListResponse(items=await context.repo_service.list(sort, page, per_page))
+        except GithubUnavailable as exc:
+            raise ProblemException(
+                502, ProblemType.worker_unreachable, "GitHub is unreachable", detail=str(exc)
+            ) from exc
 
     @app.get("/repos/recent", dependencies=auth)
     async def recent_repos() -> ListResponse:
