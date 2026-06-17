@@ -37,7 +37,9 @@ class WorkerEnvConfig(CamelModel):
     env_id: str
     cwd: str  # relative to /work; Claude launches here (D041)
     github: WorkerGithub
-    code_tunnel: WorkerCodeTunnel
+    # None when the code-tunnel capability is not enabled for this env → the tunnel
+    # endpoints answer 409 capability-unavailable.
+    code_tunnel: WorkerCodeTunnel | None = None
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
     setup: list[str] = Field(default_factory=list)
     control_port: int = 9000

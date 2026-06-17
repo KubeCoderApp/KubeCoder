@@ -33,11 +33,13 @@ class StepStatus(StrEnum):
     in_progress = "in-progress"
     done = "done"
     skipped = "skipped"
+    failed = "failed"
 
 
 class ReadyStep(CamelModel):
     name: str
     status: StepStatus
+    error: str | None = None  # populated when status == failed
 
 
 class ReadyzReport(CamelModel):
