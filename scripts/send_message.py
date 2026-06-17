@@ -21,7 +21,6 @@ from typing import Any
 
 import requests
 
-
 SERVICE_URL_PATH = "/api/services/notify/mobile_app_pieter_telefoon"
 
 
