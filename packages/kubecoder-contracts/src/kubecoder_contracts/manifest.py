@@ -33,7 +33,7 @@ class ManifestCapabilities(ManifestBase):
 
 
 class ManifestCodeTunnel(ManifestBase):
-    auto_start: bool = Field(default=False, alias="autoStart")
+    auto_start: bool = Field(default=True, alias="autoStart")  # always-on by default (D057)
 
 
 class ManifestPort(ManifestBase):

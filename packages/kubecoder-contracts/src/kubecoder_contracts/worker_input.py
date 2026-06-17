@@ -23,7 +23,7 @@ class WorkerGithub(CamelModel):
 
 
 class WorkerCodeTunnel(CamelModel):
-    auto_start: bool = False
+    auto_start: bool = True  # always-on by default (D057)
     tunnel_name: str
 
 
