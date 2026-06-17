@@ -60,6 +60,18 @@ Read-only investigation is fine (the `.llmbox` container carries a
 `/work/Obsidian/Attachments/id_ed25519_ansible` reads prd cluster state read-only).
 Anything that mutates real infra is the operator's keystroke.
 
+## Push notifications
+
+Use `python3 scripts/send_message.py --title "<title>" "<message>"` to send push
+notifications to the operator's phone (via Home Assistant's companion-app notifier).
+`HA_URL` and `HA_TOKEN` are already projected into the `.llmbox` container, so the
+script works as-is — no setup needed.
+
+- Send a notification when a task took or is expected to take **over 10 minutes**.
+  Notify on completion, or when blocked and needing operator input.
+- When the operator says "send me a message", "let me know", or "notify me", they mean
+  a push notification via this script.
+
 ## When in doubt
 
 The operator prefers clarifying questions over silent assumptions. If a decision has
