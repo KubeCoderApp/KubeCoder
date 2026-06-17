@@ -33,6 +33,8 @@ class WorkerSettings:
     # auth dir it seeds from / writes the first login back to.
     vscode_data_dir: Path | None
     vscode_shared_dir: Path | None
+    # the status file the controller reads for archival reconcile (D034)
+    status_file: Path
 
     @property
     def launch_cwd(self) -> Path:
@@ -65,14 +67,22 @@ def load_settings(
 
     data_dir = environ.get("VSCODE_CLI_DATA_DIR")
     shared_dir = environ.get("KUBECODER_TUNNEL_AUTH_DIR")
+    home = Path(environ.get("HOME", "/root"))
+    status_file_env = environ.get("KUBECODER_STATUS_FILE")
+    status_file = (
+        Path(status_file_env)
+        if status_file_env
+        else home / ".claude" / "kubecoder" / "status.json"
+    )
 
     return WorkerSettings(
         env=env,
         control_token=environ.get("KUBECODER_CONTROL_TOKEN"),
         control_port=control_port,
-        home=Path(environ.get("HOME", "/root")),
+        home=home,
         work_root=Path(environ.get("KUBECODER_WORK_ROOT", DEFAULT_WORK_ROOT)),
         gh_token=environ.get("GH_TOKEN"),
         vscode_data_dir=Path(data_dir) if data_dir else None,
         vscode_shared_dir=Path(shared_dir) if shared_dir else None,
+        status_file=status_file,
     )

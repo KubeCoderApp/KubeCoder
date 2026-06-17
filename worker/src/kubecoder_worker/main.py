@@ -13,6 +13,7 @@ from .app import create_app
 from .context import build_context
 from .input import load_settings
 from .setup import build_steps
+from .status import StatusWriter
 from .steps import SetupState, run_setup
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,9 @@ def main() -> None:
         name="setup",
         daemon=True,
     ).start()
+
+    # Keep the ZFS status file current for the controller's archival reconcile (D034).
+    StatusWriter(context).start()
 
     logger.info("worker serving env %s on :%d", settings.env.env_id, settings.control_port)
     uvicorn.run(app, host="0.0.0.0", port=settings.control_port)

@@ -23,7 +23,9 @@ def _make_settings(
     home: Path | None = None,
     vscode_data_dir: Path | None = None,
     vscode_shared_dir: Path | None = None,
+    status_file: Path | None = None,
 ) -> WorkerSettings:
+    home = home or Path("/tmp/kubecoder-test-home")
     env = WorkerEnvConfig(
         env_id="ns-proj-abc123",
         cwd="proj",
@@ -39,11 +41,12 @@ def _make_settings(
         env=env,
         control_token=control_token,
         control_port=9000,
-        home=home or Path("/tmp/kubecoder-test-home"),
+        home=home,
         work_root=Path("/work"),
         gh_token="gh-token",
         vscode_data_dir=vscode_data_dir,
         vscode_shared_dir=vscode_shared_dir,
+        status_file=status_file or home / ".claude" / "kubecoder" / "status.json",
     )
 
 
