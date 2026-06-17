@@ -53,7 +53,15 @@ def _claude_md_context(settings: WorkerSettings) -> ClaudeMdContext:
     )
 
 
-def _install_session_start_hook(settings_path: Path, hook_path: Path) -> None:
+def _write_claude_settings(settings_path: Path, hook_path: Path) -> None:
+    """Write ~/.claude/settings.json: the SessionStart hook (D041) + suppress the
+    bypass-permissions warning so ``--dangerously-skip-permissions`` launches unattended.
+
+    ``skipDangerousModePermissionPrompt`` is the supported way to pre-accept the one-time
+    bypass-mode warning (without it Claude blocks on an interactive prompt that the flag
+    does not cover). Merges into any existing settings.
+    """
+
     data: dict[str, object] = {}
     if settings_path.exists():
         try:
@@ -63,6 +71,7 @@ def _install_session_start_hook(settings_path: Path, hook_path: Path) -> None:
     hooks = data.setdefault("hooks", {})
     assert isinstance(hooks, dict)
     hooks["SessionStart"] = [{"hooks": [{"type": "command", "command": str(hook_path)}]}]
+    data["skipDangerousModePermissionPrompt"] = True
     settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
@@ -117,8 +126,8 @@ def render_and_install_claude(settings: WorkerSettings) -> None:
     hook_path.write_text(HOOK_SCRIPT, encoding="utf-8")
     hook_path.chmod(0o755)
 
-    _install_session_start_hook(claude_dir / "settings.json", hook_path)
-    logger.info("rendered CLAUDE.md + installed SessionStart hook in %s", claude_dir)
+    _write_claude_settings(claude_dir / "settings.json", hook_path)
+    logger.info("rendered CLAUDE.md + wrote settings (hook + skip-bypass-prompt) in %s", claude_dir)
 
 
 def build_claude_command(settings: WorkerSettings, session_id: str | None) -> list[str]:

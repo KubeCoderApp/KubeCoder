@@ -29,6 +29,8 @@ def test_render_writes_claude_md_hook_and_settings(
     entry = settings_json["hooks"]["SessionStart"][0]["hooks"][0]
     assert entry["type"] == "command"
     assert entry["command"] == str(hook)
+    # suppress the bypass-permissions warning so the flag launches unattended
+    assert settings_json["skipDangerousModePermissionPrompt"] is True
 
 
 def test_render_merges_existing_settings(
