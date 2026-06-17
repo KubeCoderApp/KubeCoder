@@ -1,0 +1,301 @@
+"""The :class:`EnvironmentStore` — reconstructs the full ``Environment`` projection from
+the durable + live sources, with no database (D019/D046).
+
+Sources, per env:
+
+- ``metadata.json`` on ZFS → identity (``envId``/``repo``), ``createdAt``, desired ``op``.
+- the on-disk ``.kubecoder/config.yaml`` → the env's *shape* (profile, services, ports,
+  capabilities, ref) — read fresh every time (D045), so an ad-hoc edit takes effect on the
+  next read.
+- the live pod/service (from the watch cache) → pod phase/ready/node, the LB IP/DNS.
+- the worker status file on ZFS (best-effort) → Claude session state + tunnel state, which
+  the controller never fetches from the worker (D002).
+
+``status`` itself is the pure :func:`~kubecoder_controller.status.derive_status` of the op
++ live pod. Building is a pure function of these inputs (:class:`EnvironmentBuilder`); the
+store just gathers them.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from kubecoder_contracts import (
+    Capabilities,
+    ClaudeCodeCapability,
+    CodeTunnelCapability,
+    Endpoints,
+    Environment,
+    EnvStatus,
+    ExposedPort,
+    GithubCapability,
+    GithubLevel,
+    Manifest,
+    PodInfo,
+    Port,
+    PortType,
+    ServiceSelector,
+    ServiceStatus,
+    Storage,
+)
+
+from .config import ControllerConfig, Settings, profile_memory_limit
+from .live import LiveCache, LivePod, LiveService
+from .manifest_reader import (
+    ManifestInvalid,
+    ManifestNotFound,
+    manifest_path,
+    read_manifest,
+    repo_checkout_dir,
+)
+from .metadata import EnvMetadata, MetadataStore
+from .status import derive_status
+
+logger = logging.getLogger(__name__)
+
+WORKER_STATUS_RELPATH = Path("work/.kubecoder/worker-status.json")
+DEFAULT_MEMORY_LIMIT = "8Gi"
+
+
+@dataclass(frozen=True)
+class WorkerStatusSnapshot:
+    """The subset of the worker's ZFS status file the projection needs."""
+
+    session_state: str | None = None
+    tunnel_state: str | None = None
+    tunnel_url: str | None = None
+    updated_at: datetime | None = None
+
+
+def _parse_dt(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _max_dt(*values: datetime | None) -> datetime | None:
+    present = [v for v in values if v is not None]
+    return max(present) if present else None
+
+
+def _port_url(dns: str | None, port: int, type_: PortType) -> str | None:
+    if dns is None:
+        return None
+    if type_ == PortType.http:
+        return f"http://{dns}:{port}"
+    if type_ == PortType.https:
+        return f"https://{dns}:{port}"
+    return None  # `other` (e.g. raw TCP like postgres) is not URL-addressable
+
+
+def _normalize_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
+    result: list[tuple[str, list[int]]] = []
+    for entry in manifest.services:
+        if isinstance(entry, ServiceSelector):
+            result.append((entry.use, list(entry.expose)))
+        else:
+            result.append((entry, []))
+    return result
+
+
+class EnvironmentBuilder:
+    """Pure assembly of an ``Environment`` from already-gathered inputs."""
+
+    def __init__(self, config: ControllerConfig, settings: Settings) -> None:
+        self._config = config
+        self._settings = settings
+
+    def build(
+        self,
+        meta: EnvMetadata,
+        manifest: Manifest | None,
+        pod: LivePod | None,
+        service: LiveService | None,
+        worker_status: WorkerStatusSnapshot | None,
+    ) -> Environment:
+        status = derive_status(meta.op, pod)
+        profile_name = (manifest.profile if manifest else None) or self._config.default_profile
+        profile_cfg = self._config.profiles.get(profile_name)
+        caps = profile_cfg.capabilities if profile_cfg else []
+
+        svc_dns = service.dns_name if service else None
+        dns_name = svc_dns or f"{meta.env_id}.home"
+        lb_ip = service.load_balancer_ip if service else None
+        ws = worker_status or WorkerStatusSnapshot()
+
+        auto_start = True
+        if manifest and manifest.code_tunnel is not None:
+            auto_start = manifest.code_tunnel.auto_start
+        elif profile_cfg:
+            auto_start = profile_cfg.code_tunnel.auto_start
+
+        github_level = manifest.capabilities.github if manifest else GithubLevel.none
+
+        capabilities = Capabilities(
+            claude_code=ClaudeCodeCapability(
+                enabled="claude-code" in caps,
+                session_state=ws.session_state,
+            ),
+            code_tunnel=CodeTunnelCapability(
+                enabled="code-tunnel" in caps,
+                auto_start=auto_start,
+                state=ws.tunnel_state or "inactive",
+                url=ws.tunnel_url,
+            ),
+            github=GithubCapability(level=github_level),
+        )
+
+        services = self._build_services(manifest, pod, dns_name)
+        ports = self._build_ports(manifest, dns_name)
+
+        memory_limit = (
+            profile_memory_limit(profile_cfg) if profile_cfg else DEFAULT_MEMORY_LIMIT
+        )
+
+        pod_info = (
+            PodInfo(
+                phase=pod.phase,
+                ready=pod.ready,
+                node_name=pod.node_name,
+                started_at=pod.started_at,
+                restart_count=pod.restart_count,
+            )
+            if pod is not None
+            else None
+        )
+
+        updated_at = (
+            _max_dt(meta.created_at, pod.started_at if pod else None, ws.updated_at)
+            or meta.created_at
+        )
+
+        return Environment(
+            env_id=meta.env_id,
+            repo=meta.repo,
+            ref=manifest.ref if manifest else None,
+            profile=profile_name,
+            status=status,
+            pod=pod_info,
+            capabilities=capabilities,
+            services=services,
+            ports=ports,
+            endpoints=Endpoints(dns_name=dns_name, load_balancer_ip=lb_ip),
+            memory_limit=memory_limit,
+            storage=Storage(env_folder=f"{self._config.storage.zfs_host_path}/{meta.env_id}"),
+            created_at=meta.created_at,
+            updated_at=updated_at,
+        )
+
+    def _build_services(
+        self, manifest: Manifest | None, pod: LivePod | None, dns_name: str
+    ) -> list[ServiceStatus]:
+        if manifest is None:
+            return []
+        state = "ready" if (pod is not None and pod.ready) else "pending"
+        result: list[ServiceStatus] = []
+        for name, expose in _normalize_services(manifest):
+            catalog = self._config.services.get(name)
+            port_types = {p.port: p.type for p in catalog.ports} if catalog else {}
+            exposed = [
+                ExposedPort(
+                    port=port,
+                    type=port_types.get(port, PortType.other),
+                    url=_port_url(dns_name, port, port_types.get(port, PortType.other)),
+                )
+                for port in expose
+            ]
+            result.append(ServiceStatus(name=name, state=state, exposed_ports=exposed))
+        return result
+
+    def _build_ports(self, manifest: Manifest | None, dns_name: str) -> list[Port]:
+        if manifest is None:
+            return []
+        return [
+            Port(
+                name=p.name,
+                port=p.port,
+                type=p.type,
+                url=_port_url(dns_name, p.port, p.type),
+            )
+            for p in manifest.ports
+        ]
+
+
+class EnvironmentStore:
+    """Gathers the durable + live sources and projects ``Environment`` objects."""
+
+    def __init__(
+        self,
+        config: ControllerConfig,
+        settings: Settings,
+        metadata_store: MetadataStore,
+        cache: LiveCache,
+    ) -> None:
+        self._builder = EnvironmentBuilder(config, settings)
+        self._meta = metadata_store
+        self._cache = cache
+
+    def _load_manifest(self, env_id: str, meta: EnvMetadata) -> Manifest | None:
+        work_root = self._meta.env_dir(env_id) / "work"
+        path = manifest_path(repo_checkout_dir(work_root, meta.repo))
+        try:
+            return read_manifest(path)
+        except ManifestNotFound:
+            return None
+        except ManifestInvalid:
+            logger.warning("env %s has an invalid on-disk manifest; projecting degraded", env_id)
+            return None
+
+    def _load_worker_status(self, env_id: str) -> WorkerStatusSnapshot | None:
+        path = self._meta.env_dir(env_id) / WORKER_STATUS_RELPATH
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        tunnel = data.get("tunnel") if isinstance(data.get("tunnel"), dict) else {}
+        return WorkerStatusSnapshot(
+            session_state=data.get("sessionState"),
+            tunnel_state=tunnel.get("state"),
+            tunnel_url=tunnel.get("url"),
+            updated_at=_parse_dt(data.get("updatedAt")),
+        )
+
+    def get(self, env_id: str) -> Environment | None:
+        meta = self._meta.read(env_id)
+        if meta is None:
+            return None
+        manifest = self._load_manifest(env_id, meta)
+        return self._builder.build(
+            meta,
+            manifest,
+            self._cache.get_pod(env_id),
+            self._cache.get_service(env_id),
+            self._load_worker_status(env_id),
+        )
+
+    def list(
+        self, status: EnvStatus | None = None, repo: str | None = None
+    ) -> list[Environment]:
+        envs: list[Environment] = []
+        for env_id in self._meta.list_env_ids():
+            env = self.get(env_id)
+            if env is None:
+                continue
+            if status is not None and env.status != status:
+                continue
+            if repo is not None and env.repo != repo:
+                continue
+            envs.append(env)
+        envs.sort(key=lambda e: e.created_at)
+        return envs

@@ -1,0 +1,134 @@
+"""Per-env ``metadata.json`` on the ZFS share + the recents MRU file (D046).
+
+The env's ZFS folder is the durable home for the small amount of state that can't be
+derived from live k8s objects: identity (``envId``/``repo``), ``createdAt``, and the
+controller-managed desired-op marker (``create|start|stop|delete``) that — together with
+live pod/service state — derives ``status`` (status.py). The env's *shape* is NOT stored
+here; it is read from the on-disk ``.kubecoder/config.yaml`` on every reconstitution
+(D045, manifest_reader.py).
+
+Layout on the share::
+
+    <zfs>/<env-id>/metadata.json
+    <zfs>/<env-id>/work/...            # checkouts (the manifest lives in the primary repo)
+    <zfs>/<env-id>/claude/ ...         # capability/service subfolders (StorageManager, 3b)
+    <zfs>/.kubecoder/recents.json      # the repo MRU (no ConfigMap — D046)
+
+Writes are atomic (tmp + rename) so a concurrent read never sees a partial file.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
+
+METADATA_FILENAME = "metadata.json"
+CONTROL_DIRNAME = ".kubecoder"
+RECENTS_FILENAME = "recents.json"
+RECENTS_LIMIT = 10
+
+
+class EnvOp(StrEnum):
+    """The desired lifecycle operation the controller last recorded for an env. ``status``
+    is a pure function of this marker + live pod/service state (status.py)."""
+
+    create = "create"
+    start = "start"
+    stop = "stop"
+    delete = "delete"
+
+
+class EnvMetadata(BaseModel):
+    """The durable per-env record (identity + lifecycle), persisted as ``metadata.json``."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="ignore")
+
+    env_id: str
+    repo: str  # owner/Name — the create reference
+    op: EnvOp
+    created_at: datetime
+
+
+class MetadataStore:
+    """Reads/writes per-env ``metadata.json`` and the recents MRU on the mounted ZFS share."""
+
+    def __init__(self, zfs_root: Path) -> None:
+        self._root = zfs_root
+
+    # --- env folders -------------------------------------------------------------------
+
+    def env_dir(self, env_id: str) -> Path:
+        return self._root / env_id
+
+    def metadata_path(self, env_id: str) -> Path:
+        return self.env_dir(env_id) / METADATA_FILENAME
+
+    def list_env_ids(self) -> list[str]:
+        """Env-ids of every folder that holds a ``metadata.json`` (the control folder and
+        any stray directories without metadata are skipped)."""
+        if not self._root.is_dir():
+            return []
+        ids = [
+            child.name
+            for child in sorted(self._root.iterdir())
+            if child.is_dir() and (child / METADATA_FILENAME).is_file()
+        ]
+        return ids
+
+    def read(self, env_id: str) -> EnvMetadata | None:
+        path = self.metadata_path(env_id)
+        if not path.is_file():
+            return None
+        return EnvMetadata.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def write(self, meta: EnvMetadata) -> None:
+        path = self.metadata_path(meta.env_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(path, meta.model_dump_json(by_alias=True, indent=2) + "\n")
+
+    def set_op(self, env_id: str, op: EnvOp) -> EnvMetadata:
+        meta = self.read(env_id)
+        if meta is None:
+            raise KeyError(env_id)
+        updated = meta.model_copy(update={"op": op})
+        self.write(updated)
+        return updated
+
+    # --- recents MRU -------------------------------------------------------------------
+
+    def _recents_path(self) -> Path:
+        return self._root / CONTROL_DIRNAME / RECENTS_FILENAME
+
+    def recents(self) -> list[str]:
+        path = self._recents_path()
+        if not path.is_file():
+            return []
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return []
+        items = data.get("repos") if isinstance(data, dict) else None
+        return [str(item) for item in items] if isinstance(items, list) else []
+
+    def record_recent(self, repo: str) -> None:
+        """Push ``repo`` to the front of the MRU (deduped, capped at 10)."""
+        current = [r for r in self.recents() if r != repo]
+        current.insert(0, repo)
+        path = self._recents_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(path, json.dumps({"repos": current[:RECENTS_LIMIT]}, indent=2) + "\n")
+
+
+def new_metadata(env_id: str, repo: str, op: EnvOp = EnvOp.create) -> EnvMetadata:
+    return EnvMetadata(env_id=env_id, repo=repo, op=op, created_at=datetime.now(UTC))
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)

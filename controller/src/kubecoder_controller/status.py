@@ -1,0 +1,45 @@
+"""Status derivation — a *pure* function of the recorded desired op (metadata.json) and
+the live pod (D046). Because it is pure, a controller restart or a missed/duplicate watch
+event always re-derives the same ``status``; there is no stored status to drift.
+
+Truth table (op × pod)::
+
+    op=delete                          → deleting
+    op=stop   , pod present            → stopping
+    op=stop   , pod gone               → stopped
+    op=create , pod gone               → provisioning
+    op=create , pod present, Failed    → error
+    op=create , pod present, Ready     → running
+    op=create , pod present, not-ready → provisioning
+    op=start  , … (as create, but the pending label is `starting`)
+
+The ``provisioning``/``starting`` split mirrors the two creation paths in the API state
+machine: the first build vs. a resume (D012). Sticky-running across an involuntary pod
+restart is intentionally *not* modelled here (it would need stored history); a briefly
+not-ready pod reads as provisioning/starting, which is accurate enough for the MVP.
+"""
+
+from __future__ import annotations
+
+from kubecoder_contracts import EnvStatus
+
+from .live import LivePod
+from .metadata import EnvOp
+
+_FAILED_PHASES = {"Failed"}
+
+
+def derive_status(op: EnvOp, pod: LivePod | None) -> EnvStatus:
+    if op == EnvOp.delete:
+        return EnvStatus.deleting
+    if op == EnvOp.stop:
+        return EnvStatus.stopping if pod is not None else EnvStatus.stopped
+
+    pending = EnvStatus.provisioning if op == EnvOp.create else EnvStatus.starting
+    if pod is None:
+        return pending
+    if pod.phase in _FAILED_PHASES:
+        return EnvStatus.error
+    if pod.ready:
+        return EnvStatus.running
+    return pending

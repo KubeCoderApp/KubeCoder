@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from kubecoder_contracts import EnvStatus, GithubLevel
+from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.live import LiveCache, LivePod, LiveService
+from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.store import EnvironmentStore
+
+from .conftest import SAMPLE_MANIFEST, write_env
+
+
+def _store(config, settings, metadata_store) -> tuple[EnvironmentStore, LiveCache]:
+    cache = LiveCache()
+    return EnvironmentStore(config, settings, metadata_store, cache), cache
+
+
+def test_reconstructs_running_environment(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "pvginkel-designassistant-abc123"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DesignAssistant",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={
+            "sessionState": "running",
+            "tunnel": {"state": "active", "url": "https://vscode.dev/tunnel/x"},
+            "updatedAt": "2026-06-18T10:00:00+00:00",
+        },
+    )
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(phase="Running", ready=True, node_name="srvk8s4", restart_count=0),
+    )
+    cache.set_service(env_id, LiveService(load_balancer_ip="10.2.1.37", dns_name=f"{env_id}.home"))
+
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.running
+    assert env.repo == "pvginkel/DesignAssistant"
+    assert env.ref == "develop"
+    assert env.profile == "claude-dev"
+    assert env.memory_limit == "8Gi"
+    assert env.storage.env_folder == f"/zpool-dev/{env_id}"
+
+    assert env.pod is not None and env.pod.ready and env.pod.node_name == "srvk8s4"
+
+    assert env.capabilities.claude_code.enabled
+    assert env.capabilities.claude_code.session_state == "running"
+    assert env.capabilities.code_tunnel.enabled
+    assert env.capabilities.code_tunnel.auto_start
+    assert env.capabilities.code_tunnel.state == "active"
+    assert env.capabilities.github.level == GithubLevel.rw
+
+    services = {s.name: s for s in env.services}
+    assert services["postgres"].exposed_ports == []
+    assert services["minio"].state == "ready"
+    assert services["minio"].exposed_ports[0].url == f"http://{env_id}.home:9000"
+
+    assert env.ports[0].name == "web"
+    assert env.ports[0].url == f"http://{env_id}.home:5000"
+
+    assert env.endpoints.dns_name == f"{env_id}.home"
+    assert env.endpoints.load_balancer_ip == "10.2.1.37"
+
+
+def test_stopped_environment_has_no_pod(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-stopped"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_service(env_id, LiveService(load_balancer_ip="10.2.1.40"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.stopped
+    assert env.pod is None
+    assert env.endpoints.load_balancer_ip == "10.2.1.40"  # IP held even while stopped
+
+
+def test_provisioning_before_pod_appears(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(metadata_store, "e-prov", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, _ = _store(config, settings, metadata_store)
+    env = store.get("e-prov")
+    assert env is not None and env.status == EnvStatus.provisioning
+    assert env.endpoints.dns_name == "e-prov.home"  # computed when no Service yet
+
+
+def test_degraded_without_manifest(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(metadata_store, "e-bare", "pvginkel/DA")  # no manifest on disk
+    store, _ = _store(config, settings, metadata_store)
+    env = store.get("e-bare")
+    assert env is not None
+    assert env.profile == "claude-dev"  # default profile
+    assert env.services == [] and env.ports == []
+    assert env.capabilities.github.level == GithubLevel.none
+
+
+def test_get_unknown_returns_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    store, _ = _store(config, settings, metadata_store)
+    assert store.get("ghost") is None
+
+
+def test_list_filters_and_sorts(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store,
+        "e-old",
+        "pvginkel/A",
+        manifest=SAMPLE_MANIFEST,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    write_env(
+        metadata_store,
+        "e-new",
+        "pvginkel/B",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+        created_at=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+    store, _ = _store(config, settings, metadata_store)
+
+    all_envs = store.list()
+    assert [e.env_id for e in all_envs] == ["e-old", "e-new"]  # sorted by created_at
+
+    stopped = store.list(status=EnvStatus.stopped)
+    assert [e.env_id for e in stopped] == ["e-new"]
+
+    by_repo = store.list(repo="pvginkel/A")
+    assert [e.env_id for e in by_repo] == ["e-old"]

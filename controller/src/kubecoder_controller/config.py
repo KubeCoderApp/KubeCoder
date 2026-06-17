@@ -1,0 +1,237 @@
+"""Controller-owned configuration: the chart-delivered config file (profiles, service
+catalog, secret catalog, namespace whitelist, env-pod placement, storage roots, images)
+plus the operational settings the controller reads from its pod environment.
+
+Two layers (slices/controller.md "Config model"):
+
+- **Config file** (``KUBECODER_CONFIG``, a YAML ConfigMap the chart mounts) — the
+  versioned, controller-owned definitions. Container specs (the dev ``mainContainer`` and
+  each service ``container``) are kept as raw k8s YAML dicts; the controller composes them
+  into the env pod (Phase 3b). Authoring keys are camelCase to match k8s (``mainContainer``,
+  ``codeTunnel``, ``secretCatalog`` …).
+- **Operational settings** (env vars) — the per-deployment, secret-backed bits: the
+  surface ① API token, the controller's read-only GitHub token (R5), the ESO catalog
+  Secret name, the event callback fan-out, and the node the controller (and every env pod)
+  runs on (downward API ``spec.nodeName``).
+
+**Startup guard (acceptance #3):** :func:`load_config` refuses to return a config whose
+profile/service container YAML omits ``resources.limits.memory`` — the admission-gate
+memory figure is sourced from that field (R7/D030), so a missing limit is a fatal config
+error, not a silent default.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic.alias_generators import to_camel
+
+from kubecoder_contracts import PortType
+
+DEFAULT_CONFIG_PATH = "/etc/kubecoder/controller.yaml"
+
+
+class ConfigError(Exception):
+    """Raised when the controller config is missing/invalid — the controller must not
+    start (so the bad config surfaces loudly at deploy rather than at first create)."""
+
+
+class ConfigModel(BaseModel):
+    """Base for config-file models: camelCase keys, snake_case fields, strict on input."""
+
+    model_config = ConfigDict(
+        alias_generator=to_camel,
+        populate_by_name=True,
+        extra="forbid",
+    )
+
+
+class NamespaceKind(StrEnum):
+    user = "user"
+    org = "org"
+
+
+class WhitelistNamespace(ConfigModel):
+    namespace: str
+    kind: NamespaceKind  # selects /users/<u>/repos vs /orgs/<o>/repos (D047)
+
+
+class CodeTunnelProfile(ConfigModel):
+    auto_start: bool = True  # always-on by default (D057)
+
+
+class ProfileConfig(ConfigModel):
+    # Raw k8s container spec for the dev container (D030); the controller fills in
+    # volumeMounts/env when it composes the pod. Memory limit is validated at startup.
+    main_container: dict[str, Any]
+    capabilities: list[str] = Field(default_factory=list)
+    code_tunnel: CodeTunnelProfile = Field(default_factory=CodeTunnelProfile)
+
+
+class ServicePort(ConfigModel):
+    port: int
+    type: PortType = PortType.other
+
+
+class ServiceConfig(ConfigModel):
+    container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit validated
+    subfolder: str
+    ports: list[ServicePort] = Field(default_factory=list)
+
+
+class PlacementAffinity(ConfigModel):
+    key: str
+    value: str
+
+
+class PlacementToleration(ConfigModel):
+    key: str
+    operator: str = "Equal"
+    value: str | None = None
+    effect: str = "NoSchedule"
+
+
+class PlacementConfig(ConfigModel):
+    # Env pods want the node that has the share AND is high-performance (D050); the keys
+    # are config so repointing the labels repoints placement (no hardcoded node name).
+    node_affinity: list[PlacementAffinity] = Field(default_factory=list)
+    tolerations: list[PlacementToleration] = Field(default_factory=list)
+
+
+class StorageConfig(ConfigModel):
+    # Where the controller mounts the ZFS env-storage share (it owns the env folders +
+    # each metadata.json there).
+    zfs_mount_path: str = "/zfs"
+    # The same dataset's path on the node — env pods hostPath-mount their subfolder from
+    # here (env pods use hostPath subdirs, not a PVC — D050/R9).
+    zfs_host_path: str
+    # The CephFS history sink (controller-only mount — R10).
+    cephfs_mount_path: str = "/cephfs"
+
+
+class GithubConfig(ConfigModel):
+    api_base_url: str = "https://api.github.com"
+
+
+class ImagesConfig(ConfigModel):
+    worker: str  # the worker-app image mapped into each env pod (D055)
+
+
+class ControllerConfig(ConfigModel):
+    """The parsed controller config file."""
+
+    default_profile: str
+    profiles: dict[str, ProfileConfig]
+    services: dict[str, ServiceConfig] = Field(default_factory=dict)
+    secret_catalog: list[str] = Field(default_factory=list)  # catalog key names (ESO)
+    whitelist: list[WhitelistNamespace] = Field(default_factory=list)
+    placement: PlacementConfig = Field(default_factory=PlacementConfig)
+    storage: StorageConfig
+    github: GithubConfig = Field(default_factory=GithubConfig)
+    images: ImagesConfig
+
+    def profile(self, name: str | None) -> ProfileConfig:
+        """Resolve a profile by name, falling back to the default. Raises KeyError for an
+        unknown explicit name (the manifest validator turns this into validation-error)."""
+        key = name or self.default_profile
+        return self.profiles[key]
+
+    def whitelisted(self, namespace: str) -> WhitelistNamespace | None:
+        for entry in self.whitelist:
+            if entry.namespace == namespace:
+                return entry
+        return None
+
+
+def container_memory_limit(container: Mapping[str, Any]) -> str | None:
+    """The ``resources.limits.memory`` of a raw k8s container spec, or None if absent."""
+    limits = (container.get("resources") or {}).get("limits") or {}
+    value = limits.get("memory")
+    return str(value) if value is not None else None
+
+
+def profile_memory_limit(profile: ProfileConfig) -> str:
+    """The dev container's memory limit — the SoT for admission (R7). Presence is
+    guaranteed by the startup assertion, so this never returns None for a loaded config."""
+    limit = container_memory_limit(profile.main_container)
+    assert limit is not None  # enforced by assert_memory_limits at load
+    return limit
+
+
+def assert_memory_limits(config: ControllerConfig) -> None:
+    """Acceptance #3: every profile/service container YAML must set
+    ``resources.limits.memory``; otherwise the controller refuses to start."""
+    missing: list[str] = []
+    for name, profile in config.profiles.items():
+        if container_memory_limit(profile.main_container) is None:
+            missing.append(f"profile {name!r} mainContainer")
+    for name, service in config.services.items():
+        if container_memory_limit(service.container) is None:
+            missing.append(f"service {name!r} container")
+    if missing:
+        raise ConfigError(
+            "container memory limits are mandatory (resources.limits.memory); missing on: "
+            + ", ".join(missing)
+        )
+
+
+def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:
+    """Read + validate the controller config file, enforcing the memory-limit guard."""
+    config_path = Path(path or os.environ.get("KUBECODER_CONFIG", DEFAULT_CONFIG_PATH))
+    try:
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ConfigError(f"controller config not found at {config_path}") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"controller config at {config_path} is not valid YAML: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"controller config at {config_path} must be a YAML mapping")
+    try:
+        config = ControllerConfig.model_validate(raw)
+    except ValidationError as exc:
+        raise ConfigError(f"controller config at {config_path} is invalid:\n{exc}") from exc
+    if config.default_profile not in config.profiles:
+        raise ConfigError(
+            f"defaultProfile {config.default_profile!r} is not defined in profiles"
+        )
+    assert_memory_limits(config)
+    return config
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Operational settings from the pod environment (secret-backed where sensitive)."""
+
+    config_path: Path
+    namespace: str
+    node_name: str | None  # downward API spec.nodeName — the placement node (admission)
+    api_token: str | None  # surface ① bearer (the bot's token)
+    github_token: str | None  # the controller's read-only GitHub token (R5)
+    catalog_secret_name: str  # the ESO-materialised catalog Secret to secretKeyRef from
+    callback_urls: list[str] = field(default_factory=list)  # event fan-out (3c)
+    callback_secret: str | None = None
+
+
+def _split_csv(value: str | None) -> list[str]:
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
+def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
+    environ = os.environ if environ is None else environ
+    return Settings(
+        config_path=Path(environ.get("KUBECODER_CONFIG", DEFAULT_CONFIG_PATH)),
+        namespace=environ.get("KUBECODER_NAMESPACE", "kubecoder-prd"),
+        node_name=environ.get("KUBECODER_NODE_NAME"),
+        api_token=environ.get("KUBECODER_API_TOKEN"),
+        github_token=environ.get("KUBECODER_GITHUB_TOKEN"),
+        catalog_secret_name=environ.get("KUBECODER_CATALOG_SECRET", "kubecoder-secret-catalog"),
+        callback_urls=_split_csv(environ.get("KUBECODER_CALLBACK_URLS")),
+        callback_secret=environ.get("KUBECODER_CALLBACK_SECRET"),
+    )
