@@ -11,9 +11,13 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
 
         stage('Validate (lint + tests)') {
             container('python') {
-                sh 'uv sync --frozen'
-                sh 'uv run ruff check .'
-                sh 'uv run pytest'
+                // --all-packages: the workspace root is package=false, so a plain
+                // `uv sync` installs only the root dev group (pytest/ruff) and NOT the
+                // members or their deps. --no-sync on `uv run` keeps that full env
+                // (a re-sync would prune back to the root env).
+                sh 'uv sync --all-packages --frozen'
+                sh 'uv run --no-sync ruff check .'
+                sh 'uv run --no-sync pytest'
             }
         }
 
