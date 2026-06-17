@@ -21,6 +21,8 @@ def _make_settings(
     tunnel: bool = True,
     github_level: str = "rw",
     home: Path | None = None,
+    vscode_data_dir: Path | None = None,
+    vscode_shared_dir: Path | None = None,
 ) -> WorkerSettings:
     env = WorkerEnvConfig(
         env_id="ns-proj-abc123",
@@ -40,6 +42,8 @@ def _make_settings(
         home=home or Path("/tmp/kubecoder-test-home"),
         work_root=Path("/work"),
         gh_token="gh-token",
+        vscode_data_dir=vscode_data_dir,
+        vscode_shared_dir=vscode_shared_dir,
     )
 
 

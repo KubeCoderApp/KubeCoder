@@ -63,18 +63,40 @@ def create_app(context: WorkerContext) -> FastAPI:
     def claude_code_status() -> ClaudeCodeStatus:
         return context.claude_code.status()
 
-    @app.get(
-        "/capabilities/code-tunnel",
-        response_model=TunnelStatus,
-        dependencies=[Depends(require_token)],
-    )
-    def code_tunnel_status() -> TunnelStatus:
+    def _require_tunnel_enabled() -> None:
         if not context.code_tunnel.enabled:
             raise ProblemException(
                 409,
                 ProblemType.capability_unavailable,
                 "code-tunnel is not enabled for this environment",
             )
+
+    @app.get(
+        "/capabilities/code-tunnel",
+        response_model=TunnelStatus,
+        dependencies=[Depends(require_token)],
+    )
+    def code_tunnel_status() -> TunnelStatus:
+        _require_tunnel_enabled()
         return context.code_tunnel.status()
+
+    @app.post(
+        "/capabilities/code-tunnel/start",
+        response_model=TunnelStatus,
+        dependencies=[Depends(require_token)],
+    )
+    def code_tunnel_start() -> TunnelStatus:
+        _require_tunnel_enabled()
+        return context.code_tunnel.start()
+
+    @app.post(
+        "/capabilities/code-tunnel/stop",
+        status_code=204,
+        dependencies=[Depends(require_token)],
+    )
+    def code_tunnel_stop() -> Response:
+        _require_tunnel_enabled()
+        context.code_tunnel.stop()
+        return Response(status_code=204)
 
     return app

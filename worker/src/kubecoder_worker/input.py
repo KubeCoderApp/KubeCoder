@@ -29,6 +29,10 @@ class WorkerSettings:
     home: Path
     work_root: Path
     gh_token: str | None
+    # code-tunnel (D042): the per-env writable CLI data dir, and the shared persisted
+    # auth dir it seeds from / writes the first login back to.
+    vscode_data_dir: Path | None
+    vscode_shared_dir: Path | None
 
     @property
     def launch_cwd(self) -> Path:
@@ -59,6 +63,9 @@ def load_settings(
     port_raw = environ.get("KUBECODER_CONTROL_PORT")
     control_port = int(port_raw) if port_raw else (env.control_port or DEFAULT_CONTROL_PORT)
 
+    data_dir = environ.get("VSCODE_CLI_DATA_DIR")
+    shared_dir = environ.get("KUBECODER_TUNNEL_AUTH_DIR")
+
     return WorkerSettings(
         env=env,
         control_token=environ.get("KUBECODER_CONTROL_TOKEN"),
@@ -66,4 +73,6 @@ def load_settings(
         home=Path(environ.get("HOME", "/root")),
         work_root=Path(environ.get("KUBECODER_WORK_ROOT", DEFAULT_WORK_ROOT)),
         gh_token=environ.get("GH_TOKEN"),
+        vscode_data_dir=Path(data_dir) if data_dir else None,
+        vscode_shared_dir=Path(shared_dir) if shared_dir else None,
     )
