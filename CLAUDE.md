@@ -79,8 +79,9 @@ notifications to the operator's phone (via Home Assistant's companion-app notifi
 `HA_URL` and `HA_TOKEN` are already projected into the `.llmbox` container, so the
 script works as-is — no setup needed.
 
-- Send a notification when a task took or is expected to take **over 10 minutes**.
-  Notify on completion, or when blocked and needing operator input.
+- **Proactively** send a notification — without being asked — when a task took or is
+  expected to take **over 10 minutes**. Notify on completion of the long job, or when
+  blocked and needing operator input.
 - When the operator says "send me a message", "let me know", or "notify me", they mean
   a push notification via this script.
 
