@@ -18,10 +18,11 @@ AUTH = {"Authorization": "Bearer env-token"}
 def test_parses_device_login_then_active_and_writes_back(
     make_settings: Callable[..., WorkerSettings], tmp_path: Path
 ) -> None:
-    shared = tmp_path / "shared"
+    home = tmp_path / "home"
+    shared = home / ".vscode-cli-shared"  # derived from the shared home (D061)
     data = tmp_path / "data"
     data.mkdir()
-    tunnel = CodeTunnel(make_settings(vscode_data_dir=data, vscode_shared_dir=shared))
+    tunnel = CodeTunnel(make_settings(home=home, vscode_data_dir=data))
 
     tunnel._handle_line(  # noqa: SLF001 — exercising the parse/state core
         "To grant access to the server, please log into "
@@ -48,11 +49,12 @@ def test_parses_device_login_then_active_and_writes_back(
 def test_seed_from_shared_copies_existing_auth(
     make_settings: Callable[..., WorkerSettings], tmp_path: Path
 ) -> None:
-    shared = tmp_path / "shared"
-    shared.mkdir()
+    home = tmp_path / "home"
+    shared = home / ".vscode-cli-shared"  # derived from the shared home (D061)
+    shared.mkdir(parents=True)
     (shared / "token.json").write_text("seed", encoding="utf-8")
     data = tmp_path / "data"
-    tunnel = CodeTunnel(make_settings(vscode_data_dir=data, vscode_shared_dir=shared))
+    tunnel = CodeTunnel(make_settings(home=home, vscode_data_dir=data))
 
     tunnel._seed_from_shared()  # noqa: SLF001
     assert (data / "token.json").read_text(encoding="utf-8") == "seed"

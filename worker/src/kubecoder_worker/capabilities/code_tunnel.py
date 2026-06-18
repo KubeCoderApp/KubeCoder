@@ -1,10 +1,12 @@
-"""The code-tunnel capability (D042) — one shared identity across all envs.
+"""The code-tunnel capability (D042/D061) — one shared identity across all envs.
 
 Wraps the VS Code CLI ``code tunnel --name <env-id> --accept-server-license-terms``. Auth
-is a single device login, ever: the worker runs the CLI against a **per-env writable copy**
-of a **shared persisted CLI data dir** (file-keychain, unencrypted). On start it seeds the
-per-env copy from the shared dir; the first-ever login (``login_required``) is written back
-to the shared dir so every subsequent env starts ``active`` with no prompt.
+is a single device login, ever: the worker runs the CLI against a **per-pod writable copy**
+(``~/.vscode-cli-data``, an emptyDir — the CLI can't share writers) seeded from a **shared
+persisted dir in the env's ZFS home** (``~/.vscode-cli-shared``; file-keychain, unencrypted).
+On start it seeds the per-pod copy from the shared dir; the first-ever login
+(``login_required``) is written back to the shared dir so every subsequent env starts
+``active`` with no prompt. This tiny seed/writeback is the only "syncing" that remains.
 
 The process is long-lived; a reader thread parses its output to drive the state machine.
 The exact stdout patterns (device-code line, tunnel URL line) are verified against the real

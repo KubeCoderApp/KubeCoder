@@ -1,8 +1,9 @@
-"""render-claude-md + launch-claude steps (worker.md R2.4, D041/D049).
+"""render-claude-md + launch-claude steps (worker.md R2.4, D041/D049/D061).
 
 - render: write ``~/.claude/CLAUDE.md`` from the Jinja2 template (D054) and install a
   ``SessionStart`` hook in ``~/.claude/settings.json`` that records the session id to the
-  persisted ``claude/`` folder.
+  **per-env** ``/work/.kubecoder`` folder (the home is shared now, so the resume id must be
+  per-env — D061).
 - launch: start Claude in tmux from ``cwd`` with ``--dangerously-skip-permissions``;
   resume the recorded session id if present, else a fresh session — no ``--continue``
   (D049). Launched via a login shell so PATH/env match the operator's attach session
@@ -17,29 +18,36 @@ import os
 import shlex
 from pathlib import Path
 
-from ..claude_auth import seed_credentials
 from ..claude_md import ClaudeMdContext, render_claude_md
 from ..input import WorkerSettings
-from ..session import TMUX_SESSION, read_session_record, tmux_session_alive
+from ..session import (
+    TMUX_SESSION,
+    read_session_record,
+    session_record_path,
+    tmux_session_alive,
+)
 from ._run import run
 
 logger = logging.getLogger(__name__)
 
-# Records the current session id on every startup/resume so the worker can --resume it
-# after a pod restart (D041). resumedFrom is set only when Claude actually resumed.
-HOOK_SCRIPT = """#!/bin/sh
+
+def _hook_script(record_path: Path) -> str:
+    """The SessionStart hook: records the current session id to ``record_path`` on every
+    startup/resume so the worker can ``--resume`` it after a pod restart (D041).
+    ``resumedFrom`` is set only when Claude actually resumed."""
+    return f"""#!/bin/sh
 set -eu
-RECORD="$HOME/.claude/kubecoder/session.json"
+RECORD="{record_path}"
 mkdir -p "$(dirname "$RECORD")"
 input="$(cat)"
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-printf '%s' "$input" | jq --arg ts "$ts" '{
+printf '%s' "$input" | jq --arg ts "$ts" '{{
   sessionId: .session_id,
   resumedFrom: (if .source == "resume" then .session_id else null end),
   cwd: .cwd,
   source: .source,
   lastActivityAt: $ts
-}' > "$RECORD.tmp" && mv "$RECORD.tmp" "$RECORD"
+}}' > "$RECORD.tmp" && mv "$RECORD.tmp" "$RECORD"
 """
 
 
@@ -77,15 +85,19 @@ def _write_claude_settings(settings_path: Path, hook_path: Path) -> None:
 
 
 def seed_launcher_config(settings: WorkerSettings) -> None:
-    """Pre-seed ``~/.claude.json`` so Claude launches fully unattended (D041).
+    """Merge the unattended-launch flags into ``~/.claude.json`` so Claude launches fully
+    unattended (D041), **preserving** the operator's MCP config + every existing entry (D061).
 
-    Claude's first run otherwise blocks on interactive prompts that
-    ``--dangerously-skip-permissions`` does not cover: the theme/onboarding picker, the
-    per-folder trust dialog, and the bypass-permissions warning. We mark them done:
-    ``hasCompletedOnboarding`` + a ``theme`` (onboarding), ``numStartups >= 1`` (the
-    bypass warning is first-run-only), and ``projects[cwd].hasTrustDialogAccepted``
-    (folder trust). ``~/.claude.json`` lives in ``$HOME`` (ephemeral, not the persisted
-    ``~/.claude``), so this runs on every startup.
+    ``~/.claude.json`` now lives in the shared, persistent ZFS home and is where the operator
+    configures MCP servers (the system does not manage MCPs). So this is a **per-start merge**,
+    never an overwrite: read the file, set only the keys Claude's first run blocks on, write it
+    back. Claude otherwise blocks on prompts that ``--dangerously-skip-permissions`` does not
+    cover: the theme/onboarding picker, the per-folder trust dialog, and the bypass-permissions
+    warning. We mark them done: ``hasCompletedOnboarding`` + a ``theme`` (onboarding),
+    ``numStartups >= 1`` (the bypass warning is first-run-only), and
+    ``projects[cwd].hasTrustDialogAccepted`` (folder trust for this env's cwd). Running it on
+    every start re-asserts this env's trust entry without disturbing other envs' entries or the
+    MCP config in the shared file.
     """
 
     path = settings.home / ".claude.json"
@@ -115,7 +127,8 @@ def seed_launcher_config(settings: WorkerSettings) -> None:
 
 def render_and_install_claude(settings: WorkerSettings) -> None:
     seed_launcher_config(settings)
-    seed_credentials(settings)  # shared claude.ai OAuth identity (synced back by the watcher)
+    # No credential seeding (D061): the shared claude.ai credential already lives in the
+    # shared home at ~/.claude/.credentials.json (operator-seeded; Claude refreshes in place).
 
     claude_dir = settings.home / ".claude"
     (claude_dir / "kubecoder").mkdir(parents=True, exist_ok=True)
@@ -125,7 +138,7 @@ def render_and_install_claude(settings: WorkerSettings) -> None:
     )
 
     hook_path = claude_dir / "kubecoder" / "record_session.sh"
-    hook_path.write_text(HOOK_SCRIPT, encoding="utf-8")
+    hook_path.write_text(_hook_script(session_record_path(settings)), encoding="utf-8")
     hook_path.chmod(0o755)
 
     _write_claude_settings(claude_dir / "settings.json", hook_path)

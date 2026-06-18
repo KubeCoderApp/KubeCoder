@@ -10,7 +10,6 @@ import threading
 import uvicorn
 
 from .app import create_app
-from .claude_auth import CredentialSync
 from .context import build_context
 from .input import load_settings
 from .setup import build_steps
@@ -42,8 +41,8 @@ def main() -> None:
     # Keep the ZFS status file current for the controller's archival reconcile (D034).
     StatusWriter(context).start()
 
-    # Keep the shared claude.ai identity fresh: sync token refreshes back to the store.
-    CredentialSync(settings).start()
+    # No credential sync (D061): the one shared claude.ai credential lives directly in the
+    # shared ZFS home (~/.claude/.credentials.json) and Claude refreshes it in place.
 
     logger.info("worker serving env %s on :%d", settings.env.env_id, settings.control_port)
     uvicorn.run(app, host="0.0.0.0", port=settings.control_port)

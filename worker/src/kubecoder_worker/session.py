@@ -1,9 +1,11 @@
-"""Shared helpers for Claude's tmux session + the SessionStart record (D041).
+"""Shared helpers for Claude's tmux session + the SessionStart record (D041/D061).
 
 The ``SessionStart`` hook records the current session id to a JSON file under the
-persisted ``~/.claude``; both the launch/resume logic (``setup/claude.py``) and the
-status reporter (``capabilities/claude_code.py``) read it. Centralised here so the
-record path + tmux session name have one definition.
+**per-env** ``/work/.kubecoder``; both the launch/resume logic (``setup/claude.py``) and
+the status reporter (``capabilities/claude_code.py``) read it. It lives under ``/work``
+(not ``~/.claude``) because the home is shared across all env pods now — two envs would
+otherwise clobber each other's resume id. Centralised here so the record path + tmux
+session name have one definition.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ TMUX_SESSION = "claude"
 
 
 def session_record_path(settings: WorkerSettings) -> Path:
-    return settings.home / ".claude" / "kubecoder" / "session.json"
+    return settings.work_root / ".kubecoder" / "session.json"
 
 
 def read_session_record(settings: WorkerSettings) -> dict[str, object]:

@@ -17,6 +17,9 @@ from kubecoder_contracts import WorkerEnvConfig
 DEFAULT_ENV_JSON = "/etc/kubecoder/env.json"
 DEFAULT_WORK_ROOT = "/work"
 DEFAULT_CONTROL_PORT = 9000
+# The tunnel's durable login lives here inside the shared home; the per-pod ~/.vscode-cli-data
+# overlay seeds from / writes back to it (D061).
+VSCODE_SHARED_DIRNAME = ".vscode-cli-shared"
 
 
 @dataclass(frozen=True)
@@ -29,19 +32,26 @@ class WorkerSettings:
     home: Path
     work_root: Path
     gh_token: str | None
-    # code-tunnel (D042): the per-env writable CLI data dir, and the shared persisted
-    # auth dir it seeds from / writes the first login back to.
+    # code-tunnel (D042/D061): the per-pod writable CLI data dir. The shared persisted auth
+    # it seeds from / writes the first login back to is derived from the shared home (it is
+    # not a separate mount any more — see ``vscode_shared_dir``).
     vscode_data_dir: Path | None
-    vscode_shared_dir: Path | None
     # the status file the controller reads for archival reconcile (D034)
     status_file: Path
-    # shared canonical claude.ai OAuth credential (seeded in, refreshes synced back)
-    claude_auth_file: Path | None
 
     @property
     def launch_cwd(self) -> Path:
         """Absolute working dir Claude launches from (``/work/<cwd>``)."""
         return self.work_root / self.env.cwd
+
+    @property
+    def vscode_shared_dir(self) -> Path:
+        """The tunnel's shared, persisted auth dir inside the shared ZFS home (D061).
+
+        ``~/.vscode-cli-data`` itself is a per-pod overlay (the tunnel can't share writers),
+        so the durable GitHub login lives alongside it in the home and seeds the per-pod copy.
+        The operator does the one-time ``code tunnel`` device login into this dir."""
+        return self.home / VSCODE_SHARED_DIRNAME
 
     @property
     def tunnel_enabled(self) -> bool:
@@ -68,14 +78,13 @@ def load_settings(
     control_port = int(port_raw) if port_raw else (env.control_port or DEFAULT_CONTROL_PORT)
 
     data_dir = environ.get("VSCODE_CLI_DATA_DIR")
-    shared_dir = environ.get("KUBECODER_TUNNEL_AUTH_DIR")
-    claude_auth = environ.get("KUBECODER_CLAUDE_AUTH_FILE")
     home = Path(environ.get("HOME", "/root"))
+    work_root = Path(environ.get("KUBECODER_WORK_ROOT", DEFAULT_WORK_ROOT))
     status_file_env = environ.get("KUBECODER_STATUS_FILE")
     status_file = (
         Path(status_file_env)
         if status_file_env
-        else home / ".claude" / "kubecoder" / "status.json"
+        else work_root / ".kubecoder" / "worker-status.json"
     )
 
     return WorkerSettings(
@@ -83,10 +92,8 @@ def load_settings(
         control_token=environ.get("KUBECODER_CONTROL_TOKEN"),
         control_port=control_port,
         home=home,
-        work_root=Path(environ.get("KUBECODER_WORK_ROOT", DEFAULT_WORK_ROOT)),
+        work_root=work_root,
         gh_token=environ.get("GH_TOKEN"),
         vscode_data_dir=Path(data_dir) if data_dir else None,
-        vscode_shared_dir=Path(shared_dir) if shared_dir else None,
         status_file=status_file,
-        claude_auth_file=Path(claude_auth) if claude_auth else None,
     )
