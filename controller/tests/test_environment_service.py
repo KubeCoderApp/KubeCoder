@@ -157,11 +157,11 @@ def test_create_drops_default_manifest_and_applies_objects(tmp_path: Path) -> No
     assert git.clones[0][0] == "https://github.com/pvginkel/DesignAssistant.git"
     checkout = h.meta.env_dir(env_id) / "work" / "DesignAssistant"
     assert (checkout / ".kubecoder" / "config.yaml").is_file()
-    # all four per-env objects applied
+    # config map + control secret + pod applied; no Service (default manifest has no ports)
     assert f"{env_id}-env" in h.core.config_maps
     assert f"{env_id}-control" in h.core.secrets
-    assert env_id in h.core.services_named
     assert env_id in h.core.pods_named
+    assert env_id not in h.core.services_named  # port-less env → no LoadBalancer Service
     # best-effort provisioning event
     assert EventType.provisioning in h.types()
 
@@ -186,6 +186,8 @@ def test_create_clones_extra_repos_and_makes_service_subfolders(tmp_path: Path) 
     # service subfolders created
     assert (env_dir / "postgres").is_dir()
     assert (env_dir / "minio").is_dir()
+    # this manifest exposes minio:9000 → a Service IS created
+    assert env.env_id in h.core.services_named
 
 
 def test_create_records_error_on_invalid_manifest(tmp_path: Path) -> None:

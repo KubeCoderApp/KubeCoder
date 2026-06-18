@@ -73,7 +73,10 @@ _SHARED_HOME_STAGE = "/shared-home"
 class ComposedEnv:
     config_map: dict[str, Any]
     secret: dict[str, Any]
-    service: dict[str, Any]
+    # None when the env exposes no ports — a LoadBalancer Service with no ``spec.ports`` is
+    # invalid, and a port-less env (e.g. a bare claude-dev env reached only via the tunnel)
+    # has nothing to front. A later manifest that adds ports gets a Service on the next bring-up.
+    service: dict[str, Any] | None
     pod: dict[str, Any]
 
 
@@ -146,13 +149,15 @@ class PodComposer:
 
     # --- env-tier LoadBalancer Service -------------------------------------------------
 
-    def _service(self, env_id: str, manifest: Manifest) -> dict[str, Any]:
+    def _service(self, env_id: str, manifest: Manifest) -> dict[str, Any] | None:
         ports: list[dict[str, Any]] = [
             {"name": p.name, "port": p.port, "targetPort": p.port} for p in manifest.ports
         ]
         for name, expose in _normalized_services(manifest):
             for port in expose:
                 ports.append({"name": f"{name}-{port}", "port": port, "targetPort": port})
+        if not ports:
+            return None  # nothing to expose → no Service (a port-less LoadBalancer is invalid)
         meta = self._meta(naming.service_name(env_id), env_id)
         meta["annotations"] = {"dns.webathome.org/hostname": naming.dns_name(env_id)}
         return {

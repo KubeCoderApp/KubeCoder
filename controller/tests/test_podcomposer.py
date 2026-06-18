@@ -158,6 +158,17 @@ def test_no_seed_repo_init() -> None:
     assert "seed-repo" not in {c["name"] for c in pod["spec"]["initContainers"]}
 
 
+def test_no_ports_yields_no_service() -> None:
+    # A bare env (default manifest: no app ports, no exposed service ports) gets no Service —
+    # a LoadBalancer with an empty spec.ports is rejected by the API server.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    manifest = Manifest.model_validate({"cwd": "Animals", "capabilities": {"github": "rw"}})
+    composed = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog").compose(
+        ENV_ID, "pvginkel/Animals", manifest, "tok"
+    )
+    assert composed.service is None
+
+
 def test_github_none_omits_gh_token() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": {"github": "none"}})
