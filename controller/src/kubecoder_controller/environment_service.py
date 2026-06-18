@@ -178,6 +178,10 @@ class EnvironmentService:
             for extra in manifest.repos:
                 self._git.clone_if_absent(extra.url, work_root / extra.path, ref=extra.ref)
 
+            # The controller (root) created /work + cloned as root; the env pod runs as the
+            # home uid and must write under /work, so hand the work tree to it (D056/D061).
+            self._storage.chown_env_work(env_id)
+
             control_token = secrets.token_urlsafe(CONTROL_TOKEN_BYTES)
             composed = self._composer.compose(env_id, repo, manifest, control_token)
             self._k8s.apply_config_map(composed.config_map)

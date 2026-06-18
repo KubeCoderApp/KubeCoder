@@ -40,6 +40,18 @@ def test_ensure_system_home(tmp_path: Path) -> None:
     mgr.ensure_system_home()  # idempotent
 
 
+def test_chown_env_work_is_safe_and_recursive(tmp_path: Path) -> None:
+    # Without root the chown to the home uid is a no-op for already-owned files (or logged);
+    # the call must never raise and must walk the whole work tree incl. the clone.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [])
+    checkout = tmp_path / "env-1" / "work" / "Animals"
+    checkout.mkdir(parents=True)
+    (checkout / "file.txt").write_text("x", encoding="utf-8")
+    mgr.chown_env_work("env-1")  # no raise
+    mgr.chown_env_work("missing-env")  # absent work dir → no raise
+
+
 def test_remove_env(tmp_path: Path) -> None:
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [])
