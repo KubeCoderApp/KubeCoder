@@ -74,3 +74,11 @@ class GitClient:
         self._run(["git", "-C", str(dest), "remote", "set-url", "origin", url])
         logger.info("cloned %s into %s", url, dest)
         return True
+
+    def checkout(self, dest: Path, ref: str) -> None:
+        """Switch an existing clone to ``ref`` (no fetch/pull — D045). Used to follow a
+        default-branch *redirection* manifest (``ref:``) to the repo's real working branch:
+        the full clone already fetched every branch's objects, so this needs no network/token.
+        Idempotent — ``git checkout`` of the current branch is a no-op."""
+        self._run(["git", "-C", str(dest), "checkout", ref])
+        logger.info("checked out %s in %s", ref, dest)

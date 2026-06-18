@@ -168,11 +168,24 @@ class EnvironmentService:
 
             work_root = self._storage.work_dir(env_id)
             primary_dest = repo_checkout_dir(work_root, repo)
-            self._git.clone_if_absent(github_repo_url(repo), primary_dest)
+            cloned = self._git.clone_if_absent(github_repo_url(repo), primary_dest)
 
             manifest = ensure_manifest(
                 manifest_path(primary_dest), repo, self._config.default_manifest
             )
+            # The default branch may carry only a redirection (`ref: <branch>`): on a *fresh*
+            # clone, switch to that branch and re-read the real manifest from it (D027). Only on
+            # a fresh clone — a re-bring-up leaves the operator's in-flight checkout alone (D045).
+            if cloned and manifest.ref:
+                self._git.checkout(primary_dest, manifest.ref)
+                manifest = ensure_manifest(
+                    manifest_path(primary_dest), repo, self._config.default_manifest
+                )
+            # cwd is optional in the manifest (a redirection file omits it); default it to the
+            # repo's own directory name — where Claude launches in the common case (D041).
+            if manifest.cwd is None:
+                manifest = manifest.model_copy(update={"cwd": repo.split("/")[-1]})
+
             self._storage.ensure_env(env_id, self._service_subfolders(manifest))
 
             for extra in manifest.repos:

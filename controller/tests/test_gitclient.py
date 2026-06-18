@@ -66,6 +66,14 @@ def test_present_checkout_is_never_pulled(tmp_path: Path) -> None:
     assert rec.cmds == []  # D045: an existing checkout is left untouched
 
 
+def test_checkout_switches_branch_without_fetch(tmp_path: Path) -> None:
+    rec = Recorder()
+    dest = tmp_path / "DesignAssistant"
+    GitClient("tok", run=rec).checkout(dest, "develop")
+    # a plain local checkout — no fetch/pull, no token (objects already fetched by the clone)
+    assert rec.cmds == [["git", "-C", str(dest), "checkout", "develop"]]
+
+
 def test_run_failure_propagates(tmp_path: Path) -> None:
     def boom(_cmd: list[str]) -> None:
         raise RuntimeError("git exploded")

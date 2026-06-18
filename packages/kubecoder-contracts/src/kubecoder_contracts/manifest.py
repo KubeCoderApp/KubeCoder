@@ -52,7 +52,10 @@ class Manifest(ManifestBase):
     profile: str | None = None  # else the controller's default profile
     ref: str | None = None  # branch to check out (the repo declares it — D027)
     repos: list[ExtraRepo] = Field(default_factory=list)  # extra repos besides this one
-    cwd: str  # relative to /work; where Claude launches & picks up its CLAUDE.md (D041)
+    # Relative to /work; where Claude launches & picks up its CLAUDE.md (D041). Optional so a
+    # default-branch *redirection* manifest can be just `ref: <branch>`; the controller defaults
+    # it to the repo's own directory name when absent.
+    cwd: str | None = None
     capabilities: ManifestCapabilities = Field(default_factory=ManifestCapabilities)
     services: list[str | ServiceSelector] = Field(default_factory=list)
     secrets: dict[str, str] = Field(default_factory=dict)  # ENV_VAR_NAME -> catalog name

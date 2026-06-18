@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -42,12 +43,31 @@ class FakeEmitter:
         self.events.append(envelope)
 
 
-class WritingGit:
-    """Records clones; optionally writes a manifest into the primary checkout / fails."""
+def _write_manifest(dest: Any, manifest: Any) -> None:
+    path = Path(dest) / ".kubecoder" / "config.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = manifest if isinstance(manifest, str) else yaml.safe_dump(manifest)
+    path.write_text(content, encoding="utf-8")
 
-    def __init__(self, primary_manifest: Any = None, *, fail: bool = False) -> None:
+
+class WritingGit:
+    """Records clones; optionally writes a manifest into the primary checkout / fails.
+
+    ``checkout_manifest`` simulates a default-branch redirection: the first clone writes the
+    (terse) ``primary_manifest``, and a subsequent ``checkout`` rewrites the file with the
+    full manifest the target branch carries."""
+
+    def __init__(
+        self,
+        primary_manifest: Any = None,
+        *,
+        fail: bool = False,
+        checkout_manifest: Any = None,
+    ) -> None:
         self.clones: list[tuple[str, str, str | None]] = []
+        self.checkouts: list[tuple[str, str]] = []
         self._manifest = primary_manifest
+        self._checkout_manifest = checkout_manifest
         self._fail = fail
         self._first = True
 
@@ -56,16 +76,14 @@ class WritingGit:
         if self._fail:
             raise GitError("clone exploded")
         if self._first and self._manifest is not None:
-            path = Path(dest) / ".kubecoder" / "config.yaml"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            content = (
-                self._manifest
-                if isinstance(self._manifest, str)
-                else yaml.safe_dump(self._manifest)
-            )
-            path.write_text(content, encoding="utf-8")
+            _write_manifest(dest, self._manifest)
         self._first = False
         return True
+
+    def checkout(self, dest: Any, ref: str) -> None:
+        self.checkouts.append((str(dest), ref))
+        if self._checkout_manifest is not None:
+            _write_manifest(dest, self._checkout_manifest)
 
 
 class Harness:
@@ -188,6 +206,43 @@ def test_create_clones_extra_repos_and_makes_service_subfolders(tmp_path: Path) 
     assert (env_dir / "minio").is_dir()
     # this manifest exposes minio:9000 → a Service IS created
     assert env.env_id in h.core.services_named
+
+
+def test_create_follows_ref_redirection_and_rereads_manifest(tmp_path: Path) -> None:
+    # The default branch carries only `ref: develop`; the real manifest (with a service) lives
+    # on develop. The controller clones the default branch, checks out develop, and re-reads.
+    git = WritingGit(
+        {"ref": "develop"},
+        checkout_manifest={"ref": "develop", "cwd": "DesignAssistant", "services": ["postgres"]},
+    )
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_dir = h.meta.env_dir(env.env_id)
+    primary = str(env_dir / "work" / "DesignAssistant")
+
+    # primary repo cloned off the DEFAULT branch (no ref), then a checkout to develop
+    assert git.clones[0] == ("https://github.com/pvginkel/DesignAssistant.git", primary, None)
+    assert git.checkouts == [(primary, "develop")]
+    # develop's full manifest took effect: a re-read after bring-up shows the redirected ref +
+    # the postgres service it declares (and its subfolder on disk)
+    assert (env_dir / "postgres").is_dir()
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None
+    assert refreshed.ref == "develop"
+    assert "postgres" in [s.name for s in refreshed.services]
+
+
+def test_create_defaults_cwd_to_repo_dir_when_manifest_omits_it(tmp_path: Path) -> None:
+    # A manifest may omit cwd (it is optional); the controller defaults it to the repo's dir.
+    git = WritingGit({"capabilities": {"github": "rw"}})  # no cwd, no ref
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+
+    assert git.checkouts == []  # no ref → no branch switch
+    env_json = json.loads(h.core.config_maps[f"{env.env_id}-env"]["data"]["env.json"])
+    assert env_json["cwd"] == "DesignAssistant"
 
 
 def test_create_records_error_on_invalid_manifest(tmp_path: Path) -> None:

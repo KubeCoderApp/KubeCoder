@@ -290,10 +290,14 @@ class RecordingGit:
 
     def __init__(self) -> None:
         self.clones: list[tuple[str, str, str | None]] = []
+        self.checkouts: list[tuple[str, str]] = []
 
     def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
         self.clones.append((url, str(dest), ref))
         return True
+
+    def checkout(self, dest: Any, ref: str) -> None:
+        self.checkouts.append((str(dest), ref))
 
 
 def storage_aligned_config(config: ControllerConfig, root: Path) -> ControllerConfig:
