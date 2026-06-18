@@ -11,14 +11,25 @@ node it runs on is provisioned in `/work/Ansible`.
 
 ## Read first
 
-1. [`HANDOVER.md`](HANDOVER.md) — current state, the node as-built, the **taint
-   contract**, and the recommended next steps.
+1. **Handovers + transient docs live in
+   [`/work/KubeCoderSpecs/handovers/`](../KubeCoderSpecs/handovers/)** — current state, the
+   node as-built, the **taint contract**, and the recommended next steps. Read the most recent
+   one first (run the storage-rework handover *before* the Phase-3B create-flow handover); the
+   original node→apps handover is `HANDOVER.md` there.
 2. [`/work/KubeCoderSpecs`](../KubeCoderSpecs) — the **source of truth**: `README.md`
    (overview + MVP cut), `slices/*.md` (requirements + acceptance per slice — *not*
    build plans), `api/*.md` (the three API contracts), `decisions.md` (read before
    overruling anything).
 
 The slices state requirements; turning them into technical design + code is the job.
+
+## Transient documents live in KubeCoderSpecs
+
+**ALL transient working documents — handovers, rework notes, scratch plans, anything that
+isn't code or a permanent spec — go in
+[`/work/KubeCoderSpecs/handovers/`](../KubeCoderSpecs/handovers/)**, not in this app repo.
+Keep `/work/KubeCoder` to code plus its own `README.md` / `CLAUDE.md`. The permanent specs
+(slices, api, decisions) stay where they already are under `KubeCoderSpecs`.
 
 ## Commit early and often
 
@@ -48,7 +59,8 @@ The node KubeCoder runs on (`srvk8s4`) carries a `NoSchedule` taint
 carry a matching toleration**, and placement comes from the `static-zfs-pv` share's
 node-affinity (the chart's storage anchor — D034/D039), not a hand-written
 `nodeSelector`. The **bot is unpinned** — no affinity, no toleration. Full detail and
-the exact toleration snippet are in [`HANDOVER.md`](HANDOVER.md).
+the exact toleration snippet are in
+[`../KubeCoderSpecs/handovers/HANDOVER.md`](../KubeCoderSpecs/handovers/HANDOVER.md).
 
 ## The operator runs the cluster — not Claude
 
