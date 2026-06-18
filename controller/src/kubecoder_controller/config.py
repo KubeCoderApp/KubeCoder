@@ -33,7 +33,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.alias_generators import to_camel
 
-from kubecoder_contracts import PortType
+from kubecoder_contracts import GithubLevel, PortType
 
 DEFAULT_CONFIG_PATH = "/etc/kubecoder/controller.yaml"
 
@@ -124,6 +124,14 @@ class ImagesConfig(ConfigModel):
     worker: str  # the worker-app image mapped into each env pod (D055)
 
 
+class DefaultManifestConfig(ConfigModel):
+    # When a repo has no `.kubecoder/config.yaml`, the controller drops a default one in so
+    # any whitelisted repo onboards without authoring a manifest first (no more 422 no-config).
+    # `cwd` is always the repo's directory name; these knobs fill the rest.
+    github: GithubLevel = GithubLevel.rw  # trust level for the auto-onboarded env
+    profile: str | None = None  # else the controller's defaultProfile
+
+
 class NodeConfig(ConfigModel):
     # The admission gate's hard cap: how many environments may run on this node. A count
     # cap (not memory) is the gate because the node is ballooned — its reported allocatable
@@ -145,6 +153,7 @@ class ControllerConfig(ConfigModel):
     github: GithubConfig = Field(default_factory=GithubConfig)
     images: ImagesConfig
     nodes: dict[str, NodeConfig] = Field(default_factory=dict)  # node-name -> admission cap
+    default_manifest: DefaultManifestConfig = Field(default_factory=DefaultManifestConfig)
 
     def profile(self, name: str | None) -> ProfileConfig:
         """Resolve a profile by name, falling back to the default. Raises KeyError for an

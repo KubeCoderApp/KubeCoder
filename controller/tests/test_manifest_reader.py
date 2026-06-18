@@ -5,9 +5,12 @@ from pathlib import Path
 import pytest
 import yaml
 
+from kubecoder_controller.config import DefaultManifestConfig
 from kubecoder_controller.manifest_reader import (
     ManifestInvalid,
     ManifestNotFound,
+    build_default_manifest,
+    ensure_manifest,
     manifest_path,
     read_manifest,
     repo_checkout_dir,
@@ -53,3 +56,35 @@ def test_non_mapping_manifest_raises_invalid(tmp_path: Path) -> None:
     path.write_text("- just\n- a\n- list\n", encoding="utf-8")
     with pytest.raises(ManifestInvalid):
         read_manifest(path)
+
+
+def test_build_default_manifest() -> None:
+    m = build_default_manifest("pvginkel/DesignAssistant", DefaultManifestConfig(github="rw"))
+    assert m.cwd == "DesignAssistant"  # the repo's directory name
+    assert m.capabilities.github == "rw"
+    assert m.profile is None  # falls back to the controller default profile
+
+
+def test_ensure_manifest_drops_default_when_missing(tmp_path: Path) -> None:
+    path = tmp_path / ".kubecoder" / "config.yaml"
+    manifest = ensure_manifest(path, "pvginkel/DesignAssistant", DefaultManifestConfig(github="ro"))
+    assert manifest.cwd == "DesignAssistant"
+    assert manifest.capabilities.github == "ro"
+    # the default was written to disk and round-trips through read_manifest
+    assert path.is_file()
+    assert read_manifest(path).cwd == "DesignAssistant"
+
+
+def test_ensure_manifest_reads_existing(tmp_path: Path) -> None:
+    path = tmp_path / ".kubecoder" / "config.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(yaml.safe_dump(SAMPLE_MANIFEST), encoding="utf-8")
+    manifest = ensure_manifest(path, "pvginkel/DesignAssistant", DefaultManifestConfig())
+    assert manifest.ref == "develop"  # the real manifest, not a default
+
+
+def test_ensure_manifest_invalid_still_raises(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"profile": "x", "bogus": 1}), encoding="utf-8")
+    with pytest.raises(ManifestInvalid):
+        ensure_manifest(path, "pvginkel/DA", DefaultManifestConfig())

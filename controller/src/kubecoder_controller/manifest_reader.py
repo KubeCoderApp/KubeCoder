@@ -15,7 +15,9 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
-from kubecoder_contracts import Manifest
+from kubecoder_contracts import Manifest, ManifestCapabilities
+
+from .config import DefaultManifestConfig
 
 MANIFEST_RELPATH = Path(".kubecoder/config.yaml")
 
@@ -66,3 +68,27 @@ def read_manifest(path: Path) -> Manifest:
                 for e in exc.errors()
             ],
         ) from exc
+
+
+def build_default_manifest(repo: str, default: DefaultManifestConfig) -> Manifest:
+    """A sensible default manifest for a repo with no ``.kubecoder/config.yaml``: launch in
+    the repo's own directory, the configured trust level + profile, nothing else."""
+    return Manifest(
+        profile=default.profile,
+        cwd=repo.split("/")[-1],
+        capabilities=ManifestCapabilities(github=default.github),
+    )
+
+
+def ensure_manifest(path: Path, repo: str, default: DefaultManifestConfig) -> Manifest:
+    """Read the on-disk manifest, or — when absent — **drop a default one in** and return it
+    (option 3: onboarding without a hand-authored manifest; no more 422 no-config). A present
+    but malformed manifest still raises :class:`ManifestInvalid` (→ 422 validation-error)."""
+    if path.is_file():
+        return read_manifest(path)
+    manifest = build_default_manifest(repo, default)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # mode="json" so enums (github level, port types) serialise to plain strings for YAML.
+    dumped = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
+    path.write_text(yaml.safe_dump(dumped, sort_keys=False), encoding="utf-8")
+    return manifest
