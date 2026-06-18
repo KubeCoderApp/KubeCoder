@@ -1,10 +1,12 @@
 """FastAPI application for the bot.
 
 The bot's only inbound HTTP surface is the surface-② callback sink (``POST /callbacks``);
-Telegram is reached *outbound* via long-polling (see :mod:`kubecoder_bot.poller`). Health
-probes are unauthenticated. On startup the lifespan registers the command menu, reconciles
-from the controller (D024), and starts the poll loop — but only when a bot token is
-configured, so tests and a token-less boot stay fully offline.
+Telegram is reached *outbound* via PTB long-polling, driven from this lifespan. Health
+probes are unauthenticated. On startup, when a bot token is configured, the lifespan
+initialises the PTB Application, registers the command menu, reconciles from the controller
+(D024), and starts polling; on shutdown it stops the updater, the application, and the
+clients in order. A token-less boot skips all of that so tests and a no-token deploy start
+fully offline.
 """
 
 from __future__ import annotations
@@ -16,11 +18,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 from pydantic import ValidationError
+from telegram import BotCommand
 
 from kubecoder_contracts import EventEnvelope
 
-from .context import BotContext
-from .dispatcher import BOT_COMMANDS
+from .context import BotContext, reconcile
+from .handlers import BOT_COMMANDS
 
 logger = logging.getLogger(__name__)
 
@@ -34,23 +37,39 @@ def _valid_secret(authorization: str | None, expected: str | None) -> bool:
     return secrets.compare_digest(token, expected)
 
 
+def _polling(context: BotContext) -> bool:
+    app = context.application
+    return app is not None and app.updater is not None and app.updater.running
+
+
 def create_app(context: BotContext) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        if context.settings.bot_token:
+        application = context.application
+        if application is not None:
+            await application.initialize()
             try:
-                await context.telegram.set_my_commands(BOT_COMMANDS)
+                await application.bot.set_my_commands(
+                    [BotCommand(cmd, desc) for cmd, desc in BOT_COMMANDS]
+                )
             except Exception:  # noqa: BLE001 — cosmetic; don't block startup on it
                 logger.warning("setMyCommands failed", exc_info=True)
-            await context.dispatcher.reconcile()
-            context.start_poller()
-            logger.info("bot started; long-polling Telegram for updates")
+            if context.enable_polling:
+                await reconcile(context.controller)
+                await application.start()
+                await application.updater.start_polling()
+                logger.info("bot started; long-polling Telegram for updates")
         else:
             logger.warning("KUBECODER_BOT_TOKEN unset; Telegram polling disabled")
         try:
             yield
         finally:
-            await context.stop_poller()
+            if application is not None:
+                if application.updater is not None and application.updater.running:
+                    await application.updater.stop()
+                if application.running:
+                    await application.stop()
+                await application.shutdown()
             await context.aclose()
 
     app = FastAPI(title="KubeCoder bot", lifespan=lifespan)
@@ -61,11 +80,11 @@ def create_app(context: BotContext) -> FastAPI:
 
     @app.get("/readyz")
     def readyz(response: Response) -> dict[str, object]:
-        # Ready unless the bot is meant to be polling but its loop has died.
-        polling_ok = (not context.settings.bot_token) or context.poller_alive()
+        # Ready unless the bot is meant to be polling but its updater has died.
+        polling_ok = (not context.enable_polling) or _polling(context)
         if not polling_ok:
             response.status_code = 503
-        return {"status": "ok" if polling_ok else "not-ready", "polling": context.poller_alive()}
+        return {"status": "ok" if polling_ok else "not-ready", "polling": _polling(context)}
 
     @app.post("/callbacks")
     async def callbacks(
@@ -85,7 +104,8 @@ def create_app(context: BotContext) -> FastAPI:
             return {"status": "duplicate"}
         # Ack fast; render to Telegram after the response so a slow Telegram call never
         # makes the controller think delivery failed and retry (surface ② sink contract).
-        background.add_task(context.dispatcher.handle_event, envelope)
+        if context.events is not None:
+            background.add_task(context.events.handle_event, envelope)
         return {"status": "accepted"}
 
     return app

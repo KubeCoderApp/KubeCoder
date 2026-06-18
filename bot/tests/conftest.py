@@ -1,21 +1,45 @@
 """Shared fixtures + fakes for the bot tests.
 
-The bot is a pure adapter, so its tests need no network: a fake Telegram client records
-the messages/edits/answers the dispatcher emits, and a fake controller client returns
-canned wire-contract objects (or raises :class:`ControllerError`) so refusal rendering and
-the lifecycle flows are exercised without a controller.
+The Telegram boundary is exercised **in-process** (PTB's recommended test style): a real
+:class:`~telegram.Update` is driven through the real handler pipeline
+(``application.process_update``) and we assert on the outbound API payloads captured at the
+transport layer by :class:`RecordingRequest`. Only the network is stubbed — the handler
+routing, auth gate, and conversation state all run for real.
+
+The controller boundary stays a hand-rolled :class:`FakeController` (surface ① is a
+boundary we own and spec; its request shaping is contract-tested separately in
+``test_controller_client``). That is **not** the kind of mock we removed — it stands in for
+a controller without dragging in its k8s deps.
 """
 
 from __future__ import annotations
 
+import asyncio
+import itertools
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from telegram import (
+    CallbackQuery,
+    Chat,
+    Message,
+    MessageEntity,
+    Update,
+    User,
+)
+from telegram.ext import Application
+from telegram.request import BaseRequest, RequestData
 
 from kubecoder_bot.config import Settings
+from kubecoder_bot.context import BotContext, build_application
 from kubecoder_bot.controller_client import ControllerError
-from kubecoder_bot.telegram import Button
+from kubecoder_bot.events import EventRenderer
+from kubecoder_bot.state import BotState
 from kubecoder_contracts import (
     Capabilities,
     ClaudeCodeCapability,
@@ -39,11 +63,14 @@ from kubecoder_contracts import (
 
 CHAT_ID = 4242
 OTHER_CHAT_ID = 9999
+TOKEN = "123456:TEST-TOKEN"  # dummy; RecordingRequest intercepts the transport
+_UPDATE_IDS = itertools.count(1)
+_DATE = datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC)
 
 
 def make_settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
-        "bot_token": None,  # offline by default — no poller, no setMyCommands
+        "bot_token": TOKEN,
         "controller_url": "http://controller:8080",
         "api_token": "api-token",
         "callback_secret": "cb-secret",
@@ -51,6 +78,191 @@ def make_settings(**overrides: Any) -> Settings:
     }
     base.update(overrides)
     return Settings(**base)
+
+
+# --- the recording transport (the only thing stubbed) -----------------------------------
+
+
+class RecordingRequest(BaseRequest):
+    """A :class:`~telegram.request.BaseRequest` that records every outbound Bot API call and
+    answers with the minimal canned envelope the real ``Bot`` needs to parse a result. Each
+    call is ``(endpoint, payload)`` where payload is the decoded request parameters — so
+    ``reply_markup`` is already a nested dict of ``{text, callback_data}``."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    @property
+    def read_timeout(self) -> float | None:
+        return None
+
+    async def initialize(self) -> None:  # noqa: D401 — interface no-op
+        pass
+
+    async def shutdown(self) -> None:  # noqa: D401 — interface no-op
+        pass
+
+    async def do_request(
+        self, url: str, method: str, request_data: RequestData | None = None, **_: Any
+    ) -> tuple[int, bytes]:
+        endpoint = url.rsplit("/", 1)[-1]
+        payload = dict(request_data.parameters) if request_data else {}
+        self.calls.append((endpoint, payload))
+        body = {"ok": True, "result": self._canned(endpoint, payload)}
+        return 200, json.dumps(body).encode()
+
+    @staticmethod
+    def _canned(endpoint: str, payload: dict) -> Any:
+        if endpoint == "getMe":
+            return {"id": 1, "is_bot": True, "first_name": "KubeCoder", "username": "kubecoder_bot"}
+        if endpoint in ("sendMessage", "editMessageText"):
+            return {
+                "message_id": 1,
+                "date": 0,
+                "chat": {"id": payload.get("chat_id", 0), "type": "private"},
+                "text": payload.get("text", ""),
+            }
+        return True
+
+    # --- assertion helpers -------------------------------------------------------------
+
+    @property
+    def endpoints(self) -> list[str]:
+        return [endpoint for endpoint, _ in self.calls]
+
+    def of(self, endpoint: str) -> list[dict]:
+        return [payload for ep, payload in self.calls if ep == endpoint]
+
+    @property
+    def sends(self) -> list[dict]:
+        """Every sendMessage + editMessageText payload, in order."""
+        return [p for ep, p in self.calls if ep in ("sendMessage", "editMessageText")]
+
+    @property
+    def answers(self) -> list[dict]:
+        return self.of("answerCallbackQuery")
+
+    def last_text(self) -> str:
+        return self.sends[-1]["text"]
+
+    def _markup(self, payload: dict) -> list[list[dict]]:
+        return (payload.get("reply_markup") or {}).get("inline_keyboard", [])
+
+    def last_callback_data(self) -> list[str]:
+        rows = self._markup(self.sends[-1])
+        return [b["callback_data"] for row in rows for b in row if "callback_data" in b]
+
+    def last_button_text(self) -> list[str]:
+        rows = self._markup(self.sends[-1])
+        return [b["text"] for row in rows for b in row]
+
+
+# --- in-process driver ------------------------------------------------------------------
+
+
+@dataclass
+class Driver:
+    """Drives real updates through the application and exposes the captured transport."""
+
+    app: Application
+    rec: RecordingRequest
+    controller: FakeController
+    state: BotState
+    settings: Settings
+    events: EventRenderer
+
+    async def message(
+        self, text: str, *, chat_id: int = CHAT_ID, chat_type: str = "private"
+    ) -> None:
+        await self.app.process_update(
+            _message_update(self.app.bot, text, chat_id=chat_id, chat_type=chat_type)
+        )
+
+    async def tap(
+        self,
+        data: str,
+        *,
+        message_id: int = 50,
+        chat_id: int = CHAT_ID,
+        chat_type: str = "private",
+    ) -> None:
+        await self.app.process_update(
+            _callback_update(
+                self.app.bot, data, message_id=message_id, chat_id=chat_id, chat_type=chat_type
+            )
+        )
+
+    async def event(self, envelope: EventEnvelope) -> None:
+        await self.events.handle_event(envelope)
+
+
+def drive(controller: FakeController, body, *, settings: Settings | None = None) -> None:
+    """Run an async test ``body(driver)`` against a freshly-built, initialised application."""
+
+    async def _run() -> None:
+        async with bot_app(controller, settings=settings) as driver:
+            await body(driver)
+
+    asyncio.run(_run())
+
+
+@asynccontextmanager
+async def bot_app(
+    controller: FakeController, *, settings: Settings | None = None
+) -> AsyncIterator[Driver]:
+    settings = settings or make_settings()
+    state = BotState()
+    rec = RecordingRequest()
+    app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
+    events = EventRenderer(app.bot, state, settings)
+    await app.initialize()
+    try:
+        yield Driver(app=app, rec=rec, controller=controller, state=state, settings=settings,
+                     events=events)
+    finally:
+        await app.shutdown()
+
+
+# --- update builders --------------------------------------------------------------------
+
+
+def _message_update(
+    bot, text: str, *, chat_id: int = CHAT_ID, chat_type: str = "private"
+) -> Update:
+    chat = Chat(id=chat_id, type=chat_type)
+    user = User(id=chat_id, is_bot=False, first_name="op")
+    entities = None
+    if text.startswith("/"):
+        entities = [
+            MessageEntity(type=MessageEntity.BOT_COMMAND, offset=0, length=len(text.split()[0]))
+        ]
+    message = Message(
+        message_id=next(_UPDATE_IDS),
+        date=_DATE,
+        chat=chat,
+        from_user=user,
+        text=text,
+        entities=entities,
+    )
+    message.set_bot(bot)
+    return Update(update_id=next(_UPDATE_IDS), message=message)
+
+
+def _callback_update(
+    bot, data: str, *, message_id: int = 50, chat_id: int = CHAT_ID, chat_type: str = "private"
+) -> Update:
+    chat = Chat(id=chat_id, type=chat_type)
+    user = User(id=chat_id, is_bot=False, first_name="op")
+    message = Message(message_id=message_id, date=_DATE, chat=chat)
+    message.set_bot(bot)
+    query = CallbackQuery(
+        id="q-1", from_user=user, chat_instance="ci", data=data, message=message
+    )
+    query.set_bot(bot)
+    return Update(update_id=next(_UPDATE_IDS), callback_query=query)
+
+
+# --- canned controller objects ----------------------------------------------------------
 
 
 def make_env(
@@ -85,9 +297,7 @@ def ready_env(env_id: str = "pvginkel-designassistant-a3efb1") -> Environment:
     return make_env(
         env_id,
         status=EnvStatus.running,
-        ports=[
-            Port(name="web", port=5000, type=PortType.http, url=f"http://{env_id}.home:5000")
-        ],
+        ports=[Port(name="web", port=5000, type=PortType.http, url=f"http://{env_id}.home:5000")],
     )
 
 
@@ -133,67 +343,7 @@ def scored(repo: str, distance: int) -> ScoredRepoItem:
     return ScoredRepoItem(repo=repo, namespace=owner, name=name, distance=distance)
 
 
-def message_update(text: str, *, chat_id: int = CHAT_ID, chat_type: str = "private") -> dict:
-    return {"message": {"chat": {"id": chat_id, "type": chat_type}, "text": text}}
-
-
-def callback_update(
-    data: str, *, message_id: int = 50, chat_id: int = CHAT_ID, chat_type: str = "private"
-) -> dict:
-    return {
-        "callback_query": {
-            "id": "q-1",
-            "data": data,
-            "message": {"message_id": message_id, "chat": {"id": chat_id, "type": chat_type}},
-        }
-    }
-
-
-class FakeTelegram:
-    """Records every Telegram side effect; hands out monotonic message ids on send."""
-
-    def __init__(self) -> None:
-        self.sent: list[tuple[int, str, list[list[Button]]]] = []
-        self.edited: list[tuple[int, int, str, list[list[Button]]]] = []
-        self.answered: list[tuple[str, str | None]] = []
-        self.commands: list[tuple[str, str]] | None = None
-        # unified, ordered log of (text, buttons) so last_* reflects the true last action
-        self.outbox: list[tuple[str, list[list[Button]]]] = []
-        self._next_id = 100
-
-    async def send_message(
-        self, chat_id: int, text: str, buttons: list[list[Button]] | None = None
-    ) -> int:
-        self._next_id += 1
-        self.sent.append((chat_id, text, buttons or []))
-        self.outbox.append((text, buttons or []))
-        return self._next_id
-
-    async def edit_message_text(
-        self, chat_id: int, message_id: int, text: str, buttons: list[list[Button]] | None = None
-    ) -> None:
-        self.edited.append((chat_id, message_id, text, buttons or []))
-        self.outbox.append((text, buttons or []))
-
-    async def answer_callback_query(self, query_id: str, text: str | None = None) -> None:
-        self.answered.append((query_id, text))
-
-    async def get_updates(self, offset: int | None = None, timeout: int = 50) -> list[dict]:
-        return []
-
-    async def set_my_commands(self, commands: list[tuple[str, str]]) -> None:
-        self.commands = commands
-
-    # convenience accessors for assertions ------------------------------------------------
-
-    def last_text(self) -> str:
-        return self.outbox[-1][0]
-
-    def last_buttons(self) -> list[list[Button]]:
-        return self.outbox[-1][1]
-
-    def all_callback_data(self) -> list[str]:
-        return [b.data for row in self.last_buttons() for b in row]
+# --- the controller fake ----------------------------------------------------------------
 
 
 class FakeController:
@@ -282,33 +432,27 @@ class FakeController:
         return self.capacity_view
 
 
-def make_context(
-    settings: Settings, telegram: FakeTelegram, controller: FakeController
-) -> Any:
-    """A :class:`BotContext` wired with the fake clients — for app/sink tests under
-    ``TestClient`` (no real HTTP clients, no poller running)."""
-    from kubecoder_bot.context import BotContext
-    from kubecoder_bot.dispatcher import Dispatcher
-    from kubecoder_bot.poller import Poller
-    from kubecoder_bot.state import BotState
-
+def make_sink_context(
+    controller: FakeController, *, settings: Settings | None = None
+) -> tuple[BotContext, RecordingRequest]:
+    """A :class:`BotContext` wired with an Application that records its Telegram calls, for
+    the ``/callbacks`` sink tests under ``TestClient``. ``enable_polling=False`` so the
+    lifespan initialises the bot (so events can render) but never starts long-polling."""
+    settings = settings or make_settings()
+    rec = RecordingRequest()
     state = BotState()
-    dispatcher = Dispatcher(settings, telegram, controller, state)  # type: ignore[arg-type]
-    poller = Poller(telegram, dispatcher)  # type: ignore[arg-type]
-    return BotContext(
+    app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
+    events = EventRenderer(app.bot, state, settings)
+    context = BotContext(
         settings=settings,
-        telegram=telegram,  # type: ignore[arg-type]
         controller=controller,  # type: ignore[arg-type]
         state=state,
-        dispatcher=dispatcher,
-        poller=poller,
+        application=app,
+        events=events,
+        enable_polling=False,
         http_clients=[],
     )
-
-
-@pytest.fixture
-def telegram() -> FakeTelegram:
-    return FakeTelegram()
+    return context, rec
 
 
 @pytest.fixture

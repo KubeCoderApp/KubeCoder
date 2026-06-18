@@ -3,15 +3,19 @@ keyboards. No I/O, no state — every function here takes data and returns a
 :class:`RenderedMessage`, so the whole presentation layer is trivially unit-testable.
 
 Click-first (D040): everything actionable is a button carrying a compact ``callback_data``
-(``<verb>:<arg>``, ≤64 bytes — :data:`~kubecoder_bot.telegram.CALLBACK_DATA_MAX`). Repo
-picks are referenced by index into the chat's ephemeral candidate list (repo names can be
-long), env actions embed the bounded ``envId`` directly.
+(``<verb>:<arg>``, ≤64 bytes — Telegram's inline-button limit). Repo picks are referenced
+by index into the chat's ephemeral candidate list (repo names can be long), env actions
+embed the bounded ``envId`` directly. Buttons are :class:`telegram.InlineKeyboardButton`;
+:class:`RenderedMessage` carries the rows, which the send/edit path wraps in an
+:class:`~telegram.InlineKeyboardMarkup`.
 """
 
 from __future__ import annotations
 
 import html
 from dataclasses import dataclass, field
+
+from telegram import InlineKeyboardButton
 
 from kubecoder_contracts import (
     CapacityView,
@@ -23,7 +27,8 @@ from kubecoder_contracts import (
     TunnelStatus,
 )
 
-from .telegram import Button
+# Telegram caps inline-button callback_data at 64 bytes; keep verbs short + repos indexed.
+CALLBACK_DATA_MAX = 64
 
 # --- callback_data verbs ----------------------------------------------------------------
 
@@ -44,13 +49,18 @@ def cb(verb: str, arg: str = "") -> str:
     return f"{verb}:{arg}" if arg else verb
 
 
+def button(text: str, data: str) -> InlineKeyboardButton:
+    """One inline-keyboard button: a label and the compact callback_data it carries."""
+    return InlineKeyboardButton(text, callback_data=data)
+
+
 # --- rendered-message value type --------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class RenderedMessage:
     text: str
-    buttons: list[list[Button]] = field(default_factory=list)
+    buttons: list[list[InlineKeyboardButton]] = field(default_factory=list)
 
 
 def esc(value: object) -> str:
@@ -70,7 +80,7 @@ _STATUS_EMOJI = {
     EnvStatus.error: "❌",
 }
 
-_BACK = Button("⬅️ Back", cb(CB_MENU, "ls"))
+_BACK = button("⬅️ Back", cb(CB_MENU, "ls"))
 
 
 def _status_emoji(status: EnvStatus) -> str:
@@ -90,8 +100,8 @@ def intro() -> RenderedMessage:
         "• /help — show this menu"
     )
     buttons = [
-        [Button("➕ Create", cb(CB_MENU, "create")), Button("📋 List envs", cb(CB_MENU, "ls"))],
-        [Button("📊 Capacity", cb(CB_MENU, "cap")), Button("❔ Help", cb(CB_MENU, "help"))],
+        [button("➕ Create", cb(CB_MENU, "create")), button("📋 List envs", cb(CB_MENU, "ls"))],
+        [button("📊 Capacity", cb(CB_MENU, "cap")), button("❔ Help", cb(CB_MENU, "help"))],
     ]
     return RenderedMessage(text, buttons)
 
@@ -101,15 +111,15 @@ def intro() -> RenderedMessage:
 
 def repo_picker(repos: list[RepoItem], *, title: str) -> RenderedMessage:
     """Render a list of repos as tappable buttons (recents or fuzzy matches). Buttons
-    reference the repo by its index in ``repos`` — the dispatcher stores that list in the
+    reference the repo by its index in ``repos`` — the handler stores that list in the
     chat's ephemeral state and resolves the index on tap (callback_data stays tiny)."""
     if not repos:
         return RenderedMessage(
             f"{title}\n\nNo matches — type a repo name to search.",
-            [[Button("⬅️ Back", cb(CB_MENU, "help"))]],
+            [[button("⬅️ Back", cb(CB_MENU, "help"))]],
         )
-    rows = [[Button(esc(r.repo), cb(CB_REPO, str(i)))] for i, r in enumerate(repos)]
-    rows.append([Button("⬅️ Back", cb(CB_MENU, "help"))])
+    rows = [[button(esc(r.repo), cb(CB_REPO, str(i)))] for i, r in enumerate(repos)]
+    rows.append([button("⬅️ Back", cb(CB_MENU, "help"))])
     return RenderedMessage(f"{title}\n\nTap a repo, or type a name to search:", rows)
 
 
@@ -120,13 +130,13 @@ def env_list(envs: list[Environment]) -> RenderedMessage:
     if not envs:
         return RenderedMessage(
             "No environments yet.",
-            [[Button("➕ Create", cb(CB_MENU, "create"))]],
+            [[button("➕ Create", cb(CB_MENU, "create"))]],
         )
     rows = [
-        [Button(f"{_status_emoji(e.status)} {e.env_id} · {e.status.value}", cb(CB_ENV, e.env_id))]
+        [button(f"{_status_emoji(e.status)} {e.env_id} · {e.status.value}", cb(CB_ENV, e.env_id))]
         for e in envs
     ]
-    rows.append([Button("➕ Create", cb(CB_MENU, "create"))])
+    rows.append([button("➕ Create", cb(CB_MENU, "create"))])
     return RenderedMessage(f"<b>Environments</b> ({len(envs)})", rows)
 
 
@@ -151,25 +161,25 @@ def _port_links(env: Environment) -> list[str]:
     return lines
 
 
-def _detail_buttons(env: Environment) -> list[list[Button]]:
+def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     if env.status == EnvStatus.running:
         return [
-            [Button("🔌 Tunnel", cb(CB_TUNNEL, eid)), Button("⏸️ Stop", cb(CB_STOP, eid))],
-            [Button("🗑️ Delete", cb(CB_DELETE, eid)), _BACK],
+            [button("🔌 Tunnel", cb(CB_TUNNEL, eid)), button("⏸️ Stop", cb(CB_STOP, eid))],
+            [button("🗑️ Delete", cb(CB_DELETE, eid)), _BACK],
         ]
     if env.status == EnvStatus.stopped:
         return [
-            [Button("▶️ Start", cb(CB_START, eid)), Button("🗑️ Delete", cb(CB_DELETE, eid))],
+            [button("▶️ Start", cb(CB_START, eid)), button("🗑️ Delete", cb(CB_DELETE, eid))],
             [_BACK],
         ]
     if env.status == EnvStatus.error:
         return [
-            [Button("🔁 Retry", cb(CB_START, eid)), Button("🗑️ Delete", cb(CB_DELETE, eid))],
+            [button("🔁 Retry", cb(CB_START, eid)), button("🗑️ Delete", cb(CB_DELETE, eid))],
             [_BACK],
         ]
     # transient (provisioning / starting / stopping / deleting): offer a refresh
-    return [[Button("🔄 Refresh", cb(CB_ENV, eid)), _BACK]]
+    return [[button("🔄 Refresh", cb(CB_ENV, eid)), _BACK]]
 
 
 def env_detail(env: Environment, *, header: str | None = None) -> RenderedMessage:
@@ -202,19 +212,28 @@ def delete_confirm(env_id: str) -> RenderedMessage:
         "The shared home is kept."
     )
     buttons = [
-        [Button("✅ Yes, delete", cb(CB_DELETE_OK, env_id)), Button("⬅️ Cancel", cb(CB_ENV, env_id))]
+        [button("✅ Yes, delete", cb(CB_DELETE_OK, env_id)), button("⬅️ Cancel", cb(CB_ENV, env_id))]
     ]
     return RenderedMessage(text, buttons)
+
+
+def deleted(env_id: str, repo: str = "") -> RenderedMessage:
+    """The terminal 'deleted' line. ``repo`` is shown when known (surface ② event);
+    no buttons, so editing a tracked message clears its keyboard."""
+    text = f"🗑️ <b>Deleted</b> {esc(env_id)}"
+    if repo:
+        text += f"\n{esc(repo)}"
+    return RenderedMessage(text)
 
 
 # --- code-tunnel ------------------------------------------------------------------------
 
 
 def tunnel_message(env_id: str, status: TunnelStatus) -> RenderedMessage:
-    back = Button("⬅️ Back", cb(CB_ENV, env_id))
+    back = button("⬅️ Back", cb(CB_ENV, env_id))
     if status.state == TunnelState.active and status.url:
         text = f"🔌 <b>Tunnel active</b>\n<a href=\"{esc(status.url)}\">{esc(status.url)}</a>"
-        return RenderedMessage(text, [[Button("⏹️ Stop tunnel", cb(CB_TUNNEL_STOP, env_id)), back]])
+        return RenderedMessage(text, [[button("⏹️ Stop tunnel", cb(CB_TUNNEL_STOP, env_id)), back]])
     if status.state == TunnelState.login_required:
         text = (
             "🔑 <b>Device login required</b> (one-time, shared across all envs)\n"
@@ -224,16 +243,16 @@ def tunnel_message(env_id: str, status: TunnelStatus) -> RenderedMessage:
         if status.expires_at:
             text += f"\nExpires: {esc(status.expires_at.isoformat())}"
         return RenderedMessage(
-            text, [[Button("🔄 I've logged in — refresh", cb(CB_TUNNEL_CHECK, env_id)), back]]
+            text, [[button("🔄 I've logged in — refresh", cb(CB_TUNNEL_CHECK, env_id)), back]]
         )
     if status.state == TunnelState.starting:
         return RenderedMessage(
             "🔌 Tunnel starting…",
-            [[Button("🔄 Refresh", cb(CB_TUNNEL_CHECK, env_id)), back]],
+            [[button("🔄 Refresh", cb(CB_TUNNEL_CHECK, env_id)), back]],
         )
     return RenderedMessage(
         "🔌 Tunnel inactive.",
-        [[Button("🔌 Start tunnel", cb(CB_TUNNEL, env_id)), back]],
+        [[button("🔌 Start tunnel", cb(CB_TUNNEL, env_id)), back]],
     )
 
 
@@ -252,7 +271,7 @@ def capacity_view(cap: CapacityView) -> RenderedMessage:
         parts.append("Environments:")
         for e in cap.environments:
             parts.append(f"• {esc(e.env_id)} — {esc(e.status.value)} — {esc(e.memory_limit)}")
-    return RenderedMessage("\n".join(parts), [[Button("⬅️ Back", cb(CB_MENU, "help"))]])
+    return RenderedMessage("\n".join(parts), [[button("⬅️ Back", cb(CB_MENU, "help"))]])
 
 
 # --- synchronous refusals (R6) ----------------------------------------------------------

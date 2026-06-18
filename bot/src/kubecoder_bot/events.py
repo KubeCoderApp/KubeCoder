@@ -1,0 +1,81 @@
+"""Surface ② (controller → bot) event rendering.
+
+This is **not** a Telegram handler — it's driven by the ``/callbacks`` sink's background
+task (see :mod:`kubecoder_bot.app`). It edits the env's tracked message(s) in place, or
+broadcasts a fresh message to the allow-listed chats for an env it hasn't rendered yet
+(created out-of-band, or seen post-restart) — R4/R7. De-duplication by event ``id`` happens
+at the sink (D025), so by the time we render an event it is new.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from telegram import Bot
+
+from kubecoder_contracts import EnvironmentDeletedData, EventEnvelope, EventType
+
+from . import render
+from .config import Settings
+from .messaging import send_or_edit
+from .render import RenderedMessage
+from .state import BotState
+
+logger = logging.getLogger(__name__)
+
+# Surface ② event → the header line prepended to the env detail (deleted is special-cased).
+_EVENT_HEADER = {
+    EventType.provisioning: "🛠️ Creating…",
+    EventType.ready: "✅ <b>Ready</b>",
+    EventType.started: "▶️ <b>Resumed</b>",
+    EventType.stopped: "⏸️ <b>Stopped</b>",
+    EventType.error: "❌ <b>Failed</b>",
+}
+
+
+class EventRenderer:
+    """Renders surface ② lifecycle events to Telegram, given the PTB ``bot`` and the
+    bot-global state."""
+
+    def __init__(self, bot: Bot, state: BotState, settings: Settings) -> None:
+        self.bot = bot
+        self.state = state
+        self.settings = settings
+
+    async def handle_event(self, envelope: EventEnvelope) -> None:
+        if envelope.type == EventType.deleted:
+            data = envelope.data
+            repo = data.repo if isinstance(data, EnvironmentDeletedData) else ""
+            await self._render_event(
+                envelope.env_id, render.deleted(envelope.env_id, repo), broadcast=False
+            )
+            self.state.untrack_env(envelope.env_id)
+            return
+        env = envelope.data  # full Environment snapshot for every non-deleted event
+        rendered = render.env_detail(env, header=_EVENT_HEADER.get(envelope.type))
+        await self._render_event(envelope.env_id, rendered, broadcast=True)
+
+    async def _render_event(
+        self, env_id: str, rendered: RenderedMessage, *, broadcast: bool
+    ) -> None:
+        targets = self.state.messages_for(env_id)
+        if targets:
+            for chat_id, message_id in targets:
+                await self._edit_safe(chat_id, message_id, rendered)
+        elif broadcast:
+            # Env we've never rendered: announce it to every allow-listed chat and remember
+            # the message for future edits.
+            for chat_id in self.settings.allowed_chat_ids:
+                try:
+                    message_id = await send_or_edit(self.bot, chat_id, rendered)
+                    self.state.track_message(env_id, chat_id, message_id)
+                except Exception:  # noqa: BLE001 — one chat failing must not block the rest
+                    logger.warning("failed to post event to chat %s", chat_id, exc_info=True)
+
+    async def _edit_safe(self, chat_id: int, message_id: int, rendered: RenderedMessage) -> None:
+        try:
+            await send_or_edit(self.bot, chat_id, rendered, message_id)
+        except Exception:  # noqa: BLE001 — message may be gone/old; reconcile handles drift
+            logger.warning(
+                "failed to edit message %s in chat %s", message_id, chat_id, exc_info=True
+            )

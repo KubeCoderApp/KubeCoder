@@ -18,7 +18,7 @@ from .conftest import make_env, ready_env, repo_item, scored
 
 
 def _flat_data(msg: render.RenderedMessage) -> list[str]:
-    return [b.data for row in msg.buttons for b in row]
+    return [b.callback_data for row in msg.buttons for b in row]
 
 
 def _flat_text(msg: render.RenderedMessage) -> list[str]:
