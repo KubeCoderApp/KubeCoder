@@ -7,7 +7,12 @@
 - launch: start Claude in tmux from ``cwd`` with ``--dangerously-skip-permissions``;
   resume the recorded session id if present, else a fresh session — no ``--continue``
   (D049). Launched via a login shell so PATH/env match the operator's attach session
-  (Claude lives on the ``ubuntu`` user's PATH).
+  (Claude lives on the ``ubuntu`` user's PATH). After launching we confirm the tmux
+  session actually stayed up: ``--resume`` of a non-resumable id (e.g. a recorded session
+  with no transcript) exits immediately and tears the session down, so on that failure we
+  fall back to a fresh session (D049's "resume if possible, else fresh"); a launch that
+  still won't stay up raises, so ``launch-claude`` fails on ``/readyz`` instead of going
+  Ready over a dead session.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import json
 import logging
 import os
 import shlex
+import time
 from pathlib import Path
 
 from ..claude_md import ClaudeMdContext, render_claude_md
@@ -155,6 +161,32 @@ def build_claude_command(settings: WorkerSettings, session_id: str | None) -> li
     return ["tmux", "new-session", "-d", "-s", TMUX_SESSION, "bash", "-lc", inner]
 
 
+# How long to watch a freshly-launched tmux session before trusting it stayed up. ``tmux
+# new-session -d`` returns success the instant the detached session is created, so its exit
+# code says nothing about whether Claude survived; a failed ``--resume`` exits within a
+# fraction of a second and the session dies. Poll across this window (bailing the moment it
+# dies) to tell a healthy launch from one that immediately collapsed.
+_LAUNCH_SETTLE_SECONDS = 3.0
+_LAUNCH_POLL_SECONDS = 0.25
+
+
+def _launch_tmux(settings: WorkerSettings, session_id: str | None) -> None:
+    run(build_claude_command(settings, session_id), env={**os.environ, "HOME": str(settings.home)})
+
+
+def _session_survived(
+    settle: float = _LAUNCH_SETTLE_SECONDS, poll: float = _LAUNCH_POLL_SECONDS
+) -> bool:
+    """True if the tmux session is still alive after a short settling window."""
+
+    deadline = time.monotonic() + settle
+    while time.monotonic() < deadline:
+        if not tmux_session_alive():
+            return False
+        time.sleep(poll)
+    return tmux_session_alive()
+
+
 def launch_claude(settings: WorkerSettings) -> None:
     if tmux_session_alive():
         logger.info("tmux session %s already running; leaving it", TMUX_SESSION)
@@ -163,4 +195,20 @@ def launch_claude(settings: WorkerSettings) -> None:
     session_id = read_session_record(settings).get("sessionId")
     sid = session_id if isinstance(session_id, str) and session_id else None
     logger.info("launching Claude in tmux (%s)", "resume" if sid else "fresh")
-    run(build_claude_command(settings, sid), env={**os.environ, "HOME": str(settings.home)})
+    _launch_tmux(settings, sid)
+    if _session_survived():
+        return
+
+    # A --resume of a non-resumable session (e.g. transcript-less: the prior session was
+    # idle / never interacted with, so Claude wrote nothing under ~/.claude/projects) exits
+    # immediately and the detached tmux session dies. Fall back to a fresh session — D049's
+    # intent is "resume if possible, else fresh".
+    if sid is not None:
+        logger.warning("resume of session %s did not survive; relaunching Claude fresh", sid)
+        _launch_tmux(settings, None)
+        if _session_survived():
+            return
+
+    # A fresh launch that still won't stay up is a real failure: raise so the launch-claude
+    # step fails and /readyz reports it, instead of going Ready over a dead session.
+    raise RuntimeError(f"Claude tmux session {TMUX_SESSION!r} did not survive launch")

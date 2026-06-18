@@ -4,6 +4,9 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
+import kubecoder_worker.setup.claude as claude_mod
 from kubecoder_worker.input import WorkerSettings
 from kubecoder_worker.setup.claude import (
     build_claude_command,
@@ -87,3 +90,100 @@ def test_build_claude_command_fresh_vs_resume(
 
     resume = build_claude_command(settings, "8c1f-abc")
     assert "claude --resume 8c1f-abc --dangerously-skip-permissions" in resume[-1]
+
+
+# --- launch_claude: resume → survival check → fresh fallback (Trello #21) -------------
+
+
+def _patch_launch(
+    monkeypatch: pytest.MonkeyPatch, *, record: dict[str, object], survived: list[bool]
+) -> list[list[str]]:
+    """Stub out tmux/record I/O for launch_claude and capture the commands it runs.
+
+    ``survived`` is consumed one entry per launch attempt (resume, then fresh).
+    """
+
+    calls: list[list[str]] = []
+    survivals = iter(survived)
+    monkeypatch.setattr(claude_mod, "tmux_session_alive", lambda: False)  # not already running
+    monkeypatch.setattr(claude_mod, "read_session_record", lambda _s: record)
+    monkeypatch.setattr(claude_mod, "run", lambda cmd, **_kw: calls.append(cmd))
+    monkeypatch.setattr(claude_mod, "_session_survived", lambda: next(survivals))
+    return calls
+
+
+def test_launch_claude_resume_survives(
+    make_settings: Callable[..., WorkerSettings], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _patch_launch(monkeypatch, record={"sessionId": "sess-1"}, survived=[True])
+    claude_mod.launch_claude(make_settings())
+    # resumed once, stayed up → no fresh fallback
+    assert len(calls) == 1
+    assert "--resume sess-1" in calls[0][-1]
+
+
+def test_launch_claude_resume_falls_back_to_fresh(
+    make_settings: Callable[..., WorkerSettings], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # resume dies (transcript-less), fresh survives
+    calls = _patch_launch(monkeypatch, record={"sessionId": "sess-1"}, survived=[False, True])
+    claude_mod.launch_claude(make_settings())
+    assert len(calls) == 2
+    assert "--resume sess-1" in calls[0][-1]
+    assert "--resume" not in calls[1][-1]  # second attempt is a fresh launch
+
+
+def test_launch_claude_fresh_failure_raises(
+    make_settings: Callable[..., WorkerSettings], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # no recorded session → fresh from the start; a fresh launch that won't stay up must fail
+    # the step (no false-positive Ready), with no pointless second attempt.
+    calls = _patch_launch(monkeypatch, record={}, survived=[False])
+    with pytest.raises(RuntimeError, match="did not survive"):
+        claude_mod.launch_claude(make_settings())
+    assert len(calls) == 1
+
+
+def test_launch_claude_resume_and_fresh_failure_raises(
+    make_settings: Callable[..., WorkerSettings], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _patch_launch(monkeypatch, record={"sessionId": "sess-1"}, survived=[False, False])
+    with pytest.raises(RuntimeError, match="did not survive"):
+        claude_mod.launch_claude(make_settings())
+    assert len(calls) == 2  # resume, then fresh, then give up
+
+
+def test_launch_claude_skips_when_already_running(
+    make_settings: Callable[..., WorkerSettings], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(claude_mod, "tmux_session_alive", lambda: True)
+    monkeypatch.setattr(claude_mod, "run", lambda cmd, **_kw: calls.append(cmd))
+    claude_mod.launch_claude(make_settings())
+    assert calls == []  # left the running session alone
+
+
+class _FakeClock:
+    """Deterministic monotonic clock: ``sleep`` advances ``monotonic`` instead of waiting."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_session_survived_detects_early_death(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude_mod, "time", _FakeClock())
+    alive = iter([True, True, False])  # alive at first, then the resume collapses
+    monkeypatch.setattr(claude_mod, "tmux_session_alive", lambda: next(alive))
+    assert claude_mod._session_survived(settle=1.0, poll=0.25) is False
+
+
+def test_session_survived_true_when_stays_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(claude_mod, "time", _FakeClock())
+    monkeypatch.setattr(claude_mod, "tmux_session_alive", lambda: True)
+    assert claude_mod._session_survived(settle=0.5, poll=0.25) is True
