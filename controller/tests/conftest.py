@@ -85,7 +85,11 @@ SAMPLE_CONFIG: dict[str, Any] = {
     },
     "github": {"apiBaseUrl": "https://api.github.com"},
     "images": {"worker": "registry:5000/kubecoder-worker:latest"},
+    "nodes": {"srvk8s4": {"maxEnvironments": 2}},
 }
+
+# A node carrying the placement labels env pods select on (zpool topology).
+PLACEMENT_NODE_LABELS = {"homelab.local/storage": "zpool5", "homelab.local/performance": "high"}
 
 SAMPLE_MANIFEST = {
     "profile": "claude-dev",
@@ -155,16 +159,28 @@ class FakeCoreV1:
         pods: list[Any] | None = None,
         services: list[Any] | None = None,
         node: Any | None = None,
+        nodes: list[Any] | None = None,
     ) -> None:
         self.pods = pods or []
         self.services = services or []
         self.node = node
+        self.nodes = nodes if nodes is not None else [self._default_node()]
+
+    @staticmethod
+    def _default_node(name: str = "srvk8s4", memory: str = "9Gi") -> Any:
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name=name, labels=dict(PLACEMENT_NODE_LABELS)),
+            status=SimpleNamespace(allocatable={"memory": memory}),
+        )
 
     def list_namespaced_pod(self, _ns: str, **_kw: Any) -> Any:
         return SimpleNamespace(items=self.pods)
 
     def list_namespaced_service(self, _ns: str, **_kw: Any) -> Any:
         return SimpleNamespace(items=self.services)
+
+    def list_node(self, **_kw: Any) -> Any:
+        return SimpleNamespace(items=self.nodes)
 
     def read_node(self, _name: str) -> Any:
         if self.node is None:

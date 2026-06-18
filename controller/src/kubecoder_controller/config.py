@@ -124,6 +124,14 @@ class ImagesConfig(ConfigModel):
     worker: str  # the worker-app image mapped into each env pod (D055)
 
 
+class NodeConfig(ConfigModel):
+    # The admission gate's hard cap: how many environments may run on this node. A count
+    # cap (not memory) is the gate because the node is ballooned — its reported allocatable
+    # memory is unreliable. Keyed by node name; the controller resolves which node an env
+    # lands on from the node's placement labels (zpool topology, read from node metadata).
+    max_environments: int
+
+
 class ControllerConfig(ConfigModel):
     """The parsed controller config file."""
 
@@ -136,6 +144,7 @@ class ControllerConfig(ConfigModel):
     storage: StorageConfig
     github: GithubConfig = Field(default_factory=GithubConfig)
     images: ImagesConfig
+    nodes: dict[str, NodeConfig] = Field(default_factory=dict)  # node-name -> admission cap
 
     def profile(self, name: str | None) -> ProfileConfig:
         """Resolve a profile by name, falling back to the default. Raises KeyError for an

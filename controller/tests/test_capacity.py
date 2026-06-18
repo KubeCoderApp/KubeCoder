@@ -15,68 +15,82 @@ from kubecoder_controller.store import EnvironmentStore
 from .conftest import SAMPLE_MANIFEST, FakeCoreV1, write_env
 
 
-def _node(memory: str) -> SimpleNamespace:
-    return SimpleNamespace(status=SimpleNamespace(allocatable={"memory": memory}))
-
-
-def _setup(config, settings, metadata_store, *, node_memory: str):
+def _service(config, settings, metadata_store, *, running: int) -> CapacityService:
     cache = LiveCache()
     store = EnvironmentStore(config, settings, metadata_store, cache)
-    # one running env (8Gi from the profile), one stopped env (counts zero)
-    write_env(metadata_store, "e-run", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+    for i in range(running):
+        write_env(metadata_store, f"e-run{i}", "pvginkel/A", manifest=SAMPLE_MANIFEST)
+        cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    # a stopped env never counts against the gate
     write_env(metadata_store, "e-stop", "pvginkel/B", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
-    cache.set_pod("e-run", LivePod(phase="Running", ready=True))
-    k8s = K8sClient(settings.namespace, FakeCoreV1(node=_node(node_memory)))
+    k8s = K8sClient(settings.namespace, FakeCoreV1())  # default node srvk8s4 + placement labels
     return CapacityService(config, settings, store, k8s)
 
 
-def test_capacity_view(
+def test_target_node_from_placement_labels(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    service = _setup(config, settings, metadata_store, node_memory="64Gi")
-    view = service.capacity()
-    assert view.node == "srvk8s4"
-    assert view.allocatable_memory == "64Gi"
-    assert view.running_total_memory == "8Gi"  # only e-run counts
-    assert view.available_memory == "56Gi"
-    assert {e.env_id for e in view.environments} == {"e-run", "e-stop"}
+    # SAMPLE_CONFIG nodes: {srvk8s4: maxEnvironments 2}; the fake node carries the labels
+    service = _service(config, settings, metadata_store, running=0)
+    assert service.target_node() == "srvk8s4"
 
 
-def test_admission_allows_within_capacity(
+def test_admission_allows_under_cap(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    service = _setup(config, settings, metadata_store, node_memory="64Gi")
-    service.check_admission("8Gi")  # 8 (running) + 8 (requested) <= 64 → ok
+    service = _service(config, settings, metadata_store, running=1)  # cap is 2
+    service.check_admission()  # 1 running < 2 → ok
 
 
-def test_admission_blocks_over_capacity(
+def test_admission_blocks_at_cap(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    service = _setup(config, settings, metadata_store, node_memory="10Gi")
+    service = _service(config, settings, metadata_store, running=2)  # at the cap of 2
     with pytest.raises(ProblemException) as exc:
-        service.check_admission("8Gi")  # 8 + 8 = 16 > 10
+        service.check_admission()
     problem = exc.value.problem
     assert problem.status == 409
     assert problem.type == "admission-blocked"
     extra = problem.model_dump(by_alias=True)
-    assert extra["requestedMemory"] == "8Gi"
-    assert extra["runningTotalMemory"] == "8Gi"
-    assert extra["allocatableMemory"] == "10Gi"
+    assert extra["node"] == "srvk8s4"
+    assert extra["runningEnvironments"] == 2
+    assert extra["maxEnvironments"] == 2
 
 
-def test_capacity_requires_node_name(
+def test_admission_excludes_own_slot(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    settings = Settings(
-        config_path=settings.config_path,
-        namespace=settings.namespace,
-        node_name=None,
-        api_token=settings.api_token,
-        github_token=settings.github_token,
-        catalog_secret_name=settings.catalog_secret_name,
+    # 2 running (at cap) but starting one of them excludes its own slot → admitted
+    service = _service(config, settings, metadata_store, running=2)
+    service.check_admission(exclude_env_id="e-run0")
+
+
+def test_admission_no_limit_configured_admits(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    config = config.model_copy(update={"nodes": {}})  # no cap for the node
+    service = _service(config, settings, metadata_store, running=5)
+    service.check_admission()  # nothing configured → admit (warns)
+
+
+def test_target_node_unmatched_raises(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    bare = SimpleNamespace(metadata=SimpleNamespace(name="other", labels={}), status=None)
+    k8s = K8sClient(settings.namespace, FakeCoreV1(nodes=[bare]))
+    service = CapacityService(
+        config, settings, EnvironmentStore(config, settings, metadata_store, LiveCache()), k8s
     )
-    store = EnvironmentStore(config, settings, metadata_store, LiveCache())
-    service = CapacityService(config, settings, store, K8sClient("ns", FakeCoreV1()))
     with pytest.raises(ProblemException) as exc:
-        service.capacity()
+        service.check_admission()
     assert exc.value.problem.status == 500
+
+
+def test_capacity_view_memory_informational(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    service = _service(config, settings, metadata_store, running=1)
+    view = service.capacity()
+    assert view.node == "srvk8s4"
+    assert view.allocatable_memory == "64Gi"  # read_node default
+    assert view.running_total_memory == "8Gi"  # one running env

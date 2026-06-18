@@ -70,6 +70,9 @@ class K8sClient:
     def read_node(self, name: str) -> Any:
         return self.core_v1.read_node(name)
 
+    def list_nodes(self) -> list[Any]:
+        return self.core_v1.list_node().items
+
     def get_pod(self, name: str) -> Any | None:
         return self._get(self.core_v1.read_namespaced_pod, name)
 
