@@ -13,8 +13,8 @@ live in [`../KubeCoderSpecs`](../KubeCoderSpecs) — that is the source of truth
 ## The three apps
 
 - **controller** — headless HTTP control plane; the brain. All k8s orchestration,
-  ESO secret projection, the admission gate, history archival, env lifecycle. Env
-  state lives in **k8s objects labelled `env-id` — there is no database.**
+  ESO secret projection, the admission gate, env lifecycle. Env state lives in **k8s
+  objects labelled `env-id` — there is no database.**
 - **worker** — a small in-pod agent (mapped into a `kube-coder-dev` pod): clone
   repos, set up + resume Claude, run the code-tunnel.
 - **bot** — a BotFather-style Telegram menu; a pure adapter that reconciles from the
