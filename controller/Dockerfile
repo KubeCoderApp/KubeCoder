@@ -4,9 +4,10 @@
 # to a multi-stage build once the build/runtime python versions are pinned to match.
 FROM registry:5000/python
 
-# tini for correct PID-1 signal handling.
+# tini for correct PID-1 signal handling; git because the controller clones each env's
+# repos onto the ZFS share itself (D045) — GitClient shells out to `git`.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini \
+    && apt-get install -y --no-install-recommends tini git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
