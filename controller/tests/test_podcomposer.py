@@ -33,7 +33,7 @@ def test_env_config_map_is_worker_contract() -> None:
     assert env["github"]["level"] == "rw"
     assert env["codeTunnel"]["autoStart"] is True
     assert env["codeTunnel"]["tunnelName"] == "kc-abc123"
-    assert env["controlPort"] == 9000
+    assert env["controlPort"] == 44555
 
 
 def test_control_secret() -> None:

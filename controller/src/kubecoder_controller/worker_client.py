@@ -1,6 +1,6 @@
 """WorkerClient — the controller's south-bound calls into the per-env worker (surface ③).
 
-The worker serves a small control API on a dedicated port (``9000``) on the pod IP, in
+The worker serves a small control API on a dedicated port (``44555``) on the pod IP, in
 cluster (D004); every request carries the per-env control token as a bearer. The controller
 reaches it only for things that must happen *while the pod runs and return a result* — the
 code-tunnel proxy and ``/status`` detail. It never polls the worker for env state; that comes
@@ -16,7 +16,7 @@ import httpx
 
 from kubecoder_contracts import TunnelStatus, WorkerStatus
 
-CONTROL_PORT = 9000
+CONTROL_PORT = 44555  # must match podcomposer.CONTROL_PORT (where the env pod binds it)
 
 
 class WorkerUnreachable(Exception):

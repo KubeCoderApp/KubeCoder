@@ -16,7 +16,7 @@ from kubecoder_contracts import WorkerEnvConfig
 
 DEFAULT_ENV_JSON = "/etc/kubecoder/env.json"
 DEFAULT_WORK_ROOT = "/work"
-DEFAULT_CONTROL_PORT = 9000
+DEFAULT_CONTROL_PORT = 44555  # fallback only; the controller injects the real port (D004)
 # The tunnel's durable login lives here inside the shared home; the per-pod ~/.vscode-cli-data
 # overlay seeds from / writes back to it (D061).
 VSCODE_SHARED_DIRNAME = ".vscode-cli-shared"

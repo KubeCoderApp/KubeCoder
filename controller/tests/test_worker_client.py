@@ -23,7 +23,7 @@ def test_start_tunnel_targets_pod_ip_with_bearer() -> None:
 
     status = asyncio.run(_client(handler).start_tunnel("10.2.0.9", "env-token"))
 
-    assert seen["url"] == "http://10.2.0.9:9000/capabilities/code-tunnel/start"
+    assert seen["url"] == "http://10.2.0.9:44555/capabilities/code-tunnel/start"
     assert seen["method"] == "POST"
     assert seen["auth"] == "Bearer env-token"
     assert status.state == "active"

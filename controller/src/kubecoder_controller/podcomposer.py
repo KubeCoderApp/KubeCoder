@@ -51,7 +51,8 @@ from . import naming
 from .config import ControllerConfig, ProfileConfig
 from .constants import env_labels
 
-CONTROL_PORT = 9000
+CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
+# with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
 WORKER_ENTRYPOINT = "/opt/kc/venv/bin/kubecoder-worker"
 GITHUB_CATALOG_KEY = {GithubLevel.ro: "github-ro", GithubLevel.rw: "github-rw"}
 

@@ -42,4 +42,4 @@ class WorkerEnvConfig(CamelModel):
     code_tunnel: WorkerCodeTunnel | None = None
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
     setup: list[str] = Field(default_factory=list)
-    control_port: int = 9000
+    control_port: int = 44555
