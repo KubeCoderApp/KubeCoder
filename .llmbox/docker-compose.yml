@@ -14,6 +14,7 @@ services:
       KUBECONFIG: /home/ubuntu/claude-kubeconfig.yaml
       KUBE_NAMESPACE: development
       ANSIBLE_VAULT_PASSWORD_FILE: ".vault_pass"
+      GIT_TOKEN: "${GIT_TOKEN}"
     volumes:
       - ${HOME}/.claude.json:/home/ubuntu/.claude.json:rw
       - ${HOME}/.claude:/home/ubuntu/.claude:rw
@@ -22,6 +23,7 @@ services:
       - ${HOME}/.gitconfig:/home/ubuntu/.gitconfig:ro
       - ${HOME}/.cache:/home/ubuntu/.cache:rw
       - ${HOME}/.terraformrc:/home/ubuntu/.terraformrc:ro
+      - ${HOME}/.kube:/home/ubuntu/.kube:ro
       - ${HOME}/claude-kubeconfig.yaml:/home/ubuntu/claude-kubeconfig.yaml:ro
       - .:/work/KubeCoder:rw
       - ../KubeCoderSpecs:/work/KubeCoderSpecs:rw
@@ -29,3 +31,5 @@ services:
       - ../AnsibleSpecs:/work/AnsibleSpecs:rw
       - ../HelmCharts:/work/HelmCharts:rw
       - ../DockerImages:/work/DockerImages:rw
+      - ../Obsidian:/work/Obsidian:rw
+      - ../DesignAssistant:/work/DesignAssistant:rw

@@ -1,10 +1,19 @@
 {
   "folders": [
     {
-      "path": ".",
+      "path": "."
     },
     {
-      "path": "../KubeCoderSpecs",
+      "path": "../KubeCoderSpecs"
     },
+    {
+      "path": "../Ansible"
+    },
+    {
+      "path": "../HelmCharts"
+    },
+    {
+      "path": "../DockerImages"
+    }
   ],
 }
