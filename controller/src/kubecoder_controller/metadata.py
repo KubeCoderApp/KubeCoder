@@ -11,8 +11,11 @@ Layout on the share::
 
     <zfs>/<env-id>/metadata.json
     <zfs>/<env-id>/work/...            # checkouts (the manifest lives in the primary repo)
-    <zfs>/<env-id>/claude/ ...         # capability/service subfolders (StorageManager, 3b)
-    <zfs>/.kubecoder/recents.json      # the repo MRU (no ConfigMap — D046)
+    <zfs>/<env-id>/<service subfolder>/ ...   # capability/service subfolders (StorageManager, 3b)
+    <zfs>/system/recents.json          # the repo MRU (no ConfigMap — D046/D061)
+
+The shared home lives at ``<zfs>/system/home`` (StorageManager); all system/shared state
+sits under ``<zfs>/system/`` so the pool root holds only env folders (D061).
 
 Writes are atomic (tmp + rename) so a concurrent read never sees a partial file.
 """
@@ -27,8 +30,9 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
+from .config import SYSTEM_SUBDIR
+
 METADATA_FILENAME = "metadata.json"
-CONTROL_DIRNAME = ".kubecoder"
 RECENTS_FILENAME = "recents.json"
 RECENTS_LIMIT = 10
 
@@ -102,7 +106,7 @@ class MetadataStore:
     # --- recents MRU -------------------------------------------------------------------
 
     def _recents_path(self) -> Path:
-        return self._root / CONTROL_DIRNAME / RECENTS_FILENAME
+        return self._root / SYSTEM_SUBDIR / RECENTS_FILENAME
 
     def recents(self) -> list[str]:
         path = self._recents_path()

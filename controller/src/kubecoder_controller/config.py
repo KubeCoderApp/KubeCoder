@@ -37,6 +37,12 @@ from kubecoder_contracts import GithubLevel, PortType
 
 DEFAULT_CONFIG_PATH = "/etc/kubecoder/controller.yaml"
 
+# Pool layout (D061): env folders sit at `<zfs>/<env-id>`; everything system-wide lives
+# under `<zfs>/system/` (the shared home at `<zfs>/system/home`, the recents MRU). Keeping
+# the pool root tidy means a stray `system/` dir is trivially distinguished from env folders.
+SYSTEM_SUBDIR = "system"
+HOME_SUBDIR = "home"
+
 
 class ConfigError(Exception):
     """Raised when the controller config is missing/invalid — the controller must not
@@ -107,13 +113,33 @@ class PlacementConfig(ConfigModel):
 
 class StorageConfig(ConfigModel):
     # Where the controller mounts the ZFS env-storage share (it owns the env folders +
-    # each metadata.json there).
+    # each metadata.json there). Env folders live at `<zfs>/<env-id>`; everything
+    # shared/system-wide lives under `<zfs>/system/` (the shared home, the recents MRU).
     zfs_mount_path: str = "/zfs"
     # The same dataset's path on the node — env pods hostPath-mount their subfolder from
     # here (env pods use hostPath subdirs, not a PVC — D050/R9).
     zfs_host_path: str
-    # The CephFS history sink (controller-only mount — R10).
-    cephfs_mount_path: str = "/cephfs"
+    # The single ZFS home shared by every env pod (D061): `<zfs>/system/home`, owned
+    # `<home_uid>:<home_uid>`, mounted at `/home/<home_user>`. Holds the one shared
+    # claude.ai credential + `~/.claude.json` (incl. the operator's MCP config), shell
+    # history, dotfiles. User name + uid are configurable; default `ubuntu` / 1000.
+    home_user: str = "ubuntu"
+    home_uid: int = 1000
+
+    @property
+    def home_path(self) -> str:
+        """The env-pod mount point for the shared home: ``/home/<home_user>``."""
+        return f"/home/{self.home_user}"
+
+    @property
+    def home_host_path(self) -> str:
+        """Node path of the shared home env pods hostPath-mount: ``<zfs-host>/system/home``."""
+        return f"{self.zfs_host_path}/{SYSTEM_SUBDIR}/{HOME_SUBDIR}"
+
+    @property
+    def home_mount_path(self) -> str:
+        """The shared home as the controller sees it on its mount: ``<zfs>/system/home``."""
+        return f"{self.zfs_mount_path}/{SYSTEM_SUBDIR}/{HOME_SUBDIR}"
 
 
 class GithubConfig(ConfigModel):

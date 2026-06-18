@@ -18,9 +18,10 @@ def test_ensure_env_creates_tree(tmp_path: Path) -> None:
     mgr.ensure_env("env-1", ["postgres", "minio"])
     base = tmp_path / "env-1"
     assert (base / "work").is_dir()
-    assert (base / "claude").is_dir()
     assert (base / "postgres").is_dir()
     assert (base / "minio").is_dir()
+    # No per-env claude/ dir any more — the home is shared (D061).
+    assert not (base / "claude").exists()
 
 
 def test_ensure_env_idempotent_preserves_checkout(tmp_path: Path) -> None:
@@ -32,11 +33,11 @@ def test_ensure_env_idempotent_preserves_checkout(tmp_path: Path) -> None:
     assert marker.is_dir()
 
 
-def test_ensure_shared(tmp_path: Path) -> None:
+def test_ensure_system_home(tmp_path: Path) -> None:
     mgr = _manager(tmp_path)
-    mgr.ensure_shared()
-    assert (tmp_path / "_shared" / "tunnel-shared").is_dir()
-    assert (tmp_path / "_shared" / "claude-shared").is_dir()
+    mgr.ensure_system_home()
+    assert (tmp_path / "system" / "home").is_dir()
+    mgr.ensure_system_home()  # idempotent
 
 
 def test_remove_env(tmp_path: Path) -> None:

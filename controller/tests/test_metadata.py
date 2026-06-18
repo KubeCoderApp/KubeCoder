@@ -35,8 +35,8 @@ def test_list_env_ids_skips_non_env_dirs(tmp_path: Path) -> None:
     store.write(new_metadata("env-b", "ns/B"))
     store.write(new_metadata("env-a", "ns/A"))
     (tmp_path / "stray").mkdir()  # a directory without metadata.json
-    store.record_recent("ns/A")  # creates the .kubecoder control dir
-    assert store.list_env_ids() == ["env-a", "env-b"]  # sorted, control dir excluded
+    store.record_recent("ns/A")  # creates the system/ dir (recents MRU lives there — D061)
+    assert store.list_env_ids() == ["env-a", "env-b"]  # sorted, system dir excluded
 
 
 def test_set_op(tmp_path: Path) -> None:

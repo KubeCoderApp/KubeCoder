@@ -76,6 +76,28 @@ def test_pod_init_containers() -> None:
     assert "cp -a /opt/kc/." in inits["worker-app"]["command"][-1]
 
 
+def test_home_seed_init_container() -> None:
+    # The home-seed init copies the image's overlay dirs + dotfiles without shadowing them:
+    # runs the dev image, stages overlays into emptyDirs, writes dotfiles to the shared home.
+    pod = _compose().pod
+    seed = {c["name"]: c for c in pod["spec"]["initContainers"]}["home-seed"]
+    assert seed["image"] == "registry:5000/kube-coder-dev:latest"
+    script = seed["command"][-1]
+    # the script loops over the overlay dirs / dotfiles, reading the image home, writing the
+    # emptyDir stage (overlays) and the shared home (dotfiles)
+    assert "for d in .cache .local .npm .npm-global;" in script
+    assert 'cp -a "/home/ubuntu/$d/." "/seed/$d/"' in script
+    assert "for f in .bash_logout .bashrc .npmrc .profile;" in script
+    assert 'cp -a "/home/ubuntu/$f" "/shared-home/$f"' in script
+    seed_mounts = {m["name"]: m["mountPath"] for m in seed["volumeMounts"]}
+    # the shared home is mounted ASIDE (not over /home/ubuntu) so the image originals show
+    assert seed_mounts["home"] == "/shared-home"
+    assert seed_mounts["home-local"] == "/seed/.local"
+    assert seed_mounts["home-npm-global"] == "/seed/.npm-global"
+    # it must NOT mount the shared home over /home/ubuntu, or the image's home is shadowed
+    assert "/home/ubuntu" not in set(seed_mounts.values())
+
+
 def test_dev_container_env_and_mounts() -> None:
     pod = _compose().pod
     dev = pod["spec"]["containers"][0]
@@ -96,22 +118,38 @@ def test_dev_container_env_and_mounts() -> None:
         "key": "openai-api-key",
     }
     assert env["HOME"]["value"] == "/home/ubuntu"
+    assert env["VSCODE_CLI_DATA_DIR"]["value"] == "/home/ubuntu/.vscode-cli-data"
+    # the two auth env vars went away with the shared-home model (D061)
+    assert "KUBECODER_CLAUDE_AUTH_FILE" not in env
+    assert "KUBECODER_TUNNEL_AUTH_DIR" not in env
 
     mounts = {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
     assert mounts["work"] == "/work"
-    assert mounts["claude"] == "/home/ubuntu/.claude"
     assert mounts["worker-app"] == "/opt/kc"
+    # the single shared home + per-pod overlays on top of it
+    assert mounts["home"] == "/home/ubuntu"
+    assert mounts["home-cache"] == "/home/ubuntu/.cache"
+    assert mounts["home-local"] == "/home/ubuntu/.local"
+    assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"
+    assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"
+    assert "claude" not in mounts  # no per-env ~/.claude mount any more
 
 
 def test_pod_volumes_hostpaths() -> None:
     pod = _compose().pod
     vols = {v["name"]: v for v in pod["spec"]["volumes"]}
     assert vols["work"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/work"
-    assert vols["claude"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/claude"
-    assert vols["tunnel-shared"]["hostPath"]["path"] == "/zpool-dev/_shared/tunnel-shared"
-    assert vols["claude-shared"]["hostPath"]["path"] == "/zpool-dev/_shared/claude-shared"
+    # the shared home is one folder under <zfs-host>/system, NOT per-env
+    assert vols["home"]["hostPath"]["path"] == "/zpool-dev/system/home"
+    # overlays are per-pod emptyDirs, not hostPaths
+    assert vols["home-local"]["emptyDir"] == {}
+    assert vols["home-vscode-cli-data"]["emptyDir"] == {}
     assert vols["worker-app"]["emptyDir"] == {}
     assert vols["env-config"]["configMap"]["name"] == f"{ENV_ID}-env"
+    # the removed per-env claude + _shared hostPaths are gone
+    assert "claude" not in vols
+    assert "tunnel-shared" not in vols
+    assert "claude-shared" not in vols
 
 
 def test_no_seed_repo_init() -> None:

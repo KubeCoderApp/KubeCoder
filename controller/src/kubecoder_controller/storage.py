@@ -1,13 +1,15 @@
-"""StorageManager — the env's folders on the mounted ZFS share (R9/D046).
+"""StorageManager — the env's folders on the mounted ZFS share (R9/D046/D061).
 
 The controller mounts the share at ``storage.zfsMountPath`` (e.g. ``/zfs``) and owns each
-env's folder tree there: ``<zfs>/<env-id>/{work,claude,<service subfolders>}`` plus
-``metadata.json``. (Env pods hostPath-mount the *node* path ``<zfsHostPath>/<env-id>/...``
-for the same dirs — D050.) On delete, the whole env folder is removed; the CephFS archive
-is kept (R10).
+env's folder tree there: ``<zfs>/<env-id>/{work,<service subfolders>}`` plus
+``metadata.json``. (Env pods hostPath-mount the *node* path ``<zfsHostPath>/<env-id>/work``
+for ``/work`` — D050.) On delete, the whole env folder is removed.
 
-The shared claude.ai identity + tunnel auth live under ``<zfs>/_shared`` — created here so
-the first env's pod can mount them (the operator seeds the credential/login once).
+There is **no per-env ``claude/`` dir and no ``_shared`` dirs** any more (D061): the
+claude.ai identity, ``~/.claude``, and ``~/.claude.json`` all live in the single shared ZFS
+home at ``<zfs>/system/home`` (mounted at ``/home/<user>`` on every env pod). The home is
+created here so the first env's pod can mount it; the operator seeds the credential/login
+into it once.
 """
 
 from __future__ import annotations
@@ -16,10 +18,8 @@ import shutil
 from pathlib import Path
 
 from .config import ControllerConfig
-from .podcomposer import SHARED_SUBDIR
 
 WORK_DIRNAME = "work"
-CLAUDE_DIRNAME = "claude"
 
 
 class StorageManager:
@@ -33,19 +33,19 @@ class StorageManager:
     def work_dir(self, env_id: str) -> Path:
         return self.env_dir(env_id) / WORK_DIRNAME
 
-    def ensure_shared(self) -> None:
-        shared = self._root / SHARED_SUBDIR
-        (shared / "tunnel-shared").mkdir(parents=True, exist_ok=True)
-        (shared / "claude-shared").mkdir(parents=True, exist_ok=True)
+    def ensure_system_home(self) -> None:
+        """Create the shared ZFS home ``<zfs>/system/home`` (idempotent). The operator
+        seeds the claude.ai credential, ``~/.claude.json`` (MCP config), and the tunnel
+        login into it once; every env pod then mounts it at ``/home/<user>``."""
+        Path(self._config.storage.home_mount_path).mkdir(parents=True, exist_ok=True)
 
     def ensure_env(self, env_id: str, service_subfolders: list[str]) -> None:
         """Create the env's folder tree (idempotent). Never touches an existing checkout."""
         base = self.env_dir(env_id)
         (base / WORK_DIRNAME).mkdir(parents=True, exist_ok=True)
-        (base / CLAUDE_DIRNAME).mkdir(parents=True, exist_ok=True)
         for sub in service_subfolders:
             (base / sub).mkdir(parents=True, exist_ok=True)
 
     def remove_env(self, env_id: str) -> None:
-        """``rm -rf`` the env folder (the CephFS archive is the durable history — R10)."""
+        """``rm -rf`` the env folder (the shared home is untouched — it is durable ZFS)."""
         shutil.rmtree(self.env_dir(env_id), ignore_errors=True)

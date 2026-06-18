@@ -81,7 +81,6 @@ SAMPLE_CONFIG: dict[str, Any] = {
     "storage": {
         "zfsMountPath": "/zfs",
         "zfsHostPath": "/zpool-dev",
-        "cephfsMountPath": "/cephfs",
     },
     "github": {"apiBaseUrl": "https://api.github.com"},
     "images": {"worker": "registry:5000/kubecoder-worker:latest"},

@@ -20,11 +20,16 @@ for the controller model:
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-ro``/``github-rw`` by level) and
   the manifest's named secrets — projected by reference from the ESO catalog (D031).
 - **placement** (nodeAffinity storage+performance + the performance toleration) and
-  **``runAsUser: 1000``** (D050/D056) stamped on.
+  **``runAsUser``** = the configured home uid (D050/D056/D061) stamped on.
 
-The shared claude.ai identity + tunnel auth are mounted from a shared ZFS location common to
-all envs (the interim shared-identity model — Trello #6 will replace it with a
-controller-mediated sync).
+The env home is a **single shared ZFS folder** mounted at ``/home/<user>`` on every env pod
+(D061): one box, many shells. It holds the shared claude.ai credential, ``~/.claude``, and
+``~/.claude.json`` (incl. the operator's MCP config). A handful of dirs that must reflect the
+image rather than the shared home (``.cache``/``.local``/``.npm``/``.npm-global`` —
+``.local/bin/claude`` lives here) are **per-pod ``emptyDir`` overlays** seeded from the image
+by an init container, and ``.vscode-cli-data`` is a per-pod overlay because the VS Code tunnel
+doesn't tolerate concurrent writers. The four shell dotfiles are copied from the image into the
+shared home at start (k8s can't mount-overlay a single file).
 """
 
 from __future__ import annotations
@@ -48,9 +53,20 @@ from .constants import env_labels
 
 CONTROL_PORT = 9000
 WORKER_ENTRYPOINT = "/opt/kc/venv/bin/kubecoder-worker"
-HOME = "/home/ubuntu"
-SHARED_SUBDIR = "_shared"  # <zfsHostPath>/_shared/{tunnel-shared,claude-shared}
 GITHUB_CATALOG_KEY = {GithubLevel.ro: "github-ro", GithubLevel.rw: "github-rw"}
+
+# Per-pod emptyDir overlays seeded from the image's home at start, so an image/Claude bump
+# actually takes effect instead of being shadowed by the shared home (D061).
+HOME_OVERLAY_DIRS = (".cache", ".local", ".npm", ".npm-global")
+# The VS Code tunnel's working copy — a per-pod overlay (it can't share writers); seeded from
+# the shared home's tunnel login by the worker.
+VSCODE_DATA_DIRNAME = ".vscode-cli-data"
+# Single dotfiles the image owns; copied into the shared home at start (a dir overlay can't
+# project an individual file).
+HOME_DOTFILES = (".bash_logout", ".bashrc", ".npmrc", ".profile")
+# Where the home-seed init container stages the image's overlay dirs / sees the shared home.
+_SEED_STAGE = "/seed"
+_SHARED_HOME_STAGE = "/shared-home"
 
 
 @dataclass(frozen=True)
@@ -153,9 +169,11 @@ class PodComposer:
     # --- the env Pod -------------------------------------------------------------------
 
     def _pod(self, env_id: str, manifest: Manifest, profile: ProfileConfig) -> dict[str, Any]:
+        uid = self._config.storage.home_uid
         init_containers = [
             self._service_sidecar(name) for name, _ in _normalized_services(manifest)
         ]
+        init_containers.append(self._home_seed_init(profile))
         init_containers.append(_worker_app_init(self._config.images.worker))
         return {
             "apiVersion": "v1",
@@ -163,7 +181,7 @@ class PodComposer:
             "metadata": self._meta(naming.pod_name(env_id), env_id),
             "spec": {
                 "restartPolicy": "Always",
-                "securityContext": {"runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000},
+                "securityContext": {"runAsUser": uid, "runAsGroup": uid, "fsGroup": uid},
                 "affinity": self._affinity(),
                 "tolerations": self._tolerations(),
                 "initContainers": init_containers,
@@ -191,12 +209,13 @@ class PodComposer:
         return container
 
     def _dev_env(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
+        home = self._config.storage.home_path
         env: list[dict[str, Any]] = [
-            {"name": "HOME", "value": HOME},
+            {"name": "HOME", "value": home},
             {
                 "name": "PATH",
                 "value": (
-                    f"{HOME}/.local/bin:/usr/local/sbin:/usr/local/bin"
+                    f"{home}/.local/bin:/usr/local/sbin:/usr/local/bin"
                     ":/usr/sbin:/usr/bin:/sbin:/bin"
                 ),
             },
@@ -204,12 +223,9 @@ class PodComposer:
             {"name": "KUBECODER_CONTROL_PORT", "value": str(CONTROL_PORT)},
             {"name": "KUBECODER_WORK_ROOT", "value": "/work"},
             {"name": "KUBECODER_STATUS_FILE", "value": "/work/.kubecoder/worker-status.json"},
-            {"name": "VSCODE_CLI_DATA_DIR", "value": f"{HOME}/.vscode-cli-data"},
-            {"name": "KUBECODER_TUNNEL_AUTH_DIR", "value": "/var/lib/kubecoder/tunnel-shared"},
-            {
-                "name": "KUBECODER_CLAUDE_AUTH_FILE",
-                "value": "/var/lib/kubecoder/claude-shared/.credentials.json",
-            },
+            # The tunnel's per-pod working copy; it seeds from / writes back to the shared
+            # home itself, so there is no separate KUBECODER_TUNNEL_AUTH_DIR any more (D061).
+            {"name": "VSCODE_CLI_DATA_DIR", "value": f"{home}/{VSCODE_DATA_DIRNAME}"},
             {"name": "VSCODE_CLI_USE_FILE_KEYCHAIN", "value": "1"},
             {"name": "VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT", "value": "1"},
             self._secret_ref(
@@ -226,29 +242,63 @@ class PodComposer:
         return env
 
     def _dev_mounts(self) -> list[dict[str, Any]]:
-        return [
+        home = self._config.storage.home_path
+        mounts = [
             {"name": "worker-app", "mountPath": "/opt/kc"},
             {"name": "env-config", "mountPath": "/etc/kubecoder"},
             {"name": "work", "mountPath": "/work"},
-            {"name": "claude", "mountPath": f"{HOME}/.claude"},
-            {"name": "tunnel-shared", "mountPath": "/var/lib/kubecoder/tunnel-shared"},
-            {"name": "claude-shared", "mountPath": "/var/lib/kubecoder/claude-shared"},
-            {"name": "tunnel-data", "mountPath": f"{HOME}/.vscode-cli-data"},
+            {"name": "home", "mountPath": home},
         ]
+        # Per-pod overlays on top of the shared home (seeded from the image by the init).
+        for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
+            mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
+        return mounts
 
     def _volumes(self, env_id: str) -> list[dict[str, Any]]:
         host = self._config.storage.zfs_host_path
         env_root = f"{host}/{env_id}"
-        shared_root = f"{host}/{SHARED_SUBDIR}"
-        return [
+        volumes = [
             {"name": "worker-app", "emptyDir": {}},
-            {"name": "tunnel-data", "emptyDir": {}},
             {"name": "env-config", "configMap": {"name": naming.env_config_map_name(env_id)}},
             _host_path("work", f"{env_root}/work"),
-            _host_path("claude", f"{env_root}/claude"),
-            _host_path("tunnel-shared", f"{shared_root}/tunnel-shared"),
-            _host_path("claude-shared", f"{shared_root}/claude-shared"),
+            # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
+            _host_path("home", self._config.storage.home_host_path),
         ]
+        for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
+            volumes.append({"name": _overlay_volume(dirname), "emptyDir": {}})
+        return volumes
+
+    def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
+        """Seed the per-pod home overlays + the shell dotfiles from the **image's** home.
+
+        Runs the dev image (so it sees the baked-in ``.cache``/``.local``/``.npm``/… and
+        ``.local/bin/claude``) but does **not** mount the shared home over ``/home/<user>`` —
+        the shared home is mounted aside at ``/shared-home`` — so the image's originals aren't
+        shadowed. Copies each overlay dir into its emptyDir and each dotfile into the shared
+        home (D061). Runs as the env uid so the copies are owned correctly."""
+        home = self._config.storage.home_path
+        overlays = " ".join(HOME_OVERLAY_DIRS)
+        dotfiles = " ".join(HOME_DOTFILES)
+        script = (
+            "set -eu\n"
+            f"for d in {overlays}; do\n"
+            f'  if [ -d "{home}/$d" ]; then cp -a "{home}/$d/." "{_SEED_STAGE}/$d/"; fi\n'
+            "done\n"
+            f"for f in {dotfiles}; do\n"
+            f'  if [ -f "{home}/$f" ]; then cp -a "{home}/$f" "{_SHARED_HOME_STAGE}/$f"; fi\n'
+            "done\n"
+        )
+        mounts = [
+            {"name": _overlay_volume(d), "mountPath": f"{_SEED_STAGE}/{d}"}
+            for d in HOME_OVERLAY_DIRS
+        ]
+        mounts.append({"name": "home", "mountPath": _SHARED_HOME_STAGE})
+        return {
+            "name": "home-seed",
+            "image": profile.main_container["image"],
+            "command": ["sh", "-c", script],
+            "volumeMounts": mounts,
+        }
 
     def _service_sidecar(self, name: str) -> dict[str, Any]:
         service = self._config.services[name]
@@ -298,6 +348,11 @@ def _normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
         else:
             result.append((entry, []))
     return result
+
+
+def _overlay_volume(dirname: str) -> str:
+    """A k8s-safe volume name for a home overlay dir (``.npm-global`` → ``home-npm-global``)."""
+    return f"home-{dirname.lstrip('.')}"
 
 
 def _host_path(name: str, path: str) -> dict[str, Any]:
