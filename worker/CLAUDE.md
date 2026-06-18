@@ -32,7 +32,7 @@ all env config arrives declaratively via a mounted `env.json` plus pod env vars.
 
 Planning documents (change briefs, plans, plan reviews, code reviews) are stored in a
 separate specs repo at `../KubeCoderSpecs`. If you need context on a slice, feature, or prior
-design decision, look there — the worker's requirements live in `slices/worker.md`, its REST
+design decision, look there — the worker's requirements live in `slices/archive/worker.md`, its REST
 + input contract in `api/worker-api.md`, and the DNNN rationale in `decisions.md`.
 
 ## Documentation

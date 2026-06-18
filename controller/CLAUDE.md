@@ -31,7 +31,7 @@ events, so contract changes here ripple outward.
 
 Planning documents (change briefs, plans, plan reviews, code reviews) are stored in a
 separate specs repo at `../KubeCoderSpecs`. The controller's requirements + acceptance live
-in `slices/controller.md`; the two wire contracts in `api/controller-api.md` (REST) and
+in `slices/archive/controller.md`; the two wire contracts in `api/controller-api.md` (REST) and
 `api/controller-events.md` (events); cross-cutting conventions in `api/README.md`; design
 rationale in `decisions.md` (the `DNNN` markers the code cites). If you need context on a
 slice, feature, or prior design decision, look there.

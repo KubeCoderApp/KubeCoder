@@ -9,7 +9,7 @@ All tests are flat under `bot/tests/`:
 
 - `conftest.py` — shared fixtures, fakes, the recording transport, the in-process driver,
   and canned contract objects. Read this first.
-- `test_dispatcher.py` — the acceptance criteria (`slices/bot.md` AC1–AC8) as end-to-end
+- `test_dispatcher.py` — the acceptance criteria (`slices/archive/bot.md` AC1–AC8) as end-to-end
   handler runs: menu UX, create-by-click, fuzzy create, blocked create, env actions, auth,
   tunnel, and surface-② event rendering.
 - `test_callbacks.py` — the `POST /callbacks` sink (AC7) through FastAPI's `TestClient`:

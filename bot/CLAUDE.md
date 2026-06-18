@@ -22,7 +22,7 @@ It never talks to the worker.
 
 ## Specs repo
 
-Planning documents (change briefs, plans, plan reviews, code reviews) are stored in a separate specs repo at `../KubeCoderSpecs`. If you need context on a slice, feature, or prior design decision, look there. The bot's requirements + acceptance live in `../KubeCoderSpecs/slices/bot.md`; the API it consumes is `../KubeCoderSpecs/api/controller-api.md` (surface ①) and `../KubeCoderSpecs/api/controller-events.md` (surface ②); the PTB substrate is decision D062.
+Planning documents (change briefs, plans, plan reviews, code reviews) are stored in a separate specs repo at `../KubeCoderSpecs`. If you need context on a slice, feature, or prior design decision, look there. The bot's requirements + acceptance live in `../KubeCoderSpecs/slices/archive/bot.md`; the API it consumes is `../KubeCoderSpecs/api/controller-api.md` (surface ①) and `../KubeCoderSpecs/api/controller-events.md` (surface ②); the PTB substrate is decision D062.
 
 ## Documentation
 
