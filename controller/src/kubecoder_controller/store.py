@@ -120,7 +120,7 @@ class EnvironmentBuilder:
         service: LiveService | None,
         worker_status: WorkerStatusSnapshot | None,
     ) -> Environment:
-        status = derive_status(meta.op, pod)
+        status = derive_status(meta.op, pod, errored=meta.last_error is not None)
         profile_name = (manifest.profile if manifest else None) or self._config.default_profile
         profile_cfg = self._config.profiles.get(profile_name)
         caps = profile_cfg.capabilities if profile_cfg else []
@@ -191,6 +191,8 @@ class EnvironmentBuilder:
             storage=Storage(env_folder=f"{self._config.storage.zfs_host_path}/{meta.env_id}"),
             created_at=meta.created_at,
             updated_at=updated_at,
+            status_reason=meta.last_error.detail if meta.last_error else None,
+            last_error=meta.last_error,
         )
 
     def _build_services(

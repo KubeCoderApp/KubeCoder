@@ -24,6 +24,7 @@ class LivePod:
     started_at: datetime | None = None
     restart_count: int = 0
     deleting: bool = False  # deletion_timestamp set → terminating
+    pod_ip: str | None = None  # in-cluster IP the controller reaches the worker on (R14)
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         started_at=_get(obj, "status", "start_time"),
         restart_count=restart_count,
         deleting=_get(obj, "metadata", "deletion_timestamp") is not None,
+        pod_ip=_get(obj, "status", "pod_ip"),
     )
 
 

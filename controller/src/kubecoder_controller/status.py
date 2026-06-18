@@ -7,6 +7,7 @@ Truth table (op × pod)::
     op=delete                          → deleting
     op=stop   , pod present            → stopping
     op=stop   , pod gone               → stopped
+    op=create , errored                → error   (async bring-up failed; no pod to read)
     op=create , pod gone               → provisioning
     op=create , pod present, Failed    → error
     op=create , pod present, Ready     → running
@@ -29,11 +30,15 @@ from .metadata import EnvOp
 _FAILED_PHASES = {"Failed"}
 
 
-def derive_status(op: EnvOp, pod: LivePod | None) -> EnvStatus:
+def derive_status(op: EnvOp, pod: LivePod | None, errored: bool = False) -> EnvStatus:
     if op == EnvOp.delete:
         return EnvStatus.deleting
     if op == EnvOp.stop:
         return EnvStatus.stopping if pod is not None else EnvStatus.stopped
+    # A recorded bring-up failure wins over the (absent) pod — the pod was never created, so
+    # there is no Failed phase to read; the env is held in `error` for inspection.
+    if errored:
+        return EnvStatus.error
 
     pending = EnvStatus.provisioning if op == EnvOp.create else EnvStatus.starting
     if pod is None:

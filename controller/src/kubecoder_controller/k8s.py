@@ -79,6 +79,9 @@ class K8sClient:
     def get_service(self, name: str) -> Any | None:
         return self._get(self.core_v1.read_namespaced_service, name)
 
+    def get_secret(self, name: str) -> Any | None:
+        return self._get(self.core_v1.read_namespaced_secret, name)
+
     def ping(self) -> None:
         """Cheap reachability check for ``/readyz`` — lists pods with a small limit."""
         self.core_v1.list_namespaced_pod(self.namespace, limit=1)

@@ -30,6 +30,8 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
+from kubecoder_contracts import ErrorInfo
+
 from .config import SYSTEM_SUBDIR
 
 METADATA_FILENAME = "metadata.json"
@@ -56,6 +58,10 @@ class EnvMetadata(BaseModel):
     repo: str  # owner/Name — the create reference
     op: EnvOp
     created_at: datetime
+    # Set when an async bring-up/teardown fails (clone/compose/apply): with no live pod to
+    # read a Failed phase from, the error is recorded here so status derives `error` and the
+    # env is retained for inspection (controller-api.md state machine). Cleared on a retry.
+    last_error: ErrorInfo | None = None
 
 
 class MetadataStore:
@@ -100,6 +106,24 @@ class MetadataStore:
         if meta is None:
             raise KeyError(env_id)
         updated = meta.model_copy(update={"op": op})
+        self.write(updated)
+        return updated
+
+    def set_error(self, env_id: str, error: ErrorInfo) -> EnvMetadata:
+        """Record an async-bring-up failure (→ status ``error``). Idempotent overwrite."""
+        meta = self.read(env_id)
+        if meta is None:
+            raise KeyError(env_id)
+        updated = meta.model_copy(update={"last_error": error})
+        self.write(updated)
+        return updated
+
+    def clear_error(self, env_id: str) -> EnvMetadata:
+        """Drop a recorded error (e.g. on a retrying ``/start``)."""
+        meta = self.read(env_id)
+        if meta is None:
+            raise KeyError(env_id)
+        updated = meta.model_copy(update={"last_error": None})
         self.write(updated)
         return updated
 
