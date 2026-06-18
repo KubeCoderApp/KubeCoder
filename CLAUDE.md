@@ -42,8 +42,13 @@ The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/N
 overruling anything). **Transient docs** (handovers, scratch plans) live in
 `../KubeCoderSpecs/handovers/`, never in this app repo.
 
-**Commit straight to `main`** in both repos, small and often — no feature branches
-(one-person homelab shop). Same rule in the sibling repos.
+**Commit straight to `main`, as you go — don't ask.** This is a one-person homelab shop:
+no feature branches, no PRs, no "shall I commit?" checkpoints. Spec work *is* the work —
+when you author or amend a slice, a decision, or an API contract, **commit it yourself** as
+soon as each coherent piece is done, small and often, in whichever repo it lives
+(`../KubeCoderSpecs` for specs, this repo for orchestrator docs/tools). The same applies to
+the sibling repos. Stage only the files you changed (leave unrelated working-tree edits
+alone). Pushing to a remote is the only step that still warrants a heads-up.
 
 ## Design philosophy
 
