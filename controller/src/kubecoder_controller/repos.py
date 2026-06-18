@@ -68,11 +68,12 @@ class GithubRepoFetcher:
         return headers
 
     async def fetch_all(self) -> list[RepoItem]:
+        login = await self._token_login()
         items: list[RepoItem] = []
         failures = 0
         for entry in self._config.whitelist:
             try:
-                items.extend(await self._fetch_namespace(entry))
+                items.extend(await self._fetch_namespace(entry, login))
             except (httpx.HTTPStatusError, httpx.RequestError) as exc:
                 # A namespace the controller's token can't read (e.g. a 403 on a private
                 # org) must not sink the whole listing — skip it and keep the reachable
@@ -83,14 +84,43 @@ class GithubRepoFetcher:
             raise GithubUnavailable("all whitelisted namespaces failed to enumerate")
         return items
 
-    async def _fetch_namespace(self, entry: WhitelistNamespace) -> list[RepoItem]:
-        base = "users" if entry.kind == NamespaceKind.user else "orgs"
-        path = f"/{base}/{entry.namespace}/repos"
+    async def _token_login(self) -> str | None:
+        """The login of the account the controller's token belongs to (for picking the
+        authenticated `/user/repos` endpoint, which includes private repos). None if it
+        can't be determined — callers then fall back to the public per-user endpoint."""
+        if not self._settings.github_token:
+            return None
+        try:
+            resp = await self._client.get("/user", headers=self._headers())
+            resp.raise_for_status()
+            return resp.json().get("login")
+        except (httpx.HTTPStatusError, httpx.RequestError):
+            return None
+
+    def _namespace_request(
+        self, entry: WhitelistNamespace, token_login: str | None
+    ) -> tuple[str, dict[str, str]]:
+        """The GitHub endpoint + extra params for a whitelisted namespace.
+
+        Orgs use `/orgs/<o>/repos` (returns private repos the token can see). For a user
+        that IS the token's own account, use the authenticated `/user/repos?affiliation=owner`
+        so the user's PRIVATE repos are included; `/users/<u>/repos` is public-only and would
+        miss them. Another user's namespace falls back to the public per-user endpoint."""
+        if entry.kind == NamespaceKind.org:
+            return f"/orgs/{entry.namespace}/repos", {}
+        if token_login and entry.namespace.lower() == token_login.lower():
+            return "/user/repos", {"affiliation": "owner"}
+        return f"/users/{entry.namespace}/repos", {}
+
+    async def _fetch_namespace(
+        self, entry: WhitelistNamespace, token_login: str | None
+    ) -> list[RepoItem]:
+        path, extra = self._namespace_request(entry, token_login)
         out: list[RepoItem] = []
         for page in range(1, GITHUB_MAX_PAGES + 1):
             resp = await self._client.get(
                 path,
-                params={"per_page": GITHUB_PER_PAGE, "page": page, "sort": "pushed"},
+                params={"per_page": GITHUB_PER_PAGE, "page": page, "sort": "pushed", **extra},
                 headers=self._headers(),
             )
             resp.raise_for_status()

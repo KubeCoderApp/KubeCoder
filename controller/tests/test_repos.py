@@ -98,20 +98,23 @@ def test_fuzzy_search_empty_query(tmp_path: Path) -> None:
     assert asyncio.run(_service(tmp_path).search("   ")) == []
 
 
-def test_fetcher_skips_forbidden_namespace() -> None:
-    # whitelist: pvginkel(user), netide(org)
+def test_fetcher_uses_authenticated_endpoint_for_own_user_and_skips_forbidden() -> None:
+    # whitelist: pvginkel(user), netide(org); the token belongs to pvginkel
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/users/pvginkel/repos":
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "pvginkel"})
+        if request.url.path == "/user/repos":  # authenticated → includes private repos
+            assert request.url.params.get("affiliation") == "owner"
             return httpx.Response(
                 200,
                 json=[
                     {
-                        "full_name": "pvginkel/DA",
-                        "name": "DA",
+                        "full_name": "pvginkel/DesignAssistant",
+                        "name": "DesignAssistant",
                         "owner": {"login": "pvginkel"},
-                        "description": None,
+                        "private": True,
                         "pushed_at": None,
                     }
                 ],
@@ -120,14 +123,31 @@ def test_fetcher_skips_forbidden_namespace() -> None:
 
     fetcher = GithubRepoFetcher(config, _settings(), _gh_client(handler))
     items = asyncio.run(fetcher.fetch_all())
-    assert [i.repo for i in items] == ["pvginkel/DA"]  # netide skipped, pvginkel kept
+    assert [i.repo for i in items] == ["pvginkel/DesignAssistant"]  # private repo included
+
+
+def test_fetcher_other_user_uses_public_endpoint() -> None:
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "someone-else"})
+        return httpx.Response(200, json=[])
+
+    fetcher = GithubRepoFetcher(config, _settings(), _gh_client(handler))
+    asyncio.run(fetcher.fetch_all())
+    # pvginkel != token login → public per-user endpoint, not /user/repos
+    assert "/users/pvginkel/repos" in seen
+    assert "/user/repos" not in seen
 
 
 def test_fetcher_raises_when_all_namespaces_fail() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
 
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, json={"message": "forbidden"})
+        return httpx.Response(403, json={"message": "forbidden"})  # incl. /user → login None
 
     fetcher = GithubRepoFetcher(config, _settings(), _gh_client(handler))
     with pytest.raises(GithubUnavailable):
