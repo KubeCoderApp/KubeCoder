@@ -48,9 +48,13 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             }
         }
 
-        // Deployment is intentionally NOT triggered here. The kubecoder chart lives in
-        // HelmCharts and is deployed explicitly (`poetry run deploy prd/kubecoder`) /
-        // by the HelmCharts target-state pipeline on image-digest change — keeping deploys
-        // an explicit, gated step. (Flagged: add cicd.helmDeploy() for push-to-deploy.)
+        // Push-to-deploy: trigger the HelmCharts target-state pipeline so the freshly
+        // built images roll out (cicd.helmDeploy() mirrors DockerImages/Jenkinsfile). The
+        // kubecoder chart only manages the controller/worker/bot Deployments — the per-env
+        // objects the controller creates (labelled env-id) aren't in the chart, so running
+        // environments are left untouched.
+        stage('Deploy Helm charts') {
+            cicd.helmDeploy()
+        }
     }
 }
