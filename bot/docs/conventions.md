@@ -1,0 +1,120 @@
+# Conventions
+
+The bot's structural conventions, each grounded in a real file under
+`bot/src/kubecoder_bot/`. The governing principle: the bot is a **pure adapter** (D017/D040)
+— it holds no env state, reconciles from the controller (D024), and renders a click-first
+menu UI. It calls surface ① (controller REST) outbound and exposes surface ② (`/callbacks`)
+inbound; it **never** talks to the worker.
+
+## Runtime wiring (`context.py` + `main.py`)
+
+- `BotContext` (`context.py`) is the wired-together runtime: `settings`, the
+  `ControllerClient`, the bot-global `BotState`, the PTB `Application` (or `None`), the
+  `EventRenderer` (or `None`), and the `enable_polling` flag. `build_context(settings)`
+  constructs it; `main.py` loads settings, builds the context, creates the FastAPI app, and
+  serves on `:8080`.
+- **Offline boot rule:** the PTB `Application` and `EventRenderer` are built only when a bot
+  token is configured. A token-less boot leaves them `None` so the service still starts
+  (health + the offline sink) without contacting Telegram — relied on by tests and a no-token
+  deploy. Preserve this; anything that assumes a non-`None` `Application` must guard on it
+  (see `app.py`'s lifespan and `/readyz`).
+- Shared services are stashed on `application.bot_data` at build time (`build_application`):
+  `"controller"`, `"state"`, `"settings"`. Handlers reach them via `context.bot_data[...]`
+  through the `_controller(context)` / `_state(context)` accessors — never via globals.
+- `AIORateLimiter` is enabled at build time in production (handles Telegram 429s); tests
+  inject a recording transport instead. The `JobQueue` is disabled (`.job_queue(None)`).
+
+## PTB handler topology (`handlers.py`)
+
+`register_handlers(application)` wires the whole topology — match this ordering when adding
+handlers (PTB tries handlers in registration order, and groups run lowest-first):
+
+- **Auth gate**, group `-1`: a `TypeHandler(Update, auth_gate)` that runs before everything.
+  It allows only a **private** chat whose id is in `settings.allowed_chat_ids` and raises
+  `ApplicationHandlerStop` for everyone else, so an unauthorised update produces **no**
+  outbound calls (R5/AC6). DM-only — no group chats.
+- **`/create`** is a `ConversationHandler` with one state `AWAITING_REPO`: entry via the
+  `/create` command or the `m:create` tap, a `MessageHandler` for typed fuzzy search, a
+  `CallbackQueryHandler(pattern="^r:")` for repo taps, and fallbacks (`/start`, `/help`,
+  `m:help`) that exit back to the intro. `allow_reentry=True`, `per_message=False` (the
+  PTB mixed-handler warning is deliberately suppressed in a `warnings.catch_warnings()`
+  block — keep that comment).
+- **Commands:** `/start` + `/help` → intro, `/ls`, `/capacity`.
+- **One catch-all `CallbackQueryHandler(on_callback)`** for every per-env button and the
+  remaining menu taps (`m:create` / `r:` are owned by the conversation and never reach here).
+- **Idle text** (`MessageHandler(TEXT & ~COMMAND)`) and an **unknown-command** handler both
+  re-dump the intro (R1). They are registered last so specific handlers win.
+
+The native `/` command menu is `BOT_COMMANDS` (registered on startup via `setMyCommands`).
+
+## The dispatcher / callback-data pattern (`handlers.py` + `render.py`)
+
+- Every actionable thing is an inline button carrying compact `callback_data` of the form
+  `<verb>:<arg>`, **≤64 bytes** (Telegram's limit). Verbs are short constants in `render.py`
+  (`CB_MENU="m"`, `CB_ENV="e"`, `CB_STOP="stop"`, `CB_DELETE`/`CB_DELETE_OK`, `CB_TUNNEL*`,
+  …); build data with `render.cb(verb, arg)` and buttons with `render.button(text, data)`.
+- Repo picks are addressed **by index** into the chat's ephemeral candidate list (repo names
+  are long): the button is `r:<index>`, the list is stashed in `context.chat_data` under
+  `_CANDIDATES`, and `pick_repo` resolves the index on tap. Env actions embed the bounded
+  `envId` directly.
+- `on_callback` **acks first** (`query.answer()` to dismiss the client spinner), then
+  partitions `query.data` into `(verb, arg)` and routes through `_dispatch_callback`, which
+  is a flat `if verb == render.CB_*` ladder. A `ControllerError` raised inside is caught at
+  the `on_callback` level and rendered inline by `_refuse`. Add a new action by adding a
+  `CB_*` constant + a `_dispatch_callback` branch + the render — don't grow a second router.
+
+## The controller client (`controller_client.py`)
+
+- `ControllerClient` wraps one shared `httpx.AsyncClient` (15s timeout,
+  `CONTROLLER_TIMEOUT_SECONDS`), prefixes `base_url`, and sends `Authorization: Bearer
+  <api_token>` when a token is set. Every method returns the shared **wire-contract models
+  verbatim** (`Environment`, `TunnelStatus`, `RepoItem`, `CapacityView`, …) — the bot does
+  no remodelling.
+- Non-2xx → `ControllerError(status, Problem)` (problem+json parsed; non-problem bodies
+  synthesised). `delete_environment` treats 404 as success → returns `None`
+  (controller-api.md). This is the **only** place HTTP-to-controller logic lives; handlers
+  call typed methods, never raw httpx.
+
+## Render / state separation
+
+- **`render.py` is pure** — every function takes data and returns a `RenderedMessage`
+  (text + button rows), no I/O, no state, so it's trivially unit-testable. All HTML is
+  `parse_mode=HTML`; interpolate untrusted values through `render.esc(...)`
+  (`html.escape`). Synchronous refusals render via `render.refusal(problem)` (R6).
+- **`messaging.send_or_edit`** is the single send/edit path shared by handlers and the event
+  renderer: edit a tracked `message_id` in place (button navigation / lifecycle edits) or
+  send fresh (typed commands / broadcasts). It wraps rows in an `InlineKeyboardMarkup`,
+  disables link previews, and swallows Telegram's "message is not modified" no-op.
+- **`state.py` (`BotState`)** holds only ephemeral, disposable in-memory state: env→message
+  tracking (so a lifecycle event edits the right message per chat) and a bounded seen-event
+  set for de-dup. Losing it on restart is harmless — the bot reconciles from the controller.
+  The `/create` workflow state lives in PTB's `ConversationHandler` + `context.chat_data`,
+  **not** here.
+
+## Reconcile-from-controller + the surface-② sink (`app.py` + `events.py`)
+
+- On startup (when polling), the lifespan calls `reconcile(controller)` (`context.py`) —
+  a `GET /environments` to be consistent after downtime (R7/D024). It does **not** broadcast
+  the snapshot (that would be noise); `/ls` + subsequent events render the live picture.
+- `POST /callbacks` (`app.py`) is surface ②: validate the shared `callback_secret` first
+  (401 on bad/absent, constant-time compare), validate the `EventEnvelope` (400 on
+  malformed), de-dup by event `id` via `state.mark_seen` (at-least-once delivery, D025), then
+  **ack fast** and render in a `BackgroundTask` so a slow Telegram call never makes the
+  controller think delivery failed. Health probes (`/healthz`, `/readyz`) are unauthenticated;
+  `/readyz` is 503 only if the bot is meant to be polling but its updater has died.
+- `EventRenderer.handle_event` (`events.py`) edits the env's tracked message(s) in place, or
+  broadcasts a fresh message to every allow-listed chat for an env it hasn't rendered yet
+  (then tracks it). One chat failing must not block the rest (per-chat `except`/log). The
+  `deleted` event edits + untracks and never broadcasts.
+
+## Config + chat-id gating (`config.py`)
+
+- All config is read from the pod environment in `load_settings` — the bot holds **no**
+  business config (D017/D040). Keys: `KUBECODER_BOT_TOKEN`, `KUBECODER_CONTROLLER_URL`,
+  `KUBECODER_API_TOKEN`, `KUBECODER_CALLBACK_SECRET`, `KUBECODER_ALLOWED_CHAT_IDS`,
+  `KUBECODER_TELEGRAM_API_BASE`. Secrets are ESO-materialised env vars — **never** in code or
+  config files.
+- `KUBECODER_ALLOWED_CHAT_IDS` is a CSV of ints parsed leniently (blanks/junk skipped,
+  negative ids kept). **Empty ⇒ the bot answers nobody** — a safe default. Multiple chat ids
+  are supported (R5/Q013). This frozenset is the single source of truth for the auth gate and
+  for event broadcast targets.

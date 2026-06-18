@@ -1,0 +1,18 @@
+# Worker documentation index
+
+Topic-area docs for the KubeCoder worker. Each link below points at one focused area.
+
+- [code-style.md](code-style.md) — the ruff ruleset, type-hint and `from __future__` rules,
+  error-handling and logging patterns the worker actually uses.
+- [testing.md](testing.md) — how `worker/tests/` is organized, the `conftest.py` fixtures,
+  `TestClient` API tests, and how filesystem / subprocess / tmux / tunnel behaviour is faked.
+- [conventions.md](conventions.md) — the worker's structural conventions: FastAPI route →
+  capability layout, per-env-token bearer auth, the ConfigMap/Secret input contract, the
+  setup state machine, the control port, filesystem helpers, and use of `kubecoder-contracts`.
+
+## Maintaining this index
+
+This file is a pure fan-out index — it only links to the topic docs above, with a one-line
+description each. When you add a new topic-area doc under `worker/docs/`, add a line here;
+when you remove one, delete its line. Keep the descriptions to a single line and put the
+actual content in the topic file, not here.
