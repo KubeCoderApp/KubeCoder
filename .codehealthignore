@@ -1,0 +1,13 @@
+# Code health grader exclusions
+# Uses gitignore syntax. Loaded alongside .gitignore files.
+
+# Tests and fixtures — graded on production code, not test scaffolding.
+tests/
+conftest.py
+
+# Orchestration tooling and scripts are not application code.
+tools/
+scripts/
+
+# Per-file exclusions can also be added inline with `# health: ignore` comments
+# in the source files themselves.
