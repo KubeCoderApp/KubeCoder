@@ -2,8 +2,9 @@
 # state), and the shared tunnel-auth dir. Persisting across a pod delete/recreate is what
 # the resume + shared-tunnel acceptance tests exercise.
 #
-# storageClassName is left to the cluster default (Ceph RBD works on any node). The worker
-# test is node-agnostic — placement/affinity is a controller (Phase 3) concern.
+# storageClassName is set explicitly (csi-rbd-sc) — this cluster has no default SC; Ceph RBD
+# works on any node. The worker test is node-agnostic — placement/affinity is a controller
+# (Phase 3) concern.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -11,6 +12,7 @@ metadata:
   namespace: kubecoder-dev
 spec:
   accessModes: [ReadWriteOnce]
+  storageClassName: csi-rbd-sc   # RBD (RWO); no default SC on this cluster
   resources:
     requests:
       storage: 5Gi
