@@ -82,6 +82,7 @@ def test_home_seed_init_container() -> None:
     pod = _compose().pod
     seed = {c["name"]: c for c in pod["spec"]["initContainers"]}["home-seed"]
     assert seed["image"] == "registry:5000/kube-coder-dev:latest"
+    assert seed["securityContext"]["runAsUser"] == 0  # cp -a needs root to preserve onto emptyDirs
     script = seed["command"][-1]
     # the script loops over the overlay dirs / dotfiles, reading the image home, writing the
     # emptyDir stage (overlays) and the shared home (dotfiles)

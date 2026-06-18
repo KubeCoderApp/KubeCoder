@@ -301,6 +301,10 @@ class PodComposer:
         return {
             "name": "home-seed",
             "image": profile.main_container["image"],
+            # Run as root so `cp -a` can preserve times/ownership onto the root-owned emptyDir
+            # mountpoints (uid 1000 can't utime them → "Operation not permitted"). The copied
+            # files keep the image's ownership (uid 1000), so the main container still owns them.
+            "securityContext": {"runAsUser": 0},
             "command": ["sh", "-c", script],
             "volumeMounts": mounts,
         }
