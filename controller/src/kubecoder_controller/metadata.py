@@ -70,6 +70,10 @@ class MetadataStore:
     def __init__(self, zfs_root: Path) -> None:
         self._root = zfs_root
 
+    @property
+    def root(self) -> Path:
+        return self._root
+
     # --- env folders -------------------------------------------------------------------
 
     def env_dir(self, env_id: str) -> Path:

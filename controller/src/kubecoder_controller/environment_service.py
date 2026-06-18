@@ -1,0 +1,269 @@
+"""EnvironmentService — the live create/lifecycle orchestration (R1/R13, Phase 3b).
+
+The mutating half of surface ①. Each operation validates **synchronously** (so the caller
+gets an immediate 4xx for a bad request) and then executes the slow work **asynchronously**
+on a worker thread, returning a ``202`` with the env in its pending state; the k8s watch
+drives convergence to ``running`` and the event reconciler emits the terminal event.
+
+- **create** — validate (namespace whitelist → admission gate), write ``metadata.json``
+  (op=create), schedule bring-up. Bring-up clones the repos (D045), drops in a default
+  manifest if absent (D060), composes the per-env objects (PodComposer) and applies them.
+- **start** — re-check admission, rotate the control token, recompose + recreate the pod
+  (Claude ``--resume``). Reuses the same bring-up (a fresh token + a present checkout that is
+  never pulled — D045).
+- **stop** — delete the pod; keep the folder, Service, and LB IP. The watch sees the pod go
+  and derives ``stopped``.
+- **delete** — tear down pod → Service (releases the LB IP + DNS) → Secret/ConfigMap → the
+  env's ZFS folder (``rm -rf``). The shared ZFS home is untouched (D061).
+
+A pre-pod bring-up/teardown failure is recorded on ``metadata.json`` (no pod exists to read a
+Failed phase from) so status derives ``error`` and the env is retained for inspection.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from concurrent.futures import Executor
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+from kubecoder_contracts import (
+    Environment,
+    EnvStatus,
+    ErrorInfo,
+    Manifest,
+    ProblemType,
+    ServiceSelector,
+)
+
+from . import naming
+from .capacity import CapacityService
+from .config import ControllerConfig, Settings
+from .errors import ProblemException
+from .gitclient import GitClient, github_repo_url
+from .k8s import K8sClient
+from .manifest_reader import (
+    ManifestInvalid,
+    ensure_manifest,
+    manifest_path,
+    repo_checkout_dir,
+)
+from .metadata import EnvOp, MetadataStore, new_metadata
+from .podcomposer import PodComposer
+from .storage import StorageManager
+from .store import EnvironmentStore
+
+if TYPE_CHECKING:
+    from .events import EventReconciler
+
+logger = logging.getLogger(__name__)
+
+CONTROL_TOKEN_BYTES = 32
+
+
+class EnvironmentService:
+    def __init__(
+        self,
+        *,
+        config: ControllerConfig,
+        settings: Settings,
+        k8s: K8sClient,
+        metadata_store: MetadataStore,
+        storage: StorageManager,
+        composer: PodComposer,
+        git: GitClient,
+        capacity: CapacityService,
+        store: EnvironmentStore,
+        events: EventReconciler,
+        executor: Executor,
+    ) -> None:
+        self._config = config
+        self._settings = settings
+        self._k8s = k8s
+        self._meta = metadata_store
+        self._storage = storage
+        self._composer = composer
+        self._git = git
+        self._capacity = capacity
+        self._store = store
+        self._events = events
+        self._executor = executor
+
+    # --- create ------------------------------------------------------------------------
+
+    def create(self, repo: str) -> Environment:
+        """Validate synchronously, then schedule async bring-up. Returns the provisioning
+        ``Environment`` (the route answers ``202`` + ``Location``)."""
+        self._require_repo_format(repo)
+        self._require_whitelisted(repo)
+        self._capacity.check_admission()
+
+        env_id = naming.new_env_id(repo)
+        self._meta.write(new_metadata(env_id, repo, EnvOp.create))
+        self._meta.record_recent(repo)
+        self._events.reconcile(env_id)  # best-effort environment.provisioning
+        env = self._require_env(env_id)  # snapshot before the async bring-up mutates state
+        self._executor.submit(self._bring_up, env_id, repo)
+        return env
+
+    # --- stop --------------------------------------------------------------------------
+
+    def stop(self, env_id: str) -> Environment:
+        """Tear the pod down (keep folder/Service/IP). Idempotent. The route answers ``200``
+        if it was already stopped, else ``202``."""
+        meta = self._meta.read(env_id)
+        if meta is None:
+            raise self._not_found(env_id)
+        if meta.op == EnvOp.delete:
+            raise self._conflict(env_id, "environment is being deleted")
+        self._meta.set_op(env_id, EnvOp.stop)
+        self._k8s.delete_pod(naming.pod_name(env_id))
+        self._events.reconcile(env_id)
+        return self._require_env(env_id)
+
+    # --- start -------------------------------------------------------------------------
+
+    def start(self, env_id: str) -> Environment:
+        """Re-check admission, then schedule a recompose + recreate (fresh control token).
+        Idempotent (``running`` → ``200``)."""
+        env = self._store.get(env_id)
+        if env is None:
+            raise self._not_found(env_id)
+        if env.status == EnvStatus.deleting:
+            raise self._conflict(env_id, "environment is being deleted")
+        if env.status == EnvStatus.running:
+            return env  # idempotent no-op
+        self._capacity.check_admission(exclude_env_id=env_id)
+        self._meta.clear_error(env_id)
+        self._meta.set_op(env_id, EnvOp.start)
+        self._events.reconcile(env_id)
+        starting = self._require_env(env_id)  # snapshot before the async recompose
+        self._executor.submit(self._bring_up, env_id, env.repo)
+        return starting
+
+    # --- delete ------------------------------------------------------------------------
+
+    def delete(self, env_id: str) -> Environment:
+        """Schedule full teardown. ``404`` if already gone (the bot treats that as success)."""
+        meta = self._meta.read(env_id)
+        if meta is None:
+            raise self._not_found(env_id)
+        self._meta.set_op(env_id, EnvOp.delete)
+        self._events.reconcile(env_id)
+        deleting = self._require_env(env_id)  # snapshot before the async teardown removes it
+        self._executor.submit(self._teardown, env_id, meta.repo)
+        return deleting
+
+    # --- async execution ---------------------------------------------------------------
+
+    def _bring_up(self, env_id: str, repo: str) -> None:
+        """Clone → read/ensure manifest → compose → apply (create + start share this).
+
+        Catches everything: a failure here has no pod to read a Failed phase from, so it is
+        recorded on metadata.json (→ status ``error``) and emitted as ``environment.error``."""
+        try:
+            self._storage.ensure_system_home()
+            self._storage.ensure_env(env_id, [])
+
+            work_root = self._storage.work_dir(env_id)
+            primary_dest = repo_checkout_dir(work_root, repo)
+            self._git.clone_if_absent(github_repo_url(repo), primary_dest)
+
+            manifest = ensure_manifest(
+                manifest_path(primary_dest), repo, self._config.default_manifest
+            )
+            self._storage.ensure_env(env_id, self._service_subfolders(manifest))
+
+            for extra in manifest.repos:
+                self._git.clone_if_absent(extra.url, work_root / extra.path, ref=extra.ref)
+
+            control_token = secrets.token_urlsafe(CONTROL_TOKEN_BYTES)
+            composed = self._composer.compose(env_id, repo, manifest, control_token)
+            self._k8s.apply_config_map(composed.config_map)
+            self._k8s.apply_secret(composed.secret)
+            self._k8s.create_service(composed.service)  # create-if-absent (holds the LB IP)
+            self._k8s.create_pod(composed.pod)
+            self._events.reconcile(env_id)
+            logger.info("env %s composed and applied", env_id)
+        except ManifestInvalid as exc:
+            logger.warning("env %s has an invalid manifest: %s", env_id, exc)
+            self._record_error(
+                env_id, ProblemType.validation_error, ".kubecoder/config.yaml is invalid", str(exc)
+            )
+        except Exception as exc:  # noqa: BLE001 — any bring-up failure → recorded error state
+            logger.exception("env %s bring-up failed", env_id)
+            self._record_error(
+                env_id, ProblemType.internal, "environment bring-up failed", str(exc)
+            )
+
+    def _teardown(self, env_id: str, repo: str) -> None:
+        """Delete every per-env object + the ZFS folder, then emit ``environment.deleted``."""
+        try:
+            self._k8s.delete_pod(naming.pod_name(env_id))
+            self._k8s.delete_service(naming.service_name(env_id))  # releases LB IP + DNS
+            self._k8s.delete_secret(naming.control_secret_name(env_id))
+            self._k8s.delete_config_map(naming.env_config_map_name(env_id))
+            self._storage.remove_env(env_id)  # rm -rf; the shared home is untouched (D061)
+            self._events.emit_deleted(env_id, repo)
+            logger.info("env %s deleted", env_id)
+        except Exception as exc:  # noqa: BLE001 — a teardown failure is recorded, not raised
+            logger.exception("env %s teardown failed", env_id)
+            self._record_error(
+                env_id, ProblemType.internal, "environment teardown failed", str(exc)
+            )
+
+    # --- helpers -----------------------------------------------------------------------
+
+    def _service_subfolders(self, manifest: Manifest) -> list[str]:
+        subfolders: list[str] = []
+        for entry in manifest.services:
+            name = entry.use if isinstance(entry, ServiceSelector) else entry
+            service = self._config.services.get(name)
+            if service is not None:
+                subfolders.append(service.subfolder)
+        return subfolders
+
+    def _record_error(
+        self, env_id: str, type_: ProblemType, title: str, detail: str | None
+    ) -> None:
+        try:
+            self._meta.set_error(
+                env_id,
+                ErrorInfo(type=str(type_), title=title, detail=detail, time=datetime.now(UTC)),
+            )
+        except KeyError:  # metadata already gone (teardown removed the folder) — nothing to flag
+            return
+        self._events.reconcile(env_id)
+
+    def _require_repo_format(self, repo: str) -> None:
+        owner, _, name = repo.partition("/")
+        if not owner or not name or "/" in name:
+            raise ProblemException(
+                422, ProblemType.validation_error, "repo must be in 'owner/Name' form"
+            )
+
+    def _require_whitelisted(self, repo: str) -> None:
+        owner = repo.split("/", 1)[0]
+        if self._config.whitelisted(owner) is None:
+            raise ProblemException(
+                403,
+                ProblemType.namespace_not_whitelisted,
+                f"namespace {owner!r} is not whitelisted",
+            )
+
+    def _require_env(self, env_id: str) -> Environment:
+        env = self._store.get(env_id)
+        if env is None:  # the metadata we just wrote should always be readable
+            raise ProblemException(
+                500, ProblemType.internal, f"environment {env_id!r} vanished after write"
+            )
+        return env
+
+    @staticmethod
+    def _not_found(env_id: str) -> ProblemException:
+        return ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
+
+    @staticmethod
+    def _conflict(env_id: str, detail: str) -> ProblemException:
+        return ProblemException(409, ProblemType.conflict, detail)

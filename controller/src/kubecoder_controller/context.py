@@ -5,6 +5,7 @@ cache the watch feeds, and the services the API delegates to. Built once at star
 
 from __future__ import annotations
 
+from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,14 +13,23 @@ import httpx
 
 from .capacity import CapacityService
 from .config import ControllerConfig, Settings
+from .environment_service import EnvironmentService
+from .events import EventEmitter, EventReconciler
+from .gitclient import GitClient
 from .k8s import K8sClient
 from .live import LiveCache
 from .metadata import MetadataStore
+from .podcomposer import PodComposer
 from .repos import GithubRepoFetcher, RepoService
+from .storage import StorageManager
 from .store import EnvironmentStore
+from .tunnel import TunnelService
 from .watch import WatchLoop
+from .worker_client import WorkerClient
 
 GITHUB_TIMEOUT_SECONDS = 15.0
+WORKER_TIMEOUT_SECONDS = 15.0
+BRINGUP_WORKERS = 4
 
 
 @dataclass
@@ -33,7 +43,12 @@ class ControllerContext:
     repo_service: RepoService
     capacity: CapacityService
     watch: WatchLoop
+    env_service: EnvironmentService | None = None
+    tunnel_service: TunnelService | None = None
+    emitter: EventEmitter | None = None
+    executor: Executor | None = None
     http_client: httpx.AsyncClient | None = None
+    worker_http_client: httpx.AsyncClient | None = None
 
     def readiness(self) -> tuple[bool, dict[str, bool]]:
         """``/readyz`` truth: config loaded (always, since we got here), k8s reachable, the
@@ -58,6 +73,7 @@ def build_context(
     cache = LiveCache()
     metadata_store = MetadataStore(Path(config.storage.zfs_mount_path))
     store = EnvironmentStore(config, settings, metadata_store, cache)
+
     http_client = httpx.AsyncClient(
         base_url=config.github.api_base_url, timeout=GITHUB_TIMEOUT_SECONDS
     )
@@ -65,7 +81,33 @@ def build_context(
         GithubRepoFetcher(config, settings, http_client), metadata_store
     )
     capacity = CapacityService(config, settings, store, k8s)
-    watch = WatchLoop(k8s, cache)
+
+    # 3c — events: the reconciler turns watch/lifecycle status transitions into emissions.
+    emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
+    reconciler = EventReconciler(store, metadata_store, emitter)
+    watch = WatchLoop(k8s, cache, on_change=reconciler.reconcile, on_synced=reconciler.baseline)
+
+    # 3b — the live create/lifecycle flow.
+    executor: Executor = ThreadPoolExecutor(
+        max_workers=BRINGUP_WORKERS, thread_name_prefix="env-bringup"
+    )
+    env_service = EnvironmentService(
+        config=config,
+        settings=settings,
+        k8s=k8s,
+        metadata_store=metadata_store,
+        storage=StorageManager(config),
+        composer=PodComposer(config, settings.namespace, settings.catalog_secret_name),
+        git=GitClient(settings.github_token),
+        capacity=capacity,
+        store=store,
+        events=reconciler,
+        executor=executor,
+    )
+
+    worker_http_client = httpx.AsyncClient(timeout=WORKER_TIMEOUT_SECONDS)
+    tunnel_service = TunnelService(store, cache, k8s, WorkerClient(worker_http_client))
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -76,5 +118,10 @@ def build_context(
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,
+        env_service=env_service,
+        tunnel_service=tunnel_service,
+        emitter=emitter,
+        executor=executor,
         http_client=http_client,
+        worker_http_client=worker_http_client,
     )

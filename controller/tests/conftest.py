@@ -7,12 +7,14 @@ network.
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 
@@ -150,8 +152,17 @@ def write_env(
         ws_path.write_text(json.dumps(worker_status), encoding="utf-8")
 
 
+def _api_exception(status: int) -> Exception:
+    from kubernetes.client.rest import ApiException
+
+    return ApiException(status=status, reason="fake")
+
+
 class FakeCoreV1:
-    """A minimal stand-in for ``CoreV1Api`` — enough for the read paths the tests exercise."""
+    """A stand-in for ``CoreV1Api`` — read paths plus the per-env CRUD the lifecycle/tunnel
+    flows exercise. Created objects are recorded; reads of an absent object raise a 404
+    ``ApiException`` so the K8sClient's create-or-replace / tolerant-delete logic is exercised.
+    """
 
     def __init__(
         self,
@@ -164,6 +175,12 @@ class FakeCoreV1:
         self.services = services or []
         self.node = node
         self.nodes = nodes if nodes is not None else [self._default_node()]
+        # per-env objects created through the write path, keyed by name
+        self.config_maps: dict[str, Any] = {}
+        self.secrets: dict[str, Any] = {}
+        self.services_named: dict[str, Any] = {}
+        self.pods_named: dict[str, Any] = {}
+        self.deleted: list[tuple[str, str]] = []  # (kind, name)
 
     @staticmethod
     def _default_node(name: str = "srvk8s4", memory: str = "9Gi") -> Any:
@@ -186,6 +203,67 @@ class FakeCoreV1:
             return SimpleNamespace(status=SimpleNamespace(allocatable={"memory": "64Gi"}))
         return self.node
 
+    # --- per-env CRUD (recording) ------------------------------------------------------
+
+    def create_namespaced_config_map(self, _ns: str, body: Any) -> Any:
+        self.config_maps[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_config_map(self, name: str, _ns: str, body: Any) -> Any:
+        self.config_maps[name] = body
+        return body
+
+    def create_namespaced_secret(self, _ns: str, body: Any) -> Any:
+        # mimic k8s: stringData lands in data, base64-encoded
+        data = {
+            k: base64.b64encode(v.encode()).decode()
+            for k, v in (body.get("stringData") or {}).items()
+        }
+        self.secrets[body["metadata"]["name"]] = SimpleNamespace(data=data)
+        return body
+
+    def replace_namespaced_secret(self, name: str, _ns: str, body: Any) -> Any:
+        return self.create_namespaced_secret(_ns, body)
+
+    def read_namespaced_secret(self, name: str, _ns: str) -> Any:
+        if name not in self.secrets:
+            raise _api_exception(404)
+        return self.secrets[name]
+
+    def create_namespaced_service(self, _ns: str, body: Any) -> Any:
+        self.services_named[body["metadata"]["name"]] = body
+        return body
+
+    def read_namespaced_service(self, name: str, _ns: str) -> Any:
+        if name not in self.services_named:
+            raise _api_exception(404)
+        return self.services_named[name]
+
+    def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
+        self.pods_named[body["metadata"]["name"]] = body
+        return body
+
+    def read_namespaced_pod(self, name: str, _ns: str) -> Any:
+        if name not in self.pods_named:
+            raise _api_exception(404)
+        return self.pods_named[name]
+
+    def delete_namespaced_pod(self, name: str, _ns: str) -> Any:
+        self.deleted.append(("pod", name))
+        self.pods_named.pop(name, None)
+
+    def delete_namespaced_service(self, name: str, _ns: str) -> Any:
+        self.deleted.append(("service", name))
+        self.services_named.pop(name, None)
+
+    def delete_namespaced_secret(self, name: str, _ns: str) -> Any:
+        self.deleted.append(("secret", name))
+        self.secrets.pop(name, None)
+
+    def delete_namespaced_config_map(self, name: str, _ns: str) -> Any:
+        self.deleted.append(("config_map", name))
+        self.config_maps.pop(name, None)
+
 
 class FakeRepoFetcher:
     def __init__(self, items: list[RepoItem]) -> None:
@@ -195,6 +273,35 @@ class FakeRepoFetcher:
         return list(self._items)
 
 
+class InlineExecutor:
+    """A ``concurrent.futures.Executor``-shaped stub that runs work synchronously, so a test
+    can assert on the result of an async bring-up/teardown deterministically."""
+
+    def submit(self, fn: Any, *args: Any) -> None:
+        fn(*args)
+
+    def shutdown(self, wait: bool = True) -> None:  # noqa: FBT001, FBT002 — mirror Executor
+        pass
+
+
+class RecordingGit:
+    """A :class:`GitClient`-shaped stub that records clone requests without touching git."""
+
+    def __init__(self) -> None:
+        self.clones: list[tuple[str, str, str | None]] = []
+
+    def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
+        self.clones.append((url, str(dest), ref))
+        return True
+
+
+def storage_aligned_config(config: ControllerConfig, root: Path) -> ControllerConfig:
+    """A copy of ``config`` whose ZFS mount path points at ``root`` (a temp dir), so the
+    StorageManager + MetadataStore write to the same place during tests."""
+    storage = config.storage.model_copy(update={"zfs_mount_path": str(root)})
+    return config.model_copy(update={"storage": storage})
+
+
 def make_context(
     config: ControllerConfig,
     settings: Settings,
@@ -202,15 +309,42 @@ def make_context(
     *,
     core_v1: FakeCoreV1 | None = None,
     repo_items: list[RepoItem] | None = None,
+    git: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
+    from kubecoder_controller.environment_service import EnvironmentService
+    from kubecoder_controller.events import EventEmitter, EventReconciler
+    from kubecoder_controller.podcomposer import PodComposer
+    from kubecoder_controller.storage import StorageManager
+    from kubecoder_controller.tunnel import TunnelService
+    from kubecoder_controller.worker_client import WorkerClient
 
-    k8s = K8sClient(settings.namespace, core_v1 or FakeCoreV1())
+    config = storage_aligned_config(config, metadata_store.root)
+    core = core_v1 or FakeCoreV1()
+    k8s = K8sClient(settings.namespace, core)
     cache = LiveCache()
     store = EnvironmentStore(config, settings, metadata_store, cache)
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)
-    watch = WatchLoop(k8s, cache)
+
+    emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
+    reconciler = EventReconciler(store, metadata_store, emitter)
+    watch = WatchLoop(k8s, cache, on_change=reconciler.reconcile, on_synced=reconciler.baseline)
+    executor = InlineExecutor()
+    env_service = EnvironmentService(
+        config=config,
+        settings=settings,
+        k8s=k8s,
+        metadata_store=metadata_store,
+        storage=StorageManager(config),
+        composer=PodComposer(config, settings.namespace, settings.catalog_secret_name),
+        git=git or RecordingGit(),
+        capacity=capacity,
+        store=store,
+        events=reconciler,
+        executor=executor,
+    )
+    tunnel_service = TunnelService(store, cache, k8s, WorkerClient(httpx.AsyncClient()))
     return ControllerContext(
         settings=settings,
         config=config,
@@ -221,6 +355,10 @@ def make_context(
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,
+        env_service=env_service,
+        tunnel_service=tunnel_service,
+        emitter=emitter,
+        executor=executor,
         http_client=None,
     )
 

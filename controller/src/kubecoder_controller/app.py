@@ -21,12 +21,14 @@ from fastapi import Depends, FastAPI, Query, Response
 from kubecoder_contracts import (
     CapacityView,
     CodeTunnelProfile,
+    CreateEnvironmentRequest,
     Environment,
     EnvStatus,
     ListResponse,
     ProblemType,
     ProfileItem,
     RepoSort,
+    TunnelStatus,
 )
 
 from .auth import make_token_dependency
@@ -39,14 +41,22 @@ from .repos import GithubUnavailable
 def create_app(context: ControllerContext) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Start the event emitter before the watch, so the baseline/transitions can emit.
+        if context.emitter is not None:
+            context.emitter.start()
         # Warm the env cache + start the watch threads (blocking k8s list → off-thread).
         await anyio.to_thread.run_sync(context.watch.start)
         try:
             yield
         finally:
             context.watch.stop()
-            if context.http_client is not None:
-                await context.http_client.aclose()
+            if context.emitter is not None:
+                context.emitter.stop()
+            if context.executor is not None:
+                context.executor.shutdown(wait=False)
+            for client in (context.http_client, context.worker_http_client):
+                if client is not None:
+                    await client.aclose()
 
     app = FastAPI(title="KubeCoder controller", lifespan=lifespan)
     app.add_exception_handler(ProblemException, problem_exception_handler)
@@ -81,6 +91,49 @@ def create_app(context: ControllerContext) -> FastAPI:
         if env is None:
             raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
         return env
+
+    @app.post("/environments", response_model=Environment, status_code=202, dependencies=auth)
+    async def create_environment(
+        body: CreateEnvironmentRequest, response: Response
+    ) -> Environment:
+        env = await anyio.to_thread.run_sync(context.env_service.create, body.repo)
+        response.headers["Location"] = f"/environments/{env.env_id}"
+        return env
+
+    @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=auth)
+    async def stop_environment(env_id: str, response: Response) -> Environment:
+        env = await anyio.to_thread.run_sync(context.env_service.stop, env_id)
+        response.status_code = 200 if env.status == EnvStatus.stopped else 202
+        return env
+
+    @app.post("/environments/{env_id}/start", response_model=Environment, dependencies=auth)
+    async def start_environment(env_id: str, response: Response) -> Environment:
+        env = await anyio.to_thread.run_sync(context.env_service.start, env_id)
+        response.status_code = 200 if env.status == EnvStatus.running else 202
+        return env
+
+    @app.delete(
+        "/environments/{env_id}", response_model=Environment, status_code=202, dependencies=auth
+    )
+    async def delete_environment(env_id: str) -> Environment:
+        return await anyio.to_thread.run_sync(context.env_service.delete, env_id)
+
+    # --- code-tunnel (per-env proxy to the worker) -------------------------------------
+
+    @app.post(
+        "/environments/{env_id}/tunnel", response_model=TunnelStatus, dependencies=auth
+    )
+    async def start_tunnel(env_id: str) -> TunnelStatus:
+        return await context.tunnel_service.start(env_id)
+
+    @app.get("/environments/{env_id}/tunnel", response_model=TunnelStatus, dependencies=auth)
+    async def tunnel_status(env_id: str) -> TunnelStatus:
+        return await context.tunnel_service.status(env_id)
+
+    @app.delete("/environments/{env_id}/tunnel", status_code=204, dependencies=auth)
+    async def stop_tunnel(env_id: str) -> Response:
+        await context.tunnel_service.stop(env_id)
+        return Response(status_code=204)
 
     # --- repos -------------------------------------------------------------------------
 

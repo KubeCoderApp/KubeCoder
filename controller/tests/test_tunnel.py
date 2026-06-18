@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+from types import SimpleNamespace
+
+import pytest
+
+from kubecoder_contracts import TunnelState, TunnelStatus
+from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.errors import ProblemException
+from kubecoder_controller.k8s import K8sClient
+from kubecoder_controller.live import LiveCache, LivePod
+from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.store import EnvironmentStore
+from kubecoder_controller.tunnel import TunnelService
+from kubecoder_controller.worker_client import WorkerUnreachable
+
+from .conftest import FakeCoreV1, write_env
+
+ENV_ID = "pvginkel-da-abc123"
+TOKEN = "control-token-xyz"
+
+
+class FakeWorker:
+    def __init__(self, result: TunnelStatus | None = None, *, unreachable: bool = False) -> None:
+        self.result = result or TunnelStatus(state=TunnelState.active, url="https://t/x")
+        self.unreachable = unreachable
+        self.calls: list[tuple[str, str, str]] = []
+
+    async def start_tunnel(self, pod_ip: str, token: str) -> TunnelStatus:
+        return self._do("start", pod_ip, token)
+
+    async def get_tunnel(self, pod_ip: str, token: str) -> TunnelStatus:
+        return self._do("get", pod_ip, token)
+
+    async def stop_tunnel(self, pod_ip: str, token: str) -> None:
+        self._do("stop", pod_ip, token)
+
+    def _do(self, op: str, pod_ip: str, token: str) -> TunnelStatus:
+        self.calls.append((op, pod_ip, token))
+        if self.unreachable:
+            raise WorkerUnreachable("connection refused")
+        return self.result
+
+
+def _service(
+    config: ControllerConfig,
+    settings: Settings,
+    meta: MetadataStore,
+    worker: FakeWorker,
+    *,
+    running: bool = True,
+    with_secret: bool = True,
+    pod_ip: str | None = "10.0.0.7",
+) -> TunnelService:
+    cache = LiveCache()
+    core = FakeCoreV1()
+    write_env(meta, ENV_ID, "pvginkel/DA", op=EnvOp.create)
+    if running:
+        cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="n", pod_ip=pod_ip))
+    if with_secret:
+        core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(
+            data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
+        )
+    store = EnvironmentStore(config, settings, meta, cache)
+    return TunnelService(store, cache, K8sClient("kubecoder-prd", core), worker)
+
+
+def test_start_proxies_to_worker_with_pod_ip_and_token(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    status = asyncio.run(svc.start(ENV_ID))
+
+    assert status.state == TunnelState.active
+    assert worker.calls == [("start", "10.0.0.7", TOKEN)]
+
+
+def test_status_and_stop_proxy(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+    asyncio.run(svc.status(ENV_ID))
+    asyncio.run(svc.stop(ENV_ID))
+    assert [c[0] for c in worker.calls] == ["get", "stop"]
+
+
+def test_tunnel_409_when_not_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.start(ENV_ID))
+    assert exc.value.problem.status == 409
+
+
+def test_tunnel_404_when_unknown(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker())
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.start("does-not-exist-000000"))
+    assert exc.value.problem.status == 404
+
+
+def test_tunnel_502_when_no_pod_ip(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(), pod_ip=None)
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.start(ENV_ID))
+    assert exc.value.problem.status == 502
+
+
+def test_tunnel_502_when_worker_unreachable(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.start(ENV_ID))
+    assert exc.value.problem.status == 502
+    assert exc.value.problem.type == "worker-unreachable"

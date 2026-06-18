@@ -8,12 +8,20 @@ from fastapi.testclient import TestClient
 from kubecoder_contracts import RepoItem
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.live import LivePod
-from kubecoder_controller.metadata import MetadataStore
+from kubecoder_controller.metadata import EnvOp, MetadataStore
 
 from .conftest import SAMPLE_MANIFEST, FakeCoreV1, make_context, write_env
 
 AUTH = {"Authorization": "Bearer test-token"}
+
+
+def _client_ctx(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> tuple[TestClient, ControllerContext]:
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    return TestClient(create_app(context)), context
 
 
 @pytest.fixture
@@ -117,3 +125,114 @@ def test_readyz_not_ready_without_watch(client: TestClient) -> None:
     resp = client.get("/readyz")
     assert resp.status_code == 503
     assert resp.json()["checks"]["cacheSynced"] is False
+
+
+# --- mutating routes (3b) --------------------------------------------------------------
+
+
+def test_create_environment_returns_202(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, context = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments", headers=AUTH, json={"repo": "pvginkel/NewThing"})
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["status"] == "provisioning"
+    env_id = body["envId"]
+    assert resp.headers["location"] == f"/environments/{env_id}"
+    # the async bring-up (inline in tests) applied the per-env objects
+    assert env_id in context.k8s.core_v1.pods_named
+
+
+def test_create_non_whitelisted_403(client: TestClient) -> None:
+    resp = client.post("/environments", headers=AUTH, json={"repo": "stranger/Repo"})
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "namespace-not-whitelisted"
+    assert resp.headers["content-type"].startswith("application/problem+json")
+
+
+def test_create_malformed_repo_422(client: TestClient) -> None:
+    resp = client.post("/environments", headers=AUTH, json={"repo": "no-slash"})
+    assert resp.status_code == 422
+    assert resp.json()["type"] == "validation-error"
+
+
+def test_stop_environment_returns_202(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    context.cache.set_pod(
+        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+    resp = client.post("/environments/pvginkel-da-abc/stop", headers=AUTH)
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "stopping"
+    assert ("pod", "pvginkel-da-abc") in context.k8s.core_v1.deleted
+
+
+def test_stop_already_stopped_returns_200(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store,
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments/pvginkel-da-abc/stop", headers=AUTH)  # no pod → stopped
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "stopped"
+
+
+def test_start_environment_returns_202(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store,
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments/pvginkel-da-abc/start", headers=AUTH)
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "starting"
+    assert "pvginkel-da-abc" in context.k8s.core_v1.pods_named
+
+
+def test_delete_environment_returns_202(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    resp = client.delete("/environments/pvginkel-da-abc", headers=AUTH)
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "deleting"
+    assert {kind for kind, _ in context.k8s.core_v1.deleted} == {
+        "pod", "service", "secret", "config_map"
+    }
+
+
+def test_delete_unknown_returns_404(client: TestClient) -> None:
+    resp = client.delete("/environments/ghost", headers=AUTH)
+    assert resp.status_code == 404
+    assert resp.json()["type"] == "not-found"
+
+
+def test_tunnel_409_when_not_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
+    resp = client.post("/environments/pvginkel-da-abc/tunnel", headers=AUTH)
+    assert resp.status_code == 409

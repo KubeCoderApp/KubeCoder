@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from .constants import LABEL_ENV_ID, MANAGED_SELECTOR
@@ -33,9 +34,20 @@ def env_id_of(obj: Any) -> str | None:
 
 
 class WatchLoop:
-    def __init__(self, client: K8sClient, cache: LiveCache) -> None:
+    def __init__(
+        self,
+        client: K8sClient,
+        cache: LiveCache,
+        on_change: Callable[[str], None] | None = None,
+        on_synced: Callable[[], None] | None = None,
+    ) -> None:
         self._client = client
         self._cache = cache
+        # Called with an env-id after each cache update so the event reconciler can emit on a
+        # status transition (3c); and once after the initial resync to baseline statuses
+        # *without* emitting (so a controller restart doesn't re-announce running envs).
+        self._on_change = on_change
+        self._on_synced = on_synced
         self._synced = threading.Event()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -61,6 +73,8 @@ class WatchLoop:
     def start(self) -> None:
         """Warm the cache synchronously, then start the per-resource watch threads."""
         self.resync()
+        if self._on_synced is not None:
+            self._on_synced()
         self._synced.set()
         self._threads = [
             threading.Thread(target=self._run, args=("pods",), name="watch-pods", daemon=True),
@@ -96,6 +110,8 @@ class WatchLoop:
             self._cache.set_pod(env_id, None if deleted else live_pod_from_obj(obj))
         else:
             self._cache.set_service(env_id, None if deleted else live_service_from_obj(obj))
+        if self._on_change is not None:
+            self._on_change(env_id)
 
     def _run(self, kind: str) -> None:
         from kubernetes import watch as k8s_watch
@@ -122,6 +138,10 @@ class WatchLoop:
                 time.sleep(RETRY_BACKOFF_SECONDS)
                 try:
                     self.resync()
+                    # Catch up on any transitions missed during the gap.
+                    if self._on_change is not None:
+                        for env_id in self._cache.env_ids():
+                            self._on_change(env_id)
                 except Exception:  # noqa: BLE001
                     logger.exception("%s resync after watch error failed", kind)
             finally:
