@@ -89,6 +89,10 @@ class ServicePort(ConfigModel):
 class ServiceConfig(ConfigModel):
     container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit validated
     subfolder: str
+    # In-container path at which the env's ``<subfolder>`` is hostPath-mounted so the
+    # service's data survives a pod restart/stop-start (R9 storage layout). Omitted ⇒ the
+    # sidecar is ephemeral (its writes go to the container layer, lost on restart).
+    data_path: str | None = None
     ports: list[ServicePort] = Field(default_factory=list)
 
 

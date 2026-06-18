@@ -191,7 +191,7 @@ class PodComposer:
                 "tolerations": self._tolerations(),
                 "initContainers": init_containers,
                 "containers": [self._dev_container(env_id, manifest, profile)],
-                "volumes": self._volumes(env_id),
+                "volumes": self._volumes(env_id, manifest),
             },
         }
 
@@ -259,7 +259,7 @@ class PodComposer:
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         return mounts
 
-    def _volumes(self, env_id: str) -> list[dict[str, Any]]:
+    def _volumes(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
         host = self._config.storage.zfs_host_path
         env_root = f"{host}/{env_id}"
         volumes = [
@@ -269,6 +269,12 @@ class PodComposer:
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
             _host_path("home", self._config.storage.home_host_path),
         ]
+        # Each enabled service with a data path hostPath-mounts its env subfolder so the
+        # service's data outlives a pod restart/stop-start (R9 layout; D029).
+        for name, _ in _normalized_services(manifest):
+            service = self._config.services[name]
+            if service.data_path:
+                volumes.append(_host_path(_svc_volume(name), f"{env_root}/{service.subfolder}"))
         for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
             volumes.append({"name": _overlay_volume(dirname), "emptyDir": {}})
         return volumes
@@ -314,6 +320,12 @@ class PodComposer:
         container = dict(service.container)
         container.setdefault("name", name)
         container["restartPolicy"] = "Always"  # native sidecar
+        # Persist the service's data on the env's ZFS subfolder (the volume is added by
+        # ``_volumes``); appended after any volumeMounts the catalog spec already declares.
+        if service.data_path:
+            mounts = list(container.get("volumeMounts", []))
+            mounts.append({"name": _svc_volume(name), "mountPath": service.data_path})
+            container["volumeMounts"] = mounts
         return container
 
     # --- placement ---------------------------------------------------------------------
@@ -362,6 +374,11 @@ def _normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
 def _overlay_volume(dirname: str) -> str:
     """A k8s-safe volume name for a home overlay dir (``.npm-global`` → ``home-npm-global``)."""
     return f"home-{dirname.lstrip('.')}"
+
+
+def _svc_volume(name: str) -> str:
+    """The hostPath volume name for a service's persistent data subfolder (``svc-postgres``)."""
+    return f"svc-{name}"
 
 
 def _host_path(name: str, path: str) -> dict[str, Any]:

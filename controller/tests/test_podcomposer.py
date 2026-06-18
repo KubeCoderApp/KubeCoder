@@ -76,6 +76,24 @@ def test_pod_init_containers() -> None:
     assert "cp -a /opt/kc/." in inits["worker-app"]["command"][-1]
 
 
+def test_service_data_persistence() -> None:
+    # A service with a dataPath gets its env subfolder hostPath-mounted into the sidecar so
+    # its data survives a pod restart; a service without one stays ephemeral.
+    composed = _compose()
+    pod = composed.pod
+    inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
+    vols = {v["name"]: v for v in pod["spec"]["volumes"]}
+
+    # postgres (dataPath set) — hostPath volume + a matching volumeMount
+    assert vols["svc-postgres"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/postgres"
+    pg_mounts = {m["name"]: m["mountPath"] for m in inits["postgres"]["volumeMounts"]}
+    assert pg_mounts["svc-postgres"] == "/var/lib/postgresql/data"
+
+    # minio (no dataPath) — no persistent volume, no mount (ephemeral)
+    assert "svc-minio" not in vols
+    assert "volumeMounts" not in inits["minio"]
+
+
 def test_home_seed_init_container() -> None:
     # The home-seed init copies the image's overlay dirs + dotfiles without shadowing them:
     # runs the dev image, stages overlays into emptyDirs, writes dotfiles to the shared home.

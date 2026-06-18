@@ -44,11 +44,20 @@ class StorageManager:
         Path(self._config.storage.home_mount_path).mkdir(parents=True, exist_ok=True)
 
     def ensure_env(self, env_id: str, service_subfolders: list[str]) -> None:
-        """Create the env's folder tree (idempotent). Never touches an existing checkout."""
+        """Create the env's folder tree (idempotent). Never touches an existing checkout.
+
+        A *freshly* created service subfolder is chowned to the home uid so a sidecar that
+        runs as that uid (e.g. opensearch/minio) can write its data dir; an already-present
+        subfolder is left untouched so a service that re-owns its data dir as a different uid
+        (e.g. postgres' root entrypoint dropping to the postgres user) isn't disturbed on a
+        restart."""
         base = self.env_dir(env_id)
         (base / WORK_DIRNAME).mkdir(parents=True, exist_ok=True)
         for sub in service_subfolders:
-            (base / sub).mkdir(parents=True, exist_ok=True)
+            path = base / sub
+            if not path.exists():
+                path.mkdir(parents=True)
+                self._chown_to_home_uid(path)
 
     def chown_env_work(self, env_id: str) -> None:
         """Chown the env's ``work`` tree (incl. the cloned repos) to the home uid.
@@ -68,6 +77,15 @@ class StorageManager:
                 os.chown(path, uid, uid, follow_symlinks=False)
         except OSError as exc:
             logger.warning("chown of env %s work tree to uid %d failed: %s", env_id, uid, exc)
+
+    def _chown_to_home_uid(self, path: Path) -> None:
+        """Chown ``path`` to the home uid, tolerating a non-root controller (tests/dev) the
+        same way :meth:`chown_env_work` does — log instead of raising."""
+        uid = self._config.storage.home_uid
+        try:
+            os.chown(path, uid, uid)
+        except OSError as exc:
+            logger.warning("chown of %s to uid %d failed: %s", path, uid, exc)
 
     def remove_env(self, env_id: str) -> None:
         """``rm -rf`` the env folder (the shared home is untouched — it is durable ZFS)."""

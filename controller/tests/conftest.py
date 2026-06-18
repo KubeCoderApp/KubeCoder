@@ -49,6 +49,7 @@ SAMPLE_CONFIG: dict[str, Any] = {
                 "resources": {"limits": {"memory": "1Gi"}},
             },
             "subfolder": "postgres",
+            "dataPath": "/var/lib/postgresql/data",  # persisted on the env subfolder
             "ports": [{"port": 5432, "type": "other"}],
         },
         "minio": {
