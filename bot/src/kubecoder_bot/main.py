@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # httpx logs every request URL at INFO; PTB's Telegram URLs embed the bot token
+    # (…/bot<TOKEN>/getUpdates), so keep httpx at WARNING to avoid leaking it into pod logs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = load_settings()
     context = build_context(settings)
     app = create_app(context)
