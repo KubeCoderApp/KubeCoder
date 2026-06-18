@@ -117,7 +117,8 @@ class Dispatcher:
             await self._send_intro(chat_id)  # any idle message re-dumps the intro (R1)
 
     async def _handle_command(self, chat_id: int, text: str) -> None:
-        cmd = text[1:].split(maxsplit=1)[0].split("@")[0].lower()
+        parts = text[1:].split(maxsplit=1)  # "/create foo" → ["create", "foo"]; "/" → []
+        cmd = parts[0].split("@")[0].lower() if parts else ""  # strip @botname for group-style
         if cmd == "create":
             await self._begin_create(chat_id)
         elif cmd == "ls":

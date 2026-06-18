@@ -95,6 +95,11 @@ def test_unknown_command_shows_intro(telegram, controller) -> None:
     assert "KubeCoder" in telegram.last_text()
 
 
+def test_bare_slash_shows_intro(telegram, controller) -> None:
+    run(_dispatcher(telegram, controller).handle_update(message_update("/")))
+    assert "KubeCoder" in telegram.last_text()
+
+
 # --- AC2: create by click ---------------------------------------------------------------
 
 
