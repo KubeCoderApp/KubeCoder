@@ -30,8 +30,9 @@ def test_clone_injects_token_then_resets_remote(tmp_path: Path) -> None:
 
     assert cloned is True
     clone_cmd, remote_cmd = rec.cmds
-    # the clone uses the tokenised URL (shallow)
-    assert clone_cmd[:4] == ["git", "clone", "--depth", "1"]
+    # a FULL clone (never shallow — D045/D060) using the tokenised URL
+    assert clone_cmd[:2] == ["git", "clone"]
+    assert "--depth" not in clone_cmd
     assert "x-access-token:secret-token@github.com" in clone_cmd[-2]
     assert clone_cmd[-1] == str(dest)
     # the remote is reset to the clean, token-less URL so no credential lands on ZFS

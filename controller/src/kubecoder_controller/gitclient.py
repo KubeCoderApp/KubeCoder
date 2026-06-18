@@ -2,9 +2,12 @@
 
 The controller (not the worker) clones every repo onto the env's ZFS folder before composing
 the pod: the primary repo into ``<work>/<RepoName>`` and each manifest-declared extra repo into
-``<work>/<path>``. It clones **shallow** with its own read-only GitHub token, then resets the
-remote to the clean (token-less) URL so no credential is ever written to ZFS — the worker wires
-push/pull auth at runtime from the per-env ``github`` level (D031).
+``<work>/<path>``. It is a **full** working clone — never shallow: this checkout *is* the
+durable environment (D045) and the env does real git work in it, and there is no separate
+shallow "peek" to read the config (a missing config is just defaulted in — D060), so a shallow
+clone would have no purpose. It clones with the controller's own read-only GitHub token, then
+resets the remote to the clean (token-less) URL so no credential is ever written to ZFS — the
+worker wires push/pull auth at runtime from the per-env ``github`` level (D031).
 
 A present checkout is **never** pulled/fetched (D045): the ZFS folder is durable and may hold
 in-flight work, so re-bring-up only clones what is missing.
@@ -56,13 +59,13 @@ class GitClient:
         return f"{GITHUB_HTTPS_PREFIX}x-access-token:{self._token}@{rest}"
 
     def clone_if_absent(self, url: str, dest: Path, ref: str | None = None) -> bool:
-        """Shallow-clone ``url`` into ``dest`` unless it is already a checkout. Returns True if
-        a clone happened, False if the checkout was already present (never pulled — D045)."""
+        """Full-clone ``url`` into ``dest`` unless it is already a checkout. Returns True if a
+        clone happened, False if the checkout was already present (never pulled — D045)."""
         if (dest / ".git").is_dir():
             logger.info("repo already present at %s; not pulling (D045)", dest)
             return False
         dest.parent.mkdir(parents=True, exist_ok=True)
-        cmd = ["git", "clone", "--depth", "1"]
+        cmd = ["git", "clone"]
         if ref:
             cmd += ["--branch", ref]
         cmd += [self._with_token(url), str(dest)]

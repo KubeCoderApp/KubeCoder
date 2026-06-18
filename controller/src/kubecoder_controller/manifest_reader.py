@@ -1,11 +1,12 @@
 """Read + validate a repo's ``.kubecoder/config.yaml`` (D038) from an on-disk checkout.
 
-The manifest is the source of truth for an environment's *shape* (D045): it is read at
-create time (from a shallow clone, for the synchronous ``422 no-config`` /
-``validation-error``) and again on every reconstitution (from the working checkout on the
-ZFS share). Both paths funnel through :func:`read_manifest`, which distinguishes "no
-config present" (→ 422 no-config) from "config present but malformed" (→ 422
-validation-error).
+The manifest is the source of truth for an environment's *shape* (D045): it is read from the
+**full** working checkout on the ZFS share (there is no shallow create-time peek — the env is
+built off the clone regardless, so there is nothing to pre-check). When it is absent the
+controller drops a default one in via :func:`ensure_manifest` (D060), so a *missing* config is
+never an error. A present-but-malformed config still raises :class:`ManifestInvalid`; during
+bring-up the controller surfaces that asynchronously as ``environment.error`` (no synchronous
+``422 no-config``/``validation-error`` on create any more).
 """
 
 from __future__ import annotations
