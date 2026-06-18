@@ -1,0 +1,142 @@
+"""The bot's calls into the controller REST API (surface ①).
+
+Every operator action is a call here — the bot has no business logic of its own
+(D017/D040). The client returns the shared wire-contract models verbatim, and turns any
+non-2xx ``application/problem+json`` body into a :class:`ControllerError` carrying the
+parsed :class:`~kubecoder_contracts.Problem`, so the dispatcher can render synchronous
+admission/validation refusals inline (R6).
+
+``DELETE`` of an already-gone env is treated as success (the controller returns 404 and
+the bot treats 404-on-delete as done — controller-api.md), so :meth:`delete_environment`
+swallows it and returns ``None``.
+"""
+
+from __future__ import annotations
+
+import httpx
+
+from kubecoder_contracts import (
+    CapacityView,
+    CreateEnvironmentRequest,
+    Environment,
+    EnvStatus,
+    Problem,
+    RepoItem,
+    ScoredRepoItem,
+    TunnelStatus,
+)
+
+CONTROLLER_TIMEOUT_SECONDS = 15.0
+
+
+class ControllerError(Exception):
+    """A controller call returned a problem+json error. Carries the parsed problem so the
+    bot can render the refusal inline (admission 409, namespace 403, validation 422, …)."""
+
+    def __init__(self, status: int, problem: Problem) -> None:
+        self.status = status
+        self.problem = problem
+        super().__init__(f"{status} {problem.type}: {problem.title}")
+
+
+class ControllerClient:
+    def __init__(self, client: httpx.AsyncClient, base_url: str, token: str | None) -> None:
+        self._client = client
+        self._base = base_url.rstrip("/")
+        self._token = token
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._token}"} if self._token else {}
+
+    async def _request(
+        self, method: str, path: str, *, params: dict | None = None, json: dict | None = None
+    ) -> httpx.Response:
+        resp = await self._client.request(
+            method,
+            f"{self._base}{path}",
+            params=params,
+            json=json,
+            headers=self._headers(),
+        )
+        if resp.status_code >= 400:
+            raise self._error(resp)
+        return resp
+
+    @staticmethod
+    def _error(resp: httpx.Response) -> ControllerError:
+        try:
+            problem = Problem.model_validate(resp.json())
+        except Exception:  # noqa: BLE001 — non-problem body (e.g. a proxy error); synthesise one
+            problem = Problem(
+                type="internal", title=resp.reason_phrase or "error", status=resp.status_code
+            )
+        return ControllerError(resp.status_code, problem)
+
+    # --- environments ------------------------------------------------------------------
+
+    async def list_environments(
+        self, status: EnvStatus | None = None, repo: str | None = None
+    ) -> list[Environment]:
+        params: dict[str, str] = {}
+        if status is not None:
+            params["status"] = status.value
+        if repo is not None:
+            params["repo"] = repo
+        resp = await self._request("GET", "/environments", params=params or None)
+        return [Environment.model_validate(item) for item in resp.json()["items"]]
+
+    async def get_environment(self, env_id: str) -> Environment:
+        resp = await self._request("GET", f"/environments/{env_id}")
+        return Environment.model_validate(resp.json())
+
+    async def create_environment(self, repo: str) -> Environment:
+        body = CreateEnvironmentRequest(repo=repo).model_dump(by_alias=True)
+        resp = await self._request("POST", "/environments", json=body)
+        return Environment.model_validate(resp.json())
+
+    async def stop_environment(self, env_id: str) -> Environment:
+        resp = await self._request("POST", f"/environments/{env_id}/stop")
+        return Environment.model_validate(resp.json())
+
+    async def start_environment(self, env_id: str) -> Environment:
+        resp = await self._request("POST", f"/environments/{env_id}/start")
+        return Environment.model_validate(resp.json())
+
+    async def delete_environment(self, env_id: str) -> Environment | None:
+        """Delete an env. An already-gone env (404) is success → returns ``None``."""
+        try:
+            resp = await self._request("DELETE", f"/environments/{env_id}")
+        except ControllerError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        return Environment.model_validate(resp.json())
+
+    # --- code-tunnel -------------------------------------------------------------------
+
+    async def start_tunnel(self, env_id: str) -> TunnelStatus:
+        resp = await self._request("POST", f"/environments/{env_id}/tunnel")
+        return TunnelStatus.model_validate(resp.json())
+
+    async def get_tunnel(self, env_id: str) -> TunnelStatus:
+        resp = await self._request("GET", f"/environments/{env_id}/tunnel")
+        return TunnelStatus.model_validate(resp.json())
+
+    async def stop_tunnel(self, env_id: str) -> None:
+        await self._request("DELETE", f"/environments/{env_id}/tunnel")
+
+    # --- repos -------------------------------------------------------------------------
+
+    async def recent_repos(self) -> list[RepoItem]:
+        resp = await self._request("GET", "/repos/recent")
+        return [RepoItem.model_validate(item) for item in resp.json()["items"]]
+
+    async def search_repos(self, q: str) -> list[ScoredRepoItem]:
+        resp = await self._request("GET", "/repos", params={"q": q})
+        return [ScoredRepoItem.model_validate(item) for item in resp.json()["items"]]
+
+    # --- capacity ----------------------------------------------------------------------
+
+    async def capacity(self) -> CapacityView:
+        resp = await self._request("GET", "/capacity")
+        return CapacityView.model_validate(resp.json())

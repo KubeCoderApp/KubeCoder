@@ -1,15 +1,30 @@
-"""Entrypoint: serve the bot (the surface-② callback sink + health)."""
+"""Entrypoint: load settings, wire the runtime, and serve the bot (the surface-②
+callback sink + health) on :8080 while long-polling Telegram for updates."""
 
 from __future__ import annotations
+
+import logging
 
 import uvicorn
 
 from .app import create_app
+from .config import load_settings
+from .context import build_context
 
-app = create_app()
+logger = logging.getLogger(__name__)
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    settings = load_settings()
+    context = build_context(settings)
+    app = create_app(context)
+    logger.info(
+        "bot config loaded: controller=%s, %d allow-listed chat(s), bot-token=%s",
+        settings.controller_url,
+        len(settings.allowed_chat_ids),
+        "set" if settings.bot_token else "MISSING",
+    )
     uvicorn.run(app, host="0.0.0.0", port=8080)
 
 

@@ -1,0 +1,275 @@
+"""Pure rendering: turn controller objects/events into Telegram messages + inline
+keyboards. No I/O, no state — every function here takes data and returns a
+:class:`RenderedMessage`, so the whole presentation layer is trivially unit-testable.
+
+Click-first (D040): everything actionable is a button carrying a compact ``callback_data``
+(``<verb>:<arg>``, ≤64 bytes — :data:`~kubecoder_bot.telegram.CALLBACK_DATA_MAX`). Repo
+picks are referenced by index into the chat's ephemeral candidate list (repo names can be
+long), env actions embed the bounded ``envId`` directly.
+"""
+
+from __future__ import annotations
+
+import html
+from dataclasses import dataclass, field
+
+from kubecoder_contracts import (
+    CapacityView,
+    Environment,
+    EnvStatus,
+    Problem,
+    RepoItem,
+    TunnelState,
+    TunnelStatus,
+)
+
+from .telegram import Button
+
+# --- callback_data verbs ----------------------------------------------------------------
+
+CB_MENU = "m"  # m:create | m:ls | m:cap | m:help
+CB_REPO = "r"  # r:<index into the chat's candidate list>
+CB_ENV = "e"  # e:<envId> — env detail
+CB_STOP = "stop"  # stop:<envId>
+CB_START = "start"  # start:<envId> (also "retry" from error)
+CB_DELETE = "del"  # del:<envId> — ask to confirm
+CB_DELETE_OK = "delok"  # delok:<envId> — confirmed delete
+CB_TUNNEL = "tnl"  # tnl:<envId> — start/show tunnel
+CB_TUNNEL_CHECK = "tnlck"  # tnlck:<envId> — re-poll tunnel status
+CB_TUNNEL_STOP = "tnls"  # tnls:<envId> — stop tunnel
+CB_NOP = "nop"
+
+
+def cb(verb: str, arg: str = "") -> str:
+    return f"{verb}:{arg}" if arg else verb
+
+
+# --- rendered-message value type --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RenderedMessage:
+    text: str
+    buttons: list[list[Button]] = field(default_factory=list)
+
+
+def esc(value: object) -> str:
+    """HTML-escape a value for safe interpolation into a parse_mode=HTML message."""
+    return html.escape(str(value))
+
+
+# --- status presentation ----------------------------------------------------------------
+
+_STATUS_EMOJI = {
+    EnvStatus.provisioning: "🛠️",
+    EnvStatus.running: "✅",
+    EnvStatus.stopping: "⏳",
+    EnvStatus.stopped: "⏸️",
+    EnvStatus.starting: "⏳",
+    EnvStatus.deleting: "🗑️",
+    EnvStatus.error: "❌",
+}
+
+_BACK = Button("⬅️ Back", cb(CB_MENU, "ls"))
+
+
+def _status_emoji(status: EnvStatus) -> str:
+    return _STATUS_EMOJI.get(status, "•")
+
+
+# --- intro / menu -----------------------------------------------------------------------
+
+
+def intro() -> RenderedMessage:
+    text = (
+        "<b>KubeCoder</b>\n"
+        "Per-project dev environments. Tap a command:\n\n"
+        "• /create — new environment\n"
+        "• /ls — list environments\n"
+        "• /capacity — node capacity\n"
+        "• /help — show this menu"
+    )
+    buttons = [
+        [Button("➕ Create", cb(CB_MENU, "create")), Button("📋 List envs", cb(CB_MENU, "ls"))],
+        [Button("📊 Capacity", cb(CB_MENU, "cap")), Button("❔ Help", cb(CB_MENU, "help"))],
+    ]
+    return RenderedMessage(text, buttons)
+
+
+# --- repo pickers (the /create workflow) ------------------------------------------------
+
+
+def repo_picker(repos: list[RepoItem], *, title: str) -> RenderedMessage:
+    """Render a list of repos as tappable buttons (recents or fuzzy matches). Buttons
+    reference the repo by its index in ``repos`` — the dispatcher stores that list in the
+    chat's ephemeral state and resolves the index on tap (callback_data stays tiny)."""
+    if not repos:
+        return RenderedMessage(
+            f"{title}\n\nNo matches — type a repo name to search.",
+            [[Button("⬅️ Back", cb(CB_MENU, "help"))]],
+        )
+    rows = [[Button(esc(r.repo), cb(CB_REPO, str(i)))] for i, r in enumerate(repos)]
+    rows.append([Button("⬅️ Back", cb(CB_MENU, "help"))])
+    return RenderedMessage(f"{title}\n\nTap a repo, or type a name to search:", rows)
+
+
+# --- environment list + detail ----------------------------------------------------------
+
+
+def env_list(envs: list[Environment]) -> RenderedMessage:
+    if not envs:
+        return RenderedMessage(
+            "No environments yet.",
+            [[Button("➕ Create", cb(CB_MENU, "create"))]],
+        )
+    rows = [
+        [Button(f"{_status_emoji(e.status)} {e.env_id} · {e.status.value}", cb(CB_ENV, e.env_id))]
+        for e in envs
+    ]
+    rows.append([Button("➕ Create", cb(CB_MENU, "create"))])
+    return RenderedMessage(f"<b>Environments</b> ({len(envs)})", rows)
+
+
+def _port_links(env: Environment) -> list[str]:
+    """The exposed-port links to dump on ready (R4): app ports + service exposed ports.
+    A URL with a scheme renders as a link; a bare ``host:port`` (type ``other``) prints
+    as text."""
+    lines: list[str] = []
+
+    def render(label: str, url: str | None, port: int) -> str:
+        if url and url.startswith(("http://", "https://")):
+            return f"• <a href=\"{esc(url)}\">{esc(label)}</a>"
+        if url:
+            return f"• {esc(label)}: <code>{esc(url)}</code>"
+        return f"• {esc(label)}: <code>:{port}</code>"
+
+    for p in env.ports:
+        lines.append(render(f"{p.name} :{p.port}", p.url, p.port))
+    for svc in env.services:
+        for ep in svc.exposed_ports:
+            lines.append(render(f"{svc.name} :{ep.port}", ep.url, ep.port))
+    return lines
+
+
+def _detail_buttons(env: Environment) -> list[list[Button]]:
+    eid = env.env_id
+    if env.status == EnvStatus.running:
+        return [
+            [Button("🔌 Tunnel", cb(CB_TUNNEL, eid)), Button("⏸️ Stop", cb(CB_STOP, eid))],
+            [Button("🗑️ Delete", cb(CB_DELETE, eid)), _BACK],
+        ]
+    if env.status == EnvStatus.stopped:
+        return [
+            [Button("▶️ Start", cb(CB_START, eid)), Button("🗑️ Delete", cb(CB_DELETE, eid))],
+            [_BACK],
+        ]
+    if env.status == EnvStatus.error:
+        return [
+            [Button("🔁 Retry", cb(CB_START, eid)), Button("🗑️ Delete", cb(CB_DELETE, eid))],
+            [_BACK],
+        ]
+    # transient (provisioning / starting / stopping / deleting): offer a refresh
+    return [[Button("🔄 Refresh", cb(CB_ENV, eid)), _BACK]]
+
+
+def env_detail(env: Environment, *, header: str | None = None) -> RenderedMessage:
+    parts: list[str] = []
+    if header:
+        parts.append(header)
+    parts.append(f"{_status_emoji(env.status)} <b>{esc(env.env_id)}</b>")
+    meta = esc(env.repo)
+    if env.ref:
+        meta += f" · {esc(env.ref)}"
+    meta += f" · {esc(env.profile)}"
+    parts.append(meta)
+    status_line = f"status: <b>{esc(env.status.value)}</b>"
+    if env.status_reason:
+        status_line += f" — {esc(env.status_reason)}"
+    parts.append(status_line)
+    if env.last_error and env.status == EnvStatus.error:
+        detail = env.last_error.detail or env.last_error.title
+        parts.append(f"⚠️ {esc(detail)}")
+    links = _port_links(env)
+    if links:
+        parts.append("\n".join(links))
+    return RenderedMessage("\n".join(parts), _detail_buttons(env))
+
+
+def delete_confirm(env_id: str) -> RenderedMessage:
+    text = (
+        f"Delete <b>{esc(env_id)}</b>?\n"
+        "This removes the pod, the env storage, the LB IP and <code>.home</code> DNS. "
+        "The shared home is kept."
+    )
+    buttons = [
+        [Button("✅ Yes, delete", cb(CB_DELETE_OK, env_id)), Button("⬅️ Cancel", cb(CB_ENV, env_id))]
+    ]
+    return RenderedMessage(text, buttons)
+
+
+# --- code-tunnel ------------------------------------------------------------------------
+
+
+def tunnel_message(env_id: str, status: TunnelStatus) -> RenderedMessage:
+    back = Button("⬅️ Back", cb(CB_ENV, env_id))
+    if status.state == TunnelState.active and status.url:
+        text = f"🔌 <b>Tunnel active</b>\n<a href=\"{esc(status.url)}\">{esc(status.url)}</a>"
+        return RenderedMessage(text, [[Button("⏹️ Stop tunnel", cb(CB_TUNNEL_STOP, env_id)), back]])
+    if status.state == TunnelState.login_required:
+        text = (
+            "🔑 <b>Device login required</b> (one-time, shared across all envs)\n"
+            f"Open <a href=\"{esc(status.verification_uri)}\">{esc(status.verification_uri)}</a>\n"
+            f"Enter code: <code>{esc(status.user_code)}</code>"
+        )
+        if status.expires_at:
+            text += f"\nExpires: {esc(status.expires_at.isoformat())}"
+        return RenderedMessage(
+            text, [[Button("🔄 I've logged in — refresh", cb(CB_TUNNEL_CHECK, env_id)), back]]
+        )
+    if status.state == TunnelState.starting:
+        return RenderedMessage(
+            "🔌 Tunnel starting…",
+            [[Button("🔄 Refresh", cb(CB_TUNNEL_CHECK, env_id)), back]],
+        )
+    return RenderedMessage(
+        "🔌 Tunnel inactive.",
+        [[Button("🔌 Start tunnel", cb(CB_TUNNEL, env_id)), back]],
+    )
+
+
+# --- capacity ---------------------------------------------------------------------------
+
+
+def capacity_view(cap: CapacityView) -> RenderedMessage:
+    parts = [
+        f"<b>Capacity</b> · {esc(cap.node)}",
+        f"Allocatable: <b>{esc(cap.allocatable_memory)}</b>",
+        f"Running total: <b>{esc(cap.running_total_memory)}</b>",
+        f"Available: <b>{esc(cap.available_memory)}</b>",
+    ]
+    if cap.environments:
+        parts.append("")
+        parts.append("Environments:")
+        for e in cap.environments:
+            parts.append(f"• {esc(e.env_id)} — {esc(e.status.value)} — {esc(e.memory_limit)}")
+    return RenderedMessage("\n".join(parts), [[Button("⬅️ Back", cb(CB_MENU, "help"))]])
+
+
+# --- synchronous refusals (R6) ----------------------------------------------------------
+
+
+def refusal(problem: Problem) -> str:
+    """Render a controller problem+json refusal inline (admission 409, namespace 403,
+    validation 422, …) directly from the response — not as a separate event."""
+    lines = [f"🚫 <b>{esc(problem.title)}</b>"]
+    if problem.detail:
+        lines.append(esc(problem.detail))
+    extra = problem.model_extra or {}
+    if problem.type == "admission-blocked":
+        node = extra.get("node")
+        running = extra.get("runningEnvironments")
+        cap = extra.get("maxEnvironments")
+        if node is not None and running is not None and cap is not None:
+            lines.append(f"Node <b>{esc(node)}</b> is at capacity ({esc(running)}/{esc(cap)}).")
+        lines.append("Stop or delete an env, then try again.")
+    return "\n".join(lines)
