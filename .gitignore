@@ -12,3 +12,6 @@ build/
 # Local env / editor scratch
 .env
 *.local
+
+# Orchestrator dev-agent session state (claude_session.py)
+.claude/sessions/
