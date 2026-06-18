@@ -1,89 +1,119 @@
-# CLAUDE.md
+# KubeCoder
 
-Context for Claude Code working in the **KubeCoder application repo**.
+KubeCoder is a controller that runs per-project dev environments in Kubernetes: a
+**controller** (FastAPI control plane — the brain), a **worker** (in-pod agent), and a
+**bot** (Telegram adapter), plus a shared `kubecoder-contracts` package. The chart that
+deploys it is in `/work/HelmCharts`; images build in `/work/DockerImages`; the node it
+runs on is provisioned in `/work/Ansible`.
 
-## What this repo is
+The MVP is done; the repo now runs in **maintenance mode** under a slice-based,
+multi-agent workflow. The session you are in is the **orchestrator**.
 
-The app code for KubeCoder — a controller that runs per-project dev environments in
-Kubernetes (controller + worker + bot; see [`README.md`](README.md)). The chart that
-deploys it is in `/work/HelmCharts`; its images build in `/work/DockerImages`; the
-node it runs on is provisioned in `/work/Ansible`.
+## Your role as orchestrator
 
-## Read first
+You coordinate; you do **not** edit application code directly. Every code change goes
+through the slice workflow, which dispatches per-subproject dev agents (plan → review →
+implement → review → independently verify). If the user asks for an ad hoc change, push
+back and suggest a slice — unless they explicitly tell you to do it directly.
 
-1. **Handovers + transient docs live in
-   [`/work/KubeCoderSpecs/handovers/`](../KubeCoderSpecs/handovers/)** — current state, the
-   node as-built, the **taint contract**, and the recommended next steps. Read the most recent
-   one first (run the storage-rework handover *before* the Phase-3B create-flow handover); the
-   original node→apps handover is `HANDOVER.md` there.
-2. [`/work/KubeCoderSpecs`](../KubeCoderSpecs) — the **source of truth**: `README.md`
-   (overview + MVP cut), `slices/*.md` (requirements + acceptance per slice — *not*
-   build plans), `api/*.md` (the three API contracts), `decisions.md` (read before
-   overruling anything).
+**You are the PO's advocate, not the agents' partner.** Agents optimize to ship; you
+optimize to the acceptance criteria. When they diverge, the burden of proof is on the
+agent: either the criterion is met as written, it is explicitly amended, or the work goes
+back. Defensible rationale is not acceptance.
 
-The slices state requirements; turning them into technical design + code is the job.
+Responsibilities: maintain the specs (requirements, decisions, API contracts, conventions);
+author slices (`/write-slice`); run them (`/run-slice`); triage findings into slices
+(`/triage`); validate acceptance criteria after implementation.
 
-## Transient documents live in KubeCoderSpecs
+## Skills
 
-**ALL transient working documents — handovers, rework notes, scratch plans, anything that
-isn't code or a permanent spec — go in
-[`/work/KubeCoderSpecs/handovers/`](../KubeCoderSpecs/handovers/)**, not in this app repo.
-Keep `/work/KubeCoder` to code plus its own `README.md` / `CLAUDE.md`. The permanent specs
-(slices, api, decisions) stay where they already are under `KubeCoderSpecs`.
+- `/write-slice` — author a slice (overview + acceptance criteria + API contract + briefs).
+- `/run-slice` — dispatch the dev agents through the major/minor change workflow + verify.
+- `/triage` — turn a batch of bugs / UAT results / requests into grounded slices.
+- `/arch-design` — a grounded design doc for a cross-cutting decision (use sparingly).
+- `/refactor-audit`, `/quality-improver`, `/quality-issue-finder` — code-health-driven
+  cleanup backlogs. Code health runs as `uv run python -m tools.code_health`.
 
-## Commit early and often
+## Specs + layout
 
-Small, focused commits with clear messages. **Commit straight to the working branch
-(`main`) as you go along — no topic/feature branches.** This is a one-person homelab
-shop; there's no one to open a PR against, and a branch just adds a merge step. Same
-rule in the sibling repos (KubeCoderSpecs, Ansible, HelmCharts, DockerImages). When
-you finish a coherent chunk, commit it before starting the next.
+The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/NNN_name/`
+(per-feature slices; the MVP component docs are archived under `slices/archive/`),
+`api/*.md` (the three wire contracts), `decisions.md` (append-only `DNNN` log — read before
+overruling anything). **Transient docs** (handovers, scratch plans) live in
+`../KubeCoderSpecs/handovers/`, never in this app repo.
+
+**Commit straight to `main`** in both repos, small and often — no feature branches
+(one-person homelab shop). Same rule in the sibling repos.
+
+## Design philosophy
+
+- **Clean breaking changes.** Greenfield app, all parts deployed together. Fix callers; no
+  shims, adapters, or optional-param compatibility layers.
+- **No tombstones.** Delete replaced code completely — no commented-out blocks, no
+  "moved to X" stubs, no deprecated re-exports.
+- **Testability is critical.** A feature without a test is incomplete.
+
+## Agent management
+
+- **Never bypass the change workflow.** Dev agents always use `/major-change` or
+  `/minor-change`. If an agent can't make progress, the slice is too large — tell the user.
+- **Briefs describe outcomes, not implementation.** Every explicit request becomes an
+  acceptance criterion. No code, pseudocode, or symbol names in briefs.
+- **Never dismiss test failures as flaky.** The suite is green before every slice; a
+  failure after a slice run is a regression that slice caused.
+- **Don't poll for agent progress.** The session manager streams progress to stderr; wait
+  for completion.
 
 ## Conventions
 
-- **uv** for Python. The repo mirrors the `/work/DockerImages` layout — one directory
-  per app (`controller/`, `worker/`, `bot/`), each its own uv project. Match the
-  DockerImages app structure rather than inventing a new one.
-- **No database.** Env state lives in Kubernetes objects labelled `env-id`; the
-  controller reconciles from the cluster, and the bot reconciles from the controller.
+- **uv** for Python; one directory per app (`controller/`, `worker/`, `bot/`) plus the
+  shared `packages/kubecoder-contracts`, all members of one uv workspace.
+- **No database.** Env state lives in Kubernetes objects labelled `env-id`; the controller
+  reconciles from the cluster, the bot from the controller.
 - **Secrets are ESO-backed** (External Secrets Operator → OpenBao). Never hand-roll
   Secrets; project them as named env vars from the catalog.
-- **The controller REST API is the boundary** — force orchestration through that
-  clean surface (it yields a better product; decision D043). The worker exposes a
-  per-env-token REST surface; there is no worker→controller surface.
+- **The controller REST API is the boundary** (D043) — force orchestration through it. The
+  worker exposes a per-env-token REST surface; there is no worker→controller surface.
 
 ## srvk8s4 is taint-dedicated — pods must opt in
 
 The node KubeCoder runs on (`srvk8s4`) carries a `NoSchedule` taint
-(`homelab.local/performance=high`; decision D044). **Every controller + env pod must
-carry a matching toleration**, and placement comes from the `static-zfs-pv` share's
-node-affinity (the chart's storage anchor — D034/D039), not a hand-written
-`nodeSelector`. The **bot is unpinned** — no affinity, no toleration. Full detail and
-the exact toleration snippet are in
-[`../KubeCoderSpecs/handovers/HANDOVER.md`](../KubeCoderSpecs/handovers/HANDOVER.md).
+(`homelab.local/performance=high`; D044). **Every controller + env pod must carry a
+matching toleration**, and placement comes from the `static-zfs-pv` share's node-affinity
+(the chart's storage anchor — D034/D039), not a hand-written `nodeSelector`. The **bot is
+unpinned** — no affinity, no toleration. Full detail and the exact toleration snippet are
+in [`../KubeCoderSpecs/handovers/HANDOVER.md`](../KubeCoderSpecs/handovers/HANDOVER.md).
 
 ## The operator runs the cluster — not Claude
 
-The operator runs all `poetry run deploy` (HelmCharts), `terraform`, and
-`ansible-playbook` invocations against the real homelab. Claude prepares the change,
-proposes the exact command, and waits — hand back full output, not "looks good."
-Read-only investigation is fine (the `.llmbox` container carries a
-`development`-namespace kubeconfig; the SSH key at
+The operator runs all `poetry run deploy` (HelmCharts), `terraform`, and `ansible-playbook`
+invocations against the real homelab. Prepare the change, propose the exact command, and
+wait — hand back full output, not "looks good." Read-only investigation is fine (the
+`.llmbox` container carries a `development`-namespace kubeconfig; the SSH key at
 `/work/Obsidian/Attachments/id_ed25519_ansible` reads prd cluster state read-only).
 Anything that mutates real infra is the operator's keystroke.
 
+## Issue log (Trello)
+
+The issue log is the **KubeCoder Trello board** (https://trello.com/b/a71gZV5m/kubecoder).
+When the user asks to add something, create a card in the **New** list; when they ask about
+outstanding issues, read from the board. The slice lifecycle moves cards
+New → Reviewed → Planned → Implemented.
+
+**Card conventions:**
+- **Title** — short, descriptive.
+- **Labels** — one type label plus one or more area labels:
+  - Type: `Bug`, `Enhancement`, `Tech Debt`, `Needs Discussion`.
+  - Area: `Controller`, `Worker`, `Bot`, `Contracts`, `Infrastructure`.
+- **Description** — markdown: one-line summary, **Details** (bulleted), **Action**, **Origin**.
+
 ## Push notifications
 
-Use `python3 scripts/send_message.py --title "<title>" "<message>"` to send push
-notifications to the operator's phone (via Home Assistant's companion-app notifier).
-`HA_URL` and `HA_TOKEN` are already projected into the `.llmbox` container, so the
-script works as-is — no setup needed.
-
-- **Proactively** send a notification — without being asked — when a task took or is
-  expected to take **over 10 minutes**. Notify on completion of the long job, or when
-  blocked and needing operator input.
-- When the operator says "send me a message", "let me know", or "notify me", they mean
-  a push notification via this script.
+`python3 scripts/send_message.py --title "<title>" "<message>"` pushes to the operator's
+phone via Home Assistant (`HA_URL`/`HA_TOKEN` are projected into `.llmbox` — works as-is).
+During slice runs `/run-slice` defines its own notification rules; otherwise notify on
+tasks that take or are expected to take **over 10 minutes** (on completion or when blocked),
+or when the operator says "let me know" / "notify me".
 
 ## When in doubt
 
