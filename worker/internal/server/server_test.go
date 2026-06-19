@@ -2,15 +2,18 @@ package server_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/server"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
 )
 
@@ -28,6 +31,15 @@ func readyRuntime(opts internaltest.SettingsOpts) *runtime.Runtime {
 
 func defaultOpts() internaltest.SettingsOpts {
 	return internaltest.SettingsOpts{ControlToken: authToken, HasToken: true, Tunnel: true}
+}
+
+// readyRuntimeWith builds a ready runtime with the given Sessions fake.
+func readyRuntimeWith(opts internaltest.SettingsOpts, sessions runtime.Sessions) *runtime.Runtime {
+	rt := internaltest.MakeRuntimeWith(opts, sessions)
+	state := setupstate.New(nil)
+	setupstate.RunSetup(nil, state)
+	rt.SetupState = state
+	return rt
 }
 
 func do(t *testing.T, h http.Handler, method, path, token string) *httptest.ResponseRecorder {
@@ -215,5 +227,178 @@ func TestClaudeCodeStatus(t *testing.T) {
 	}
 	if cc.SessionState != "stopped" {
 		t.Errorf("sessionState = %q, want stopped", cc.SessionState)
+	}
+}
+
+// --- surface-③ /sessions routes (TS-05) ---
+
+func TestListSessions(t *testing.T) { // TS-05-01
+	fake := &internaltest.FakeSessions{ListReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "claude", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: time.Now().UTC()},
+		{Name: "claude-2", State: contracts.SessionStateStopped, Cwd: "proj", LastActivityAt: time.Now().UTC()},
+	}}}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "GET", "/sessions", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var list contracts.SessionListResponse
+	decode(t, rec, &list)
+	if len(list.Sessions) != 2 {
+		t.Fatalf("sessions = %d, want 2", len(list.Sessions))
+	}
+	if list.Sessions[0].State != contracts.SessionStateRunning || list.Sessions[1].State != contracts.SessionStateStopped {
+		t.Errorf("states = %q/%q, want running/stopped", list.Sessions[0].State, list.Sessions[1].State)
+	}
+	if list.Sessions[0].Summary != nil {
+		t.Errorf("summary must be absent on surface ③")
+	}
+	// was-running must never appear as a live state.
+	for _, s := range list.Sessions {
+		if string(s.State) == "was-running" {
+			t.Errorf("was-running surfaced on live view: %+v", s)
+		}
+	}
+}
+
+func TestListSessionsEmpty(t *testing.T) { // TS-05-02
+	fake := &internaltest.FakeSessions{ListReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{}}}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "GET", "/sessions", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var list contracts.SessionListResponse
+	decode(t, rec, &list)
+	if len(list.Sessions) != 0 {
+		t.Errorf("sessions = %d, want 0", len(list.Sessions))
+	}
+}
+
+func TestStartSession(t *testing.T) { // TS-05-03
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{
+		Name: "claude", SessionId: "new-id", State: contracts.SessionStateRunning,
+	}}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "POST", "/sessions", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var op contracts.SessionOpResult
+	decode(t, rec, &op)
+	if op.Name != "claude" || op.SessionId != "new-id" || op.State != contracts.SessionStateRunning {
+		t.Errorf("op = %+v, want claude/new-id/running", op)
+	}
+}
+
+func TestStartSessionNonSurvival500(t *testing.T) { // TS-05-04
+	fake := &internaltest.FakeSessions{StartErr: fmt.Errorf("did not survive")}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "POST", "/sessions", authToken)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("content-type = %q, want problem+json", ct)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != "internal" {
+		t.Errorf("problem type = %q, want internal", prob.Type)
+	}
+}
+
+func TestDeleteSession(t *testing.T) { // TS-05-05
+	fake := &internaltest.FakeSessions{}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "DELETE", "/sessions/claude", authToken)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("body = %q, want empty", rec.Body.String())
+	}
+	if len(fake.StopCalls) != 1 || fake.StopCalls[0] != "claude" {
+		t.Errorf("stop calls = %v, want [claude]", fake.StopCalls)
+	}
+}
+
+func TestDeleteSessionIdempotent(t *testing.T) { // TS-05-06
+	fake := &internaltest.FakeSessions{} // Stop is a no-op success for an unknown name
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "DELETE", "/sessions/unknown", authToken)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (idempotent)", rec.Code)
+	}
+}
+
+func TestClearSession(t *testing.T) { // TS-05-07
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{
+		Name: "claude", SessionId: "fresh-id", State: contracts.SessionStateRunning,
+	}}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "POST", "/sessions/claude/clear", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var op contracts.SessionOpResult
+	decode(t, rec, &op)
+	if op.Name != "claude" || op.SessionId != "fresh-id" || op.State != contracts.SessionStateRunning {
+		t.Errorf("op = %+v, want claude/fresh-id/running", op)
+	}
+}
+
+func TestClearSessionUnknown404(t *testing.T) { // TS-05-08
+	fake := &internaltest.FakeSessions{ClearErr: session.ErrUnknownSession}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "POST", "/sessions/nope/clear", authToken)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("content-type = %q, want problem+json", ct)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != "not-found" {
+		t.Errorf("problem type = %q, want not-found", prob.Type)
+	}
+}
+
+func TestClearSessionNonSurvival500(t *testing.T) { // TS-05-09
+	fake := &internaltest.FakeSessions{ClearErr: fmt.Errorf("did not survive")}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := do(t, h, "POST", "/sessions/claude/clear", authToken)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != "internal" {
+		t.Errorf("problem type = %q, want internal", prob.Type)
+	}
+}
+
+func TestSessionsRequireToken(t *testing.T) { // TS-05-10
+	h := server.New(readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{}))
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/sessions"},
+		{"POST", "/sessions"},
+		{"DELETE", "/sessions/claude"},
+		{"POST", "/sessions/claude/clear"},
+	} {
+		rec := do(t, h, tc.method, tc.path, "") // no token
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s status = %d, want 401", tc.method, tc.path, rec.Code)
+			continue
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+			t.Errorf("%s %s content-type = %q, want problem+json", tc.method, tc.path, ct)
+		}
+		var prob contracts.Problem
+		decode(t, rec, &prob)
+		if prob.Type != "unauthenticated" {
+			t.Errorf("%s %s problem type = %q, want unauthenticated", tc.method, tc.path, prob.Type)
+		}
 	}
 }

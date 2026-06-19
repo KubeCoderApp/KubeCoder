@@ -102,13 +102,52 @@ is no clone step — the controller clones (D045). Add or reorder steps only her
   dance (D049) behind injectable seams (a clock, the tmux-liveness check, the run seam) so it is
   unit-testable without launching anything.
 
-## Claude session record + tmux
+## Multi-session registry + tmux
 
-`internal/session` centralises the tmux session name (`TmuxSession = "claude"`) and the
-`SessionStart` record path — `<work_root>/.kubecoder/session.json`, **per-env** under `/work`,
-**not** in the shared home (the home is shared across all env pods, so a per-env resume id must
-not be clobbered — D061). `ReadRecord` (swallows not-found/parse errors → zero) and the
-`TmuxSessionAlive` seam (a package var tests replace) are shared by `setup` and
+`internal/session` centralises the multi-session model. Sessions are named `claude`,
+`claude-2`, `claude-3`, … (lowest-free, recorded once, never regenerated, the registry key;
+`TmuxSession = "claude"` is the boot session + the WK-09 representative). State lives in two
+files under `<work_root>/.kubecoder/`, **per-env** under `/work`, **not** in the shared home
+(the home is shared across all env pods, so a per-env resume id must not be clobbered — D061):
+
+- **`runtime-state.json`** — the registry (`contracts.RuntimeState` of `SessionEntry`). The
+  worker is the **sole writer**, written atomically (tmp + `os.Rename`, mirroring the status
+  writer); a missing/malformed file reads as an empty registry. Persisted `status ∈ {running,
+  was-running}` is the disambiguator and is **never** surfaced on a live view (the live
+  `SessionView.state ∈ {running, stopped}` is derived purely from tmux liveness).
+- **`sessions/<name>.json`** — the per-session-name **marker** the `SessionStart` hook writes,
+  keyed by `$KUBECODER_SESSION_NAME` (the name the worker injects into the tmux session env at
+  launch). It is a worker-owned, non-wire shape carrying the hook's authoritative `sessionId`,
+  `cwd`, `source`, `resumedFrom`, `lastActivityAt`. The worker **folds** the marker's
+  `sessionId` + `lastActivityAt` into the matching registry entry under its own atomic write;
+  the hook never touches `runtime-state.json`. `ReadMarker`/`ReadRegistry` swallow
+  not-found/parse errors → zero/empty.
+
+`session.Manager` is the single reusable seam over the registry (slice 004's MCP reuses it):
+`Start` (lowest-free name, launch fresh, persist only after the survival poll passes, then
+re-read + fold the marker), `Stop` (kill + remove, idempotent), `Clear` (the one primitive:
+kill + relaunch fresh under the same name/cwd with a new id), `RestoreAll` (the `launch-claude`
+step — restore every entry sequentially, skip-if-alive, resume → fresh-fallback keeping the
+slot, force `running`; empty registry → one fresh `claude`), plus the status machine. The
+`Launcher` (`internal/setup/launch.go`) is the low-level per-named-session launch primitive
+(resume → survival-poll → fresh-fallback → raise) behind injectable seams; the manager drives
+it. A fresh entry's `lastActivityAt` is seeded to the wall-clock now via an injectable
+now-seam so the registry file / `SessionView` never carry the `0001-01-01` zero instant (the
+zero→nil guard for the absent value is scoped to `ClaudeCodeStatus` only).
+
+### Status machine: SIGTERM + monitor
+
+Every read-modify-write of the registry is serialized behind **one mutex** in the manager
+(handlers, monitor, the SIGTERM handler, and the restore step all mutate it; the state machine
+is `-race`-clean). On **worker SIGTERM** (a `signal.Notify` handler in `main.go`, **not** a pod
+preStop — the kubelet default 30s grace covers the sub-second persist), the order is: stop the
+monitor + status writer first, flip **all** `running → was-running` and **persist** *before*
+teardown, then `http.Server.Shutdown`, then return. The **monitor** (`RunMonitor`, its own
+`MonitorInterval` constant, decoupled from the 15s status cadence) samples tmux liveness
+**lock-free**, then for each ended session does a status-re-check-and-delete as **one atomic
+critical section under the mutex** — removing the entry **only if it is still `running`**, so a
+`was-running` (pod-shutdown) entry is never reaped and survives to the next boot. The
+`TmuxSessionAlive` seam (a package var tests replace) is shared by `setup`, the manager, and
 `capability.ClaudeCode`.
 
 ## CLAUDE.md rendering
@@ -132,7 +171,9 @@ Use these when mirroring into the shared home (the tunnel seed/writeback).
 `internal/status.Writer` writes a small JSON status file (phase, session id/state, tunnel
 state) to `cfg.StatusFile` on a 15s ticker, atomically (tmp + `os.Rename`). The controller
 reads it for its archival reconcile — it never calls the worker for this (D002/D034). The write
-loop swallows errors (best-effort).
+loop swallows errors (best-effort) and is **stoppable** via a context — it is stopped as part
+of the graceful shutdown so `run()` returns cleanly and `-race` sees no teardown-time write
+while the SIGTERM flip persists the registry.
 
 ## Contracts
 

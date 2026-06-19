@@ -7,6 +7,7 @@
 package status
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -89,17 +90,25 @@ func (w *Writer) WriteOnce() error {
 	return os.Rename(tmp, w.path)
 }
 
-// RunForever writes the status file on each tick; errors are swallowed (best-effort).
-func (w *Writer) RunForever(interval time.Duration) {
+// Run writes the status file on each tick until ctx is cancelled; errors are swallowed
+// (best-effort). It is stopped as part of the graceful shutdown so run() returns cleanly and
+// -race sees no teardown-time write while the SIGTERM flip persists the registry.
+func (w *Writer) Run(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 	for {
 		if err := w.WriteOnce(); err != nil {
 			slog.Error("failed to write status file", "error", err)
 		}
-		time.Sleep(interval)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
-// Start launches RunForever in a goroutine at the default cadence.
-func (w *Writer) Start() {
-	go w.RunForever(WriteInterval)
+// Start launches Run in a goroutine at the default cadence, stopping when ctx is cancelled.
+func (w *Writer) Start(ctx context.Context) {
+	go w.Run(ctx, WriteInterval)
 }

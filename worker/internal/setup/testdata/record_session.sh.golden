@@ -1,7 +1,8 @@
 #!/bin/sh
 set -eu
-RECORD="/work/.kubecoder/session.json"
-mkdir -p "$(dirname "$RECORD")"
+MARKER_DIR="/work/.kubecoder/sessions"
+RECORD="$MARKER_DIR/$KUBECODER_SESSION_NAME.json"
+mkdir -p "$MARKER_DIR"
 input="$(cat)"
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 printf '%s' "$input" | jq --arg ts "$ts" '{

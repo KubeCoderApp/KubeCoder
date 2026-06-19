@@ -67,11 +67,11 @@ func TestWriteOnceErrorSwallowedByLoop(t *testing.T) {
 	if err := w.WriteOnce(); err == nil {
 		t.Fatalf("expected WriteOnce to error on an unwritable path")
 	}
-	// RunForever swallows the error; verify a single guarded tick does not panic.
+	// Run swallows the error; verify a single guarded tick does not panic.
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				t.Fatalf("RunForever tick panicked: %v", r)
+				t.Fatalf("Run tick panicked: %v", r)
 			}
 		}()
 		if err := w.WriteOnce(); err == nil {

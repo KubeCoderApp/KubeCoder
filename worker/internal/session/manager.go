@@ -1,0 +1,388 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+)
+
+// MonitorInterval is the cadence at which the reaper samples tracked tmux sessions for
+// liveness. It is the reaper's OWN constant, deliberately decoupled from the status writer's
+// 15s cadence — a reaper that lags a few seconds behind a graceful quit is fine, and a change
+// to the status cadence must not silently slow the reaper.
+const MonitorInterval = 3 * time.Second
+
+// launcher is the per-named-session launch primitive the manager drives for start / clear /
+// restore. It is an interface so the manager (package session) never imports package setup
+// (which holds the concrete *setup.Launcher); that keeps the import direction setup -> session.
+type launcher interface {
+	// LaunchSession starts or resumes the named session (empty id => fresh), doing the
+	// survival-poll + fresh-fallback dance, and returns an error when it does not survive.
+	LaunchSession(name, sessionID string) error
+	// TmuxAlive reports tmux liveness for the named session via the same seam launches use.
+	TmuxAlive(name string) bool
+}
+
+// killSessionFunc kills a named tmux session. The Manager.kill field is typed with it so tests
+// replace it with a fake; the production implementation shells out via killTmuxSession.
+type killSessionFunc func(name string) error
+
+// Manager is the single reusable seam over the per-env session registry. It owns the registry
+// file IO, the running<->was-running status machine, the monitor (reaper), and the SIGTERM
+// flip-and-persist routine. Every read-modify-write of the registry is serialized behind one
+// mutex (handlers, monitor, SIGTERM handler, and the restore step all mutate it), so the state
+// machine is race-free under -race. The worker is the sole on-disk writer of runtime-state.json.
+//
+// Built so slice 004's MCP reuses these same primitives (Start / Stop / Clear).
+type Manager struct {
+	cfg      *config.Config
+	launcher launcher
+	// kill terminates a named tmux session (overridable in tests).
+	kill killSessionFunc
+	// now supplies a freshly-created entry's seeded lastActivityAt so the registry FILE and
+	// the live SessionView never carry the 0001-01-01 zero instant; overridable in tests.
+	now func() time.Time
+
+	mu sync.Mutex
+}
+
+// NewManager builds a Manager wired to the launch primitive and production seams.
+func NewManager(cfg *config.Config, l launcher) *Manager {
+	return &Manager{
+		cfg:      cfg,
+		launcher: l,
+		kill:     killTmuxSession,
+		now:      time.Now,
+	}
+}
+
+// --- registry IO under the lock ---
+
+func (m *Manager) read() contracts.RuntimeState {
+	return ReadRegistry(m.cfg.WorkRoot)
+}
+
+func (m *Manager) write(state contracts.RuntimeState) error {
+	return WriteRegistry(m.cfg.WorkRoot, state)
+}
+
+// findIndex returns the index of the named entry, or -1.
+func findIndex(state contracts.RuntimeState, name string) int {
+	for i := range state.Sessions {
+		if state.Sessions[i].Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// freshEntry builds a new running entry seeded with the relative cwd + the wall-clock now.
+func (m *Manager) freshEntry(name string) contracts.SessionEntry {
+	return contracts.SessionEntry{
+		Name:           name,
+		SessionId:      "",
+		Cwd:            m.cfg.Env.Cwd,
+		LastActivityAt: m.now().UTC(),
+		Status:         contracts.SessionRegistryStatusRunning,
+	}
+}
+
+// --- start / stop / clear primitives ---
+
+// Start auto-assigns the lowest-free name, launches a fresh Claude in the env's configured
+// cwd, persists the entry (status running) ONLY after the survival poll passes, then re-reads
+// the per-name marker and folds it before building the result. A launch that does not survive
+// returns an error (surface-③ maps it to 500) with no transient entry persisted.
+func (m *Manager) Start() (contracts.SessionOpResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	name := LowestFreeName(m.read())
+	return m.launchAndRecord(name, "")
+}
+
+// Clear is the single reusable primitive (REQ-23): kill the named tmux session, relaunch
+// Claude fresh under the SAME name in the SAME cwd with a new id, force status running, and
+// re-read+fold the marker before building the result — leaving exactly one fresh session in
+// the slot. An unknown name returns errUnknownSession (surface-③ maps it to 404); a relaunch
+// that does not survive returns an error (mapped to 500).
+func (m *Manager) Clear(name string) (contracts.SessionOpResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if findIndex(m.read(), name) < 0 {
+		return contracts.SessionOpResult{}, ErrUnknownSession
+	}
+	if err := m.kill(name); err != nil {
+		return contracts.SessionOpResult{}, err
+	}
+	return m.launchAndRecord(name, "")
+}
+
+// Stop kills the named tmux session and removes its registry entry. It is idempotent: an
+// unknown / already-stopped name is a no-op (kill of an absent session and remove of an absent
+// entry both succeed), so the surface-③ DELETE always returns 204.
+func (m *Manager) Stop(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.kill(name); err != nil {
+		return err
+	}
+	state := m.read()
+	idx := findIndex(state, name)
+	if idx < 0 {
+		return nil // already gone — idempotent
+	}
+	state.Sessions = append(state.Sessions[:idx], state.Sessions[idx+1:]...)
+	if err := m.write(state); err != nil {
+		return err
+	}
+	if err := RemoveMarker(m.cfg.WorkRoot, name); err != nil {
+		return err
+	}
+	slog.Info("session stopped", "name", name)
+	return nil
+}
+
+// launchAndRecord launches the named session fresh (empty id => fresh, otherwise resume),
+// persists a running entry ONLY after survival, re-reads+folds the marker, and returns the
+// op result. Caller must hold the mutex.
+func (m *Manager) launchAndRecord(name, sessionID string) (contracts.SessionOpResult, error) {
+	// A fresh launch (Start or Clear) reuses a name whose per-name marker may still hold a
+	// PRIOR session's id. Remove it before relaunch so the post-survival fold reads either the
+	// NEW hook's marker (new id) or nothing (defined empty id) — never the stale prior id.
+	if sessionID == "" {
+		if err := RemoveMarker(m.cfg.WorkRoot, name); err != nil {
+			return contracts.SessionOpResult{}, err
+		}
+	}
+	if err := m.launcher.LaunchSession(name, sessionID); err != nil {
+		return contracts.SessionOpResult{}, err
+	}
+
+	// Survival proven by LaunchSession; now persist the entry and fold the marker the hook
+	// wrote (defined empty id when the marker has not landed yet).
+	state := m.read()
+	idx := findIndex(state, name)
+	if idx < 0 {
+		state.Sessions = append(state.Sessions, m.freshEntry(name))
+		idx = len(state.Sessions) - 1
+	} else {
+		state.Sessions[idx] = m.freshEntry(name)
+	}
+	FoldMarker(&state.Sessions[idx], ReadMarker(m.cfg.WorkRoot, name))
+	entry := state.Sessions[idx]
+	if err := m.write(state); err != nil {
+		return contracts.SessionOpResult{}, err
+	}
+
+	slog.Info("session started", "name", name, "sessionId", entry.SessionId)
+	return contracts.SessionOpResult{
+		Name:      entry.Name,
+		SessionId: entry.SessionId,
+		State:     contracts.SessionStateRunning,
+	}, nil
+}
+
+// --- restore-on-boot ---
+
+// RestoreAll restores every tracked session sequentially (staggered), forcing status running,
+// and is the body of the launch-claude setup step. An empty registry starts exactly one fresh
+// session named claude. A session already alive in tmux is left as-is; a dead/un-resumable id
+// falls back to fresh KEEPING the slot. Only a genuinely failing fresh launch raises (which
+// fails setup -> /readyz not ready, the correct loud failure).
+func (m *Manager) RestoreAll() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	if len(state.Sessions) == 0 {
+		slog.Info("restoring sessions", "count", 1, "mode", "empty-registry")
+		_, err := m.restoreOne(&state, m.freshEntry(TmuxSession))
+		return err
+	}
+
+	slog.Info("restoring sessions", "count", len(state.Sessions))
+	for i := range state.Sessions {
+		if _, err := m.restoreOne(&state, state.Sessions[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restoreOne restores a single entry into state (skip-if-alive, resume->fresh-fallback keeping
+// the slot, force running, fold the marker), persisting after each so a crash mid-restore
+// leaves a consistent file. Caller must hold the mutex.
+func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry) (contracts.SessionEntry, error) {
+	name := entry.Name
+
+	if m.launcher.TmuxAlive(name) {
+		slog.Info("session already alive; skipping restore", "name", name)
+		entry.Status = contracts.SessionRegistryStatusRunning
+		return m.upsert(state, entry)
+	}
+
+	mode := "fresh"
+	if entry.SessionId != "" {
+		mode = "resume"
+	}
+	slog.Info("restoring session", "name", name, "mode", mode)
+	if err := m.launcher.LaunchSession(name, entry.SessionId); err != nil {
+		return contracts.SessionEntry{}, err
+	}
+
+	// Survived (LaunchSession already did the resume->fresh-fallback). Keep the slot, force
+	// running, fold whatever marker the hook wrote.
+	entry.Status = contracts.SessionRegistryStatusRunning
+	if entry.LastActivityAt.IsZero() {
+		entry.LastActivityAt = m.now().UTC()
+	}
+	FoldMarker(&entry, ReadMarker(m.cfg.WorkRoot, name))
+	return m.upsert(state, entry)
+}
+
+// upsert writes the entry into state (replacing the same-named entry or appending) and
+// persists. Caller must hold the mutex.
+func (m *Manager) upsert(state *contracts.RuntimeState, entry contracts.SessionEntry) (contracts.SessionEntry, error) {
+	idx := findIndex(*state, entry.Name)
+	if idx < 0 {
+		state.Sessions = append(state.Sessions, entry)
+	} else {
+		state.Sessions[idx] = entry
+	}
+	if err := m.write(*state); err != nil {
+		return contracts.SessionEntry{}, err
+	}
+	return entry, nil
+}
+
+// --- list (registry reconciled against live tmux) ---
+
+// List returns the registry reconciled against live tmux: each SessionView's state is derived
+// purely from tmux liveness (alive => running, dead => stopped); the persisted was-running is
+// NEVER surfaced. summary is left absent (split-2 localhost-only). An empty registry yields an
+// empty (non-nil) slice so the JSON is { "sessions": [] }.
+func (m *Manager) List() contracts.SessionListResponse {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	views := make([]contracts.SessionView, 0, len(state.Sessions))
+	for _, s := range state.Sessions {
+		liveState := contracts.SessionStateStopped
+		if m.launcher.TmuxAlive(s.Name) {
+			liveState = contracts.SessionStateRunning
+		}
+		views = append(views, contracts.SessionView{
+			Name:           s.Name,
+			State:          liveState,
+			Cwd:            s.Cwd,
+			LastActivityAt: s.LastActivityAt,
+		})
+	}
+	return contracts.SessionListResponse{Sessions: views}
+}
+
+// --- status machine: SIGTERM flip + monitor ---
+
+// FlipRunningToWasRunning flips ALL running entries to was-running and persists the registry.
+// It is the SIGTERM transaction body, called BEFORE any session is torn down so the disk
+// reflects the pod-shutdown intent; the monitor's in-lock re-check then refuses to reap a
+// was-running entry. A persist failure is returned (the caller logs and continues shutting
+// down best-effort).
+func (m *Manager) FlipRunningToWasRunning() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	count := 0
+	for i := range state.Sessions {
+		if state.Sessions[i].Status == contracts.SessionRegistryStatusRunning {
+			state.Sessions[i].Status = contracts.SessionRegistryStatusWasRunning
+			count++
+		}
+	}
+	slog.Info("received SIGTERM; flipping running sessions to was-running", "count", count)
+	return m.write(state)
+}
+
+// reapDead removes a tracked session that has ended in tmux IF AND ONLY IF its persisted
+// status is still running. The status is re-read INSIDE the lock (the in-lock re-check is the
+// real guard, M2): a was-running entry is never reaped, even if it was sampled running
+// lock-free, because the in-lock re-read sees the SIGTERM flip. Caller must NOT hold the lock.
+func (m *Manager) reapDead(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	idx := findIndex(state, name)
+	if idx < 0 {
+		return nil // already gone
+	}
+	if state.Sessions[idx].Status != contracts.SessionRegistryStatusRunning {
+		return nil // was-running: pod shutdown — keep for next-boot restore
+	}
+	state.Sessions = append(state.Sessions[:idx], state.Sessions[idx+1:]...)
+	if err := m.write(state); err != nil {
+		return err
+	}
+	if err := RemoveMarker(m.cfg.WorkRoot, name); err != nil {
+		return err
+	}
+	slog.Info("session ended; removed from registry", "name", name)
+	return nil
+}
+
+// trackedNames returns the current registry names (a lock-free-safe snapshot under the lock).
+func (m *Manager) trackedNames() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	state := m.read()
+	names := make([]string, 0, len(state.Sessions))
+	for _, s := range state.Sessions {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
+// monitorTick samples tmux liveness LOCK-FREE for every tracked session, then for each session
+// sampled dead performs the status-re-check-and-delete as one atomic critical section (reapDead).
+func (m *Manager) monitorTick() {
+	for _, name := range m.trackedNames() {
+		if m.launcher.TmuxAlive(name) { // lock-free liveness sample (advisory)
+			continue
+		}
+		if err := m.reapDead(name); err != nil {
+			slog.Error("monitor: failed to reap ended session", "name", name, "error", err)
+		}
+	}
+}
+
+// RunMonitor runs the reaper on MonitorInterval until ctx is cancelled. It is started from
+// main.go alongside the status writer and stopped FIRST in the SIGTERM path so no tick overlaps
+// the flip (belt-and-braces; the in-lock re-check is the real guard).
+func (m *Manager) RunMonitor(ctx context.Context) {
+	ticker := time.NewTicker(MonitorInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.monitorTick()
+		}
+	}
+}
+
+// ErrUnknownSession is returned by Clear for an unknown name; surface-③ maps it to 404.
+var ErrUnknownSession = errors.New("unknown session")
+
+// IsUnknownSession reports whether err is the unknown-session sentinel (surface-③ 404 mapping).
+func IsUnknownSession(err error) bool { return errors.Is(err, ErrUnknownSession) }

@@ -4,9 +4,16 @@
 package internaltest
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
 // SettingsOpts configures the Config factory (mirrors conftest._make_settings kwargs).
@@ -91,13 +98,78 @@ func (f *FakeCodeTunnel) Status() contracts.TunnelStatus { return f.Report }
 func (f *FakeCodeTunnel) Start() contracts.TunnelStatus  { return f.StartReport }
 func (f *FakeCodeTunnel) Stop()                          { f.Stops++ }
 
+// FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
+// ListReport; Start/Clear return OpResult unless their *Err is set; Stop records its calls.
+type FakeSessions struct {
+	ListReport contracts.SessionListResponse
+	OpResult   contracts.SessionOpResult
+	StartErr   error
+	ClearErr   error
+	StopErr    error
+	StopCalls  []string
+}
+
+func (f *FakeSessions) List() contracts.SessionListResponse { return f.ListReport }
+
+func (f *FakeSessions) Start() (contracts.SessionOpResult, error) {
+	if f.StartErr != nil {
+		return contracts.SessionOpResult{}, f.StartErr
+	}
+	return f.OpResult, nil
+}
+
+func (f *FakeSessions) Stop(name string) error {
+	f.StopCalls = append(f.StopCalls, name)
+	return f.StopErr
+}
+
+func (f *FakeSessions) Clear(name string) (contracts.SessionOpResult, error) {
+	if f.ClearErr != nil {
+		return contracts.SessionOpResult{}, f.ClearErr
+	}
+	return f.OpResult, nil
+}
+
+func (f *FakeSessions) RestoreAll() error              { return nil }
+func (f *FakeSessions) FlipRunningToWasRunning() error { return nil }
+func (f *FakeSessions) RunMonitor(context.Context)     {}
+
 // MakeRuntime builds a Runtime from opts with fake capabilities matching the tunnel flag.
 func MakeRuntime(opts SettingsOpts) *runtime.Runtime {
+	return MakeRuntimeWith(opts, &FakeSessions{})
+}
+
+// MakeRuntimeWith builds a Runtime from opts with the given Sessions fake (and the default
+// fake claude-code + code-tunnel capabilities).
+func MakeRuntimeWith(opts SettingsOpts, sessions runtime.Sessions) *runtime.Runtime {
 	cfg := MakeConfig(opts)
 	claude := &FakeClaudeCode{Report: contracts.ClaudeCodeStatus{Enabled: true, SessionState: "stopped"}}
 	tunnel := &FakeCodeTunnel{
 		IsEnabled: opts.Tunnel,
 		Report:    contracts.TunnelStatus{State: contracts.TunnelStateInactive},
 	}
-	return runtime.New(cfg, claude, tunnel)
+	return runtime.New(cfg, claude, tunnel, sessions)
+}
+
+// SeedRegistry writes a RuntimeState to runtime-state.json under workRoot (the worker-equivalent
+// of staging a registry file for a test).
+func SeedRegistry(t *testing.T, workRoot string, state contracts.RuntimeState) {
+	t.Helper()
+	if err := session.WriteRegistry(workRoot, state); err != nil {
+		t.Fatalf("SeedRegistry: %v", err)
+	}
+}
+
+// StageMarker writes a per-session-name marker under workRoot the way the SessionStart hook
+// would (so a test can drive the marker fold / WK-09 resumedFrom derivation).
+func StageMarker(t *testing.T, workRoot, name string, m session.Marker) {
+	t.Helper()
+	p := session.MarkerPath(workRoot, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(m)
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -12,14 +12,18 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
-// hookScript is the SessionStart hook: it records the current session id to recordPath on
-// every startup/resume so the worker can --resume it after a pod restart (D041). resumedFrom
-// is set only when Claude actually resumed. This script is reproduced byte-for-byte (D-C).
-func hookScript(recordPath string) string {
+// hookScript is the SessionStart hook: on every startup/resume it records the current session
+// id to the per-session-name marker keyed by $KUBECODER_SESSION_NAME (the name the worker
+// injects at launch), so the worker can fold the authoritative id + timestamp into the
+// registry and --resume it after a pod restart (D041). resumedFrom is set only when Claude
+// actually resumed. The worker is the SOLE writer of runtime-state.json — the hook only ever
+// writes a marker under markerDir. This script is reproduced byte-for-byte (D-C).
+func hookScript(markerDir string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
-RECORD="%s"
-mkdir -p "$(dirname "$RECORD")"
+MARKER_DIR="%s"
+RECORD="$MARKER_DIR/$KUBECODER_SESSION_NAME.json"
+mkdir -p "$MARKER_DIR"
 input="$(cat)"
 ts="$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"
 printf '%%s' "$input" | jq --arg ts "$ts" '{
@@ -29,7 +33,7 @@ printf '%%s' "$input" | jq --arg ts "$ts" '{
   source: .source,
   lastActivityAt: $ts
 }' > "$RECORD.tmp" && mv "$RECORD.tmp" "$RECORD"
-`, recordPath)
+`, markerDir)
 }
 
 func claudeMdContext(cfg *config.Config) claudemd.Context {
@@ -147,7 +151,7 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 	}
 
 	hookPath := filepath.Join(claudeDir, "kubecoder", "record_session.sh")
-	if err := os.WriteFile(hookPath, []byte(hookScript(session.RecordPath(cfg.WorkRoot))), 0o755); err != nil {
+	if err := os.WriteFile(hookPath, []byte(hookScript(session.MarkerDir(cfg.WorkRoot))), 0o755); err != nil {
 		return err
 	}
 	if err := os.Chmod(hookPath, 0o755); err != nil {
@@ -161,12 +165,14 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 	return nil
 }
 
-// BuildClaudeCommand builds the tmux command that launches (or resumes) Claude in cwd.
-func BuildClaudeCommand(cfg *config.Config, sessionID string) []string {
+// BuildClaudeCommand builds the tmux command that launches (or resumes) the named Claude
+// session in cwd. The session name is both the tmux session name and the value the worker
+// injects as $KUBECODER_SESSION_NAME so the hook keys its marker by it.
+func BuildClaudeCommand(cfg *config.Config, name, sessionID string) []string {
 	claude := "claude --dangerously-skip-permissions"
 	if sessionID != "" {
 		claude = fmt.Sprintf("claude --resume %s --dangerously-skip-permissions", shellQuote(sessionID))
 	}
 	inner := fmt.Sprintf("cd %s && exec %s", shellQuote(cfg.LaunchCwd()), claude)
-	return []string{"tmux", "new-session", "-d", "-s", session.TmuxSession, "bash", "-lc", inner}
+	return []string{"tmux", "new-session", "-d", "-s", name, "bash", "-lc", inner}
 }

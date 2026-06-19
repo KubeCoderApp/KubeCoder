@@ -2,10 +2,11 @@ package capability
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
@@ -18,19 +19,13 @@ func withTmuxAlive(t *testing.T, alive bool) {
 	t.Cleanup(func() { session.TmuxSessionAlive = orig })
 }
 
-func writeRecord(t *testing.T, workRoot string, rec map[string]any) {
-	t.Helper()
-	p := session.RecordPath(workRoot)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := json.Marshal(rec)
-	if err := os.WriteFile(p, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+func bootRegistry(id string, ts time.Time) contracts.RuntimeState {
+	return contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: session.TmuxSession, SessionId: id, Cwd: "proj", LastActivityAt: ts, Status: contracts.SessionRegistryStatusRunning},
+	}}
 }
 
-func TestStatusStoppedWhenNoTmux(t *testing.T) {
+func TestStatusStoppedWhenNoBootEntry(t *testing.T) { // TS-07-02 (no entry)
 	workRoot := t.TempDir()
 	withTmuxAlive(t, false)
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
@@ -46,18 +41,34 @@ func TestStatusStoppedWhenNoTmux(t *testing.T) {
 		t.Errorf("tmuxSession = %v, want nil", st.TmuxSession)
 	}
 	if st.SessionId != nil || st.ResumedFrom != nil {
-		t.Errorf("sessionId/resumedFrom should be nil without a record")
+		t.Errorf("sessionId/resumedFrom should be nil without an entry")
 	}
 }
 
-func TestStatusRunningWithRecord(t *testing.T) {
+func TestStatusStoppedWhenBootEntryButTmuxDead(t *testing.T) { // TS-07-02
+	workRoot := t.TempDir()
+	withTmuxAlive(t, false)
+	internaltest.SeedRegistry(t, workRoot, bootRegistry("sess-1", time.Now().UTC()))
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
+	st := NewClaudeCode(cfg).Status()
+
+	if st.SessionState != "stopped" {
+		t.Errorf("sessionState = %q, want stopped (derived from live tmux)", st.SessionState)
+	}
+	if st.TmuxSession != nil {
+		t.Errorf("tmuxSession = %v, want nil when tmux dead", st.TmuxSession)
+	}
+	// the representative id still surfaces from the registry entry
+	if st.SessionId == nil || *st.SessionId != "sess-1" {
+		t.Errorf("sessionId = %v, want sess-1", st.SessionId)
+	}
+}
+
+func TestStatusRunningFromBootEntry(t *testing.T) { // TS-07-01
 	workRoot := t.TempDir()
 	withTmuxAlive(t, true)
-	writeRecord(t, workRoot, map[string]any{
-		"sessionId":      "sess-1",
-		"resumedFrom":    "sess-0",
-		"lastActivityAt": "2026-06-19T12:00:00Z",
-	})
+	ts := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	internaltest.SeedRegistry(t, workRoot, bootRegistry("sess-1", ts))
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
 	st := NewClaudeCode(cfg).Status()
 
@@ -73,10 +84,56 @@ func TestStatusRunningWithRecord(t *testing.T) {
 	if st.SessionId == nil || *st.SessionId != "sess-1" {
 		t.Errorf("sessionId = %v, want sess-1", st.SessionId)
 	}
-	if st.ResumedFrom == nil || *st.ResumedFrom != "sess-0" {
-		t.Errorf("resumedFrom = %v, want sess-0", st.ResumedFrom)
+	if st.LastActivityAt == nil || !st.LastActivityAt.Equal(ts) {
+		t.Errorf("lastActivityAt = %v, want %v", st.LastActivityAt, ts)
 	}
-	if st.LastActivityAt == nil {
-		t.Errorf("lastActivityAt should be parsed")
+}
+
+func TestStatusResumedFromMarker(t *testing.T) { // TS-07-06
+	workRoot := t.TempDir()
+	withTmuxAlive(t, true)
+	internaltest.SeedRegistry(t, workRoot, bootRegistry("sess-1", time.Now().UTC()))
+	internaltest.StageMarker(t, workRoot, session.TmuxSession, session.Marker{
+		SessionId:   "sess-1",
+		ResumedFrom: "sess-0",
+		Source:      "resume",
+	})
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
+	st := NewClaudeCode(cfg).Status()
+
+	if st.ResumedFrom == nil || *st.ResumedFrom != "sess-0" {
+		t.Errorf("resumedFrom = %v, want sess-0 (from the boot session's marker)", st.ResumedFrom)
+	}
+}
+
+func TestStatusZeroValueGuardOmitsFields(t *testing.T) { // TS-07-05
+	workRoot := t.TempDir()
+	withTmuxAlive(t, true)
+	// A hand-built boot entry with a ZERO lastActivityAt + EMPTY sessionId and NO marker.
+	internaltest.SeedRegistry(t, workRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: session.TmuxSession, Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
+	}})
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
+	st := NewClaudeCode(cfg).Status()
+
+	if st.LastActivityAt != nil {
+		t.Errorf("lastActivityAt = %v, want nil (zero instant must not surface)", st.LastActivityAt)
+	}
+	if st.SessionId != nil {
+		t.Errorf("sessionId = %v, want nil (empty id must not surface)", st.SessionId)
+	}
+	if st.ResumedFrom != nil {
+		t.Errorf("resumedFrom = %v, want nil", st.ResumedFrom)
+	}
+
+	// And none of those fields appear in the marshalled JSON (no 0001-01-01, no empty id).
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"lastActivityAt", "sessionId", "resumedFrom", "0001-01-01"} {
+		if strings.Contains(string(raw), field) {
+			t.Errorf("marshalled status %q must omit %q", raw, field)
+		}
 	}
 }

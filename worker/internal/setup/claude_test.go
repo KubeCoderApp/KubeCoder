@@ -121,21 +121,25 @@ func TestSeedLauncherConfigMergesExisting(t *testing.T) {
 	}
 }
 
-func TestHookScriptByteEquivalent(t *testing.T) {
+func TestHookScriptByteEquivalent(t *testing.T) { // TS-07-04
 	want, err := os.ReadFile(filepath.Join("testdata", "record_session.sh.golden"))
 	if err != nil {
 		t.Fatalf("read hook golden: %v", err)
 	}
-	got := hookScript("/work/.kubecoder/session.json")
+	got := hookScript("/work/.kubecoder/sessions")
 	if got != string(want) {
 		t.Errorf("hook script not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", got, string(want))
+	}
+	// The marker is keyed by the worker-injected session name.
+	if !strings.Contains(got, session.EnvVarSessionName) {
+		t.Errorf("hook script must key the marker by %s", session.EnvVarSessionName)
 	}
 }
 
 func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{}) // cwd proj, work_root /work
 
-	fresh := BuildClaudeCommand(cfg, "")
+	fresh := BuildClaudeCommand(cfg, "claude", "")
 	if got := fresh[:5]; got[0] != "tmux" || got[1] != "new-session" || got[2] != "-d" || got[3] != "-s" || got[4] != "claude" {
 		t.Errorf("fresh prefix = %v", got)
 	}
@@ -150,7 +154,10 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 		t.Errorf("fresh inner should not resume: %q", innerFresh)
 	}
 
-	resume := BuildClaudeCommand(cfg, "8c1f-abc")
+	resume := BuildClaudeCommand(cfg, "claude-2", "8c1f-abc")
+	if resume[4] != "claude-2" {
+		t.Errorf("resume tmux name = %q, want claude-2", resume[4])
+	}
 	innerResume := resume[len(resume)-1]
 	if !strings.Contains(innerResume, "claude --resume 8c1f-abc --dangerously-skip-permissions") {
 		t.Errorf("resume inner = %q", innerResume)
@@ -159,21 +166,19 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 
 // --- launch lifecycle with fake seams ---
 
-type captureRunner struct{ calls [][]string }
+type captureRunner struct{ calls []wexec.Spec }
 
 func (c *captureRunner) Run(spec wexec.Spec) error {
-	c.calls = append(c.calls, spec.Args)
+	c.calls = append(c.calls, spec)
 	return nil
 }
 
-// launcherWith builds a Launcher with scripted seams: a fixed session record and a survival
-// boolean sequence consumed one per launch attempt.
-func launcherWith(cfg *config.Config, run wexec.Runner, sessionID string, survived []bool) *Launcher {
+// launcherWith builds a Launcher with scripted seams: the session is not already alive and the
+// survival-poll decision is replaced wholesale with the scripted boolean sequence.
+func launcherWith(cfg *config.Config, run wexec.Runner, survived []bool) *Launcher {
 	idx := 0
 	l := NewLauncher(cfg, run)
 	l.tmuxAlive = func(string) bool { return false } // not already running
-	l.readRecord = func(string) session.Record { return session.Record{SessionId: sessionID} }
-	// Replace the survival-poll decision wholesale with the scripted boolean sequence.
 	l.surviveOverride = func() bool {
 		v := survived[idx]
 		idx++
@@ -182,44 +187,70 @@ func launcherWith(cfg *config.Config, run wexec.Runner, sessionID string, surviv
 	return l
 }
 
-func TestLaunchClaudeResumeSurvives(t *testing.T) {
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+func TestLaunchSessionInjectsName(t *testing.T) { // FM-05 env injection
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: "/tmp/home-xyz"})
 	run := &captureRunner{}
-	l := launcherWith(cfg, run, "sess-1", []bool{true})
-	if err := l.LaunchClaude(); err != nil {
-		t.Fatalf("LaunchClaude: %v", err)
+	l := launcherWith(cfg, run, []bool{true})
+	if err := l.LaunchSession("claude-2", ""); err != nil {
+		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 1 {
 		t.Fatalf("calls = %d, want 1", len(run.calls))
 	}
-	if !strings.Contains(strings.Join(run.calls[0], " "), "--resume sess-1") {
-		t.Errorf("first call should resume: %v", run.calls[0])
+	spec := run.calls[0]
+	if spec.Args[4] != "claude-2" {
+		t.Errorf("tmux session name = %q, want claude-2", spec.Args[4])
+	}
+	if !hasEnv(spec.Env, session.EnvVarSessionName+"=claude-2") {
+		t.Errorf("launch env missing %s=claude-2: %v", session.EnvVarSessionName, spec.Env)
+	}
+	if !hasEnv(spec.Env, "HOME=/tmp/home-xyz") {
+		t.Errorf("launch env missing HOME override: %v", spec.Env)
 	}
 }
 
-func TestLaunchClaudeResumeFallsBackToFresh(t *testing.T) {
+func TestLaunchSessionResumeSurvives(t *testing.T) { // TS-03-01
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
-	l := launcherWith(cfg, run, "sess-1", []bool{false, true})
-	if err := l.LaunchClaude(); err != nil {
-		t.Fatalf("LaunchClaude: %v", err)
+	l := launcherWith(cfg, run, []bool{true})
+	if err := l.LaunchSession("claude", "sess-1"); err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+	if len(run.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(run.calls))
+	}
+	if !strings.Contains(strings.Join(run.calls[0].Args, " "), "--resume sess-1") {
+		t.Errorf("first call should resume: %v", run.calls[0].Args)
+	}
+}
+
+func TestLaunchSessionResumeFallsBackToFresh(t *testing.T) { // TS-03-02
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	run := &captureRunner{}
+	l := launcherWith(cfg, run, []bool{false, true})
+	if err := l.LaunchSession("claude", "sess-1"); err != nil {
+		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 2 {
 		t.Fatalf("calls = %d, want 2", len(run.calls))
 	}
-	if !strings.Contains(strings.Join(run.calls[0], " "), "--resume sess-1") {
-		t.Errorf("first call should resume: %v", run.calls[0])
+	if !strings.Contains(strings.Join(run.calls[0].Args, " "), "--resume sess-1") {
+		t.Errorf("first call should resume: %v", run.calls[0].Args)
 	}
-	if strings.Contains(strings.Join(run.calls[1], " "), "--resume") {
-		t.Errorf("second call should be fresh: %v", run.calls[1])
+	if strings.Contains(strings.Join(run.calls[1].Args, " "), "--resume") {
+		t.Errorf("second call should be fresh: %v", run.calls[1].Args)
+	}
+	// Fresh-fallback keeps the SAME name (the slot).
+	if run.calls[1].Args[4] != "claude" {
+		t.Errorf("fresh-fallback name = %q, want claude (slot kept)", run.calls[1].Args[4])
 	}
 }
 
-func TestLaunchClaudeFreshFailureRaises(t *testing.T) {
+func TestLaunchSessionFreshFailureRaises(t *testing.T) { // TS-03-06
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
-	l := launcherWith(cfg, run, "", []bool{false})
-	err := l.LaunchClaude()
+	l := launcherWith(cfg, run, []bool{false})
+	err := l.LaunchSession("claude", "")
 	if err == nil || !strings.Contains(err.Error(), "did not survive") {
 		t.Fatalf("err = %v, want 'did not survive'", err)
 	}
@@ -228,11 +259,11 @@ func TestLaunchClaudeFreshFailureRaises(t *testing.T) {
 	}
 }
 
-func TestLaunchClaudeResumeAndFreshFailureRaises(t *testing.T) {
+func TestLaunchSessionResumeAndFreshFailureRaises(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
-	l := launcherWith(cfg, run, "sess-1", []bool{false, false})
-	err := l.LaunchClaude()
+	l := launcherWith(cfg, run, []bool{false, false})
+	err := l.LaunchSession("claude", "sess-1")
 	if err == nil || !strings.Contains(err.Error(), "did not survive") {
 		t.Fatalf("err = %v, want 'did not survive'", err)
 	}
@@ -241,13 +272,13 @@ func TestLaunchClaudeResumeAndFreshFailureRaises(t *testing.T) {
 	}
 }
 
-func TestLaunchClaudeSkipsWhenAlreadyRunning(t *testing.T) {
+func TestLaunchSessionSkipsWhenAlreadyRunning(t *testing.T) { // TS-03-03
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := NewLauncher(cfg, run)
 	l.tmuxAlive = func(string) bool { return true }
-	if err := l.LaunchClaude(); err != nil {
-		t.Fatalf("LaunchClaude: %v", err)
+	if err := l.LaunchSession("claude", ""); err != nil {
+		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 0 {
 		t.Errorf("calls = %d, want 0 (left running session alone)", len(run.calls))
@@ -271,7 +302,7 @@ func TestSessionSurvivedDetectsEarlyDeath(t *testing.T) {
 		idx++
 		return v
 	}
-	if l.sessionSurvived(1.0, 0.25) {
+	if l.sessionSurvived("claude", 1.0, 0.25) {
 		t.Errorf("expected early death to be detected (false)")
 	}
 }
@@ -281,9 +312,18 @@ func TestSessionSurvivedTrueWhenStaysUp(t *testing.T) {
 	l := NewLauncher(cfg, &captureRunner{})
 	l.newClock = func() clock { return &fakeClock{} }
 	l.tmuxAlive = func(string) bool { return true }
-	if !l.sessionSurvived(0.5, 0.25) {
+	if !l.sessionSurvived("claude", 0.5, 0.25) {
 		t.Errorf("expected survived true when always alive")
 	}
+}
+
+func hasEnv(env []string, want string) bool {
+	for _, kv := range env {
+		if kv == want {
+			return true
+		}
+	}
+	return false
 }
 
 func readJSON(t *testing.T, path string) map[string]any {

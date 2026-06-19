@@ -12,6 +12,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/problem"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
 // New builds the surface ③ handler for the given runtime.
@@ -67,7 +68,55 @@ func New(rt *runtime.Runtime) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
+	mux.HandleFunc("GET /sessions", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, rt.Sessions.List())
+	}))
+
+	mux.HandleFunc("POST /sessions", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
+		result, err := rt.Sessions.Start()
+		if err != nil {
+			writeInternal(w, "failed to start session")
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	}))
+
+	mux.HandleFunc("DELETE /sessions/{name}", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
+		// Idempotent: an unknown / already-stopped name still returns 204 (like the tunnel stop).
+		if err := rt.Sessions.Stop(r.PathValue("name")); err != nil {
+			writeInternal(w, "failed to stop session")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	mux.HandleFunc("POST /sessions/{name}/clear", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
+		result, err := rt.Sessions.Clear(r.PathValue("name"))
+		if err != nil {
+			if session.IsUnknownSession(err) {
+				problem.Write(w, problem.New(
+					http.StatusNotFound,
+					contracts.ProblemTypeNotFound,
+					"no session with that name",
+				))
+				return
+			}
+			writeInternal(w, "failed to clear session")
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	}))
+
 	return mux
+}
+
+// writeInternal writes a 500 internal problem+json for a non-surviving launch / relaunch.
+func writeInternal(w http.ResponseWriter, title string) {
+	problem.Write(w, problem.New(
+		http.StatusInternalServerError,
+		contracts.ProblemTypeInternal,
+		title,
+	))
 }
 
 // requireTunnelEnabled writes a 409 capability-unavailable problem and returns false when

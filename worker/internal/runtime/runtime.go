@@ -7,6 +7,8 @@
 package runtime
 
 import (
+	"context"
+
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
@@ -25,22 +27,40 @@ type CodeTunnel interface {
 	Stop()
 }
 
+// Sessions is the registry-backed session-manager surface: the single reusable seam the
+// server, the status writer, the launch-claude setup step, the monitor, and the SIGTERM
+// handler all reach through (so tests inject a fake). Start/Clear return the affected
+// session's identity; Clear on an unknown name returns the unknown-session sentinel
+// (session.IsUnknownSession) which the server maps to 404; a non-surviving launch returns a
+// plain error the server maps to 500.
+type Sessions interface {
+	List() contracts.SessionListResponse
+	Start() (contracts.SessionOpResult, error)
+	Stop(name string) error
+	Clear(name string) (contracts.SessionOpResult, error)
+	RestoreAll() error
+	FlipRunningToWasRunning() error
+	RunMonitor(ctx context.Context)
+}
+
 // Runtime holds the resolved config and the capability handlers, plus the setup state
 // (assigned once the step list is known).
 type Runtime struct {
 	Config     *config.Config
 	ClaudeCode ClaudeCode
 	CodeTunnel CodeTunnel
+	Sessions   Sessions
 	SetupState *setupstate.SetupState
 }
 
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
 // entrypoint once the step list is known.
-func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel) *Runtime {
+func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions) *Runtime {
 	return &Runtime{
 		Config:     cfg,
 		ClaudeCode: claudeCode,
 		CodeTunnel: codeTunnel,
+		Sessions:   sessions,
 	}
 }
 
