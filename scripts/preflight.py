@@ -8,9 +8,12 @@ lines for earlier checks plus the captured output from the failing step). The
 environment drift is caught up front rather than surfacing mid-slice.
 
 The flow — build, then test collection — is the load-bearing part. The build
-step delegates to `build-all.py` (`uv sync`); collection confirms the single
+step delegates to `build-all.py` (`uv sync` for the Python members plus a
+`go build ./...` of the native Go worker); collection confirms the single
 pytest config can gather every member's tests without an import/environment
-error.
+error. (Go has no collection step — the pytest collection check exists because
+the Python suite has historically broken at gather time; that failure mode
+doesn't apply to `go test`.)
 """
 
 from __future__ import annotations
