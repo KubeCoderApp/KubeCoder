@@ -2,7 +2,7 @@
 
 Drives the in-memory builders (`build_schema` / `build_fixtures`) and the `tmp_path`
 writer seam — no real repo path, no subprocess, no network. Reads `kubecoder_contracts`
-live. Verifies the normalized projection (14 defs incl. ProblemType, Problem closed,
+live. Verifies the normalized projection (21 defs incl. ProblemType, Problem closed,
 nullables collapsed, enum/alias slugs verbatim), determinism/idempotence, the fully-
 populated fixtures, and the union-escape guard.
 """
@@ -25,6 +25,13 @@ EXPECTED_DEFS = {
     "ProblemType",
     "ReadyStep",
     "ReadyzReport",
+    "RuntimeState",
+    "SessionEntry",
+    "SessionListResponse",
+    "SessionOpResult",
+    "SessionRegistryStatus",
+    "SessionState",
+    "SessionView",
     "StepStatus",
     "TunnelState",
     "TunnelStatus",
@@ -63,11 +70,11 @@ def _has_null_anyof(node: Any) -> bool:
     return False
 
 
-def test_schema_has_14_defs_including_problem_type() -> None:
-    # TS-01-01: exactly 14 defs, exact key set incl. ProblemType (unreachable transitively).
+def test_schema_has_21_defs_including_problem_type() -> None:
+    # TS-01-01: exactly 21 defs, exact key set incl. ProblemType (unreachable transitively).
     defs = build_schema()["$defs"]
     assert set(defs) == EXPECTED_DEFS
-    assert len(defs) == 14
+    assert len(defs) == 21
 
 
 def test_problem_type_present_with_all_eleven_slugs() -> None:

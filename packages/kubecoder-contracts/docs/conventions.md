@@ -69,6 +69,12 @@ contracts; each gets its own module (see `src/kubecoder_contracts/__init__.py`):
   coverage in `tests/test_contracts.py`). Mirrors `controller-events.md`.
 - **Surface ③ worker REST** — `worker_api.py` (readyz/status responses).
   Mirrors `worker-api.md`.
+- **Session shapes (surface ③ + the surface ① proxy + the persisted registry)** —
+  `session.py`: the live `SessionView` / `SessionListResponse` / `SessionOpResult` (served on
+  surface ③, proxied per-env on surface ①) and the persisted multi-session `RuntimeState` /
+  `SessionEntry` registry (the worker-owned `runtime-state.json` file). It spans more than one
+  surface by design, so it is its own module rather than living in `worker_api.py`. Mirrors
+  `worker-api.md` (surface ③ + the localhost sub-path) and `controller-api.md` (surface ①).
 - **Worker input contract** (non-HTTP) — `worker_input.py`: `WorkerEnvConfig`, the per-env
   ConfigMap the controller authors and the worker reads at startup.
 - **Repo-owned manifest** (non-HTTP) — `manifest.py`: parsed `.kubecoder/config.yaml`.

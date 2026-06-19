@@ -139,6 +139,147 @@
       "title": "ReadyzReport",
       "type": "object"
     },
+    "RuntimeState": {
+      "additionalProperties": false,
+      "description": "The whole ``runtime-state.json`` file shape (D-C).",
+      "properties": {
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionEntry"
+          },
+          "title": "Sessions",
+          "type": "array"
+        }
+      },
+      "title": "RuntimeState",
+      "type": "object"
+    },
+    "SessionEntry": {
+      "additionalProperties": false,
+      "description": "One persisted registry row (the worker owns the file path + IO).",
+      "properties": {
+        "cwd": {
+          "title": "Cwd",
+          "type": "string"
+        },
+        "lastActivityAt": {
+          "format": "date-time",
+          "title": "Lastactivityat",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "sessionId": {
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionRegistryStatus"
+        }
+      },
+      "required": [
+        "name",
+        "sessionId",
+        "cwd",
+        "lastActivityAt",
+        "status"
+      ],
+      "title": "SessionEntry",
+      "type": "object"
+    },
+    "SessionListResponse": {
+      "additionalProperties": false,
+      "description": "Concrete (non-generic) list envelope \u2014 generics do not project to Go.",
+      "properties": {
+        "sessions": {
+          "items": {
+            "$ref": "#/$defs/SessionView"
+          },
+          "title": "Sessions",
+          "type": "array"
+        }
+      },
+      "title": "SessionListResponse",
+      "type": "object"
+    },
+    "SessionOpResult": {
+      "additionalProperties": false,
+      "description": "The result of ``start`` / ``clear`` \u2014 the affected session's identity (D4).",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "sessionId": {
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "sessionId"
+      ],
+      "title": "SessionOpResult",
+      "type": "object"
+    },
+    "SessionRegistryStatus": {
+      "description": "Persisted registry status \u2014 the restore disambiguator (D2).",
+      "enum": [
+        "running",
+        "was-running"
+      ],
+      "title": "SessionRegistryStatus",
+      "type": "string"
+    },
+    "SessionState": {
+      "description": "Live session liveness derived by the worker from registry \u2a1d live tmux (D2).",
+      "enum": [
+        "running",
+        "stopped"
+      ],
+      "title": "SessionState",
+      "type": "string"
+    },
+    "SessionView": {
+      "additionalProperties": false,
+      "description": "The live wire view shared by the surface-\u2462 list + the localhost list (D3).",
+      "properties": {
+        "cwd": {
+          "title": "Cwd",
+          "type": "string"
+        },
+        "lastActivityAt": {
+          "format": "date-time",
+          "title": "Lastactivityat",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "cwd",
+        "lastActivityAt"
+      ],
+      "title": "SessionView",
+      "type": "object"
+    },
     "StepStatus": {
       "enum": [
         "pending",

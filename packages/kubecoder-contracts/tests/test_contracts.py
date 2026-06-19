@@ -6,6 +6,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+from pydantic import ValidationError
+
 from kubecoder_contracts import (
     Capabilities,
     ClaudeCodeCapability,
@@ -19,7 +22,14 @@ from kubecoder_contracts import (
     GithubCapability,
     GithubLevel,
     Manifest,
+    RuntimeState,
     ServiceSelector,
+    SessionEntry,
+    SessionListResponse,
+    SessionOpResult,
+    SessionRegistryStatus,
+    SessionState,
+    SessionView,
     Storage,
     WorkerEnvConfig,
 )
@@ -130,3 +140,137 @@ def test_worker_env_config_camel() -> None:
     assert cfg.code_tunnel.tunnel_name == "pvginkel-designassistant-a3efb1"
     assert cfg.github.level == GithubLevel.rw
     assert cfg.model_dump(by_alias=True)["codeTunnel"]["autoStart"] is False
+
+
+def _sample_runtime_state() -> RuntimeState:
+    return RuntimeState(
+        sessions=[
+            SessionEntry(
+                name="claude",
+                session_id="sess-abc",
+                cwd="proj",
+                last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+                status=SessionRegistryStatus.running,
+            ),
+            SessionEntry(
+                name="claude-2",
+                session_id="sess-def",
+                cwd="proj",
+                last_activity_at=datetime(2026, 6, 19, 12, 40, 0, tzinfo=UTC),
+                status=SessionRegistryStatus.was_running,
+            ),
+        ]
+    )
+
+
+def test_runtime_state_round_trips_camel_case() -> None:
+    # TS-01-01
+    state = _sample_runtime_state()
+    wire = state.model_dump(by_alias=True)
+    first = wire["sessions"][0]
+    assert first["sessionId"] == "sess-abc"
+    assert "lastActivityAt" in first
+    assert first["status"] == "running"
+    assert wire["sessions"][1]["status"] == "was-running"
+    assert RuntimeState.model_validate(wire) == state
+
+
+def test_runtime_state_status_rejects_unknown_value() -> None:
+    # TS-01-02
+    payload = {
+        "sessions": [
+            {
+                "name": "claude",
+                "sessionId": "sess-abc",
+                "cwd": "proj",
+                "lastActivityAt": "2026-06-19T12:34:56Z",
+                "status": "stopped",  # not a SessionRegistryStatus member
+            }
+        ]
+    }
+    with pytest.raises(ValidationError):
+        RuntimeState.model_validate(payload)
+
+
+def test_runtime_state_empty_registry_is_valid() -> None:
+    # TS-01-03
+    state = RuntimeState.model_validate({"sessions": []})
+    assert state.sessions == []
+
+
+def _sample_session_view() -> SessionView:
+    return SessionView(
+        name="claude",
+        state=SessionState.running,
+        cwd="proj",
+        last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+    )
+
+
+def test_session_view_round_trips_camel_case() -> None:
+    # TS-02-01
+    view = _sample_session_view()
+    wire = view.model_dump(by_alias=True)
+    assert "lastActivityAt" in wire
+    assert wire["state"] == "running"
+    assert SessionView.model_validate(wire) == view
+
+
+def test_session_view_state_rejects_was_running() -> None:
+    # TS-02-02
+    payload = {
+        "name": "claude",
+        "state": "was-running",  # registry-only value, never a live state (D2)
+        "cwd": "proj",
+        "lastActivityAt": "2026-06-19T12:34:56Z",
+    }
+    with pytest.raises(ValidationError):
+        SessionView.model_validate(payload)
+
+
+def test_session_view_summary_absent_by_default() -> None:
+    # TS-02-03
+    view = _sample_session_view()
+    assert view.summary is None
+    assert view.model_dump(by_alias=True)["summary"] is None
+
+
+def test_session_view_summary_round_trips_when_present() -> None:
+    # TS-02-04
+    view = SessionView(
+        name="claude",
+        state=SessionState.running,
+        cwd="proj",
+        last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+        summary="resume hint text",
+    )
+    wire = view.model_dump(by_alias=True)
+    assert wire["summary"] == "resume hint text"
+    assert SessionView.model_validate(wire) == view
+
+
+def test_session_list_response_round_trips() -> None:
+    # TS-03-01
+    resp = SessionListResponse(sessions=[_sample_session_view()])
+    wire = resp.model_dump(by_alias=True)
+    assert "lastActivityAt" in wire["sessions"][0]
+    assert SessionListResponse.model_validate(wire) == resp
+
+
+def test_session_list_response_empty_is_valid() -> None:
+    # TS-03-02
+    resp = SessionListResponse.model_validate({"sessions": []})
+    assert resp.sessions == []
+
+
+def test_session_op_result_round_trips_camel_case() -> None:
+    # TS-04-01
+    result = SessionOpResult(
+        name="claude-2",
+        state=SessionState.running,
+        session_id="sess-new",
+    )
+    wire = result.model_dump(by_alias=True)
+    assert wire["sessionId"] == "sess-new"
+    assert wire["state"] == "running"
+    assert SessionOpResult.model_validate(wire) == result

@@ -39,6 +39,13 @@ from kubecoder_contracts import (
     ProblemType,
     ReadyStep,
     ReadyzReport,
+    RuntimeState,
+    SessionEntry,
+    SessionListResponse,
+    SessionOpResult,
+    SessionRegistryStatus,
+    SessionState,
+    SessionView,
     StepStatus,
     TunnelState,
     TunnelStatus,
@@ -61,6 +68,10 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     WorkerStatus,
     WorkerEnvConfig,
     Problem,
+    RuntimeState,
+    SessionView,
+    SessionListResponse,
+    SessionOpResult,
 )
 
 # The root the generator walks from; a top-level `$ref` makes go-jsonschema emit every def.
@@ -137,6 +148,49 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         title="Capability unavailable",
         status=409,
         detail="the code-tunnel capability is not enabled for this env",
+    ),
+    "SessionEntry": SessionEntry(
+        name="claude",
+        session_id="sess-abc123",
+        cwd="proj",
+        last_activity_at=_DT,  # type: ignore[arg-type]
+        status=SessionRegistryStatus.was_running,
+    ),
+    "RuntimeState": RuntimeState(
+        sessions=[
+            SessionEntry(
+                name="claude",
+                session_id="sess-abc123",
+                cwd="proj",
+                last_activity_at=_DT,  # type: ignore[arg-type]
+                status=SessionRegistryStatus.was_running,
+            ),
+        ],
+    ),
+    # `summary` MUST be a non-empty string: the Go field is `*string,omitempty`, so a nil
+    # (None) would be dropped on the remarshal and break byte-equality (the drift gate).
+    "SessionView": SessionView(
+        name="claude",
+        state=SessionState.running,
+        cwd="proj",
+        last_activity_at=_DT,  # type: ignore[arg-type]
+        summary="resume hint text",
+    ),
+    "SessionListResponse": SessionListResponse(
+        sessions=[
+            SessionView(
+                name="claude",
+                state=SessionState.running,
+                cwd="proj",
+                last_activity_at=_DT,  # type: ignore[arg-type]
+                summary="resume hint text",
+            ),
+        ],
+    ),
+    "SessionOpResult": SessionOpResult(
+        name="claude-2",
+        state=SessionState.running,
+        session_id="sess-new",
     ),
 }
 

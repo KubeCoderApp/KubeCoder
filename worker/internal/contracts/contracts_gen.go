@@ -82,6 +82,76 @@ type ReadyzReport struct {
 	Steps []ReadyStep `json:"steps,omitempty"`
 }
 
+// The whole “runtime-state.json“ file shape (D-C).
+type RuntimeState struct {
+	// Sessions corresponds to the JSON schema field "sessions".
+	Sessions []SessionEntry `json:"sessions,omitempty"`
+}
+
+// One persisted registry row (the worker owns the file path + IO).
+type SessionEntry struct {
+	// Cwd corresponds to the JSON schema field "cwd".
+	Cwd string `json:"cwd"`
+
+	// LastActivityAt corresponds to the JSON schema field "lastActivityAt".
+	LastActivityAt time.Time `json:"lastActivityAt"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `json:"name"`
+
+	// SessionId corresponds to the JSON schema field "sessionId".
+	SessionId string `json:"sessionId"`
+
+	// Status corresponds to the JSON schema field "status".
+	Status SessionRegistryStatus `json:"status"`
+}
+
+// Concrete (non-generic) list envelope — generics do not project to Go.
+type SessionListResponse struct {
+	// Sessions corresponds to the JSON schema field "sessions".
+	Sessions []SessionView `json:"sessions,omitempty"`
+}
+
+// The result of “start“ / “clear“ — the affected session's identity (D4).
+type SessionOpResult struct {
+	// Name corresponds to the JSON schema field "name".
+	Name string `json:"name"`
+
+	// SessionId corresponds to the JSON schema field "sessionId".
+	SessionId string `json:"sessionId"`
+
+	// State corresponds to the JSON schema field "state".
+	State SessionState `json:"state"`
+}
+
+type SessionRegistryStatus string
+
+const SessionRegistryStatusRunning SessionRegistryStatus = "running"
+const SessionRegistryStatusWasRunning SessionRegistryStatus = "was-running"
+
+type SessionState string
+
+const SessionStateRunning SessionState = "running"
+const SessionStateStopped SessionState = "stopped"
+
+// The live wire view shared by the surface-③ list + the localhost list (D3).
+type SessionView struct {
+	// Cwd corresponds to the JSON schema field "cwd".
+	Cwd string `json:"cwd"`
+
+	// LastActivityAt corresponds to the JSON schema field "lastActivityAt".
+	LastActivityAt time.Time `json:"lastActivityAt"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `json:"name"`
+
+	// State corresponds to the JSON schema field "state".
+	State SessionState `json:"state"`
+
+	// Summary corresponds to the JSON schema field "summary".
+	Summary *string `json:"summary,omitempty"`
+}
+
 type StepStatus string
 
 const StepStatusDone StepStatus = "done"

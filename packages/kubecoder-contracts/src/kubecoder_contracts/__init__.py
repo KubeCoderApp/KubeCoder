@@ -46,6 +46,15 @@ from .manifest import (
     ServiceSelector,
 )
 from .problem import Problem, ProblemType
+from .session import (
+    RuntimeState,
+    SessionEntry,
+    SessionListResponse,
+    SessionOpResult,
+    SessionRegistryStatus,
+    SessionState,
+    SessionView,
+)
 from .worker_api import (
     ClaudeCodeStatus,
     ReadyStep,
@@ -104,6 +113,14 @@ __all__ = [
     # problem
     "Problem",
     "ProblemType",
+    # session
+    "RuntimeState",
+    "SessionEntry",
+    "SessionListResponse",
+    "SessionOpResult",
+    "SessionRegistryStatus",
+    "SessionState",
+    "SessionView",
     # worker_api
     "ClaudeCodeStatus",
     "ReadyStep",
