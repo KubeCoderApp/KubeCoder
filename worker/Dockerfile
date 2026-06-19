@@ -14,9 +14,10 @@
 FROM golang:1.24-bookworm AS build
 
 WORKDIR /src/worker
-COPY worker/go.mod ./
-# The contracts package is committed in-tree (no external module deps); copy the module and
-# build it. There is no go.sum because the module pulls no third-party dependencies.
+# Copy the module files first and pre-fetch dependencies so the module-download layer is cached
+# independently of source edits (the worker pulls a TUI library — Bubble Tea + Lipgloss, D072).
+COPY worker/go.mod worker/go.sum ./
+RUN go mod download
 COPY worker/ ./
 
 RUN CGO_ENABLED=0 GOOS=linux GOFLAGS="-trimpath" \

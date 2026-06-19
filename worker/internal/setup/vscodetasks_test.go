@@ -9,12 +9,17 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 )
 
-// readTasks reads + decodes <home>/.vscode-server/data/User/tasks.json.
-func readTasks(t *testing.T, home string) map[string]any {
+// workspaceTaskPath is one destination's .vscode/tasks.json under dir.
+func workspaceTaskPath(dir string) string {
+	return filepath.Join(dir, ".vscode", "tasks.json")
+}
+
+// readTasksAt reads + decodes a workspace .vscode/tasks.json at dir.
+func readTasksAt(t *testing.T, dir string) map[string]any {
 	t.Helper()
-	data, err := os.ReadFile(vscodeUserTasksPath(home))
+	data, err := os.ReadFile(workspaceTaskPath(dir))
 	if err != nil {
-		t.Fatalf("read tasks.json: %v", err)
+		t.Fatalf("read tasks.json under %s: %v", dir, err)
 	}
 	var m map[string]any
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -61,39 +66,80 @@ func findTask(t *testing.T, m map[string]any, label string) map[string]any {
 	return nil
 }
 
-// TS-07-01: no existing tasks.json -> the file is created with version 2.0.0 and the two
-// correctly-labelled tasks invoking the binary modes.
-func TestWriteVSCodeTasksFresh(t *testing.T) {
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir()})
+// countLabel returns how many times label appears in the file.
+func countLabel(labels []string, label string) int {
+	n := 0
+	for _, l := range labels {
+		if l == label {
+			n++
+		}
+	}
+	return n
+}
+
+// TS-03-01: Env.Cwd non-empty -> BOTH <WorkRoot>/proj/.vscode/tasks.json AND
+// <WorkRoot>/.vscode/tasks.json exist, each with version 2.0.0 and the two correctly-labelled
+// tasks invoking the worker binary modes.
+func TestWriteVSCodeTasksBothWorkspacePaths(t *testing.T) {
+	workRoot := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), WorkRoot: workRoot})
+	cfg.Env.Cwd = "proj"
+
 	if err := WriteVSCodeTasks(cfg); err != nil {
 		t.Fatalf("WriteVSCodeTasks: %v", err)
 	}
-	m := readTasks(t, cfg.Home)
-	if m["version"] != "2.0.0" {
-		t.Errorf("version = %v, want 2.0.0", m["version"])
-	}
-	labels := taskLabels(t, m)
-	if !contains(labels, taskReconnectLabel) || !contains(labels, taskStartLabel) {
-		t.Fatalf("labels = %v, want both KubeCoder tasks", labels)
-	}
 
-	reconnect := findTask(t, m, taskReconnectLabel)
-	if reconnect["command"] != WorkerBinary {
-		t.Errorf("reconnect command = %v, want %s", reconnect["command"], WorkerBinary)
-	}
-	if args, _ := reconnect["args"].([]any); len(args) != 1 || args[0] != subcommandReconnect {
-		t.Errorf("reconnect args = %v, want [%s]", reconnect["args"], subcommandReconnect)
-	}
-	start := findTask(t, m, taskStartLabel)
-	if args, _ := start["args"].([]any); len(args) != 1 || args[0] != subcommandStart {
-		t.Errorf("start args = %v, want [%s]", start["args"], subcommandStart)
+	for _, dir := range []string{filepath.Join(workRoot, "proj"), workRoot} {
+		m := readTasksAt(t, dir)
+		if m["version"] != "2.0.0" {
+			t.Errorf("%s: version = %v, want 2.0.0", dir, m["version"])
+		}
+		labels := taskLabels(t, m)
+		if !contains(labels, taskReconnectLabel) || !contains(labels, taskStartLabel) {
+			t.Fatalf("%s: labels = %v, want both KubeCoder tasks", dir, labels)
+		}
+		reconnect := findTask(t, m, taskReconnectLabel)
+		if reconnect["command"] != WorkerBinary {
+			t.Errorf("%s: reconnect command = %v, want %s", dir, reconnect["command"], WorkerBinary)
+		}
+		if args, _ := reconnect["args"].([]any); len(args) != 1 || args[0] != subcommandReconnect {
+			t.Errorf("%s: reconnect args = %v, want [%s]", dir, reconnect["args"], subcommandReconnect)
+		}
+		start := findTask(t, m, taskStartLabel)
+		if args, _ := start["args"].([]any); len(args) != 1 || args[0] != subcommandStart {
+			t.Errorf("%s: start args = %v, want [%s]", dir, start["args"], subcommandStart)
+		}
 	}
 }
 
-// TS-07-02: an existing non-KubeCoder task survives the merge alongside the two KubeCoder tasks.
+// TS-03-02: Env.Cwd empty (LaunchCwd==WorkRoot) -> exactly ONE file <WorkRoot>/.vscode/tasks.json
+// (no double-write), containing one of each KubeCoder task (no duplicate-task churn).
+func TestWriteVSCodeTasksCollapsesWhenCwdEmpty(t *testing.T) {
+	workRoot := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), WorkRoot: workRoot})
+	cfg.Env.Cwd = ""
+
+	if err := WriteVSCodeTasks(cfg); err != nil {
+		t.Fatalf("WriteVSCodeTasks: %v", err)
+	}
+
+	if got := workspaceTasksPaths(cfg); len(got) != 1 {
+		t.Fatalf("workspaceTasksPaths = %v, want exactly one (collapsed)", got)
+	}
+	labels := taskLabels(t, readTasksAt(t, workRoot))
+	if countLabel(labels, taskReconnectLabel) != 1 || countLabel(labels, taskStartLabel) != 1 {
+		t.Fatalf("labels = %v, want one of each KubeCoder task (no duplicate churn)", labels)
+	}
+}
+
+// TS-03-03: a pre-existing operator task at a destination survives the merge alongside the two
+// KubeCoder tasks.
 func TestWriteVSCodeTasksMergePreservesOperatorTask(t *testing.T) {
-	home := t.TempDir()
-	path := vscodeUserTasksPath(home)
+	workRoot := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), WorkRoot: workRoot})
+	cfg.Env.Cwd = ""
+
+	path := workspaceTaskPath(workRoot)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -102,11 +148,10 @@ func TestWriteVSCodeTasksMergePreservesOperatorTask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 	if err := WriteVSCodeTasks(cfg); err != nil {
 		t.Fatalf("WriteVSCodeTasks: %v", err)
 	}
-	labels := taskLabels(t, readTasks(t, home))
+	labels := taskLabels(t, readTasksAt(t, workRoot))
 	if !contains(labels, "My build") {
 		t.Errorf("labels = %v, operator task 'My build' must survive", labels)
 	}
@@ -115,35 +160,35 @@ func TestWriteVSCodeTasksMergePreservesOperatorTask(t *testing.T) {
 	}
 }
 
-// TS-07-03: a re-run is idempotent — the two KubeCoder tasks are not duplicated (upsert by label).
+// TS-03-04: a re-run is idempotent per destination — each file has exactly one Reconnect and one
+// Start task (upsert by label).
 func TestWriteVSCodeTasksIdempotent(t *testing.T) {
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir()})
+	workRoot := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), WorkRoot: workRoot})
+	cfg.Env.Cwd = "proj"
+
 	if err := WriteVSCodeTasks(cfg); err != nil {
 		t.Fatalf("first WriteVSCodeTasks: %v", err)
 	}
 	if err := WriteVSCodeTasks(cfg); err != nil {
 		t.Fatalf("second WriteVSCodeTasks: %v", err)
 	}
-	labels := taskLabels(t, readTasks(t, cfg.Home))
-	reconnect, start := 0, 0
-	for _, l := range labels {
-		switch l {
-		case taskReconnectLabel:
-			reconnect++
-		case taskStartLabel:
-			start++
+	for _, dir := range []string{filepath.Join(workRoot, "proj"), workRoot} {
+		labels := taskLabels(t, readTasksAt(t, dir))
+		if countLabel(labels, taskReconnectLabel) != 1 || countLabel(labels, taskStartLabel) != 1 {
+			t.Fatalf("%s: after re-run labels = %v, want one of each (idempotent)", dir, labels)
 		}
-	}
-	if reconnect != 1 || start != 1 {
-		t.Fatalf("after re-run: reconnect=%d start=%d, want 1 each (idempotent)", reconnect, start)
 	}
 }
 
-// TS-07-04: a malformed existing file is treated as empty (forgiving read), then the two tasks
-// are written.
+// TS-03-05: a malformed pre-existing tasks.json at a destination is treated as empty (forgiving
+// read), then the two tasks are written.
 func TestWriteVSCodeTasksMalformed(t *testing.T) {
-	home := t.TempDir()
-	path := vscodeUserTasksPath(home)
+	workRoot := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir(), WorkRoot: workRoot})
+	cfg.Env.Cwd = ""
+
+	path := workspaceTaskPath(workRoot)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -151,27 +196,28 @@ func TestWriteVSCodeTasksMalformed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 	if err := WriteVSCodeTasks(cfg); err != nil {
 		t.Fatalf("WriteVSCodeTasks: %v", err)
 	}
-	labels := taskLabels(t, readTasks(t, home))
+	labels := taskLabels(t, readTasksAt(t, workRoot))
 	if !contains(labels, taskReconnectLabel) || !contains(labels, taskStartLabel) {
 		t.Fatalf("labels = %v, want both KubeCoder tasks after forgiving read", labels)
 	}
 }
 
-// TS-07-05: .vscode-server/data/User does not exist -> WriteVSCodeTasks pre-creates it.
-func TestWriteVSCodeTasksPreCreatesDir(t *testing.T) {
+// TS-03-06: the global-user delivery is removed — NO file is created at
+// <Home>/.vscode-server/data/User/tasks.json.
+func TestWriteVSCodeTasksNoGlobalUserFile(t *testing.T) {
 	home := t.TempDir()
-	if _, err := os.Stat(filepath.Dir(vscodeUserTasksPath(home))); !os.IsNotExist(err) {
-		t.Fatalf("precondition: User dir should not exist yet")
-	}
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	workRoot := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, WorkRoot: workRoot})
+	cfg.Env.Cwd = "proj"
+
 	if err := WriteVSCodeTasks(cfg); err != nil {
 		t.Fatalf("WriteVSCodeTasks: %v", err)
 	}
-	if _, err := os.Stat(vscodeUserTasksPath(home)); err != nil {
-		t.Fatalf("tasks.json not created: %v", err)
+	globalPath := filepath.Join(home, ".vscode-server", "data", "User", "tasks.json")
+	if _, err := os.Stat(globalPath); !os.IsNotExist(err) {
+		t.Fatalf("global-user tasks.json must NOT be written, stat(%s) err = %v", globalPath, err)
 	}
 }

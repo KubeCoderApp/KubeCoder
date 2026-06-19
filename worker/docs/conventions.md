@@ -123,15 +123,19 @@ foreground CLI processes, never part of the worker server's lifecycle, adding **
 worker→controller surface (BND-01).
 
 The decision logic lives in `internal/sessioncli` behind injectable seams (the localhost client,
-a key-reader, stdout/stderr, the tmux-attach exec, and a stdlib-only `isTTY()` detector — all
-faked in tests; raw key input is a stdlib ANSI-escape parser over `os.Stdin`, no
-`golang.org/x/term`). The **picker** rules:
+a Bubble Tea program-runner, stdout/stderr, the tmux-attach exec, and a stdlib `isTTY()`
+detector — all faked in tests). **Bubble Tea + Lipgloss own raw mode, key decoding, and in-place
+repaint** (D072); the picker is rebuilt on them and styled like Claude Code's resume UI (two-line
+entries, adaptive accent/muted colors), replacing the former hand-rolled raw-mode reader. The
+**picker** rules:
 
-- Entries = the tracked sessions (name + a `/resume`-style hint) ordered most-recently-active
-  first; **`Start new session` is always the last entry**; the first entry is pre-selected.
-- Arrow keys move the selection; **Enter** activates it (a session → `tmux attach -t <name>`;
-  `Start new session` → `POST /local/sessions` then attach the returned name); **Esc** exits
-  without attaching (exit 0).
+- Entries = the tracked sessions, each a **two-line** entry (a bold title — the session `summary`
+  when present else its name — over a muted ` · `-joined last-activity·cwd metadata line), ordered
+  most-recently-active first; **`Start new session` is always the last entry**; the first entry is
+  pre-selected.
+- Arrow keys move the selection; **Enter** activates it (a session → `tmux attach -t =<name>`
+  (exact-match, #39); `Start new session` → `POST /local/sessions` then attach the returned name);
+  **Esc** exits without attaching (exit 0).
 - **No tracked sessions** → the list is exactly `["Exit", "Start new session"]` with `Exit`
   pre-selected (a reflexive Enter closes doing nothing).
 - **No TTY** → print the list (name + hint) without attaching and exit non-zero (so the caller
@@ -143,17 +147,23 @@ non-zero.
 
 ## VS Code task delivery
 
-The two tasks ship as **global user-level** VS Code-Server config: the worker writes
-`<HOME>/.vscode-server/data/User/tasks.json` during setup (the `write-vscode-tasks` step,
-between `render-claude-md` and `launch-claude`). `.vscode-server` lives in the **shared ZFS
-home** (it is not a per-pod overlay), so the tasks appear in every env automatically. The write
-**pre-creates** the dir and **merges** (mirroring the `settings.json` merge in `claude.go`):
-it upserts the two tasks by `label` (`"Reconnect Claude"` → `["reconnect"]`,
-`"Start a new session"` → `["start-session"]`, command `/opt/kubecoder-worker/worker`) so a
-re-run is idempotent and any operator task survives; a malformed/missing file reads as empty.
-A genuine write error fails the step → `/readyz` not ready. The task `presentation` keys that
-yield an interactive PTY inside a `code tunnel` task terminal are a best-effort guess to be
-confirmed under live-cluster validation (LV-02).
+The two tasks ship as **workspace** VS Code config (`.vscode/tasks.json`), written during setup
+(the `write-vscode-tasks` step, between `render-claude-md` and `launch-claude`). VS Code does
+**not** honour user/global tasks over a remote (tunnel) connection — the only way env pods are
+reached — so the tasks are delivered at the workspace level instead. Because `code tunnel`
+launches with no `--folder`, the operator may open either the `/work` root or the primary repo
+dir, so the worker writes **both** candidate workspace folders and `workspaceTasksPaths` dedupes
+them: `<LaunchCwd>/.vscode/tasks.json` (the primary repo dir, `/work/<cwd>`) and
+`<WorkRoot>/.vscode/tasks.json` (`/work`); when `Env.Cwd` is empty the two coincide and collapse
+to a single write. Both paths live under per-env `/work`, **never** the shared ZFS home (D061).
+Each destination is written independently: the worker **pre-creates** the dir and **merges**
+(mirroring the `settings.json` merge in `claude.go`) — it upserts the two tasks by `label`
+(`"Reconnect Claude"` → `["reconnect"]`, `"Start a new session"` → `["start-session"]`, command
+`/opt/kubecoder-worker/worker`) so a re-run is idempotent and any operator task survives; a
+malformed/missing file reads as empty. A genuine write/mkdir error fails the step → `/readyz`
+not ready. The task `presentation` keys that yield an interactive PTY inside a `code tunnel`
+task terminal are a best-effort guess to be confirmed under the orchestrator's live-cluster
+validation.
 
 ## The setup state machine
 

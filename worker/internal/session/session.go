@@ -85,18 +85,39 @@ func RemoveMarker(workRoot, name string) error {
 	return nil
 }
 
-// TmuxSessionAlive reports whether the named tmux session exists. It is a package var so
-// tests can replace it with a scripted fake.
+// TmuxTarget builds the EXACT-match tmux target token for a session name. tmux's `-t <name>`
+// PREFIX-matches when the exact name is absent (so `-t claude` would resolve to `claude-2`); a
+// target beginning with `=` disables that prefix/pattern matching and selects only the session
+// named exactly <name>. Every `-t` targeting site (has-session, kill-session, attach) must use
+// this so an op on a name never crosses a name that extends it (#39). Exported so the sessioncli
+// attach site shares this single source of truth for the exact-match form.
+func TmuxTarget(name string) string {
+	return "=" + name
+}
+
+// runTmux runs a tmux subcommand. It is a package var (mirroring the TmuxSessionAlive seam
+// style) so tests can replace it with a recorder and assert the exact argv reaches tmux
+// without launching a real binary.
+var runTmux = func(args ...string) error {
+	return exec.Command("tmux", args...).Run()
+}
+
+// TmuxSessionAlive reports whether the named tmux session exists. It targets the session by its
+// EXACT name (TmuxTarget) so a liveness check for `claude` never matches `claude-2`. It is a
+// package var so tests can replace it with a scripted fake (and the boot-status reporter,
+// launcher skip-if-alive, manager monitor/restore/list all share this one seam).
 var TmuxSessionAlive = func(name string) bool {
-	cmd := exec.Command("tmux", "has-session", "-t", name)
+	cmd := exec.Command("tmux", "has-session", "-t", TmuxTarget(name))
 	return cmd.Run() == nil
 }
 
-// killTmuxSession kills the named tmux session. Killing an absent session is a no-op (the
-// stop primitive is idempotent), so a "session not found" exit is not treated as an error.
+// killTmuxSession kills the named tmux session via the runTmux seam, targeting it by its EXACT
+// name (TmuxTarget) so a kill of `claude` never crosses `claude-2`. Killing an absent session
+// is a no-op (the stop primitive is idempotent), so the liveness guard short-circuits and a
+// "session not found" exit is never reached.
 func killTmuxSession(name string) error {
 	if !TmuxSessionAlive(name) {
 		return nil
 	}
-	return exec.Command("tmux", "kill-session", "-t", name).Run()
+	return runTmux("kill-session", "-t", TmuxTarget(name))
 }

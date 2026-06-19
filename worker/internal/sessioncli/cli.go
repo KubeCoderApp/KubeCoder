@@ -5,31 +5,24 @@
 // foreground CLI processes, never part of the worker server's lifecycle, and add no
 // worker->controller surface (BND-01/D002).
 //
-// Every external effect is an injectable seam (Deps): the localhost client, a key-reader, the
-// stdout/stderr writers, the tmux-attach exec, and a stdlib-only TTY detector — so the picker
-// ordering/keymap/empty-list/Esc/no-TTY logic and the direct mode are fully covered with fakes
-// (no real terminal, no real tmux, no network).
+// The interactive picker is built on Bubble Tea + Lipgloss (D072): Bubble Tea owns raw mode, key
+// decoding, in-place repaint, resize, and terminal cleanup. Every external effect is an
+// injectable seam (Deps): the localhost client, the tea.Program runner, the stdout/stderr
+// writers, the tmux-attach exec, and a TTY detector — so the picker ordering/keymap/empty-list/
+// Esc/no-TTY logic and the direct mode are fully covered with fakes (no real terminal, no real
+// tmux, no network). The model is preferentially driven via Update/View directly in tests.
 package sessioncli
 
 import (
 	"fmt"
 	"io"
 	"sort"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
-)
-
-// Key is a parsed terminal key the picker reacts to (the production reader maps ANSI escape
-// sequences onto these; tests script them directly).
-type Key int
-
-const (
-	KeyOther Key = iota
-	KeyUp
-	KeyDown
-	KeyEnter
-	KeyEsc
 )
 
 // startNewLabel + exitLabel are the two synthetic picker rows (not real sessions).
@@ -43,28 +36,42 @@ const (
 type Deps struct {
 	// Client is the localhost sub-path client.
 	Client localclient.Client
-	// ReadKey reads the next key from the terminal (the picker's only stdin input). Production
-	// uses a stdlib ANSI-escape parser over os.Stdin in raw mode; tests script a key stream.
-	ReadKey func() (Key, error)
+	// RunPicker runs the Bubble Tea program to completion and returns the final model (so the
+	// caller reads model.chosen/model.quit). Production wires tea.NewProgram(...).Run(); tests
+	// drive the model headlessly (Update/View) and rarely call this.
+	RunPicker func(m tea.Model) (tea.Model, error)
 	// Out / Err are the picker UI / error sinks (the modes are a CLI, not the worker server —
 	// they print to stdout/stderr, never slog).
 	Out io.Writer
 	Err io.Writer
-	// Attach execs `tmux attach -t <name>` (replacing the process image in production; tests
+	// Attach execs `tmux attach -t =<name>` (replacing the process image in production; tests
 	// record the requested name instead).
 	Attach func(name string) error
-	// IsTTY reports whether a real terminal is attached (stdlib-only: os.Stdin Stat +
-	// os.ModeCharDevice). The picker prints-and-exits-non-zero when there is no TTY.
+	// IsTTY reports whether a real terminal is attached. The picker prints-and-exits-non-zero
+	// when there is no TTY (and never constructs the tea.Program without a terminal).
 	IsTTY func() bool
 }
 
 // entry is one selectable picker row: a session (action=actionAttach, target=name) or a
-// synthetic row (Start new session / Exit). hint is the rendered /resume-style line.
+// synthetic row (Start new session / Exit). For a session the title/cwd/lastActivityAt feed the
+// two-line render; a synthetic row carries only its label and renders a single bold line.
 type entry struct {
-	label  string
-	hint   string
-	action action
-	target string // the tmux session name to attach (for actionAttach)
+	label          string // synthetic-row label / session name (the View title for synthetics)
+	summary        string // best-effort /resume-style summary (View title when non-empty)
+	cwd            string
+	lastActivityAt time.Time
+	isSynthetic    bool
+	action         action
+	target         string // the tmux session name to attach (for actionAttach)
+}
+
+// title is the entry's display title: the summary when present, else the label (session name /
+// synthetic label).
+func (e entry) title() string {
+	if e.summary != "" {
+		return e.summary
+	}
+	return e.label
 }
 
 type action int
@@ -101,11 +108,11 @@ func Reconnect(d Deps) int {
 	entries := buildEntries(resp)
 
 	// No TTY: print the list (name + hint) without attaching and exit non-zero so the caller can
-	// tmux attach by name itself.
+	// tmux attach by name itself. Bubble Tea is NEVER constructed without a terminal.
 	if !d.IsTTY() {
 		for _, e := range entries {
-			if e.hint != "" {
-				fmt.Fprintf(d.Out, "%s\t%s\n", e.label, e.hint)
+			if hint := noTTYHint(e); hint != "" {
+				fmt.Fprintf(d.Out, "%s\t%s\n", e.label, hint)
 			} else {
 				fmt.Fprintln(d.Out, e.label)
 			}
@@ -113,14 +120,31 @@ func Reconnect(d Deps) int {
 		return 1
 	}
 
-	return runPicker(d, entries)
+	final, err := d.RunPicker(newPickerModel(entries))
+	if err != nil {
+		fmt.Fprintln(d.Err, "picker error:", err)
+		return 1
+	}
+	pm := final.(pickerModel)
+	if pm.quit || pm.chosen == nil {
+		return 0 // Esc / ctrl+c (or no choice) — exit without attaching
+	}
+	return activate(d, *pm.chosen)
+}
+
+// noTTYHint builds the one-line hint printed beside a session in the no-TTY fallback: its cwd +
+// a relative last-activity (and the summary when present). Synthetic rows have no hint.
+func noTTYHint(e entry) string {
+	if e.isSynthetic {
+		return ""
+	}
+	return fmt.Sprintf("%s  %s", e.cwd, humanize(e.lastActivityAt, time.Now()))
 }
 
 // buildEntries builds the selectable list: the tracked sessions (already most-recently-active
 // first from ListLocal, but re-sorted defensively so the picker order never depends on the
-// caller) each rendered as name + hint, then "Start new session" ALWAYS last. With NO tracked
-// sessions the list is exactly ["Exit", "Start new session"] (Exit first so a reflexive Enter
-// closes doing nothing).
+// caller), then "Start new session" ALWAYS last. With NO tracked sessions the list is exactly
+// ["Exit", "Start new session"] (Exit first so a reflexive Enter closes doing nothing).
 func buildEntries(resp contracts.SessionListResponse) []entry {
 	views := make([]contracts.SessionView, len(resp.Sessions))
 	copy(views, resp.Sessions)
@@ -130,63 +154,28 @@ func buildEntries(resp contracts.SessionListResponse) []entry {
 
 	if len(views) == 0 {
 		return []entry{
-			{label: exitLabel, action: actionExit},
-			{label: startNewLabel, action: actionStartnew},
+			{label: exitLabel, isSynthetic: true, action: actionExit},
+			{label: startNewLabel, isSynthetic: true, action: actionStartnew},
 		}
 	}
 
 	entries := make([]entry, 0, len(views)+1)
 	for _, v := range views {
+		summary := ""
+		if v.Summary != nil {
+			summary = *v.Summary
+		}
 		entries = append(entries, entry{
-			label:  v.Name,
-			hint:   renderHint(v),
-			action: actionAttach,
-			target: v.Name,
+			label:          v.Name,
+			summary:        summary,
+			cwd:            v.Cwd,
+			lastActivityAt: v.LastActivityAt,
+			action:         actionAttach,
+			target:         v.Name,
 		})
 	}
-	entries = append(entries, entry{label: startNewLabel, action: actionStartnew})
+	entries = append(entries, entry{label: startNewLabel, isSynthetic: true, action: actionStartnew})
 	return entries
-}
-
-// renderHint builds the /resume-style hint line for a session view: last-activity + cwd, plus
-// the summary when present.
-func renderHint(v contracts.SessionView) string {
-	hint := fmt.Sprintf("%s  %s  %s", v.State, v.Cwd, v.LastActivityAt.Format("2006-01-02 15:04"))
-	if v.Summary != nil && *v.Summary != "" {
-		hint += "  " + *v.Summary
-	}
-	return hint
-}
-
-// runPicker runs the interactive loop over a TTY: arrow keys move the selection (re-rendering),
-// Enter activates the selected entry, Esc exits without attaching. The FIRST entry is
-// pre-selected.
-func runPicker(d Deps, entries []entry) int {
-	selected := 0
-	render(d.Out, entries, selected)
-	for {
-		key, err := d.ReadKey()
-		if err != nil {
-			fmt.Fprintln(d.Err, "input error:", err)
-			return 1
-		}
-		switch key {
-		case KeyUp:
-			if selected > 0 {
-				selected--
-			}
-			render(d.Out, entries, selected)
-		case KeyDown:
-			if selected < len(entries)-1 {
-				selected++
-			}
-			render(d.Out, entries, selected)
-		case KeyEsc:
-			return 0 // exit without attaching
-		case KeyEnter:
-			return activate(d, entries[selected])
-		}
-	}
 }
 
 // activate performs the selected entry's action and returns the process exit code.
@@ -211,21 +200,5 @@ func activate(d Deps, e entry) int {
 			return 1
 		}
 		return 0
-	}
-}
-
-// render draws the selectable list with the current selection marked. The picker UI is a plain
-// terminal list (no curses); each draw reprints the full list so a re-render reflects the move.
-func render(out io.Writer, entries []entry, selected int) {
-	for i, e := range entries {
-		marker := "  "
-		if i == selected {
-			marker = "> "
-		}
-		if e.hint != "" {
-			fmt.Fprintf(out, "%s%s\t%s\n", marker, e.label, e.hint)
-		} else {
-			fmt.Fprintf(out, "%s%s\n", marker, e.label)
-		}
 	}
 }
