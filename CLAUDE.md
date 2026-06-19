@@ -89,14 +89,42 @@ matching toleration**, and placement comes from the `static-zfs-pv` share's node
 unpinned** — no affinity, no toleration. Full detail and the exact toleration snippet are
 in [`../KubeCoderSpecs/handovers/HANDOVER.md`](../KubeCoderSpecs/handovers/HANDOVER.md).
 
-## The operator runs the cluster — not Claude
+## Deploying KubeCoder
 
-The operator runs all `poetry run deploy` (HelmCharts), `terraform`, and `ansible-playbook`
-invocations against the real homelab. Prepare the change, propose the exact command, and
-wait — hand back full output, not "looks good." Read-only investigation is fine (the
-`.llmbox` container carries a `development`-namespace kubeconfig; the SSH key at
-`/work/Obsidian/Attachments/id_ed25519_ansible` reads prd cluster state read-only).
-Anything that mutates real infra is the operator's keystroke.
+KubeCoder is **not in active use yet**, so the orchestrator may deploy it and take disruptive
+actions (recreate envs, roll the release) **without per-action confirmation**. Two paths:
+
+**App changes (controller / bot / worker) — push to deploy.** Commit and push `origin/main`;
+CI (`Jenkinsfile`) runs validate (`uv sync` + ruff + pytest) → the contracts drift gate →
+builds the controller/worker/bot images → triggers the HelmCharts **target-state** pipeline,
+which rolls `kubecoder-prd` to the new image digest. Running env pods are left untouched (a new
+worker image only takes effect on a fresh env create); rollback = redeploy the prior digest.
+Give the operator a courtesy heads-up before pushing.
+
+**Chart changes (`/work/HelmCharts`) — deploy directly.** Edit the chart under
+`charts/kubecoder/` (and per-stage values under `configs/prd/kubecoder/`); then from
+`/work/HelmCharts`, in **one** shell (the env doesn't persist across Bash calls):
+
+```bash
+export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass BAO_CACERT=/work/HelmCharts/homelab-root.crt
+cat /etc/ssl/certs/ca-certificates.crt /work/HelmCharts/homelab-root.crt > /tmp/ca-combined.crt
+export SSL_CERT_FILE=/tmp/ca-combined.crt REQUESTS_CA_BUNDLE=/tmp/ca-combined.crt
+. /work/Ansible/scripts/bao-login.sh        # logs into OpenBao (read-only use here)
+. scripts/setup-env.sh prd                  # do NOT pipe these — piping loses the exports
+poetry run deploy prd/kubecoder
+```
+
+This also applies the chart's terraform-backed storage anchor. Hand back the full deploy output.
+
+**Inspecting the cluster.** `~/.kube/config-prd` is full prd admin; the `development`-namespace
+kubeconfig at `/home/ubuntu/claude-kubeconfig.yaml` (context `claude-code`) is writable in that
+namespace. Use them freely to read pods/logs/events/services and debug env pods, e.g.
+`KUBECONFIG=~/.kube/config-prd kubectl -n <ns> get pods`. The SSH key at
+`/work/Obsidian/Attachments/id_ed25519_ansible` reads prd cluster state read-only.
+
+**Still operator-driven:** all **OpenBao / ESO secret** changes (minting, rotating, or adding
+catalog entries), and standalone `terraform` / `ansible-playbook` runs for non-KubeCoder infra.
+Prepare those, propose the exact command, and wait.
 
 ## Issue log (Trello)
 
