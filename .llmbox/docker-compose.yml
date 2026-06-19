@@ -33,3 +33,4 @@ services:
       - ../DockerImages:/work/DockerImages:rw
       - ../Obsidian:/work/Obsidian:rw
       - ../DesignAssistant:/work/DesignAssistant:rw
+      - ../AIWorkflow:/work/AIWorkflow:rw
