@@ -8,9 +8,7 @@ consumer of the controller, never the leader — there is **no** worker→contro
 all env config arrives declaratively via a mounted `env.json` plus pod env vars.
 
 It is a **native static Go binary** (`CGO_ENABLED=0`), shipped as a single-binary image and
-copied into the env pod's shared volume at `/opt/kubecoder-worker/worker`. The stdlib covers
-every surface (`net/http`, `encoding/json`, `text/template`, `crypto/subtle`, `os/exec`,
-`log/slog`); do not add a third-party dependency without a real justification.
+copied into the env pod's shared volume at `/opt/kubecoder-worker/worker`.
 
 ## Sandbox environment
 

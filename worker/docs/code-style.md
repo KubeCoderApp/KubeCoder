@@ -9,10 +9,9 @@ code matches it.
 - Run `gofmt -l .` from `worker/` before committing — it must print nothing. CI runs the same
   check (`test -z "$(gofmt -l .)"`) and fails on any unformatted file.
 - Run `go vet ./...` (clean) and `go build ./...` (clean) before handing work back.
-- Stdlib-first: `net/http` (1.22 method+path routing), `encoding/json`, `text/template`,
-  `crypto/subtle`, `os`/`os/exec`, `regexp`, `log/slog`. **Do not add a third-party
-  dependency** unless it is genuinely unavoidable; the module pulls nothing today (there is no
-  `go.sum`), and the Dockerfile build must stay offline-friendly under kaniko.
+- Use the right library for the job. There is no stdlib-only constraint; add a focused,
+  well-maintained dependency when it is the better tool (e.g. a TUI library for the connect CLI,
+  D072), and keep the kaniko/Dockerfile build able to fetch modules.
 
 ## Package layout
 
