@@ -49,6 +49,21 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             sh 'git diff --cached --exit-code -- worker/internal/contracts'
         }
 
+        // Build + test the whole Go worker module (not just the generated contracts package):
+        // the worker is now a native static Go binary, so CI must format-check, build, vet and
+        // test every package under worker/ before the image is built. gofmt -l lists offending
+        // files → it must be empty.
+        stage('Build + test kubecoder-worker (Go)') {
+            container('golang') {
+                dir('worker') {
+                    sh 'test -z "$(gofmt -l .)"'
+                    sh 'go build ./...'
+                    sh 'go vet ./...'
+                    sh 'go test ./...'
+                }
+            }
+        }
+
         stage('Build kubecoder-controller') {
             container('kaniko') {
                 helmCharts.kaniko("controller/Dockerfile", ".", [

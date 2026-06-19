@@ -1,0 +1,142 @@
+// Package config loads the per-env input contract (D003): the mounted env.json (a
+// contracts.WorkerEnvConfig) plus the pod-spec env vars the worker needs at runtime.
+//
+// The worker never fetches from the controller — everything arrives declaratively via
+// the mounted ConfigMap + pod env. The env.json decode is strict (unknown keys are
+// rejected) to reproduce the Pydantic extra="forbid" behaviour.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+)
+
+const (
+	// DefaultEnvJSON is the mounted ConfigMap path the worker reads at startup.
+	DefaultEnvJSON = "/etc/kubecoder/env.json"
+	// DefaultWorkRoot is where the controller clones repositories.
+	DefaultWorkRoot = "/work"
+	// DefaultControlPort is the fallback only; the controller injects the real port (D004).
+	DefaultControlPort = 44555
+	// VscodeSharedDirname is the tunnel's durable login dir inside the shared home (D061).
+	VscodeSharedDirname = ".vscode-cli-shared"
+	// DefaultHome is the fallback home when HOME is unset.
+	DefaultHome = "/root"
+)
+
+// Config is the fully-resolved runtime input: the mounted contract + the pod env bits.
+type Config struct {
+	Env          contracts.WorkerEnvConfig
+	ControlToken string // empty string means "no token configured" (all bearer routes 401)
+	ControlPort  int
+	Home         string
+	WorkRoot     string
+	GhToken      string
+	// VscodeDataDir is the per-pod writable CLI data dir; empty when unset (D042/D061).
+	VscodeDataDir string
+	// StatusFile is the per-env status file the controller reads for archival reconcile (D034).
+	StatusFile string
+}
+
+// LaunchCwd is the absolute working dir Claude launches from (/work/<cwd>).
+func (c *Config) LaunchCwd() string {
+	return filepath.Join(c.WorkRoot, c.Env.Cwd)
+}
+
+// VscodeSharedDir is the tunnel's shared, persisted auth dir inside the shared ZFS home (D061).
+func (c *Config) VscodeSharedDir() string {
+	return filepath.Join(c.Home, VscodeSharedDirname)
+}
+
+// TunnelEnabled reports whether the env carries a code-tunnel capability.
+func (c *Config) TunnelEnabled() bool {
+	return c.Env.CodeTunnel != nil
+}
+
+// LoadEnvConfig decodes the mounted env.json strictly (rejecting unknown keys) into a
+// WorkerEnvConfig.
+func LoadEnvConfig(path string) (contracts.WorkerEnvConfig, error) {
+	var env contracts.WorkerEnvConfig
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return env, fmt.Errorf("read env.json %s: %w", path, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&env); err != nil {
+		return env, fmt.Errorf("decode env.json %s: %w", path, err)
+	}
+	return env, nil
+}
+
+// Load builds a Config from the supplied environment map and the mounted env.json. The
+// environ map is injected so tests pass an explicit environment rather than the process
+// environment.
+func Load(environ map[string]string) (*Config, error) {
+	path := environ["KUBECODER_ENV_JSON"]
+	if path == "" {
+		path = DefaultEnvJSON
+	}
+	env, err := LoadEnvConfig(path)
+	if err != nil {
+		return nil, err
+	}
+
+	// Pod env wins over the contract default for the port (kubelet stamps the real one).
+	// A zero env.controlPort (no value in the contract) falls back to the default.
+	controlPort := DefaultControlPort
+	if env.ControlPort != 0 {
+		controlPort = env.ControlPort
+	}
+	if portRaw := environ["KUBECODER_CONTROL_PORT"]; portRaw != "" {
+		p, err := strconv.Atoi(portRaw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid KUBECODER_CONTROL_PORT %q: %w", portRaw, err)
+		}
+		controlPort = p
+	}
+
+	home := environ["HOME"]
+	if home == "" {
+		home = DefaultHome
+	}
+	workRoot := environ["KUBECODER_WORK_ROOT"]
+	if workRoot == "" {
+		workRoot = DefaultWorkRoot
+	}
+	statusFile := environ["KUBECODER_STATUS_FILE"]
+	if statusFile == "" {
+		statusFile = filepath.Join(workRoot, ".kubecoder", "worker-status.json")
+	}
+
+	return &Config{
+		Env:           env,
+		ControlToken:  environ["KUBECODER_CONTROL_TOKEN"],
+		ControlPort:   controlPort,
+		Home:          home,
+		WorkRoot:      workRoot,
+		GhToken:       environ["GH_TOKEN"],
+		VscodeDataDir: environ["VSCODE_CLI_DATA_DIR"],
+		StatusFile:    statusFile,
+	}, nil
+}
+
+// Environ snapshots the process environment into a map for Load.
+func Environ() map[string]string {
+	out := map[string]string{}
+	for _, kv := range os.Environ() {
+		for i := 0; i < len(kv); i++ {
+			if kv[i] == '=' {
+				out[kv[:i]] = kv[i+1:]
+				break
+			}
+		}
+	}
+	return out
+}

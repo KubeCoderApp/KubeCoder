@@ -1,0 +1,150 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const envJSON = `{
+  "envId": "pvginkel-designassistant-a3efb1",
+  "cwd": "DesignAssistant",
+  "github": {"level": "ro"},
+  "codeTunnel": {"autoStart": true, "tunnelName": "pvginkel-designassistant-a3efb1"},
+  "preamble": {"facts": ["serves on :5000"]},
+  "setup": ["uv sync"],
+  "controlPort": 9000
+}`
+
+func writeEnvJSON(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "env.json")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatalf("write env.json: %v", err)
+	}
+	return p
+}
+
+func TestLoadsContractAndPodEnv(t *testing.T) {
+	path := writeEnvJSON(t, envJSON)
+	cfg, err := Load(map[string]string{
+		"KUBECODER_ENV_JSON":      path,
+		"KUBECODER_CONTROL_TOKEN": "tok",
+		"KUBECODER_CONTROL_PORT":  "9100", // pod env wins over the contract default
+		"HOME":                    "/zfs/env/claude",
+		"GH_TOKEN":                "ghp_x",
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Env.EnvId != "pvginkel-designassistant-a3efb1" {
+		t.Errorf("envId = %q", cfg.Env.EnvId)
+	}
+	if cfg.ControlToken != "tok" {
+		t.Errorf("control token = %q", cfg.ControlToken)
+	}
+	if cfg.ControlPort != 9100 {
+		t.Errorf("control port = %d, want 9100 (env var wins)", cfg.ControlPort)
+	}
+	if cfg.Home != "/zfs/env/claude" {
+		t.Errorf("home = %q", cfg.Home)
+	}
+	if cfg.GhToken != "ghp_x" {
+		t.Errorf("gh token = %q", cfg.GhToken)
+	}
+	if cfg.LaunchCwd() != "/work/DesignAssistant" {
+		t.Errorf("launch cwd = %q", cfg.LaunchCwd())
+	}
+	if !cfg.TunnelEnabled() {
+		t.Errorf("tunnel should be enabled")
+	}
+}
+
+func TestPortFallsBackToContract(t *testing.T) {
+	path := writeEnvJSON(t, envJSON)
+	cfg, err := Load(map[string]string{"KUBECODER_ENV_JSON": path})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ControlPort != 9000 {
+		t.Errorf("control port = %d, want 9000 (from env.json controlPort)", cfg.ControlPort)
+	}
+	if cfg.ControlToken != "" {
+		t.Errorf("control token = %q, want empty", cfg.ControlToken)
+	}
+}
+
+func TestPortDefaultsTo44555(t *testing.T) {
+	// No controlPort in env.json and no port env var -> default.
+	var m map[string]any
+	if err := json.Unmarshal([]byte(envJSON), &m); err != nil {
+		t.Fatal(err)
+	}
+	delete(m, "controlPort")
+	body, _ := json.Marshal(m)
+	path := writeEnvJSON(t, string(body))
+
+	cfg, err := Load(map[string]string{"KUBECODER_ENV_JSON": path})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ControlPort != DefaultControlPort {
+		t.Errorf("control port = %d, want %d (0 -> default)", cfg.ControlPort, DefaultControlPort)
+	}
+}
+
+func TestTunnelDisabledWhenAbsent(t *testing.T) {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(envJSON), &m); err != nil {
+		t.Fatal(err)
+	}
+	delete(m, "codeTunnel")
+	body, _ := json.Marshal(m)
+	path := writeEnvJSON(t, string(body))
+
+	cfg, err := Load(map[string]string{"KUBECODER_ENV_JSON": path})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TunnelEnabled() {
+		t.Errorf("tunnel should be disabled when codeTunnel absent")
+	}
+}
+
+func TestStrictDecodeRejectsUnknownKey(t *testing.T) {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(envJSON), &m); err != nil {
+		t.Fatal(err)
+	}
+	m["bogusUnknownKey"] = "x"
+	body, _ := json.Marshal(m)
+	path := writeEnvJSON(t, string(body))
+
+	_, err := Load(map[string]string{"KUBECODER_ENV_JSON": path})
+	if err == nil {
+		t.Fatalf("expected strict-decode error for unknown key, got nil")
+	}
+}
+
+func TestVscodeSharedDirDerivation(t *testing.T) {
+	cfg := &Config{Home: "/zfs/env/claude"}
+	if got, want := cfg.VscodeSharedDir(), "/zfs/env/claude/.vscode-cli-shared"; got != want {
+		t.Errorf("vscode shared dir = %q, want %q", got, want)
+	}
+}
+
+func TestStatusFileDefaults(t *testing.T) {
+	path := writeEnvJSON(t, envJSON)
+	cfg, err := Load(map[string]string{
+		"KUBECODER_ENV_JSON":  path,
+		"KUBECODER_WORK_ROOT": "/work",
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got, want := cfg.StatusFile, "/work/.kubecoder/worker-status.json"; got != want {
+		t.Errorf("status file = %q, want %q", got, want)
+	}
+}

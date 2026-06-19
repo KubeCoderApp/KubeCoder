@@ -2,13 +2,15 @@
 
 Topic-area docs for the KubeCoder worker. Each link below points at one focused area.
 
-- [code-style.md](code-style.md) — the ruff ruleset, type-hint and `from __future__` rules,
-  error-handling and logging patterns the worker actually uses.
-- [testing.md](testing.md) — how `worker/tests/` is organized, the `conftest.py` fixtures,
-  `TestClient` API tests, and how filesystem / subprocess / tmux / tunnel behaviour is faked.
-- [conventions.md](conventions.md) — the worker's structural conventions: FastAPI route →
-  capability layout, per-env-token bearer auth, the ConfigMap/Secret input contract, the
-  setup state machine, the control port, filesystem helpers, and use of `kubecoder-contracts`.
+- [code-style.md](code-style.md) — the Go formatting/vet rules, error-handling and logging
+  patterns (`log/slog`), and the package-layout conventions the worker actually uses.
+- [testing.md](testing.md) — how the `*_test.go` files are organized, the shared
+  `internaltest` factory + fake capabilities, `httptest` API tests, and how filesystem /
+  subprocess / tmux / tunnel / clock behaviour is faked via injectable seams.
+- [conventions.md](conventions.md) — the worker's structural conventions: the `cmd/worker` +
+  `internal/{server,capability,setup,…}` layout, per-env-token bearer auth, the
+  ConfigMap/Secret input contract, the setup state machine, the control port, filesystem
+  helpers, and use of the generated `internal/contracts` package.
 
 ## Maintaining this index
 

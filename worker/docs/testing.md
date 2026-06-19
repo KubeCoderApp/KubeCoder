@@ -5,74 +5,85 @@ and every capability the worker exposes.
 
 ## Layout
 
-- All tests live in `worker/tests/`, flat (no nested packages). One `test_<module>.py` per
-  source module: `test_api.py`, `test_health.py`, `test_input.py`, `test_fsutil.py`,
-  `test_status.py`, `test_steps.py`, `test_claude_md.py`, `test_setup_claude.py`,
-  `test_setup_github.py`, `test_tunnel.py`.
-- The suite runs under pytest with `--import-mode=importlib` (set in the root
-  `pyproject.toml`), so identically-named test modules can coexist across the per-app test
-  dirs without `__init__.py` shims. Do not add `__init__.py` to `tests/`.
+- Tests live beside the code as `*_test.go` (Go convention), one per source file/area:
+  `internal/server/server_test.go`, `internal/config/config_test.go`,
+  `internal/setupstate/state_test.go`, `internal/setup/{github,hooks,claude,steps}_test.go`,
+  `internal/capability/{claudecode,codetunnel}_test.go`, `internal/claudemd/render_test.go`,
+  `internal/fsutil/fsutil_test.go`, `internal/status/writer_test.go`.
+- Shared test fixtures live in `internal/internaltest` (a `Config` factory + fake capability
+  handlers), imported only from `_test.go` files — the Go analogue of the old `conftest.py`.
 
 ## Running
 
 ```bash
-uv run pytest worker     # this app only
-uv run pytest            # the full workspace suite
+go test ./...            # the whole worker module
+go test -race ./internal/setupstate/...   # the state machine runs clean under -race
 ```
 
-## Fixtures (`tests/conftest.py`)
+## Fixtures (`internal/internaltest`)
 
-Two factory fixtures back almost every test:
+- **`internaltest.MakeConfig(opts)`** → a `*config.Config` with sane defaults
+  (`ControlToken="env-token"` when `HasToken`, tunnel enabled, `GithubLevel="rw"`,
+  `EnvId="ns-proj-abc123"`, `Cwd="proj"`). Override per test via the `SettingsOpts` fields
+  (`Home`, `WorkRoot`, `Tunnel`, `TunnelName`, `GithubLevel`, `VscodeData`, `StatusFile`,
+  `AutoStart`, …).
+- **`internaltest.MakeRuntime(opts)`** → a full `*runtime.Runtime` with `FakeClaudeCode` +
+  `FakeCodeTunnel` matching the tunnel flag, used by anything needing the wired-together
+  capabilities (server, status, BuildSteps tests).
 
-- **`make_settings`** → a callable building a `WorkerSettings` with sane defaults
-  (`control_token="env-token"`, tunnel enabled, `github_level="rw"`, `env_id="ns-proj-abc123"`,
-  `cwd="proj"`). Override per test via kwargs: `make_settings(home=tmp_path)`,
-  `make_settings(github_level="none")`, `make_settings(tunnel=False)`,
-  `make_settings(tunnel_name="…")`, `make_settings(status_file=…)`.
-- **`make_context`** → builds a full `WorkerContext` (via `build_context`) from those
-  settings, used by anything that needs the wired-together capabilities.
+Prefer extending these factories over hand-constructing `WorkerEnvConfig` / `Config` inline.
+Pass real `t.TempDir()` dirs for `Home` / `WorkRoot` / `StatusFile` whenever a test touches the
+filesystem.
 
-Prefer extending these factories over hand-constructing `WorkerEnvConfig` /
-`WorkerSettings` inline. Pass real `tmp_path` dirs for `home` / `work_root` / `status_file`
-whenever a test touches the filesystem.
+## API tests — `httptest`
 
-## API tests — `TestClient`
-
-`test_api.py` / `test_health.py` / `test_tunnel.py` drive the app through FastAPI's
-`fastapi.testclient.TestClient` against `create_app(ctx)`. The standard pattern to get a
-*ready* app: build an empty `SetupState([])`, `run_setup([], state)` (no steps → immediately
-ready), assign `ctx.setup_state = state`, then `TestClient(create_app(ctx))`. The auth header
-is `AUTH = {"Authorization": "Bearer env-token"}`, matching the fixture token. Assert on both
-status code and the problem+json `type` slug / `content-type` for error paths.
+`server_test.go` drives the built handler (`server.New(rt)`) through `net/http/httptest`
+(the Go analogue of FastAPI's `TestClient`). The standard pattern to get a *ready* handler:
+build an empty `setupstate.New(nil)`, `setupstate.RunSetup(nil, state)` (no steps →
+immediately ready), assign `rt.SetupState = state`. Assert on both the status code and, for
+error paths, the problem+json `type` slug **and** the `application/problem+json`
+content-type. Surface-③ JSON bodies are checked by *decoding* into the contract type and
+asserting fields, not by comparing raw bytes (D067: the Go `omitempty` projection is
+parse-compatible, not byte-identical, with the old Python worker).
 
 ## Faking I/O — no real binaries or network
 
-The CI image has no `git`/`tmux`/`code`, and tests must be hermetic, so external effects are
-always faked:
+Tests must be hermetic — there is no real `git`/`tmux`/`code`/`jq` and no network — so every
+external effect is faked through an injectable seam:
 
-- **subprocess / git** — `test_setup_github.py` monkeypatches the module's `run` symbol with a
-  `_RunRecorder` that captures command lists; assertions are made on the recorded command
-  lines, plus real files the step writes (`.git-credentials` content + `0o600` mode) under
-  `tmp_path`.
-- **tmux / launch flow** — `test_setup_claude.py` monkeypatches `tmux_session_alive`,
-  `read_session_record`, `run`, and `_session_survived` on the `setup.claude` module to drive
-  the resume → survival-check → fresh-fallback logic without launching anything. A `_FakeClock`
-  (patched over the module's `time`) makes the settle-window polling deterministic — `sleep`
-  advances `monotonic` instead of waiting, so no test actually sleeps.
-- **tunnel** — `test_tunnel.py` exercises the parse/state core by feeding raw CLI stdout lines
-  to `CodeTunnel._handle_line` (with a `# noqa: SLF001`) and asserting the resulting
-  `TunnelState`; the shared-auth seed/writeback is checked against real `tmp_path` dirs. The
-  tunnel process itself is never spawned in tests.
-- **filesystem** — `test_fsutil.py` builds a real tree under `tmp_path` and asserts
-  `mirror_dir` copies contents + file mode. `test_status.py` asserts the atomic write leaves
-  no `.tmp` leftover.
+- **subprocess / git** — `github_test.go` / `hooks_test.go` pass a `recordingRunner`
+  implementing `exec.Runner` that captures command specs; assertions are made on the recorded
+  argv plus real files the step writes (`.git-credentials` content + `0600` mode) under
+  `t.TempDir()`.
+- **tmux / launch flow** — `claude_test.go` builds a `Launcher` and overrides its seams
+  (`tmuxAlive`, `readRecord`, and the survival decision) to drive the resume → survival-poll →
+  fresh-fallback logic without launching anything. A `fakeClock` (advancing `monotonic` on
+  `sleep`) makes the settle-window poll deterministic — no test ever sleeps.
+- **tunnel** — `codetunnel_test.go` exercises the parse/state core by feeding raw CLI stdout
+  lines to the unexported `handleLine` (same-package test) and asserting the resulting
+  `TunnelState`; the shared-auth seed/writeback is checked against real `t.TempDir()` dirs. The
+  process is never spawned — `start()`'s `running()` re-entry guard and the settle/poll loop
+  are tested via an injectable `spawner` seam + `fakeTunnelClock`.
+- **filesystem** — `fsutil_test.go` builds a real tree under `t.TempDir()` and asserts
+  `MirrorDir` copies contents + the exec bit. `writer_test.go` asserts the atomic write leaves
+  no `.tmp` leftover and that the run loop swallows a write error.
+- **byte-fidelity goldens** — `render_test.go` asserts the rendered `CLAUDE.md` is byte-equal
+  to the committed `testdata/*.golden` (captured from the historical Jinja render);
+  `claude_test.go` asserts the `SessionStart` hook script is byte-equal to its golden.
 
 When a step reads/writes config (`~/.claude/CLAUDE.md`, `settings.json`, `.claude.json`,
-session record), point `home` at `tmp_path` and assert on the file the step produced.
+session record), point `Home` at `t.TempDir()` and assert on the file the step produced.
 
 ## What "covered" means
 
 A change is covered when: each new branch of behaviour has a test (success **and** the failure
 / skip / fallback path), error responses assert the status code *and* the problem+json `type`,
 and any external command or file effect is verified through a recorder/fake or a real
-`tmp_path` artifact — never by hitting a live binary, network, or the real home dir.
+`t.TempDir()` artifact — never by hitting a live binary, network, or the real home dir.
+
+## Validation boundary
+
+The subprocess-touching end-to-end behaviour — the real `code` CLI, real tmux
+launch/resume/survival, and live `code tunnel` stdout parsing — cannot be validated in the
+sandbox. Unit-test the decision points with fakes; final sign-off of those paths requires the
+operator's live-cluster validation (LV-01). Do not claim them as sandbox-verified.

@@ -1,42 +1,31 @@
 # The worker-app image (D036). The worker is NOT baked into kube-coder-dev; it ships as
 # this small image and is mapped into the env pod at runtime: an init container copies the
-# app into a shared emptyDir, and the kube-coder-dev main container runs it from there.
+# binary into a shared emptyDir, and the kube-coder-dev main container runs it from there.
 #
-# Mapping a Python app into a *different* base image is the trick. We make the worker fully
-# self-contained under a single fixed prefix, /opt/kc: a uv-managed standalone CPython
-# (python-build-standalone, relocatable) plus the project venv, both under /opt/kc. The init
-# container does `cp -a /opt/kc/. <shared>`; the main container mounts that volume back at
-# /opt/kc, so every absolute path (interpreter, venv symlinks, console-script shebangs)
-# resolves — and kube-coder-dev needs no Python of its own.
+# The worker is a single static Go binary (CGO_ENABLED=0), so the image carries exactly one
+# executable staged at /opt/kubecoder-worker/worker — no managed Python, no venv, no /opt/kc
+# bundle. The shared volume mounts at /opt/kubecoder-worker; the main container execs
+# /opt/kubecoder-worker/worker.
 #
-# Build context is the workspace ROOT (kaniko builds with context "."). Base carries uv.
+# Build context is the workspace ROOT (kaniko builds with context "."), so COPY paths are
+# relative to the repo root and the Go module lives under worker/.
 
-# ---- build: assemble /opt/kc (managed Python + venv) -------------------------------------
-FROM registry:5000/python AS build
+# ---- build: the static worker binary --------------------------------------------------
+FROM golang:1.24-bookworm AS build
 
-ENV UV_PYTHON_INSTALL_DIR=/opt/kc/python \
-    UV_PYTHON_PREFERENCE=only-managed \
-    UV_PROJECT_ENVIRONMENT=/opt/kc/venv \
-    UV_LINK_MODE=copy \
-    UV_COMPILE_BYTECODE=1
+WORKDIR /src/worker
+COPY worker/go.mod ./
+# The contracts package is committed in-tree (no external module deps); copy the module and
+# build it. There is no go.sum because the module pulls no third-party dependencies.
+COPY worker/ ./
 
-WORKDIR /src
-COPY . /src
-# Standalone CPython under /opt/kc/python, then the worker (+ contracts) installed as built
-# wheels into /opt/kc/venv (--no-editable: no dependency on the /src tree at runtime).
-RUN uv python install 3.13 \
-    && uv sync --frozen --package kubecoder-worker --no-dev --no-editable
+RUN CGO_ENABLED=0 GOOS=linux GOFLAGS="-trimpath" \
+    go build -ldflags="-s -w" -o /out/worker ./cmd/worker
 
-# ---- ship: holds /opt/kc; runnable standalone, or copied out by an init container --------
-FROM registry:5000/python
+# ---- ship: holds the binary; copied out by an init container ---------------------------
+FROM registry:5000/debian
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini \
-    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/worker /opt/kubecoder-worker/worker
 
-COPY --from=build /opt/kc /opt/kc
-
-ENV PATH="/opt/kc/venv/bin:${PATH}"
-EXPOSE 9000
-ENTRYPOINT ["tini", "--"]
-CMD ["kubecoder-worker"]
+EXPOSE 44555
+ENTRYPOINT ["/opt/kubecoder-worker/worker"]

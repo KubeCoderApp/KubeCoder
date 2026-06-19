@@ -1,0 +1,172 @@
+package setup
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/claudemd"
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
+)
+
+// hookScript is the SessionStart hook: it records the current session id to recordPath on
+// every startup/resume so the worker can --resume it after a pod restart (D041). resumedFrom
+// is set only when Claude actually resumed. This script is reproduced byte-for-byte (D-C).
+func hookScript(recordPath string) string {
+	return fmt.Sprintf(`#!/bin/sh
+set -eu
+RECORD="%s"
+mkdir -p "$(dirname "$RECORD")"
+input="$(cat)"
+ts="$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"
+printf '%%s' "$input" | jq --arg ts "$ts" '{
+  sessionId: .session_id,
+  resumedFrom: (if .source == "resume" then .session_id else null end),
+  cwd: .cwd,
+  source: .source,
+  lastActivityAt: $ts
+}' > "$RECORD.tmp" && mv "$RECORD.tmp" "$RECORD"
+`, recordPath)
+}
+
+func claudeMdContext(cfg *config.Config) claudemd.Context {
+	autoStart := cfg.Env.CodeTunnel != nil && cfg.Env.CodeTunnel.AutoStart
+	var facts []string
+	if cfg.Env.Preamble != nil {
+		facts = cfg.Env.Preamble.Facts
+	}
+	return claudemd.Context{
+		EnvId:               cfg.Env.EnvId,
+		Cwd:                 cfg.Env.Cwd,
+		GithubLevel:         string(cfg.Env.Github.Level),
+		CodeTunnelAutoStart: autoStart,
+		Facts:               facts,
+	}
+}
+
+// readJSONObject reads path into a map, swallowing not-found / parse errors into an empty
+// object (matching the Python json.JSONDecodeError handling).
+func readJSONObject(path string) map[string]any {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return map[string]any{}
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil || m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+func writeJSONObject(path string, data map[string]any) error {
+	out, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+	return os.WriteFile(path, out, 0o644)
+}
+
+// writeClaudeSettings writes ~/.claude/settings.json: the SessionStart hook (D041) + the
+// skipDangerousModePermissionPrompt flag, merging into any existing settings.
+func writeClaudeSettings(settingsPath, hookPath string) error {
+	data := readJSONObject(settingsPath)
+	hooks, ok := data["hooks"].(map[string]any)
+	if !ok {
+		hooks = map[string]any{}
+		data["hooks"] = hooks
+	}
+	hooks["SessionStart"] = []any{
+		map[string]any{
+			"hooks": []any{
+				map[string]any{"type": "command", "command": hookPath},
+			},
+		},
+	}
+	data["skipDangerousModePermissionPrompt"] = true
+	return writeJSONObject(settingsPath, data)
+}
+
+// SeedLauncherConfig merges the unattended-launch flags into ~/.claude.json so Claude
+// launches fully unattended (D041), preserving the operator's MCP config + every existing
+// entry (D061). It is a per-start merge, never an overwrite.
+func SeedLauncherConfig(cfg *config.Config) error {
+	path := filepath.Join(cfg.Home, ".claude.json")
+	data := readJSONObject(path)
+
+	data["hasCompletedOnboarding"] = true
+	if _, ok := data["theme"]; !ok {
+		data["theme"] = "dark"
+	}
+	startups, ok := data["numStartups"].(float64)
+	if !ok || startups < 1 {
+		data["numStartups"] = 1
+	}
+
+	projects, ok := data["projects"].(map[string]any)
+	if !ok {
+		projects = map[string]any{}
+		data["projects"] = projects
+	}
+	project, ok := projects[cfg.LaunchCwd()].(map[string]any)
+	if !ok {
+		project = map[string]any{}
+		projects[cfg.LaunchCwd()] = project
+	}
+	project["hasTrustDialogAccepted"] = true
+	project["hasCompletedProjectOnboarding"] = true
+
+	if err := writeJSONObject(path, data); err != nil {
+		return err
+	}
+	slog.Info("seeded launcher config for unattended launch", "path", path)
+	return nil
+}
+
+// RenderAndInstallClaude seeds the launcher config, renders ~/.claude/CLAUDE.md, writes the
+// SessionStart hook script (0755), and merges settings.json.
+func RenderAndInstallClaude(cfg *config.Config) error {
+	if err := SeedLauncherConfig(cfg); err != nil {
+		return err
+	}
+
+	claudeDir := filepath.Join(cfg.Home, ".claude")
+	if err := os.MkdirAll(filepath.Join(claudeDir, "kubecoder"), 0o755); err != nil {
+		return err
+	}
+
+	rendered, err := claudemd.Render(claudeMdContext(cfg))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, "CLAUDE.md"), []byte(rendered), 0o644); err != nil {
+		return err
+	}
+
+	hookPath := filepath.Join(claudeDir, "kubecoder", "record_session.sh")
+	if err := os.WriteFile(hookPath, []byte(hookScript(session.RecordPath(cfg.WorkRoot))), 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(hookPath, 0o755); err != nil {
+		return err
+	}
+
+	if err := writeClaudeSettings(filepath.Join(claudeDir, "settings.json"), hookPath); err != nil {
+		return err
+	}
+	slog.Info("rendered CLAUDE.md + wrote settings", "dir", claudeDir)
+	return nil
+}
+
+// BuildClaudeCommand builds the tmux command that launches (or resumes) Claude in cwd.
+func BuildClaudeCommand(cfg *config.Config, sessionID string) []string {
+	claude := "claude --dangerously-skip-permissions"
+	if sessionID != "" {
+		claude = fmt.Sprintf("claude --resume %s --dangerously-skip-permissions", shellQuote(sessionID))
+	}
+	inner := fmt.Sprintf("cd %s && exec %s", shellQuote(cfg.LaunchCwd()), claude)
+	return []string{"tmux", "new-session", "-d", "-s", session.TmuxSession, "bash", "-lc", inner}
+}

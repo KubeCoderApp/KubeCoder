@@ -1,0 +1,216 @@
+package capability
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+)
+
+func TestParsesDeviceLoginThenActiveAndWritesBack(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	shared := filepath.Join(home, ".vscode-cli-shared")
+	data := filepath.Join(root, "data")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
+	tunnel := NewCodeTunnel(cfg)
+
+	tunnel.handleLine("To grant access to the server, please log into " +
+		"https://github.com/login/device and use code ABCD-1234")
+	st := tunnel.Status()
+	if st.State != contracts.TunnelStateLoginRequired {
+		t.Fatalf("state = %q, want login_required", st.State)
+	}
+	if st.VerificationUri == nil || *st.VerificationUri != "https://github.com/login/device" {
+		t.Errorf("verificationUri = %v", st.VerificationUri)
+	}
+	if st.UserCode == nil || *st.UserCode != "ABCD-1234" {
+		t.Errorf("userCode = %v", st.UserCode)
+	}
+
+	// simulate the token landing in the per-env data dir after login completes
+	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tunnel.handleLine("Open this link in your browser https://vscode.dev/tunnel/ns-proj-abc123/proj")
+	st = tunnel.Status()
+	if st.State != contracts.TunnelStateActive {
+		t.Fatalf("state = %q, want active", st.State)
+	}
+	if st.Url == nil || *st.Url != "https://vscode.dev/tunnel/ns-proj-abc123/proj" {
+		t.Errorf("url = %v", st.Url)
+	}
+	if _, err := os.Stat(filepath.Join(shared, "token.json")); err != nil {
+		t.Errorf("first login should be written back to shared dir: %v", err)
+	}
+}
+
+func TestWritebackFiresOnEveryActiveLine(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	shared := filepath.Join(home, ".vscode-cli-shared")
+	data := filepath.Join(root, "data")
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
+	tunnel := NewCodeTunnel(cfg)
+
+	// First active line with token v1.
+	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tunnel.handleLine("https://vscode.dev/tunnel/ns-proj-abc123/proj")
+	if got := readFile(t, filepath.Join(shared, "token.json")); got != "v1" {
+		t.Fatalf("first writeback = %q, want v1", got)
+	}
+
+	// Token refreshes; a second active line must write back again (no one-shot guard).
+	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tunnel.handleLine("https://vscode.dev/tunnel/ns-proj-abc123/proj")
+	if got := readFile(t, filepath.Join(shared, "token.json")); got != "v2" {
+		t.Errorf("second writeback = %q, want v2 (writeback on every active line)", got)
+	}
+}
+
+func TestSeedFromSharedCopiesExistingAuth(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	shared := filepath.Join(home, ".vscode-cli-shared")
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shared, "token.json"), []byte("seed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(root, "data")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
+	tunnel := NewCodeTunnel(cfg)
+
+	tunnel.seedFromShared()
+	if got := readFile(t, filepath.Join(data, "token.json")); got != "seed" {
+		t.Errorf("seeded token = %q, want seed", got)
+	}
+}
+
+func TestTunnelNameVerbatim(t *testing.T) {
+	short := NewCodeTunnel(internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, TunnelName: "ns-proj-abc123"}))
+	if got := short.TunnelName(); got != "ns-proj-abc123" {
+		t.Errorf("short name = %q, want verbatim", got)
+	}
+	// A >20-char name must pass through unchanged (card #28 — no truncation, no hyphen-strip).
+	long := NewCodeTunnel(internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, TunnelName: "pvginkel-designassistant-test"}))
+	if got := long.TunnelName(); got != "pvginkel-designassistant-test" {
+		t.Errorf("long name = %q, want verbatim 'pvginkel-designassistant-test'", got)
+	}
+}
+
+// fakeProc is a tunnelProc that reports a fixed alive state and never spawns anything.
+type fakeProc struct {
+	alive bool
+}
+
+func (p *fakeProc) Stdout() io.Reader         { return strings.NewReader("") }
+func (p *fakeProc) Running() bool             { return p.alive }
+func (p *fakeProc) Terminate() error          { return nil }
+func (p *fakeProc) Kill() error               { return nil }
+func (p *fakeProc) Wait(_ time.Duration) bool { return true }
+
+// fakeTunnelClock advances monotonic on sleep instead of waiting. An optional onSleep hook
+// fires on each sleep so tests can surface state mid-window deterministically.
+type fakeTunnelClock struct {
+	now     float64
+	onSleep func()
+}
+
+func (c *fakeTunnelClock) monotonic() float64 { return c.now }
+func (c *fakeTunnelClock) sleep(seconds float64) {
+	c.now += seconds
+	if c.onSleep != nil {
+		c.onSleep()
+	}
+}
+
+func TestStartReentryGuard(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	// Pre-set a running process and a current status; start() must return it without spawning.
+	tunnel.setProc(&fakeProc{alive: true})
+	url := "https://vscode.dev/tunnel/existing"
+	tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
+
+	spawned := false
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		spawned = true
+		return &fakeProc{alive: true}, nil
+	}
+
+	st := tunnel.Start()
+	if spawned {
+		t.Errorf("start() spawned a second process despite a running one")
+	}
+	if st.State != contracts.TunnelStateActive {
+		t.Errorf("state = %q, want active (current status returned)", st.State)
+	}
+}
+
+func TestStartSettleLoopBreaksEarlyOnSurfacedState(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	// The reader goroutine would surface an active state during the settle window; model that
+	// by flipping state to active on the first poll sleep, so the loop should break early.
+	tunnel.newClock = func() tunnelClock {
+		return &fakeTunnelClock{onSleep: func() {
+			url := "https://vscode.dev/tunnel/ns-proj-abc123/proj"
+			tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
+		}}
+	}
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		return &fakeProc{alive: true}, nil
+	}
+
+	st := tunnel.Start()
+	if st.State != contracts.TunnelStateActive {
+		t.Errorf("state = %q, want active (early break)", st.State)
+	}
+}
+
+func TestStartSettleLoopReturnsStartingAfterWindow(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
+	// The reader surfaces nothing; the loop runs the full window then returns starting.
+	secondSpawn := 0
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		secondSpawn++
+		return &fakeProc{alive: true}, nil
+	}
+
+	st := tunnel.Start()
+	if st.State != contracts.TunnelStateStarting {
+		t.Errorf("state = %q, want starting (no surfaced state)", st.State)
+	}
+	if secondSpawn != 1 {
+		t.Errorf("spawn called %d times, want exactly 1", secondSpawn)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}

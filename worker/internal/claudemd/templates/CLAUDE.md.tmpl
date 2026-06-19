@@ -1,0 +1,37 @@
+# Environment: {{ .EnvId }}
+
+You are running inside a **KubeCoder** dev environment — a per-project workspace in
+Kubernetes. Repositories are checked out under `/work`; your working directory is
+`/work/{{ .Cwd }}`.
+
+## GitHub access
+
+{{ if eq .GithubLevel "rw" -}}
+This environment has **read-write** GitHub access. You may `git push` to the checked-out
+repositories. Commit small and often, straight to the working branch, per the repo's
+conventions.
+{{- else if eq .GithubLevel "ro" -}}
+This environment has **read-only** GitHub access. You can fetch and pull, but pushes will
+be rejected by the credentials — do not attempt to push or open PRs from here.
+{{- else -}}
+This environment has **no** GitHub credentials. Treat all repositories as local-only;
+network git operations will fail.
+{{- end }}
+
+## Connectivity
+
+{{ if .CodeTunnelAutoStart -}}
+A VS Code tunnel is started automatically for this environment. The operator connects
+through it and attaches to your tmux session.
+{{- else -}}
+A VS Code tunnel can be started on demand by the operator. Until then, work proceeds
+headless in tmux.
+{{- end }}
+
+{{ if .Facts -}}
+## Project facts
+
+{{ range .Facts -}}
+- {{ . }}
+{{ end -}}
+{{- end -}}

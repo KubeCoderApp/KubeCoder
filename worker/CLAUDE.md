@@ -1,18 +1,27 @@
 # KubeCoder — Worker
 
-The worker is an in-pod FastAPI agent — one instance per environment pod — that exposes a
-small per-env-token REST surface (surface ③) to the controller and sets the environment up:
-it wires GitHub auth, runs the manifest's setup hooks, renders `~/.claude/CLAUDE.md`,
+The worker is an in-pod agent — one instance per environment pod — that exposes a small
+per-env-token REST surface (surface ③) to the controller and sets the environment up: it
+wires GitHub auth, runs the manifest's setup hooks, renders `~/.claude/CLAUDE.md`,
 launches/resumes Claude in tmux, and runs the VS Code code-tunnel on request. It is a
 consumer of the controller, never the leader — there is **no** worker→controller surface;
 all env config arrives declaratively via a mounted `env.json` plus pod env vars.
 
+It is a **native static Go binary** (`CGO_ENABLED=0`), shipped as a single-binary image and
+copied into the env pod's shared volume at `/opt/kubecoder-worker/worker`. The stdlib covers
+every surface (`net/http`, `encoding/json`, `text/template`, `crypto/subtle`, `os/exec`,
+`log/slog`); do not add a third-party dependency without a real justification.
+
 ## Sandbox environment
 
-- The monorepo is available at `/work/KubeCoder` (one uv workspace, Python 3.13: the
-  `controller`, `worker`, `bot` apps plus the shared `kubecoder-contracts` package).
+- The monorepo is available at `/work/KubeCoder`. The `controller` and `bot` apps plus the
+  shared `kubecoder-contracts` package are a Python uv workspace; **the worker is a standalone
+  Go module** under `worker/` (module `github.com/pvginkel/KubeCoder/worker`, go 1.24).
 - This app lives under `worker/`. Dev agents work scoped to the `worker/` subdirectory but
   commit to the single shared repository.
+- Wire types come from the generated `worker/internal/contracts/` package (a slice-001
+  projection of `kubecoder-contracts`). **Never hand-edit anything under
+  `internal/contracts/`** — it is regenerated and drift-gated in CI.
 
 ## Design philosophy
 
@@ -25,8 +34,8 @@ all env config arrives declaratively via a mounted `env.json` plus pod env vars.
   developed and deployed together. There is never a reason to preserve an old interface for
   compatibility.
 - **No tombstones.** When code is replaced or removed, delete it completely. No commented-out
-  code, no `# removed` markers, no stub functions, no re-exports at old import paths, no
-  "see X instead" docstrings.
+  code, no `// removed` markers, no stub functions, no re-exports at old import paths, no
+  "see X instead" doc comments.
 
 ## Specs repo
 
@@ -49,28 +58,24 @@ times over.
 ## Testing expectations
 
 - Every feature must ship with test coverage. A feature without a test is incomplete.
-- Tests live in `worker/tests/` (flat, one `test_<module>.py` per source module). Shared
-  fixtures (`make_settings`, `make_context`) are in `tests/conftest.py`; API tests drive the
-  app through FastAPI's `TestClient`; subprocess/tmux/git/tunnel I/O is faked via
-  `monkeypatch` and `tmp_path`, never a real binary or network.
+- Tests live beside the code as `*_test.go` (one per source file/area). Surface-③ tests drive
+  the built handler through `net/http/httptest`; subprocess/tmux/git/tunnel/filesystem I/O is
+  faked via injectable seams and `t.TempDir()`, never a real binary or the network. The setup
+  state machine runs under `-race`.
 - See `docs/testing.md` for fixtures, patterns, and infrastructure.
 
 ## Code quality
 
-Before committing, verify:
+Before committing, run all of these from `worker/` and ensure they are clean:
 
 ```bash
-uv run ruff check .
+gofmt -l .        # must print nothing
+go vet ./...
+go build ./...
+go test ./...
 ```
 
 If any step fails, fix it before handing work back.
-
-Individual tools (when you want to run a subset):
-
-```bash
-uv run pytest worker    # this app's tests only
-uv run pytest           # the full workspace suite
-```
 
 ## Decision-making
 

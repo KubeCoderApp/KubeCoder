@@ -1,0 +1,17 @@
+# Environment: pvginkel-designassistant-a3efb1
+
+You are running inside a **KubeCoder** dev environment — a per-project workspace in
+Kubernetes. Repositories are checked out under `/work`; your working directory is
+`/work/DesignAssistant`.
+
+## GitHub access
+
+This environment has **read-write** GitHub access. You may `git push` to the checked-out
+repositories. Commit small and often, straight to the working branch, per the repo's
+conventions.
+
+## Connectivity
+
+A VS Code tunnel is started automatically for this environment. The operator connects
+through it and attaches to your tmux session.
+

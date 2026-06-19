@@ -1,65 +1,67 @@
 # Code style
 
-The worker is a small Python 3.13 FastAPI app. Style is enforced by ruff (config in the
-workspace root `/work/KubeCoder/pyproject.toml`); the rules below describe what the existing
-code actually does so new code matches it.
+The worker is a small Go module (`github.com/pvginkel/KubeCoder/worker`, go 1.24). Style is
+enforced by `gofmt` and `go vet`; the rules below describe what the existing code does so new
+code matches it.
 
-## Linting (ruff)
+## Formatting + vet
 
-- `target-version = "py313"`, `line-length = 100`.
-- Lint select set: `E`, `W`, `F` (pycodestyle + pyflakes), `I` (isort), `B`
-  (flake8-bugbear), `C4` (comprehensions), `UP` (pyupgrade). Write py313-modern code:
-  `X | None` unions (not `Optional[X]`), built-in generics (`list[str]`, `dict[str, object]`),
-  `collections.abc` for `Callable` / `Mapping`.
-- isort treats `kubecoder_contracts`, `kubecoder_controller`, `kubecoder_worker`,
-  `kubecoder_bot` as first-party. The observed import grouping is: stdlib, then
-  `kubecoder_contracts` (third-party-ish block), then `kubecoder_worker` relative imports —
-  see `app.py` / `setup/claude.py` for the canonical ordering.
-- Run `uv run ruff check .` before committing. There is no separate type-checker in the
-  pipeline; type hints are for clarity, not a gate.
+- Run `gofmt -l .` from `worker/` before committing — it must print nothing. CI runs the same
+  check (`test -z "$(gofmt -l .)"`) and fails on any unformatted file.
+- Run `go vet ./...` (clean) and `go build ./...` (clean) before handing work back.
+- Stdlib-first: `net/http` (1.22 method+path routing), `encoding/json`, `text/template`,
+  `crypto/subtle`, `os`/`os/exec`, `regexp`, `log/slog`. **Do not add a third-party
+  dependency** unless it is genuinely unavoidable; the module pulls nothing today (there is no
+  `go.sum`), and the Dockerfile build must stay offline-friendly under kaniko.
 
-## Type hints
+## Package layout
 
-- Every module starts with `from __future__ import annotations` (universal across `src/` and
-  `tests/`). Annotate every function signature, including `-> None`.
-- Dataclasses model resolved state: `WorkerSettings` (`input.py`) and `WorkerContext`
-  (`context.py`) are `@dataclass`; immutable value objects use `@dataclass(frozen=True)`
-  (`WorkerSettings`, `ClaudeMdContext`). Prefer a frozen dataclass over a dict for structured
-  in-process state.
-- When a `kubecoder-contracts` model field is typed looser than the call site (e.g. a JSON
-  record read off disk), use a narrow `# type: ignore[arg-type]` on that single line rather
-  than loosening the signature — see `capabilities/claude_code.py`.
+- `cmd/worker/main.go` is `package main` — the only entrypoint. Everything else lives under
+  `internal/` so nothing is importable outside the module.
+- One concern per package: `config`, `runtime`, `setupstate`, `setup`, `exec`, `claudemd`,
+  `session`, `capability`, `fsutil`, `status`, `problem`, `server`. The HTTP layer
+  (`internal/server`) depends on `internal/runtime` + the capability/setup packages, never the
+  reverse — keep that direction so a future non-HTTP surface can sit beside `server`.
+- **Never edit anything under `internal/contracts/`** — it is generated (slice 001) and
+  drift-gated in CI.
+
+## Types + state
+
+- Wire types come from the generated `internal/contracts` package. The worker's own structs
+  (`config.Config`, `runtime.Runtime`, `claudemd.Context`, `setupstate.Step`) are *in-process*
+  state, not wire types, and stay local. Never redefine a wire shape or hand-roll its JSON.
+- Prefer a small struct over a `map[string]any` for structured in-process state. The two JSON
+  *merge* sites (`settings.json`, `~/.claude.json`) deliberately use `map[string]any`
+  (unmarshal → mutate → remarshal) to preserve every unrelated operator/MCP key — that is the
+  one place a map is correct.
 
 ## Error handling
 
-- API errors go through `errors.ProblemException` → RFC 9457 `application/problem+json`. Raise
-  `ProblemException(status, ProblemType.<slug>, title)`; never return ad-hoc error dicts. The
-  worker only ever raises `unauthenticated` (401), `capability_unavailable` (409), and
-  `internal` (500).
-- Setup steps shelling out use `setup/_run.py:run`, which raises `RuntimeError` with the
-  command + captured stderr on a non-zero exit. A raised exception from a step is caught by
-  `steps.run_setup`, which records it on `/readyz` and stops the run — so "fail loudly" is the
-  correct behaviour for a setup step.
-- Broad `except Exception` is used **only** where a failure must not crash a background loop
-  (the status writer) or must be surfaced rather than propagated (the setup runner); both
-  carry a `# noqa: BLE001` with a one-line justification. Do not add bare/broad excepts
-  elsewhere.
-- Reading optional on-disk state swallows the *specific* expected errors only
-  (`FileNotFoundError`, `json.JSONDecodeError` in `session.py`), returning an empty default.
+- API errors go through `internal/problem`: build a `*problem.Error` with a status, a
+  `contracts.ProblemType` slug, and a title, then `problem.Write(w, err)` serialises it as RFC
+  9457 `application/problem+json`. The worker only ever emits `unauthenticated` (401),
+  `capability-unavailable` (409), and `internal` (500). Never write ad-hoc error JSON.
+- Setup steps return an `error`; a non-nil error from a step is recorded on `/readyz` by
+  `setupstate.RunSetup`, which stops the run — so "fail loudly" is correct for a setup step.
+  The subprocess wrapper (`internal/exec`) returns an error including captured output on a
+  non-zero exit.
+- Swallow errors **only** where a failure must not crash a background loop (the status writer
+  logs and continues) or reading optional on-disk state (a missing/parse-failed session record
+  decodes to a zero value). Do not swallow elsewhere — no empty `if err != nil {}`.
 
 ## Logging
 
-- Module-level `logger = logging.getLogger(__name__)`; `main.py` calls `logging.basicConfig`
-  once with a timestamped format. Never `print`.
-- Log at `INFO` for lifecycle milestones (step start, "rendered CLAUDE.md", "starting
-  tunnel"), `WARNING` for recoverable degradations (over-long tunnel name truncated, resume
-  didn't survive → fresh fallback), and `logger.exception(...)` inside the broad-except
-  handlers so the traceback is captured.
-- Use `%`-style lazy args (`logger.info("worker serving env %s on :%d", env_id, port)`), not
-  f-strings, in log calls.
+- Use `log/slog` with structured key/value pairs, never `fmt.Print`. `main.go` installs the
+  default text handler once.
+- Log at `INFO` for lifecycle milestones (`run`, "rendered CLAUDE.md…", "starting tunnel",
+  "worker serving", "seeded tunnel data dir…", "wrote tunnel auth back…"), `WARN` for
+  recoverable degradations (resume didn't survive → fresh fallback), and `ERROR` inside the
+  swallow-and-continue handlers. **Never log secrets** — the `GH_TOKEN` / git-credentials
+  content must never appear in a log line (log "credential store wired", not the token).
 
-## Docstrings
+## Doc comments
 
-Every module opens with a short docstring that states what it does **and** cites the relevant
-DNNN decision / `worker.md` requirement (e.g. `setup/claude.py`, `auth.py`). Keep that
-convention: a new module's docstring should anchor it to the spec it implements.
+Every package opens with a short doc comment that states what it does and anchors it to the
+relevant DNNN decision / `worker.md` requirement (see `internal/setup/claude.go`,
+`internal/server/auth.go`). Keep that convention: a new package's comment should cite the spec
+it implements.
