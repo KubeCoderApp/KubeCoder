@@ -55,18 +55,18 @@ spec:
         - { name: state, mountPath: /work, subPath: work }
     - name: worker-app
       image: registry:5000/kubecoder-worker:latest
-      # Run as root so cp -a can preserve the root-owned /opt/kc (mode/symlinks/times);
-      # the copied tree is world-readable, so the uid-1000 main container runs it fine.
+      # Run as root so cp -a preserves the single static binary's 0755 exec bit;
+      # it stays world-executable, so the uid-1000 main container runs it fine.
       securityContext:
         runAsUser: 0
-      command: ["sh", "-c", "cp -a /opt/kc/. /dst/"]
+      command: ["sh", "-c", "cp -a /opt/kubecoder-worker/worker /dst/worker"]
       volumeMounts:
         - { name: worker-app, mountPath: /dst }
   containers:
     - name: dev
       image: registry:5000/kube-coder-dev:latest
       # Rely on the image's ENTRYPOINT (tini -s --); args become tini's command.
-      args: ["/opt/kc/venv/bin/kubecoder-worker"]
+      args: ["/opt/kubecoder-worker/worker"]
       env:
         - { name: HOME, value: /home/ubuntu }
         - { name: PATH, value: "/home/ubuntu/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" }
@@ -99,7 +99,7 @@ spec:
         periodSeconds: 5
         failureThreshold: 60
       volumeMounts:
-        - { name: worker-app, mountPath: /opt/kc }
+        - { name: worker-app, mountPath: /opt/kubecoder-worker }
         - { name: env-config, mountPath: /etc/kubecoder }
         - { name: state, mountPath: /work, subPath: work }
         - { name: state, mountPath: /home/ubuntu/.claude, subPath: claude }

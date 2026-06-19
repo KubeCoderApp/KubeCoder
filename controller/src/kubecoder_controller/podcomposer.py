@@ -53,7 +53,7 @@ from .constants import env_labels
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
 # with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
-WORKER_ENTRYPOINT = "/opt/kc/venv/bin/kubecoder-worker"
+WORKER_ENTRYPOINT = "/opt/kubecoder-worker/worker"
 GITHUB_CATALOG_KEY = {GithubLevel.ro: "github-ro", GithubLevel.rw: "github-rw"}
 
 # Per-pod emptyDir overlays seeded from the image's home at start, so an image/Claude bump
@@ -250,7 +250,7 @@ class PodComposer:
     def _dev_mounts(self) -> list[dict[str, Any]]:
         home = self._config.storage.home_path
         mounts = [
-            {"name": "worker-app", "mountPath": "/opt/kc"},
+            {"name": "worker-app", "mountPath": "/opt/kubecoder-worker"},
             {"name": "env-config", "mountPath": "/etc/kubecoder"},
             {"name": "work", "mountPath": "/work"},
             {"name": "home", "mountPath": home},
@@ -387,12 +387,12 @@ def _host_path(name: str, path: str) -> dict[str, Any]:
 
 
 def _worker_app_init(worker_image: str) -> dict[str, Any]:
-    # Map the self-contained /opt/kc bundle into the shared emptyDir (D055). Runs as root so
-    # cp -a preserves the root-owned tree; the copy is world-readable for the uid-1000 main.
+    # Copy the single static worker binary into the shared emptyDir (D068). Runs as root so
+    # cp -a preserves its 0755 exec bit; the main container then execs /opt/kubecoder-worker/worker.
     return {
         "name": "worker-app",
         "image": worker_image,
         "securityContext": {"runAsUser": 0},
-        "command": ["sh", "-c", "cp -a /opt/kc/. /dst/"],
+        "command": ["sh", "-c", "cp -a /opt/kubecoder-worker/worker /dst/worker"],
         "volumeMounts": [{"name": "worker-app", "mountPath": "/dst"}],
     }

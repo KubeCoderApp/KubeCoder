@@ -69,11 +69,29 @@ def test_pod_placement_and_security() -> None:
 def test_pod_init_containers() -> None:
     pod = _compose().pod
     inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
-    # service sidecars are native (restartPolicy: Always); worker-app maps the bundle in
+    # service sidecars are native (restartPolicy: Always); worker-app copies the binary in
     assert inits["minio"]["restartPolicy"] == "Always"
     assert inits["postgres"]["restartPolicy"] == "Always"
     assert inits["worker-app"]["securityContext"]["runAsUser"] == 0
-    assert "cp -a /opt/kc/." in inits["worker-app"]["command"][-1]
+    assert "cp -a /opt/kubecoder-worker/worker /dst/worker" in inits["worker-app"]["command"][-1]
+
+
+def test_no_opt_kc_path_survives_composition() -> None:
+    # Net invariant (D068): the old /opt/kc bundle delivery is gone — the single static binary
+    # is copied into and exec'd from /opt/kubecoder-worker. Scan all three delivery surfaces so
+    # this can't pass vacuously: the worker-app init command, the dev-container args, and the
+    # dev-container worker-app mountPath.
+    pod = _compose().pod
+    inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
+    dev = pod["spec"]["containers"][0]
+    dev_mounts = {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
+
+    init_command = " ".join(inits["worker-app"]["command"])
+    dev_args = " ".join(dev["args"])
+    worker_app_mount = dev_mounts["worker-app"]
+
+    for surface in (init_command, dev_args, worker_app_mount):
+        assert "/opt/kc" not in surface, f"/opt/kc survived composition in: {surface!r}"
 
 
 def test_service_data_persistence() -> None:
@@ -120,7 +138,7 @@ def test_home_seed_init_container() -> None:
 def test_dev_container_env_and_mounts() -> None:
     pod = _compose().pod
     dev = pod["spec"]["containers"][0]
-    assert dev["args"] == ["/opt/kc/venv/bin/kubecoder-worker"]
+    assert dev["args"] == ["/opt/kubecoder-worker/worker"]
     env = {e["name"]: e for e in dev["env"]}
 
     # control token from the per-env Secret; GH_TOKEN + OPENAI_API_KEY by reference (D031)
@@ -144,7 +162,7 @@ def test_dev_container_env_and_mounts() -> None:
 
     mounts = {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
     assert mounts["work"] == "/work"
-    assert mounts["worker-app"] == "/opt/kc"
+    assert mounts["worker-app"] == "/opt/kubecoder-worker"
     # the single shared home + per-pod overlays on top of it
     assert mounts["home"] == "/home/ubuntu"
     assert mounts["home-cache"] == "/home/ubuntu/.cache"

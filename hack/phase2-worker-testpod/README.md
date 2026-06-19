@@ -87,7 +87,7 @@ kubectl -n kubecoder-dev port-forward pod/kubecoder-worker-test 9000:9000 &
    ```
 6. **Mapped-in app (#6).** The dev image has no worker; the init container supplies it.
    ```sh
-   kubectl -n kubecoder-dev exec kubecoder-worker-test -c dev -- ls /opt/kc/venv/bin/kubecoder-worker
+   kubectl -n kubecoder-dev exec kubecoder-worker-test -c dev -- ls /opt/kubecoder-worker/worker
    # bumping kubecoder-worker:latest alone changes behaviour with no kube-coder-dev rebuild.
    ```
 7. **Operator connect (#7).** Via the tunnel URL, open VS Code → terminal →
