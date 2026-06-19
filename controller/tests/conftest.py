@@ -320,6 +320,7 @@ def make_context(
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.events import EventEmitter, EventReconciler
     from kubecoder_controller.podcomposer import PodComposer
+    from kubecoder_controller.sessions import SessionService
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.tunnel import TunnelService
     from kubecoder_controller.worker_client import WorkerClient
@@ -349,7 +350,9 @@ def make_context(
         events=reconciler,
         executor=executor,
     )
-    tunnel_service = TunnelService(store, cache, k8s, WorkerClient(httpx.AsyncClient()))
+    worker_client = WorkerClient(httpx.AsyncClient())
+    tunnel_service = TunnelService(store, cache, k8s, worker_client)
+    session_service = SessionService(store, cache, k8s, worker_client)
     return ControllerContext(
         settings=settings,
         config=config,
@@ -362,6 +365,7 @@ def make_context(
         watch=watch,
         env_service=env_service,
         tunnel_service=tunnel_service,
+        session_service=session_service,
         emitter=emitter,
         executor=executor,
         http_client=None,

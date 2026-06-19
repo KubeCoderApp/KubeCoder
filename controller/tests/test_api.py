@@ -236,3 +236,27 @@ def test_tunnel_409_when_not_running(
     client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
     resp = client.post("/environments/pvginkel-da-abc/tunnel", headers=AUTH)
     assert resp.status_code == 409
+
+
+def test_session_routes_are_wired(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
+    for resp in (
+        client.get("/environments/pvginkel-da-abc/sessions", headers=AUTH),
+        client.post("/environments/pvginkel-da-abc/sessions", headers=AUTH),
+        client.delete("/environments/pvginkel-da-abc/sessions/claude", headers=AUTH),
+        client.post("/environments/pvginkel-da-abc/sessions/claude/clear", headers=AUTH),
+    ):
+        assert resp.status_code == 409
+        assert resp.json()["type"] == "conflict"
+
+
+def test_session_routes_require_auth(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, _ = _client_ctx(config, settings, metadata_store)
+    assert client.get("/environments/pvginkel-da-abc/sessions").status_code == 401

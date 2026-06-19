@@ -21,6 +21,7 @@ from .live import LiveCache
 from .metadata import MetadataStore
 from .podcomposer import PodComposer
 from .repos import GithubRepoFetcher, RepoService
+from .sessions import SessionService
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .tunnel import TunnelService
@@ -45,6 +46,7 @@ class ControllerContext:
     watch: WatchLoop
     env_service: EnvironmentService | None = None
     tunnel_service: TunnelService | None = None
+    session_service: SessionService | None = None
     emitter: EventEmitter | None = None
     executor: Executor | None = None
     http_client: httpx.AsyncClient | None = None
@@ -106,7 +108,9 @@ def build_context(
     )
 
     worker_http_client = httpx.AsyncClient(timeout=WORKER_TIMEOUT_SECONDS)
-    tunnel_service = TunnelService(store, cache, k8s, WorkerClient(worker_http_client))
+    worker_client = WorkerClient(worker_http_client)
+    tunnel_service = TunnelService(store, cache, k8s, worker_client)
+    session_service = SessionService(store, cache, k8s, worker_client)
 
     return ControllerContext(
         settings=settings,
@@ -120,6 +124,7 @@ def build_context(
         watch=watch,
         env_service=env_service,
         tunnel_service=tunnel_service,
+        session_service=session_service,
         emitter=emitter,
         executor=executor,
         http_client=http_client,

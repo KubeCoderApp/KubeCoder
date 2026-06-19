@@ -28,6 +28,8 @@ from kubecoder_contracts import (
     ProblemType,
     ProfileItem,
     RepoSort,
+    SessionListResponse,
+    SessionOpResult,
     TunnelStatus,
 )
 
@@ -134,6 +136,39 @@ def create_app(context: ControllerContext) -> FastAPI:
     async def stop_tunnel(env_id: str) -> Response:
         await context.tunnel_service.stop(env_id)
         return Response(status_code=204)
+
+    # --- sessions (per-env proxy to the worker) ----------------------------------------
+
+    @app.get(
+        "/environments/{env_id}/sessions",
+        response_model=SessionListResponse,
+        dependencies=auth,
+    )
+    async def list_sessions(env_id: str) -> SessionListResponse:
+        return await context.session_service.list(env_id)
+
+    @app.post(
+        "/environments/{env_id}/sessions",
+        response_model=SessionOpResult,
+        dependencies=auth,
+    )
+    async def start_session(env_id: str) -> SessionOpResult:
+        return await context.session_service.start(env_id)
+
+    @app.delete(
+        "/environments/{env_id}/sessions/{name}", status_code=204, dependencies=auth
+    )
+    async def stop_session(env_id: str, name: str) -> Response:
+        await context.session_service.stop(env_id, name)
+        return Response(status_code=204)
+
+    @app.post(
+        "/environments/{env_id}/sessions/{name}/clear",
+        response_model=SessionOpResult,
+        dependencies=auth,
+    )
+    async def clear_session(env_id: str, name: str) -> SessionOpResult:
+        return await context.session_service.clear(env_id, name)
 
     # --- repos -------------------------------------------------------------------------
 

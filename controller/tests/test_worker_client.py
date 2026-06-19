@@ -60,3 +60,118 @@ def test_connect_error_maps_to_unreachable() -> None:
 
     with pytest.raises(WorkerUnreachable):
         asyncio.run(_client(handler).get_status("10.2.0.9", "t"))
+
+
+def test_list_sessions_targets_pod_ip_with_bearer() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["auth"] = request.headers.get("authorization", "")
+        return httpx.Response(
+            200,
+            json={
+                "sessions": [
+                    {
+                        "name": "claude",
+                        "state": "running",
+                        "cwd": "DesignAssistant",
+                        "lastActivityAt": "2026-06-16T18:40:11Z",
+                    },
+                    {
+                        "name": "claude-2",
+                        "state": "stopped",
+                        "cwd": "DesignAssistant",
+                        "lastActivityAt": "2026-06-16T18:10:02Z",
+                    },
+                ]
+            },
+        )
+
+    result = asyncio.run(_client(handler).list_sessions("10.2.0.9", "env-token"))
+
+    assert seen["url"] == "http://10.2.0.9:44555/sessions"
+    assert seen["method"] == "GET"
+    assert seen["auth"] == "Bearer env-token"
+    assert [s.name for s in result.sessions] == ["claude", "claude-2"]
+    assert [s.state for s in result.sessions] == ["running", "stopped"]
+
+
+def test_start_session_posts_and_parses_op_result() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["auth"] = request.headers.get("authorization", "")
+        return httpx.Response(
+            200, json={"name": "claude-2", "state": "running", "sessionId": "8c1f"}
+        )
+
+    result = asyncio.run(_client(handler).start_session("10.2.0.9", "env-token"))
+
+    assert seen["url"] == "http://10.2.0.9:44555/sessions"
+    assert seen["method"] == "POST"
+    assert seen["auth"] == "Bearer env-token"
+    assert result.name == "claude-2"
+    assert result.state == "running"
+    assert result.session_id == "8c1f"
+
+
+def test_stop_session_deletes_by_name_and_accepts_204() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        return httpx.Response(204)
+
+    asyncio.run(_client(handler).stop_session("10.2.0.9", "t", "claude-2"))  # no raise
+
+    assert seen["url"] == "http://10.2.0.9:44555/sessions/claude-2"
+    assert seen["method"] == "DELETE"
+
+
+def test_session_name_is_percent_encoded_in_path() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["raw_path"] = request.url.raw_path.decode()
+        return httpx.Response(200, json={"name": "a/b c", "state": "running", "sessionId": "x"})
+
+    asyncio.run(_client(handler).clear_session("10.2.0.9", "t", "a/b c"))
+
+    assert seen["raw_path"] == "/sessions/a%2Fb%20c/clear"
+
+
+def test_clear_session_posts_and_parses_op_result() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        return httpx.Response(200, json={"name": "claude", "state": "running", "sessionId": "9d2a"})
+
+    result = asyncio.run(_client(handler).clear_session("10.2.0.9", "t", "claude"))
+
+    assert seen["url"] == "http://10.2.0.9:44555/sessions/claude/clear"
+    assert seen["method"] == "POST"
+    assert result.name == "claude"
+    assert result.session_id == "9d2a"
+
+
+def test_clear_session_raises_on_non_2xx() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(_client(handler).clear_session("10.2.0.9", "t", "claude"))
+
+
+def test_start_session_raises_on_non_2xx() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(_client(handler).start_session("10.2.0.9", "env-token"))

@@ -12,9 +12,16 @@ the API layer turns into ``502 worker-unreachable``.
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import httpx
 
-from kubecoder_contracts import TunnelStatus, WorkerStatus
+from kubecoder_contracts import (
+    SessionListResponse,
+    SessionOpResult,
+    TunnelStatus,
+    WorkerStatus,
+)
 
 CONTROL_PORT = 44555  # must match podcomposer.CONTROL_PORT (where the env pod binds it)
 
@@ -59,3 +66,20 @@ class WorkerClient:
     async def get_status(self, pod_ip: str, token: str) -> WorkerStatus:
         resp = await self._request("GET", pod_ip, "/status", token)
         return WorkerStatus.model_validate(resp.json())
+
+    async def list_sessions(self, pod_ip: str, token: str) -> SessionListResponse:
+        resp = await self._request("GET", pod_ip, "/sessions", token)
+        return SessionListResponse.model_validate(resp.json())
+
+    async def start_session(self, pod_ip: str, token: str) -> SessionOpResult:
+        resp = await self._request("POST", pod_ip, "/sessions", token)
+        return SessionOpResult.model_validate(resp.json())
+
+    async def stop_session(self, pod_ip: str, token: str, name: str) -> None:
+        await self._request("DELETE", pod_ip, f"/sessions/{quote(name, safe='')}", token)
+
+    async def clear_session(self, pod_ip: str, token: str, name: str) -> SessionOpResult:
+        resp = await self._request(
+            "POST", pod_ip, f"/sessions/{quote(name, safe='')}/clear", token
+        )
+        return SessionOpResult.model_validate(resp.json())
