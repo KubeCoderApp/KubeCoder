@@ -3,18 +3,19 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from kubecoder_bot import render
-from kubecoder_bot.render import cb
+from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     CapacityEnvironment,
     CapacityView,
     EnvStatus,
     ErrorInfo,
     Problem,
+    SessionState,
     TunnelState,
     TunnelStatus,
 )
 
-from .conftest import make_env, ready_env, repo_item, scored
+from .conftest import make_env, make_session, ready_env, repo_item, scored
 
 
 def _flat_data(msg: render.RenderedMessage) -> list[str]:
@@ -130,6 +131,91 @@ def test_tunnel_login_required_shows_code() -> None:
     assert "ABCD-1234" in msg.text
     assert "github.com/login/device" in msg.text
     assert cb(render.CB_TUNNEL_CHECK, "e-1") in _flat_data(msg)
+
+
+# --- sessions ---------------------------------------------------------------------------
+
+
+def test_running_detail_offers_sessions() -> None:  # TR-01
+    env = ready_env()
+    data = _flat_data(render.env_detail(env))
+    assert cb(render.CB_SESSIONS, env.env_id) in data
+    # alongside the existing running-branch actions + Back
+    assert cb(render.CB_TUNNEL, env.env_id) in data
+    assert cb(render.CB_STOP, env.env_id) in data
+    assert cb(render.CB_DELETE, env.env_id) in data
+    assert cb(render.CB_ENV, env.env_id) not in data  # Back goes to the env list, not env detail
+
+
+def test_not_running_detail_omits_sessions() -> None:  # TR-02
+    ses = render.CB_SESSIONS
+    for status in (EnvStatus.stopped, EnvStatus.error, EnvStatus.provisioning):
+        data = _flat_data(render.env_detail(make_env(status=status)))
+        assert not any(d == ses or d.startswith(ses + ":") for d in data)
+
+
+def test_sessions_view_lists_each_session() -> None:  # TR-03
+    sessions = [
+        make_session("claude", state=SessionState.running, cwd="DesignAssistant"),
+        make_session(
+            "claude-2", state=SessionState.stopped, cwd="DesignAssistant", summary="resume hint"
+        ),
+    ]
+    msg = render.sessions_view("e-1", sessions)
+    # text: name + state + cwd + last_activity_at.isoformat() per session; summary never shown
+    for s in sessions:
+        assert s.name in msg.text
+        assert s.state.value in msg.text
+        assert s.cwd in msg.text
+        assert s.last_activity_at.isoformat() in msg.text
+    assert "resume hint" not in msg.text  # summary is never rendered
+    data = _flat_data(msg)
+    # a Stop + a Clear per session (even the stopped one)
+    assert cb2(render.CB_SESSION_STOP, "e-1", "claude") in data
+    assert cb2(render.CB_SESSION_CLEAR, "e-1", "claude") in data
+    assert cb2(render.CB_SESSION_STOP, "e-1", "claude-2") in data
+    assert cb2(render.CB_SESSION_CLEAR, "e-1", "claude-2") in data
+    # Start-new + Refresh + Back
+    assert cb(render.CB_SESSION_START, "e-1") in data
+    assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh re-lists
+    assert cb(render.CB_ENV, "e-1") in data  # Back to the env detail
+
+
+def test_sessions_view_two_arg_callback_round_trips_hyphenated_name() -> None:  # TR-04
+    msg = render.sessions_view("e-1", [make_session("claude-2")])
+    data = _flat_data(msg)
+    assert "sess:e-1:claude-2" in data  # Stop callback_data is exactly the 2-arg shape
+    assert "sesc:e-1:claude-2" in data  # Clear callback_data
+    for d in data:
+        assert len(d.encode()) <= render.CALLBACK_DATA_MAX
+
+
+def test_sessions_view_empty_offers_start_and_back() -> None:  # TR-05
+    msg = render.sessions_view("e-1", [])
+    assert "no session" in msg.text.lower()
+    data = _flat_data(msg)
+    assert cb(render.CB_SESSION_START, "e-1") in data
+    assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh
+    assert cb(render.CB_ENV, "e-1") in data  # Back
+    # no per-session rows
+    assert not any(d.startswith(render.CB_SESSION_STOP + ":") for d in data)
+    assert not any(d.startswith(render.CB_SESSION_CLEAR + ":") for d in data)
+
+
+def test_session_stop_confirm_yes_and_cancel() -> None:  # TR-06
+    msg = render.session_stop_confirm("e-1", "claude")
+    assert "claude" in msg.text
+    data = _flat_data(msg)
+    assert "sessok:e-1:claude" in data  # confirmed Stop verb
+    assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list
+
+
+def test_session_clear_confirm_yes_and_cancel() -> None:  # TR-06
+    msg = render.session_clear_confirm("e-1", "claude")
+    assert "claude" in msg.text
+    data = _flat_data(msg)
+    assert "sescok:e-1:claude" in data  # confirmed Clear verb
+    assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list
 
 
 def test_capacity_shows_three_memory_numbers() -> None:

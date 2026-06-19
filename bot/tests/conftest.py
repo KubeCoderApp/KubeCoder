@@ -57,6 +57,9 @@ from kubecoder_contracts import (
     Problem,
     RepoItem,
     ScoredRepoItem,
+    SessionOpResult,
+    SessionState,
+    SessionView,
     Storage,
     TunnelStatus,
 )
@@ -301,6 +304,19 @@ def ready_env(env_id: str = "pvginkel-designassistant-a3efb1") -> Environment:
     )
 
 
+def make_session(
+    name: str = "claude",
+    *,
+    state: SessionState = SessionState.running,
+    cwd: str = "DesignAssistant",
+    last_activity_at: datetime = _DATE,
+    summary: str | None = None,
+) -> SessionView:
+    return SessionView(
+        name=name, state=state, cwd=cwd, last_activity_at=last_activity_at, summary=summary
+    )
+
+
 def event(type_: EventType, env: Environment) -> EventEnvelope:
     return EventEnvelope(
         id=f"evt-{env.env_id}-{type_.value}",
@@ -357,6 +373,8 @@ class FakeController:
         self.by_id: dict[str, Environment] = {}
         self.create_result: Environment | None = None
         self.tunnel: TunnelStatus | None = None
+        self.sessions: list[SessionView] = []
+        self.session_op: SessionOpResult | None = None
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
         self.raise_on: dict[str, ControllerError] = {}
@@ -426,6 +444,31 @@ class FakeController:
 
     async def stop_tunnel(self, env_id: str) -> None:
         self.calls.append(("stop_tunnel", env_id))
+
+    async def list_sessions(self, env_id: str) -> list[SessionView]:
+        self.calls.append(("list_sessions", env_id))
+        if "list_sessions" in self.raise_on:
+            raise self.raise_on["list_sessions"]
+        return list(self.sessions)
+
+    async def start_session(self, env_id: str) -> SessionOpResult:
+        self.calls.append(("start_session", env_id))
+        if "start_session" in self.raise_on:
+            raise self.raise_on["start_session"]
+        assert self.session_op is not None
+        return self.session_op
+
+    async def stop_session(self, env_id: str, name: str) -> None:
+        self.calls.append(("stop_session", env_id, name))
+        if "stop_session" in self.raise_on:
+            raise self.raise_on["stop_session"]
+
+    async def clear_session(self, env_id: str, name: str) -> SessionOpResult:
+        self.calls.append(("clear_session", env_id, name))
+        if "clear_session" in self.raise_on:
+            raise self.raise_on["clear_session"]
+        assert self.session_op is not None
+        return self.session_op
 
     async def capacity(self) -> Any:
         self._guard("capacity")

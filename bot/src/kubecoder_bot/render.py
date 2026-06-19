@@ -23,6 +23,7 @@ from kubecoder_contracts import (
     EnvStatus,
     Problem,
     RepoItem,
+    SessionView,
     TunnelState,
     TunnelStatus,
 )
@@ -42,11 +43,26 @@ CB_DELETE_OK = "delok"  # delok:<envId> — confirmed delete
 CB_TUNNEL = "tnl"  # tnl:<envId> — start/show tunnel
 CB_TUNNEL_CHECK = "tnlck"  # tnlck:<envId> — re-poll tunnel status
 CB_TUNNEL_STOP = "tnls"  # tnls:<envId> — stop tunnel
+CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list
+CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (direct)
+CB_SESSION_STOP = "sess"  # sess:<envId>:<name> — ask to confirm stop
+CB_SESSION_STOP_OK = "sessok"  # sessok:<envId>:<name> — confirmed stop
+CB_SESSION_CLEAR = "sesc"  # sesc:<envId>:<name> — ask to confirm clear
+CB_SESSION_CLEAR_OK = "sescok"  # sescok:<envId>:<name> — confirmed clear
 CB_NOP = "nop"
 
 
 def cb(verb: str, arg: str = "") -> str:
     return f"{verb}:{arg}" if arg else verb
+
+
+def cb2(verb: str, env_id: str, name: str) -> str:
+    """A two-argument callback_data: ``<verb>:<envId>:<name>``. The second colon-joined pair
+    rides inside the existing ``<verb>:<arg>`` shape — the dispatcher's first ``partition(":")``
+    still peels off the verb, and the remaining ``arg`` partitions again on the next colon.
+    Neither an env_id (``[a-z0-9-]``) nor a session name (``claude`` / ``claude-N``) contains a
+    colon, so the split round-trips unambiguously and stays under ``CALLBACK_DATA_MAX``."""
+    return f"{verb}:{env_id}:{name}"
 
 
 def button(text: str, data: str) -> InlineKeyboardButton:
@@ -165,8 +181,9 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     if env.status == EnvStatus.running:
         return [
-            [button("🔌 Tunnel", cb(CB_TUNNEL, eid)), button("⏸️ Stop", cb(CB_STOP, eid))],
-            [button("🗑️ Delete", cb(CB_DELETE, eid)), _BACK],
+            [button("🔌 Tunnel", cb(CB_TUNNEL, eid)), button("💬 Sessions", cb(CB_SESSIONS, eid))],
+            [button("⏸️ Stop", cb(CB_STOP, eid)), button("🗑️ Delete", cb(CB_DELETE, eid))],
+            [_BACK],
         ]
     if env.status == EnvStatus.stopped:
         return [
@@ -254,6 +271,67 @@ def tunnel_message(env_id: str, status: TunnelStatus) -> RenderedMessage:
         "🔌 Tunnel inactive.",
         [[button("🔌 Start tunnel", cb(CB_TUNNEL, env_id)), back]],
     )
+
+
+# --- sessions ---------------------------------------------------------------------------
+
+
+def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
+    """The Sessions list for a running env — one block per session + per-session Stop/Clear,
+    plus Start-new / Refresh / Back. Mirrors ``tunnel_message``: edited in place off the
+    env-detail message. ``summary`` is never rendered (the controller strips it). Operator data
+    (names / cwd) is HTML-escaped in the body; button labels carry the raw name (Telegram button
+    text is plain, not parse_mode=HTML)."""
+    back = button("⬅️ Back", cb(CB_ENV, env_id))
+    start_new = button("➕ Start new", cb(CB_SESSION_START, env_id))
+    refresh = button("🔄 Refresh", cb(CB_SESSIONS, env_id))
+    if not sessions:
+        return RenderedMessage(
+            "💬 <b>No sessions</b>\nNo sessions yet — start one below.",
+            [[start_new, refresh], [back]],
+        )
+    lines = [f"💬 <b>Sessions</b> ({len(sessions)})"]
+    rows: list[list[InlineKeyboardButton]] = []
+    for s in sessions:
+        lines.append(f"• <b>{esc(s.name)}</b> — {esc(s.state.value)}")
+        lines.append(f"<code>{esc(s.cwd)}</code> · {esc(s.last_activity_at.isoformat())}")
+        rows.append(
+            [
+                button(f"⏹️ Stop {s.name}", cb2(CB_SESSION_STOP, env_id, s.name)),
+                button(f"🧹 Clear {s.name}", cb2(CB_SESSION_CLEAR, env_id, s.name)),
+            ]
+        )
+    rows.append([start_new, refresh])
+    rows.append([back])
+    return RenderedMessage("\n".join(lines), rows)
+
+
+def session_stop_confirm(env_id: str, name: str) -> RenderedMessage:
+    text = (
+        f"Stop session <b>{esc(name)}</b>?\n"
+        "This removes the session and its slot; it won't be restored."
+    )
+    buttons = [
+        [
+            button("✅ Yes, stop", cb2(CB_SESSION_STOP_OK, env_id, name)),
+            button("⬅️ Cancel", cb(CB_SESSIONS, env_id)),
+        ]
+    ]
+    return RenderedMessage(text, buttons)
+
+
+def session_clear_confirm(env_id: str, name: str) -> RenderedMessage:
+    text = (
+        f"Clear session <b>{esc(name)}</b>?\n"
+        "This abandons the conversation and starts a fresh one with a new id."
+    )
+    buttons = [
+        [
+            button("✅ Yes, clear", cb2(CB_SESSION_CLEAR_OK, env_id, name)),
+            button("⬅️ Cancel", cb(CB_SESSIONS, env_id)),
+        ]
+    ]
+    return RenderedMessage(text, buttons)
 
 
 # --- capacity ---------------------------------------------------------------------------

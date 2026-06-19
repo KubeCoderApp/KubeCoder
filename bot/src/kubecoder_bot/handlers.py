@@ -249,6 +249,24 @@ async def _dispatch_callback(
         await _tunnel(context, chat_id, message_id, arg, start=False)
     elif verb == render.CB_TUNNEL_STOP:
         await _tunnel_stop(context, chat_id, message_id, arg)
+    elif verb == render.CB_SESSIONS:
+        await _sessions(context, chat_id, message_id, arg)
+    elif verb == render.CB_SESSION_START:
+        await _session_start(context, chat_id, message_id, arg)
+    elif verb == render.CB_SESSION_STOP:  # confirm only — no controller call (the CB_DELETE shape)
+        env_id, _, name = arg.partition(":")
+        confirm = render.session_stop_confirm(env_id, name)
+        await send_or_edit(context.bot, chat_id, confirm, message_id)
+    elif verb == render.CB_SESSION_STOP_OK:
+        env_id, _, name = arg.partition(":")
+        await _session_stop(context, chat_id, message_id, env_id, name)
+    elif verb == render.CB_SESSION_CLEAR:  # confirm only — no controller call
+        env_id, _, name = arg.partition(":")
+        confirm = render.session_clear_confirm(env_id, name)
+        await send_or_edit(context.bot, chat_id, confirm, message_id)
+    elif verb == render.CB_SESSION_CLEAR_OK:
+        env_id, _, name = arg.partition(":")
+        await _session_clear(context, chat_id, message_id, env_id, name)
     # render.CB_NOP / render.CB_REPO / unknown verbs: nothing to do (already acked).
 
 
@@ -326,6 +344,41 @@ async def _tunnel_stop(
     env = await controller.get_environment(env_id)
     _state(context).track_message(env_id, chat_id, message_id)
     await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+
+
+# --- sessions ---------------------------------------------------------------------------
+
+
+async def _sessions(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
+) -> None:
+    """Open / refresh the Sessions list, and the re-render after every op. Mirrors ``_tunnel``:
+    a transient edit-in-place sub-view off the (already-tracked) env-detail message."""
+    sessions = await _controller(context).list_sessions(env_id)
+    await send_or_edit(context.bot, chat_id, render.sessions_view(env_id, sessions), message_id)
+
+
+async def _session_start(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
+) -> None:
+    """Start a new session directly (no confirm — a non-destructive append), then re-fetch +
+    re-render the list so the new session appears (the op result alone can't render it)."""
+    await _controller(context).start_session(env_id)
+    await _sessions(context, chat_id, message_id, env_id)
+
+
+async def _session_stop(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, name: str
+) -> None:
+    await _controller(context).stop_session(env_id, name)
+    await _sessions(context, chat_id, message_id, env_id)
+
+
+async def _session_clear(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, name: str
+) -> None:
+    await _controller(context).clear_session(env_id, name)
+    await _sessions(context, chat_id, message_id, env_id)
 
 
 # --- capacity ---------------------------------------------------------------------------

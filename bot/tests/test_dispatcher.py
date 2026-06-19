@@ -9,8 +9,15 @@ state all run for real; only the network transport is stubbed.
 from __future__ import annotations
 
 from kubecoder_bot import render
-from kubecoder_bot.render import cb
-from kubecoder_contracts import EnvStatus, EventType, TunnelState, TunnelStatus
+from kubecoder_bot.render import cb, cb2
+from kubecoder_contracts import (
+    EnvStatus,
+    EventType,
+    SessionOpResult,
+    SessionState,
+    TunnelState,
+    TunnelStatus,
+)
 
 from .conftest import (
     CHAT_ID,
@@ -20,6 +27,7 @@ from .conftest import (
     drive,
     event,
     make_env,
+    make_session,
     make_settings,
     ready_env,
     repo_item,
@@ -291,6 +299,154 @@ def test_tunnel_not_running_renders_refusal(controller) -> None:
     async def body(d) -> None:
         await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
         assert "not running" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+# --- sessions ---------------------------------------------------------------------------
+
+
+def _op(name: str = "claude-2", state: SessionState = SessionState.running) -> SessionOpResult:
+    return SessionOpResult(name=name, state=state, session_id="sid")
+
+
+def test_open_sessions_lists(controller) -> None:  # TD-01
+    controller.sessions = [
+        make_session("claude", state=SessionState.running),
+        make_session("claude-2", state=SessionState.stopped),
+    ]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        assert ("list_sessions", "e-1") in controller.calls
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # edited in place
+        text = d.rec.last_text()
+        assert "claude" in text and "claude-2" in text
+        data = d.rec.last_callback_data()
+        assert cb(render.CB_SESSION_START, "e-1") in data
+        assert cb2(render.CB_SESSION_STOP, "e-1", "claude") in data
+        assert cb2(render.CB_SESSION_CLEAR, "e-1", "claude") in data
+        assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh
+        assert cb(render.CB_ENV, "e-1") in data  # Back
+
+    drive(controller, body)
+
+
+def test_start_new_is_direct_then_relists(controller) -> None:  # TD-02
+    controller.session_op = _op()
+    controller.sessions = [make_session("claude")]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
+        # start runs immediately (no confirm) then re-lists
+        verbs = [c for c in controller.calls if c[0] in ("start_session", "list_sessions")]
+        assert verbs == [("start_session", "e-1"), ("list_sessions", "e-1")]
+
+    drive(controller, body)
+
+
+def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD-04
+    controller.sessions = [make_session("claude")]
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_SESSION_STOP, "e-1", "claude"), message_id=80)
+        # the confirm is shown; nothing called yet
+        data = d.rec.last_callback_data()
+        assert cb2(render.CB_SESSION_STOP_OK, "e-1", "claude") in data  # Yes
+        assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel
+        assert not any(c[0] == "stop_session" for c in controller.calls)
+
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, "e-1", "claude"), message_id=80)
+        ops = [c for c in controller.calls if c[0] in ("stop_session", "list_sessions")]
+        assert ops == [("stop_session", "e-1", "claude"), ("list_sessions", "e-1")]
+
+    drive(controller, body)
+
+
+def test_clear_confirm_then_yes_round_trips_hyphenated_name(controller) -> None:  # TD-05
+    controller.session_op = _op("claude-2")
+    controller.sessions = [make_session("claude-2")]
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_SESSION_CLEAR, "e-1", "claude-2"), message_id=80)
+        data = d.rec.last_callback_data()
+        assert cb2(render.CB_SESSION_CLEAR_OK, "e-1", "claude-2") in data
+        assert not any(c[0] == "clear_session" for c in controller.calls)
+
+        await d.tap(cb2(render.CB_SESSION_CLEAR_OK, "e-1", "claude-2"), message_id=80)
+        ops = [c for c in controller.calls if c[0] in ("clear_session", "list_sessions")]
+        assert ops == [("clear_session", "e-1", "claude-2"), ("list_sessions", "e-1")]
+
+    drive(controller, body)
+
+
+def test_cancel_on_confirm_makes_no_op_call_and_relists(controller) -> None:  # TD-06
+    controller.sessions = [make_session("claude")]
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_SESSION_STOP, "e-1", "claude"), message_id=80)  # confirm shown
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # Cancel → re-list
+        assert not any(c[0] == "stop_session" for c in controller.calls)
+        assert ("list_sessions", "e-1") in controller.calls
+        # the Sessions view is shown again (Start-new present)
+        assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_session_refusal_renders_inline(controller) -> None:  # TD-07
+    from kubecoder_bot.controller_client import ControllerError
+    from kubecoder_contracts import Problem
+
+    controller.raise_on["list_sessions"] = ControllerError(
+        409, Problem(type="conflict", title="env is not running", status=409)
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        assert "not running" in d.rec.last_text()  # inline refusal; no crash
+
+    drive(controller, body)
+
+
+def test_session_op_refusal_renders_inline(controller) -> None:  # TD-07 (op path)
+    from kubecoder_bot.controller_client import ControllerError
+    from kubecoder_contracts import Problem
+
+    controller.raise_on["start_session"] = ControllerError(
+        502, Problem(type="worker-unreachable", title="worker unreachable", status=502)
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
+        assert "worker unreachable" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_not_running_env_offers_no_sessions_entry(controller) -> None:  # TD-08
+    env = make_env("e-1", status=EnvStatus.stopped)
+    controller.by_id = {"e-1": env}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        data = d.rec.last_callback_data()
+        ses = render.CB_SESSIONS
+        assert not any(x == ses or x.startswith(ses + ":") for x in data)
+
+    drive(controller, body)
+
+
+def test_open_sessions_empty_list_renders_without_error(controller) -> None:  # TD-09
+    controller.sessions = []
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)
+        assert ("list_sessions", "e-1") in controller.calls
+        data = d.rec.last_callback_data()
+        assert cb(render.CB_SESSION_START, "e-1") in data
+        assert cb(render.CB_ENV, "e-1") in data
+        assert "no session" in d.rec.last_text().lower()
 
     drive(controller, body)
 

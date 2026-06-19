@@ -23,6 +23,9 @@ from kubecoder_contracts import (
     Problem,
     RepoItem,
     ScoredRepoItem,
+    SessionListResponse,
+    SessionOpResult,
+    SessionView,
     TunnelStatus,
 )
 
@@ -124,6 +127,23 @@ class ControllerClient:
 
     async def stop_tunnel(self, env_id: str) -> None:
         await self._request("DELETE", f"/environments/{env_id}/tunnel")
+
+    # --- sessions ----------------------------------------------------------------------
+
+    async def list_sessions(self, env_id: str) -> list[SessionView]:
+        resp = await self._request("GET", f"/environments/{env_id}/sessions")
+        return SessionListResponse.model_validate(resp.json()).sessions
+
+    async def start_session(self, env_id: str) -> SessionOpResult:
+        resp = await self._request("POST", f"/environments/{env_id}/sessions")
+        return SessionOpResult.model_validate(resp.json())
+
+    async def stop_session(self, env_id: str, name: str) -> None:
+        await self._request("DELETE", f"/environments/{env_id}/sessions/{name}")
+
+    async def clear_session(self, env_id: str, name: str) -> SessionOpResult:
+        resp = await self._request("POST", f"/environments/{env_id}/sessions/{name}/clear")
+        return SessionOpResult.model_validate(resp.json())
 
     # --- repos -------------------------------------------------------------------------
 
