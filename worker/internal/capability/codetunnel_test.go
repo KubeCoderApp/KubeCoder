@@ -117,15 +117,33 @@ func TestTunnelNameVerbatim(t *testing.T) {
 }
 
 // fakeProc is a tunnelProc that reports a fixed alive state and never spawns anything.
+// An optional stdout models the spawned process's output stream; when unset, Stdout()
+// returns an instantly-EOF reader (the no-reader tests never start a reader goroutine).
 type fakeProc struct {
-	alive bool
+	alive  bool
+	stdout io.Reader
 }
 
-func (p *fakeProc) Stdout() io.Reader         { return strings.NewReader("") }
+func (p *fakeProc) Stdout() io.Reader {
+	if p.stdout != nil {
+		return p.stdout
+	}
+	return strings.NewReader("")
+}
 func (p *fakeProc) Running() bool             { return p.alive }
 func (p *fakeProc) Terminate() error          { return nil }
 func (p *fakeProc) Kill() error               { return nil }
 func (p *fakeProc) Wait(_ time.Duration) bool { return true }
+
+// blockingStdout returns a reader that blocks (no data, no EOF) for the life of the test,
+// modelling the real long-lived `code tunnel` whose stdout stays open during the settle
+// window. The write end is closed at test end so the reader goroutine exits without leaking.
+func blockingStdout(t *testing.T) io.Reader {
+	t.Helper()
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { _ = pw.Close() })
+	return pr
+}
 
 // fakeTunnelClock advances monotonic on sleep instead of waiting. An optional onSleep hook
 // fires on each sleep so tests can surface state mid-window deterministically.
@@ -177,7 +195,7 @@ func TestStartSettleLoopBreaksEarlyOnSurfacedState(t *testing.T) {
 		}}
 	}
 	tunnel.spawn = func(string, []string) (tunnelProc, error) {
-		return &fakeProc{alive: true}, nil
+		return &fakeProc{alive: true, stdout: blockingStdout(t)}, nil
 	}
 
 	st := tunnel.Start()
@@ -194,7 +212,7 @@ func TestStartSettleLoopReturnsStartingAfterWindow(t *testing.T) {
 	secondSpawn := 0
 	tunnel.spawn = func(string, []string) (tunnelProc, error) {
 		secondSpawn++
-		return &fakeProc{alive: true}, nil
+		return &fakeProc{alive: true, stdout: blockingStdout(t)}, nil
 	}
 
 	st := tunnel.Start()
