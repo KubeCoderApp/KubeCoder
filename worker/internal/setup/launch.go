@@ -64,7 +64,6 @@ func (l *Launcher) TmuxAlive(name string) bool { return l.tmuxAlive(name) }
 
 func (l *Launcher) launchTmux(name, sessionID string) error {
 	env := withHomeOverride(os.Environ(), l.cfg.Home)
-	env = append(env, session.EnvVarSessionName+"="+name)
 	return l.run.Run(wexec.Spec{Args: BuildClaudeCommand(l.cfg, name, sessionID), Env: env})
 }
 

@@ -164,6 +164,24 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 	}
 }
 
+// TestBuildClaudeCommandExportsSessionName is the WK-02 regression: a non-boot session's name
+// must be carried into its own tmux session by the constructed command (the inner bash -lc
+// export), not just as the `-s <name>` tmux session name. The tmux server captures the boot
+// session's process env as its global env and discards the launcher's per-session value for
+// every later client session, so the name must reach the session through the command itself.
+// This fails against the pre-fix code (which only set `-s claude-2` and never exported the name
+// in the inner command).
+func TestBuildClaudeCommandExportsSessionName(t *testing.T) { // WK-02
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+
+	cmd := BuildClaudeCommand(cfg, "claude-2", "")
+	inner := cmd[len(cmd)-1]
+	want := "export " + session.EnvVarSessionName + "=" + shellQuote("claude-2")
+	if !strings.Contains(inner, want) {
+		t.Errorf("inner command must export the per-session name (%q): %q", want, inner)
+	}
+}
+
 // --- launch lifecycle with fake seams ---
 
 type captureRunner struct{ calls []wexec.Spec }
@@ -201,8 +219,12 @@ func TestLaunchSessionInjectsName(t *testing.T) { // FM-05 env injection
 	if spec.Args[4] != "claude-2" {
 		t.Errorf("tmux session name = %q, want claude-2", spec.Args[4])
 	}
-	if !hasEnv(spec.Env, session.EnvVarSessionName+"=claude-2") {
-		t.Errorf("launch env missing %s=claude-2: %v", session.EnvVarSessionName, spec.Env)
+	// The per-session name reaches the new tmux session through the constructed command
+	// itself (the inner bash -lc export), not the launcher's process env — the latter is
+	// discarded by the tmux server for non-boot sessions (the live LV-01 bug).
+	inner := spec.Args[len(spec.Args)-1]
+	if !strings.Contains(inner, "export "+session.EnvVarSessionName+"=claude-2") {
+		t.Errorf("launch command missing per-session export %s=claude-2: %q", session.EnvVarSessionName, inner)
 	}
 	if !hasEnv(spec.Env, "HOME=/tmp/home-xyz") {
 		t.Errorf("launch env missing HOME override: %v", spec.Env)

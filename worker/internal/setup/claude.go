@@ -166,13 +166,15 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 }
 
 // BuildClaudeCommand builds the tmux command that launches (or resumes) the named Claude
-// session in cwd. The session name is both the tmux session name and the value the worker
-// injects as $KUBECODER_SESSION_NAME so the hook keys its marker by it.
+// session in cwd. The session name is both the tmux session name and the value the inner
+// command exports as $KUBECODER_SESSION_NAME, so each session's hook keys its marker by its
+// own name regardless of the tmux server's global environment.
 func BuildClaudeCommand(cfg *config.Config, name, sessionID string) []string {
 	claude := "claude --dangerously-skip-permissions"
 	if sessionID != "" {
 		claude = fmt.Sprintf("claude --resume %s --dangerously-skip-permissions", shellQuote(sessionID))
 	}
-	inner := fmt.Sprintf("cd %s && exec %s", shellQuote(cfg.LaunchCwd()), claude)
+	inner := fmt.Sprintf("export %s=%s && cd %s && exec %s",
+		session.EnvVarSessionName, shellQuote(name), shellQuote(cfg.LaunchCwd()), claude)
 	return []string{"tmux", "new-session", "-d", "-s", name, "bash", "-lc", inner}
 }
