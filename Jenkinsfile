@@ -52,14 +52,18 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         // Build + test the whole Go worker module (not just the generated contracts package):
         // the worker is now a native static Go binary, so CI must format-check, build, vet and
         // test every package under worker/ before the image is built. gofmt -l lists offending
-        // files → it must be empty.
+        // files → it must be empty. GOFLAGS=-buildvcs=false disables Go's VCS stamping: the
+        // workspace is owned by a different uid than the build user, so git refuses (dubious
+        // ownership) and `go build` of the cmd/worker main package would otherwise fail.
         stage('Build + test kubecoder-worker (Go)') {
-            container('golang') {
-                dir('worker') {
-                    sh 'test -z "$(gofmt -l .)"'
-                    sh 'go build ./...'
-                    sh 'go vet ./...'
-                    sh 'go test ./...'
+            withEnv(['GOFLAGS=-buildvcs=false']) {
+                container('golang') {
+                    dir('worker') {
+                        sh 'test -z "$(gofmt -l .)"'
+                        sh 'go build ./...'
+                        sh 'go vet ./...'
+                        sh 'go test ./...'
+                    }
                 }
             }
         }
