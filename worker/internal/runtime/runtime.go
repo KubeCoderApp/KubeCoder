@@ -33,8 +33,16 @@ type CodeTunnel interface {
 // session's identity; Clear on an unknown name returns the unknown-session sentinel
 // (session.IsUnknownSession) which the server maps to 404; a non-surviving launch returns a
 // plain error the server maps to 500.
+//
+// ListLocal + Get are the summary-enriched read paths the localhost sub-path (server.NewLocal)
+// reaches. They are a DELIBERATE single-interface widening (split 2): rather than a second
+// narrow localhost-only interface, the one Sessions interface carries them and the surface-③
+// server.New simply NEVER calls them — so the surface-③ "summary-absent" boundary is preserved
+// by server.New not calling them, not by interface segregation.
 type Sessions interface {
 	List() contracts.SessionListResponse
+	ListLocal() contracts.SessionListResponse
+	Get(name string) (contracts.SessionView, error)
 	Start() (contracts.SessionOpResult, error)
 	Stop(name string) error
 	Clear(name string) (contracts.SessionOpResult, error)

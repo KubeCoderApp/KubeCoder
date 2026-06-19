@@ -36,6 +36,11 @@ func defaultOpts() internaltest.SettingsOpts {
 // readyRuntimeWith builds a ready runtime with the given Sessions fake.
 func readyRuntimeWith(opts internaltest.SettingsOpts, sessions runtime.Sessions) *runtime.Runtime {
 	rt := internaltest.MakeRuntimeWith(opts, sessions)
+	return readyWith(rt)
+}
+
+// readyWith makes an already-built runtime ready (no setup steps -> immediately ready).
+func readyWith(rt *runtime.Runtime) *runtime.Runtime {
 	state := setupstate.New(nil)
 	setupstate.RunSetup(nil, state)
 	rt.SetupState = state

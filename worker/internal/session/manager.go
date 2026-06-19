@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -47,6 +48,10 @@ type Manager struct {
 	// now supplies a freshly-created entry's seeded lastActivityAt so the registry FILE and
 	// the live SessionView never carry the 0001-01-01 zero instant; overridable in tests.
 	now func() time.Time
+	// summarizer derives the best-effort /resume-style hint for the summary-enriched localhost
+	// view paths (ListLocal/Get) ONLY; the surface-③ List never calls it (so the pod-IP list
+	// stays summary-absent). Overridable in tests so they never read a real transcript.
+	summarizer summarizer
 
 	mu sync.Mutex
 }
@@ -54,10 +59,11 @@ type Manager struct {
 // NewManager builds a Manager wired to the launch primitive and production seams.
 func NewManager(cfg *config.Config, l launcher) *Manager {
 	return &Manager{
-		cfg:      cfg,
-		launcher: l,
-		kill:     killTmuxSession,
-		now:      time.Now,
+		cfg:        cfg,
+		launcher:   l,
+		kill:       killTmuxSession,
+		now:        time.Now,
+		summarizer: newTranscriptSummarizer(cfg),
 	}
 }
 
@@ -267,8 +273,9 @@ func (m *Manager) upsert(state *contracts.RuntimeState, entry contracts.SessionE
 
 // List returns the registry reconciled against live tmux: each SessionView's state is derived
 // purely from tmux liveness (alive => running, dead => stopped); the persisted was-running is
-// NEVER surfaced. summary is left absent (split-2 localhost-only). An empty registry yields an
-// empty (non-nil) slice so the JSON is { "sessions": [] }.
+// NEVER surfaced. summary is left absent (split-2 localhost-only) — List never calls the
+// summarizer, so the surface-③ pod-IP list stays summary-absent (no regression). An empty
+// registry yields an empty (non-nil) slice so the JSON is { "sessions": [] }.
 func (m *Manager) List() contracts.SessionListResponse {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -276,18 +283,71 @@ func (m *Manager) List() contracts.SessionListResponse {
 	state := m.read()
 	views := make([]contracts.SessionView, 0, len(state.Sessions))
 	for _, s := range state.Sessions {
-		liveState := contracts.SessionStateStopped
-		if m.launcher.TmuxAlive(s.Name) {
-			liveState = contracts.SessionStateRunning
-		}
-		views = append(views, contracts.SessionView{
-			Name:           s.Name,
-			State:          liveState,
-			Cwd:            s.Cwd,
-			LastActivityAt: s.LastActivityAt,
-		})
+		views = append(views, m.liveView(s))
 	}
 	return contracts.SessionListResponse{Sessions: views}
+}
+
+// liveView derives the live SessionView for an entry exactly as List does: state from tmux
+// liveness (alive => running, dead => stopped), was-running never surfaced, summary absent.
+// Caller must hold the mutex.
+func (m *Manager) liveView(s contracts.SessionEntry) contracts.SessionView {
+	state := contracts.SessionStateStopped
+	if m.launcher.TmuxAlive(s.Name) {
+		state = contracts.SessionStateRunning
+	}
+	return contracts.SessionView{
+		Name:           s.Name,
+		State:          state,
+		Cwd:            s.Cwd,
+		LastActivityAt: s.LastActivityAt,
+	}
+}
+
+// summaryView is liveView plus the best-effort summarizer hint folded onto Summary. It is the
+// only difference between the localhost view paths and the surface-③ List. The summarizer is a
+// local file read (no new lock, no network); a miss leaves Summary nil. Caller must hold the
+// mutex.
+func (m *Manager) summaryView(s contracts.SessionEntry) contracts.SessionView {
+	view := m.liveView(s)
+	view.Summary = m.summarizer.Summarize(s.Name, s.SessionId, s.Cwd)
+	return view
+}
+
+// ListLocal is the summary-enriched list for the localhost sub-path: the same tmux-liveness
+// derivation as List, plus the best-effort summarizer hint per entry, ordered MOST-RECENTLY-
+// ACTIVE FIRST (so the picker renders its hints in picker order from one call). Ties are broken
+// stably by name. It runs under the same mutex as List; the surface-③ List is unchanged.
+func (m *Manager) ListLocal() contracts.SessionListResponse {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	entries := make([]contracts.SessionEntry, len(state.Sessions))
+	copy(entries, state.Sessions)
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].LastActivityAt.After(entries[j].LastActivityAt)
+	})
+	views := make([]contracts.SessionView, 0, len(entries))
+	for _, s := range entries {
+		views = append(views, m.summaryView(s))
+	}
+	return contracts.SessionListResponse{Sessions: views}
+}
+
+// Get returns the single summary-enriched SessionView for the named session (the localhost
+// connect-info path), or ErrUnknownSession when no entry has that name. It runs under the same
+// mutex as List.
+func (m *Manager) Get(name string) (contracts.SessionView, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	idx := findIndex(state, name)
+	if idx < 0 {
+		return contracts.SessionView{}, ErrUnknownSession
+	}
+	return m.summaryView(state.Sessions[idx]), nil
 }
 
 // --- status machine: SIGTERM flip + monitor ---

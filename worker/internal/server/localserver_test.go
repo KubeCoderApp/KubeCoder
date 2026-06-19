@@ -1,0 +1,194 @@
+package server_test
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/pvginkel/KubeCoder/worker/internal/server"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
+)
+
+func strptr(s string) *string { return &s }
+
+// localHandler builds the localhost handler (server.NewLocal) over a runtime with the given
+// Sessions fake. No token is ever configured/sent — the localhost surface is unauthenticated.
+func localHandler(sessions *internaltest.FakeSessions) http.Handler {
+	return server.NewLocal(internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, sessions))
+}
+
+// TS-01-01: GET /local/sessions -> 200 + SessionListResponse; present summary surfaces, nil
+// summary is absent (omitempty); state is a live state; no Authorization header.
+func TestLocalListSummaryPresentAndAbsent(t *testing.T) {
+	now := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	fake := &internaltest.FakeSessions{ListLocalReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "claude-2", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: now, Summary: strptr("recent work")},
+		{Name: "claude", State: contracts.SessionStateStopped, Cwd: "proj", LastActivityAt: now},
+	}}}
+	rec := do(t, localHandler(fake), "GET", "/local/sessions", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp contracts.SessionListResponse
+	decode(t, rec, &resp)
+	if len(resp.Sessions) != 2 {
+		t.Fatalf("len = %d, want 2", len(resp.Sessions))
+	}
+	if resp.Sessions[0].Summary == nil || *resp.Sessions[0].Summary != "recent work" {
+		t.Errorf("first summary = %v, want \"recent work\"", resp.Sessions[0].Summary)
+	}
+	if resp.Sessions[1].Summary != nil {
+		t.Errorf("second summary = %q, want absent", *resp.Sessions[1].Summary)
+	}
+	// The raw JSON must omit the nil summary (omitempty) and never carry was-running.
+	body := rec.Body.String()
+	if strings.Contains(body, "was-running") {
+		t.Errorf("body leaks was-running: %s", body)
+	}
+	for _, v := range resp.Sessions {
+		if v.State != contracts.SessionStateRunning && v.State != contracts.SessionStateStopped {
+			t.Errorf("%s state %q is not a live state", v.Name, v.State)
+		}
+	}
+}
+
+// TS-01-02: empty list -> an empty session list (the omitempty contract projection serialises
+// the empty slice compactly; it decodes to zero sessions — D067 parse-compatibility, not
+// byte-identity, mirroring the surface-③ empty-list assertion).
+func TestLocalListEmpty(t *testing.T) {
+	fake := &internaltest.FakeSessions{ListLocalReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{}}}
+	rec := do(t, localHandler(fake), "GET", "/local/sessions", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp contracts.SessionListResponse
+	decode(t, rec, &resp)
+	if len(resp.Sessions) != 0 {
+		t.Fatalf("sessions = %d, want 0", len(resp.Sessions))
+	}
+}
+
+// TS-01-03: POST /local/sessions -> 200 + SessionOpResult, no token.
+func TestLocalStart(t *testing.T) {
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{
+		Name: "claude", SessionId: "new-id", State: contracts.SessionStateRunning,
+	}}
+	rec := do(t, localHandler(fake), "POST", "/local/sessions", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var op contracts.SessionOpResult
+	decode(t, rec, &op)
+	if op.Name != "claude" || op.SessionId != "new-id" || op.State != contracts.SessionStateRunning {
+		t.Errorf("op = %+v, want claude/new-id/running", op)
+	}
+}
+
+// TS-01-04: POST /local/sessions non-survival -> 500 internal problem+json.
+func TestLocalStartNonSurvival500(t *testing.T) {
+	fake := &internaltest.FakeSessions{StartErr: fmt.Errorf("did not survive")}
+	rec := do(t, localHandler(fake), "POST", "/local/sessions", "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("content-type = %q, want problem+json", ct)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != "internal" {
+		t.Errorf("problem type = %q, want internal", prob.Type)
+	}
+}
+
+// TS-01-05: GET /local/sessions/{name} -> 200 + a single summary-enriched SessionView, no token.
+func TestLocalGet(t *testing.T) {
+	now := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	fake := &internaltest.FakeSessions{GetView: contracts.SessionView{
+		Name: "claude", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: now, Summary: strptr("connect hint"),
+	}}
+	rec := do(t, localHandler(fake), "GET", "/local/sessions/claude", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var view contracts.SessionView
+	decode(t, rec, &view)
+	if view.Name != "claude" || view.Summary == nil || *view.Summary != "connect hint" {
+		t.Errorf("view = %+v, want claude with summary", view)
+	}
+}
+
+// TS-01-06: GET /local/sessions/{name} unknown -> 404 not-found problem+json.
+func TestLocalGetUnknown404(t *testing.T) {
+	fake := &internaltest.FakeSessions{GetErr: session.ErrUnknownSession}
+	rec := do(t, localHandler(fake), "GET", "/local/sessions/nope", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("content-type = %q, want problem+json", ct)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != "not-found" {
+		t.Errorf("problem type = %q, want not-found", prob.Type)
+	}
+}
+
+// TS-01-07: every /local/* route answers normally with NO Authorization header (no 401).
+func TestLocalRoutesUnauthenticated(t *testing.T) {
+	fake := &internaltest.FakeSessions{
+		ListLocalReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{}},
+		OpResult:        contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning},
+		GetView:         contracts.SessionView{Name: "claude", State: contracts.SessionStateRunning},
+	}
+	h := localHandler(fake)
+	for _, tc := range []struct{ method, path string }{
+		{"GET", "/local/sessions"},
+		{"POST", "/local/sessions"},
+		{"GET", "/local/sessions/claude"},
+	} {
+		rec := do(t, h, tc.method, tc.path, "") // no token
+		if rec.Code == http.StatusUnauthorized {
+			t.Errorf("%s %s = 401, want unauthenticated localhost surface", tc.method, tc.path)
+		}
+	}
+}
+
+// --- TS-02: the bind boundary (BND-02) — the routing/handler split the bind enforces. ---
+
+// TS-02-01: /local/sessions against the 0.0.0.0 surface-③ mux (server.New) is 404 — the
+// /local/* routes are NOT mounted there.
+func TestLocalRouteNotMountedOnSurface3(t *testing.T) {
+	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{ControlToken: authToken, HasToken: true}, &internaltest.FakeSessions{})
+	rt = readyWith(rt)
+	rec := do(t, server.New(rt), "GET", "/local/sessions", authToken)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("/local/sessions on surface-③ mux = %d, want 404 (not mounted)", rec.Code)
+	}
+}
+
+// TS-02-02: surface-③ /status against server.New with NO token is 401 — surface ③ still needs
+// a token (proving the boundary is the bind, not a path check).
+func TestSurface3StillRequiresToken(t *testing.T) {
+	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{ControlToken: authToken, HasToken: true}, &internaltest.FakeSessions{})
+	rt = readyWith(rt)
+	rec := do(t, server.New(rt), "GET", "/status", "") // no token
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("/status on surface-③ mux without a token = %d, want 401", rec.Code)
+	}
+}
+
+// TS-02-03: /local/sessions against the localhost mux (server.NewLocal) is 200 with NO token —
+// the localhost routes are mounted here and need no token.
+func TestLocalRouteServedNoToken(t *testing.T) {
+	fake := &internaltest.FakeSessions{ListLocalReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{}}}
+	rec := do(t, server.NewLocal(internaltest.MakeRuntimeWith(internaltest.SettingsOpts{ControlToken: authToken, HasToken: true}, fake)), "GET", "/local/sessions", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/local/sessions on localhost mux without a token = %d, want 200", rec.Code)
+	}
+}

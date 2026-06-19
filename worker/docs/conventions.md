@@ -75,6 +75,86 @@ fallback only: a zero `controlPort` in the contract falls back to the default, a
 stamps the real port via `KUBECODER_CONTROL_PORT`, which wins. The API is reached on the pod
 IP, in-cluster, and is **not** in the env LB Service.
 
+## The localhost sub-path (`127.0.0.1:44556`)
+
+Alongside surface ③ on the pod IP, the worker runs a **second `http.Server` bound to
+`127.0.0.1:44556` only** (`localclient.LocalAddr`, adjacent to the control port `44555`),
+serving the **unauthenticated** localhost sub-path via `server.NewLocal(rt)`:
+
+- `GET /local/sessions` → the **summary-enriched** session list (`rt.Sessions.ListLocal()`),
+  ordered most-recently-active first; each view may carry an optional `summary` the surface-③
+  list omits.
+- `POST /local/sessions` → start a fresh session (`rt.Sessions.Start()`); `500 internal` on a
+  non-surviving launch.
+- `GET /local/sessions/{name}` → connect-info for one session (`rt.Sessions.Get(name)`);
+  `404 not-found` problem+json for an unknown name.
+
+**The bind IS the security boundary (BND-02).** These routes carry **no** bearer token and are
+mounted **only** on the `127.0.0.1:44556` listener, which is unreachable on the pod IP — a plain
+in-pod `curl http://127.0.0.1:44556/local/sessions` works without a token. The `0.0.0.0`
+surface-③ mux (`server.New`) keeps `requireToken` on every protected route and **never** mounts
+a `/local/*` route, so a `/local/*` request against it is `404` (the boundary is the bind, not a
+path check; a test asserts both halves). This unauthenticated localhost surface is the
+deliberate, localhost-scoped exception to D043 (operator-approved).
+
+Both listeners share one `rt` (the manager mutex serializes every registry RMW). The localhost
+server joins the **same** SIGTERM/`bgCtx` graceful-shutdown sequence in `serveLoop` (`main.go`):
+it runs in its own goroutine on its own `serveErr2` channel, and a non-`ErrServerClosed` startup
+error from it is **fatal** — `serveLoop` returns it (the process exits non-zero), symmetric with
+the surface-③ `serveErr` arm, so a `127.0.0.1:44556` bind failure is observed at startup rather
+than silently swallowed (the localhost surface is not optional). On SIGTERM both servers are
+`Shutdown` in the same graceful step.
+
+The summary is **best-effort** behind an injectable `summarizer` seam (`internal/session`): the
+production impl reads the **tail** of the session's transcript at
+`<HOME>/.claude/projects/<encoded-cwd>/<sessionId>.jsonl` (D041), tolerating a partial/truncated
+final line (the `SessionStart` hook may be appending concurrently — an unparseable trailing line
+is skipped) and returning `nil` on any miss (empty id / no transcript / parse error). It is
+called only from `ListLocal`/`Get`; the surface-③ `List()` never calls it, so the pod-IP list
+stays summary-absent.
+
+## Worker-binary modes (the two VS Code tasks)
+
+The worker binary doubles as the two VS Code tasks via a subcommand on `os.Args[1]`
+(`dispatch` in `main.go`): `reconnect` → the unified picker, `start-session` → the direct
+start-and-attach; no/unknown subcommand → the serve path. Both modes are HTTP clients of the
+localhost sub-path (`internal/localclient`) that then `exec tmux attach` — short-lived
+foreground CLI processes, never part of the worker server's lifecycle, adding **no**
+worker→controller surface (BND-01).
+
+The decision logic lives in `internal/sessioncli` behind injectable seams (the localhost client,
+a key-reader, stdout/stderr, the tmux-attach exec, and a stdlib-only `isTTY()` detector — all
+faked in tests; raw key input is a stdlib ANSI-escape parser over `os.Stdin`, no
+`golang.org/x/term`). The **picker** rules:
+
+- Entries = the tracked sessions (name + a `/resume`-style hint) ordered most-recently-active
+  first; **`Start new session` is always the last entry**; the first entry is pre-selected.
+- Arrow keys move the selection; **Enter** activates it (a session → `tmux attach -t <name>`;
+  `Start new session` → `POST /local/sessions` then attach the returned name); **Esc** exits
+  without attaching (exit 0).
+- **No tracked sessions** → the list is exactly `["Exit", "Start new session"]` with `Exit`
+  pre-selected (a reflexive Enter closes doing nothing).
+- **No TTY** → print the list (name + hint) without attaching and exit non-zero (so the caller
+  can `tmux attach` by name itself).
+
+To smoke-test a mode locally without a real terminal, run the built binary with the subcommand
+against a worker serving the localhost surface; the no-TTY branch prints the list and exits
+non-zero.
+
+## VS Code task delivery
+
+The two tasks ship as **global user-level** VS Code-Server config: the worker writes
+`<HOME>/.vscode-server/data/User/tasks.json` during setup (the `write-vscode-tasks` step,
+between `render-claude-md` and `launch-claude`). `.vscode-server` lives in the **shared ZFS
+home** (it is not a per-pod overlay), so the tasks appear in every env automatically. The write
+**pre-creates** the dir and **merges** (mirroring the `settings.json` merge in `claude.go`):
+it upserts the two tasks by `label` (`"Reconnect Claude"` → `["reconnect"]`,
+`"Start a new session"` → `["start-session"]`, command `/opt/kubecoder-worker/worker`) so a
+re-run is idempotent and any operator task survives; a malformed/missing file reads as empty.
+A genuine write error fails the step → `/readyz` not ready. The task `presentation` keys that
+yield an interactive PTY inside a `code tunnel` task terminal are a best-effort guess to be
+confirmed under live-cluster validation (LV-02).
+
 ## The setup state machine
 
 `internal/setupstate` holds the gating machine: a `Step` is `{Name, Run func() error,

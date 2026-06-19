@@ -1,6 +1,11 @@
 // Command worker is the in-pod KubeCoder worker entrypoint: it loads the per-env input,
 // kicks off setup in the background, serves the control API on the private control port
-// (surface ③), and holds the pod open until SIGTERM/SIGINT.
+// (surface ③) plus the unauthenticated localhost sub-path (127.0.0.1:44556), and holds the
+// pod open until SIGTERM/SIGINT.
+//
+// It also serves as the two VS Code tasks: a `reconnect` / `start-session` subcommand (argv[1])
+// runs the matching sessioncli mode and exits its code; no/unknown subcommand runs the serve
+// path.
 package main
 
 import (
@@ -17,9 +22,11 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/capability"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/server"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
+	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/setup"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
 	"github.com/pvginkel/KubeCoder/worker/internal/status"
@@ -29,12 +36,45 @@ import (
 // ample for the sub-second registry persist plus draining in-flight requests.
 const shutdownTimeout = 10 * time.Second
 
+// mode is the worker's invocation mode, classified from argv by dispatch.
+type mode int
+
+const (
+	modeServe mode = iota
+	modeReconnect
+	modeStartSession
+)
+
+// dispatch classifies argv into a mode: the `reconnect` / `start-session` subcommands are the
+// two VS Code task modes; anything else (no subcommand or an unknown one) is the serve path.
+// Pure so it is unit-tested directly; main() acts on its result.
+func dispatch(args []string) mode {
+	if len(args) < 2 {
+		return modeServe
+	}
+	switch args[1] {
+	case "reconnect":
+		return modeReconnect
+	case "start-session":
+		return modeStartSession
+	default:
+		return modeServe
+	}
+}
+
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-	if err := run(); err != nil {
-		slog.Error("worker failed", "error", err)
-		os.Exit(1)
+	switch dispatch(os.Args) {
+	case modeReconnect:
+		os.Exit(sessioncli.Reconnect(sessioncli.NewDeps()))
+	case modeStartSession:
+		os.Exit(sessioncli.StartSession(sessioncli.NewDeps()))
+	default:
+		if err := run(); err != nil {
+			slog.Error("worker failed", "error", err)
+			os.Exit(1)
+		}
 	}
 }
 
@@ -70,31 +110,55 @@ func run() error {
 	// The monitor reaps sessions that have ended (remove if still running, keep if was-running).
 	go sessions.RunMonitor(bgCtx)
 
-	addr := fmt.Sprintf("0.0.0.0:%d", cfg.ControlPort)
-	srv := &http.Server{Addr: addr, Handler: server.New(rt)}
+	// Surface ③ on the pod IP (token-protected) + the unauthenticated localhost sub-path on a
+	// SECOND listener bound to 127.0.0.1:44556 only (the bind is the security boundary, BND-02).
+	srv := &http.Server{Addr: fmt.Sprintf("0.0.0.0:%d", cfg.ControlPort), Handler: server.New(rt)}
+	localSrv := &http.Server{Addr: localclient.LocalAddr, Handler: server.NewLocal(rt)}
+
+	slog.Info("worker serving", "env", cfg.Env.EnvId, "port", cfg.ControlPort)
+	slog.Info("localhost serving", "addr", localclient.LocalAddr)
+	return serveLoop(srv, localSrv, stopBG, sessions.FlipRunningToWasRunning)
+}
+
+// httpServer is the slice of *http.Server serveLoop drives — extracted so the two-server start
+// + graceful-shutdown join + the localhost listener-failure propagation are unit-testable
+// without a real bind (TS-09).
+type httpServer interface {
+	ListenAndServe() error
+	Shutdown(ctx context.Context) error
+}
+
+// serveLoop starts both listeners (each on its OWN serveErr channel), then watches a SIGTERM/
+// SIGINT signal and BOTH serve channels. A non-ErrServerClosed error from EITHER listener is
+// fatal — it is returned (the process exits non-zero), symmetric across the two listeners, so a
+// 127.0.0.1:44556 bind/serve failure is OBSERVED at startup rather than silently swallowed
+// until SIGTERM (REQ-28). On SIGTERM the registry is flipped+persisted, then BOTH servers are
+// Shutdown in the same graceful step.
+func serveLoop(srv, localSrv httpServer, stopBG func(), flip func() error) error {
 	serveErr := make(chan error, 1)
-	go func() {
-		slog.Info("worker serving", "env", cfg.Env.EnvId, "port", cfg.ControlPort)
-		serveErr <- srv.ListenAndServe()
-	}()
+	go func() { serveErr <- srv.ListenAndServe() }()
+
+	serveErr2 := make(chan error, 1)
+	go func() { serveErr2 <- localSrv.ListenAndServe() }()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 
 	select {
 	case err := <-serveErr:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-		return nil
+		return fatalServeErr(err)
+	case err := <-serveErr2:
+		// The localhost surface is NOT optional: a bind/serve failure here is fatal, symmetric
+		// with serveErr — not swallowed until the next SIGTERM.
+		return fatalServeErr(err)
 	case <-sig:
 	}
 
 	// Graceful shutdown ordering (M2): stop the monitor (and writer) FIRST so no monitor tick
 	// overlaps the flip, then flip running->was-running + persist BEFORE teardown, then shut
-	// the server down gracefully, then return cleanly.
+	// BOTH servers down gracefully, then return cleanly.
 	stopBG()
-	if err := sessions.FlipRunningToWasRunning(); err != nil {
+	if err := flip(); err != nil {
 		slog.Error("failed to persist was-running on shutdown", "error", err)
 	}
 
@@ -102,6 +166,18 @@ func run() error {
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil {
 		slog.Error("graceful shutdown error", "error", err)
+	}
+	if err := localSrv.Shutdown(shutCtx); err != nil {
+		slog.Error("localhost graceful shutdown error", "error", err)
+	}
+	return nil
+}
+
+// fatalServeErr maps a ListenAndServe result to run()'s return: a clean ErrServerClosed (from a
+// Shutdown) is not an error; any other non-nil error is fatal.
+func fatalServeErr(err error) error {
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
 	return nil
 }

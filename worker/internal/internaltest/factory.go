@@ -99,17 +99,30 @@ func (f *FakeCodeTunnel) Start() contracts.TunnelStatus  { return f.StartReport 
 func (f *FakeCodeTunnel) Stop()                          { f.Stops++ }
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
-// ListReport; Start/Clear return OpResult unless their *Err is set; Stop records its calls.
+// ListReport; ListLocal returns ListLocalReport (the summary-enriched localhost list); Get
+// returns GetView unless GetErr is set; Start/Clear return OpResult unless their *Err is set;
+// Stop records its calls.
 type FakeSessions struct {
-	ListReport contracts.SessionListResponse
-	OpResult   contracts.SessionOpResult
-	StartErr   error
-	ClearErr   error
-	StopErr    error
-	StopCalls  []string
+	ListReport      contracts.SessionListResponse
+	ListLocalReport contracts.SessionListResponse
+	GetView         contracts.SessionView
+	GetErr          error
+	OpResult        contracts.SessionOpResult
+	StartErr        error
+	ClearErr        error
+	StopErr         error
+	StopCalls       []string
 }
 
-func (f *FakeSessions) List() contracts.SessionListResponse { return f.ListReport }
+func (f *FakeSessions) List() contracts.SessionListResponse      { return f.ListReport }
+func (f *FakeSessions) ListLocal() contracts.SessionListResponse { return f.ListLocalReport }
+
+func (f *FakeSessions) Get(name string) (contracts.SessionView, error) {
+	if f.GetErr != nil {
+		return contracts.SessionView{}, f.GetErr
+	}
+	return f.GetView, nil
+}
 
 func (f *FakeSessions) Start() (contracts.SessionOpResult, error) {
 	if f.StartErr != nil {
