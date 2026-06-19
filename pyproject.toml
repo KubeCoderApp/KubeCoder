@@ -36,6 +36,9 @@ dev = [
 # the per-app test dirs without __init__.py shims.
 addopts = "--import-mode=importlib"
 testpaths = ["packages", "controller", "worker", "bot"]
+# Put the workspace root on sys.path so tests can import the root-level `tools` namespace
+# (e.g. the contracts-codegen emitter), which is otherwise only importable from cwd.
+pythonpath = ["."]
 
 [tool.ruff]
 target-version = "py313"

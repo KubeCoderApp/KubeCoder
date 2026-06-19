@@ -1,0 +1,1 @@
+{"codeTunnel":{"autoStart":true,"tunnelName":"ns-proj-abc123"},"controlPort":44555,"cwd":"proj","envId":"ns-proj-abc123","github":{"level":"rw"},"preamble":{"facts":["repo is a monorepo","python 3.13"]},"setup":["uv sync","pnpm install"]}

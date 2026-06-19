@@ -1,0 +1,310 @@
+{
+  "$defs": {
+    "ClaudeCodeStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "lastActivityAt": {
+          "format": "date-time",
+          "title": "Lastactivityat",
+          "type": "string"
+        },
+        "resumedFrom": {
+          "title": "Resumedfrom",
+          "type": "string"
+        },
+        "sessionId": {
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "sessionState": {
+          "title": "Sessionstate",
+          "type": "string"
+        },
+        "tmuxSession": {
+          "title": "Tmuxsession",
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "sessionState"
+      ],
+      "title": "ClaudeCodeStatus",
+      "type": "object"
+    },
+    "GithubLevel": {
+      "enum": [
+        "none",
+        "ro",
+        "rw"
+      ],
+      "title": "GithubLevel",
+      "type": "string"
+    },
+    "Problem": {
+      "additionalProperties": false,
+      "description": "An RFC 9457 problem document. Extension members are allowed.",
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "title",
+        "status"
+      ],
+      "title": "Problem",
+      "type": "object"
+    },
+    "ProblemType": {
+      "enum": [
+        "unauthenticated",
+        "forbidden",
+        "not-found",
+        "validation-error",
+        "namespace-not-whitelisted",
+        "no-config",
+        "admission-blocked",
+        "conflict",
+        "worker-unreachable",
+        "capability-unavailable",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "ReadyStep": {
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "title": "Error",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/StepStatus"
+        }
+      },
+      "required": [
+        "name",
+        "status"
+      ],
+      "title": "ReadyStep",
+      "type": "object"
+    },
+    "ReadyzReport": {
+      "additionalProperties": false,
+      "description": "`/readyz` \u2014 the load-bearing env-ready signal (worker setup only, no services).",
+      "properties": {
+        "phase": {
+          "title": "Phase",
+          "type": "string"
+        },
+        "ready": {
+          "title": "Ready",
+          "type": "boolean"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/ReadyStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ready",
+        "phase"
+      ],
+      "title": "ReadyzReport",
+      "type": "object"
+    },
+    "StepStatus": {
+      "enum": [
+        "pending",
+        "in-progress",
+        "done",
+        "skipped",
+        "failed"
+      ],
+      "title": "StepStatus",
+      "type": "string"
+    },
+    "TunnelState": {
+      "enum": [
+        "inactive",
+        "starting",
+        "login_required",
+        "active"
+      ],
+      "title": "TunnelState",
+      "type": "string"
+    },
+    "TunnelStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "expiresAt": {
+          "format": "date-time",
+          "title": "Expiresat",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TunnelState"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "userCode": {
+          "title": "Usercode",
+          "type": "string"
+        },
+        "verificationUri": {
+          "title": "Verificationuri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "TunnelStatus",
+      "type": "object"
+    },
+    "WorkerCodeTunnel": {
+      "additionalProperties": false,
+      "properties": {
+        "autoStart": {
+          "default": true,
+          "title": "Autostart",
+          "type": "boolean"
+        },
+        "tunnelName": {
+          "title": "Tunnelname",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tunnelName"
+      ],
+      "title": "WorkerCodeTunnel",
+      "type": "object"
+    },
+    "WorkerEnvConfig": {
+      "additionalProperties": false,
+      "description": "Content of the per-env ConfigMap the worker reads at startup.",
+      "properties": {
+        "codeTunnel": {
+          "$ref": "#/$defs/WorkerCodeTunnel"
+        },
+        "controlPort": {
+          "default": 44555,
+          "title": "Controlport",
+          "type": "integer"
+        },
+        "cwd": {
+          "title": "Cwd",
+          "type": "string"
+        },
+        "envId": {
+          "title": "Envid",
+          "type": "string"
+        },
+        "github": {
+          "$ref": "#/$defs/WorkerGithub"
+        },
+        "preamble": {
+          "$ref": "#/$defs/WorkerPreamble"
+        },
+        "setup": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Setup",
+          "type": "array"
+        }
+      },
+      "required": [
+        "envId",
+        "cwd",
+        "github"
+      ],
+      "title": "WorkerEnvConfig",
+      "type": "object"
+    },
+    "WorkerGithub": {
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/GithubLevel"
+        }
+      },
+      "required": [
+        "level"
+      ],
+      "title": "WorkerGithub",
+      "type": "object"
+    },
+    "WorkerPreamble": {
+      "additionalProperties": false,
+      "properties": {
+        "facts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Facts",
+          "type": "array"
+        }
+      },
+      "title": "WorkerPreamble",
+      "type": "object"
+    },
+    "WorkerStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "claudeCode": {
+          "$ref": "#/$defs/ClaudeCodeStatus"
+        },
+        "codeTunnel": {
+          "$ref": "#/$defs/TunnelStatus"
+        },
+        "envId": {
+          "title": "Envid",
+          "type": "string"
+        },
+        "phase": {
+          "title": "Phase",
+          "type": "string"
+        }
+      },
+      "required": [
+        "envId",
+        "phase",
+        "claudeCode",
+        "codeTunnel"
+      ],
+      "title": "WorkerStatus",
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/WorkerStatus"
+}

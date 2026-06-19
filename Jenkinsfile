@@ -3,6 +3,7 @@ library identifier: 'JenkinsPipelineUtils', changelog: false
 podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
     containerTemplates.k8s('k8s'),
     containerTemplate(name: 'python', image: 'registry:5000/python', command: 'cat', ttyEnabled: true),
+    containerTemplate(name: 'golang', image: 'golang:1.24-bookworm', command: 'cat', ttyEnabled: true),
 ]) {
     node(POD_LABEL) {
         stage('Cloning repo') {
@@ -19,6 +20,33 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                 sh 'uv run --no-sync ruff check .'
                 sh 'uv run --no-sync pytest'
             }
+        }
+
+        // Contracts drift gate (slice 001, D067): the committed worker Go contracts package
+        // (schema + golden fixtures + generated .go) is a derived projection of the Python
+        // kubecoder_contracts. Re-emit it, re-run the pinned generator, run the Go round-trip
+        // wire-fidelity test, then STAGE and diff the artifacts. Staging (`git add -A` +
+        // `git diff --cached`) is load-bearing: a plain `git diff` ignores untracked files, so a
+        // contracts change that adds a NEW model (→ a new fixture the author forgot to commit)
+        // would slip a bare diff. Any drift fails the build before the images are built.
+        stage('Contracts drift gate') {
+            container('python') {
+                sh 'uv run --no-sync python -m tools.contracts_codegen'
+            }
+            container('golang') {
+                dir('worker') {
+                    sh 'go install github.com/atombender/go-jsonschema@v0.22.0'
+                    sh '$(go env GOPATH)/bin/go-jsonschema --only-models --tags json -p contracts -o internal/contracts/contracts_gen.go internal/contracts/contracts.schema.json'
+                    // Belt-and-braces ahead of the staged diff: a future generator producing
+                    // non-gofmt or vet-dirty output fails here with a clear message, not just
+                    // as an opaque staged diff. (gofmt -l lists offending files → must be empty.)
+                    sh 'test -z "$(gofmt -l internal/contracts)"'
+                    sh 'go vet ./...'
+                    sh 'go test ./...'
+                }
+            }
+            sh 'git add -A -- worker/internal/contracts'
+            sh 'git diff --cached --exit-code -- worker/internal/contracts'
         }
 
         stage('Build kubecoder-controller') {

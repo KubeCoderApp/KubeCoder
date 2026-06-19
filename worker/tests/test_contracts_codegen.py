@@ -1,0 +1,210 @@
+"""Tests for the worker contracts → Go codegen emitter (slice 001, D067).
+
+Drives the in-memory builders (`build_schema` / `build_fixtures`) and the `tmp_path`
+writer seam — no real repo path, no subprocess, no network. Reads `kubecoder_contracts`
+live. Verifies the normalized projection (14 defs incl. ProblemType, Problem closed,
+nullables collapsed, enum/alias slugs verbatim), determinism/idempotence, the fully-
+populated fixtures, and the union-escape guard.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tools.contracts_codegen.__main__ import build_fixtures, build_schema, write_artifacts
+from tools.contracts_codegen.normalize import collapse_nullables
+
+EXPECTED_DEFS = {
+    "ClaudeCodeStatus",
+    "GithubLevel",
+    "Problem",
+    "ProblemType",
+    "ReadyStep",
+    "ReadyzReport",
+    "StepStatus",
+    "TunnelState",
+    "TunnelStatus",
+    "WorkerCodeTunnel",
+    "WorkerEnvConfig",
+    "WorkerGithub",
+    "WorkerPreamble",
+    "WorkerStatus",
+}
+
+PROBLEM_TYPE_SLUGS = [
+    "unauthenticated",
+    "forbidden",
+    "not-found",
+    "validation-error",
+    "namespace-not-whitelisted",
+    "no-config",
+    "admission-blocked",
+    "conflict",
+    "worker-unreachable",
+    "capability-unavailable",
+    "internal",
+]
+
+
+def _has_null_anyof(node: Any) -> bool:
+    """True if any node in the tree carries an anyOf with a {"type": "null"} branch."""
+    if isinstance(node, dict):
+        if "anyOf" in node and any(
+            isinstance(b, dict) and b.get("type") == "null" for b in node["anyOf"]
+        ):
+            return True
+        return any(_has_null_anyof(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_has_null_anyof(item) for item in node)
+    return False
+
+
+def test_schema_has_14_defs_including_problem_type() -> None:
+    # TS-01-01: exactly 14 defs, exact key set incl. ProblemType (unreachable transitively).
+    defs = build_schema()["$defs"]
+    assert set(defs) == EXPECTED_DEFS
+    assert len(defs) == 14
+
+
+def test_problem_type_present_with_all_eleven_slugs() -> None:
+    # TS-01-02: ProblemType carries all 11 kebab slugs verbatim, in order.
+    defs = build_schema()["$defs"]
+    assert defs["ProblemType"]["enum"] == PROBLEM_TYPE_SLUGS
+
+
+def test_problem_is_closed_with_exact_key_set() -> None:
+    # TS-01-03: Problem closed; property key set is exactly {type,title,status,detail}.
+    problem = build_schema()["$defs"]["Problem"]
+    assert problem["additionalProperties"] is False
+    assert set(problem["properties"]) == {"type", "title", "status", "detail"}
+
+
+def test_no_surviving_nullable_anyof_anywhere() -> None:
+    # TS-01-04: nullables collapsed — no anyOf:[...,null] survives anywhere in the schema.
+    defs = build_schema()["$defs"]
+    assert not _has_null_anyof(defs)
+
+
+def test_specific_nullables_collapse_to_non_null_branch() -> None:
+    # TS-01-04 (cont.): the datetime, scalar, and $ref nullable cases collapse correctly.
+    defs = build_schema()["$defs"]
+    expires_at = defs["TunnelStatus"]["properties"]["expiresAt"]
+    assert expires_at == {"format": "date-time", "title": "Expiresat", "type": "string"}
+    detail = defs["Problem"]["properties"]["detail"]
+    assert detail["type"] == "string" and "anyOf" not in detail
+    code_tunnel = defs["WorkerEnvConfig"]["properties"]["codeTunnel"]
+    assert code_tunnel == {"$ref": "#/$defs/WorkerCodeTunnel"}
+
+
+def test_enum_wire_values_verbatim() -> None:
+    # TS-01-05: non-trivial enum slugs survive verbatim.
+    defs = build_schema()["$defs"]
+    assert "in-progress" in defs["StepStatus"]["enum"]
+    assert "login_required" in defs["TunnelState"]["enum"]
+    assert defs["GithubLevel"]["enum"] == ["none", "ro", "rw"]
+
+
+def test_aliases_verbatim() -> None:
+    # TS-01-06: explicit camelCase aliases are literal property keys.
+    defs = build_schema()["$defs"]
+    assert "autoStart" in defs["WorkerCodeTunnel"]["properties"]
+    assert "sessionState" in defs["ClaudeCodeStatus"]["properties"]
+    assert "controlPort" in defs["WorkerEnvConfig"]["properties"]
+    assert "codeTunnel" in defs["WorkerEnvConfig"]["properties"]
+    assert "tunnelName" in defs["WorkerCodeTunnel"]["properties"]
+    for key in ("verificationUri", "userCode", "expiresAt"):
+        assert key in defs["TunnelStatus"]["properties"]
+
+
+def test_emission_is_deterministic_and_idempotent(tmp_path: Path) -> None:
+    # TS-01-07: re-emitting into a fresh dir yields byte-identical schema + fixtures.
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    write_artifacts(dir_a)
+    write_artifacts(dir_b)
+
+    assert (dir_a / "contracts.schema.json").read_bytes() == (
+        dir_b / "contracts.schema.json"
+    ).read_bytes()
+
+    files_a = sorted(p.name for p in (dir_a / "testdata").iterdir())
+    files_b = sorted(p.name for p in (dir_b / "testdata").iterdir())
+    assert files_a == files_b
+    for name in files_a:
+        assert (dir_a / "testdata" / name).read_bytes() == (
+            dir_b / "testdata" / name
+        ).read_bytes()
+
+
+def test_union_escape_raises() -> None:
+    # TS-01-08: an anyOf with two non-null branches (untagged union) raises, not silently
+    # left for the generator to turn into interface{}.
+    node = {"anyOf": [{"type": "string"}, {"type": "integer"}]}
+    with pytest.raises(ValueError, match="non-null branches"):
+        collapse_nullables(node)
+
+
+def test_all_null_anyof_raises() -> None:
+    # TS-01-08 (cont.): a degenerate all-null anyOf (zero non-null branches) raises too —
+    # the collapse is total on arity, failing loud on anything but exactly one non-null.
+    node = {"anyOf": [{"type": "null"}]}
+    with pytest.raises(ValueError, match="non-null branches"):
+        collapse_nullables(node)
+
+
+def test_single_branch_anyof_collapses_to_non_null_branch() -> None:
+    # TS-01-08 (cont.): a degenerate single-branch anyOf:[X] with no null tail collapses to
+    # bare X (no surviving anyOf), identically to the anyOf:[X,null] nullable idiom.
+    node = {"anyOf": [{"type": "string"}], "title": "Foo"}
+    assert collapse_nullables(node) == {"type": "string", "title": "Foo"}
+    ref_node = {"anyOf": [{"$ref": "#/$defs/WorkerCodeTunnel"}]}
+    assert collapse_nullables(ref_node) == {"$ref": "#/$defs/WorkerCodeTunnel"}
+
+
+def test_fixtures_fully_populated_sorted_compact_and_enum_bearing() -> None:
+    # TS-01-09: every fixture is non-zero everywhere, sorted-key + compact, and the
+    # enum-bearing fixtures carry in-progress / login_required / a ProblemType kebab slug /
+    # a github slug.
+    fixtures = build_fixtures()
+
+    for wire_name, raw in fixtures.items():
+        assert raw.endswith(b"\n"), wire_name
+        body = raw.rstrip(b"\n")
+        # Compact separators: no ", " or ": " spacing anywhere.
+        assert b", " not in body and b": " not in body, wire_name
+        parsed = json.loads(body)
+        # Sorted-key + compact re-dump must reproduce the fixture body exactly.
+        assert json.dumps(parsed, sort_keys=True, separators=(",", ":")).encode() == body
+        _assert_no_zero_values(parsed, wire_name)
+
+    ready = json.loads(fixtures["ReadyzReport"])
+    assert ready["steps"][0]["status"] == "in-progress"
+    tunnel = json.loads(fixtures["TunnelStatus"])
+    assert tunnel["state"] == "login_required"
+    problem = json.loads(fixtures["Problem"])
+    assert problem["type"] in PROBLEM_TYPE_SLUGS
+    github = json.loads(fixtures["WorkerGithub"])
+    assert github["level"] in {"none", "ro", "rw"}
+
+
+def _assert_no_zero_values(node: Any, ctx: str) -> None:
+    """Assert no leaf in the fixture is a Go zero value (false/0/""/[]) that omitempty would
+    drop on the Go remarshal — that is what would break byte-equality."""
+    if isinstance(node, dict):
+        assert node, f"empty object in {ctx}"
+        for value in node.values():
+            _assert_no_zero_values(value, ctx)
+    elif isinstance(node, list):
+        assert node, f"empty list in {ctx}"
+        for item in node:
+            _assert_no_zero_values(item, ctx)
+    elif isinstance(node, bool):
+        assert node is True, f"falsey bool in {ctx}"
+    elif isinstance(node, int):
+        assert node != 0, f"zero int in {ctx}"
+    elif isinstance(node, str):
+        assert node != "", f"empty string in {ctx}"
