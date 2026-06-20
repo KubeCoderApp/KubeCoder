@@ -48,7 +48,6 @@ type ClaudeCodeStatus struct {
 type GithubLevel string
 
 const GithubLevelNone GithubLevel = "none"
-const GithubLevelRo GithubLevel = "ro"
 const GithubLevelRw GithubLevel = "rw"
 
 type NotificationKind string

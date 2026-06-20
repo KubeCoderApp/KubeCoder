@@ -195,6 +195,32 @@ def test_manifest_parses_mixed_service_forms() -> None:
     assert manifest.secrets["OPENAI_API_KEY"] == "openai-api-key"
 
 
+def test_github_level_rejects_ro() -> None:
+    # CN-02: the `ro` level is gone; a manifest or worker input declaring it is rejected
+    # with the default StrEnum ValidationError, surfacing both `ro` and the permitted set.
+    with pytest.raises(ValidationError) as manifest_exc:
+        Manifest.model_validate({"capabilities": {"github": "ro"}})
+    manifest_err = manifest_exc.value.errors()[0]
+    assert manifest_err["input"] == "ro"
+    manifest_msg = str(manifest_exc.value)
+    assert "'none'" in manifest_msg
+    assert "'rw'" in manifest_msg
+
+    with pytest.raises(ValidationError) as worker_exc:
+        WorkerEnvConfig.model_validate(
+            {
+                "envId": "pvginkel-designassistant-a3efb1",
+                "cwd": "DesignAssistant",
+                "github": {"level": "ro"},
+            }
+        )
+    worker_err = worker_exc.value.errors()[0]
+    assert worker_err["input"] == "ro"
+    worker_msg = str(worker_exc.value)
+    assert "'none'" in worker_msg
+    assert "'rw'" in worker_msg
+
+
 def test_worker_env_config_camel() -> None:
     cfg = WorkerEnvConfig.model_validate(
         {

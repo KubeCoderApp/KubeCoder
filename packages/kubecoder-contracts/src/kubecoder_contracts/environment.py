@@ -39,7 +39,6 @@ class PortType(StrEnum):
 
 class GithubLevel(StrEnum):
     none = "none"
-    ro = "ro"
     rw = "rw"
 
 

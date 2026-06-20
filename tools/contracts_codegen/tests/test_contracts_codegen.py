@@ -120,7 +120,7 @@ def test_enum_wire_values_verbatim() -> None:
     defs = build_schema()["$defs"]
     assert "in-progress" in defs["StepStatus"]["enum"]
     assert "login_required" in defs["TunnelState"]["enum"]
-    assert defs["GithubLevel"]["enum"] == ["none", "ro", "rw"]
+    assert defs["GithubLevel"]["enum"] == ["none", "rw"]
 
 
 def test_aliases_verbatim() -> None:
@@ -203,7 +203,7 @@ def test_fixtures_fully_populated_sorted_compact_and_enum_bearing() -> None:
     problem = json.loads(fixtures["Problem"])
     assert problem["type"] in PROBLEM_TYPE_SLUGS
     github = json.loads(fixtures["WorkerGithub"])
-    assert github["level"] in {"none", "ro", "rw"}
+    assert github["level"] in {"none", "rw"}
 
 
 def _assert_no_zero_values(node: Any, ctx: str) -> None:
