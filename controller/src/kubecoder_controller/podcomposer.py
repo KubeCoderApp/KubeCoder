@@ -89,8 +89,8 @@ class ComposedEnv:
 
 
 def short_tunnel_name(env_id: str) -> str:
-    """A VS Code tunnel name ≤20 chars (de-risk #3): ``kc-<6hex suffix of env-id>``."""
-    return f"kc-{env_id.rsplit('-', 1)[-1]}"[:20]
+    """A VS Code tunnel name ≤20 chars (de-risk #3): ``kubecoder-<6hex suffix of env-id>``."""
+    return f"kubecoder-{env_id.rsplit('-', 1)[-1]}"[:20]
 
 
 class PodComposer:

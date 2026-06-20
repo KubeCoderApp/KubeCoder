@@ -118,6 +118,13 @@ def test_repos_list_search_recent(client: TestClient) -> None:
     items = search.json()["items"]
     assert items[0]["repo"] == "pvginkel/DesignAssistant"
     assert items[0]["distance"] == 0
+    assert "netide/Thing" not in {r["repo"] for r in items}
+
+    # An owner-token query matches via the namespace data token; a token absent from every
+    # namespace and name matches nothing.
+    owner = client.get("/repos?q=netide", headers=AUTH).json()["items"]
+    assert {r["repo"] for r in owner} == {"netide/Thing"}
+    assert client.get("/repos?q=nonexistent", headers=AUTH).json()["items"] == []
 
     assert client.get("/repos/recent", headers=AUTH).json()["items"] == []
 

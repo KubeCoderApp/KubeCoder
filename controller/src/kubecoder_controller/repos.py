@@ -12,10 +12,11 @@ logic in :class:`RepoService` is pure and testable with a fake fetcher.
 from __future__ import annotations
 
 import logging
+import unicodedata
 from typing import Any, Protocol
 
 import httpx
-from rapidfuzz.distance import Levenshtein
+from rapidfuzz.distance import DamerauLevenshtein
 
 from kubecoder_contracts import RepoItem, RepoSort, ScoredRepoItem
 
@@ -26,7 +27,29 @@ logger = logging.getLogger(__name__)
 
 GITHUB_PER_PAGE = 100
 GITHUB_MAX_PAGES = 20  # safety cap (~2000 repos/namespace)
-FUZZY_DISTANCE_DIVISOR = 3  # max Levenshtein distance = floor(len(q) / divisor) — tunable
+
+
+def _normalize(text: str) -> str:
+    """NFD-decompose, strip combining diacritics, lowercase — so an accented or
+    differently-cased query still matches its repo (e.g. ``café`` ↔ ``cafe``)."""
+    decomposed = unicodedata.normalize("NFD", text)
+    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return stripped.lower()
+
+
+def _prefix_distance(query_token: str, data_token: str) -> int:
+    """Prefix-anchored Damerau-Levenshtein: compare ``query_token`` against the equal-length
+    prefix of ``data_token`` (or the whole token if it is shorter). Anchoring at the prefix
+    lets a short query match a long repo name (``resis`` vs the ``resis`` prefix of
+    ``resistor`` is distance 0) without paying for the unmatched tail, while a transposition
+    still costs only one edit."""
+    prefix = data_token[: len(query_token)]
+    return DamerauLevenshtein.distance(query_token, prefix)
+
+
+def _token_threshold(query_token: str) -> int:
+    """Per-token edit budget: ``min(len // 4, 3)`` (1-3→0, 4-7→1, 8-11→2, 12+→3)."""
+    return min(len(query_token) // 4, 3)
 
 
 class GithubUnavailable(Exception):
@@ -155,18 +178,30 @@ class RepoService:
         return items[start : start + per_page]
 
     async def search(self, query: str) -> list[ScoredRepoItem]:
-        q = query.strip().lower()
-        if not q:
+        """Token-based, prefix-anchored, typo-tolerant ranking over each repo's namespace +
+        name only. AND across query tokens (every token must match), OR across the two data
+        tokens (a token matches if it is within budget of the namespace OR the name). The
+        scalar ``distance`` sums each query token's best (minimum) prefix-anchored Damerau
+        distance across the two data tokens, so results sort best-match-first."""
+        query_tokens = _normalize(query).split()
+        if not query_tokens:
             return []
-        max_distance = len(q) // FUZZY_DISTANCE_DIVISOR
         items = await self._fetcher.fetch_all()
         scored: list[ScoredRepoItem] = []
         for item in items:
-            distance = Levenshtein.distance(q, item.name.lower())
-            if distance <= max_distance:
+            data_tokens = (_normalize(item.namespace), _normalize(item.name))
+            total = 0
+            matched = True
+            for query_token in query_tokens:
+                best = min(_prefix_distance(query_token, data) for data in data_tokens)
+                if best > _token_threshold(query_token):
+                    matched = False
+                    break
+                total += best
+            if matched:
                 scored.append(
                     ScoredRepoItem(
-                        distance=distance,
+                        distance=total,
                         repo=item.repo,
                         namespace=item.namespace,
                         name=item.name,

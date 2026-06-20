@@ -84,18 +84,138 @@ def test_list_paginates(tmp_path: Path) -> None:
     assert len(page2) == 1
 
 
-def test_fuzzy_search_ranks_and_thresholds(tmp_path: Path) -> None:
-    result = asyncio.run(_service(tmp_path).search("designassistant"))
+def _fuzzy_items() -> list[RepoItem]:
+    return [
+        RepoItem(
+            repo="pvginkel/DesignAssistant",
+            namespace="pvginkel",
+            name="DesignAssistant",
+            description="A widget for great design",
+        ),
+        RepoItem(
+            repo="pvginkel/DesignAssistantSpecs",
+            namespace="pvginkel",
+            name="DesignAssistantSpecs",
+        ),
+        RepoItem(
+            repo="pvginkel/Resistors",
+            namespace="pvginkel",
+            name="Resistors",
+        ),
+        RepoItem(
+            repo="netide/Thing",
+            namespace="netide",
+            name="Thing",
+        ),
+    ]
+
+
+def _fuzzy_service(tmp_path: Path) -> RepoService:
+    return _service(tmp_path, _fuzzy_items())
+
+
+def test_fuzzy_search_matches_owner_token(tmp_path: Path) -> None:
+    # An owner-token query matches every repo in that namespace via the namespace data token.
+    result = asyncio.run(_fuzzy_service(tmp_path).search("pvginkel"))
+    repos = {r.repo for r in result}
+    assert repos == {
+        "pvginkel/DesignAssistant",
+        "pvginkel/DesignAssistantSpecs",
+        "pvginkel/Resistors",
+    }
+    assert "netide/Thing" not in repos
+
+
+def test_fuzzy_search_matches_name_token(tmp_path: Path) -> None:
+    # A name-token query matches the same repo via the name data token; the prefix anchor
+    # lets a name-only query hit (and the trailing "Specs" repo is within the prefix budget).
+    result = asyncio.run(_fuzzy_service(tmp_path).search("designassistant"))
     names = [r.name for r in result]
-    # DesignAssistant (distance 0) ranks first; the Specs repo is within floor(15/3)=5;
-    # ElectronicsInventory is far outside the threshold and is dropped.
-    assert names == ["DesignAssistant", "DesignAssistantSpecs"]
+    assert names[0] == "DesignAssistant"
     assert result[0].distance == 0
-    assert "ElectronicsInventory" not in names
+    assert "DesignAssistant" in names and "DesignAssistantSpecs" in names
+    assert "Thing" not in names
+
+
+def test_fuzzy_search_ignores_description(tmp_path: Path) -> None:
+    # "widget" appears only in DesignAssistant's description — never the namespace or name —
+    # so it matches nothing. The namespace+name boundary holds.
+    assert asyncio.run(_fuzzy_service(tmp_path).search("widget")) == []
+
+
+def test_fuzzy_search_prefix_anchored(tmp_path: Path) -> None:
+    # "resis" is the 5-char prefix of "resistors" → distance 0 against the prefix.
+    result = asyncio.run(_fuzzy_service(tmp_path).search("resis"))
+    assert [r.repo for r in result] == ["pvginkel/Resistors"]
+    assert result[0].distance == 0
+
+
+def test_fuzzy_search_tolerates_substitution(tmp_path: Path) -> None:
+    # "rezis" → "resis" prefix is one substitution; the 5-char query's budget is min(5//4,3)=1.
+    result = asyncio.run(_fuzzy_service(tmp_path).search("rezis"))
+    assert [r.repo for r in result] == ["pvginkel/Resistors"]
+    assert result[0].distance == 1
+
+
+def test_fuzzy_search_tolerates_transposition(tmp_path: Path) -> None:
+    # "rseis" ↔ "resis" prefix is one adjacent transposition — a single Damerau edit, within
+    # the 5-char query's budget of 1.
+    result = asyncio.run(_fuzzy_service(tmp_path).search("rseis"))
+    assert [r.repo for r in result] == ["pvginkel/Resistors"]
+    assert result[0].distance == 1
+
+
+def test_fuzzy_search_multi_token_and_matches(tmp_path: Path) -> None:
+    # Every query token must match the namespace OR the name: "pvginkel" hits the namespace,
+    # "design" hits the name prefix of DesignAssistant*.
+    result = asyncio.run(_fuzzy_service(tmp_path).search("pvginkel design"))
+    repos = {r.repo for r in result}
+    assert repos == {"pvginkel/DesignAssistant", "pvginkel/DesignAssistantSpecs"}
+
+
+def test_fuzzy_search_multi_token_and_excludes(tmp_path: Path) -> None:
+    # "widget" matches neither namespace nor name of any repo, so the AND fails everywhere.
+    assert asyncio.run(_fuzzy_service(tmp_path).search("pvginkel widget")) == []
 
 
 def test_fuzzy_search_empty_query(tmp_path: Path) -> None:
-    assert asyncio.run(_service(tmp_path).search("   ")) == []
+    assert asyncio.run(_fuzzy_service(tmp_path).search("   ")) == []
+
+
+def test_fuzzy_search_threshold_three_char_tolerates_zero(tmp_path: Path) -> None:
+    # A 3-char query has budget min(3//4,3)=0 — a single typo against the prefix drops it.
+    items = [RepoItem(repo="acme/cat", namespace="acme", name="cat")]
+    service = _service(tmp_path, items)
+    assert [r.repo for r in asyncio.run(service.search("cat"))] == ["acme/cat"]
+    assert asyncio.run(service.search("car")) == []
+
+
+def test_fuzzy_search_threshold_four_char_tolerates_one(tmp_path: Path) -> None:
+    # A 4-char query has budget min(4//4,3)=1 — one typo against the prefix still matches.
+    items = [RepoItem(repo="acme/cart", namespace="acme", name="cart")]
+    service = _service(tmp_path, items)
+    assert [r.repo for r in asyncio.run(service.search("cart"))] == ["acme/cart"]
+    assert [r.repo for r in asyncio.run(service.search("carx"))] == ["acme/cart"]
+
+
+def test_fuzzy_search_diacritics_insensitive(tmp_path: Path) -> None:
+    # Pins the NFD-decompose + strip-combining branch of _normalize: an unaccented query
+    # matches an accented repo name, and an accented query matches it too ("café" ↔ "cafe").
+    items = [RepoItem(repo="acme/café", namespace="acme", name="café")]
+    service = _service(tmp_path, items)
+    assert [r.repo for r in asyncio.run(service.search("cafe"))] == ["acme/café"]
+    assert [r.repo for r in asyncio.run(service.search("café"))] == ["acme/café"]
+
+
+def test_fuzzy_search_best_match_first(tmp_path: Path) -> None:
+    # Exact prefix (distance 0) sorts ahead of a one-edit match (distance 1).
+    items = [
+        RepoItem(repo="acme/carx", namespace="acme", name="carx"),
+        RepoItem(repo="acme/cart", namespace="acme", name="cart"),
+    ]
+    result = asyncio.run(_service(tmp_path, items).search("cart"))
+    assert [r.repo for r in result] == ["acme/cart", "acme/carx"]
+    assert [r.distance for r in result] == [0, 1]
 
 
 def test_fetcher_uses_authenticated_endpoint_for_own_user_and_skips_forbidden() -> None:

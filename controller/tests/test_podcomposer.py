@@ -20,7 +20,7 @@ def _compose():
 
 def test_short_tunnel_name() -> None:
     name = short_tunnel_name(ENV_ID)
-    assert name == "kc-abc123"
+    assert name == "kubecoder-abc123"
     assert len(name) <= 20
 
 
@@ -32,7 +32,7 @@ def test_env_config_map_is_worker_contract() -> None:
     assert env["cwd"] == "DesignAssistant"
     assert env["github"]["level"] == "rw"
     assert env["codeTunnel"]["autoStart"] is True
-    assert env["codeTunnel"]["tunnelName"] == "kc-abc123"
+    assert env["codeTunnel"]["tunnelName"] == "kubecoder-abc123"
     assert env["controlPort"] == 44555
 
 
