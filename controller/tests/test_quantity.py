@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from kubecoder_controller.quantity import format_quantity, parse_quantity
+from kubecoder_controller.quantity import format_quantity, parse_cpu, parse_quantity
 
 
 @pytest.mark.parametrize(
@@ -41,3 +41,20 @@ def test_admission_arithmetic_roundtrips() -> None:
     running = parse_quantity("8Gi") * 7  # 56Gi
     available = allocatable - running
     assert format_quantity(available) == "8Gi"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1", 1000),
+        ("1000m", 1000),
+        ("500m", 500),
+        ("0.5", 500),
+        ("250m", 250),
+        ("2", 2000),
+        (1, 1000),
+    ],
+)
+def test_parse_cpu(text: str | int, expected: int) -> None:
+    # TS-03-01: equivalent cpu spellings normalise to the same millicores (D2 value-based).
+    assert parse_cpu(text) == expected

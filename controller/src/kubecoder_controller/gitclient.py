@@ -9,11 +9,15 @@ clone would have no purpose. It clones with the controller's own read-only GitHu
 resets the remote to the clean (token-less) URL so no credential is ever written to ZFS — the
 worker wires push/pull auth at runtime from the per-env ``github`` level (D031).
 
-A present checkout is **never** pulled/fetched (D045): the ZFS folder is durable and may hold
-in-flight work, so re-bring-up only clones what is missing.
+During create bring-up and ``/start`` a present checkout is **never** pulled/fetched (D045):
+the ZFS folder is durable and may hold in-flight work, so re-bring-up only clones what is
+missing. The deliberate exception is :meth:`GitClient.sync_repo`, the **sync-path-only**
+fast-forward pull (slice 006): a user-invoked sync fast-forwards a present checkout in place
+(skipping any dirty/diverged repo), but :meth:`clone_if_absent` keeps its never-pull rule.
 
 ``git`` is shelled out and the runner is injectable, so the unit tests never need a real git
-(the CI image has none).
+(the CI image has none). The runner returns the captured stdout (``sync_repo`` reads the
+porcelain status + the current branch); a non-zero exit raises :class:`GitError`.
 """
 
 from __future__ import annotations
@@ -21,15 +25,28 @@ from __future__ import annotations
 import logging
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+
+from kubecoder_contracts import RepoSyncOutcome
 
 logger = logging.getLogger(__name__)
 
 GITHUB_HTTPS_PREFIX = "https://"
+_DETACHED_HEAD = "HEAD"
+_UP_TO_DATE = "Already up to date."
 
 
 class GitError(Exception):
     """A git invocation failed (non-zero exit)."""
+
+
+@dataclass(frozen=True)
+class RepoSync:
+    """The result of a single :meth:`GitClient.sync_repo` (the sync-path ff pull/clone)."""
+
+    outcome: RepoSyncOutcome
+    reason: str | None = None  # populated only for `skipped`
 
 
 def github_repo_url(repo: str) -> str:
@@ -37,16 +54,17 @@ def github_repo_url(repo: str) -> str:
     return f"{GITHUB_HTTPS_PREFIX}github.com/{repo}.git"
 
 
-def _default_run(cmd: list[str]) -> None:
+def _default_run(cmd: list[str]) -> str:
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         label = " ".join(cmd[:2])
         raise GitError(f"`{label}` failed ({result.returncode}): {result.stderr.strip()}")
+    return result.stdout
 
 
 class GitClient:
     def __init__(
-        self, token: str | None = None, *, run: Callable[[list[str]], None] = _default_run
+        self, token: str | None = None, *, run: Callable[[list[str]], str] = _default_run
     ) -> None:
         self._token = token
         self._run = run
@@ -82,3 +100,49 @@ class GitClient:
         Idempotent — ``git checkout`` of the current branch is a no-op."""
         self._run(["git", "-C", str(dest), "checkout", ref])
         logger.info("checked out %s in %s", ref, dest)
+
+    def sync_repo(self, url: str, dest: Path, ref: str | None = None) -> RepoSync:
+        """Fast-forward an existing checkout in place, or clone an absent one (slice 006).
+
+        The deliberate, user-invoked exception to D045 — lives on the **sync path only**, and
+        never clobbers:
+
+        - absent checkout → :meth:`clone_if_absent` (cloned).
+        - any uncommitted change (``git status --porcelain`` non-empty) → **skip the whole
+          repo** (the in-flight work is left exactly as-is).
+        - a detached HEAD (no branch to fast-forward) → skip.
+        - otherwise a ``--ff-only`` pull against the **clean** remote with the token passed
+          inline on the command (never via ``remote set-url``, so no credential is written to
+          ``.git/config`` on ZFS); a non-fast-forward (diverged remote) fails ``--ff-only`` →
+          skip. Never reset/force/discard.
+        """
+        if not (dest / ".git").is_dir():
+            self.clone_if_absent(url, dest, ref)
+            return RepoSync(RepoSyncOutcome.cloned)
+
+        porcelain = self._run(["git", "-C", str(dest), "status", "--porcelain"])
+        if porcelain.strip():
+            logger.warning("repo at %s has uncommitted changes; skipping sync pull", dest)
+            return RepoSync(RepoSyncOutcome.skipped, "uncommitted changes")
+
+        branch = self._run(
+            ["git", "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"]
+        ).strip()
+        if branch == _DETACHED_HEAD:
+            logger.warning("repo at %s is in detached HEAD; skipping sync pull", dest)
+            return RepoSync(RepoSyncOutcome.skipped, "detached HEAD")
+
+        try:
+            # The token rides the argv only (never `remote set-url`), so the clean remote in
+            # `.git/config` keeps no credential. git redacts URL userinfo from FETCH_HEAD/reflog.
+            output = self._run(
+                ["git", "-C", str(dest), "pull", "--ff-only", self._with_token(url), branch]
+            )
+        except GitError:
+            logger.warning("repo at %s could not fast-forward (diverged); skipping", dest)
+            return RepoSync(RepoSyncOutcome.skipped, "remote has diverged (not a fast-forward)")
+
+        if _UP_TO_DATE in output:
+            return RepoSync(RepoSyncOutcome.up_to_date)
+        logger.info("fast-forwarded %s in %s", url, dest)
+        return RepoSync(RepoSyncOutcome.pulled)

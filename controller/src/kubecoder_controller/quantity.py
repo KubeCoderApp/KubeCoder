@@ -28,6 +28,22 @@ def parse_quantity(value: str | int) -> int:
     return int(float(text))
 
 
+def parse_cpu(value: str | int | float) -> int:
+    """Parse a k8s cpu quantity to an integer number of **millicores**.
+
+    Handles the millicore ``m`` suffix (``"500m"`` → 500) and whole/fractional cores
+    (``"1"`` → 1000, ``"0.5"`` → 500). Used to compare resource quantities by **value**,
+    not raw string (D2) — real k8s canonicalizes ``"1000m"`` back to ``"1"``."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raise ValueError("empty cpu quantity")
+        if text.endswith("m"):
+            return int(text[:-1])
+        return int(float(text) * 1000)
+    return int(value * 1000)
+
+
 def format_quantity(num_bytes: int) -> str:
     """Format bytes back to the largest binary unit that divides evenly (else bytes)."""
     for suffix in _BINARY_ORDER:

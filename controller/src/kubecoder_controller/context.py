@@ -25,6 +25,7 @@ from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService
 from .storage import StorageManager
 from .store import EnvironmentStore
+from .sync_service import SyncService
 from .tunnel import TunnelService
 from .watch import WatchLoop
 from .worker_client import WorkerClient
@@ -48,6 +49,7 @@ class ControllerContext:
     env_service: EnvironmentService | None = None
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
+    sync_service: SyncService | None = None
     emitter: EventEmitter | None = None
     executor: Executor | None = None
     http_client: httpx.AsyncClient | None = None
@@ -95,18 +97,33 @@ def build_context(
     executor: Executor = ThreadPoolExecutor(
         max_workers=BRINGUP_WORKERS, thread_name_prefix="env-bringup"
     )
+    storage = StorageManager(config)
+    composer = PodComposer(config, settings.namespace, settings.catalog_secret_name)
+    git = GitClient(settings.github_token)
     env_service = EnvironmentService(
         config=config,
         settings=settings,
         k8s=k8s,
         metadata_store=metadata_store,
-        storage=StorageManager(config),
-        composer=PodComposer(config, settings.namespace, settings.catalog_secret_name),
-        git=GitClient(settings.github_token),
+        storage=storage,
+        composer=composer,
+        git=git,
         capacity=capacity,
         store=store,
         events=reconciler,
         executor=executor,
+    )
+
+    # 006 — the sync flow (ff pull in place + restart-needed delta detection + mode gate).
+    sync_service = SyncService(
+        config=config,
+        store=store,
+        storage=storage,
+        composer=composer,
+        git=git,
+        k8s=k8s,
+        env_service=env_service,
+        catalog_secret_name=settings.catalog_secret_name,
     )
 
     worker_http_client = httpx.AsyncClient(timeout=WORKER_TIMEOUT_SECONDS)
@@ -148,6 +165,7 @@ def build_context(
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,
+        sync_service=sync_service,
         emitter=emitter,
         executor=executor,
         http_client=http_client,

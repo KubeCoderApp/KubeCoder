@@ -30,6 +30,8 @@ from kubecoder_contracts import (
     RepoSort,
     SessionListResponse,
     SessionOpResult,
+    SyncRequest,
+    SyncResult,
     TunnelStatus,
 )
 
@@ -38,6 +40,11 @@ from .config import profile_memory_limit
 from .context import ControllerContext
 from .errors import ProblemException, problem_exception_handler
 from .repos import GithubUnavailable
+
+# A module-level singleton default so a truly body-less ``POST .../sync`` resolves to a
+# safe-sync without a 422 — FastAPI treats a single Pydantic body param as required unless it
+# carries a default *value* (B008 forbids constructing it inline in the signature).
+_DEFAULT_SYNC_REQUEST = SyncRequest()
 
 
 def create_app(context: ControllerContext) -> FastAPI:
@@ -128,6 +135,13 @@ def create_app(context: ControllerContext) -> FastAPI:
     )
     async def delete_environment(env_id: str) -> Environment:
         return await anyio.to_thread.run_sync(context.env_service.delete, env_id)
+
+    @app.post("/environments/{env_id}/sync", response_model=SyncResult, dependencies=auth)
+    async def sync_environment(
+        env_id: str, body: SyncRequest = _DEFAULT_SYNC_REQUEST
+    ) -> SyncResult:
+        # The whole orchestration is blocking (git + disk + k8s), so it runs off the loop.
+        return await anyio.to_thread.run_sync(context.sync_service.sync, env_id, body.mode)
 
     # --- code-tunnel (per-env proxy to the worker) -------------------------------------
 

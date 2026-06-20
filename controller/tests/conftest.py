@@ -18,9 +18,10 @@ import httpx
 import pytest
 import yaml
 
-from kubecoder_contracts import RepoItem
+from kubecoder_contracts import RepoItem, RepoSyncOutcome
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
+from kubecoder_controller.gitclient import RepoSync
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
@@ -289,11 +290,16 @@ class InlineExecutor:
 
 
 class RecordingGit:
-    """A :class:`GitClient`-shaped stub that records clone requests without touching git."""
+    """A :class:`GitClient`-shaped stub that records clone/checkout/sync requests without
+    touching git. ``sync_repo`` returns a scriptable per-checkout outcome (default ``pulled``)
+    so the sync-service tests can assert per-repo results without a real git binary."""
 
-    def __init__(self) -> None:
+    def __init__(self, sync_outcomes: dict[str, RepoSync] | None = None) -> None:
         self.clones: list[tuple[str, str, str | None]] = []
         self.checkouts: list[tuple[str, str]] = []
+        self.syncs: list[tuple[str, str, str | None]] = []
+        # keyed by the checkout path's last segment (the repo dir name / extra path)
+        self._sync_outcomes = sync_outcomes or {}
 
     def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
         self.clones.append((url, str(dest), ref))
@@ -301,6 +307,11 @@ class RecordingGit:
 
     def checkout(self, dest: Any, ref: str) -> None:
         self.checkouts.append((str(dest), ref))
+
+    def sync_repo(self, url: str, dest: Any, ref: str | None = None) -> RepoSync:
+        self.syncs.append((url, str(dest), ref))
+        key = Path(str(dest)).name
+        return self._sync_outcomes.get(key, RepoSync(RepoSyncOutcome.pulled))
 
 
 def storage_aligned_config(config: ControllerConfig, root: Path) -> ControllerConfig:
@@ -330,6 +341,7 @@ def make_context(
     from kubecoder_controller.podcomposer import PodComposer
     from kubecoder_controller.sessions import SessionService
     from kubecoder_controller.storage import StorageManager
+    from kubecoder_controller.sync_service import SyncService
     from kubecoder_controller.tunnel import TunnelService
     from kubecoder_controller.worker_client import WorkerClient
 
@@ -353,18 +365,31 @@ def make_context(
     if exit_fn is not None:
         watch_kwargs["exit_fn"] = exit_fn
     executor = InlineExecutor()
+    storage = StorageManager(config)
+    composer = PodComposer(config, settings.namespace, settings.catalog_secret_name)
+    git_client = git or RecordingGit()
     env_service = EnvironmentService(
         config=config,
         settings=settings,
         k8s=k8s,
         metadata_store=metadata_store,
-        storage=StorageManager(config),
-        composer=PodComposer(config, settings.namespace, settings.catalog_secret_name),
-        git=git or RecordingGit(),
+        storage=storage,
+        composer=composer,
+        git=git_client,
         capacity=capacity,
         store=store,
         events=reconciler,
         executor=executor,
+    )
+    sync_service = SyncService(
+        config=config,
+        store=store,
+        storage=storage,
+        composer=composer,
+        git=git_client,
+        k8s=k8s,
+        env_service=env_service,
+        catalog_secret_name=settings.catalog_secret_name,
     )
     worker_client = WorkerClient(httpx.AsyncClient())
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
@@ -405,6 +430,7 @@ def make_context(
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,
+        sync_service=sync_service,
         emitter=emitter,
         executor=executor,
         http_client=None,

@@ -1,0 +1,208 @@
+"""SyncService — the per-env sync orchestration (slice 006, controller-api.md).
+
+``POST /environments/{envId}/sync`` fast-forward-pulls every present repo checkout in place
+(cloning any newly-declared extra), detects which manifest edits need a pod restart, and gates
+the outcome on the request ``mode``. It spans git + the restart fingerprint + the lifecycle
+service + the store, so it is its own per-env service alongside ``TunnelService`` /
+``SessionService`` (not folded into ``EnvironmentService``).
+
+The fixed order is **resolve → detect deltas → (mode-gated) pull → (full-sync) restart**:
+
+1. resolve the running env exactly as the tunnel proxy does (404 unknown / 409 not-running).
+2. re-read the on-disk manifest fresh + default ``cwd`` exactly as ``_bring_up``, compose a
+   candidate ``ComposedEnv``, read the running pod+Service, and detect deltas **before any
+   pull** (D5) so a safe-sync with deltas truly pulls nothing.
+3. mode-gate:
+   - **safe-sync** with deltas → ``409 restart-required`` (the deltas ride the body); no pull,
+     no restart.
+   - **safe-sync** with no delta → pull the repos; return the result.
+   - **partial-sync** → pull the repos; never restart; return the deltas detected-but-unapplied.
+   - **full-sync** → pull the repos synchronously, then trigger the existing stop→start
+     restart; return ``restartPerformed = true`` (the restart was *initiated*, not awaited).
+
+Only full-sync deletes the pod. The sync's pull is the deliberate user-invoked exception to
+D045 (the restart's ``_bring_up`` only clones, so the pull is the only thing refreshing repo
+content before the recompose).
+
+The whole body is blocking (git + disk + k8s), so the route runs it off the event loop via
+``anyio.to_thread``.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+
+from kubecoder_contracts import (
+    EnvStatus,
+    Manifest,
+    ProblemType,
+    RepoSyncOutcome,
+    RepoSyncResult,
+    SyncMode,
+    SyncResult,
+)
+
+from . import naming
+from .config import ControllerConfig
+from .environment_service import EnvironmentService
+from .errors import ProblemException
+from .gitclient import GitClient, github_repo_url
+from .k8s import K8sClient
+from .manifest_reader import (
+    ManifestInvalid,
+    manifest_path,
+    read_manifest,
+    repo_checkout_dir,
+)
+from .podcomposer import PodComposer
+from .restart_fingerprint import (
+    compute_restart_deltas,
+    fingerprint,
+    fingerprint_from_composed,
+)
+from .storage import StorageManager
+from .store import EnvironmentStore
+
+logger = logging.getLogger(__name__)
+
+_CANDIDATE_TOKEN_BYTES = 32
+
+
+class SyncService:
+    def __init__(
+        self,
+        *,
+        config: ControllerConfig,
+        store: EnvironmentStore,
+        storage: StorageManager,
+        composer: PodComposer,
+        git: GitClient,
+        k8s: K8sClient,
+        env_service: EnvironmentService,
+        catalog_secret_name: str,
+    ) -> None:
+        self._config = config
+        self._store = store
+        self._storage = storage
+        self._composer = composer
+        self._git = git
+        self._k8s = k8s
+        self._env_service = env_service
+        self._catalog_secret_name = catalog_secret_name
+
+    def sync(self, env_id: str, mode: SyncMode) -> SyncResult:
+        repo = self._resolve(env_id)
+        manifest = self._read_manifest(env_id, repo)
+        candidate = self._composer.compose(
+            env_id, repo, manifest, secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES)
+        )
+
+        pod = self._k8s.get_pod(naming.pod_name(env_id))
+        if pod is None:  # raced the status read; treat as not-running
+            raise ProblemException(409, ProblemType.conflict, "environment is not running")
+        service = self._k8s.get_service(naming.service_name(env_id))
+
+        running_fp = fingerprint(
+            pod,
+            service,
+            catalog_secret_name=self._catalog_secret_name,
+            dev_container_name=self._dev_container_name(manifest),
+        )
+        candidate_fp = fingerprint_from_composed(
+            candidate, catalog_secret_name=self._catalog_secret_name
+        )
+        restart_needed = compute_restart_deltas(running_fp, candidate_fp)
+
+        if mode == SyncMode.safe_sync and restart_needed:
+            logger.info(
+                "env %s safe-sync needs a restart (%s); not pulling", env_id, restart_needed
+            )
+            raise ProblemException(
+                409,
+                ProblemType.restart_required,
+                "environment needs a restart to apply manifest changes",
+                extensions={"restartNeeded": restart_needed},
+            )
+
+        repos = self._sync_repos(env_id, repo, manifest)
+        logger.info(
+            "env %s sync mode=%s: %d repos, restartNeeded=%s",
+            env_id,
+            mode,
+            len(repos),
+            restart_needed,
+        )
+
+        restart_performed = False
+        if mode == SyncMode.full_sync:
+            self._env_service.stop(env_id)
+            self._env_service.start(env_id)
+            restart_performed = True
+            logger.info("env %s full-sync: restart initiated", env_id)
+
+        return SyncResult(
+            mode=mode,
+            repos=repos,
+            restart_needed=restart_needed,
+            restart_performed=restart_performed,
+        )
+
+    # --- helpers -----------------------------------------------------------------------
+
+    def _resolve(self, env_id: str) -> str:
+        """The env's repo for a running env, or a mapped ProblemException (D9)."""
+        env = self._store.get(env_id)
+        if env is None:
+            raise ProblemException(
+                404, ProblemType.not_found, f"environment {env_id!r} not found"
+            )
+        if env.status != EnvStatus.running:
+            raise ProblemException(409, ProblemType.conflict, "environment is not running")
+        return env.repo
+
+    def _read_manifest(self, env_id: str, repo: str) -> Manifest:
+        """Re-read the on-disk manifest fresh + default ``cwd`` exactly as ``_bring_up``."""
+        work_root = self._storage.work_dir(env_id)
+        primary = repo_checkout_dir(work_root, repo)
+        try:
+            manifest = read_manifest(manifest_path(primary))
+        except ManifestInvalid as exc:
+            raise ProblemException(
+                422,
+                ProblemType.validation_error,
+                ".kubecoder/config.yaml is invalid",
+                detail=str(exc),
+            ) from exc
+        if manifest.cwd is None:
+            manifest = manifest.model_copy(update={"cwd": repo.split("/")[-1]})
+        return manifest
+
+    def _sync_repos(
+        self, env_id: str, repo: str, manifest: Manifest
+    ) -> list[RepoSyncResult]:
+        """Fast-forward each repo in place; one skip never stops the others (D6/CT-03)."""
+        work_root = self._storage.work_dir(env_id)
+        primary_path = repo_checkout_dir(work_root, repo).name
+        targets = [(primary_path, github_repo_url(repo), None)]
+        targets += [(extra.path, extra.url, extra.ref) for extra in manifest.repos]
+
+        results: list[RepoSyncResult] = []
+        for path, url, ref in targets:
+            result = self._git.sync_repo(url, work_root / path, ref)
+            if result.outcome == RepoSyncOutcome.skipped:
+                logger.warning(
+                    "env %s repo %s skipped on sync: %s", env_id, path, result.reason
+                )
+            results.append(
+                RepoSyncResult(path=path, outcome=result.outcome, reason=result.reason)
+            )
+        return results
+
+    def _dev_container_name(self, manifest: Manifest) -> str | None:
+        """The running pod's dev-container name (the profile's ``mainContainer.name``)."""
+        try:
+            profile = self._config.profile(manifest.profile)
+        except KeyError:
+            return None
+        return profile.main_container.get("name")

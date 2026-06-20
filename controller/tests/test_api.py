@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from kubecoder_contracts import RepoItem
+from kubecoder_contracts import Manifest, RepoItem
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
@@ -317,3 +317,150 @@ def test_session_routes_require_auth(
 ) -> None:
     client, _ = _client_ctx(config, settings, metadata_store)
     assert client.get("/environments/pvginkel-da-abc/sessions").status_code == 401
+
+
+# --- sync (POST /environments/{envId}/sync) --------------------------------------------
+
+
+def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
+    from kubecoder_controller.podcomposer import PodComposer
+
+    composer = PodComposer(config_for_sync(), "kubecoder-prd", "kubecoder-secret-catalog")
+    composed = composer.compose(
+        "pvginkel-da-abc", "pvginkel/DesignAssistant", Manifest.model_validate(on_disk), "tok"
+    )
+    return composed.pod, composed.service
+
+
+def config_for_sync() -> ControllerConfig:
+    from .conftest import SAMPLE_CONFIG
+
+    return ControllerConfig.model_validate(SAMPLE_CONFIG)
+
+
+def _sync_client(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    on_disk: dict[str, Any],
+    running_manifest: dict[str, Any] | None = None,
+) -> tuple[TestClient, FakeCoreV1]:
+    write_env(metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=on_disk)
+    core = FakeCoreV1()
+    pod, service = _running_pod_service(running_manifest or on_disk)
+    core.pods_named["pvginkel-da-abc"] = pod
+    if service is not None:
+        core.services_named["pvginkel-da-abc"] = service
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    context.cache.set_pod(
+        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+    return TestClient(create_app(context)), core
+
+
+def test_sync_requires_auth(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-01: no bearer → 401.
+    client, _ = _client_ctx(config, settings, metadata_store)
+    assert client.post("/environments/pvginkel-da-abc/sync").status_code == 401
+
+
+def test_sync_409_when_not_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-02: known env, no pod in cache → 409 conflict (distinct type from restart-required).
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments/pvginkel-da-abc/sync", headers=AUTH)
+    assert resp.status_code == 409
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "conflict"
+
+
+def test_sync_404_when_unknown(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-03: unknown env → 404 not-found.
+    client, _ = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments/ghost/sync", headers=AUTH)
+    assert resp.status_code == 404
+    assert resp.json()["type"] == "not-found"
+
+
+def test_sync_bodyless_and_explicit_safe_sync_return_200(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-04: a body-less POST (no body at all) defaults to safe-sync — must NOT 422 — and a
+    # POST with {"mode":"safe-sync"} both return 200 + a camelCase SyncResult.
+    client, _ = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    for resp in (
+        client.post("/environments/pvginkel-da-abc/sync", headers=AUTH),
+        client.post(
+            "/environments/pvginkel-da-abc/sync", headers=AUTH, json={"mode": "safe-sync"}
+        ),
+    ):
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["mode"] == "safe-sync"
+        assert body["restartNeeded"] == []
+        assert body["restartPerformed"] is False
+        assert body["repos"][0]["path"] == "DesignAssistant"
+        assert "outcome" in body["repos"][0]
+        assert "reason" in body["repos"][0]
+
+
+def test_sync_safe_sync_needing_restart_is_restart_required_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-05: composed candidate differs from the running pod (added port) → 409 with type
+    # `restart-required` + restartNeeded — distinct from the not-running `conflict` 409.
+    on_disk = {
+        **SAMPLE_MANIFEST,
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http"},
+            {"name": "api", "port": 8080, "type": "http"},
+        ],
+    }
+    client, _ = _sync_client(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
+    )
+    resp = client.post(
+        "/environments/pvginkel-da-abc/sync", headers=AUTH, json={"mode": "safe-sync"}
+    )
+    assert resp.status_code == 409
+    assert resp.headers["content-type"] == "application/problem+json"
+    body = resp.json()
+    assert body["type"] == "restart-required"
+    assert "ports" in body["restartNeeded"]
+
+
+def test_sync_full_sync_restarts_the_pod(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-06: full-sync with a restart-needed delta → 200, restartPerformed True, the pod is
+    # recreated (stop->start ran inline via the InlineExecutor make_context default).
+    on_disk = {
+        **SAMPLE_MANIFEST,
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http"},
+            {"name": "api", "port": 8080, "type": "http"},
+        ],
+    }
+    client, core = _sync_client(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
+    )
+    resp = client.post(
+        "/environments/pvginkel-da-abc/sync", headers=AUTH, json={"mode": "full-sync"}
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mode"] == "full-sync"
+    assert body["restartPerformed"] is True
+    assert "ports" in body["restartNeeded"]
+    # the stop->start ran inline (InlineExecutor): the pod was deleted then recreated.
+    assert ("pod", "pvginkel-da-abc") in core.deleted
+    assert "pvginkel-da-abc" in core.pods_named

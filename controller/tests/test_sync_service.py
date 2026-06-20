@@ -1,0 +1,281 @@
+"""SyncService orchestration (slice 006, D5/D6/D9; CT-01/02/03/06/07/09).
+
+Driven through ``make_context`` + ``InlineExecutor`` (the full-sync stop→start runs
+synchronously) + ``FakeCoreV1`` seeded via ``pods_named``/``services_named`` with the running
+pod+Service, a ``sync_repo``-capable ``RecordingGit`` (per-repo scripted outcomes), and
+``write_env`` for the env + on-disk manifest. No real git, cluster, or network.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+import pytest
+
+from kubecoder_contracts import Manifest, RepoSyncOutcome, RestartDeltaField, SyncMode
+from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.errors import ProblemException
+from kubecoder_controller.gitclient import RepoSync
+from kubecoder_controller.live import LivePod
+from kubecoder_controller.metadata import MetadataStore
+from kubecoder_controller.podcomposer import PodComposer
+
+from .conftest import (
+    SAMPLE_CONFIG,
+    SAMPLE_MANIFEST,
+    FakeCoreV1,
+    RecordingGit,
+    make_context,
+    write_env,
+)
+
+ENV_ID = "pvginkel-da-abc"
+REPO = "pvginkel/DesignAssistant"
+CATALOG = "kubecoder-secret-catalog"
+
+
+def _running_pod_for(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Compose the pod the cluster would be running for ``manifest`` (the running side)."""
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", CATALOG)
+    composed = composer.compose(ENV_ID, REPO, Manifest.model_validate(manifest), "tok")
+    return composed.pod, composed.service
+
+
+def _make_running(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    on_disk: dict[str, Any],
+    running_manifest: dict[str, Any] | None = None,
+    git: RecordingGit | None = None,
+):
+    """Materialise a running env: on-disk manifest + a seeded running pod/Service composed
+    from ``running_manifest`` (defaults to ``on_disk``, i.e. no restart-needed delta)."""
+    write_env(metadata_store, ENV_ID, REPO, manifest=on_disk)
+    core = FakeCoreV1()
+    pod, service = _running_pod_for(running_manifest or on_disk)
+    core.pods_named[ENV_ID] = pod
+    if service is not None:
+        core.services_named[ENV_ID] = service
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, git=git or RecordingGit()
+    )
+    context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    return context, core
+
+
+# --- safe-sync --------------------------------------------------------------------------
+
+
+def test_safe_sync_no_delta_pulls_and_does_not_restart(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-01: on-disk == running → repos pulled, restartNeeded empty, restartPerformed False,
+    # no pod delete.
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=SAMPLE_MANIFEST
+    )
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.mode == SyncMode.safe_sync
+    assert result.restart_needed == []
+    assert result.restart_performed is False
+    assert {r.path for r in result.repos} == {"DesignAssistant"}
+    assert all(r.outcome == RepoSyncOutcome.pulled for r in result.repos)
+    assert ("pod", ENV_ID) not in core.deleted
+
+
+def test_safe_sync_with_delta_is_fail_closed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-02 (CT-09): on-disk adds a port the running pod lacks → 409 restart-required,
+    # NO git command ran, NO pod delete (zero mutation).
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["ports"] = [
+        {"name": "web", "port": 5000, "type": "http"},
+        {"name": "api", "port": 8080, "type": "http"},
+    ]
+    git = RecordingGit()
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,
+        git=git,
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+    assert RestartDeltaField.ports in exc.value.problem.restartNeeded
+    assert git.syncs == []  # detect-before-pull: nothing pulled
+    assert ("pod", ENV_ID) not in core.deleted
+
+
+# --- partial-sync -----------------------------------------------------------------------
+
+
+def test_partial_sync_pulls_and_returns_deltas_without_restart(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-03 (CT-06/CT-07): deltas exist, partial-sync pulls + returns the deltas
+    # detected-but-unapplied, restartPerformed False, no pod delete.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["ports"] = [
+        {"name": "web", "port": 5000, "type": "http"},
+        {"name": "api", "port": 8080, "type": "http"},
+    ]
+    git = RecordingGit()
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,
+        git=git,
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
+
+    assert result.mode == SyncMode.partial_sync
+    assert RestartDeltaField.ports in result.restart_needed
+    assert result.restart_performed is False
+    assert git.syncs  # repos were pulled
+    assert ("pod", ENV_ID) not in core.deleted
+
+
+# --- full-sync --------------------------------------------------------------------------
+
+
+def test_full_sync_pulls_then_restarts(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-04 (CT-06): full-sync pulls THEN stop->start runs (InlineExecutor) → the pod is
+    # deleted and recreated; restartPerformed True; restartNeeded carries the deltas.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["ports"] = [
+        {"name": "web", "port": 5000, "type": "http"},
+        {"name": "api", "port": 8080, "type": "http"},
+    ]
+    git = RecordingGit()
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,
+        git=git,
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    assert result.mode == SyncMode.full_sync
+    assert result.restart_performed is True
+    assert RestartDeltaField.ports in result.restart_needed
+    assert git.syncs  # repos pulled before the restart
+    assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
+    assert ENV_ID in core.pods_named  # start recreated it (inline bring-up)
+
+
+def test_safe_and_partial_never_delete_the_pod(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-05 (CT-06): neither safe-sync (no delta) nor partial-sync deletes the pod.
+    context, core = _make_running(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+    context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
+    assert all(kind != "pod" or name != ENV_ID for kind, name in core.deleted)
+
+
+# --- per-repo outcomes ------------------------------------------------------------------
+
+
+def test_per_repo_skip_alongside_pull(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-06 (CT-03): a dirty extra checkout is skipped-with-reason while the clean primary
+    # is pulled; each keyed by its checkout path; one skip does not stop the other.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["repos"] = [
+        {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib", "ref": "main"}
+    ]
+    git = RecordingGit(
+        sync_outcomes={
+            "Lib": RepoSync(RepoSyncOutcome.skipped, "uncommitted changes"),
+        }
+    )
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=on_disk,
+        git=git,
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
+
+    by_path = {r.path: r for r in result.repos}
+    assert by_path["DesignAssistant"].outcome == RepoSyncOutcome.pulled
+    assert by_path["Lib"].outcome == RepoSyncOutcome.skipped
+    assert by_path["Lib"].reason == "uncommitted changes"
+
+
+def test_absent_extra_repo_is_cloned(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-09 (CT-02): a newly-declared extra repo (absent checkout) is reported `cloned`.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["repos"] = [
+        {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib", "ref": "main"}
+    ]
+    git = RecordingGit(sync_outcomes={"Lib": RepoSync(RepoSyncOutcome.cloned)})
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=on_disk,
+        git=git,
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
+
+    by_path = {r.path: r for r in result.repos}
+    assert by_path["Lib"].outcome == RepoSyncOutcome.cloned
+
+
+# --- resolution (D9) --------------------------------------------------------------------
+
+
+def test_not_running_env_is_409_conflict(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-07: an env that exists but is not running (no pod in cache) → 409 conflict.
+    write_env(metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "conflict"
+
+
+def test_unknown_env_is_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-08: an unknown env id → 404 not-found.
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync("ghost", SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 404
+    assert exc.value.problem.type == "not-found"
