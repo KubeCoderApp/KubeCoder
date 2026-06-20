@@ -32,29 +32,29 @@ func buildNamed(t *testing.T, opts internaltest.SettingsOpts) []namedStep {
 
 func TestBuildStepsTunnelAutostart(t *testing.T) {
 	steps := buildNamed(t, internaltest.SettingsOpts{Tunnel: true, AutoStart: true})
-	want := []string{"github-auth", "setup-hooks", "render-claude-md", "write-vscode-tasks", "launch-claude", "start-tunnel"}
+	want := []string{"github-auth", "setup-hooks", "render-claude-md", "launch-claude", "start-tunnel"}
 	if got := stepNames(steps); !equal(got, want) {
 		t.Fatalf("names = %v, want %v", got, want)
 	}
-	if !steps[5].enabled {
+	if !steps[4].enabled {
 		t.Errorf("start-tunnel should be enabled when autoStart")
 	}
 }
 
 func TestBuildStepsTunnelNoAutostart(t *testing.T) {
 	steps := buildNamed(t, internaltest.SettingsOpts{Tunnel: true, AutoStart: false})
-	want := []string{"github-auth", "setup-hooks", "render-claude-md", "write-vscode-tasks", "launch-claude", "start-tunnel"}
+	want := []string{"github-auth", "setup-hooks", "render-claude-md", "launch-claude", "start-tunnel"}
 	if got := stepNames(steps); !equal(got, want) {
 		t.Fatalf("names = %v, want %v", got, want)
 	}
-	if steps[5].enabled {
+	if steps[4].enabled {
 		t.Errorf("start-tunnel should be present-but-disabled when autoStart false")
 	}
 }
 
 func TestBuildStepsTunnelDisabled(t *testing.T) {
 	steps := buildNamed(t, internaltest.SettingsOpts{Tunnel: false})
-	want := []string{"github-auth", "setup-hooks", "render-claude-md", "write-vscode-tasks", "launch-claude"}
+	want := []string{"github-auth", "setup-hooks", "render-claude-md", "launch-claude"}
 	if got := stepNames(steps); !equal(got, want) {
 		t.Fatalf("names = %v, want %v (no start-tunnel when disabled)", got, want)
 	}

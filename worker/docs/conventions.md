@@ -145,26 +145,6 @@ To smoke-test a mode locally without a real terminal, run the built binary with 
 against a worker serving the localhost surface; the no-TTY branch prints the list and exits
 non-zero.
 
-## VS Code task delivery
-
-The two tasks ship as **workspace** VS Code config (`.vscode/tasks.json`), written during setup
-(the `write-vscode-tasks` step, between `render-claude-md` and `launch-claude`). VS Code does
-**not** honour user/global tasks over a remote (tunnel) connection — the only way env pods are
-reached — so the tasks are delivered at the workspace level instead. Because `code tunnel`
-launches with no `--folder`, the operator may open either the `/work` root or the primary repo
-dir, so the worker writes **both** candidate workspace folders and `workspaceTasksPaths` dedupes
-them: `<LaunchCwd>/.vscode/tasks.json` (the primary repo dir, `/work/<cwd>`) and
-`<WorkRoot>/.vscode/tasks.json` (`/work`); when `Env.Cwd` is empty the two coincide and collapse
-to a single write. Both paths live under per-env `/work`, **never** the shared ZFS home (D061).
-Each destination is written independently: the worker **pre-creates** the dir and **merges**
-(mirroring the `settings.json` merge in `claude.go`) — it upserts the two tasks by `label`
-(`"Reconnect Claude"` → `["reconnect"]`, `"Start a new session"` → `["start-session"]`, command
-`/opt/kubecoder-worker/worker`) so a re-run is idempotent and any operator task survives; a
-malformed/missing file reads as empty. A genuine write/mkdir error fails the step → `/readyz`
-not ready. The task `presentation` keys that yield an interactive PTY inside a `code tunnel`
-task terminal are a best-effort guess to be confirmed under the orchestrator's live-cluster
-validation.
-
 ## The setup state machine
 
 `internal/setupstate` holds the gating machine: a `Step` is `{Name, Run func() error,

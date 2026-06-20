@@ -3,9 +3,10 @@
 // (surface ③) plus the unauthenticated localhost sub-path (127.0.0.1:44556), and holds the
 // pod open until SIGTERM/SIGINT.
 //
-// It also serves as the two VS Code tasks: a `reconnect` / `start-session` subcommand (argv[1])
+// It also offers two connect-CLI modes: a `reconnect` / `start-session` subcommand (argv[1])
 // runs the matching sessioncli mode and exits its code; no/unknown subcommand runs the serve
-// path.
+// path. These subcommands are the operator-invocable connect entrypoints (e.g. from the
+// operator's own .vscode/tasks.json); the worker itself writes no tasks file.
 package main
 
 import (
@@ -46,7 +47,7 @@ const (
 )
 
 // dispatch classifies argv into a mode: the `reconnect` / `start-session` subcommands are the
-// two VS Code task modes; anything else (no subcommand or an unknown one) is the serve path.
+// two connect-CLI modes; anything else (no subcommand or an unknown one) is the serve path.
 // Pure so it is unit-tested directly; main() acts on its result.
 func dispatch(args []string) mode {
 	if len(args) < 2 {
