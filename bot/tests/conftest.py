@@ -41,6 +41,7 @@ from kubecoder_bot.controller_client import ControllerError
 from kubecoder_bot.events import EventRenderer
 from kubecoder_bot.state import BotState
 from kubecoder_contracts import (
+    AgentNotificationData,
     Capabilities,
     ClaudeCodeCapability,
     CodeTunnelCapability,
@@ -354,6 +355,18 @@ def deleted_event(env_id: str, repo: str, *, event_id: str = "evt-del") -> Event
         time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
         env_id=env_id,
         data=EnvironmentDeletedData(env_id=env_id, repo=repo),
+    )
+
+
+def agent_notification_event(
+    env_id: str, message: str, *, event_id: str = "evt-notif"
+) -> EventEnvelope:
+    return EventEnvelope(
+        id=event_id,
+        type=EventType.agent_notification,
+        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
+        env_id=env_id,
+        data=AgentNotificationData(env_id=env_id, message=message),
     )
 
 

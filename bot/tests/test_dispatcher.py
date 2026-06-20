@@ -23,6 +23,7 @@ from .conftest import (
     CHAT_ID,
     OTHER_CHAT_ID,
     admission_error,
+    agent_notification_event,
     deleted_event,
     drive,
     event,
@@ -585,3 +586,23 @@ def test_deleted_event_for_untracked_env_is_silent(controller) -> None:
         assert d.rec.sends == []
 
     drive(controller, body)
+
+
+def test_agent_notification_broadcasts_fresh_untracked_html(controller) -> None:
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        await d.event(agent_notification_event("e-1", "Build <b>done</b>"))
+        sends = d.rec.of("sendMessage")
+        # one fresh broadcast per allow-listed chat, scoped to the event's env
+        assert {p["chat_id"] for p in sends} == {CHAT_ID, OTHER_CHAT_ID}
+        for p in sends:
+            assert p["parse_mode"] == "HTML"
+            assert "<b>e-1</b>" in p["text"]  # env-scoping label
+            assert "Build <b>done</b>" in p["text"]  # agent markup passed through verbatim
+            assert "&lt;b&gt;done&lt;/b&gt;" not in p["text"]  # not escaped
+        # never edits a tracked detail message and never tracks the notification
+        assert d.rec.of("editMessageText") == []
+        assert d.state.messages_for("e-1") == []
+
+    drive(controller, body, settings=settings)

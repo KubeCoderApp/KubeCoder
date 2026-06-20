@@ -13,7 +13,12 @@ import logging
 
 from telegram import Bot
 
-from kubecoder_contracts import EnvironmentDeletedData, EventEnvelope, EventType
+from kubecoder_contracts import (
+    AgentNotificationData,
+    EnvironmentDeletedData,
+    EventEnvelope,
+    EventType,
+)
 
 from . import render
 from .config import Settings
@@ -54,6 +59,13 @@ class EventRenderer:
             )
             self.state.untrack_env(envelope.env_id)
             return
+        if envelope.type == EventType.agent_notification:
+            data = envelope.data
+            message = data.message if isinstance(data, AgentNotificationData) else ""
+            await self._broadcast_fresh(
+                render.agent_notification(envelope.env_id, message)
+            )
+            return
         env = envelope.data  # full Environment snapshot for every non-deleted event
         rendered = render.env_detail(env, header_word=_EVENT_HEADER_WORD.get(envelope.type))
         await self._render_event(envelope.env_id, rendered, broadcast=True)
@@ -74,6 +86,18 @@ class EventRenderer:
                     self.state.track_message(env_id, chat_id, message_id)
                 except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                     logger.warning("failed to post event to chat %s", chat_id, exc_info=True)
+
+    async def _broadcast_fresh(self, rendered: RenderedMessage) -> None:
+        """Post a *fresh, untracked* message to every allow-listed chat — reuses
+        ``send_or_edit``'s fresh-send with the same per-chat error isolation as the lifecycle
+        broadcast, but never consults or updates the env's tracked detail snapshot. Used for
+        ``agent.notification``, which is a standalone message, not an edit-in-place lifecycle
+        snapshot."""
+        for chat_id in self.settings.allowed_chat_ids:
+            try:
+                await send_or_edit(self.bot, chat_id, rendered)
+            except Exception:  # noqa: BLE001 — one chat failing must not block the rest
+                logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
 
     async def _edit_safe(self, chat_id: int, message_id: int, rendered: RenderedMessage) -> None:
         try:

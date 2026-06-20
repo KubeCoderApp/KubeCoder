@@ -270,6 +270,14 @@ def deleted(env_id: str, repo: str = "") -> RenderedMessage:
     return RenderedMessage(text)
 
 
+def agent_notification(env_id: str, message: str) -> RenderedMessage:
+    """An `agent.notification` broadcast: a minimal ``<b>{envId}</b>`` scoping label (the env
+    id is escaped) followed by the agent's ``message`` passed through **verbatim** so its own
+    Telegram HTML markup renders. The message body is deliberately *not* escaped — malformed
+    HTML from the agent is the agent's problem. No buttons, no decorative emoji."""
+    return RenderedMessage(f"<b>{esc(env_id)}</b>\n{message}")
+
+
 # --- code-tunnel ------------------------------------------------------------------------
 
 
