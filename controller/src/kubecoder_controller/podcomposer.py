@@ -17,7 +17,7 @@ for the controller model:
   (D045); the worker no longer clones.
 - **hostPath**, not a PVC — env pods mount subdirs of ``<zfsHostPath>/<env-id>`` directly
   (D050/R9), so they are not auto-pinned by a PVC; placement is stamped explicitly.
-- **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-ro``/``github-rw`` by level) and
+- **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
   the manifest's named secrets — projected by reference from the ESO catalog (D031).
 - **placement** (nodeAffinity storage+performance + the performance toleration) and
   **``runAsUser``** = the configured home uid (D050/D056/D061) stamped on.
@@ -56,7 +56,7 @@ from .constants import env_labels
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
 # with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
 WORKER_ENTRYPOINT = "/opt/kubecoder-worker/worker"
-GITHUB_CATALOG_KEY = {GithubLevel.ro: "github-ro", GithubLevel.rw: "github-rw"}
+GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
 
 # Per-pod emptyDir overlays seeded from the image's home at start, so an image/Claude bump
 # actually takes effect instead of being shadowed by the shared home (D061). ``.local`` is

@@ -67,9 +67,9 @@ def test_build_default_manifest() -> None:
 
 def test_ensure_manifest_drops_default_when_missing(tmp_path: Path) -> None:
     path = tmp_path / ".kubecoder" / "config.yaml"
-    manifest = ensure_manifest(path, "pvginkel/DesignAssistant", DefaultManifestConfig(github="ro"))
+    manifest = ensure_manifest(path, "pvginkel/DesignAssistant", DefaultManifestConfig(github="rw"))
     assert manifest.cwd == "DesignAssistant"
-    assert manifest.capabilities.github == "ro"
+    assert manifest.capabilities.github == "rw"
     # the default was written to disk and round-trips through read_manifest
     assert path.is_file()
     assert read_manifest(path).cwd == "DesignAssistant"

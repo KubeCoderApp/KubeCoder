@@ -62,7 +62,7 @@ SAMPLE_CONFIG: dict[str, Any] = {
             "ports": [{"port": 9000, "type": "http"}],
         },
     },
-    "secretCatalog": ["openai-api-key", "github-ro", "github-rw"],
+    "secretCatalog": ["openai-api-key", "github-rw"],
     "whitelist": [
         {"namespace": "pvginkel", "kind": "user"},
         {"namespace": "netide", "kind": "org"},
