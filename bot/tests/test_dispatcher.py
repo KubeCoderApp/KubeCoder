@@ -233,6 +233,89 @@ def test_create_blocked_renders_refusal_and_creates_nothing(controller) -> None:
     drive(controller, body)
 
 
+# --- slice 010 R4/R5: confirm before creating on a fuzzy match ---------------------------
+
+
+def test_fuzzy_pick_confirms_and_creates_nothing_yet(controller) -> None:  # R4
+    controller.matches = [scored("pvginkel/DesignAssistant", 1), scored("pvginkel/Other", 3)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desin")  # fuzzy search → two matches
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        # the confirm names the exact repo + offers confirm/back, and creates NOTHING yet
+        assert "pvginkel/DesignAssistant" in d.rec.last_text()
+        assert cb(render.CB_REPO_OK, "0") in d.rec.last_callback_data()
+        assert render.cb(render.CB_REPO_BACK) in d.rec.last_callback_data()
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_fuzzy_pick_single_match_still_confirms(controller) -> None:  # R4 (single match)
+    controller.matches = [scored("pvginkel/DesignAssistant", 0)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("designassistant")  # one exact-ish match
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        # even a single match is confirmed — no auto-create, no create-on-first-tap
+        assert "pvginkel/DesignAssistant" in d.rec.last_text()
+        assert cb(render.CB_REPO_OK, "0") in d.rec.last_callback_data()
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_fuzzy_confirm_yes_creates_named_repo(controller) -> None:  # R4
+    controller.matches = [scored("pvginkel/DesignAssistant", 1)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desin")
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)
+        assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
+        assert "Creating" in d.rec.last_text()
+        # the create edited the same message in place
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 70
+
+    drive(controller, body)
+
+
+def test_fuzzy_confirm_back_returns_to_matches_and_creates_nothing(controller) -> None:  # R4
+    controller.matches = [scored("pvginkel/DesignAssistant", 1), scored("pvginkel/Other", 3)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desin")
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)
+        # back re-renders the matches list (from persisted candidates) with its title
+        assert "Matches" in d.rec.last_text()
+        assert "desin" in d.rec.last_text()
+        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
+        assert cb(render.CB_REPO, "1") in d.rec.last_callback_data()
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+        assert not any(c[0] == "search_repos" and c[1] != "desin" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_recents_pick_still_creates_on_single_tap(controller) -> None:  # R5
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        # a recents pick is an explicit selection → one-tap direct create, no confirm
+        assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
+        assert "Creating" in d.rec.last_text()
+        assert cb(render.CB_REPO_OK, "0") not in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
 # --- AC5: env actions -------------------------------------------------------------------
 
 

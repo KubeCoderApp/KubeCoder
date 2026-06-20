@@ -37,6 +37,8 @@ CALLBACK_DATA_MAX = 64
 
 CB_MENU = "m"  # m:create | m:ls | m:cap | m:help
 CB_REPO = "r"  # r:<index into the chat's candidate list>
+CB_REPO_OK = "rok"  # rok:<index> — confirmed create of a fuzzy-search match
+CB_REPO_BACK = "rbk"  # rbk — back from the confirm to the matches list
 CB_ENV = "e"  # e:<envId> — env detail
 CB_STOP = "stop"  # stop:<envId>
 CB_START = "start"  # start:<envId> (also "retry" from error)
@@ -156,6 +158,18 @@ def repo_picker(repos: list[RepoItem], *, title: str) -> RenderedMessage:
     rows = [[button(esc(r.repo), cb(CB_REPO, str(i)))] for i, r in enumerate(repos)]
     rows.append([button("«", cb(CB_MENU, "help"))])
     return RenderedMessage(f"{title}\n\nTap a repo, or type a name to search:", rows)
+
+
+def repo_create_confirm(repo: str, index: int) -> RenderedMessage:
+    """Confirm creating an environment for a fuzzy-search match before launching it. Names
+    the exact ``owner/Name`` and offers an explicit confirm + a way back to the matches list
+    (the candidate is addressed by its ``index`` into the chat's candidate list, as the
+    repo-pick buttons are). Minimal copy — creating an env is not destructive."""
+    text = f"Create an environment for <b>{esc(repo)}</b>?"
+    buttons = [
+        [button("Yes, create", cb(CB_REPO_OK, str(index))), button("«", cb(CB_REPO_BACK))]
+    ]
+    return RenderedMessage(text, buttons)
 
 
 # --- environment list + detail ----------------------------------------------------------

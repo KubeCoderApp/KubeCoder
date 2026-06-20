@@ -40,6 +40,8 @@ from telegram.ext import (
     filters,
 )
 
+from kubecoder_contracts import ScoredRepoItem
+
 from . import render
 from .controller_client import ControllerClient, ControllerError
 from .messaging import _NO_PREVIEW, send_or_edit
@@ -65,6 +67,7 @@ _STATE = "state"
 _SETTINGS = "settings"
 
 _CANDIDATES = "candidates"  # chat_data key: the repo list the index-addressed buttons hit
+_QUERY = "query"  # chat_data key: the last fuzzy-search query (reproduces the matches title)
 
 
 def _controller(context: ContextTypes.DEFAULT_TYPE) -> ControllerClient:
@@ -134,6 +137,7 @@ async def create_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         await _refuse(context, chat_id, exc)
         return ConversationHandler.END
     context.chat_data[_CANDIDATES] = list(recents)
+    context.chat_data.pop(_QUERY, None)
     await send_or_edit(
         context.bot, chat_id, render.repo_picker(recents, title="<b>Recent repos</b>"), message_id
     )
@@ -151,29 +155,90 @@ async def search_repos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         await _refuse(context, chat_id, exc)
         return AWAITING_REPO
     context.chat_data[_CANDIDATES] = list(matches)
-    title = f"<b>Matches</b> for “{render.esc(text)}”"
-    await send_or_edit(context.bot, chat_id, render.repo_picker(matches, title=title))
+    context.chat_data[_QUERY] = text
+    picker = render.repo_picker(matches, title=_matches_title(text))
+    await send_or_edit(context.bot, chat_id, picker)
     return AWAITING_REPO
 
 
+def _matches_title(query: str) -> str:
+    """The fuzzy-matches picker title for ``query`` — shared by the search render and the
+    confirm's back-to-matches re-render so the title round-trips identically."""
+    return f"<b>Matches</b> for “{render.esc(query)}”"
+
+
+def _candidate(context: ContextTypes.DEFAULT_TYPE, arg: str):
+    """Resolve the candidate the index-addressed button points at, or ``None`` if the list
+    was lost (e.g. bot restart) — callers restart the workflow rather than crash."""
+    candidates = context.chat_data.get(_CANDIDATES) or []
+    try:
+        return candidates[int(arg)]
+    except (ValueError, IndexError):
+        return None
+
+
 async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Tap a repo → POST /environments; render "creating…" in place and track the message
-    so the eventual ready/error event edits it. A blocked create renders the refusal inline
-    and stays in the workflow so the operator can retry (R6)."""
+    """Tap a repo. A **recents** pick (``RepoItem``) is an explicit selection → create
+    directly (R5). A **fuzzy-search** pick (``ScoredRepoItem``) is a guess → confirm the
+    exact ``owner/Name`` first, creating nothing yet (R4)."""
     query = update.callback_query
     await query.answer()
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     _, _, arg = (query.data or "").partition(":")
-    candidates = context.chat_data.get(_CANDIDATES) or []
-    try:
-        repo = candidates[int(arg)]
-    except (ValueError, IndexError):
-        repo = None
+    repo = _candidate(context, arg)
     if repo is None:  # candidate list lost (e.g. bot restart) → restart the workflow
         return await create_entry(update, context)
+    if isinstance(repo, ScoredRepoItem):
+        confirm = render.repo_create_confirm(repo.repo, int(arg))
+        await send_or_edit(context.bot, chat_id, confirm, message_id)
+        return AWAITING_REPO
+    return await _do_create(context, chat_id, message_id, repo.repo)
+
+
+async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Confirm-create of a fuzzy-search match (the ``rok:`` tap): POST /environments for the
+    confirmed repo, then run the same create → track → "Creating…" → end tail as a direct
+    pick (R4). Runs inside /create so the persisted candidate list still resolves the index."""
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat.id
+    message_id = query.message.message_id
+    _, _, arg = (query.data or "").partition(":")
+    repo = _candidate(context, arg)
+    if repo is None:  # candidate list lost (e.g. bot restart) → restart the workflow
+        return await create_entry(update, context)
+    return await _do_create(context, chat_id, message_id, repo.repo)
+
+
+async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Back out of the confirm (the ``rbk`` tap): re-render the search matches from the
+    persisted candidate list (no new controller call), reproducing the original
+    `Matches for …` title from the stashed query. Creates nothing (R4)."""
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat.id
+    message_id = query.message.message_id
+    candidates = context.chat_data.get(_CANDIDATES)
+    # A missing/empty candidate list here means the candidate state was lost (e.g. bot
+    # restart) — the confirm is only reachable from a non-empty match list → restart the
+    # workflow.
+    if not candidates:
+        return await create_entry(update, context)
+    title = _matches_title(context.chat_data.get(_QUERY, ""))
+    picker = render.repo_picker(candidates, title=title)
+    await send_or_edit(context.bot, chat_id, picker, message_id)
+    return AWAITING_REPO
+
+
+async def _do_create(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, repo: str
+) -> int:
+    """POST /environments → render "Creating…" in place, track the message so the eventual
+    ready/error event edits it, and end the conversation. A blocked create renders the
+    refusal inline and stays in the workflow so the operator can retry (R6)."""
     try:
-        env = await _controller(context).create_environment(repo.repo)
+        env = await _controller(context).create_environment(repo)
     except ControllerError as exc:
         await _refuse(context, chat_id, exc)
         return AWAITING_REPO
@@ -182,6 +247,7 @@ async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         context.bot, chat_id, render.env_detail(env, header_word="Creating…"), message_id
     )
     context.chat_data.pop(_CANDIDATES, None)
+    context.chat_data.pop(_QUERY, None)
     return ConversationHandler.END
 
 
@@ -194,6 +260,7 @@ async def create_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         await update.callback_query.answer()
         message_id = update.callback_query.message.message_id
     context.chat_data.pop(_CANDIDATES, None)
+    context.chat_data.pop(_QUERY, None)
     await send_or_edit(context.bot, chat_id, render.intro(), message_id)
     return ConversationHandler.END
 
@@ -411,6 +478,8 @@ def register_handlers(application) -> None:
             states={
                 AWAITING_REPO: [
                     MessageHandler(filters.TEXT & ~filters.COMMAND, search_repos),
+                    CallbackQueryHandler(confirm_create, pattern="^rok:"),
+                    CallbackQueryHandler(confirm_back, pattern="^rbk$"),
                     CallbackQueryHandler(pick_repo, pattern="^r:"),
                 ],
             },

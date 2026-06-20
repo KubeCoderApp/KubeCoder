@@ -35,13 +35,17 @@ handlers (PTB tries handlers in registration order, and groups run lowest-first)
   outbound calls (R5/AC6). DM-only — no group chats.
 - **`/create`** is a `ConversationHandler` with one state `AWAITING_REPO`: entry via the
   `/create` command or the `m:create` tap, a `MessageHandler` for typed fuzzy search, a
-  `CallbackQueryHandler(pattern="^r:")` for repo taps, and fallbacks (`/start`, `/help`,
+  `CallbackQueryHandler(pattern="^rok:")` (confirm-create of a fuzzy match) and a
+  `CallbackQueryHandler(pattern="^rbk$")` (back from the confirm to the matches list)
+  registered before a `CallbackQueryHandler(pattern="^r:")` for repo taps (registration
+  order; `^r:` doesn't match `rok:`/`rbk` anyway), and fallbacks (`/start`, `/help`,
   `m:help`) that exit back to the intro. `allow_reentry=True`, `per_message=False` (the
   PTB mixed-handler warning is deliberately suppressed in a `warnings.catch_warnings()`
   block — keep that comment).
 - **Commands:** `/start` + `/help` → intro, `/ls`, `/capacity`.
 - **One catch-all `CallbackQueryHandler(on_callback)`** for every per-env button and the
-  remaining menu taps (`m:create` / `r:` are owned by the conversation and never reach here).
+  remaining menu taps (`m:create` / `r:` / `rok:` / `rbk` are owned by the conversation and
+  never reach here).
 - **Idle text** (`MessageHandler(TEXT & ~COMMAND)`) and an **unknown-command** handler both
   re-dump the intro (R1). They are registered last so specific handlers win.
 
