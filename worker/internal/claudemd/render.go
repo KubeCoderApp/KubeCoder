@@ -19,7 +19,7 @@ var templateSource string
 type Context struct {
 	EnvId               string
 	Cwd                 string
-	GithubLevel         string // none | ro | rw
+	GithubLevel         string // none | rw
 	CodeTunnelAutoStart bool
 	Facts               []string
 }

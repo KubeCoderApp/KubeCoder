@@ -37,13 +37,12 @@ func TestRendersEnvIdAndCwd(t *testing.T) {
 func TestGithubLevelConditionals(t *testing.T) {
 	rw := baseCtx()
 	rw.GithubLevel = "rw"
-	if !strings.Contains(render(t, rw), "read-write") {
+	rwOut := render(t, rw)
+	if !strings.Contains(rwOut, "read-write") {
 		t.Errorf("rw block missing")
 	}
-	ro := baseCtx()
-	ro.GithubLevel = "ro"
-	if !strings.Contains(render(t, ro), "read-only") {
-		t.Errorf("ro block missing")
+	if strings.Contains(rwOut, "read-only") {
+		t.Errorf("rw should not contain read-only prose")
 	}
 	none := baseCtx()
 	none.GithubLevel = "none"
@@ -53,6 +52,9 @@ func TestGithubLevelConditionals(t *testing.T) {
 	}
 	if strings.Contains(out, "read-write") {
 		t.Errorf("none should not contain read-write")
+	}
+	if strings.Contains(out, "read-only") {
+		t.Errorf("none should not contain read-only prose")
 	}
 }
 
@@ -92,7 +94,7 @@ func TestFactsBlock(t *testing.T) {
 // historical Jinja2 render across every (github x autostart x facts) permutation.
 func TestGoldenByteEqual(t *testing.T) {
 	facts := []string{"The web app serves on :5000.", "Postgres on :5432."}
-	for _, gh := range []string{"rw", "ro", "none"} {
+	for _, gh := range []string{"rw", "none"} {
 		for _, auto := range []bool{true, false} {
 			for _, hasFacts := range []bool{true, false} {
 				ctx := Context{

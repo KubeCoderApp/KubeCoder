@@ -103,7 +103,7 @@ func TestNoneLevelWiresNoCredentials(t *testing.T) {
 func TestEmptyTokenWiresNoCredentials(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{GithubLevel: "rw", Home: home})
-	cfg.GhToken = "" // ro/rw but no token -> identity only
+	cfg.GhToken = "" // rw but no token -> identity only
 	rec := &recordingRunner{}
 	if err := WireGithubAuth(cfg, rec); err != nil {
 		t.Fatalf("WireGithubAuth: %v", err)

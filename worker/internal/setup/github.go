@@ -38,9 +38,10 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// WireGithubAuth wires git config (safe.directory=*, user identity) and, for ro/rw with a
-// token, a credential store at mode 0600; it is a no-op (identity only) for level none /
-// no token.
+// WireGithubAuth wires git config (safe.directory=*, user identity) and, when a token is
+// present (level rw), a credential store at mode 0600; it is a no-op (identity only) for
+// level none / no token. It installs whatever GH_TOKEN it is given and does not branch on
+// the level beyond the none / no-token short-circuit.
 func WireGithubAuth(cfg *config.Config, runner wexec.Runner) error {
 	if err := os.MkdirAll(cfg.Home, 0o755); err != nil {
 		return err

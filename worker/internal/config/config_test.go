@@ -10,7 +10,7 @@ import (
 const envJSON = `{
   "envId": "pvginkel-designassistant-a3efb1",
   "cwd": "DesignAssistant",
-  "github": {"level": "ro"},
+  "github": {"level": "rw"},
   "codeTunnel": {"autoStart": true, "tunnelName": "pvginkel-designassistant-a3efb1"},
   "preamble": {"facts": ["serves on :5000"]},
   "setup": ["uv sync"],
