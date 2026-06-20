@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from kubecoder_contracts import (
     Capabilities,
     ClaudeCodeCapability,
@@ -41,6 +43,7 @@ from kubecoder_contracts import (
     PortType,
     ServiceSelector,
     ServiceStatus,
+    SetupStatus,
     Storage,
 )
 
@@ -70,6 +73,7 @@ class WorkerStatusSnapshot:
     tunnel_state: str | None = None
     tunnel_url: str | None = None
     updated_at: datetime | None = None
+    setup: SetupStatus | None = None
 
 
 def _parse_dt(value: object) -> datetime | None:
@@ -201,6 +205,7 @@ class EnvironmentBuilder:
             updated_at=updated_at,
             status_reason=meta.last_error.detail if meta.last_error else None,
             last_error=meta.last_error,
+            setup=ws.setup,
         )
 
     def _build_services(
@@ -279,7 +284,21 @@ class EnvironmentStore:
             tunnel_state=tunnel.get("state"),
             tunnel_url=tunnel.get("url"),
             updated_at=_parse_dt(data.get("updatedAt")),
+            setup=self._load_setup(env_id, data.get("setup")),
         )
+
+    def _load_setup(self, env_id: str, raw: object) -> SetupStatus | None:
+        # Absent / missing is the normal case (stopped env, or before the worker has
+        # published) — silently project None. A present-but-malformed blob is genuinely
+        # unexpected (the worker always writes a valid SetupStatus), so degrade to None and
+        # never raise, but log it so real corruption isn't swallowed invisibly.
+        if raw is None:
+            return None
+        try:
+            return SetupStatus.model_validate(raw)
+        except ValidationError:
+            logger.warning("env %s has an invalid on-disk setup status; projecting None", env_id)
+            return None
 
     def get(self, env_id: str) -> Environment | None:
         meta = self._meta.read(env_id)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from kubecoder_contracts import EnvStatus, GithubLevel
+from kubecoder_contracts import EnvStatus, GithubLevel, SetupStatus, SetupStepStatus
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.live import LiveCache, LivePod, LiveService
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -66,6 +66,8 @@ def test_reconstructs_running_environment(
 
     assert env.endpoints.dns_name == f"{env_id}.home"
     assert env.endpoints.load_balancer_ip == "10.2.1.37"
+
+    assert env.setup is None  # worker_status carried no setup blob
 
 
 def test_stopped_environment_has_no_pod(
@@ -201,3 +203,142 @@ def test_crashloop_pod_surfaces_reason_despite_non_running_status(
     assert env.status == EnvStatus.provisioning
     assert env.pod is not None and env.pod.restart is not None
     assert env.pod.restart.reason == "CrashLoopBackOff"
+
+
+def test_setup_status_projected_when_present(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-setup-ok"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={
+            "sessionState": "running",
+            "setup": {
+                "overall": "running",
+                "steps": [
+                    {
+                        "name": "apt-update",
+                        "command": "apt-get update",
+                        "status": "succeeded",
+                        "outputTail": "Reading package lists... Done",
+                    },
+                    {
+                        "name": "apt-install",
+                        "command": "apt-get install -y build-essential",
+                        "status": "running",
+                    },
+                ],
+            },
+        },
+    )
+    store, _ = _store(config, settings, metadata_store)
+    env = store.get(env_id)
+    assert env is not None
+    assert isinstance(env.setup, SetupStatus)
+    assert env.setup.overall == SetupStepStatus.running
+    assert [s.name for s in env.setup.steps] == ["apt-update", "apt-install"]
+    assert env.setup.steps[0].status == SetupStepStatus.succeeded
+    assert env.setup.steps[0].output_tail == "Reading package lists... Done"
+    assert env.setup.steps[1].status == SetupStepStatus.running
+    assert env.setup.steps[1].output_tail == ""  # default when producer omits it
+
+
+def test_setup_status_failed_carries_command_and_output_tail(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-setup-failed"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={
+            "setup": {
+                "overall": "failed",
+                "steps": [
+                    {
+                        "name": "pip-install",
+                        "command": "pip install -r requirements.txt",
+                        "status": "failed",
+                        "outputTail": "ERROR: Could not find a version that satisfies foo",
+                    },
+                ],
+            },
+        },
+    )
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(phase="Running", ready=True, node_name="srvk8s4", restart_count=0),
+    )
+    env = store.get(env_id)
+    assert env is not None
+    assert env.setup is not None
+    assert env.setup.overall == SetupStepStatus.failed
+    # BND-01: an advisory setup failure does not flip the env to error — a ready pod stays running.
+    assert env.status == EnvStatus.running
+    failed = env.setup.steps[0]
+    assert failed.status == SetupStepStatus.failed
+    assert failed.command == "pip install -r requirements.txt"
+    assert failed.output_tail == "ERROR: Could not find a version that satisfies foo"
+
+
+def test_setup_absent_projects_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-setup-absent"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={"sessionState": "running"},  # no setup key
+    )
+    store, _ = _store(config, settings, metadata_store)
+    env = store.get(env_id)
+    assert env is not None
+    assert env.setup is None
+
+
+def test_setup_malformed_degrades_to_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-setup-bad"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={
+            "sessionState": "running",
+            # not a dict + an unknown key + a non-list steps would all fail validation;
+            # use a non-dict scalar to exercise the most degenerate case.
+            "setup": "totally-not-a-setup-status",
+        },
+    )
+    store, _ = _store(config, settings, metadata_store)
+    env = store.get(env_id)  # must not raise
+    assert env is not None
+    assert env.setup is None
+
+
+def test_setup_malformed_dict_degrades_to_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-setup-bad-dict"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={
+            "setup": {"overall": "running", "steps": "not-a-list", "bogus": 1},
+        },
+    )
+    store, _ = _store(config, settings, metadata_store)
+    env = store.get(env_id)  # must not raise
+    assert env is not None
+    assert env.setup is None
