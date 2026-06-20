@@ -64,7 +64,8 @@ func (l *Launcher) TmuxAlive(name string) bool { return l.tmuxAlive(name) }
 
 func (l *Launcher) launchTmux(name, sessionID string) error {
 	env := withHomeOverride(os.Environ(), l.cfg.Home)
-	return l.run.Run(wexec.Spec{Args: BuildClaudeCommand(l.cfg, name, sessionID), Env: env})
+	_, err := l.run.Run(wexec.Spec{Args: BuildClaudeCommand(l.cfg, name, sessionID), Env: env})
+	return err
 }
 
 // sessionSurvived reports whether the named tmux session is still alive after a short settle

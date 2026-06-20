@@ -305,9 +305,9 @@ func TestBuildClaudeCommandExportsSessionName(t *testing.T) { // WK-02
 
 type captureRunner struct{ calls []wexec.Spec }
 
-func (c *captureRunner) Run(spec wexec.Spec) error {
+func (c *captureRunner) Run(spec wexec.Spec) (string, error) {
 	c.calls = append(c.calls, spec)
-	return nil
+	return "", nil
 }
 
 // launcherWith builds a Launcher with scripted seams: the session is not already alive and the

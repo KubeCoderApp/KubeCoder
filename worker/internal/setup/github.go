@@ -1,6 +1,7 @@
 // Package setup holds the per-env startup setup steps (worker.md R2, post-D045 — no clone
-// step): github-auth, setup-hooks, render-claude-md, launch-claude, and (optional)
-// start-tunnel. BuildSteps assembles the ordered list.
+// step): github-auth, render-claude-md, launch-claude, and (optional) start-tunnel. BuildSteps
+// assembles the ordered gating list. The apt+setup-command sequence runs separately as an
+// advisory background phase (advisory.go) that never gates readiness.
 package setup
 
 import (
@@ -55,7 +56,7 @@ func WireGithubAuth(cfg *config.Config, runner wexec.Runner) error {
 		{"git", "config", "--global", "user.name", userName},
 		{"git", "config", "--global", "user.email", userEmail},
 	} {
-		if err := runner.Run(wexec.Spec{Args: args, Env: env}); err != nil {
+		if _, err := runner.Run(wexec.Spec{Args: args, Env: env}); err != nil {
 			return err
 		}
 	}
@@ -74,7 +75,7 @@ func WireGithubAuth(cfg *config.Config, runner wexec.Runner) error {
 	if err := os.Chmod(creds, 0o600); err != nil {
 		return err
 	}
-	if err := runner.Run(wexec.Spec{
+	if _, err := runner.Run(wexec.Spec{
 		Args: []string{"git", "config", "--global", "credential.helper", "store"},
 		Env:  env,
 	}); err != nil {

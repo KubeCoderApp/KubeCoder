@@ -12,6 +12,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
+	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 )
 
 // ClaudeCode is the report-only claude-code capability surface.
@@ -64,25 +65,29 @@ type Sessions interface {
 }
 
 // Runtime holds the resolved config and the capability handlers, plus the setup state
-// (assigned once the step list is known).
+// (assigned once the step list is known) and the advisory setup-status holder (written by the
+// background setup goroutine, read by the server + status writer).
 type Runtime struct {
-	Config     *config.Config
-	ClaudeCode ClaudeCode
-	CodeTunnel CodeTunnel
-	Sessions   Sessions
-	Notifier   Notifier
-	SetupState *setupstate.SetupState
+	Config      *config.Config
+	ClaudeCode  ClaudeCode
+	CodeTunnel  CodeTunnel
+	Sessions    Sessions
+	Notifier    Notifier
+	SetupState  *setupstate.SetupState
+	SetupStatus *setupstatus.Holder
 }
 
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
-// entrypoint once the step list is known.
+// entrypoint once the step list is known; SetupStatus is initialised to an empty holder
+// (Snapshot returns nil until the background setup goroutine publishes).
 func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier) *Runtime {
 	return &Runtime{
-		Config:     cfg,
-		ClaudeCode: claudeCode,
-		CodeTunnel: codeTunnel,
-		Sessions:   sessions,
-		Notifier:   notifier,
+		Config:      cfg,
+		ClaudeCode:  claudeCode,
+		CodeTunnel:  codeTunnel,
+		Sessions:    sessions,
+		Notifier:    notifier,
+		SetupStatus: setupstatus.New(),
 	}
 }
 
@@ -93,4 +98,13 @@ func (r *Runtime) SetupReport() contracts.ReadyzReport {
 		return contracts.ReadyzReport{Ready: false, Phase: setupstate.PhaseSettingUp}
 	}
 	return r.SetupState.Snapshot()
+}
+
+// SetupSnapshot returns a deep copy of the advisory setup status, or nil until the background
+// setup goroutine has published one. Read by the server (/status) and the status writer.
+func (r *Runtime) SetupSnapshot() *contracts.SetupStatus {
+	if r.SetupStatus == nil {
+		return nil
+	}
+	return r.SetupStatus.Snapshot()
 }

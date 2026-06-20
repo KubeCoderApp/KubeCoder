@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 )
 
@@ -26,13 +27,14 @@ type tunnelView struct {
 }
 
 type snapshot struct {
-	EnvID          string     `json:"envId"`
-	Phase          string     `json:"phase"`
-	SessionID      *string    `json:"sessionId"`
-	SessionState   string     `json:"sessionState"`
-	LastActivityAt *string    `json:"lastActivityAt"`
-	Tunnel         tunnelView `json:"tunnel"`
-	UpdatedAt      string     `json:"updatedAt"`
+	EnvID          string                 `json:"envId"`
+	Phase          string                 `json:"phase"`
+	SessionID      *string                `json:"sessionId"`
+	SessionState   string                 `json:"sessionState"`
+	LastActivityAt *string                `json:"lastActivityAt"`
+	Tunnel         tunnelView             `json:"tunnel"`
+	Setup          *contracts.SetupStatus `json:"setup,omitempty"`
+	UpdatedAt      string                 `json:"updatedAt"`
 }
 
 // Writer renders + persists the status file for a runtime.
@@ -69,6 +71,7 @@ func (w *Writer) snapshot() snapshot {
 		SessionState:   claude.SessionState,
 		LastActivityAt: lastActivity,
 		Tunnel:         tunnelView{State: string(tunnel.State), URL: tunnel.Url},
+		Setup:          w.rt.SetupSnapshot(),
 		UpdatedAt:      w.Now().UTC().Format(time.RFC3339Nano),
 	}
 }

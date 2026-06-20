@@ -1,6 +1,6 @@
 // Package exec is a thin subprocess wrapper for setup steps: it logs the command, captures
-// output, and returns a useful error (including stderr) on a non-zero exit so the message
-// lands on /readyz. The Runner interface is the injectable seam tests fake.
+// combined output, and returns that output plus a useful error (including stderr) on a
+// non-zero exit. The Runner interface is the injectable seam tests fake.
 package exec
 
 import (
@@ -20,16 +20,18 @@ type Spec struct {
 	Shell bool
 }
 
-// Runner runs a command spec.
+// Runner runs a command spec, returning the captured combined stdout+stderr (on both success
+// and failure) and a non-nil error on a non-zero exit.
 type Runner interface {
-	Run(spec Spec) error
+	Run(spec Spec) (string, error)
 }
 
 // OSRunner runs commands via os/exec.
 type OSRunner struct{}
 
-// Run executes spec, returning an error including captured stderr/stdout on a non-zero exit.
-func (OSRunner) Run(spec Spec) error {
+// Run executes spec, returning the captured combined stdout+stderr. On a non-zero exit it
+// returns the output plus an error including the trimmed output.
+func (OSRunner) Run(spec Spec) (string, error) {
 	var cmd *exec.Cmd
 	var printable string
 	if spec.Shell {
@@ -49,9 +51,10 @@ func (OSRunner) Run(spec Spec) error {
 	}
 
 	out, err := cmd.CombinedOutput()
+	output := string(out)
 	if err != nil {
-		detail := strings.TrimSpace(string(out))
-		return fmt.Errorf("command failed: %s\n%s", printable, detail)
+		detail := strings.TrimSpace(output)
+		return output, fmt.Errorf("command failed: %s\n%s", printable, detail)
 	}
-	return nil
+	return output, nil
 }

@@ -39,6 +39,7 @@ func New(rt *runtime.Runtime) http.Handler {
 			Phase:      rt.SetupReport().Phase,
 			ClaudeCode: rt.ClaudeCode.Status(),
 			CodeTunnel: rt.CodeTunnel.Status(),
+			Setup:      rt.SetupSnapshot(),
 		})
 	}))
 

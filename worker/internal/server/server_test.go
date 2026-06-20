@@ -153,6 +153,81 @@ func TestStatusRequiresToken(t *testing.T) {
 	}
 }
 
+func TestStatusCarriesSetupBlock(t *testing.T) { // TS-04-01
+	rt := readyRuntime(defaultOpts())
+	want := &contracts.SetupStatus{
+		Overall: contracts.SetupStepStatusFailed,
+		Steps: []contracts.SetupStep{
+			{Name: "apt-update", Command: "apt-get update", Status: contracts.SetupStepStatusSucceeded},
+			{Name: "apt-install", Command: "apt-get install -y", Status: contracts.SetupStepStatusSkipped},
+			{Name: "setup-1", Command: "make build", Status: contracts.SetupStepStatusFailed, OutputTail: "boom"},
+		},
+	}
+	internaltest.SeedSetupStatus(rt, want)
+	h := server.New(rt)
+
+	rec := do(t, h, "GET", "/status", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var ws contracts.WorkerStatus
+	decode(t, rec, &ws)
+	if ws.Setup == nil {
+		t.Fatal("WorkerStatus.Setup = nil, want the seeded setup block")
+	}
+	if ws.Setup.Overall != contracts.SetupStepStatusFailed {
+		t.Errorf("setup.overall = %q, want failed", ws.Setup.Overall)
+	}
+	if len(ws.Setup.Steps) != len(want.Steps) {
+		t.Fatalf("setup.steps = %d, want %d", len(ws.Setup.Steps), len(want.Steps))
+	}
+	for i := range want.Steps {
+		if ws.Setup.Steps[i] != want.Steps[i] {
+			t.Errorf("step %d = %+v, want %+v", i, ws.Setup.Steps[i], want.Steps[i])
+		}
+	}
+}
+
+func TestStatusOmitsSetupWhenEmpty(t *testing.T) { // TS-04-02
+	rt := readyRuntime(defaultOpts()) // empty holder, nothing published
+	h := server.New(rt)
+
+	rec := do(t, h, "GET", "/status", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var ws contracts.WorkerStatus
+	decode(t, rec, &ws)
+	if ws.Setup != nil {
+		t.Errorf("WorkerStatus.Setup = %+v, want nil (absent until produced)", ws.Setup)
+	}
+	// The setup key must be absent from the raw JSON, not present as null/{}.
+	if strings.Contains(rec.Body.String(), "\"setup\"") {
+		t.Errorf("raw body should omit the setup key: %s", rec.Body.String())
+	}
+}
+
+func TestReadyz200WhenSetupFailed(t *testing.T) { // TS-04-03, BND-01
+	rt := readyRuntime(defaultOpts())
+	internaltest.SeedSetupStatus(rt, &contracts.SetupStatus{
+		Overall: contracts.SetupStepStatusFailed,
+		Steps: []contracts.SetupStep{
+			{Name: "setup-1", Command: "make build", Status: contracts.SetupStepStatusFailed, OutputTail: "boom"},
+		},
+	})
+	h := server.New(rt)
+
+	rec := do(t, h, "GET", "/readyz", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/readyz status = %d, want 200 (advisory setup never gates readiness)", rec.Code)
+	}
+	var report contracts.ReadyzReport
+	decode(t, rec, &report)
+	if !report.Ready {
+		t.Errorf("ready = false, want true despite a failed setup")
+	}
+}
+
 func TestStatusRejectsWhenNoTokenConfigured(t *testing.T) {
 	// No configured control token -> any presented token is rejected (unset-expected).
 	opts := internaltest.SettingsOpts{HasToken: false, Tunnel: true}

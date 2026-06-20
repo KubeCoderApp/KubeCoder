@@ -17,6 +17,15 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
+// SeedSetupStatus publishes status into rt's advisory setup-status holder so server/writer
+// tests can drive the /status + persisted-file setup block. Passing nil leaves the holder
+// empty (Snapshot returns nil → omitempty drops the setup block).
+func SeedSetupStatus(rt *runtime.Runtime, status *contracts.SetupStatus) {
+	if status != nil {
+		rt.SetupStatus.Replace(status)
+	}
+}
+
 // SettingsOpts configures the Config factory (mirrors conftest._make_settings kwargs).
 type SettingsOpts struct {
 	ControlToken string
@@ -29,6 +38,8 @@ type SettingsOpts struct {
 	VscodeData   string
 	StatusFile   string
 	AutoStart    bool
+	Packages     []string // declared apt packages for the advisory setup sequence (slice 005)
+	Setup        []string // manifest setup: commands for the advisory setup sequence (slice 005)
 }
 
 // MakeConfig builds a Config mirroring conftest._make_settings defaults.
@@ -55,7 +66,8 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		Cwd:         "proj",
 		Github:      contracts.WorkerGithub{Level: opts.GithubLevel},
 		Preamble:    &contracts.WorkerPreamble{Facts: nil},
-		Setup:       nil,
+		Packages:    opts.Packages,
+		Setup:       opts.Setup,
 		ControlPort: 9000,
 	}
 	if opts.Tunnel {

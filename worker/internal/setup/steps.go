@@ -9,22 +9,22 @@ import (
 // Step names, in setup order.
 const (
 	StepGithubAuth   = "github-auth"
-	StepSetupHooks   = "setup-hooks"
 	StepRenderClaude = "render-claude-md"
 	StepLaunchClaude = "launch-claude"
 	StepStartTunnel  = "start-tunnel"
 )
 
-// BuildSteps assembles the ordered setup steps for rt: github-auth -> setup-hooks ->
+// BuildSteps assembles the ordered gating setup steps for rt: github-auth ->
 // render-claude-md -> launch-claude -> (optional, enabled iff autoStart) start-tunnel. This is
 // the single place that defines the order and which steps are enabled. The launch-claude step
 // restores the whole registry via the session manager (empty registry -> one fresh claude).
+// The apt+setup-command sequence is advisory and runs in a separate background goroutine
+// (RunAdvisorySetup) — it is not a gating step and never affects /readyz.
 func BuildSteps(rt *runtime.Runtime, runner wexec.Runner) []setupstate.Step {
 	cfg := rt.Config
 
 	steps := []setupstate.Step{
 		{Name: StepGithubAuth, Enabled: true, Run: func() error { return WireGithubAuth(cfg, runner) }},
-		{Name: StepSetupHooks, Enabled: true, Run: func() error { return RunSetupHooks(cfg, runner) }},
 		{Name: StepRenderClaude, Enabled: true, Run: func() error { return RenderAndInstallClaude(cfg) }},
 		{Name: StepLaunchClaude, Enabled: true, Run: func() error { return rt.Sessions.RestoreAll() }},
 	}

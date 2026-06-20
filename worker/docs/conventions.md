@@ -152,20 +152,28 @@ Enabled}`; `RunSetup(steps, state)` runs them in order, marking each
 `in-progress`/`done`/`skipped`, and on the first non-nil error records `failed` + the message
 and stops — leaving the worker not-ready (so the pod never goes Ready over a broken setup).
 `SetupState` is mutex-guarded and snapshots to a `contracts.ReadyzReport` by value.
-`setup.BuildSteps` is the **single** place that defines the order and which steps are enabled:
-`github-auth → setup-hooks → render-claude-md → launch-claude → (optional) start-tunnel`. There
-is no clone step — the controller clones (D045). Add or reorder steps only here.
+`setup.BuildSteps` is the **single** place that defines the order and which gating steps are
+enabled: `github-auth → render-claude-md → launch-claude → (optional) start-tunnel`. There
+is no clone step — the controller clones (D045). Add or reorder gating steps only here. The
+apt+setup-command sequence is **advisory** (slice 005): it runs in its own background goroutine
+(`setup.RunAdvisorySetup`), is recorded in `setupstatus` but is **not** a gating step, so no
+setup failure ever flips `/readyz`.
 
 ### Setup step modules (`internal/setup`)
 
-- `exec.OSRunner` (`internal/exec`) — the shared subprocess wrapper (logs, captures, returns an
-  error with captured output on failure). All step shell-outs go through the `exec.Runner`
-  seam, which tests fake.
+- `exec.OSRunner` (`internal/exec`) — the shared subprocess wrapper; `Run(spec) (string, error)`
+  logs the command and returns the captured combined stdout+stderr on both success and failure
+  (plus an error on a non-zero exit). All step shell-outs go through the `exec.Runner` seam,
+  which tests fake.
 - `github.go` — wires `GH_TOKEN` into git auth at the env's level; ro-vs-rw is enforced by the
   **token scope the controller injects**, not worker logic. Level `none`/no-token wires
   identity + `safe.directory` only; ro/rw with a token writes `~/.git-credentials` at 0600.
-- `hooks.go` — runs the manifest's `setup:` commands in the launch cwd via the shell; missing
-  cwd or a non-zero exit fails the step.
+- `advisory.go` — the advisory background setup sequence: `sudo /usr/bin/apt-get update` (once)
+  → `sudo /usr/bin/apt-get install -y <packages>` (skipped when `packages` is empty) → each
+  manifest `setup:` command via the shell in the launch cwd as the unprivileged user. It
+  continues through failures, captures a 4 KiB per-step output tail, computes the overall
+  outcome, and publishes each transition to `setupstatus`. A missing launch cwd is advisory (the
+  affected `setup-N` are recorded `failed`); nothing here gates `/readyz`.
 - `claude.go` + `launch.go` — render `~/.claude/CLAUDE.md`, install the byte-equivalent
   `SessionStart` hook + the unattended-launch `settings.json`/`~/.claude.json` merges, and
   launch/resume Claude in tmux. Launch does a resume → survival-poll → fresh-fallback → raise
@@ -239,11 +247,13 @@ Use these when mirroring into the shared home (the tunnel seed/writeback).
 ## The ZFS status file
 
 `internal/status.Writer` writes a small JSON status file (phase, session id/state, tunnel
-state) to `cfg.StatusFile` on a 15s ticker, atomically (tmp + `os.Rename`). The controller
-reads it for its archival reconcile — it never calls the worker for this (D002/D034). The write
-loop swallows errors (best-effort) and is **stoppable** via a context — it is stopped as part
-of the graceful shutdown so `run()` returns cleanly and `-race` sees no teardown-time write
-while the SIGTERM flip persists the registry.
+state, and — when produced — the advisory `setup` block) to `cfg.StatusFile` on a 15s ticker,
+atomically (tmp + `os.Rename`). The controller reads it for its archival reconcile — it never
+calls the worker for this (D002/D034). The snapshot embeds `*contracts.SetupStatus` under the
+top-level `setup` key (byte-identical to the contract type, `omitempty` until the background
+setup goroutine publishes). The write loop swallows errors (best-effort) and is **stoppable**
+via a context — it is stopped as part of the graceful shutdown so `run()` returns cleanly and
+`-race` sees no teardown-time write while the SIGTERM flip persists the registry.
 
 ## Contracts
 
