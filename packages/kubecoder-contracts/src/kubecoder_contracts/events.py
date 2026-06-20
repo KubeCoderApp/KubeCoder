@@ -1,7 +1,8 @@
 """Surface ② — controller events (outbound to the bot's callback sink).
 
 At-least-once, unordered, idempotent-by-`id`; each event carries a full `Environment`
-snapshot (D025), except `environment.deleted` which carries only `{envId, repo}`.
+snapshot (D025), except `environment.deleted` (only `{envId, repo}`) and
+`agent.notification` (only `{envId, message}`).
 See KubeCoderSpecs/api/controller-events.md.
 """
 
@@ -22,6 +23,7 @@ class EventType(StrEnum):
     restarted = "environment.restarted"
     deleted = "environment.deleted"
     error = "environment.error"
+    agent_notification = "agent.notification"
 
 
 class EnvironmentDeletedData(CamelModel):
@@ -29,9 +31,14 @@ class EnvironmentDeletedData(CamelModel):
     repo: str
 
 
+class AgentNotificationData(CamelModel):
+    env_id: str
+    message: str  # the verbatim agent text (may carry Telegram HTML markup)
+
+
 class EventEnvelope(CamelModel):
     id: str  # unique; idempotency key for the sink
     type: EventType
     time: datetime
     env_id: str
-    data: Environment | EnvironmentDeletedData
+    data: Environment | EnvironmentDeletedData | AgentNotificationData

@@ -33,8 +33,10 @@ from pydantic import BaseModel, TypeAdapter
 from pydantic.json_schema import models_json_schema
 
 from kubecoder_contracts import (
+    AgentNotificationForward,
     ClaudeCodeStatus,
     GithubLevel,
+    NotificationKind,
     Problem,
     ProblemType,
     ReadyStep,
@@ -54,12 +56,13 @@ from kubecoder_contracts import (
     WorkerGithub,
     WorkerPreamble,
     WorkerStatus,
+    tool_definitions,
 )
 
 from .normalize import close_problem, collapse_nullables
 
-# The six worker REST/input roots whose closure defines the worker contract subset.
-# `models_json_schema` over these yields a 13-def closure; ProblemType is merged in
+# The worker REST/input/SSE roots whose closure defines the worker contract subset.
+# `models_json_schema` over these yields the def closure; ProblemType is merged in
 # separately (it is unreachable as a field type — Problem.type is `str`).
 ROOT_MODELS: tuple[type[BaseModel], ...] = (
     ClaudeCodeStatus,
@@ -72,6 +75,7 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     SessionView,
     SessionListResponse,
     SessionOpResult,
+    AgentNotificationForward,
 )
 
 # The root the generator walks from; a top-level `$ref` makes go-jsonschema emit every def.
@@ -192,6 +196,18 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         state=SessionState.running,
         session_id="sess-new",
     ),
+    # BOTH optional fields (`message`, `sessionName`) MUST be non-zero: each maps to a Go
+    # `*string,omitempty`, so a nil (None) would be dropped on the remarshal and break
+    # byte-equality (the drift gate). The strings are ALSO plain ASCII with no `<`/`>`/`&`:
+    # Python's json.dumps does not escape those chars but Go's encoding/json.Marshal
+    # HTML-escapes them, so an HTML-bearing value (even though non-zero) would re-marshal to
+    # different bytes and red the gate.
+    "AgentNotificationForward": AgentNotificationForward(
+        env_id="ns-proj-abc123",
+        kind=NotificationKind.notification,
+        message="build finished",
+        session_name="claude",
+    ),
 }
 
 
@@ -234,16 +250,36 @@ def build_fixtures() -> dict[str, bytes]:
     return fixtures
 
 
-def write_artifacts(output_dir: Path) -> None:
-    """Write the normalized schema + golden fixtures into ``output_dir``.
+def build_tool_defs() -> bytes:
+    """Build the MCP tool-definitions JSON artifact (the Go-embeddable ``tooldefs.json``).
 
-    The schema lands at ``<output_dir>/contracts.schema.json`` and the fixtures at
-    ``<output_dir>/testdata/<wireName>.json``. The schema is pretty-printed with sorted
-    keys + a trailing newline so re-emission is byte-identical (the gate's invariant).
+    Pure: serializes ``tool_definitions()`` ``by_alias`` in JSON mode, sorted-key and with
+    stable separators + a trailing newline, so re-emission is byte-identical (the gate's
+    invariant) — the same discipline as the schema/fixture writers. The worker embeds these
+    bytes verbatim; the per-tool argument schema is derived from the pydantic arg model with
+    every ``title`` (the pydantic auto-titles, root and per-property) stripped (see
+    ``mcp.py``).
+    """
+    payload = [
+        definition.model_dump(by_alias=True, mode="json") for definition in tool_definitions()
+    ]
+    text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    return text.encode("utf-8")
+
+
+def write_artifacts(output_dir: Path) -> None:
+    """Write the normalized schema + golden fixtures + tool-defs artifact into ``output_dir``.
+
+    The schema lands at ``<output_dir>/contracts.schema.json``, the fixtures at
+    ``<output_dir>/testdata/<wireName>.json``, and the MCP tool definitions at
+    ``<output_dir>/tooldefs.json``. Each is serialized with sorted keys + a trailing newline
+    so re-emission is byte-identical (the gate's invariant).
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     schema_text = json.dumps(build_schema(), indent=2, sort_keys=True) + "\n"
     (output_dir / "contracts.schema.json").write_text(schema_text, encoding="utf-8")
+
+    (output_dir / "tooldefs.json").write_bytes(build_tool_defs())
 
     testdata_dir = output_dir / "testdata"
     testdata_dir.mkdir(parents=True, exist_ok=True)

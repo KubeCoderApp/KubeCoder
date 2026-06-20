@@ -10,6 +10,8 @@ import pytest
 from pydantic import ValidationError
 
 from kubecoder_contracts import (
+    AgentNotificationData,
+    AgentNotificationForward,
     Capabilities,
     ClaudeCodeCapability,
     CodeTunnelCapability,
@@ -22,6 +24,8 @@ from kubecoder_contracts import (
     GithubCapability,
     GithubLevel,
     Manifest,
+    McpToolDefinition,
+    NotificationKind,
     PodInfo,
     PodRestart,
     RuntimeState,
@@ -34,6 +38,7 @@ from kubecoder_contracts import (
     SessionView,
     Storage,
     WorkerEnvConfig,
+    tool_definitions,
 )
 
 
@@ -339,3 +344,126 @@ def test_session_op_result_round_trips_camel_case() -> None:
     assert wire["sessionId"] == "sess-new"
     assert wire["state"] == "running"
     assert SessionOpResult.model_validate(wire) == result
+
+
+# --- TS-01: agent.notification event + AgentNotificationData -----------------------------
+
+
+def _sample_agent_notification_event() -> EventEnvelope:
+    return EventEnvelope(
+        id="n0t1",
+        type=EventType.agent_notification,
+        time=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+        env_id="pvginkel-designassistant-a3efb1",
+        data=AgentNotificationData(
+            env_id="pvginkel-designassistant-a3efb1",
+            message="build finished",
+        ),
+    )
+
+
+def test_agent_notification_data_round_trips_camel_case() -> None:
+    # TS-01-01
+    data = AgentNotificationData(env_id="env-1", message="hello")
+    wire = data.model_dump(by_alias=True)
+    assert wire == {"envId": "env-1", "message": "hello"}
+    assert AgentNotificationData.model_validate(wire) == data
+
+
+def test_event_data_union_picks_agent_notification() -> None:
+    # TS-01-02
+    ev = _sample_agent_notification_event()
+    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
+    assert isinstance(parsed.data, AgentNotificationData)
+    assert not isinstance(parsed.data, Environment | EnvironmentDeletedData)
+    assert parsed.data.message == "build finished"
+
+
+def test_agent_notification_event_type_value() -> None:
+    # TS-01-03
+    assert EventType.agent_notification.value == "agent.notification"
+
+
+def test_agent_notification_data_rejects_extra_key() -> None:
+    # TS-01-04
+    payload = {"envId": "env-1", "message": "hello", "repo": "pvginkel/x"}
+    with pytest.raises(ValidationError):
+        AgentNotificationData.model_validate(payload)
+
+
+# --- TS-02: worker→controller SSE notification forward -----------------------------------
+
+
+def test_agent_notification_forward_notification_kind_round_trips() -> None:
+    # TS-02-01
+    fwd = AgentNotificationForward(
+        env_id="env-1",
+        kind=NotificationKind.notification,
+        message="build finished",
+    )
+    wire = fwd.model_dump(by_alias=True)
+    assert wire == {
+        "envId": "env-1",
+        "kind": "notification",
+        "message": "build finished",
+        "sessionName": None,
+    }
+    assert AgentNotificationForward.model_validate(wire) == fwd
+
+
+def test_agent_notification_forward_clear_kind_round_trips() -> None:
+    # TS-02-02
+    fwd = AgentNotificationForward(
+        env_id="env-1",
+        kind=NotificationKind.clear,
+        session_name="claude",
+    )
+    wire = fwd.model_dump(by_alias=True)
+    assert wire == {
+        "envId": "env-1",
+        "kind": "clear",
+        "message": None,
+        "sessionName": "claude",
+    }
+    assert AgentNotificationForward.model_validate(wire) == fwd
+
+
+def test_agent_notification_forward_rejects_unknown_kind() -> None:
+    # TS-02-03
+    payload = {"envId": "env-1", "kind": "reset"}
+    with pytest.raises(ValidationError):
+        AgentNotificationForward.model_validate(payload)
+
+
+# --- TS-03: MCP tool definitions ---------------------------------------------------------
+
+
+def test_tool_definitions_lists_two_named_tools() -> None:
+    # TS-03-01
+    defs = tool_definitions()
+    assert len(defs) == 2
+    assert all(isinstance(d, McpToolDefinition) for d in defs)
+    by_name = {d.name: d for d in defs}
+    assert set(by_name) == {"notification", "clear"}
+    assert all(d.description for d in defs)
+
+
+def test_notification_tool_arg_schema_carries_html_note_and_no_title() -> None:
+    # TS-03-02: the derived arg schema carries NO 'title' key ANYWHERE (the root class-name
+    # title AND the per-property field title are both stripped — the pydantic auto-titles
+    # never leak into the Claude-facing artifact), while the message description is kept.
+    notification = {d.name: d for d in tool_definitions()}["notification"]
+    schema = notification.argument_schema
+    assert "title" not in schema
+    message = schema["properties"]["message"]
+    assert "title" not in message
+    assert message["type"] == "string"
+    assert "message" in schema["required"]
+    assert "Telegram HTML-style markup may be used" in message["description"]
+
+
+def test_clear_tool_arg_schema_is_empty_closed_object() -> None:
+    # TS-03-03
+    clear = {d.name: d for d in tool_definitions()}["clear"]
+    schema = clear.argument_schema
+    assert schema == {"type": "object", "properties": {}, "additionalProperties": False}

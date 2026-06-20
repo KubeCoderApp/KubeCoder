@@ -36,7 +36,12 @@ from .environment import (
     ServiceStatus,
     Storage,
 )
-from .events import EnvironmentDeletedData, EventEnvelope, EventType
+from .events import (
+    AgentNotificationData,
+    EnvironmentDeletedData,
+    EventEnvelope,
+    EventType,
+)
 from .manifest import (
     ExtraRepo,
     Manifest,
@@ -46,6 +51,14 @@ from .manifest import (
     Preamble,
     ServiceSelector,
 )
+from .mcp import (
+    CLEAR_TOOL_NAME,
+    NOTIFICATION_TOOL_NAME,
+    McpToolDefinition,
+    NotificationToolArgs,
+    tool_definitions,
+)
+from .notifications import AgentNotificationForward, NotificationKind
 from .problem import Problem, ProblemType
 from .session import (
     RuntimeState,
@@ -101,6 +114,7 @@ __all__ = [
     "ServiceStatus",
     "Storage",
     # events
+    "AgentNotificationData",
     "EnvironmentDeletedData",
     "EventEnvelope",
     "EventType",
@@ -112,6 +126,15 @@ __all__ = [
     "ManifestPort",
     "Preamble",
     "ServiceSelector",
+    # mcp
+    "CLEAR_TOOL_NAME",
+    "NOTIFICATION_TOOL_NAME",
+    "McpToolDefinition",
+    "NotificationToolArgs",
+    "tool_definitions",
+    # notifications
+    "AgentNotificationForward",
+    "NotificationKind",
     # problem
     "Problem",
     "ProblemType",

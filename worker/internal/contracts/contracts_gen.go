@@ -4,6 +4,27 @@ package contracts
 
 import "time"
 
+// The flat worker→controller SSE notification-forward envelope.
+//
+// The worker populates message for a notification kind and sessionName for a clear
+// kind;
+// the controller reads kind to branch. sessionName is the slice-003 session name
+// key
+// (SessionView.name / SessionOpResult.name).
+type AgentNotificationForward struct {
+	// EnvId corresponds to the JSON schema field "envId".
+	EnvId string `json:"envId"`
+
+	// Kind corresponds to the JSON schema field "kind".
+	Kind NotificationKind `json:"kind"`
+
+	// Message corresponds to the JSON schema field "message".
+	Message *string `json:"message,omitempty"`
+
+	// SessionName corresponds to the JSON schema field "sessionName".
+	SessionName *string `json:"sessionName,omitempty"`
+}
+
 type ClaudeCodeStatus struct {
 	// Enabled corresponds to the JSON schema field "enabled".
 	Enabled bool `json:"enabled"`
@@ -29,6 +50,11 @@ type GithubLevel string
 const GithubLevelNone GithubLevel = "none"
 const GithubLevelRo GithubLevel = "ro"
 const GithubLevelRw GithubLevel = "rw"
+
+type NotificationKind string
+
+const NotificationKindClear NotificationKind = "clear"
+const NotificationKindNotification NotificationKind = "notification"
 
 // An RFC 9457 problem document. Extension members are allowed.
 type Problem struct {
