@@ -40,7 +40,7 @@ from telegram.ext import (
     filters,
 )
 
-from kubecoder_contracts import ScoredRepoItem
+from kubecoder_contracts import ProblemType, ScoredRepoItem, SyncMode
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
@@ -334,6 +334,12 @@ async def _dispatch_callback(
     elif verb == render.CB_SESSION_CLEAR_OK:
         env_id, _, name = arg.partition(":")
         await _session_clear(context, chat_id, message_id, env_id, name)
+    elif verb == render.CB_SYNC:
+        await _sync(context, chat_id, message_id, arg)
+    elif verb == render.CB_SYNC_RESTART:
+        await _sync_restart(context, chat_id, message_id, arg)
+    elif verb == render.CB_SYNC_ONLY:
+        await _sync_only(context, chat_id, message_id, arg)
     # render.CB_NOP / render.CB_REPO / unknown verbs: nothing to do (already acked).
 
 
@@ -447,6 +453,61 @@ async def _session_clear(
 ) -> None:
     await _controller(context).clear_session(env_id, name)
     await _sessions(context, chat_id, message_id, env_id)
+
+
+# --- sync -------------------------------------------------------------------------------
+
+
+async def _sync(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
+) -> None:
+    """Tap Sync → fire a safe-sync. On a clean 200, render the result sub-view in place. On a
+    ``409 restart-required`` (branch on the problem TYPE slug, never the 409 status), render
+    the three-option needs-restart dialog in place. Every other refusal (the not-running 409
+    conflict, 404, 422, 5xx) is re-raised so ``on_callback``'s outer ``_refuse`` renders it
+    inline (R6, D-Q3). The local catch is required so ``restart-required`` does NOT reach the
+    generic ``_refuse``."""
+    controller = _controller(context)
+    try:
+        result = await controller.sync_environment(env_id, SyncMode.safe_sync)
+    except ControllerError as exc:
+        if exc.problem.type != ProblemType.restart_required:
+            raise
+        deltas = (exc.problem.model_extra or {}).get("restartNeeded", [])
+        await send_or_edit(
+            context.bot, chat_id, render.sync_restart_dialog(env_id, deltas), message_id
+        )
+        return
+    await send_or_edit(
+        context.bot, chat_id, render.sync_result_view(env_id, result), message_id
+    )
+
+
+async def _sync_restart(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
+) -> None:
+    """Sync + restart → full-sync (which restarts the pod), then GET the env and re-render the
+    (transient) detail in place + track the message, mirroring ``_tunnel_stop`` (op → GET →
+    render). The returned ``SyncResult`` is discarded (no repo report on full-sync — D-Q2); the
+    existing lifecycle events (stopping/starting → running) land it. A ``ControllerError`` here
+    propagates to the outer ``_refuse`` (a full-sync failure is a genuine refusal)."""
+    controller = _controller(context)
+    await controller.sync_environment(env_id, SyncMode.full_sync)
+    env = await controller.get_environment(env_id)
+    _state(context).track_message(env_id, chat_id, message_id)
+    await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+
+
+async def _sync_only(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
+) -> None:
+    """Sync only (no restart) → partial-sync. Render the result sub-view in place; the result
+    carries ``restart_needed``, so the view shows the 'left unapplied' line. A
+    ``ControllerError`` propagates to the outer ``_refuse``."""
+    result = await _controller(context).sync_environment(env_id, SyncMode.partial_sync)
+    await send_or_edit(
+        context.bot, chat_id, render.sync_result_view(env_id, result), message_id
+    )
 
 
 # --- capacity ---------------------------------------------------------------------------

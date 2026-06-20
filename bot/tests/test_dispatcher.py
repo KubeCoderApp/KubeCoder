@@ -13,8 +13,11 @@ from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     EnvStatus,
     EventType,
+    RepoSyncOutcome,
+    RestartDeltaField,
     SessionOpResult,
     SessionState,
+    SyncMode,
     TunnelState,
     TunnelStatus,
 )
@@ -30,9 +33,12 @@ from .conftest import (
     make_env,
     make_session,
     make_settings,
+    make_sync_result,
     ready_env,
     repo_item,
+    restart_required_error,
     scored,
+    synced_repo,
 )
 
 # --- AC6: authorisation -----------------------------------------------------------------
@@ -582,6 +588,174 @@ def test_open_sessions_empty_list_renders_without_error(controller) -> None:  # 
         assert cb(render.CB_SESSION_START, "e-1") in data
         assert cb(render.CB_ENV, "e-1") in data
         assert "no session" in d.rec.last_text().lower()
+
+    drive(controller, body)
+
+
+# --- sync -------------------------------------------------------------------------------
+
+
+def test_sync_tap_fires_safe_sync(controller) -> None:  # TS-02-01 / BT-01
+    controller.sync_result = make_sync_result(repos=[synced_repo()], restart_needed=[])
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
+        assert ("sync_environment", "e-1", SyncMode.safe_sync) in controller.calls
+
+    drive(controller, body)
+
+
+def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / BT-02
+    controller.raise_on["sync_environment"] = restart_required_error(
+        [RestartDeltaField.services, RestartDeltaField.ports]
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
+        # the dialog is an edit of the tapped message (in place), not a fresh refusal send
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert d.rec.of("sendMessage") == []  # the generic _refuse (a sendMessage) did NOT fire
+        data = d.rec.last_callback_data()
+        assert cb(render.CB_SYNC_RESTART, "e-1") in data
+        assert cb(render.CB_SYNC_ONLY, "e-1") in data
+        assert cb(render.CB_ENV, "e-1") in data  # abort
+        text = d.rec.last_text()
+        assert "services / sidecars" in text and "exposed ports" in text
+        # branch on the slug, not the status: exactly one safe-sync call, nothing else fired
+        sync_calls = [c for c in controller.calls if c[0] == "sync_environment"]
+        assert sync_calls == [("sync_environment", "e-1", SyncMode.safe_sync)]
+        assert not any(c[0] == "get_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_sync_abort_does_no_sync_or_restart(controller) -> None:  # TS-02-03 / BT-02
+    controller.raise_on["sync_environment"] = restart_required_error([RestartDeltaField.services])
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)  # dialog shown (one safe-sync)
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # abort → back to env detail
+        # the abort re-rendered the env detail (a GET), no further sync_environment call
+        assert ("get_environment", "e-1") in controller.calls
+        sync_calls = [c for c in controller.calls if c[0] == "sync_environment"]
+        assert sync_calls == [("sync_environment", "e-1", SyncMode.safe_sync)]  # only the first
+
+    drive(controller, body)
+
+
+def test_sync_restart_full_sync_then_gets_and_rerenders(controller) -> None:  # TS-02-04 / BT-03
+    controller.sync_result = make_sync_result(mode=SyncMode.full_sync, restart_performed=True)
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
+        # full-sync THEN get_environment, in order
+        relevant = [c for c in controller.calls if c[0] in ("sync_environment", "get_environment")]
+        assert relevant == [
+            ("sync_environment", "e-1", SyncMode.full_sync),
+            ("get_environment", "e-1"),
+        ]
+        # the tracked detail message is edited in place (no separate result sub-view)
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert "Synced" not in d.rec.last_text()  # no repo-result report on the full-sync path
+        assert "Starting" in d.rec.last_text()
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]  # message tracked
+
+    drive(controller, body)
+
+
+def test_sync_restart_lifecycle_event_lands_it(controller) -> None:  # TS-02-05 / BT-03
+    controller.sync_result = make_sync_result(mode=SyncMode.full_sync, restart_performed=True)
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
+        # the env is tracked; the restart's ready lifecycle event edits the tracked message
+        await d.event(event(EventType.ready, ready_env("e-1")))
+        assert d.rec.of("sendMessage") == []  # edited in place, not broadcast
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert "Ready" in d.rec.last_text()  # the ready-event header word
+        # it landed on a running env — the running-only Sync button is back
+        assert cb(render.CB_SYNC, "e-1") in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # TS-02-06 / BT-06
+    controller.sync_result = make_sync_result(
+        mode=SyncMode.partial_sync,
+        repos=[synced_repo("LibC", RepoSyncOutcome.skipped, reason="uncommitted changes")],
+        restart_needed=[RestartDeltaField.secrets],
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC_ONLY, "e-1"), message_id=80)
+        assert ("sync_environment", "e-1", SyncMode.partial_sync) in controller.calls
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # in place
+        text = d.rec.last_text()
+        assert "Left unapplied" in text
+        assert "secret mappings" in text
+        assert "uncommitted changes" in text  # the skip reason
+
+    drive(controller, body)
+
+
+def test_sync_no_delta_completes_silently_in_place(controller) -> None:  # TS-02-07 / BT-04
+    controller.sync_result = make_sync_result(
+        repos=[
+            synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
+            synced_repo("LibC", RepoSyncOutcome.skipped, reason="diverged remote"),
+        ],
+        restart_needed=[],
+    )
+
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 80)
+        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
+        assert ("sync_environment", "e-1", SyncMode.safe_sync) in controller.calls
+        # no dialog; the result sub-view edits the SAME tracked message in place
+        assert d.rec.of("sendMessage") == []
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        text = d.rec.last_text()
+        assert "diverged remote" in text  # the no-clobber skip reason
+        assert cb(render.CB_SYNC_RESTART, "e-1") not in d.rec.last_callback_data()  # no dialog
+
+    drive(controller, body)
+
+
+def test_sync_not_running_409_renders_inline_refusal(controller) -> None:  # TS-02-08 / D-Q3
+    from kubecoder_bot.controller_client import ControllerError
+    from kubecoder_contracts import Problem
+
+    # a not-running 409 conflict — same status as restart-required, a DIFFERENT type slug
+    controller.raise_on["sync_environment"] = ControllerError(
+        409, Problem(type="conflict", title="env is not running", status=409)
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
+        # re-raised → the existing R6 inline refusal (a fresh sendMessage), NOT the dialog
+        assert "not running" in d.rec.last_text()
+        assert d.rec.of("sendMessage")  # the refusal is a fresh send
+        assert cb(render.CB_SYNC_RESTART, "e-1") not in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_sync_restart_full_sync_failure_propagates_to_refuse(controller) -> None:  # TS-02-09
+    from kubecoder_bot.controller_client import ControllerError
+    from kubecoder_contracts import Problem
+
+    controller.raise_on["sync_environment"] = ControllerError(
+        422, Problem(type="validation-error", title="malformed manifest", status=422)
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
+        # a genuine full-sync failure is a refusal, not the dialog
+        assert "malformed manifest" in d.rec.last_text()
+        assert not any(c[0] == "get_environment" for c in controller.calls)
 
     drive(controller, body)
 

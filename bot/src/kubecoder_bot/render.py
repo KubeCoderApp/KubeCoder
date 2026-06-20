@@ -23,9 +23,11 @@ from kubecoder_contracts import (
     EnvStatus,
     Problem,
     RepoItem,
+    RepoSyncOutcome,
     SessionView,
     SetupStatus,
     SetupStepStatus,
+    SyncResult,
     TunnelState,
     TunnelStatus,
 )
@@ -53,6 +55,9 @@ CB_SESSION_STOP = "sess"  # sess:<envId>:<name> — ask to confirm stop
 CB_SESSION_STOP_OK = "sessok"  # sessok:<envId>:<name> — confirmed stop
 CB_SESSION_CLEAR = "sesc"  # sesc:<envId>:<name> — ask to confirm clear
 CB_SESSION_CLEAR_OK = "sescok"  # sescok:<envId>:<name> — confirmed clear
+CB_SYNC = "sync"  # sync:<envId> — fire a safe-sync
+CB_SYNC_RESTART = "syncr"  # syncr:<envId> — sync + restart (full-sync)
+CB_SYNC_ONLY = "synco"  # synco:<envId> — sync only, no restart (partial-sync)
 CB_NOP = "nop"
 
 
@@ -309,6 +314,7 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     if env.status == EnvStatus.running:
         return [
             [button("Tunnel", cb(CB_TUNNEL, eid)), button("Sessions", cb(CB_SESSIONS, eid))],
+            [button("Sync", cb(CB_SYNC, eid))],
             [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
             [_BACK],
         ]
@@ -479,6 +485,83 @@ def session_clear_confirm(env_id: str, name: str) -> RenderedMessage:
         ]
     ]
     return RenderedMessage(text, buttons)
+
+
+# --- sync -------------------------------------------------------------------------------
+
+# Lightly humanized labels for the restart-needed field classes (RestartDeltaField slugs).
+# Keyed by the slug's STRING value so it resolves both a RestartDeltaField member (a StrEnum
+# compares equal to its value, and `.get(member)` hashes to the same key) and the raw `str`
+# read off the 409 problem body's `restartNeeded` extension. An unknown/future slug falls back
+# to itself (REQ-12) — same `.get(...)`-with-fallback idiom as `_status_word`.
+_DELTA_LABEL = {
+    "profile": "profile",
+    "services": "services / sidecars",
+    "ports": "exposed ports",
+    "secrets": "secret mappings",
+    "github": "GitHub access",
+    "memory": "memory",
+}
+
+
+def _humanize_delta(slug: object) -> str:
+    """A short human label for one restart-needed field class, robust to unknown/future
+    slugs (renders an unrecognized slug as itself rather than raising)."""
+    return _DELTA_LABEL.get(str(slug), str(slug))
+
+
+def _humanize_deltas(deltas: list) -> str:
+    return ", ".join(_humanize_delta(d) for d in deltas)
+
+
+def sync_restart_dialog(env_id: str, restart_needed: list) -> RenderedMessage:
+    """The three-option needs-restart dialog (BT-02). States a restart is needed and what is
+    changing (the humanized ``restartNeeded`` field classes), with three buttons — sync +
+    restart, sync only (no restart), abort. Mirrors ``delete_confirm``'s two-step keyboard
+    style; abort reuses ``cb(CB_ENV, env_id)`` (back to the env detail)."""
+    text = (
+        f"<b>Restart needed</b> for <b>{esc(env_id)}</b>\n"
+        "These manifest changes need a pod restart to take effect:\n"
+        f"{esc(_humanize_deltas(restart_needed))}\n\n"
+        "Choose how to sync:"
+    )
+    buttons = [
+        [button("Sync + restart", cb(CB_SYNC_RESTART, env_id))],
+        [button("Sync only (no restart)", cb(CB_SYNC_ONLY, env_id))],
+        [button("«", cb(CB_ENV, env_id))],
+    ]
+    return RenderedMessage(text, buttons)
+
+
+_OUTCOME_WORD = {
+    RepoSyncOutcome.pulled: "pulled",
+    RepoSyncOutcome.cloned: "cloned",
+    RepoSyncOutcome.up_to_date: "up-to-date",
+    RepoSyncOutcome.skipped: "skipped",
+}
+
+
+def sync_result_view(env_id: str, result: SyncResult) -> RenderedMessage:
+    """The in-place sync-result sub-view (BT-04, BT-06). One line per repo outcome (pulled /
+    cloned / up-to-date / skipped, with the skip reason for each ``skipped`` repo) and, when
+    ``restart_needed`` is non-empty (a partial-sync), a 'left unapplied — needs restart: …'
+    line listing the humanized field classes. Carries a ``« → cb(CB_ENV, env_id)`` back
+    control — edited in place off the detail message, mirroring ``sessions_view``."""
+    lines = [f"<b>Synced</b> {esc(env_id)}"]
+    if result.repos:
+        for repo in result.repos:
+            word = _OUTCOME_WORD.get(repo.outcome, repo.outcome.value)
+            line = f"• <b>{esc(repo.path)}</b> — {esc(word)}"
+            if repo.outcome == RepoSyncOutcome.skipped and repo.reason:
+                line += f" ({esc(repo.reason)})"
+            lines.append(line)
+    else:
+        lines.append("No repos to sync.")
+    if result.restart_needed:
+        lines.append(
+            f"Left unapplied — needs restart: {esc(_humanize_deltas(result.restart_needed))}"
+        )
+    return RenderedMessage("\n".join(lines), [[button("«", cb(CB_ENV, env_id))]])
 
 
 # --- capacity ---------------------------------------------------------------------------

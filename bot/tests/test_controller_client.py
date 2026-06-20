@@ -5,7 +5,7 @@ import asyncio
 import httpx
 
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
-from kubecoder_contracts import EnvStatus
+from kubecoder_contracts import EnvStatus, SyncMode
 
 
 def _client(handler) -> ControllerClient:
@@ -304,3 +304,72 @@ def test_session_409_and_502_map_to_controller_error() -> None:  # TC-05/TC-06
     except ControllerError as exc:
         assert exc.status == 502
         assert exc.problem.type == "internal"
+
+
+# --- sync -------------------------------------------------------------------------------
+
+
+def test_sync_safe_posts_mode_and_parses_result() -> None:  # TS-03-01
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = request.content
+        return httpx.Response(
+            200,
+            json={
+                "mode": "safe-sync",
+                "repos": [{"path": "DesignAssistant", "outcome": "pulled"}],
+                "restartNeeded": [],
+                "restartPerformed": False,
+            },
+        )
+
+    result = asyncio.run(_client(handler).sync_environment("e-1", SyncMode.safe_sync))
+    assert seen["method"] == "POST"
+    assert seen["url"] == "http://controller:8080/environments/e-1/sync"
+    assert seen["auth"] == "Bearer api-token"
+    assert b'"mode":"safe-sync"' in seen["body"]  # the mode is sent explicitly
+    assert result.mode == SyncMode.safe_sync
+    assert [r.path for r in result.repos] == ["DesignAssistant"]
+    assert result.restart_needed == []
+
+
+def test_sync_full_sends_non_default_mode() -> None:  # TS-03-02
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        return httpx.Response(
+            200,
+            json={"mode": "full-sync", "repos": [], "restartNeeded": [], "restartPerformed": True},
+        )
+
+    result = asyncio.run(_client(handler).sync_environment("e-1", SyncMode.full_sync))
+    assert b'"mode":"full-sync"' in seen["body"]  # the non-default mode is sent explicitly
+    assert result.restart_performed is True
+
+
+def test_sync_restart_required_raises_carrying_deltas() -> None:  # TS-03-03 / BT-05 / D-Q3
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={
+                "type": "restart-required",
+                "title": "restart needed",
+                "status": 409,
+                "restartNeeded": ["services", "ports"],
+            },
+            headers={"content-type": "application/problem+json"},
+        )
+
+    try:
+        asyncio.run(_client(handler).sync_environment("e-1", SyncMode.safe_sync))
+        raise AssertionError("expected ControllerError — sync must not swallow the 409")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "restart-required"
+        # the deltas ride the problem body's extension members
+        assert (exc.problem.model_extra or {}).get("restartNeeded") == ["services", "ports"]

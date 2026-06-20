@@ -59,11 +59,16 @@ from kubecoder_contracts import (
     PortType,
     Problem,
     RepoItem,
+    RepoSyncOutcome,
+    RepoSyncResult,
+    RestartDeltaField,
     ScoredRepoItem,
     SessionOpResult,
     SessionState,
     SessionView,
     Storage,
+    SyncMode,
+    SyncResult,
     TunnelStatus,
 )
 
@@ -382,6 +387,41 @@ def admission_error() -> ControllerError:
     return ControllerError(409, problem)
 
 
+def make_sync_result(
+    *,
+    mode: SyncMode = SyncMode.safe_sync,
+    repos: list[RepoSyncResult] | None = None,
+    restart_needed: list[RestartDeltaField] | None = None,
+    restart_performed: bool = False,
+) -> SyncResult:
+    return SyncResult(
+        mode=mode,
+        repos=repos if repos is not None else [],
+        restart_needed=restart_needed if restart_needed is not None else [],
+        restart_performed=restart_performed,
+    )
+
+
+def synced_repo(
+    path: str = "DesignAssistant",
+    outcome: RepoSyncOutcome = RepoSyncOutcome.pulled,
+    reason: str | None = None,
+) -> RepoSyncResult:
+    return RepoSyncResult(path=path, outcome=outcome, reason=reason)
+
+
+def restart_required_error(deltas: list[RestartDeltaField]) -> ControllerError:
+    """A ``409 restart-required`` carrying the detected deltas under the problem body's
+    ``restartNeeded`` extension member — mirrors :func:`admission_error`."""
+    problem = Problem(
+        type="restart-required",
+        title="restart needed",
+        status=409,
+        restartNeeded=[d.value for d in deltas],
+    )
+    return ControllerError(409, problem)
+
+
 def repo_item(repo: str) -> RepoItem:
     owner, name = repo.split("/")
     return RepoItem(repo=repo, namespace=owner, name=name)
@@ -410,6 +450,7 @@ class FakeController:
         self.session_op: SessionOpResult | None = None
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
+        self.sync_result: SyncResult | None = None
         self.raise_on: dict[str, ControllerError] = {}
 
     def _guard(self, name: str) -> None:
@@ -502,6 +543,13 @@ class FakeController:
             raise self.raise_on["clear_session"]
         assert self.session_op is not None
         return self.session_op
+
+    async def sync_environment(self, env_id: str, mode: SyncMode) -> SyncResult:
+        self.calls.append(("sync_environment", env_id, mode))
+        if "sync_environment" in self.raise_on:
+            raise self.raise_on["sync_environment"]
+        assert self.sync_result is not None
+        return self.sync_result
 
     async def capacity(self) -> Any:
         self._guard("capacity")

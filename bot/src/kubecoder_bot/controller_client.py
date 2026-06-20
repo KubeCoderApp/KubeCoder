@@ -26,6 +26,9 @@ from kubecoder_contracts import (
     SessionListResponse,
     SessionOpResult,
     SessionView,
+    SyncMode,
+    SyncRequest,
+    SyncResult,
     TunnelStatus,
 )
 
@@ -114,6 +117,15 @@ class ControllerClient:
                 return None
             raise
         return Environment.model_validate(resp.json())
+
+    async def sync_environment(self, env_id: str, mode: SyncMode) -> SyncResult:
+        """Reconcile the env to its on-disk manifest. The ``mode`` is always sent
+        explicitly in the body. Like the session methods, a non-2xx raises a
+        ``ControllerError`` (the bot branches on the problem ``type`` slug — a
+        ``409 restart-required`` is NOT swallowed here)."""
+        body = SyncRequest(mode=mode).model_dump(by_alias=True)
+        resp = await self._request("POST", f"/environments/{env_id}/sync", json=body)
+        return SyncResult.model_validate(resp.json())
 
     # --- code-tunnel -------------------------------------------------------------------
 

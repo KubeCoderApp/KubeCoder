@@ -10,15 +10,27 @@ from kubecoder_contracts import (
     EnvStatus,
     ErrorInfo,
     Problem,
+    RepoSyncOutcome,
+    RestartDeltaField,
     SessionState,
     SetupStatus,
     SetupStep,
     SetupStepStatus,
+    SyncMode,
     TunnelState,
     TunnelStatus,
 )
 
-from .conftest import make_env, make_session, ready_env, repo_item, restarted_env, scored
+from .conftest import (
+    make_env,
+    make_session,
+    make_sync_result,
+    ready_env,
+    repo_item,
+    restarted_env,
+    scored,
+    synced_repo,
+)
 
 
 def _flat_data(msg: render.RenderedMessage) -> list[str]:
@@ -498,6 +510,10 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-05
     assert "«" in _flat_text(render.sessions_view("e-1", []))
     assert "«" in _flat_text(render.session_stop_confirm("e-1", "claude"))
     assert "«" in _flat_text(render.session_clear_confirm("e-1", "claude"))
+    assert "«" in _flat_text(render.sync_restart_dialog("e-1", [RestartDeltaField.services]))
+    assert "«" in _flat_text(
+        render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()]))
+    )
 
 
 def test_action_button_labels_are_plain_text() -> None:  # BT-06
@@ -518,6 +534,14 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.session_stop_confirm("e-1", "claude"),
         render.session_clear_confirm("e-1", "claude"),
         render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive)),
+        render.sync_restart_dialog("e-1", [RestartDeltaField.services, RestartDeltaField.ports]),
+        render.sync_result_view(
+            "e-1",
+            make_sync_result(
+                repos=[synced_repo("LibC", RepoSyncOutcome.skipped, reason="diverged")],
+                restart_needed=[RestartDeltaField.secrets],
+            ),
+        ),
     ]
     for msg in keyboards:
         for label in _flat_text(msg):
@@ -637,6 +661,102 @@ def test_session_clear_confirm_yes_and_cancel() -> None:  # TR-06
     data = _flat_data(msg)
     assert "sescok:e-1:claude" in data  # confirmed Clear verb
     assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list
+
+
+# --- sync -------------------------------------------------------------------------------
+
+
+def test_running_detail_offers_sync() -> None:  # TS-01-01 / BT-01
+    env = ready_env()
+    data = _flat_data(render.env_detail(env))
+    assert cb(render.CB_SYNC, env.env_id) in data
+    # alongside the existing running-branch actions + Back
+    assert cb(render.CB_TUNNEL, env.env_id) in data
+    assert cb(render.CB_SESSIONS, env.env_id) in data
+    assert cb(render.CB_STOP, env.env_id) in data
+    assert cb(render.CB_DELETE, env.env_id) in data
+    assert cb(render.CB_MENU, "ls") in data  # « back to the env list
+
+
+def test_not_running_detail_omits_sync() -> None:  # TS-01-02 / BT-01
+    sync = render.CB_SYNC
+    for status in (
+        EnvStatus.stopped,
+        EnvStatus.error,
+        EnvStatus.provisioning,
+        EnvStatus.starting,
+        EnvStatus.stopping,
+        EnvStatus.deleting,
+    ):
+        data = _flat_data(render.env_detail(make_env(status=status)))
+        assert not any(d == sync or d.startswith(sync + ":") for d in data)
+
+
+def test_sync_restart_dialog_three_options_and_field_classes() -> None:  # TS-01-03 / BT-02
+    msg = render.sync_restart_dialog(
+        "e-1", [RestartDeltaField.services, RestartDeltaField.ports]
+    )
+    data = _flat_data(msg)
+    assert cb(render.CB_SYNC_RESTART, "e-1") in data
+    assert cb(render.CB_SYNC_ONLY, "e-1") in data
+    assert cb(render.CB_ENV, "e-1") in data  # abort → back to the env detail
+    # the humanized field classes for services + ports are named, plus a restart statement
+    assert "services / sidecars" in msg.text
+    assert "exposed ports" in msg.text
+    assert "restart" in msg.text.lower()
+
+
+def test_sync_restart_dialog_accepts_raw_string_slugs() -> None:  # TS-01-04 / M-1 (409 path)
+    # On the 409 path the deltas arrive as raw `str` (read off problem.model_extra), not the
+    # RestartDeltaField enum — the dialog must handle both. A known slug humanizes; an unknown
+    # one renders as itself, no crash.
+    msg = render.sync_restart_dialog("e-1", ["secrets", "future-thing"])
+    assert "secret mappings" in msg.text  # known slug, humanized from a plain str
+    assert "future-thing" in msg.text  # unknown/future slug renders as itself
+
+
+def test_sync_result_view_lists_every_outcome_and_skip_reason() -> None:  # TS-01-05 / BT-04
+    result = make_sync_result(
+        repos=[
+            synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
+            synced_repo("LibA", RepoSyncOutcome.cloned),
+            synced_repo("LibB", RepoSyncOutcome.up_to_date),
+            synced_repo("LibC", RepoSyncOutcome.skipped, reason="uncommitted changes"),
+        ],
+        restart_needed=[],
+    )
+    msg = render.sync_result_view("e-1", result)
+    for path in ("DesignAssistant", "LibA", "LibB", "LibC"):
+        assert path in msg.text
+    assert "pulled" in msg.text
+    assert "cloned" in msg.text
+    assert "up-to-date" in msg.text
+    assert "skipped" in msg.text
+    assert "uncommitted changes" in msg.text  # the no-clobber skip reason
+    assert "Left unapplied" not in msg.text  # restart_needed empty → no unapplied line
+    assert cb(render.CB_ENV, "e-1") in _flat_data(msg)  # « back control
+
+
+def test_sync_result_view_partial_shows_left_unapplied_line() -> None:  # TS-01-06 / BT-06
+    result = make_sync_result(
+        mode=SyncMode.partial_sync,
+        repos=[synced_repo("DesignAssistant", RepoSyncOutcome.pulled)],
+        restart_needed=[RestartDeltaField.secrets, RestartDeltaField.memory],
+    )
+    msg = render.sync_result_view("e-1", result)
+    assert "DesignAssistant" in msg.text
+    assert "Left unapplied" in msg.text
+    assert "secret mappings" in msg.text  # humanized field classes for secrets + memory
+    assert "memory" in msg.text
+    assert cb(render.CB_ENV, "e-1") in _flat_data(msg)  # « back control
+
+
+def test_sync_result_view_empty_repos_renders_fallback() -> None:  # edge case (BT-04)
+    # An empty repos list renders a short fallback line rather than an empty body.
+    msg = render.sync_result_view("e-1", make_sync_result(repos=[], restart_needed=[]))
+    assert msg.text.strip() != ""
+    assert "no repos" in msg.text.lower()
+    assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
 
 
 def test_capacity_shows_three_memory_numbers() -> None:
