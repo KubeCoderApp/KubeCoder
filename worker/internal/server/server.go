@@ -107,6 +107,11 @@ func New(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, http.StatusOK, result)
 	}))
 
+	// The SSE notification endpoint (slice 004): a long-lived server→client stream the
+	// controller subscribes to, bearer-protected like the rest of ③. It is a route on this
+	// control-port mux — not a new port and not the localhost listener.
+	mux.HandleFunc("GET /notifications", requireToken(token, notifyHandler(rt)))
+
 	return mux
 }
 

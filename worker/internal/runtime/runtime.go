@@ -27,6 +27,18 @@ type CodeTunnel interface {
 	Stop()
 }
 
+// Notifier is the notification-hub surface: the single seam shared by the MCP tool handlers
+// (producers, via Forward) and the SSE notification endpoint (the subscriber registry, via
+// Subscribe/Unsubscribe). Forward is best-effort — it fans out to connected subscribers and
+// drops when none is connected (no buffering/replay this slice). Exposed as an interface so the
+// HTTP/MCP layers stay decoupled from the concrete hub and tests inject a fake.
+type Notifier interface {
+	Forward(f contracts.AgentNotificationForward)
+	Subscribe() chan contracts.AgentNotificationForward
+	Unsubscribe(ch chan contracts.AgentNotificationForward)
+	SubscriberCount() int
+}
+
 // Sessions is the registry-backed session-manager surface: the single reusable seam the
 // server, the status writer, the launch-claude setup step, the monitor, and the SIGTERM
 // handler all reach through (so tests inject a fake). Start/Clear return the affected
@@ -58,17 +70,19 @@ type Runtime struct {
 	ClaudeCode ClaudeCode
 	CodeTunnel CodeTunnel
 	Sessions   Sessions
+	Notifier   Notifier
 	SetupState *setupstate.SetupState
 }
 
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
 // entrypoint once the step list is known.
-func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions) *Runtime {
+func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier) *Runtime {
 	return &Runtime{
 		Config:     cfg,
 		ClaudeCode: claudeCode,
 		CodeTunnel: codeTunnel,
 		Sessions:   sessions,
+		Notifier:   notifier,
 	}
 }
 

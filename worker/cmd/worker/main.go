@@ -24,6 +24,8 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
+	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
+	"github.com/pvginkel/KubeCoder/worker/internal/notify"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/server"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -87,7 +89,8 @@ func run() error {
 
 	runner := wexec.OSRunner{}
 	sessions := session.NewManager(cfg, setup.NewLauncher(cfg, runner))
-	rt := runtime.New(cfg, capability.NewClaudeCode(cfg), capability.NewCodeTunnel(cfg), sessions)
+	hub := notify.New()
+	rt := runtime.New(cfg, capability.NewClaudeCode(cfg), capability.NewCodeTunnel(cfg), sessions, hub)
 
 	steps := setup.BuildSteps(rt, runner)
 	names := make([]string, len(steps))
@@ -112,13 +115,21 @@ func run() error {
 	go sessions.RunMonitor(bgCtx)
 
 	// Surface ③ on the pod IP (token-protected) + the unauthenticated localhost sub-path on a
-	// SECOND listener bound to 127.0.0.1:44556 only (the bind is the security boundary, BND-02).
+	// SECOND listener bound to 127.0.0.1:44556 only (the bind is the security boundary, BND-02) +
+	// the Claude-facing MCP server on a THIRD listener bound to 127.0.0.1:44557 only (loopback is
+	// the security boundary, slice 004/D074).
+	mcpHandler, err := mcp.NewHandler(rt)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{Addr: fmt.Sprintf("0.0.0.0:%d", cfg.ControlPort), Handler: server.New(rt)}
 	localSrv := &http.Server{Addr: localclient.LocalAddr, Handler: server.NewLocal(rt)}
+	mcpSrv := &http.Server{Addr: mcp.MCPAddr, Handler: mcpHandler}
 
 	slog.Info("worker serving", "env", cfg.Env.EnvId, "port", cfg.ControlPort)
 	slog.Info("localhost serving", "addr", localclient.LocalAddr)
-	return serveLoop(srv, localSrv, stopBG, sessions.FlipRunningToWasRunning)
+	slog.Info("mcp serving", "addr", mcp.MCPAddr, "path", mcp.MCPPath)
+	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning)
 }
 
 // httpServer is the slice of *http.Server serveLoop drives — extracted so the two-server start
@@ -129,18 +140,22 @@ type httpServer interface {
 	Shutdown(ctx context.Context) error
 }
 
-// serveLoop starts both listeners (each on its OWN serveErr channel), then watches a SIGTERM/
-// SIGINT signal and BOTH serve channels. A non-ErrServerClosed error from EITHER listener is
-// fatal — it is returned (the process exits non-zero), symmetric across the two listeners, so a
-// 127.0.0.1:44556 bind/serve failure is OBSERVED at startup rather than silently swallowed
-// until SIGTERM (REQ-28). On SIGTERM the registry is flipped+persisted, then BOTH servers are
-// Shutdown in the same graceful step.
-func serveLoop(srv, localSrv httpServer, stopBG func(), flip func() error) error {
+// serveLoop starts the three listeners (each on its OWN serveErr channel), then watches a
+// SIGTERM/SIGINT signal and ALL three serve channels. A non-ErrServerClosed error from ANY
+// listener is fatal — it is returned (the process exits non-zero), symmetric across all three,
+// so a 127.0.0.1:44556 (localhost) or 127.0.0.1:44557 (MCP) bind/serve failure is OBSERVED at
+// startup rather than silently swallowed until SIGTERM (REQ-28 / slice 004 BND-01). On SIGTERM
+// the registry is flipped+persisted, then ALL three servers are Shutdown in the same graceful
+// step.
+func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() error) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
 
 	serveErr2 := make(chan error, 1)
 	go func() { serveErr2 <- localSrv.ListenAndServe() }()
+
+	serveErr3 := make(chan error, 1)
+	go func() { serveErr3 <- mcpSrv.ListenAndServe() }()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -152,12 +167,16 @@ func serveLoop(srv, localSrv httpServer, stopBG func(), flip func() error) error
 		// The localhost surface is NOT optional: a bind/serve failure here is fatal, symmetric
 		// with serveErr — not swallowed until the next SIGTERM.
 		return fatalServeErr(err)
+	case err := <-serveErr3:
+		// The MCP server is NOT optional either: a bind/serve failure here is fatal, symmetric
+		// with the other two listeners.
+		return fatalServeErr(err)
 	case <-sig:
 	}
 
 	// Graceful shutdown ordering (M2): stop the monitor (and writer) FIRST so no monitor tick
 	// overlaps the flip, then flip running->was-running + persist BEFORE teardown, then shut
-	// BOTH servers down gracefully, then return cleanly.
+	// ALL three servers down gracefully, then return cleanly.
 	stopBG()
 	if err := flip(); err != nil {
 		slog.Error("failed to persist was-running on shutdown", "error", err)
@@ -170,6 +189,9 @@ func serveLoop(srv, localSrv httpServer, stopBG func(), flip func() error) error
 	}
 	if err := localSrv.Shutdown(shutCtx); err != nil {
 		slog.Error("localhost graceful shutdown error", "error", err)
+	}
+	if err := mcpSrv.Shutdown(shutCtx); err != nil {
+		slog.Error("mcp graceful shutdown error", "error", err)
 	}
 	return nil
 }

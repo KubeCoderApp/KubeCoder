@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
@@ -147,21 +148,88 @@ func (f *FakeSessions) RestoreAll() error              { return nil }
 func (f *FakeSessions) FlipRunningToWasRunning() error { return nil }
 func (f *FakeSessions) RunMonitor(context.Context)     {}
 
+// FakeNotifier is a scripted runtime.Notifier for server/MCP/SSE tests. It records every
+// forwarded value (Forwards) and maintains an in-memory subscriber registry like the real hub:
+// Subscribe returns a buffered channel registered on the fake, Forward fans out to connected
+// subscribers with a non-blocking send (best-effort drop on a full/absent subscriber), and
+// Unsubscribe removes it. Tests inspect Forwards for the produced shapes and read a subscribed
+// channel to assert delivery. Safe for concurrent use.
+type FakeNotifier struct {
+	mu          sync.Mutex
+	Forwards    []contracts.AgentNotificationForward
+	subscribers map[chan contracts.AgentNotificationForward]struct{}
+}
+
+// NewFakeNotifier builds an empty FakeNotifier.
+func NewFakeNotifier() *FakeNotifier {
+	return &FakeNotifier{subscribers: map[chan contracts.AgentNotificationForward]struct{}{}}
+}
+
+func (f *FakeNotifier) Forward(v contracts.AgentNotificationForward) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Forwards = append(f.Forwards, v)
+	for ch := range f.subscribers {
+		select {
+		case ch <- v:
+		default:
+		}
+	}
+}
+
+func (f *FakeNotifier) Subscribe() chan contracts.AgentNotificationForward {
+	ch := make(chan contracts.AgentNotificationForward, 8)
+	f.mu.Lock()
+	if f.subscribers == nil {
+		f.subscribers = map[chan contracts.AgentNotificationForward]struct{}{}
+	}
+	f.subscribers[ch] = struct{}{}
+	f.mu.Unlock()
+	return ch
+}
+
+func (f *FakeNotifier) Unsubscribe(ch chan contracts.AgentNotificationForward) {
+	f.mu.Lock()
+	delete(f.subscribers, ch)
+	f.mu.Unlock()
+}
+
+func (f *FakeNotifier) SubscriberCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.subscribers)
+}
+
+// ForwardsSnapshot returns a copy of the recorded forwards (safe to read concurrently).
+func (f *FakeNotifier) ForwardsSnapshot() []contracts.AgentNotificationForward {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]contracts.AgentNotificationForward, len(f.Forwards))
+	copy(out, f.Forwards)
+	return out
+}
+
 // MakeRuntime builds a Runtime from opts with fake capabilities matching the tunnel flag.
 func MakeRuntime(opts SettingsOpts) *runtime.Runtime {
 	return MakeRuntimeWith(opts, &FakeSessions{})
 }
 
 // MakeRuntimeWith builds a Runtime from opts with the given Sessions fake (and the default
-// fake claude-code + code-tunnel capabilities).
+// fake claude-code + code-tunnel capabilities + a fresh FakeNotifier).
 func MakeRuntimeWith(opts SettingsOpts, sessions runtime.Sessions) *runtime.Runtime {
+	return MakeRuntimeWithNotifier(opts, sessions, NewFakeNotifier())
+}
+
+// MakeRuntimeWithNotifier builds a Runtime from opts with the given Sessions fake and the given
+// Notifier (so MCP/SSE tests inject a recording FakeNotifier and inspect it).
+func MakeRuntimeWithNotifier(opts SettingsOpts, sessions runtime.Sessions, notifier runtime.Notifier) *runtime.Runtime {
 	cfg := MakeConfig(opts)
 	claude := &FakeClaudeCode{Report: contracts.ClaudeCodeStatus{Enabled: true, SessionState: "stopped"}}
 	tunnel := &FakeCodeTunnel{
 		IsEnabled: opts.Tunnel,
 		Report:    contracts.TunnelStatus{State: contracts.TunnelStateInactive},
 	}
-	return runtime.New(cfg, claude, tunnel, sessions)
+	return runtime.New(cfg, claude, tunnel, sessions, notifier)
 }
 
 // SeedRegistry writes a RuntimeState to runtime-state.json under workRoot (the worker-equivalent

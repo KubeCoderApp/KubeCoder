@@ -10,6 +10,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
@@ -118,6 +119,124 @@ func TestSeedLauncherConfigMergesExisting(t *testing.T) {
 	}
 	if data["hasCompletedOnboarding"] != true {
 		t.Errorf("hasCompletedOnboarding = %v", data["hasCompletedOnboarding"])
+	}
+}
+
+// workerMCPEntry extracts the worker's mcpServers entry from a decoded ~/.claude.json, failing
+// the test if it (or its enclosing maps) is missing.
+func workerMCPEntry(t *testing.T, data map[string]any) map[string]any {
+	t.Helper()
+	servers, ok := data["mcpServers"].(map[string]any)
+	if !ok {
+		t.Fatalf("mcpServers map missing: %v", data["mcpServers"])
+	}
+	entry, ok := servers["kubecoder-worker"].(map[string]any)
+	if !ok {
+		t.Fatalf("worker mcpServers entry missing: %v", servers)
+	}
+	return entry
+}
+
+// TS-07-01: the localhost MCP entry is added (type http, url = the worker localhost MCP URL,
+// headers carrying ${KUBECODER_SESSION_NAME:-}); an operator mcpServers entry and every other
+// key are preserved.
+func TestSeedLauncherConfigMergesMCPServer(t *testing.T) {
+	home := t.TempDir()
+	seed := `{
+	  "mcpServers": {"operator-server": {"type": "stdio", "command": "foo"}},
+	  "customKey": "keep-me"
+	}`
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(seed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	if err := SeedLauncherConfig(cfg); err != nil {
+		t.Fatalf("SeedLauncherConfig: %v", err)
+	}
+
+	data := readJSON(t, filepath.Join(home, ".claude.json"))
+
+	// Operator entry + unrelated key preserved.
+	servers := data["mcpServers"].(map[string]any)
+	if _, ok := servers["operator-server"]; !ok {
+		t.Errorf("operator mcpServers entry not preserved: %v", servers)
+	}
+	if data["customKey"] != "keep-me" {
+		t.Errorf("customKey not preserved: %v", data["customKey"])
+	}
+
+	entry := workerMCPEntry(t, data)
+	if entry["type"] != "http" {
+		t.Errorf("type = %v, want http", entry["type"])
+	}
+	if entry["url"] != mcp.MCPURL {
+		t.Errorf("url = %v, want %q", entry["url"], mcp.MCPURL)
+	}
+	headers, ok := entry["headers"].(map[string]any)
+	if !ok {
+		t.Fatalf("headers missing: %v", entry["headers"])
+	}
+	want := "${" + session.EnvVarSessionName + ":-}"
+	if headers[mcp.HeaderSessionName] != want {
+		t.Errorf("header %q = %v, want %q", mcp.HeaderSessionName, headers[mcp.HeaderSessionName], want)
+	}
+}
+
+// TS-07-02: a second run is byte-identical (idempotent merge on the shared home).
+func TestSeedLauncherConfigMCPIdempotent(t *testing.T) {
+	home := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	if err := SeedLauncherConfig(cfg); err != nil {
+		t.Fatalf("first SeedLauncherConfig: %v", err)
+	}
+	first, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SeedLauncherConfig(cfg); err != nil {
+		t.Fatalf("second SeedLauncherConfig: %v", err)
+	}
+	second, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Errorf("merge not idempotent:\n--- first ---\n%s\n--- second ---\n%s", first, second)
+	}
+}
+
+// TS-07-03: when ~/.claude.json does not exist, it is created with the MCP entry plus the
+// existing launcher flags, and is valid JSON.
+func TestSeedLauncherConfigMCPCreatedWhenAbsent(t *testing.T) {
+	home := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	if err := SeedLauncherConfig(cfg); err != nil {
+		t.Fatalf("SeedLauncherConfig: %v", err)
+	}
+	data := readJSON(t, filepath.Join(home, ".claude.json"))
+	if data["hasCompletedOnboarding"] != true {
+		t.Errorf("launcher flag missing: hasCompletedOnboarding = %v", data["hasCompletedOnboarding"])
+	}
+	entry := workerMCPEntry(t, data)
+	if entry["url"] != mcp.MCPURL {
+		t.Errorf("url = %v, want %q", entry["url"], mcp.MCPURL)
+	}
+}
+
+// TS-07-04: the registered header KEY equals the shared mcp.HeaderSessionName constant the clear
+// handler reads — the M-2 cross-file equality guard. A rename of the constant updates both sites
+// atomically and can never silently make clear always-error.
+func TestSeedLauncherConfigMCPHeaderKeyIsSharedConstant(t *testing.T) {
+	home := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	if err := SeedLauncherConfig(cfg); err != nil {
+		t.Fatalf("SeedLauncherConfig: %v", err)
+	}
+	data := readJSON(t, filepath.Join(home, ".claude.json"))
+	headers := workerMCPEntry(t, data)["headers"].(map[string]any)
+	if _, ok := headers[mcp.HeaderSessionName]; !ok {
+		t.Errorf("registered headers %v missing the shared constant key %q", headers, mcp.HeaderSessionName)
 	}
 }
 

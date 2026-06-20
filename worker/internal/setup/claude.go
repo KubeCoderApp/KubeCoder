@@ -9,8 +9,36 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/claudemd"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
+
+// mcpServerKey is the fixed ~/.claude.json mcpServers entry key for the worker's localhost MCP
+// server. It is byte-identical for every pod so the merge stays idempotent on the shared home.
+const mcpServerKey = "kubecoder-worker"
+
+// mergeMCPServer folds the worker's localhost MCP-server registration into the ~/.claude.json
+// mcpServers map (the read-modify-write merge), preserving the operator's existing MCP config and
+// every other key (the map[string]any merge-site rule). The entry is a Streamable HTTP MCP server
+// pointing at the loopback MCP URL, carrying the calling-session header under the shared
+// mcp.HeaderSessionName constant (the SAME key the clear handler reads — never a repeated literal)
+// with the default-expansion value ${KUBECODER_SESSION_NAME:-}. Byte-identical per pod → the
+// merge is idempotent and a freshly launched in-pod Claude discovers both tools with no operator
+// action.
+func mergeMCPServer(data map[string]any) {
+	servers, ok := data["mcpServers"].(map[string]any)
+	if !ok {
+		servers = map[string]any{}
+		data["mcpServers"] = servers
+	}
+	servers[mcpServerKey] = map[string]any{
+		"type": "http",
+		"url":  mcp.MCPURL,
+		"headers": map[string]any{
+			mcp.HeaderSessionName: "${" + session.EnvVarSessionName + ":-}",
+		},
+	}
+}
 
 // hookScript is the SessionStart hook: on every startup/resume it records the current session
 // id to the per-session-name marker keyed by $KUBECODER_SESSION_NAME (the name the worker
@@ -122,6 +150,8 @@ func SeedLauncherConfig(cfg *config.Config) error {
 	}
 	project["hasTrustDialogAccepted"] = true
 	project["hasCompletedProjectOnboarding"] = true
+
+	mergeMCPServer(data)
 
 	if err := writeJSONObject(path, data); err != nil {
 		return err
