@@ -11,6 +11,9 @@ from kubecoder_contracts import (
     ErrorInfo,
     Problem,
     SessionState,
+    SetupStatus,
+    SetupStep,
+    SetupStepStatus,
     TunnelState,
     TunnelStatus,
 )
@@ -210,6 +213,258 @@ def test_env_detail_omits_restart_line_when_no_restart() -> None:  # BT-02
     assert "Last restart:" not in render.env_detail(ready_env("e-1")).text
     # pod absent entirely (stopped) → no restart line, no crash.
     assert "Last restart:" not in render.env_detail(make_env("e-1", status=EnvStatus.stopped)).text
+
+
+# --- advisory setup section (BT-01) -----------------------------------------------------
+
+
+def _with_setup(env_id: str, overall: SetupStepStatus, steps: list[SetupStep]):
+    return ready_env(env_id).model_copy(
+        update={"setup": SetupStatus(overall=overall, steps=steps)}
+    )
+
+
+def _step(name: str, command: str, status: SetupStepStatus, tail: str = "") -> SetupStep:
+    return SetupStep(name=name, command=command, status=status, output_tail=tail)
+
+
+def test_env_detail_setup_running_names_in_flight_command() -> None:  # BT-01
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.running,
+        [
+            _step("apt-update", "apt-get update", SetupStepStatus.succeeded),
+            _step("apt-install", "apt-get install -y openjdk-8-jdk", SetupStepStatus.running),
+        ],
+    )
+    msg = render.env_detail(env)
+    assert "Setup running" in msg.text
+    assert "apt-get install -y openjdk-8-jdk" in msg.text  # the in-flight command
+    assert "Setup failed" not in msg.text
+    assert "Setup succeeded" not in msg.text
+    assert "apt-get update" not in msg.text  # already-succeeded steps are not listed
+
+
+def test_env_detail_setup_succeeded_single_line_no_step_noise() -> None:  # BT-01
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.succeeded,
+        [
+            _step("apt-update", "apt-get update", SetupStepStatus.succeeded),
+            _step("apt-install", "apt-get install -y", SetupStepStatus.skipped),
+        ],
+    )
+    msg = render.env_detail(env)
+    assert "Setup succeeded" in msg.text
+    assert "Setup failed" not in msg.text
+    assert "apt-get update" not in msg.text  # no per-step list on success
+    assert "apt-get install -y" not in msg.text  # skipped steps stay hidden
+
+
+def test_env_detail_setup_failed_renders_every_failed_step_and_tail() -> None:  # BT-01 / Q1
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [
+            _step("apt-update", "apt-get update", SetupStepStatus.succeeded),
+            _step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing"),
+            _step("setup-2", "npm ci", SetupStepStatus.failed, "npm ERR! peer dep conflict"),
+        ],
+    )
+    msg = render.env_detail(env)
+    assert "Setup failed" in msg.text
+    # every failed step's command + tail appears
+    assert "pip install thing" in msg.text
+    assert "ERR: no thing" in msg.text
+    assert "npm ci" in msg.text
+    assert "npm ERR! peer dep conflict" in msg.text
+    # the succeeded step is not listed
+    assert "apt-get update" not in msg.text
+
+
+def test_env_detail_setup_failed_overall_but_still_running_shows_in_progress() -> None:  # V14
+    # The V14 case: continue-through-failure flips `overall` to failed while a later step is
+    # still running — keying off per-step `running` must render the in-progress view, NOT failed.
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,  # overall already failed…
+        [
+            _step("setup-1", "pip install broken", SetupStepStatus.failed, "boom"),
+            # …but a later step is still running
+            _step("setup-2", "apt-get install -y curl", SetupStepStatus.running),
+        ],
+    )
+    msg = render.env_detail(env)
+    assert "Setup running" in msg.text
+    assert "apt-get install -y curl" in msg.text  # the in-flight command
+    assert "Setup failed" not in msg.text  # NOT the terminal failed view
+    assert "boom" not in msg.text  # the earlier failure's tail is not dumped while running
+
+
+def test_env_detail_setup_failed_truncates_large_tail_keeping_the_end() -> None:  # BT-01
+    head = "HEAD-MARKER " + ("x" * 5000)
+    tail_end = " TAIL-END-MARKER"
+    big = head + tail_end
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "run big", SetupStepStatus.failed, big)],
+    )
+    msg = render.env_detail(env)
+    # the message stays well within Telegram's ~4096-char hard limit
+    assert len(msg.text) < 4096
+    # the END of the tail (where the error lands) is what survives; the head is dropped
+    assert "TAIL-END-MARKER" in msg.text
+    assert "HEAD-MARKER" not in msg.text
+    assert "…" in msg.text  # leading ellipsis marks the truncation
+
+
+def test_env_detail_setup_failed_few_steps_show_every_step_and_tail() -> None:  # BT-01
+    # The realistic case: a small handful of failed steps with modest tails fits under the
+    # section ceiling, so every step's command AND tail render in full, with NO summary line.
+    steps = [
+        _step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, f"err-{i}") for i in range(3)
+    ]
+    env = _with_setup("e-1", SetupStepStatus.failed, steps)
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096
+    for i in range(3):
+        assert f"cmd-{i}" in msg.text  # every failed command appears
+        assert f"err-{i}" in msg.text  # …with its tail
+    assert "more failed" not in msg.text  # nothing was capped, so no summary line
+
+
+def test_env_detail_setup_failed_multi_step_stays_within_budget() -> None:  # BT-01
+    # Fat tails push the section past its ceiling, so the budget-driven cap kicks in: the FIRST
+    # failed steps render in full and the remainder collapses to a `… and N more failed`
+    # summary line, keeping the whole message under Telegram's hard limit.
+    steps = [
+        _step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, "y" * 5000) for i in range(8)
+    ]
+    env = _with_setup("e-1", SetupStepStatus.failed, steps)
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096  # the whole section is bounded even with many fat tails
+    assert "cmd-0" in msg.text  # the first failed command always appears
+    assert "more failed" in msg.text  # the remainder is summarized, not dumped
+    assert "cmd-7" not in msg.text  # a late step beyond the budget is capped out
+
+
+def test_env_detail_setup_failed_html_heavy_tail_stays_within_budget() -> None:  # BT-01
+    # The adversarial case the raw-length budget missed: a contract-valid tail of HTML-
+    # significant chars expands ~5x under html.escape, so the budget must bound the RENDERED
+    # length. The `&`-flood is trimmed from the front; the end (TAIL-END) survives with a `…`.
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "run big", SetupStepStatus.failed, "&" * 5000 + " TAIL-END")],
+    )
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096  # bounded on the escaped length, not the raw length
+    assert "TAIL-END" in msg.text  # the end (where the error lands) survives
+    assert "…" in msg.text  # the front-trim is marked
+
+
+def test_env_detail_setup_failed_multi_step_html_heavy_stays_within_budget() -> None:  # BT-01
+    # Many failed steps, each with an HTML-heavy tail that expands ~5x under html.escape: the
+    # per-step tail budget bounds each on its RENDERED length, and the section ceiling caps the
+    # count — the first commands appear, the remainder is summarized, all under the hard limit.
+    steps = [
+        _step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, "<" * 5000) for i in range(8)
+    ]
+    env = _with_setup("e-1", SetupStepStatus.failed, steps)
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096  # bounded on the escaped length, not the raw length
+    assert "cmd-0" in msg.text  # the first failed command appears
+    assert "more failed" in msg.text  # the remainder is summarized, not dumped
+
+
+def test_env_detail_setup_failed_long_command_stays_within_budget() -> None:  # BT-01
+    # A pathological, HTML-heavy command is itself unbounded by the contract; the command line
+    # is clamped on its rendered length (keeping the START), so the message stays bounded.
+    big_command = "run-" + "<" * 5000
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", big_command, SetupStepStatus.failed, "boom")],
+    )
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096
+    assert "run-" in msg.text  # the start of the command (commands read left-to-right) survives
+    assert "boom" in msg.text  # the tail still renders
+
+
+def test_env_detail_setup_running_long_command_stays_within_budget() -> None:  # BT-01
+    # The in-progress command is itself unbounded by the contract; the in-flight command line
+    # is clamped on its rendered length (keeping the START), so the message stays bounded.
+    big_command = "run-" + "<" * 5000
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.running,
+        [_step("setup-1", big_command, SetupStepStatus.running, "")],
+    )
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096
+    assert "Setup running" in msg.text  # the in-progress wording
+    assert "run-" in msg.text  # the start of the command (commands read left-to-right) survives
+
+
+def test_env_detail_setup_failed_many_steps_caps_with_summary() -> None:  # BT-01 (count cap)
+    # ~60 failed ASCII steps (short commands + short tails). The failed-step count equals the
+    # operator's uncapped `setup:` hook count, and continue-through-failure lets them all fail;
+    # without a count cap this renders past Telegram's 4096 limit. The budget-driven cap shows
+    # the first failures in full and summarizes the rest, keeping the message sendable.
+    steps = [
+        _step(
+            f"setup-{i}",
+            f"pip install some-package-number-{i} --no-cache-dir",  # ~50 ASCII chars
+            SetupStepStatus.failed,
+            f"ERROR: could not find a version of some-package-number-{i}",  # ~60 ASCII chars
+        )
+        for i in range(60)
+    ]
+    env = _with_setup("e-1", SetupStepStatus.failed, steps)
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096
+    assert "more failed" in msg.text  # the remainder is summarized
+    assert "some-package-number-0" in msg.text  # the first failed command appears (root cause)
+    assert "some-package-number-59" not in msg.text  # a late step beyond the budget does NOT
+
+
+def test_env_detail_setup_failed_thousand_steps_stays_within_budget() -> None:  # BT-01
+    # The orchestrator's "even at 1000" non-negotiable: the 4096 bound wins at any failure count.
+    steps = [
+        _step(f"setup-{i}", f"cmd-{i}", SetupStepStatus.failed, f"err-{i}") for i in range(1000)
+    ]
+    env = _with_setup("e-1", SetupStepStatus.failed, steps)
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096
+    assert "more failed" in msg.text  # the vast remainder is summarized
+
+
+def test_env_detail_setup_failed_single_step_blows_budget_stays_within_limit() -> None:  # BT-01
+    # The "one step alone can never exceed the section ceiling" non-negotiable: a single failed
+    # step whose command AND output_tail are each huge is still shown, with the command's start
+    # and the tail's end surviving (both individually bounded), and the message stays sendable.
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "run-" + "<" * 5000, SetupStepStatus.failed, "&" * 8000)],
+    )
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096
+    assert "Setup failed" in msg.text
+    assert "run-" in msg.text  # the START of the huge command survives (commands read L→R)
+    assert "more failed" not in msg.text  # the one and only failed step is shown, not summarized
+
+
+def test_env_detail_no_setup_renders_as_before() -> None:  # BT-01
+    env = ready_env("e-1")
+    assert env.setup is None
+    msg = render.env_detail(env)
+    assert "Setup" not in msg.text  # no setup section at all
+    # the detail still renders its essential lines
+    assert "<b>e-1</b>" in msg.text
+    assert "e-1.home:5000" in msg.text
 
 
 def test_status_icon_map_covers_all_seven_statuses() -> None:  # BT-04

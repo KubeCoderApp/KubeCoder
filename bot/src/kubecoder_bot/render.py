@@ -24,6 +24,8 @@ from kubecoder_contracts import (
     Problem,
     RepoItem,
     SessionView,
+    SetupStatus,
+    SetupStepStatus,
     TunnelState,
     TunnelStatus,
 )
@@ -194,6 +196,100 @@ def _port_links(env: Environment) -> list[str]:
     return lines
 
 
+# The failed-step body's section ceiling: a hard cap on the cumulative rendered length of the
+# per-step command + tail lines (well under Telegram's ~4096 hard limit; the meta/status/port
+# lines around it are tiny). The failed-step count equals the operator's `setup:` hook count,
+# which the contract does NOT cap, and continue-through-failure lets every step fail — so we
+# render full detail for as many of the FIRST failed steps as fit under this ceiling (the first
+# failures are usually the root cause under continue-through), then summarize the remainder with
+# a single `… and N more failed` line. One step's worst case (_COMMAND_BUDGET + _TAIL_BUDGET +
+# markup) is comfortably below this ceiling, so the section — header + body + summary + the tiny
+# surrounding lines — stays well under 4096 at ANY failure count.
+_SETUP_BUDGET = 2400
+
+# A modest fixed cap on the per-step command line's rendered length — commands are normally
+# short, but the contract puts no bound on them, so we clamp to keep the message bounded.
+_COMMAND_BUDGET = 200
+
+# A fixed per-step cap on a failed step's output-tail rendered length — independent of the step
+# count, so a single failed step's command + tail can never alone exceed the section ceiling.
+_TAIL_BUDGET = 600
+
+
+def _clamp_escaped(raw: str, budget: int, *, keep_end: bool) -> str:
+    """HTML-escape ``raw`` so the result fits ``budget`` rendered chars, marking the cut with
+    a literal ``…``. We slice the **raw** string and re-``esc()`` — never the escaped HTML,
+    which could split an entity like ``&amp;`` — shrinking from one end until the escaped form
+    fits. ``keep_end=True`` keeps the tail's end (where an error lands), ``False`` keeps a
+    command's start (commands read left-to-right). The ``…`` is literal markup, not user data,
+    so only the kept body is escaped; ``budget`` reserves room for it."""
+    body_budget = max(1, budget - 1)  # leave room for the leading/trailing "…"
+    keep = raw
+    if len(esc(keep)) <= budget:
+        return esc(keep)
+    # Scale the escaped overshoot back to raw chars by the current expansion ratio (esc never
+    # shrinks, so the ratio is ≥1) — removing fewer raw chars than escaped overshoot avoids
+    # over-trimming a wide-expanding payload (e.g. all `<`→`&lt;`) to almost nothing. Converges
+    # in 1–2 passes; the len>1 guard terminates on degenerate input.
+    while len(esc(keep)) > body_budget and len(keep) > 1:
+        escaped = len(esc(keep))
+        ratio = escaped / len(keep)
+        over = max(1, min(int((escaped - body_budget) / ratio), len(keep) - 1))
+        keep = keep[over:] if keep_end else keep[:-over]
+    return f"…{esc(keep)}" if keep_end else f"{esc(keep)}…"
+
+
+def _tail_pre(tail: str, budget: int) -> str:
+    """Render an output tail as an HTML-escaped ``<pre>`` block, keeping the **end** (where
+    the error lands) and prefixing a ``…`` when the tail is cut so the *rendered* (escaped)
+    body fits ``budget``. Display only — never re-fetches."""
+    tail = tail.rstrip("\n")
+    return f"<pre>{_clamp_escaped(tail, budget, keep_end=True)}</pre>"
+
+
+def _setup_section(setup: SetupStatus) -> list[str]:
+    """Render the advisory setup status as body-text lines (D040 — pure presentation).
+
+    In-progress vs. terminal keys off **per-step ``running``**, not ``overall`` (V14): the
+    worker continues through failures, so ``overall`` flips to ``failed`` the instant a step
+    fails while later steps keep running. So while any step is ``running`` we show the
+    in-flight command; only once nothing is running do we show the succeeded line or the
+    failed steps.
+    """
+    running = next((s for s in setup.steps if s.status == SetupStepStatus.running), None)
+    if running is not None:
+        command = _clamp_escaped(running.command, _COMMAND_BUDGET, keep_end=False)
+        return [f"Setup running: <code>{command}</code>"]
+    if setup.overall == SetupStepStatus.succeeded:
+        return ["Setup succeeded"]
+    failed = [s for s in setup.steps if s.status == SetupStepStatus.failed]
+    if not failed:
+        return ["Setup failed"]
+    lines = ["Setup failed:"]
+    # Budget-driven cap, not a fixed step count: render full detail for as many of the FIRST
+    # failed steps as fit under the section ceiling, accumulating each step's rendered cost.
+    # The first step is always shown (even if alone it would overshoot — its command and tail
+    # are each individually bounded, so it can never exceed the ceiling). Stop adding once the
+    # next step would push the running total past the ceiling, then summarize the remainder.
+    used = 0
+    shown = 0
+    for step in failed:
+        command = _clamp_escaped(step.command, _COMMAND_BUDGET, keep_end=False)
+        step_lines = [f"• <code>{command}</code>"]
+        if step.output_tail:
+            step_lines.append(_tail_pre(step.output_tail, _TAIL_BUDGET))
+        cost = sum(len(line) for line in step_lines)
+        if shown > 0 and used + cost > _SETUP_BUDGET:
+            break
+        lines.extend(step_lines)
+        used += cost
+        shown += 1
+    remaining = len(failed) - shown
+    if remaining > 0:
+        lines.append(f"… and {remaining} more failed")
+    return lines
+
+
 def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     if env.status == EnvStatus.running:
@@ -243,6 +339,8 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     if env.last_error and env.status == EnvStatus.error:
         detail = env.last_error.detail or env.last_error.title
         parts.append(esc(detail))
+    if env.setup is not None:
+        parts.extend(_setup_section(env.setup))
     links = _port_links(env)
     if links:
         parts.append("\n".join(links))
