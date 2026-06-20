@@ -10,14 +10,17 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from kubecoder_bot import render
 from kubecoder_bot.app import create_app
-from kubecoder_contracts import EventType
+from kubecoder_contracts import EnvStatus, EventType
 
 from .conftest import (
     CHAT_ID,
+    drive,
     event,
     make_sink_context,
     ready_env,
+    restarted_env,
 )
 
 _HEADERS = {"Authorization": "Bearer cb-secret"}
@@ -70,3 +73,42 @@ def test_malformed_body_is_400(controller) -> None:
     with TestClient(create_app(context)) as client:
         resp = client.post("/callbacks", json={"not": "an event"}, headers=_HEADERS)
     assert resp.status_code == 400
+
+
+def test_restarted_event_broadcasts_naming_env_and_reason(controller) -> None:  # BT-01
+    # Never-seen env → broadcast to the allow-listed chat, naming the env + stating the reason
+    # with the distinct "Restarted" header word.
+    env = restarted_env("e-1", reason="OOMKilled", exit_code=137)
+    body = event(EventType.restarted, env).model_dump(by_alias=True, mode="json")
+    context, rec = make_sink_context(controller)
+    with TestClient(create_app(context)) as client:
+        resp = client.post("/callbacks", json=body, headers=_HEADERS)
+    assert resp.status_code == 200
+    sends = rec.of("sendMessage")
+    assert [p["chat_id"] for p in sends] == [CHAT_ID]
+    text = sends[0]["text"]
+    assert "Restarted" in text  # distinct header word
+    assert "e-1" in text  # names the env
+    assert "OOMKilled (exit 137)" in text  # states the reason
+    # slice-013 invariant: header emoji stays the running status emoji (keyed on env.status),
+    # and no per-event ♻️ glyph is introduced.
+    assert render._STATUS_EMOJI[EnvStatus.running] in text
+    assert "♻️" not in text
+
+
+def test_restarted_event_edits_tracked_message_in_place(controller) -> None:  # BT-01
+    # Tracked env → edit the tracked message (no broadcast), still naming the env + reason.
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 88)
+        await d.event(event(EventType.restarted, restarted_env("e-1", reason="Evicted",
+                                                               exit_code=None)))
+        assert d.rec.of("sendMessage") == []  # edited in place, not broadcast
+        edits = d.rec.of("editMessageText")
+        assert edits[-1]["message_id"] == 88
+        text = d.rec.last_text()
+        assert "Restarted" in text  # distinct header word
+        assert "e-1" in text  # names the env
+        assert "Last restart: Evicted" in text  # states the reason
+        assert "(exit" not in text  # exit code omitted cleanly when absent
+
+    drive(controller, body)

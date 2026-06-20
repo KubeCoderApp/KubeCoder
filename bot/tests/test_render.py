@@ -15,7 +15,7 @@ from kubecoder_contracts import (
     TunnelStatus,
 )
 
-from .conftest import make_env, make_session, ready_env, repo_item, scored
+from .conftest import make_env, make_session, ready_env, repo_item, restarted_env, scored
 
 
 def _flat_data(msg: render.RenderedMessage) -> list[str]:
@@ -192,6 +192,24 @@ def test_env_detail_reason_rides_on_header() -> None:  # BT-06
     msg = render.env_detail(env)
     first_line = msg.text.splitlines()[0]
     assert "node drained" in first_line  # reason rides on the header line
+
+
+def test_env_detail_shows_restart_reason_with_exit_code() -> None:  # BT-02
+    msg = render.env_detail(restarted_env("e-1", reason="OOMKilled", exit_code=137))
+    assert "Last restart: OOMKilled (exit 137)" in msg.text
+
+
+def test_env_detail_restart_reason_omits_exit_code_when_absent() -> None:  # BT-02
+    msg = render.env_detail(restarted_env("e-1", reason="Evicted", exit_code=None))
+    assert "Last restart: Evicted" in msg.text
+    assert "(exit" not in msg.text
+
+
+def test_env_detail_omits_restart_line_when_no_restart() -> None:  # BT-02
+    # No pod.restart (plain running env) → no restart line.
+    assert "Last restart:" not in render.env_detail(ready_env("e-1")).text
+    # pod absent entirely (stopped) → no restart line, no crash.
+    assert "Last restart:" not in render.env_detail(make_env("e-1", status=EnvStatus.stopped)).text
 
 
 def test_status_icon_map_covers_all_seven_statuses() -> None:  # BT-04

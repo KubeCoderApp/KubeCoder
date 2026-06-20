@@ -52,6 +52,8 @@ from kubecoder_contracts import (
     EventType,
     GithubCapability,
     GithubLevel,
+    PodInfo,
+    PodRestart,
     Port,
     PortType,
     Problem,
@@ -301,6 +303,24 @@ def ready_env(env_id: str = "pvginkel-designassistant-a3efb1") -> Environment:
         env_id,
         status=EnvStatus.running,
         ports=[Port(name="web", port=5000, type=PortType.http, url=f"http://{env_id}.home:5000")],
+    )
+
+
+def restarted_env(
+    env_id: str = "pvginkel-designassistant-a3efb1",
+    *,
+    reason: str = "OOMKilled",
+    exit_code: int | None = 137,
+) -> Environment:
+    """A running env whose pod carries an involuntary-restart reason (slice 007)."""
+    return make_env(env_id, status=EnvStatus.running).model_copy(
+        update={
+            "pod": PodInfo(
+                phase="Running",
+                ready=True,
+                restart=PodRestart(reason=reason, exit_code=exit_code),
+            )
+        }
     )
 
 

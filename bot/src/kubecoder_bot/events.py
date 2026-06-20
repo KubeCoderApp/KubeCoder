@@ -32,6 +32,7 @@ _EVENT_HEADER_WORD = {
     EventType.started: "Resumed",
     EventType.stopped: "Stopped",
     EventType.error: "Failed",
+    EventType.restarted: "Restarted",
 }
 
 

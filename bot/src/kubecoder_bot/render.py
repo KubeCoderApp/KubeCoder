@@ -234,6 +234,12 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
         meta += f" · {esc(env.ref)}"
     meta += f" · {esc(env.profile)}"
     parts.append(meta)
+    if env.pod and env.pod.restart:
+        restart = env.pod.restart
+        reason = esc(restart.reason)
+        if restart.exit_code is not None:
+            reason += f" (exit {restart.exit_code})"
+        parts.append(f"Last restart: {reason}")
     if env.last_error and env.status == EnvStatus.error:
         detail = env.last_error.detail or env.last_error.title
         parts.append(esc(detail))
