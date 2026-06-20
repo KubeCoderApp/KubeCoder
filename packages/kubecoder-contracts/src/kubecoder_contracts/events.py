@@ -19,6 +19,7 @@ class EventType(StrEnum):
     ready = "environment.ready"
     started = "environment.started"
     stopped = "environment.stopped"
+    restarted = "environment.restarted"
     deleted = "environment.deleted"
     error = "environment.error"
 

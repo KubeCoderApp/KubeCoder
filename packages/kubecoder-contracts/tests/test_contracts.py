@@ -22,6 +22,8 @@ from kubecoder_contracts import (
     GithubCapability,
     GithubLevel,
     Manifest,
+    PodInfo,
+    PodRestart,
     RuntimeState,
     ServiceSelector,
     SessionEntry,
@@ -102,6 +104,69 @@ def test_event_data_union_picks_deleted() -> None:
     parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
     assert isinstance(parsed.data, EnvironmentDeletedData)
     assert parsed.data.repo == "pvginkel/DesignAssistant"
+
+
+def test_pod_info_restart_omitted_when_absent() -> None:
+    # CN-01: a clean pod carries no restart reason.
+    pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=0)
+    wire = pod.model_dump(by_alias=True)
+    assert pod.restart is None
+    assert wire["restart"] is None
+
+
+def test_pod_info_restart_round_trips_camel_case() -> None:
+    # CN-01: the restart reason + exit code round-trip snake_case <-> camelCase.
+    pod = PodInfo(
+        phase="Running",
+        ready=True,
+        node_name="srvk8s4",
+        restart_count=2,
+        restart=PodRestart(reason="OOMKilled", exit_code=137),
+    )
+    wire = pod.model_dump(by_alias=True)
+    assert wire["restartCount"] == 2
+    assert wire["restart"] == {"reason": "OOMKilled", "exitCode": 137}
+    assert PodInfo.model_validate(wire) == pod
+
+
+def test_pod_info_restart_exit_code_optional() -> None:
+    # CN-01: a reason without an exit code (e.g. CrashLoopBackOff/Evicted) is valid.
+    pod = PodInfo(
+        phase="Running",
+        ready=True,
+        restart_count=5,
+        restart=PodRestart(reason="CrashLoopBackOff"),
+    )
+    wire = pod.model_dump(by_alias=True)
+    assert wire["restart"] == {"reason": "CrashLoopBackOff", "exitCode": None}
+    assert PodInfo.model_validate(wire) == pod
+
+
+def test_event_data_union_picks_environment_on_restarted() -> None:
+    # CN-02: an environment.restarted envelope validates with a full Environment in data,
+    # the restart reason riding on the embedded pod.
+    env = _sample_environment()
+    env.pod = PodInfo(
+        phase="Running",
+        ready=True,
+        node_name="srvk8s4",
+        restart_count=1,
+        restart=PodRestart(reason="OOMKilled", exit_code=137),
+    )
+    ev = EventEnvelope(
+        id="r3st",
+        type=EventType.restarted,
+        time=datetime(2026, 6, 20, 9, 15, 0, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
+    assert parsed.type is EventType.restarted
+    assert isinstance(parsed.data, Environment)
+    assert parsed.data.pod is not None
+    assert parsed.data.pod.restart is not None
+    assert parsed.data.pod.restart.reason == "OOMKilled"
+    assert parsed.data.pod.restart.exit_code == 137
 
 
 def test_manifest_parses_mixed_service_forms() -> None:

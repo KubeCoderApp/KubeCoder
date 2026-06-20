@@ -43,12 +43,28 @@ class GithubLevel(StrEnum):
     rw = "rw"
 
 
+class PodRestart(CamelModel):
+    """Why a running pod involuntarily restarted (slice 007, #14).
+
+    Set on `PodInfo.restart` only when the controller detects an involuntary restart
+    (eviction, OOMKilled, node drain, container `Error`/crash) from the pod's container
+    statuses; absent on a clean pod. The `reason` is the raw k8s reason string (e.g.
+    `OOMKilled`, `Error`, `CrashLoopBackOff`, `Evicted`) — a free string, not a closed
+    enum, since the kubelet/runtime set it from an open set. `exit_code` is the
+    last-terminated container `exitCode` where one applies (e.g. 137 for `OOMKilled`).
+    """
+
+    reason: str
+    exit_code: int | None = None
+
+
 class PodInfo(CamelModel):
     phase: str  # mirrors k8s pod phase
     ready: bool  # k8s pod Ready = AND of all containers
     node_name: str | None = None
     started_at: datetime | None = None
     restart_count: int = 0
+    restart: PodRestart | None = None  # set on an involuntary restart (D046 additive surfacing)
 
 
 class ClaudeCodeCapability(CamelModel):
