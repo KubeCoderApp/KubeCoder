@@ -19,6 +19,7 @@ from .gitclient import GitClient
 from .k8s import K8sClient
 from .live import LiveCache
 from .metadata import MetadataStore
+from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .podcomposer import PodComposer
 from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService
@@ -51,6 +52,8 @@ class ControllerContext:
     executor: Executor | None = None
     http_client: httpx.AsyncClient | None = None
     worker_http_client: httpx.AsyncClient | None = None
+    notifications: NotificationSubscriptionManager | None = None
+    notifications_http_client: httpx.AsyncClient | None = None
 
     def readiness(self) -> tuple[bool, dict[str, bool]]:
         """``/readyz`` truth: config loaded (always, since we got here), k8s reachable, the
@@ -87,7 +90,6 @@ def build_context(
     # 3c — events: the reconciler turns watch/lifecycle status transitions into emissions.
     emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
     reconciler = EventReconciler(store, metadata_store, emitter)
-    watch = WatchLoop(k8s, cache, on_change=reconciler.reconcile, on_synced=reconciler.baseline)
 
     # 3b — the live create/lifecycle flow.
     executor: Executor = ThreadPoolExecutor(
@@ -112,6 +114,27 @@ def build_context(
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
     session_service = SessionService(store, cache, k8s, worker_client)
 
+    # 004 — the controller subscribes to each running env's worker /notifications SSE stream.
+    # A dedicated streaming client (finite ~60s read, ≈3× the 20s keepalive) keeps a stalled
+    # stream from hanging while not killing a healthy idle one (NOT the shared 15s client).
+    notifications_http_client = httpx.AsyncClient(timeout=STREAM_TIMEOUT)
+    notifications = NotificationSubscriptionManager(
+        store,
+        cache,
+        k8s,
+        notifications_http_client,
+        emit=reconciler.emit_agent_notification,
+        clear=session_service.clear,
+    )
+
+    # The watch exposes a single on_change hook; compose it so BOTH the reconciler (emits on a
+    # status transition) and the subscription manager (start/stop the per-env SSE task) are poked.
+    def on_change(env_id: str) -> None:
+        reconciler.reconcile(env_id)
+        notifications.on_env_changed(env_id)
+
+    watch = WatchLoop(k8s, cache, on_change=on_change, on_synced=reconciler.baseline)
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -129,4 +152,6 @@ def build_context(
         executor=executor,
         http_client=http_client,
         worker_http_client=worker_http_client,
+        notifications=notifications,
+        notifications_http_client=notifications_http_client,
     )

@@ -1,0 +1,389 @@
+"""Surface ③ (server→client leg) — the controller's long-lived SSE subscriber to each
+running env's worker ``GET /notifications`` stream (slice 004).
+
+The controller dials in as the SSE *client* (D002 holds — no worker→controller call is
+introduced) and acts on the two forwards the worker pushes:
+
+- a ``notification`` forward → re-emit the message verbatim as the surface-② ``agent.notification``
+  event through the existing :class:`~kubecoder_controller.events.EventReconciler` chokepoint;
+- a ``clear`` forward → drive slice-003's surface-③ Clear (``SessionService.clear``) for the
+  forward's ``sessionName``.
+
+Two collaborators:
+
+- :class:`NotificationSubscriber` — a cleanly injectable per-env unit. It resolves the env's
+  ``(pod_ip, control-token)`` off-thread (the read touches k8s/disk), opens the SSE stream,
+  parses it line-by-line (httpx does not parse SSE), dispatches each frame, and reconnects with
+  bounded exponential backoff. All collaborators (stream source, emit/clear sinks, the blocking
+  resolve helper, ``sleep``, the backoff) are injected, so it runs with no network and no live
+  loop dependency.
+
+- :class:`NotificationSubscriptionManager` — owns one subscriber ``asyncio.Task`` per running
+  env on the FastAPI lifespan event loop. It learns of running-env changes from the watch's
+  single ``on_change`` hook (composed alongside the reconciler) via a thread-safe wake onto the
+  loop, actively re-dials every already-running env on startup, and cancels + joins all tasks at
+  shutdown under a bounded ``wait_for``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
+
+import anyio.to_thread
+import httpx
+from pydantic import ValidationError
+
+from kubecoder_contracts import (
+    AgentNotificationForward,
+    EnvStatus,
+    NotificationKind,
+)
+
+from . import naming
+from .errors import ProblemException
+from .k8s import K8sClient
+from .live import LiveCache
+from .store import EnvironmentStore
+from .worker_client import CONTROL_PORT
+
+logger = logging.getLogger(__name__)
+
+CONTROL_TOKEN_KEY = "controlToken"
+
+# A dedicated streaming-client timeout: a finite read timeout (~3× the worker's 20s keepalive)
+# so a stalled/half-open stream — a missed keepalive — trips ``httpx.ReadTimeout`` and triggers
+# a reconnect, rather than hanging forever (V22). Explicitly NOT the shared 15s worker client.
+STREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)
+
+BACKOFF_BASE_SECONDS = 0.5
+BACKOFF_CAP_SECONDS = 30.0
+STOP_JOIN_TIMEOUT_SECONDS = 5.0
+
+# A resolved target: the env's in-cluster pod IP + its per-env control token.
+ResolveResult = tuple[str, str]
+# A stream source: given (pod_ip, token), an async context manager yielding SSE text lines.
+StreamSource = Callable[[str, str], AbstractAsyncContextManager["AsyncIterator[str]"]]
+EmitSink = Callable[[str, str], None]
+ClearSink = Callable[[str, str], Awaitable[object]]
+
+
+class Backoff:
+    """Bounded exponential backoff: doubles from ``base`` to ``cap``, resettable to base on a
+    successful connect (so a healthy reconnect returns to base cadence)."""
+
+    def __init__(
+        self, base: float = BACKOFF_BASE_SECONDS, cap: float = BACKOFF_CAP_SECONDS
+    ) -> None:
+        self._base = base
+        self._cap = cap
+        self._current = base
+
+    def reset(self) -> None:
+        self._current = self._base
+
+    def next(self) -> float:
+        delay = self._current
+        self._current = min(self._current * 2, self._cap)
+        return delay
+
+
+class NotificationSubscriber:
+    """A long-lived SSE subscriber for one env: dial → parse → dispatch → reconnect."""
+
+    def __init__(
+        self,
+        env_id: str,
+        *,
+        open_stream: StreamSource,
+        resolve: Callable[[str], ResolveResult | None],
+        emit: EmitSink,
+        clear: ClearSink,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        backoff: Backoff | None = None,
+    ) -> None:
+        self._env_id = env_id
+        self._open_stream = open_stream
+        self._resolve = resolve
+        self._emit = emit
+        self._clear = clear
+        self._sleep = sleep
+        self._backoff = backoff or Backoff()
+
+    async def run(self) -> None:
+        """Dial the env's stream and consume it forever, reconnecting with backoff, until the
+        task is cancelled (the manager cancels it when the env leaves running)."""
+        try:
+            while True:
+                await self._dial_once()
+        except asyncio.CancelledError:
+            logger.info("notification subscription closed env=%s", self._env_id)
+            raise
+
+    async def _dial_once(self) -> None:
+        """One resolve→connect→consume attempt; sleep one backoff step before returning so the
+        caller's loop re-dials at the backoff cadence."""
+        try:
+            # The resolve helper reads k8s/disk; never call it inline on the loop.
+            target = await anyio.to_thread.run_sync(self._resolve, self._env_id)
+            if target is None:
+                # Env briefly not resolvable (no pod IP / Secret late) — back off and retry.
+                await self._sleep(self._backoff.next())
+                return
+            pod_ip, token = target
+            await self._consume(pod_ip, token)
+            logger.info("notification stream closed env=%s; reconnecting", self._env_id)
+        except asyncio.CancelledError:
+            raise
+        except httpx.ReadTimeout:
+            logger.info(
+                "notification stream stalled env=%s; reconnecting", self._env_id
+            )
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "notification stream env=%s returned %s; reconnecting",
+                self._env_id,
+                exc.response.status_code,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "notification stream env=%s transport error: %s; reconnecting",
+                self._env_id,
+                exc,
+            )
+        except Exception:  # noqa: BLE001 — never let a subscriber task die while the env runs
+            logger.exception("notification subscriber env=%s raised; reconnecting", self._env_id)
+        await self._sleep(self._backoff.next())
+
+    async def _consume(self, pod_ip: str, token: str) -> None:
+        """Open the SSE stream and dispatch every frame until EOF / timeout / error."""
+        async with self._open_stream(pod_ip, token) as lines:
+            logger.info("notification subscription established env=%s", self._env_id)
+            self._backoff.reset()
+            buffer: list[str] = []
+            async for line in lines:
+                if line == "":
+                    await self._flush(buffer)
+                    buffer = []
+                    continue
+                if line.startswith(":"):
+                    continue  # comment / keepalive
+                if line.startswith("data:"):
+                    buffer.append(line[len("data:") :].removeprefix(" "))
+                # other SSE fields (event:/id:/retry:) are not used on this leg → ignore
+            # a trailing event with no terminating blank line still flushes on EOF
+            await self._flush(buffer)
+
+    async def _flush(self, buffer: list[str]) -> None:
+        if not buffer:
+            return
+        raw = "\n".join(buffer)
+        try:
+            forward = AgentNotificationForward.model_validate_json(raw)
+        except ValidationError as exc:
+            logger.warning(
+                "notification frame env=%s failed validation; skipping: %s", self._env_id, exc
+            )
+            return
+        await self._dispatch(forward)
+
+    async def _dispatch(self, forward: AgentNotificationForward) -> None:
+        if forward.kind == NotificationKind.notification:
+            if forward.message is None:
+                logger.warning(
+                    "notification forward without message env=%s", forward.env_id
+                )
+                return
+            self._emit(forward.env_id, forward.message)
+            return
+        if forward.kind == NotificationKind.clear:
+            if forward.session_name is None:
+                logger.warning("clear forward without sessionName env=%s", forward.env_id)
+                return
+            try:
+                await self._clear(forward.env_id, forward.session_name)
+            except ProblemException as exc:
+                logger.warning(
+                    "clear forward failed env=%s session=%s: %s %s",
+                    forward.env_id,
+                    forward.session_name,
+                    exc.problem.status,
+                    exc.problem.title,
+                )
+            except Exception:  # noqa: BLE001 — drop on any clear failure; never crash the subscriber
+                logger.exception(
+                    "clear forward errored env=%s session=%s",
+                    forward.env_id,
+                    forward.session_name,
+                )
+
+
+def open_worker_stream(
+    client: httpx.AsyncClient, control_port: int = CONTROL_PORT
+) -> StreamSource:
+    """Build the production stream source: an httpx streaming GET of the worker's SSE endpoint
+    on the pod IP + control port, yielding text lines."""
+
+    def factory(pod_ip: str, token: str) -> AbstractAsyncContextManager[AsyncIterator[str]]:
+        class _Stream:
+            async def __aenter__(self) -> AsyncIterator[str]:
+                self._cm = client.stream(
+                    "GET",
+                    f"http://{pod_ip}:{control_port}/notifications",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "text/event-stream",
+                    },
+                )
+                response = await self._cm.__aenter__()
+                response.raise_for_status()
+                return response.aiter_lines()
+
+            async def __aexit__(self, *exc: object) -> None:
+                await self._cm.__aexit__(*exc)
+
+        return _Stream()
+
+    return factory
+
+
+class NotificationSubscriptionManager:
+    """Owns one :class:`NotificationSubscriber` task per running env on the lifespan loop.
+
+    The watch's ``on_change`` (a plain-thread callback) only does a thread-safe wake onto the
+    loop; all task-dict mutation and dialing happen on the single lifespan event loop, so the
+    ``tasks`` map needs no lock.
+    """
+
+    def __init__(
+        self,
+        store: EnvironmentStore,
+        cache: LiveCache,
+        k8s: K8sClient,
+        client: httpx.AsyncClient,
+        emit: EmitSink,
+        clear: ClearSink,
+        *,
+        open_stream: StreamSource | None = None,
+    ) -> None:
+        self._store = store
+        self._cache = cache
+        self._k8s = k8s
+        self._emit = emit
+        self._clear = clear
+        self._open_stream = open_stream or open_worker_stream(client)
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._reconcile_tasks: set[asyncio.Task[None]] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stopped = False
+
+    async def start(self) -> None:
+        """Capture the running loop and actively dial every already-running env (the startup
+        re-dial — unlike the reconciler, which baselines silently)."""
+        self._loop = asyncio.get_running_loop()
+        running = await anyio.to_thread.run_sync(self._running_env_ids)
+        for env_id in running:
+            self._ensure(env_id)
+
+    def on_env_changed(self, env_id: str) -> None:
+        """Called from the watch thread: hop onto the loop thread-safely; do no work here."""
+        loop = self._loop
+        if loop is None:
+            return
+        loop.call_soon_threadsafe(self._schedule_reconcile, env_id)
+
+    async def stop(self) -> None:
+        """Cancel + join every subscriber task under a bounded wait (lifespan shutdown)."""
+        self._stopped = True
+        tasks = list(self._tasks.values()) + list(self._reconcile_tasks)
+        self._tasks.clear()
+        self._reconcile_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        if not tasks:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=STOP_JOIN_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            logger.warning("notification subscribers did not stop within the join timeout")
+
+    # --- internals (loop thread only) --------------------------------------------------
+
+    def _schedule_reconcile(self, env_id: str) -> None:
+        """On the loop: spawn a tracked reconcile task (the running predicate reads disk, so it
+        must be awaited off-thread, not run inline on the loop)."""
+        if self._stopped:
+            return
+        task = asyncio.create_task(self._reconcile_env(env_id))
+        self._reconcile_tasks.add(task)
+        task.add_done_callback(self._reconcile_tasks.discard)
+
+    async def _reconcile_env(self, env_id: str) -> None:
+        """Ensure ≤1 task per env based on the running predicate. Idempotent. The predicate
+        reads k8s/disk, so it runs off-thread; the dict mutation stays on the loop."""
+        running = await anyio.to_thread.run_sync(self._is_running, env_id)
+        if running:
+            self._ensure(env_id)
+        else:
+            self._drop(env_id)
+
+    def _ensure(self, env_id: str) -> None:
+        if self._stopped:
+            return
+        if env_id in self._tasks:
+            return
+        subscriber = NotificationSubscriber(
+            env_id,
+            open_stream=self._open_stream,
+            resolve=self._resolve,
+            emit=self._emit,
+            clear=self._clear,
+        )
+        self._tasks[env_id] = asyncio.create_task(subscriber.run())
+
+    def _drop(self, env_id: str) -> None:
+        task = self._tasks.pop(env_id, None)
+        if task is not None:
+            task.cancel()
+
+    # --- blocking resolution (always run off-thread; touches k8s/disk) -----------------
+
+    def _running_env_ids(self) -> list[str]:
+        return [env.env_id for env in self._store.list(status=EnvStatus.running)]
+
+    def _is_running(self, env_id: str) -> bool:
+        env = self._store.get(env_id)
+        if env is None or env.status != EnvStatus.running:
+            return False
+        pod = self._cache.get_pod(env_id)
+        return pod is not None and bool(pod.pod_ip)
+
+    def _resolve(self, env_id: str) -> ResolveResult | None:
+        """(pod IP, control token) for a running env, or ``None`` if not yet resolvable.
+
+        Unlike :meth:`SessionService._resolve`, this never raises a ``ProblemException`` — the
+        subscriber treats "not yet resolvable" as a retry-on-next-dial, not an error to surface.
+        """
+        env = self._store.get(env_id)
+        if env is None or env.status != EnvStatus.running:
+            return None
+        pod = self._cache.get_pod(env_id)
+        if pod is None or not pod.pod_ip:
+            return None
+        token = self._control_token(env_id)
+        if token is None:
+            return None
+        return pod.pod_ip, token
+
+    def _control_token(self, env_id: str) -> str | None:
+        secret = self._k8s.get_secret(naming.control_secret_name(env_id))
+        raw = (getattr(secret, "data", None) or {}).get(CONTROL_TOKEN_KEY) if secret else None
+        if not raw:
+            return None
+        return base64.b64decode(raw).decode("utf-8")

@@ -321,10 +321,12 @@ def make_context(
     watch_factory: Any | None = None,
     clock: Any | None = None,
     exit_fn: Any | None = None,
+    notifications_stream: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.events import EventEmitter, EventReconciler
+    from kubecoder_controller.notifications import NotificationSubscriptionManager
     from kubecoder_controller.podcomposer import PodComposer
     from kubecoder_controller.sessions import SessionService
     from kubecoder_controller.storage import StorageManager
@@ -350,13 +352,6 @@ def make_context(
         watch_kwargs["clock"] = clock
     if exit_fn is not None:
         watch_kwargs["exit_fn"] = exit_fn
-    watch = WatchLoop(
-        k8s,
-        cache,
-        on_change=reconciler.reconcile,
-        on_synced=reconciler.baseline,
-        **watch_kwargs,
-    )
     executor = InlineExecutor()
     env_service = EnvironmentService(
         config=config,
@@ -374,6 +369,29 @@ def make_context(
     worker_client = WorkerClient(httpx.AsyncClient())
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
     session_service = SessionService(store, cache, k8s, worker_client)
+
+    notifications = NotificationSubscriptionManager(
+        store,
+        cache,
+        k8s,
+        httpx.AsyncClient(),
+        emit=reconciler.emit_agent_notification,
+        clear=session_service.clear,
+        open_stream=notifications_stream,
+    )
+
+    def on_change(env_id: str) -> None:
+        reconciler.reconcile(env_id)
+        notifications.on_env_changed(env_id)
+
+    watch = WatchLoop(
+        k8s,
+        cache,
+        on_change=on_change,
+        on_synced=reconciler.baseline,
+        **watch_kwargs,
+    )
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -390,6 +408,7 @@ def make_context(
         emitter=emitter,
         executor=executor,
         http_client=None,
+        notifications=notifications,
     )
 
 

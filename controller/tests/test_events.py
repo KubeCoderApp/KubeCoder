@@ -342,6 +342,39 @@ def test_recover_through_not_ready_emits_exactly_once(
     assert [e.type for e in emitter.events].count(EventType.restarted) == 1
 
 
+def test_emit_agent_notification_emits_one_verbatim_envelope(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    rec, cache, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "e-8", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("e-8", _ready_pod())
+    rec.baseline()  # seed a non-empty _last
+
+    rec.emit_agent_notification("e-8", "hello <b>world</b>")
+
+    assert len(emitter.events) == 1
+    event = emitter.events[0]
+    assert event.type == EventType.agent_notification
+    assert event.env_id == "e-8"
+    assert event.id  # a uuid was assigned
+    assert event.time.tzinfo is not None  # UTC-aware
+    assert event.data.env_id == "e-8"
+    assert event.data.message == "hello <b>world</b>"  # verbatim, markup preserved
+
+
+def test_emit_agent_notification_does_not_perturb_last(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    rec, cache, _emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "e-9", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("e-9", _ready_pod())
+    rec.baseline()
+
+    before = dict(rec._last)
+    rec.emit_agent_notification("e-9", "ping")
+    assert rec._last == before  # a notification is not a status transition
+
+
 # --- EventEmitter (queued, retried fan-out) --------------------------------------------
 
 

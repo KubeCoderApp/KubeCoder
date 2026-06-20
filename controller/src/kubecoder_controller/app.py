@@ -48,15 +48,24 @@ def create_app(context: ControllerContext) -> FastAPI:
             context.emitter.start()
         # Warm the env cache + start the watch threads (blocking k8s list → off-thread).
         await anyio.to_thread.run_sync(context.watch.start)
+        # The cache is now warm, so the running set is derivable: dial every already-running env.
+        if context.notifications is not None:
+            await context.notifications.start()
         try:
             yield
         finally:
             context.watch.stop()
+            if context.notifications is not None:
+                await context.notifications.stop()
             if context.emitter is not None:
                 context.emitter.stop()
             if context.executor is not None:
                 context.executor.shutdown(wait=False)
-            for client in (context.http_client, context.worker_http_client):
+            for client in (
+                context.http_client,
+                context.worker_http_client,
+                context.notifications_http_client,
+            ):
                 if client is not None:
                     await client.aclose()
 

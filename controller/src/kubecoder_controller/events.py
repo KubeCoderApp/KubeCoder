@@ -31,6 +31,7 @@ from uuid import uuid4
 import httpx
 
 from kubecoder_contracts import (
+    AgentNotificationData,
     Environment,
     EnvironmentDeletedData,
     EnvStatus,
@@ -229,6 +230,20 @@ class EventReconciler:
                 time=datetime.now(UTC),
                 env_id=env_id,
                 data=EnvironmentDeletedData(env_id=env_id, repo=repo),
+            )
+        )
+
+    def emit_agent_notification(self, env_id: str, message: str) -> None:
+        """Re-emit a worker ``notification`` forward as the surface-② ``agent.notification``
+        event. A notification is *not* a status transition, so this holds no lock and never
+        reads or writes ``_last`` (unlike ``reconcile``/``emit_deleted``)."""
+        self._emitter.emit(
+            EventEnvelope(
+                id=str(uuid4()),
+                type=EventType.agent_notification,
+                time=datetime.now(UTC),
+                env_id=env_id,
+                data=AgentNotificationData(env_id=env_id, message=message),
             )
         )
 
