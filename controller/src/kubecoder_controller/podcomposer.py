@@ -129,6 +129,7 @@ class PodComposer:
             github=WorkerGithub(level=manifest.capabilities.github),
             code_tunnel=tunnel,
             preamble=WorkerPreamble(facts=manifest.preamble.facts),
+            packages=manifest.packages,
             setup=manifest.setup,
             control_port=CONTROL_PORT,
         )

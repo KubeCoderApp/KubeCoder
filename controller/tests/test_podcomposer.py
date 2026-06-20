@@ -36,6 +36,23 @@ def test_env_config_map_is_worker_contract() -> None:
     assert env["controlPort"] == 44555
 
 
+def test_env_config_map_carries_packages() -> None:
+    # A manifest declaring apt packages must carry them through to the worker's env.json,
+    # so the worker has the names to install (slice 005 LV-01).
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "packages": ["cowsay"]})
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composed = composer.compose(ENV_ID, "pvginkel/DesignAssistant", manifest, "tok")
+    env = json.loads(composed.config_map["data"]["env.json"])
+    assert env["packages"] == ["cowsay"]
+
+
+def test_env_config_map_packages_empty_by_default() -> None:
+    # A manifest with no packages yields an empty list (unchanged behaviour).
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["packages"] == []
+
+
 def test_control_secret() -> None:
     composed = _compose()
     assert composed.secret["metadata"]["name"] == f"{ENV_ID}-control"
