@@ -117,7 +117,9 @@ Start a new session in the leading subproject:
 python3 tools/ai_workflow/claude_session.py start --project <subproject> --timeout 7200 --response-file /tmp/<subproject>_response.txt <<'EOF'
 I'm the orchestrator coordinating slice <SLICE_NUMBER>. You are the <subproject> dev agent — your job is to implement the <subproject> part of this slice per the brief. I'll handle everything outside the <subproject> subproject: cross-project test suite, acceptance criteria, issue tracker, and moving the slice to completed.
 
-Please read ../KubeCoderSpecs/slices/<SLICE_DIR>/<subproject>/brief.md and come back with informed questions.
+IMPORTANT — do not start implementing yet, and do not skip the change workflow. For this first round: read the brief and the code it cites, then come back with informed questions ONLY. After I answer, you will run `/minor-change` or `/major-change` on the brief — the code-writer + code-reviewer gates are mandatory and are the whole point; never implement or commit the change directly.
+
+Please read ../KubeCoderSpecs/slices/<SLICE_DIR>/<subproject>/brief.md and come back with your questions.
 EOF
 ```
 
@@ -184,6 +186,10 @@ Asymmetry across agents is expected — e.g., controller major, bot minor when b
 The prompt file should end with: *"Run `/<chosen_workflow> ../KubeCoderSpecs/slices/<SLICE_DIR>/<project>/brief.md` (e.g. `/minor-change …/brief.md` or `/major-change …/brief.md`) to implement the brief. Store feature artifacts (change brief, plan files, code reviews, feature docs, and other supporting artifacts) under ../KubeCoderSpecs/slices/<SLICE_DIR>/<project>/ — that subfolder is yours. **Do not create, edit, or delete files at the slice root (../KubeCoderSpecs/slices/<SLICE_DIR>/\*.md, \*.json, or any sibling subproject folder) — those belong to the orchestrator and the other dev agents.** Commit ALL your work when done, including the feature artifacts. Run 'git status' before your final commit to make sure nothing is left uncommitted."*
 
 Wait for the agent to complete. Do not poll for progress — the session manager streams progress to stderr. If a long time has passed (30+ minutes) and you suspect the agent may be stuck, run `git status` as a diagnostic — new or modified files in the subproject indicate the agent is actively working. On timeout (exit 2), read `.claude/sessions/<project>.json` and decide whether to resume or restart. On error (exit 1), report the failure and stop.
+
+**On success, verify the agent actually used the change workflow — do not take "done" on trust.** Agents optimize to ship and will sometimes run straight to implementing + committing, skipping the questions round *and* the mandatory `/minor-change` / `/major-change` gate (it has happened). Confirm the workflow ran by checking its artifacts landed in the subproject slice folder: `change_brief.md` for a minor change; `plan.md` + `plan_review*.md` + `code_review.md` for a major one. **Absent artifacts mean the gate was bypassed**, no matter how clean the diff looks — the adversarial code review is the whole point, and an agent's self-report is exactly what it exists to check.
+
+If an agent bypassed the workflow but the work is already committed and correct, **remediate forward rather than redoing it**: resume the session and have it (a) write the `change_brief.md`, and (b) dispatch the `code-reviewer` over the **committed diff** (point it at the commit hashes, since there are no unstaged changes) against the brief + acceptance criteria, writing `code_review.md`. Resolve every finding. Once the artifacts exist and the review is GO, the gate is satisfied. Never accept a silently bypassed workflow.
 
 **On success**, finish the session:
 
@@ -301,7 +307,7 @@ Notify the user that the slice is complete (or partially complete if there are o
 - **Run subprojects sequentially**, not in parallel. Resource constraints during test suites make parallel runs unreliable.
 - **Timeouts.** Dev agents may take a long time, especially running end-to-end tests. Default timeout is 2 hours per invocation. On timeout, check the session state file at `.claude/sessions/<project>.json` before deciding to resume or restart.
 - **Session state files** live at `.claude/sessions/<project>.json`. You can read them at any time to check invocation history and session IDs.
-- **Agents must always use one of the change workflows.** If an agent can't make progress using the workflow, the slice is too large — report to the user to discuss splitting it.
+- **Agents must always use one of the change workflows — and verify they did.** Gate every initial dispatch to questions-only (see Step 1) so the agent doesn't run ahead, and after it reports done confirm the change-workflow artifacts exist before accepting the work (see "On success, verify…"). A missing `change_brief.md` / `code_review.md` means the gate was bypassed; remediate forward via the `code-reviewer` over the committed diff. If an agent genuinely can't make progress within the workflow, the slice is too large — report to the user to discuss splitting it.
 
 ## Issue log
 
