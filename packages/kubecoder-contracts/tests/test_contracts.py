@@ -29,6 +29,10 @@ from kubecoder_contracts import (
     NotificationKind,
     PodInfo,
     PodRestart,
+    ProblemType,
+    RepoSyncOutcome,
+    RepoSyncResult,
+    RestartDeltaField,
     RuntimeState,
     ServiceSelector,
     SessionEntry,
@@ -41,6 +45,9 @@ from kubecoder_contracts import (
     SetupStep,
     SetupStepStatus,
     Storage,
+    SyncMode,
+    SyncRequest,
+    SyncResult,
     TunnelState,
     TunnelStatus,
     WorkerEnvConfig,
@@ -685,3 +692,54 @@ def test_clear_tool_arg_schema_is_empty_closed_object() -> None:
     clear = {d.name: d for d in tool_definitions()}["clear"]
     schema = clear.argument_schema
     assert schema == {"type": "object", "properties": {}, "additionalProperties": False}
+
+
+# --- sync (slice 006) ------------------------------------------------------------------
+
+
+def test_sync_result_serialises_camel_case() -> None:
+    result = SyncResult(
+        mode=SyncMode.full_sync,
+        repos=[
+            RepoSyncResult(path="DesignAssistant", outcome=RepoSyncOutcome.pulled),
+            RepoSyncResult(
+                path="Lib", outcome=RepoSyncOutcome.skipped, reason="uncommitted changes"
+            ),
+        ],
+        restart_needed=[RestartDeltaField.ports, RestartDeltaField.services],
+        restart_performed=True,
+    )
+    wire = result.model_dump(by_alias=True)
+    assert wire["mode"] == "full-sync"
+    assert wire["restartNeeded"] == ["ports", "services"]
+    assert wire["restartPerformed"] is True
+    assert wire["repos"][0] == {
+        "path": "DesignAssistant",
+        "outcome": "pulled",
+        "reason": None,
+    }
+    assert wire["repos"][1]["outcome"] == "skipped"
+
+
+def test_sync_result_round_trips_from_camel_case() -> None:
+    result = SyncResult(mode=SyncMode.partial_sync)
+    parsed = SyncResult.model_validate(result.model_dump(by_alias=True))
+    assert parsed == result
+    assert parsed.repos == []
+    assert parsed.restart_needed == []
+    assert parsed.restart_performed is False
+
+
+def test_sync_request_defaults_to_safe_sync() -> None:
+    assert SyncRequest().mode == SyncMode.safe_sync
+    assert SyncRequest.model_validate({}).mode == SyncMode.safe_sync
+    assert SyncRequest.model_validate({"mode": "full-sync"}).mode == SyncMode.full_sync
+
+
+def test_repo_sync_outcome_up_to_date_member_identifier() -> None:
+    # the hyphenated wire value lives behind an identifier-clean member name.
+    assert RepoSyncOutcome.up_to_date.value == "up-to-date"
+
+
+def test_problem_type_has_restart_required_slug() -> None:
+    assert ProblemType.restart_required == "restart-required"

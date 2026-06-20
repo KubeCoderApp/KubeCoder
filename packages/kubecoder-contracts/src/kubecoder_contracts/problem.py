@@ -22,6 +22,7 @@ class ProblemType(StrEnum):
     no_config = "no-config"
     admission_blocked = "admission-blocked"
     conflict = "conflict"
+    restart_required = "restart-required"
     worker_unreachable = "worker-unreachable"
     capability_unavailable = "capability-unavailable"
     internal = "internal"

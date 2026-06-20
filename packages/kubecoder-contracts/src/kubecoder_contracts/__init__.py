@@ -70,6 +70,14 @@ from .session import (
     SessionView,
 )
 from .setup_status import SetupStatus, SetupStep, SetupStepStatus
+from .sync import (
+    RepoSyncOutcome,
+    RepoSyncResult,
+    RestartDeltaField,
+    SyncMode,
+    SyncRequest,
+    SyncResult,
+)
 from .worker_api import (
     ClaudeCodeStatus,
     ReadyStep,
@@ -151,6 +159,13 @@ __all__ = [
     "SetupStatus",
     "SetupStep",
     "SetupStepStatus",
+    # sync
+    "RepoSyncOutcome",
+    "RepoSyncResult",
+    "RestartDeltaField",
+    "SyncMode",
+    "SyncRequest",
+    "SyncResult",
     # worker_api
     "ClaudeCodeStatus",
     "ReadyStep",
