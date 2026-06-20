@@ -106,7 +106,7 @@ def test_event_data_union_picks_deleted() -> None:
     assert parsed.data.repo == "pvginkel/DesignAssistant"
 
 
-def test_pod_info_restart_omitted_when_absent() -> None:
+def test_pod_info_restart_null_when_absent() -> None:
     # CN-01: a clean pod carries no restart reason.
     pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=0)
     wire = pod.model_dump(by_alias=True)
