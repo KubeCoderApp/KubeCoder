@@ -24,12 +24,14 @@ for the controller model:
 
 The env home is a **single shared ZFS folder** mounted at ``/home/<user>`` on every env pod
 (D061): one box, many shells. It holds the shared claude.ai credential, ``~/.claude``, and
-``~/.claude.json`` (incl. the operator's MCP config). A handful of dirs that must reflect the
-image rather than the shared home (``.cache``/``.local``/``.npm``/``.npm-global`` —
-``.local/bin/claude`` lives here) are **per-pod ``emptyDir`` overlays** seeded from the image
-by an init container, and ``.vscode-cli-data`` is a per-pod overlay because the VS Code tunnel
-doesn't tolerate concurrent writers. The four shell dotfiles are copied from the image into the
-shared home at start (k8s can't mount-overlay a single file).
+``~/.claude.json`` (incl. the operator's MCP config). ``.local`` is a Kubernetes
+**ImageVolume** mounting the local-home image's root directly at ``$HOME/.local`` (no
+``subPath``) — the kubelet distributes ``.local`` (where ``.local/bin/claude`` lives) instead
+of the home-seed init. The other dirs that must reflect the image rather than the shared home
+(``.cache``/``.npm``/``.npm-global``) are **per-pod ``emptyDir`` overlays** seeded from the
+image by an init container, and ``.vscode-cli-data`` is a per-pod overlay because the VS Code
+tunnel doesn't tolerate concurrent writers. The four shell dotfiles are copied from the image
+into the shared home at start (k8s can't mount-overlay a single file).
 """
 
 from __future__ import annotations
@@ -57,8 +59,13 @@ WORKER_ENTRYPOINT = "/opt/kubecoder-worker/worker"
 GITHUB_CATALOG_KEY = {GithubLevel.ro: "github-ro", GithubLevel.rw: "github-rw"}
 
 # Per-pod emptyDir overlays seeded from the image's home at start, so an image/Claude bump
-# actually takes effect instead of being shadowed by the shared home (D061).
-HOME_OVERLAY_DIRS = (".cache", ".local", ".npm", ".npm-global")
+# actually takes effect instead of being shadowed by the shared home (D061). ``.local`` is
+# NOT here — it's a Kubernetes ImageVolume mounting the local-home image's root (see
+# LOCAL_OVERLAY_DIRNAME / _volumes), not an emptyDir, and is not seeded.
+HOME_OVERLAY_DIRS = (".cache", ".npm", ".npm-global")
+# ``.local`` is distributed as a k8s ImageVolume (the local-home image's root is its contents),
+# mounted at ``$HOME/.local`` with no subPath — not an emptyDir, and not seeded.
+LOCAL_OVERLAY_DIRNAME = ".local"
 # The VS Code tunnel's working copy — a per-pod overlay (it can't share writers); seeded from
 # the shared home's tunnel login by the worker.
 VSCODE_DATA_DIRNAME = ".vscode-cli-data"
@@ -255,8 +262,10 @@ class PodComposer:
             {"name": "work", "mountPath": "/work"},
             {"name": "home", "mountPath": home},
         ]
-        # Per-pod overlays on top of the shared home (seeded from the image by the init).
-        for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
+        # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
+        # (see _volumes); the rest are emptyDirs (seeded from the image by the init, except
+        # ``.vscode-cli-data``). None take a subPath.
+        for dirname in (LOCAL_OVERLAY_DIRNAME, *HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         return mounts
 
@@ -276,6 +285,15 @@ class PodComposer:
             service = self._config.services[name]
             if service.data_path:
                 volumes.append(_host_path(_svc_volume(name), f"{env_root}/{service.subfolder}"))
+        # ``.local`` is a k8s ImageVolume mounting the local-home image's root (the kubelet
+        # distributes it); only `reference` is set so the kubelet's default pull policy
+        # (`Always` for `:latest`) applies, matching every other container here.
+        volumes.append(
+            {
+                "name": _overlay_volume(LOCAL_OVERLAY_DIRNAME),
+                "image": {"reference": self._config.images.local_home},
+            }
+        )
         for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
             volumes.append({"name": _overlay_volume(dirname), "emptyDir": {}})
         return volumes
@@ -283,11 +301,12 @@ class PodComposer:
     def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
         """Seed the per-pod home overlays + the shell dotfiles from the **image's** home.
 
-        Runs the dev image (so it sees the baked-in ``.cache``/``.local``/``.npm``/… and
-        ``.local/bin/claude``) but does **not** mount the shared home over ``/home/<user>`` —
-        the shared home is mounted aside at ``/shared-home`` — so the image's originals aren't
-        shadowed. Copies each overlay dir into its emptyDir and each dotfile into the shared
-        home (D061). Runs as the env uid so the copies are owned correctly."""
+        Runs the dev image (so it sees the baked-in ``.cache``/``.npm``/``.npm-global``) but
+        does **not** mount the shared home over ``/home/<user>`` — the shared home is mounted
+        aside at ``/shared-home`` — so the image's originals aren't shadowed. Copies each
+        overlay dir into its emptyDir and each dotfile into the shared home (D061). ``.local``
+        is not seeded here: it's a k8s ImageVolume the kubelet mounts directly (see _volumes).
+        Runs as the env uid so the copies are owned correctly."""
         home = self._config.storage.home_path
         overlays = " ".join(HOME_OVERLAY_DIRS)
         dotfiles = " ".join(HOME_DOTFILES)

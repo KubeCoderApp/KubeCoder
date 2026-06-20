@@ -122,14 +122,16 @@ def test_home_seed_init_container() -> None:
     script = seed["command"][-1]
     # the script loops over the overlay dirs / dotfiles, reading the image home, writing the
     # emptyDir stage (overlays) and the shared home (dotfiles)
-    assert "for d in .cache .local .npm .npm-global;" in script
+    # .local is no longer seeded — it's a k8s ImageVolume (see test_pod_volumes_hostpaths)
+    assert "for d in .cache .npm .npm-global;" in script
+    assert ".local" not in script
     assert 'cp -a "/home/ubuntu/$d/." "/seed/$d/"' in script
     assert "for f in .bash_logout .bashrc .npmrc .profile;" in script
     assert 'cp -a "/home/ubuntu/$f" "/shared-home/$f"' in script
     seed_mounts = {m["name"]: m["mountPath"] for m in seed["volumeMounts"]}
     # the shared home is mounted ASIDE (not over /home/ubuntu) so the image originals show
     assert seed_mounts["home"] == "/shared-home"
-    assert seed_mounts["home-local"] == "/seed/.local"
+    assert "home-local" not in seed_mounts  # .local is not seeded any more
     assert seed_mounts["home-npm-global"] == "/seed/.npm-global"
     # it must NOT mount the shared home over /home/ubuntu, or the image's home is shadowed
     assert "/home/ubuntu" not in set(seed_mounts.values())
@@ -178,8 +180,12 @@ def test_pod_volumes_hostpaths() -> None:
     assert vols["work"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/work"
     # the shared home is one folder under <zfs-host>/system, NOT per-env
     assert vols["home"]["hostPath"]["path"] == "/zpool-dev/system/home"
-    # overlays are per-pod emptyDirs, not hostPaths
-    assert vols["home-local"]["emptyDir"] == {}
+    # .local is a k8s ImageVolume mounting the local-home image's root (no subPath)
+    assert (
+        vols["home-local"]["image"]["reference"]
+        == "registry:5000/kube-coder-dev-local-home:latest"
+    )
+    # the other overlays stay per-pod emptyDirs, not hostPaths
     assert vols["home-vscode-cli-data"]["emptyDir"] == {}
     assert vols["worker-app"]["emptyDir"] == {}
     assert vols["env-config"]["configMap"]["name"] == f"{ENV_ID}-env"

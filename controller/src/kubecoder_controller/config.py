@@ -152,6 +152,9 @@ class GithubConfig(ConfigModel):
 
 class ImagesConfig(ConfigModel):
     worker: str  # the worker-app image mapped into each env pod (D055)
+    # The local-home image whose root is `~/.local`'s contents; mounted as a k8s ImageVolume
+    # at `$HOME/.local` so the kubelet distributes it instead of the home-seed init (D061).
+    local_home: str
 
 
 class DefaultManifestConfig(ConfigModel):

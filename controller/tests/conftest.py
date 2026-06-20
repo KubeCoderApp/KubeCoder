@@ -86,7 +86,10 @@ SAMPLE_CONFIG: dict[str, Any] = {
         "zfsHostPath": "/zpool-dev",
     },
     "github": {"apiBaseUrl": "https://api.github.com"},
-    "images": {"worker": "registry:5000/kubecoder-worker:latest"},
+    "images": {
+        "worker": "registry:5000/kubecoder-worker:latest",
+        "localHome": "registry:5000/kube-coder-dev-local-home:latest",
+    },
     "nodes": {"srvk8s4": {"maxEnvironments": 2}},
 }
 
