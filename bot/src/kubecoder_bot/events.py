@@ -23,13 +23,15 @@ from .state import BotState
 
 logger = logging.getLogger(__name__)
 
-# Surface ② event → the header line prepended to the env detail (deleted is special-cased).
-_EVENT_HEADER = {
-    EventType.provisioning: "🛠️ Creating…",
-    EventType.ready: "✅ <b>Ready</b>",
-    EventType.started: "▶️ <b>Resumed</b>",
-    EventType.stopped: "⏸️ <b>Stopped</b>",
-    EventType.error: "❌ <b>Failed</b>",
+# Surface ② event → the status header *word* that overrides the env's synthesized word, so
+# the ready-vs-resumed distinction survives (deleted is special-cased). The header *icon*
+# comes from the status-icon map in render.env_detail, so it is never doubled up.
+_EVENT_HEADER_WORD = {
+    EventType.provisioning: "Creating…",
+    EventType.ready: "Ready",
+    EventType.started: "Resumed",
+    EventType.stopped: "Stopped",
+    EventType.error: "Failed",
 }
 
 
@@ -52,7 +54,7 @@ class EventRenderer:
             self.state.untrack_env(envelope.env_id)
             return
         env = envelope.data  # full Environment snapshot for every non-deleted event
-        rendered = render.env_detail(env, header=_EVENT_HEADER.get(envelope.type))
+        rendered = render.env_detail(env, header_word=_EVENT_HEADER_WORD.get(envelope.type))
         await self._render_event(envelope.env_id, rendered, broadcast=True)
 
     async def _render_event(

@@ -101,11 +101,159 @@ def test_error_detail_has_retry_and_shows_reason() -> None:
     assert any(d.startswith(render.CB_START) for d in _flat_data(msg))  # Retry == start
 
 
-def test_transient_detail_only_offers_refresh() -> None:
-    msg = render.env_detail(make_env(status=EnvStatus.provisioning))
-    data = _flat_data(msg)
-    assert cb(render.CB_ENV, "pvginkel-designassistant-a3efb1") in data  # refresh
-    assert not any(d.startswith(render.CB_STOP) for d in data)
+def test_transient_detail_only_offers_back() -> None:  # BT-02
+    # The transient statuses (provisioning/starting/stopping/deleting) update themselves off
+    # the surface-② event path, so they offer no Refresh button — only the « back control.
+    for status in (
+        EnvStatus.provisioning,
+        EnvStatus.starting,
+        EnvStatus.stopping,
+        EnvStatus.deleting,
+    ):
+        msg = render.env_detail(make_env(status=status))
+        data = _flat_data(msg)
+        # the only control is « back to the env list
+        assert data == [cb(render.CB_MENU, "ls")]
+        assert _flat_text(msg) == ["«"]
+        # no Refresh button: no callback re-fetches this env's detail as a manual refresh
+        assert cb(render.CB_ENV, "pvginkel-designassistant-a3efb1") not in data
+        assert not any(d.startswith(render.CB_STOP) for d in data)
+
+
+def test_no_detail_keyboard_offers_a_refresh() -> None:  # BT-02
+    # Across every status, the env-detail keyboard contains no manual-refresh callback (a
+    # re-fetch of the same env detail). CB_ENV only appears as the env-list tap target.
+    for status in EnvStatus:
+        env = make_env("e-1", status=status)
+        if status == EnvStatus.error:
+            env = env.model_copy(
+                update={
+                    "last_error": ErrorInfo(
+                        type="internal", title="boom", detail="x", time=datetime.now(UTC)
+                    )
+                }
+            )
+        data = _flat_data(render.env_detail(env))
+        assert cb(render.CB_ENV, "e-1") not in data
+
+
+def test_env_detail_header_carries_single_status_icon_and_word() -> None:  # BT-04 / BT-06
+    # Tap-detail path (no event header): the header line is `{icon} {Word}`, the env-id line is
+    # de-iconed, and there is no separate `status:` line — so the status appears exactly once.
+    msg = render.env_detail(make_env("e-1", status=EnvStatus.stopped))
+    icon = render._STATUS_EMOJI[EnvStatus.stopped]
+    assert msg.text.startswith(f"{icon} <b>Stopped</b>")
+    assert msg.text.count(icon) == 1  # icon not repeated in the body
+    assert "<b>e-1</b>" in msg.text  # env id present, de-iconed
+    assert f"{icon} <b>e-1</b>" not in msg.text  # the env-id line carries no status icon
+    assert "status:" not in msg.text  # the old separate status line is gone
+
+
+def test_env_detail_header_word_override_keeps_single_icon() -> None:  # BT-04
+    # Event-edit path: the event word overrides the synthesized one (ready vs resumed), while
+    # the icon still comes from the status-icon map — so it is shown once, never doubled.
+    env = ready_env("e-1")
+    icon = render._STATUS_EMOJI[EnvStatus.running]
+    resumed = render.env_detail(env, header_word="Resumed")
+    assert resumed.text.startswith(f"{icon} <b>Resumed</b>")
+    assert resumed.text.count(icon) == 1
+    ready = render.env_detail(env, header_word="Ready")
+    assert ready.text.startswith(f"{icon} <b>Ready</b>")
+    assert ready.text.count(icon) == 1
+
+
+def test_env_detail_keeps_essential_lines() -> None:  # BT-06
+    env = ready_env("e-1")
+    msg = render.env_detail(env)
+    assert "<b>e-1</b>" in msg.text  # env id
+    assert "pvginkel/DesignAssistant · develop · claude-dev" in msg.text  # repo · ref · profile
+    assert "e-1.home:5000" in msg.text  # port links on ready
+
+
+def test_env_detail_error_keeps_detail_without_decorative_glyph() -> None:  # BT-06
+    env = make_env("e-1", status=EnvStatus.error)
+    env = env.model_copy(
+        update={
+            "last_error": ErrorInfo(
+                type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
+            )
+        }
+    )
+    msg = render.env_detail(env)
+    icon = render._STATUS_EMOJI[EnvStatus.error]
+    assert msg.text.startswith(f"{icon} <b>Error</b>")
+    assert "clone failed" in msg.text  # error detail preserved
+    assert "⚠️" not in msg.text  # the decorative warning glyph is stripped
+
+
+def test_env_detail_reason_rides_on_header() -> None:  # BT-06
+    env = make_env("e-1", status=EnvStatus.error)
+    env = env.model_copy(update={"status_reason": "node drained"})
+    msg = render.env_detail(env)
+    first_line = msg.text.splitlines()[0]
+    assert "node drained" in first_line  # reason rides on the header line
+
+
+def test_status_icon_map_covers_all_seven_statuses() -> None:  # BT-04
+    for status in EnvStatus:
+        assert status in render._STATUS_EMOJI
+        # every status resolves to a non-placeholder header icon
+        assert render._status_emoji(status) == render._STATUS_EMOJI[status]
+
+
+def test_every_status_renders_with_one_header_icon() -> None:  # BT-04
+    for status in EnvStatus:
+        msg = render.env_detail(make_env("e-1", status=status))
+        icon = render._STATUS_EMOJI[status]
+        assert msg.text.startswith(icon)
+        # the deleting status icon (🗑️) must not be double-counted, so check per-status
+        assert msg.text.count(icon) == 1
+
+
+def test_back_buttons_use_laquo_label() -> None:  # BT-05
+    env = ready_env("e-1")
+    # env-detail back, repo picker back, delete-confirm cancel, capacity back, tunnel back,
+    # sessions back, session stop/clear cancels all carry the « label.
+    assert "«" in _flat_text(render.env_detail(env))
+    assert "«" in _flat_text(render.repo_picker([repo_item("a/b")], title="t"))
+    assert "«" in _flat_text(render.repo_picker([], title="t"))
+    assert "«" in _flat_text(render.delete_confirm("e-1"))
+    assert "«" in _flat_text(
+        render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive))
+    )
+    assert "«" in _flat_text(render.sessions_view("e-1", [make_session("claude")]))
+    assert "«" in _flat_text(render.sessions_view("e-1", []))
+    assert "«" in _flat_text(render.session_stop_confirm("e-1", "claude"))
+    assert "«" in _flat_text(render.session_clear_confirm("e-1", "claude"))
+
+
+def test_action_button_labels_are_plain_text() -> None:  # BT-06
+    # The retained glyphs are exactly: the per-status status icon and the « back button.
+    # Every action button is otherwise plain text.
+    allowed = set(render._STATUS_EMOJI.values()) | {"«"}
+
+    def _glyphs(text: str) -> set[str]:
+        return {ch for ch in text if ord(ch) > 0x2000 and ch not in {"·", "—", "“", "”", "…"}}
+
+    keyboards = [
+        render.intro(),
+        render.env_list([make_env("e-1", status=EnvStatus.running)]),
+        render.env_detail(ready_env("e-1")),
+        render.env_detail(make_env("e-1", status=EnvStatus.stopped)),
+        render.delete_confirm("e-1"),
+        render.sessions_view("e-1", [make_session("claude")]),
+        render.session_stop_confirm("e-1", "claude"),
+        render.session_clear_confirm("e-1", "claude"),
+        render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive)),
+    ]
+    for msg in keyboards:
+        for label in _flat_text(msg):
+            assert _glyphs(label) <= allowed, label
+
+
+def test_intro_buttons_are_plain_text() -> None:  # BT-06
+    labels = _flat_text(render.intro())
+    assert labels == ["Create", "List envs", "Capacity", "Help"]
 
 
 def test_delete_confirm_yes_and_cancel() -> None:

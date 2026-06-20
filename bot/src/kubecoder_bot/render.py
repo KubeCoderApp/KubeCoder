@@ -96,11 +96,28 @@ _STATUS_EMOJI = {
     EnvStatus.error: "❌",
 }
 
-_BACK = button("⬅️ Back", cb(CB_MENU, "ls"))
+# The synthesized header word for the tap-detail path (no surface-② event header). The
+# event-edit path overrides this with the event's own word so the ready-vs-resumed
+# distinction survives; the icon always comes from _STATUS_EMOJI either way.
+_STATUS_WORD = {
+    EnvStatus.provisioning: "Provisioning",
+    EnvStatus.running: "Running",
+    EnvStatus.stopping: "Stopping",
+    EnvStatus.stopped: "Stopped",
+    EnvStatus.starting: "Starting",
+    EnvStatus.deleting: "Deleting",
+    EnvStatus.error: "Error",
+}
+
+_BACK = button("«", cb(CB_MENU, "ls"))
 
 
 def _status_emoji(status: EnvStatus) -> str:
     return _STATUS_EMOJI.get(status, "•")
+
+
+def _status_word(status: EnvStatus) -> str:
+    return _STATUS_WORD.get(status, status.value)
 
 
 # --- intro / menu -----------------------------------------------------------------------
@@ -116,8 +133,8 @@ def intro() -> RenderedMessage:
         "• /help — show this menu"
     )
     buttons = [
-        [button("➕ Create", cb(CB_MENU, "create")), button("📋 List envs", cb(CB_MENU, "ls"))],
-        [button("📊 Capacity", cb(CB_MENU, "cap")), button("❔ Help", cb(CB_MENU, "help"))],
+        [button("Create", cb(CB_MENU, "create")), button("List envs", cb(CB_MENU, "ls"))],
+        [button("Capacity", cb(CB_MENU, "cap")), button("Help", cb(CB_MENU, "help"))],
     ]
     return RenderedMessage(text, buttons)
 
@@ -132,10 +149,10 @@ def repo_picker(repos: list[RepoItem], *, title: str) -> RenderedMessage:
     if not repos:
         return RenderedMessage(
             f"{title}\n\nNo matches — type a repo name to search.",
-            [[button("⬅️ Back", cb(CB_MENU, "help"))]],
+            [[button("«", cb(CB_MENU, "help"))]],
         )
     rows = [[button(esc(r.repo), cb(CB_REPO, str(i)))] for i, r in enumerate(repos)]
-    rows.append([button("⬅️ Back", cb(CB_MENU, "help"))])
+    rows.append([button("«", cb(CB_MENU, "help"))])
     return RenderedMessage(f"{title}\n\nTap a repo, or type a name to search:", rows)
 
 
@@ -146,13 +163,13 @@ def env_list(envs: list[Environment]) -> RenderedMessage:
     if not envs:
         return RenderedMessage(
             "No environments yet.",
-            [[button("➕ Create", cb(CB_MENU, "create"))]],
+            [[button("Create", cb(CB_MENU, "create"))]],
         )
     rows = [
         [button(f"{_status_emoji(e.status)} {e.env_id} · {e.status.value}", cb(CB_ENV, e.env_id))]
         for e in envs
     ]
-    rows.append([button("➕ Create", cb(CB_MENU, "create"))])
+    rows.append([button("Create", cb(CB_MENU, "create"))])
     return RenderedMessage(f"<b>Environments</b> ({len(envs)})", rows)
 
 
@@ -181,41 +198,45 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     if env.status == EnvStatus.running:
         return [
-            [button("🔌 Tunnel", cb(CB_TUNNEL, eid)), button("💬 Sessions", cb(CB_SESSIONS, eid))],
-            [button("⏸️ Stop", cb(CB_STOP, eid)), button("🗑️ Delete", cb(CB_DELETE, eid))],
+            [button("Tunnel", cb(CB_TUNNEL, eid)), button("Sessions", cb(CB_SESSIONS, eid))],
+            [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
             [_BACK],
         ]
     if env.status == EnvStatus.stopped:
         return [
-            [button("▶️ Start", cb(CB_START, eid)), button("🗑️ Delete", cb(CB_DELETE, eid))],
+            [button("Start", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
             [_BACK],
         ]
     if env.status == EnvStatus.error:
         return [
-            [button("🔁 Retry", cb(CB_START, eid)), button("🗑️ Delete", cb(CB_DELETE, eid))],
+            [button("Retry", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
             [_BACK],
         ]
-    # transient (provisioning / starting / stopping / deleting): offer a refresh
-    return [[button("🔄 Refresh", cb(CB_ENV, eid)), _BACK]]
+    # transient (provisioning / starting / stopping / deleting): the message updates itself
+    # off the surface-② event path, so it carries only the back control.
+    return [[_BACK]]
 
 
-def env_detail(env: Environment, *, header: str | None = None) -> RenderedMessage:
-    parts: list[str] = []
-    if header:
-        parts.append(header)
-    parts.append(f"{_status_emoji(env.status)} <b>{esc(env.env_id)}</b>")
+def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedMessage:
+    """Render the env-detail block (Option A): a single status header line ``{icon} {Word}``
+    (the icon always from :data:`_STATUS_EMOJI`, the word from ``header_word`` when an event
+    drives the edit, else synthesized from the env's status), the de-iconed bold env id, the
+    ``repo · ref · profile`` meta line, the error detail (in error), and the port links (on
+    ready). The status is the header line only — there is no separate status line, so the
+    icon and word each appear once."""
+    word = header_word if header_word is not None else _status_word(env.status)
+    header = f"{_status_emoji(env.status)} <b>{esc(word)}</b>"
+    if env.status_reason:
+        header += f" — {esc(env.status_reason)}"
+    parts: list[str] = [header, f"<b>{esc(env.env_id)}</b>"]
     meta = esc(env.repo)
     if env.ref:
         meta += f" · {esc(env.ref)}"
     meta += f" · {esc(env.profile)}"
     parts.append(meta)
-    status_line = f"status: <b>{esc(env.status.value)}</b>"
-    if env.status_reason:
-        status_line += f" — {esc(env.status_reason)}"
-    parts.append(status_line)
     if env.last_error and env.status == EnvStatus.error:
         detail = env.last_error.detail or env.last_error.title
-        parts.append(f"⚠️ {esc(detail)}")
+        parts.append(esc(detail))
     links = _port_links(env)
     if links:
         parts.append("\n".join(links))
@@ -229,7 +250,7 @@ def delete_confirm(env_id: str) -> RenderedMessage:
         "The shared home is kept."
     )
     buttons = [
-        [button("✅ Yes, delete", cb(CB_DELETE_OK, env_id)), button("⬅️ Cancel", cb(CB_ENV, env_id))]
+        [button("Yes, delete", cb(CB_DELETE_OK, env_id)), button("«", cb(CB_ENV, env_id))]
     ]
     return RenderedMessage(text, buttons)
 
@@ -247,29 +268,29 @@ def deleted(env_id: str, repo: str = "") -> RenderedMessage:
 
 
 def tunnel_message(env_id: str, status: TunnelStatus) -> RenderedMessage:
-    back = button("⬅️ Back", cb(CB_ENV, env_id))
+    back = button("«", cb(CB_ENV, env_id))
     if status.state == TunnelState.active and status.url:
-        text = f"🔌 <b>Tunnel active</b>\n<a href=\"{esc(status.url)}\">{esc(status.url)}</a>"
-        return RenderedMessage(text, [[button("⏹️ Stop tunnel", cb(CB_TUNNEL_STOP, env_id)), back]])
+        text = f"<b>Tunnel active</b>\n<a href=\"{esc(status.url)}\">{esc(status.url)}</a>"
+        return RenderedMessage(text, [[button("Stop tunnel", cb(CB_TUNNEL_STOP, env_id)), back]])
     if status.state == TunnelState.login_required:
         text = (
-            "🔑 <b>Device login required</b> (one-time, shared across all envs)\n"
+            "<b>Device login required</b> (one-time, shared across all envs)\n"
             f"Open <a href=\"{esc(status.verification_uri)}\">{esc(status.verification_uri)}</a>\n"
             f"Enter code: <code>{esc(status.user_code)}</code>"
         )
         if status.expires_at:
             text += f"\nExpires: {esc(status.expires_at.isoformat())}"
         return RenderedMessage(
-            text, [[button("🔄 I've logged in — refresh", cb(CB_TUNNEL_CHECK, env_id)), back]]
+            text, [[button("I've logged in — refresh", cb(CB_TUNNEL_CHECK, env_id)), back]]
         )
     if status.state == TunnelState.starting:
         return RenderedMessage(
-            "🔌 Tunnel starting…",
-            [[button("🔄 Refresh", cb(CB_TUNNEL_CHECK, env_id)), back]],
+            "Tunnel starting…",
+            [[button("Refresh", cb(CB_TUNNEL_CHECK, env_id)), back]],
         )
     return RenderedMessage(
-        "🔌 Tunnel inactive.",
-        [[button("🔌 Start tunnel", cb(CB_TUNNEL, env_id)), back]],
+        "Tunnel inactive.",
+        [[button("Start tunnel", cb(CB_TUNNEL, env_id)), back]],
     )
 
 
@@ -282,23 +303,23 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     env-detail message. ``summary`` is never rendered (the controller strips it). Operator data
     (names / cwd) is HTML-escaped in the body; button labels carry the raw name (Telegram button
     text is plain, not parse_mode=HTML)."""
-    back = button("⬅️ Back", cb(CB_ENV, env_id))
-    start_new = button("➕ Start new", cb(CB_SESSION_START, env_id))
-    refresh = button("🔄 Refresh", cb(CB_SESSIONS, env_id))
+    back = button("«", cb(CB_ENV, env_id))
+    start_new = button("Start new", cb(CB_SESSION_START, env_id))
+    refresh = button("Refresh", cb(CB_SESSIONS, env_id))
     if not sessions:
         return RenderedMessage(
-            "💬 <b>No sessions</b>\nNo sessions yet — start one below.",
+            "<b>No sessions</b>\nNo sessions yet — start one below.",
             [[start_new, refresh], [back]],
         )
-    lines = [f"💬 <b>Sessions</b> ({len(sessions)})"]
+    lines = [f"<b>Sessions</b> ({len(sessions)})"]
     rows: list[list[InlineKeyboardButton]] = []
     for s in sessions:
         lines.append(f"• <b>{esc(s.name)}</b> — {esc(s.state.value)}")
         lines.append(f"<code>{esc(s.cwd)}</code> · {esc(s.last_activity_at.isoformat())}")
         rows.append(
             [
-                button(f"⏹️ Stop {s.name}", cb2(CB_SESSION_STOP, env_id, s.name)),
-                button(f"🧹 Clear {s.name}", cb2(CB_SESSION_CLEAR, env_id, s.name)),
+                button(f"Stop {s.name}", cb2(CB_SESSION_STOP, env_id, s.name)),
+                button(f"Clear {s.name}", cb2(CB_SESSION_CLEAR, env_id, s.name)),
             ]
         )
     rows.append([start_new, refresh])
@@ -313,8 +334,8 @@ def session_stop_confirm(env_id: str, name: str) -> RenderedMessage:
     )
     buttons = [
         [
-            button("✅ Yes, stop", cb2(CB_SESSION_STOP_OK, env_id, name)),
-            button("⬅️ Cancel", cb(CB_SESSIONS, env_id)),
+            button("Yes, stop", cb2(CB_SESSION_STOP_OK, env_id, name)),
+            button("«", cb(CB_SESSIONS, env_id)),
         ]
     ]
     return RenderedMessage(text, buttons)
@@ -327,8 +348,8 @@ def session_clear_confirm(env_id: str, name: str) -> RenderedMessage:
     )
     buttons = [
         [
-            button("✅ Yes, clear", cb2(CB_SESSION_CLEAR_OK, env_id, name)),
-            button("⬅️ Cancel", cb(CB_SESSIONS, env_id)),
+            button("Yes, clear", cb2(CB_SESSION_CLEAR_OK, env_id, name)),
+            button("«", cb(CB_SESSIONS, env_id)),
         ]
     ]
     return RenderedMessage(text, buttons)
@@ -349,7 +370,7 @@ def capacity_view(cap: CapacityView) -> RenderedMessage:
         parts.append("Environments:")
         for e in cap.environments:
             parts.append(f"• {esc(e.env_id)} — {esc(e.status.value)} — {esc(e.memory_limit)}")
-    return RenderedMessage("\n".join(parts), [[button("⬅️ Back", cb(CB_MENU, "help"))]])
+    return RenderedMessage("\n".join(parts), [[button("«", cb(CB_MENU, "help"))]])
 
 
 # --- synchronous refusals (R6) ----------------------------------------------------------
@@ -358,7 +379,7 @@ def capacity_view(cap: CapacityView) -> RenderedMessage:
 def refusal(problem: Problem) -> str:
     """Render a controller problem+json refusal inline (admission 409, namespace 403,
     validation 422, …) directly from the response — not as a separate event."""
-    lines = [f"🚫 <b>{esc(problem.title)}</b>"]
+    lines = [f"<b>{esc(problem.title)}</b>"]
     if problem.detail:
         lines.append(esc(problem.detail))
     extra = problem.model_extra or {}

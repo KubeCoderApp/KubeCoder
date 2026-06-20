@@ -74,6 +74,40 @@ def test_callback_from_unauthorised_chat_ignored(controller) -> None:
 # --- AC1: menu UX -----------------------------------------------------------------------
 
 
+def test_start_and_help_render_equivalent_intro(controller) -> None:  # BT-01
+    def _intro(payload: dict) -> tuple[str, list[str], list[str]]:
+        text = payload["text"]
+        rows = (payload.get("reply_markup") or {}).get("inline_keyboard", [])
+        labels = [b["text"] for row in rows for b in row]
+        data = [b["callback_data"] for row in rows for b in row]
+        return text, labels, data
+
+    async def body(d) -> None:
+        await d.message("/start")
+        start_intro = _intro(d.rec.sends[-1])
+        await d.message("/help")
+        help_intro = _intro(d.rec.sends[-1])
+        # same intro text, same menu button labels, same menu callbacks
+        assert start_intro == help_intro
+        assert "KubeCoder" in start_intro[0]
+
+    drive(controller, body)
+
+
+def test_help_drops_create_workflow_and_shows_intro(controller) -> None:  # BT-01
+    controller.recents = [repo_item("a/b")]
+
+    async def body(d) -> None:
+        await d.message("/create")  # enter the workflow
+        await d.message("/help")  # exit it (parity with /start)
+        assert "KubeCoder" in d.rec.last_text()
+        await d.message("desinassist")  # a typed name now dumps the intro, not a search
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+        assert "KubeCoder" in d.rec.last_text()
+
+    drive(controller, body)
+
+
 def test_start_drops_create_workflow_and_shows_intro(controller) -> None:
     controller.recents = [repo_item("a/b")]
 
@@ -123,7 +157,7 @@ def test_menu_create_button_enters_workflow(controller) -> None:
     controller.recents = [repo_item("pvginkel/DesignAssistant")]
 
     async def body(d) -> None:
-        await d.tap("m:create", message_id=90)  # tap the intro's ➕ Create button
+        await d.tap("m:create", message_id=90)  # tap the intro's Create button
         assert ("recent_repos",) in controller.calls
         assert d.rec.of("editMessageText")[-1]["message_id"] == 90  # edited in place
         assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
@@ -215,7 +249,7 @@ def test_ls_lists_then_detail_then_stop(controller) -> None:
 
         await d.tap(cb(render.CB_STOP, "e-1"), message_id=80)
         assert ("stop_environment", "e-1") in controller.calls
-        assert "stopping" in d.rec.last_text()
+        assert "Stopping" in d.rec.last_text()
 
     drive(controller, body)
 
@@ -231,6 +265,23 @@ def test_delete_asks_to_confirm_then_deletes(controller) -> None:
         await d.tap(cb(render.CB_DELETE_OK, "e-1"), message_id=80)
         assert ("delete_environment", "e-1") in controller.calls
         assert "Deleted" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_delete_already_gone_shows_deleted_with_back_label(controller) -> None:  # BT-05
+    controller.delete_returns = None  # 404-on-delete-as-success → already gone
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_DELETE_OK, "e-1"), message_id=80)
+        assert ("delete_environment", "e-1") in controller.calls
+        text = d.rec.last_text()
+        assert "Deleted" in text and "e-1" in text
+        # the inline 404-on-delete back control carries the « label, not just the callback
+        rows = (d.rec.sends[-1].get("reply_markup") or {}).get("inline_keyboard", [])
+        buttons = [(b["text"], b["callback_data"]) for row in rows for b in row]
+        assert ("«", cb(render.CB_MENU, "ls")) in buttons
+        assert d.state.messages_for("e-1") == []  # env untracked
 
     drive(controller, body)
 
@@ -475,6 +526,44 @@ def test_event_edits_tracked_message_in_place(controller) -> None:
         assert d.rec.of("editMessageText")[-1]["message_id"] == 55
         assert "Stopped" in d.rec.last_text()
         assert cb(render.CB_START, "e-1") in d.rec.last_callback_data()  # stopped → Start/Delete
+
+    drive(controller, body)
+
+
+def test_error_event_edits_tracked_message_in_place(controller) -> None:  # BT-03
+    from datetime import UTC, datetime
+
+    from kubecoder_contracts import ErrorInfo
+
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 70)
+        env = make_env("e-1", status=EnvStatus.error).model_copy(
+            update={
+                "last_error": ErrorInfo(
+                    type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
+                )
+            }
+        )
+        await d.event(event(EventType.error, env))
+        assert d.rec.of("sendMessage") == []  # edited in place, not broadcast
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 70
+        assert "Failed" in d.rec.last_text()  # the error event word
+        assert "clone failed" in d.rec.last_text()  # error detail surfaced
+        # error → Retry/Delete buttons replace the transient keyboard, no manual Refresh
+        assert cb(render.CB_START, "e-1") in d.rec.last_callback_data()
+        assert cb(render.CB_ENV, "e-1") not in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_stopped_event_shows_status_icon_exactly_once(controller) -> None:  # BT-04
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        text = d.rec.last_text()
+        pause = render._STATUS_EMOJI[EnvStatus.stopped]
+        assert "Stopped" in text
+        assert text.count(pause) == 1  # icon in the header only, not also in the body
 
     drive(controller, body)
 

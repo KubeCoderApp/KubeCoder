@@ -179,7 +179,7 @@ async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         return AWAITING_REPO
     _state(context).track_message(env.env_id, chat_id, message_id)
     await send_or_edit(
-        context.bot, chat_id, render.env_detail(env, header="🛠️ Creating…"), message_id
+        context.bot, chat_id, render.env_detail(env, header_word="Creating…"), message_id
     )
     context.chat_data.pop(_CANDIDATES, None)
     return ConversationHandler.END
@@ -313,15 +313,16 @@ async def _delete(
     env = await _controller(context).delete_environment(env_id)
     if env is None:  # already gone — the controller treats 404-on-delete as success
         _state(context).untrack_env(env_id)
+        deleted = render.deleted(env_id)
         rendered = render.RenderedMessage(
-            f"🗑️ <b>Deleted</b> {render.esc(env_id)}",
-            [[render.button("⬅️ Back", render.cb(render.CB_MENU, "ls"))]],
+            deleted.text,
+            [[render.button("«", render.cb(render.CB_MENU, "ls"))]],
         )
         await send_or_edit(context.bot, chat_id, rendered, message_id)
         return
     _state(context).track_message(env_id, chat_id, message_id)
     await send_or_edit(
-        context.bot, chat_id, render.env_detail(env, header="🗑️ Deleting…"), message_id
+        context.bot, chat_id, render.env_detail(env, header_word="Deleting…"), message_id
     )
 
 
