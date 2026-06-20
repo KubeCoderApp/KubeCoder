@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -144,6 +145,18 @@ def _subscriber(
     return sub, emit, clear
 
 
+async def _wait_for(predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
+    """Yield the event loop until predicate() is true, bounded by a real wall-clock
+    deadline. Unlike a fixed tick budget, load/jitter can never cause a spurious failure;
+    a genuinely stuck test fails fast at the timeout."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() >= deadline:
+            raise AssertionError(f"condition not met within {timeout:.1f}s")
+        await asyncio.sleep(0)
+
+
 # --- TS-01: subscriber dispatch --------------------------------------------------------
 
 
@@ -157,10 +170,7 @@ def test_notification_forward_emits_exactly_once_verbatim() -> None:
         task = asyncio.create_task(sub.run())
         await asyncio.sleep(0)
         # spin the loop until the emit lands
-        for _ in range(50):
-            if emit.calls:
-                break
-            await asyncio.sleep(0)
+        await _wait_for(lambda: bool(emit.calls))
         task.cancel()
         try:
             await task
@@ -179,10 +189,7 @@ def test_clear_forward_drives_exactly_one_clear_for_session() -> None:
         )
         sub, emit, clear = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        for _ in range(50):
-            if clear.calls:
-                break
-            await asyncio.sleep(0)
+        await _wait_for(lambda: bool(clear.calls))
         task.cancel()
         try:
             await task
@@ -214,10 +221,7 @@ def test_clear_failure_is_logged_and_dropped_without_crash() -> None:
         )
         sub, _emit, _clear = _subscriber(stream, emit=emit, clear=clear)
         task = asyncio.create_task(sub.run())
-        for _ in range(50):
-            if emit.calls:
-                break
-            await asyncio.sleep(0)
+        await _wait_for(lambda: bool(emit.calls))
         task.cancel()
         try:
             await task
@@ -247,10 +251,7 @@ def test_keepalive_and_invalid_frame_are_skipped_without_dropping_stream() -> No
         )
         sub, emit, _clear = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        for _ in range(50):
-            if emit.calls:
-                break
-            await asyncio.sleep(0)
+        await _wait_for(lambda: bool(emit.calls))
         task.cancel()
         try:
             await task
@@ -276,8 +277,8 @@ def test_none_fields_warn_and_produce_no_action() -> None:
         )
         sub, emit, clear = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        for _ in range(20):
-            await asyncio.sleep(0)
+        # both no-op frames are processed once the subscriber drains the first dial and re-dials.
+        await _wait_for(lambda: len(stream.opened) >= 2)
         task.cancel()
         try:
             await task
@@ -303,10 +304,7 @@ def test_clean_drop_eof_reconnects_and_processes_next_frame() -> None:
         )
         sub, emit, _clear = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        for _ in range(200):
-            if len(emit.calls) >= 2:
-                break
-            await asyncio.sleep(0)
+        await _wait_for(lambda: len(emit.calls) >= 2)
         task.cancel()
         try:
             await task
@@ -331,10 +329,7 @@ def test_stalled_half_open_read_timeout_reconnects() -> None:
         )
         sub, emit, _clear = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        for _ in range(200):
-            if emit.calls:
-                break
-            await asyncio.sleep(0)
+        await _wait_for(lambda: bool(emit.calls))
         task.cancel()
         try:
             await task
@@ -366,10 +361,7 @@ def test_backoff_is_bounded_and_resets_on_successful_connect() -> None:
             stream, backoff=Backoff(base=0.5, cap=2.0), sleep=record_sleep
         )
         task = asyncio.create_task(sub.run())
-        for _ in range(200):
-            if emit.calls:
-                break
-            await asyncio.sleep(0)
+        await _wait_for(lambda: bool(emit.calls))
         task.cancel()
         try:
             await task
@@ -421,22 +413,31 @@ def _seed_running(
     )
 
 
-async def _settle(manager: NotificationSubscriptionManager | None = None) -> None:
-    """Let scheduled reconciles run to completion. Each reconcile now hops off-thread
-    (anyio.to_thread.run_sync) before mutating the task dict, so a fixed number of loop turns
-    is not enough — and on_env_changed schedules the reconcile via call_soon_threadsafe, which
-    needs a loop turn to even create the tracked task. Spin a few turns so any queued
-    _schedule_reconcile callback runs, then drain the tracked reconcile tasks deterministically,
-    repeating until both the loop-callback queue and the reconcile set are quiescent."""
-    if manager is not None:
-        for _ in range(50):
-            await asyncio.sleep(0)
-            if manager._reconcile_tasks:
-                await asyncio.gather(
-                    *list(manager._reconcile_tasks), return_exceptions=True
-                )
-    for _ in range(50):
+async def _settle(
+    manager: NotificationSubscriptionManager | None = None, *, timeout: float = 5.0
+) -> None:
+    """Let scheduled reconciles run to completion, bounded by a real wall-clock deadline.
+    Each reconcile hops off-thread (anyio.to_thread.run_sync) before mutating the task dict,
+    so a fixed number of loop turns is not enough — and on_env_changed schedules the reconcile
+    via call_soon_threadsafe, which needs a loop turn to even create the tracked task. Yield the
+    loop so any queued _schedule_reconcile callback creates its tracked reconcile task, then drain
+    the tracked reconcile tasks deterministically, repeating until no reconcile task remains."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
         await asyncio.sleep(0)
+        if manager is None or not manager._reconcile_tasks:
+            return
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise AssertionError("reconciles did not settle within timeout")
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*list(manager._reconcile_tasks), return_exceptions=True),
+                timeout=remaining,
+            )
+        except TimeoutError as exc:
+            raise AssertionError("reconciles did not settle within timeout") from exc
 
 
 def test_startup_dials_every_already_running_env(
@@ -587,13 +588,7 @@ def test_reconcile_predicate_runs_off_thread_and_does_not_block_the_loop(
         manager.on_env_changed("e-h")
 
         # While _is_running is blocked off-thread, a concurrent loop coroutine must still run.
-        progressed = False
-        for _ in range(200):
-            await asyncio.sleep(0)
-            if entered.is_set():
-                progressed = True
-                break
-        assert progressed, "reconcile predicate never reached the worker thread"
+        await _wait_for(lambda: entered.is_set())
         assert entered.is_set()
         # The blocking predicate is parked off-thread; the loop coroutine above ran to here,
         # proving the loop was free while the reconcile was in flight.
