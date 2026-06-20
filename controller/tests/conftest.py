@@ -318,6 +318,9 @@ def make_context(
     core_v1: FakeCoreV1 | None = None,
     repo_items: list[RepoItem] | None = None,
     git: Any | None = None,
+    watch_factory: Any | None = None,
+    clock: Any | None = None,
+    exit_fn: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
     from kubecoder_controller.environment_service import EnvironmentService
@@ -338,7 +341,22 @@ def make_context(
 
     emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
     reconciler = EventReconciler(store, metadata_store, emitter)
-    watch = WatchLoop(k8s, cache, on_change=reconciler.reconcile, on_synced=reconciler.baseline)
+    # Forward the optional test seams to WatchLoop; None falls through to its production
+    # defaults (kubernetes.watch.Watch / time.monotonic / os._exit).
+    watch_kwargs: dict[str, Any] = {}
+    if watch_factory is not None:
+        watch_kwargs["watch_factory"] = watch_factory
+    if clock is not None:
+        watch_kwargs["clock"] = clock
+    if exit_fn is not None:
+        watch_kwargs["exit_fn"] = exit_fn
+    watch = WatchLoop(
+        k8s,
+        cache,
+        on_change=reconciler.reconcile,
+        on_synced=reconciler.baseline,
+        **watch_kwargs,
+    )
     executor = InlineExecutor()
     env_service = EnvironmentService(
         config=config,

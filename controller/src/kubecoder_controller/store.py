@@ -36,6 +36,7 @@ from kubecoder_contracts import (
     GithubLevel,
     Manifest,
     PodInfo,
+    PodRestart,
     Port,
     PortType,
     ServiceSelector,
@@ -166,6 +167,13 @@ class EnvironmentBuilder:
                 node_name=pod.node_name,
                 started_at=pod.started_at,
                 restart_count=pod.restart_count,
+                # Present whenever the live pod reports a non-clean reason, regardless of the
+                # derived status (additive surfacing, D046 / CT-08).
+                restart=(
+                    PodRestart(reason=pod.restart_reason, exit_code=pod.restart_exit_code)
+                    if pod.restart_reason is not None
+                    else None
+                ),
             )
             if pod is not None
             else None

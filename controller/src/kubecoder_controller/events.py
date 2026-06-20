@@ -134,6 +134,18 @@ def _httpx_send(url: str, body: str, headers: dict[str, str]) -> int:
     return resp.status_code
 
 
+def _restart_fingerprint(env: Environment) -> tuple[int, str | None, int | None]:
+    """The per-env involuntary-restart fingerprint: it advances on a ``restart_count``
+    increment or a new reason/exit-code, and is stable across repeat reconciles + resync
+    replays of the same state (slice 007, #14)."""
+    pod = env.pod
+    if pod is None:
+        return (0, None, None)
+    reason = pod.restart.reason if pod.restart is not None else None
+    exit_code = pod.restart.exit_code if pod.restart is not None else None
+    return (pod.restart_count, reason, exit_code)
+
+
 class EventReconciler:
     """Turns env status transitions into events; the single emit chokepoint."""
 
@@ -144,31 +156,72 @@ class EventReconciler:
         self._meta = metadata_store
         self._emitter = emitter
         self._last: dict[str, EnvStatus] = {}
+        # Per-env fingerprint of the last *emitted-or-baselined* involuntary restart (slice
+        # 007, #14). Advanced ONLY on an emit (plus the baseline/first-sight seed) so a
+        # non-clean fingerprint first seen while the env is not-running stays pending and the
+        # later running reconcile still fires exactly once (NEW-1).
+        self._last_restart: dict[str, tuple[int, str | None, int | None]] = {}
         self._lock = threading.Lock()
 
     def baseline(self) -> None:
-        """Record current statuses *without* emitting (post-restart, post-resync)."""
+        """Record current statuses *and* restart fingerprints *without* emitting (post-restart,
+        post-resync). Seeding the restart fingerprint from the *current* value means a prior
+        involuntary termination present at startup produces no spurious event (V19)."""
         with self._lock:
             for env in self._store.list():
                 self._last[env.env_id] = env.status
+                self._last_restart[env.env_id] = _restart_fingerprint(env)
 
     def reconcile(self, env_id: str) -> None:
         env = self._store.get(env_id)
+        restart_event: EventEnvelope | None = None
+        transition_event: EventEnvelope | None = None
         with self._lock:
-            prev = self._last.get(env_id)
             if env is None:
                 self._last.pop(env_id, None)
+                self._last_restart.pop(env_id, None)
                 return
-            if env.status == prev:
-                return
-            self._last[env_id] = env.status
-        event_type = self._event_for(env_id, env.status)
-        if event_type is not None:
-            self._emitter.emit(self._envelope(event_type, env))
+
+            # --- involuntary-restart trigger (runs every call, independent of the
+            # status-equality early return below, because the firing case is running→running).
+            fp = _restart_fingerprint(env)
+            if env_id not in self._last_restart:
+                # First sight of an env (brand-new post-startup, never baselined): the env's
+                # first cluster observation is its baseline. Seed, do not emit.
+                self._last_restart[env_id] = fp
+            elif (
+                env.status == EnvStatus.running
+                and env.pod is not None
+                and env.pod.restart is not None
+                and fp != self._last_restart[env_id]
+            ):
+                # Advance the fingerprint ONLY on emit (NEW-1).
+                self._last_restart[env_id] = fp
+                restart_event = self._envelope(EventType.restarted, env)
+
+            # --- status transition (unchanged semantics).
+            prev = self._last.get(env_id)
+            if env.status != prev:
+                self._last[env_id] = env.status
+                event_type = self._event_for(env_id, env.status)
+                if event_type is not None:
+                    transition_event = self._envelope(event_type, env)
+
+        if restart_event is not None:
+            logger.info(
+                "environment %s restarted: %s (exit %s)",
+                env_id,
+                env.pod.restart.reason,
+                env.pod.restart.exit_code,
+            )
+            self._emitter.emit(restart_event)
+        if transition_event is not None:
+            self._emitter.emit(transition_event)
 
     def emit_deleted(self, env_id: str, repo: str) -> None:
         with self._lock:
             self._last.pop(env_id, None)
+            self._last_restart.pop(env_id, None)
         self._emitter.emit(
             EventEnvelope(
                 id=str(uuid4()),

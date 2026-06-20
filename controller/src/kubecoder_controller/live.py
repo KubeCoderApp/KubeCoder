@@ -25,6 +25,11 @@ class LivePod:
     restart_count: int = 0
     deleting: bool = False  # deletion_timestamp set → terminating
     pod_ip: str | None = None  # in-cluster IP the controller reaches the worker on (R14)
+    # Why the pod *involuntarily* restarted (slice 007, #14): the raw k8s reason string
+    # (OOMKilled/Error/CrashLoopBackOff/Evicted) and the last-terminated exit code where one
+    # applies. Both None on a clean pod (a clean exit-0/Completed carries no reason).
+    restart_reason: str | None = None
+    restart_exit_code: int | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,87 @@ def _get(obj: Any, *path: str) -> Any:
     return cur
 
 
+# Container `last_state.terminated` reasons that signal a clean stop (no restart reason).
+_CLEAN_TERMINATED_REASONS = {"Completed"}
+# `state.waiting` reasons that signal an involuntary restart / crash back-off.
+_INVOLUNTARY_WAITING_REASONS = {"CrashLoopBackOff"}
+
+
+def _as_datetime(value: Any) -> datetime | None:
+    """Normalise a ``finished_at`` value to a comparable ``datetime``. The k8s client hands
+    this back as a ``datetime`` (model objects) or an RFC3339 string (dict fixtures); a
+    trailing ``Z`` is treated as ``+00:00``. Returns None for a missing/unparseable value so
+    callers can fall back without raising."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _terminated_is_involuntary(terminated: Any) -> bool:
+    """A container `last_state.terminated` is involuntary unless it exited cleanly (exit 0
+    / reason Completed).
+
+    A present, non-``Completed`` reason (e.g. ``Error``/``OOMKilled``) is involuntary even
+    when no ``exit_code`` is reported; only a clean reason or — absent any reason — a zero /
+    missing exit code is treated as clean.
+    """
+    reason = _get(terminated, "reason")
+    exit_code = _get(terminated, "exit_code")
+    if reason is not None:
+        return reason not in _CLEAN_TERMINATED_REASONS
+    if exit_code in (None, 0):
+        return False
+    return True
+
+
+def _restart_reason(obj: Any) -> tuple[str | None, int | None]:
+    """Derive the involuntary-restart ``(reason, exit_code)`` for a pod, or ``(None, None)``
+    for a clean pod (slice 007, CT-07).
+
+    Pod-level ``Evicted`` wins as a pod-wide reason. Otherwise scan the container statuses:
+    an active ``state.waiting`` back-off (CrashLoopBackOff) is preferred over a past
+    ``last_state.terminated`` (the pod is actively crash-looping), and across terminated
+    containers the most-recent non-clean one (by ``finished_at``) wins.
+    """
+    if _get(obj, "status", "reason") == "Evicted":
+        return "Evicted", None
+
+    container_statuses = _get(obj, "status", "container_statuses") or []
+
+    waiting_reason: str | None = None
+    best_terminated_reason: str | None = None
+    best_terminated_exit_code: int | None = None
+    best_finished_at: datetime | None = None
+    seen_terminated = False
+    for cs in container_statuses:
+        wreason = _get(cs, "state", "waiting", "reason")
+        if wreason in _INVOLUNTARY_WAITING_REASONS:
+            waiting_reason = wreason
+        terminated = _get(cs, "last_state", "terminated")
+        if terminated is not None and _terminated_is_involuntary(terminated):
+            finished_at = _as_datetime(_get(terminated, "finished_at"))
+            if (
+                not seen_terminated
+                or best_finished_at is None
+                or (finished_at is not None and finished_at >= best_finished_at)
+            ):
+                best_terminated_reason = _get(terminated, "reason")
+                best_terminated_exit_code = _get(terminated, "exit_code")
+                best_finished_at = finished_at
+            seen_terminated = True
+
+    if waiting_reason is not None:
+        return waiting_reason, None
+    if best_terminated_reason is not None:
+        return best_terminated_reason, best_terminated_exit_code
+    return None, None
+
+
 def live_pod_from_obj(obj: Any) -> LivePod:
     conditions = _get(obj, "status", "conditions") or []
     ready = any(
@@ -51,6 +137,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     )
     container_statuses = _get(obj, "status", "container_statuses") or []
     restart_count = sum(int(_get(cs, "restart_count") or 0) for cs in container_statuses)
+    restart_reason, restart_exit_code = _restart_reason(obj)
     return LivePod(
         phase=_get(obj, "status", "phase") or "Unknown",
         ready=ready,
@@ -59,6 +146,8 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         restart_count=restart_count,
         deleting=_get(obj, "metadata", "deletion_timestamp") is not None,
         pod_ip=_get(obj, "status", "pod_ip"),
+        restart_reason=restart_reason,
+        restart_exit_code=restart_exit_code,
     )
 
 

@@ -139,3 +139,65 @@ def test_list_filters_and_sorts(
 
     by_repo = store.list(repo="pvginkel/A")
     assert [e.env_id for e in by_repo] == ["e-old"]
+
+
+# --- PodInfo.restart projection (slice 007, CT-08) -------------------------------------
+
+
+def test_running_pod_with_reason_projects_restart(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-oom"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            node_name="srvk8s4",
+            restart_count=1,
+            restart_reason="OOMKilled",
+            restart_exit_code=137,
+        ),
+    )
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.running  # additive surfacing — status stays running
+    assert env.pod is not None and env.pod.restart is not None
+    assert env.pod.restart.reason == "OOMKilled"
+    assert env.pod.restart.exit_code == 137
+
+
+def test_clean_pod_projects_no_restart(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-clean"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, restart_count=0))
+    env = store.get(env_id)
+    assert env is not None and env.pod is not None
+    assert env.pod.restart is None
+
+
+def test_crashloop_pod_surfaces_reason_despite_non_running_status(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-crash"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=False,  # not ready → provisioning, not running
+            restart_count=4,
+            restart_reason="CrashLoopBackOff",
+        ),
+    )
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.provisioning
+    assert env.pod is not None and env.pod.restart is not None
+    assert env.pod.restart.reason == "CrashLoopBackOff"

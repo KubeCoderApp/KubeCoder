@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -125,6 +126,55 @@ def test_readyz_not_ready_without_watch(client: TestClient) -> None:
     resp = client.get("/readyz")
     assert resp.status_code == 503
     assert resp.json()["checks"]["cacheSynced"] is False
+
+
+class _Clock:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class _BlockingWatch:
+    """A Watch stand-in whose stream blocks on the loop's stop event, so the watch threads
+    stay alive but never re-freshen the activity clock after start()'s seed."""
+
+    def __init__(self, stop: Any) -> None:
+        self._stop = stop
+
+    def stream(self, _list_fn: Any, _namespace: str, **_kwargs: Any):
+        self._stop.wait(timeout=5.0)
+        return
+        yield  # pragma: no cover
+
+    def stop(self) -> None:
+        pass
+
+
+def test_readyz_503_when_watch_stale(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-03 through the HTTP layer: a stale watch flips /readyz to 503 with watchAlive false.
+    from kubecoder_controller.watch import STALENESS_DEADLINE_SECONDS
+
+    clock = _Clock()
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1(), clock=clock)
+    context.watch._watch_factory = lambda: _BlockingWatch(context.watch._stop)
+    context.watch.start()
+    try:
+        app_client = TestClient(create_app(context))
+        assert app_client.get("/readyz").status_code == 200  # fresh+alive → ready
+
+        clock.advance(STALENESS_DEADLINE_SECONDS + 1)
+        resp = app_client.get("/readyz")
+        assert resp.status_code == 503
+        assert resp.json()["checks"]["watchAlive"] is False
+    finally:
+        context.watch.stop()
 
 
 # --- mutating routes (3b) --------------------------------------------------------------

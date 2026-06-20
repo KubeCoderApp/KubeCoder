@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
+from typing import Any
 
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache
-from kubecoder_controller.watch import WatchLoop, env_id_of
+from kubecoder_controller.watch import (
+    STALENESS_DEADLINE_SECONDS,
+    WATCH_REQUEST_TIMEOUT_SECONDS,
+    WATCH_TIMEOUT_SECONDS,
+    WatchLoop,
+    env_id_of,
+)
 
 from .conftest import FakeCoreV1
 
@@ -73,3 +81,217 @@ def test_on_event_ignores_unlabelled() -> None:
     loop = WatchLoop(K8sClient("ns", FakeCoreV1()), cache)
     loop.on_event("pods", {"type": "ADDED", "object": {"metadata": {}}})
     assert cache.env_ids() == set()
+
+
+# --- Concern A: timeout / freshness / resync-replay / crash-only (slice 007) -----------
+#
+# NEW scaffolding (M-1): a scripted fake Watch (the injected watch_factory), a fake clock,
+# and an exit_fn recorder — none of which existed before this slice. _run has no existing
+# coverage; these drive it (and the directly-callable _resync_and_replay) through the fakes.
+
+
+class FakeStream:
+    """A scripted ``Watch`` stand-in: ``.stream`` records its kwargs, yields a fixed list of
+    events, then either returns cleanly or raises ``raise_after``."""
+
+    def __init__(
+        self, events: list[dict] | None = None, raise_after: Exception | None = None
+    ) -> None:
+        self._events = events or []
+        self._raise_after = raise_after
+        self.stream_kwargs: dict[str, Any] = {}
+        self.stop_calls = 0
+
+    def stream(self, _list_fn: Any, _namespace: str, **kwargs: Any):
+        self.stream_kwargs = kwargs
+        yield from self._events
+        if self._raise_after is not None:
+            raise self._raise_after
+
+    def stop(self) -> None:
+        self.stop_calls += 1
+
+
+class FakeClock:
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_stream_uses_client_request_timeout_above_server_timeout() -> None:
+    # CT-01 (TS-01-01): a client-side request timeout strictly greater than the server timeout.
+    fake = FakeStream(events=[])
+    core = FakeCoreV1()
+    loop = WatchLoop(K8sClient("ns", core), LiveCache(), watch_factory=lambda: fake)
+
+    # Capture the kwargs the moment stream() is invoked, then stop the loop so _run returns.
+    original_stream = fake.stream
+
+    def stopping_stream(*args: Any, **kwargs: Any):
+        loop._stop.set()
+        yield from original_stream(*args, **kwargs)
+
+    fake.stream = stopping_stream  # type: ignore[method-assign]
+    loop._run("pods")
+
+    assert fake.stream_kwargs["_request_timeout"] == WATCH_TIMEOUT_SECONDS + 30
+    assert fake.stream_kwargs["_request_timeout"] == WATCH_REQUEST_TIMEOUT_SECONDS
+    assert fake.stream_kwargs["_request_timeout"] > WATCH_TIMEOUT_SECONDS
+    assert fake.stream_kwargs["timeout_seconds"] == WATCH_TIMEOUT_SECONDS
+
+
+def test_fresh_thread_reads_healthy() -> None:
+    # CT-02 (TS-01-02): just-resynced thread within the deadline reads healthy.
+    clock = FakeClock()
+    core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
+    loop = WatchLoop(K8sClient("ns", core), LiveCache(), clock=clock)
+    loop.start()
+    try:
+        assert loop.is_alive() is True
+    finally:
+        loop.stop()
+
+
+def test_stale_thread_reads_unhealthy() -> None:
+    # CT-02 (TS-01-03): running-but-stale (clock advanced past the deadline) reads unhealthy.
+    clock = FakeClock()
+    core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
+    loop = WatchLoop(K8sClient("ns", core), LiveCache(), clock=clock)
+    loop.start()
+    try:
+        clock.advance(STALENESS_DEADLINE_SECONDS + 1)
+        assert loop.is_alive() is False
+    finally:
+        loop.stop()
+
+
+def test_dead_thread_reads_unhealthy() -> None:
+    # CT-02 (TS-01-04): a dead thread reads unhealthy regardless of last-activity time.
+    clock = FakeClock()
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1()), LiveCache(), clock=clock)
+    loop._synced.set()
+    loop._mark_all_fresh()
+    dead = threading.Thread(target=lambda: None, name="watch-pods")
+    dead.start()
+    dead.join()  # finished → is_alive() False
+    loop._threads = [dead]
+    assert loop.is_alive() is False
+
+
+def test_clean_stream_end_resync_removes_vanished_entry() -> None:
+    # CT-05 (TS-01-05): a clean stream end (no exception) resyncs; a vanished pod is dropped by
+    # relist+replace. Drive _run once: the factory ends the loop after one clean stream.
+    core = FakeCoreV1(pods=[_pod("e1")], services=[])
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", core), cache, watch_factory=lambda: FakeStream(events=[]))
+    loop.resync()
+    assert cache.get_pod("e1") is not None
+
+    # The pod vanishes from the cluster during the (clean) stream gap.
+    core.pods = []
+
+    # First factory call returns a clean-ending stream (its resync runs because _stop is not
+    # yet set); the second call stops the loop so _run returns after exactly one clean end.
+    calls = {"n": 0}
+
+    def factory() -> FakeStream:
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            loop._stop.set()
+        return FakeStream(events=[])
+
+    loop._watch_factory = factory
+    loop._run("pods")  # clean stream end → _resync_and_replay → vanished pod dropped
+
+    assert calls["n"] == 2  # one clean iteration, then the loop guard stopped it
+    assert cache.get_pod("e1") is None
+
+
+def test_clean_reconnect_replays_on_change_for_transition() -> None:
+    # CT-06 (TS-01-06): a transition during a clean-reconnect gap still emits via replay.
+    core = FakeCoreV1(pods=[_pod("e1", ready=False, phase="Pending")], services=[])
+    cache = LiveCache()
+    changed: list[str] = []
+    loop = WatchLoop(
+        K8sClient("ns", core),
+        cache,
+        on_change=changed.append,
+        watch_factory=lambda: FakeStream(events=[]),
+    )
+    loop.resync()
+    # During the gap the pod becomes ready (a running transition).
+    core.pods = [_pod("e1", ready=True)]
+    loop._resync_and_replay("pods")
+
+    assert "e1" in changed
+    assert cache.get_pod("e1").ready is True
+
+
+def test_watchdog_exits_on_stale_thread() -> None:
+    # CT-04 (TS-01-07): a stale thread (clock advanced) → exit_fn(99), without terminating us.
+    clock = FakeClock()
+    codes: list[int] = []
+    core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
+    loop = WatchLoop(
+        K8sClient("ns", core), LiveCache(), clock=clock, exit_fn=codes.append
+    )
+    loop.start()
+    try:
+        clock.advance(STALENESS_DEADLINE_SECONDS + 1)
+        loop._check_watchdog()
+        assert codes == [99]
+    finally:
+        loop.stop()
+
+
+def test_watchdog_exits_on_dead_thread() -> None:
+    # CT-04 (TS-01-07): a dead thread → exit_fn(99) even when last-activity is fresh.
+    clock = FakeClock()
+    codes: list[int] = []
+    loop = WatchLoop(
+        K8sClient("ns", FakeCoreV1()), LiveCache(), clock=clock, exit_fn=codes.append
+    )
+    loop._synced.set()
+    loop._mark_all_fresh()
+    dead = threading.Thread(target=lambda: None, name="watch-pods")
+    dead.start()
+    dead.join()
+    loop._threads = [dead]
+    loop._check_watchdog()
+    assert codes == [99]
+
+
+def test_watchdog_does_not_exit_on_fresh_thread() -> None:
+    # CT-04 (TS-01-08): no false positive on a fresh, alive thread.
+    clock = FakeClock()
+    codes: list[int] = []
+    core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
+    loop = WatchLoop(
+        K8sClient("ns", core), LiveCache(), clock=clock, exit_fn=codes.append
+    )
+    loop.start()
+    try:
+        loop._check_watchdog()
+        assert codes == []
+    finally:
+        loop.stop()
+
+
+def test_watchdog_does_not_exit_during_shutdown() -> None:
+    # CT-04 (TS-01-08): a stale thread during shutdown (_stop set) does NOT exit.
+    clock = FakeClock()
+    codes: list[int] = []
+    core = FakeCoreV1(pods=[_pod("e1")], services=[_service("e1")])
+    loop = WatchLoop(
+        K8sClient("ns", core), LiveCache(), clock=clock, exit_fn=codes.append
+    )
+    loop.start()
+    loop.stop()  # _stop set → graceful shutdown, not a wedge
+    clock.advance(STALENESS_DEADLINE_SECONDS + 1)
+    loop._check_watchdog()
+    assert codes == []
