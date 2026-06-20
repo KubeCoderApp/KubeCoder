@@ -12,6 +12,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
+from .setup_status import SetupStatus
 
 
 class EnvStatus(StrEnum):
@@ -136,6 +137,9 @@ class Environment(CamelModel):
     status_reason: str | None = None
 
     pod: PodInfo | None = None  # null while stopped/deleting
+    # advisory setup status, the SAME SetupStatus shape as WorkerStatus.setup (D-1); absent
+    # when there is no setup status (a stopped env / before the worker has written it)
+    setup: SetupStatus | None = None
 
     capabilities: Capabilities
     services: list[ServiceStatus] = Field(default_factory=list)

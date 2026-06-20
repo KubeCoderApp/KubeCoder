@@ -48,6 +48,9 @@ from kubecoder_contracts import (
     SessionRegistryStatus,
     SessionState,
     SessionView,
+    SetupStatus,
+    SetupStep,
+    SetupStepStatus,
     StepStatus,
     TunnelState,
     TunnelStatus,
@@ -134,6 +137,17 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             user_code="ABCD-1234",
             expires_at=_DT,  # type: ignore[arg-type]
         ),
+        setup=SetupStatus(
+            overall=SetupStepStatus.succeeded,
+            steps=[
+                SetupStep(
+                    name="apt-install",
+                    command="apt-get install -y openjdk-8-jdk",
+                    status=SetupStepStatus.succeeded,
+                    output_tail="Setting up openjdk-8-jdk ...",
+                ),
+            ],
+        ),
     ),
     "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
     "WorkerCodeTunnel": WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
@@ -144,8 +158,30 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         github=WorkerGithub(level=GithubLevel.rw),
         code_tunnel=WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
         preamble=WorkerPreamble(facts=["repo is a monorepo", "python 3.13"]),
+        packages=["openjdk-8-jdk", "jq"],
         setup=["uv sync", "pnpm install"],
         control_port=44555,
+    ),
+    # NON-ZERO everywhere: a non-`running`, non-empty enum slug (`succeeded`/`failed`) on each
+    # step and a non-empty `outputTail`. `skipped` / an empty `outputTail` would be a zero-ish
+    # leaf that `_assert_no_zero_values` rejects and that breaks the Go byte-equal remarshal;
+    # those cases live in the pytest tests (test_contracts.py), never here.
+    "SetupStep": SetupStep(
+        name="apt-install",
+        command="apt-get install -y openjdk-8-jdk",
+        status=SetupStepStatus.failed,
+        output_tail="Unable to locate package openjdk-8-jdk",
+    ),
+    "SetupStatus": SetupStatus(
+        overall=SetupStepStatus.succeeded,
+        steps=[
+            SetupStep(
+                name="apt-install",
+                command="apt-get install -y openjdk-8-jdk",
+                status=SetupStepStatus.succeeded,
+                output_tail="Setting up openjdk-8-jdk ...",
+            ),
+        ],
     ),
     "Problem": Problem(
         type=ProblemType.capability_unavailable.value,

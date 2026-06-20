@@ -10,6 +10,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
+from .setup_status import SetupStatus
 
 
 class TunnelState(StrEnum):
@@ -64,3 +65,4 @@ class WorkerStatus(CamelModel):
     phase: str
     claude_code: ClaudeCodeStatus
     code_tunnel: TunnelStatus
+    setup: SetupStatus | None = None  # advisory setup status; absent until the worker writes it

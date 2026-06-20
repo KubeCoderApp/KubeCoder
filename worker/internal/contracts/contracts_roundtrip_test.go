@@ -53,6 +53,8 @@ var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"SessionOpResult":     roundTrip[SessionOpResult],
 
 	"AgentNotificationForward": roundTrip[AgentNotificationForward],
+	"SetupStatus":              roundTrip[SetupStatus],
+	"SetupStep":                roundTrip[SetupStep],
 }
 
 func TestRoundTrip(t *testing.T) {

@@ -14,6 +14,7 @@ from kubecoder_contracts import (
     AgentNotificationForward,
     Capabilities,
     ClaudeCodeCapability,
+    ClaudeCodeStatus,
     CodeTunnelCapability,
     Endpoints,
     Environment,
@@ -36,8 +37,14 @@ from kubecoder_contracts import (
     SessionRegistryStatus,
     SessionState,
     SessionView,
+    SetupStatus,
+    SetupStep,
+    SetupStepStatus,
     Storage,
+    TunnelState,
+    TunnelStatus,
     WorkerEnvConfig,
+    WorkerStatus,
     tool_definitions,
 )
 
@@ -182,6 +189,7 @@ def test_manifest_parses_mixed_service_forms() -> None:
         "capabilities": {"github": "rw"},
         "services": ["postgres", {"use": "minio", "expose": [9000]}],
         "secrets": {"OPENAI_API_KEY": "openai-api-key"},
+        "packages": ["openjdk-8-jdk", "jq"],
         "setup": ["uv sync"],
         "preamble": {"facts": ["The web app serves on :5000."]},
         "ports": [{"name": "web", "port": 5000, "type": "http"}],
@@ -193,6 +201,21 @@ def test_manifest_parses_mixed_service_forms() -> None:
     assert isinstance(manifest.services[1], ServiceSelector)
     assert manifest.services[1].expose == [9000]
     assert manifest.secrets["OPENAI_API_KEY"] == "openai-api-key"
+    assert manifest.packages == ["openjdk-8-jdk", "jq"]
+    assert manifest.setup == ["uv sync"]
+    assert manifest.model_dump(by_alias=True)["packages"] == ["openjdk-8-jdk", "jq"]
+
+
+def test_manifest_packages_default_empty() -> None:
+    # TS-01-02: a manifest without `packages` defaults to an empty list.
+    manifest = Manifest.model_validate({"profile": "claude-dev"})
+    assert manifest.packages == []
+
+
+def test_manifest_rejects_unknown_key() -> None:
+    # TS-01-04: extra="forbid" is preserved after adding `packages`.
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"profile": "claude-dev", "packagesz": []})
 
 
 def test_github_level_rejects_ro() -> None:
@@ -229,13 +252,182 @@ def test_worker_env_config_camel() -> None:
             "github": {"level": "rw"},
             "codeTunnel": {"autoStart": False, "tunnelName": "pvginkel-designassistant-a3efb1"},
             "preamble": {"facts": []},
+            "packages": ["openjdk-8-jdk"],
             "setup": ["uv sync"],
             "controlPort": 9000,
         }
     )
     assert cfg.code_tunnel.tunnel_name == "pvginkel-designassistant-a3efb1"
     assert cfg.github.level == GithubLevel.rw
-    assert cfg.model_dump(by_alias=True)["codeTunnel"]["autoStart"] is False
+    assert cfg.packages == ["openjdk-8-jdk"]
+    assert cfg.setup == ["uv sync"]
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["codeTunnel"]["autoStart"] is False
+    assert wire["packages"] == ["openjdk-8-jdk"]
+
+
+def test_worker_env_config_packages_default_empty() -> None:
+    # TS-01-02: a WorkerEnvConfig without `packages` defaults to an empty list.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+            "preamble": {"facts": []},
+        }
+    )
+    assert cfg.packages == []
+
+
+def test_worker_env_config_rejects_unknown_key() -> None:
+    # TS-01-04: extra="forbid" is preserved after adding `packages`.
+    with pytest.raises(ValidationError):
+        WorkerEnvConfig.model_validate(
+            {
+                "envId": "pvginkel-designassistant-a3efb1",
+                "cwd": "DesignAssistant",
+                "github": {"level": "rw"},
+                "packagesz": [],
+            }
+        )
+
+
+def _sample_setup_status() -> SetupStatus:
+    return SetupStatus(
+        overall=SetupStepStatus.running,
+        steps=[
+            SetupStep(
+                name="apt-install",
+                command="apt-get install -y openjdk-8-jdk",
+                status=SetupStepStatus.succeeded,
+                output_tail="Setting up openjdk-8-jdk ...",
+            ),
+            SetupStep(
+                name="uv-sync",
+                command="uv sync",
+                status=SetupStepStatus.running,
+                output_tail="Resolved 42 packages",
+            ),
+            SetupStep(
+                name="pnpm-install",
+                command="pnpm install",
+                status=SetupStepStatus.skipped,
+            ),
+        ],
+    )
+
+
+def test_setup_status_round_trips_camel_case() -> None:
+    # TS-02-01: a mixed succeeded/running/skipped SetupStatus round-trips by alias.
+    status = _sample_setup_status()
+    wire = status.model_dump(by_alias=True)
+    assert wire["overall"] == "running"
+    first = wire["steps"][0]
+    assert set(first) == {"name", "command", "status", "outputTail"}
+    assert first["status"] == "succeeded"
+    assert first["outputTail"] == "Setting up openjdk-8-jdk ..."
+    assert wire["steps"][1]["status"] == "running"
+    assert wire["steps"][2]["status"] == "skipped"
+    assert wire["steps"][2]["outputTail"] == ""
+    assert SetupStatus.model_validate(wire) == status
+
+
+def test_setup_step_failed_case_round_trips() -> None:
+    # TS-02-02: a failed step is representable as advisory with command + output tail.
+    step = SetupStep(
+        name="apt-install",
+        command="apt-get install -y nonexistent-package",
+        status=SetupStepStatus.failed,
+        output_tail="E: Unable to locate package nonexistent-package",
+    )
+    wire = step.model_dump(by_alias=True)
+    assert wire["status"] == "failed"
+    assert wire["command"] == "apt-get install -y nonexistent-package"
+    assert wire["outputTail"] == "E: Unable to locate package nonexistent-package"
+    assert SetupStep.model_validate(wire) == step
+
+
+def test_setup_step_skipped_case_round_trips() -> None:
+    # TS-02-03: a skipped step with the default (empty) output tail round-trips.
+    step = SetupStep(name="pnpm-install", command="pnpm install", status=SetupStepStatus.skipped)
+    wire = step.model_dump(by_alias=True)
+    assert wire["status"] == "skipped"
+    assert wire["outputTail"] == ""
+    assert SetupStep.model_validate(wire) == step
+
+
+def test_setup_step_rejects_readiness_status_value() -> None:
+    # TS-02-04: SetupStepStatus is a closed enum distinct from the readiness StepStatus.
+    payload = {
+        "name": "uv-sync",
+        "command": "uv sync",
+        "status": "in-progress",  # a readiness StepStatus value, not a SetupStepStatus member
+    }
+    with pytest.raises(ValidationError):
+        SetupStep.model_validate(payload)
+
+
+def _sample_worker_status(*, setup: SetupStatus | None = None) -> WorkerStatus:
+    return WorkerStatus(
+        env_id="pvginkel-designassistant-a3efb1",
+        phase="ready",
+        claude_code=ClaudeCodeStatus(enabled=True, session_state="running"),
+        code_tunnel=TunnelStatus(state=TunnelState.active, url="https://vscode.dev/tunnel/x"),
+        setup=setup,
+    )
+
+
+def test_worker_status_setup_round_trips() -> None:
+    # TS-03-01: the live /status surface carries the advisory setup status.
+    status = _sample_worker_status(setup=_sample_setup_status())
+    wire = status.model_dump(by_alias=True)
+    assert wire["setup"]["overall"] == "running"
+    assert wire["setup"]["steps"][0]["outputTail"] == "Setting up openjdk-8-jdk ..."
+    assert WorkerStatus.model_validate(wire) == status
+
+
+def test_worker_status_setup_absent_by_default() -> None:
+    # TS-03-02: setup defaults absent (| None = None), like the other optional fields.
+    status = _sample_worker_status()
+    assert status.setup is None
+    assert status.model_dump(by_alias=True)["setup"] is None
+
+
+def test_environment_setup_round_trips() -> None:
+    # TS-03-03: Environment carries the SAME SetupStatus shape verbatim (D-1).
+    env = _sample_environment()
+    env.setup = _sample_setup_status()
+    wire = env.model_dump(by_alias=True)
+    assert wire["setup"]["overall"] == "running"
+    assert wire["setup"]["steps"][0]["status"] == "succeeded"
+    assert Environment.model_validate(wire) == env
+
+
+def test_environment_setup_absent_by_default() -> None:
+    # TS-03-04: a default Environment remains valid with setup absent.
+    env = _sample_environment()
+    wire = env.model_dump(by_alias=True)
+    assert env.setup is None
+    assert wire["setup"] is None
+    assert Environment.model_validate(wire) == env
+
+
+def test_event_environment_setup_rides_into_events() -> None:
+    # TS-03-05: setup rides into an environment.ready envelope verbatim — no event change.
+    env = _sample_environment()
+    env.setup = _sample_setup_status()
+    ev = EventEnvelope(
+        id="0f8c",
+        type=EventType.ready,
+        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
+    assert isinstance(parsed.data, Environment)
+    assert parsed.data.setup is not None
+    assert parsed.data.setup.overall == SetupStepStatus.running
+    assert parsed.data.setup.steps[0].status == SetupStepStatus.succeeded
 
 
 def _sample_runtime_state() -> RuntimeState:

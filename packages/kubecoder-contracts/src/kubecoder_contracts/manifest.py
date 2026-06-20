@@ -59,6 +59,7 @@ class Manifest(ManifestBase):
     capabilities: ManifestCapabilities = Field(default_factory=ManifestCapabilities)
     services: list[str | ServiceSelector] = Field(default_factory=list)
     secrets: dict[str, str] = Field(default_factory=dict)  # ENV_VAR_NAME -> catalog name
+    packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)  # hooks run after clone, in cwd
     code_tunnel: ManifestCodeTunnel | None = Field(default=None, alias="codeTunnel")
     preamble: Preamble = Field(default_factory=Preamble)

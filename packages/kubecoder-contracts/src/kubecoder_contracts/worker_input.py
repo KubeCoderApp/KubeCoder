@@ -41,5 +41,6 @@ class WorkerEnvConfig(CamelModel):
     # endpoints answer 409 capability-unavailable.
     code_tunnel: WorkerCodeTunnel | None = None
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
+    packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)
     control_port: int = 44555

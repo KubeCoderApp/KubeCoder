@@ -69,6 +69,7 @@ from .session import (
     SessionState,
     SessionView,
 )
+from .setup_status import SetupStatus, SetupStep, SetupStepStatus
 from .worker_api import (
     ClaudeCodeStatus,
     ReadyStep,
@@ -146,6 +147,10 @@ __all__ = [
     "SessionRegistryStatus",
     "SessionState",
     "SessionView",
+    # setup_status
+    "SetupStatus",
+    "SetupStep",
+    "SetupStepStatus",
     # worker_api
     "ClaudeCodeStatus",
     "ReadyStep",

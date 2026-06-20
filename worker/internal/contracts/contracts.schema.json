@@ -315,6 +315,66 @@
       "title": "SessionView",
       "type": "object"
     },
+    "SetupStatus": {
+      "additionalProperties": false,
+      "description": "The full advisory setup status: an overall outcome plus the per-step list.",
+      "properties": {
+        "overall": {
+          "$ref": "#/$defs/SetupStepStatus"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/SetupStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "overall"
+      ],
+      "title": "SetupStatus",
+      "type": "object"
+    },
+    "SetupStep": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "outputTail": {
+          "default": "",
+          "title": "Outputtail",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SetupStepStatus"
+        }
+      },
+      "required": [
+        "name",
+        "command",
+        "status"
+      ],
+      "title": "SetupStep",
+      "type": "object"
+    },
+    "SetupStepStatus": {
+      "description": "Advisory per-step outcome (D-2) \u2014 a NEW enum, separate from the readiness\n`StepStatus`. `failed` here is **non-blocking** (advisory), not fatal.",
+      "enum": [
+        "running",
+        "succeeded",
+        "failed",
+        "skipped"
+      ],
+      "title": "SetupStepStatus",
+      "type": "string"
+    },
     "StepStatus": {
       "enum": [
         "pending",
@@ -408,6 +468,13 @@
         "github": {
           "$ref": "#/$defs/WorkerGithub"
         },
+        "packages": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Packages",
+          "type": "array"
+        },
         "preamble": {
           "$ref": "#/$defs/WorkerPreamble"
         },
@@ -470,6 +537,9 @@
         "phase": {
           "title": "Phase",
           "type": "string"
+        },
+        "setup": {
+          "$ref": "#/$defs/SetupStatus"
         }
       },
       "required": [

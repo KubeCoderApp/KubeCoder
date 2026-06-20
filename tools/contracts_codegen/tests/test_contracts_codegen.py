@@ -2,7 +2,7 @@
 
 Drives the in-memory builders (`build_schema` / `build_fixtures` / `build_tool_defs`) and
 the `tmp_path` writer seam — no real repo path, no subprocess, no network. Reads
-`kubecoder_contracts` live. Verifies the normalized projection (23 defs incl. ProblemType,
+`kubecoder_contracts` live. Verifies the normalized projection (26 defs incl. ProblemType,
 Problem closed, nullables collapsed, enum/alias slugs verbatim), determinism/idempotence,
 the fully-populated fixtures, the union-escape guard, and the MCP tool-defs artifact.
 """
@@ -39,6 +39,9 @@ EXPECTED_DEFS = {
     "SessionRegistryStatus",
     "SessionState",
     "SessionView",
+    "SetupStatus",
+    "SetupStep",
+    "SetupStepStatus",
     "StepStatus",
     "TunnelState",
     "TunnelStatus",
@@ -77,12 +80,13 @@ def _has_null_anyof(node: Any) -> bool:
     return False
 
 
-def test_schema_has_23_defs_including_problem_type() -> None:
-    # TS-04-01: exactly 23 defs, exact key set incl. ProblemType (unreachable transitively)
-    # and the new AgentNotificationForward + NotificationKind defs.
+def test_schema_has_26_defs_including_problem_type() -> None:
+    # TS-04-01: exactly 26 defs, exact key set incl. ProblemType (unreachable transitively),
+    # the AgentNotificationForward + NotificationKind defs (slice 004), and the
+    # SetupStatus/SetupStep/SetupStepStatus closure reachable from WorkerStatus.setup (slice 005).
     defs = build_schema()["$defs"]
     assert set(defs) == EXPECTED_DEFS
-    assert len(defs) == 23
+    assert len(defs) == 26
 
 
 def test_problem_type_present_with_all_eleven_slugs() -> None:
@@ -121,6 +125,18 @@ def test_enum_wire_values_verbatim() -> None:
     assert "in-progress" in defs["StepStatus"]["enum"]
     assert "login_required" in defs["TunnelState"]["enum"]
     assert defs["GithubLevel"]["enum"] == ["none", "rw"]
+
+
+def test_setup_step_status_enum_verbatim() -> None:
+    # TS-04-02: SetupStepStatus carries the verbatim advisory slugs, distinct from StepStatus.
+    defs = build_schema()["$defs"]
+    assert defs["SetupStepStatus"]["enum"] == ["running", "succeeded", "failed", "skipped"]
+
+
+def test_setup_step_output_tail_alias() -> None:
+    # TS-04-03: the camelCase `outputTail` alias survives alongside name/command/status.
+    defs = build_schema()["$defs"]
+    assert set(defs["SetupStep"]["properties"]) == {"name", "command", "status", "outputTail"}
 
 
 def test_aliases_verbatim() -> None:

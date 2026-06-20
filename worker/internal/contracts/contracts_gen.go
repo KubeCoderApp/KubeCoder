@@ -177,6 +177,36 @@ type SessionView struct {
 	Summary *string `json:"summary,omitempty"`
 }
 
+// The full advisory setup status: an overall outcome plus the per-step list.
+type SetupStatus struct {
+	// Overall corresponds to the JSON schema field "overall".
+	Overall SetupStepStatus `json:"overall"`
+
+	// Steps corresponds to the JSON schema field "steps".
+	Steps []SetupStep `json:"steps,omitempty"`
+}
+
+type SetupStep struct {
+	// Command corresponds to the JSON schema field "command".
+	Command string `json:"command"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `json:"name"`
+
+	// OutputTail corresponds to the JSON schema field "outputTail".
+	OutputTail string `json:"outputTail,omitempty"`
+
+	// Status corresponds to the JSON schema field "status".
+	Status SetupStepStatus `json:"status"`
+}
+
+type SetupStepStatus string
+
+const SetupStepStatusFailed SetupStepStatus = "failed"
+const SetupStepStatusRunning SetupStepStatus = "running"
+const SetupStepStatusSkipped SetupStepStatus = "skipped"
+const SetupStepStatusSucceeded SetupStepStatus = "succeeded"
+
 type StepStatus string
 
 const StepStatusDone StepStatus = "done"
@@ -234,6 +264,9 @@ type WorkerEnvConfig struct {
 	// Github corresponds to the JSON schema field "github".
 	Github WorkerGithub `json:"github"`
 
+	// Packages corresponds to the JSON schema field "packages".
+	Packages []string `json:"packages,omitempty"`
+
 	// Preamble corresponds to the JSON schema field "preamble".
 	Preamble *WorkerPreamble `json:"preamble,omitempty"`
 
@@ -263,4 +296,7 @@ type WorkerStatus struct {
 
 	// Phase corresponds to the JSON schema field "phase".
 	Phase string `json:"phase"`
+
+	// Setup corresponds to the JSON schema field "setup".
+	Setup *SetupStatus `json:"setup,omitempty"`
 }
