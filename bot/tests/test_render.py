@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from kubecoder_bot import render
 from kubecoder_bot.render import cb, cb2
@@ -9,6 +9,8 @@ from kubecoder_contracts import (
     CapacityView,
     EnvStatus,
     ErrorInfo,
+    PodInfo,
+    PodRestart,
     Problem,
     RepoSyncOutcome,
     RestartDeltaField,
@@ -39,6 +41,11 @@ def _flat_data(msg: render.RenderedMessage) -> list[str]:
 
 def _flat_text(msg: render.RenderedMessage) -> list[str]:
     return [b.text for row in msg.buttons for b in row]
+
+
+# A fixed reference "now" for the deterministic relative-age renderer (sessions list). The
+# conftest builders' default last_activity_at is 2026-06-16 18:25:40 UTC, so this is +5 minutes.
+_NOW = datetime(2026, 6, 16, 18, 30, 40, tzinfo=UTC)
 
 
 def test_intro_lists_commands_as_buttons() -> None:
@@ -218,6 +225,69 @@ def test_env_detail_restart_reason_omits_exit_code_when_absent() -> None:  # BT-
     msg = render.env_detail(restarted_env("e-1", reason="Evicted", exit_code=None))
     assert "Last restart: Evicted" in msg.text
     assert "(exit" not in msg.text
+
+
+def test_env_detail_normal_length_fields_unchanged() -> None:  # BT-03 (no over-clamping)
+    # Ordinary short free-string fields render verbatim — no truncation marker creeps in.
+    env = make_env("e-1", status=EnvStatus.error).model_copy(
+        update={
+            "status_reason": "node drained",
+            "last_error": ErrorInfo(
+                type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
+            ),
+            "pod": PodInfo(
+                phase="Running", ready=True, restart=PodRestart(reason="OOMKilled", exit_code=137)
+            ),
+        }
+    )
+    msg = render.env_detail(env)
+    assert "node drained" in msg.text
+    assert "pvginkel/DesignAssistant · develop · claude-dev" in msg.text
+    assert "Last restart: OOMKilled (exit 137)" in msg.text
+    assert "clone failed" in msg.text
+    assert "…" not in msg.text  # nothing was clamped
+
+
+def test_env_detail_all_long_contributors_stay_under_4096() -> None:  # BT-03 / BT-04
+    # Worst case: every un-clamped free-string contributor set absurdly long AND HTML-expanding —
+    # a quote run, where each char escapes to "&quot;" (6x), the genuine adversarial payload (a
+    # plain "x" is not expanded by html.escape, so it would understate the rendered length). The
+    # whole message must stay under Telegram's 4096-char limit (the clamps budget against the
+    # *escaped* length, so the bound holds) and each clamped field shows the "…" marker.
+    long = '"' * 6000
+    setup_steps = [
+        _step(f"step-{i}", '"' * 6000, SetupStepStatus.failed, tail='"' * 6000) for i in range(50)
+    ]
+    env = make_env("e-1", repo=long, status=EnvStatus.error).model_copy(
+        update={
+            "ref": long,
+            "profile": long,
+            "status_reason": long,
+            "last_error": ErrorInfo(
+                type="internal", title="t" * 6000, detail=long, time=datetime.now(UTC)
+            ),
+            "pod": PodInfo(
+                phase="Running", ready=True, restart=PodRestart(reason=long, exit_code=137)
+            ),
+            "setup": SetupStatus(overall=SetupStepStatus.failed, steps=setup_steps),
+        }
+    )
+    msg = render.env_detail(env)
+    assert len(msg.text) < 4096
+    # the truncation marker appears (fields were clamped) and no raw 6000-char run survives
+    assert "…" in msg.text
+    assert long not in msg.text
+
+
+def test_env_detail_clamps_status_reason_with_marker() -> None:  # BT-04
+    env = make_env("e-1", status=EnvStatus.running).model_copy(
+        update={"status_reason": "r" * 5000}
+    )
+    msg = render.env_detail(env)
+    header = msg.text.splitlines()[0]
+    assert "…" in header  # the status_reason rider is clamped with the visible marker
+    assert "r" * 5000 not in header
+    assert len(msg.text) < 4096
 
 
 def test_env_detail_omits_restart_line_when_no_restart() -> None:  # BT-02
@@ -506,14 +576,38 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-05
     assert "«" in _flat_text(
         render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive))
     )
-    assert "«" in _flat_text(render.sessions_view("e-1", [make_session("claude")]))
-    assert "«" in _flat_text(render.sessions_view("e-1", []))
+    assert "« Back" in _flat_text(render.sessions_view("e-1", [make_session("claude")], now=_NOW))
+    assert "« Back" in _flat_text(render.sessions_view("e-1", [], now=_NOW))
     assert "«" in _flat_text(render.session_stop_confirm("e-1", "claude"))
     assert "«" in _flat_text(render.session_clear_confirm("e-1", "claude"))
     assert "«" in _flat_text(render.sync_restart_dialog("e-1", [RestartDeltaField.services]))
     assert "«" in _flat_text(
         render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()]))
     )
+
+
+def test_sessions_back_is_labelled_and_change_is_scoped() -> None:  # BT-02
+    # The sessions-list back control is the ONLY one relabelled to « Back (with the word); its
+    # navigation target (CB_ENV) is unchanged.
+    for sessions in ([make_session("claude")], []):
+        msg = render.sessions_view("e-1", sessions, now=_NOW)
+        assert "« Back" in _flat_text(msg)
+        assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
+    # every other back/cancel control stays the bare « glyph (slice-013 convention) — proving
+    # the relabel is scoped to the sessions list.
+    bare_back_views = [
+        render.env_detail(ready_env("e-1")),
+        render.delete_confirm("e-1"),
+        render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive)),
+        render.session_stop_confirm("e-1", "claude"),
+        render.session_clear_confirm("e-1", "claude"),
+        render.sync_restart_dialog("e-1", [RestartDeltaField.services]),
+        render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()])),
+        render.repo_picker([repo_item("a/b")], title="t"),
+    ]
+    for msg in bare_back_views:
+        assert "«" in _flat_text(msg)
+        assert "« Back" not in _flat_text(msg)
 
 
 def test_action_button_labels_are_plain_text() -> None:  # BT-06
@@ -530,7 +624,7 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.env_detail(ready_env("e-1")),
         render.env_detail(make_env("e-1", status=EnvStatus.stopped)),
         render.delete_confirm("e-1"),
-        render.sessions_view("e-1", [make_session("claude")]),
+        render.sessions_view("e-1", [make_session("claude")], now=_NOW),
         render.session_stop_confirm("e-1", "claude"),
         render.session_clear_confirm("e-1", "claude"),
         render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive)),
@@ -606,13 +700,15 @@ def test_sessions_view_lists_each_session() -> None:  # TR-03
             "claude-2", state=SessionState.stopped, cwd="DesignAssistant", summary="resume hint"
         ),
     ]
-    msg = render.sessions_view("e-1", sessions)
-    # text: name + state + cwd + last_activity_at.isoformat() per session; summary never shown
+    msg = render.sessions_view("e-1", sessions, now=_NOW)
+    # text: name + state + cwd + coarse relative age per session; summary never shown, and the
+    # absolute ISO timestamp is gone (BT-01).
     for s in sessions:
         assert s.name in msg.text
         assert s.state.value in msg.text
         assert s.cwd in msg.text
-        assert s.last_activity_at.isoformat() in msg.text
+        assert s.last_activity_at.isoformat() not in msg.text
+    assert "5 minutes" in msg.text  # _NOW is +5 minutes from the default last_activity_at
     assert "resume hint" not in msg.text  # summary is never rendered
     data = _flat_data(msg)
     # a Stop + a Clear per session (even the stopped one)
@@ -626,8 +722,41 @@ def test_sessions_view_lists_each_session() -> None:  # TR-03
     assert cb(render.CB_ENV, "e-1") in data  # Back to the env detail
 
 
+def test_sessions_view_relative_age_units() -> None:  # BT-01
+    # The coarse single-unit relative age picks the largest unit that fits; correct sing/plural;
+    # no "ago" suffix; "just now" under a minute. Each case is a known delta before _NOW.
+    cases = [
+        (timedelta(seconds=30), "just now"),
+        (timedelta(seconds=0), "just now"),
+        (timedelta(minutes=1), "1 minute"),
+        (timedelta(minutes=5), "5 minutes"),
+        (timedelta(minutes=59), "59 minutes"),
+        (timedelta(hours=1), "1 hour"),
+        (timedelta(hours=3), "3 hours"),
+        (timedelta(hours=23, minutes=59), "23 hours"),
+        (timedelta(days=1), "1 day"),
+        (timedelta(days=2), "2 days"),
+    ]
+    for delta, expected in cases:
+        session = make_session("claude", last_activity_at=_NOW - delta)
+        text = render.sessions_view("e-1", [session], now=_NOW).text
+        # the activity line is "<code>{cwd}</code> · {age}" — assert the exact age phrase + no "ago"
+        assert f"· {expected}" in text, (delta, expected, text)
+        assert "ago" not in text
+
+
+def test_sessions_view_relative_age_naive_last_activity_does_not_crash() -> None:  # M1
+    # A tz-naive last_activity_at (no offset) must not crash the sessions-list render: the
+    # renderer treats a naive datetime as UTC. Build a naive datetime 5 minutes before _NOW's
+    # wall-clock and assert a sensible age renders (no TypeError on mixed naive/aware subtraction).
+    naive = datetime(2026, 6, 16, 18, 25, 40)  # _NOW minus 5 minutes, tz-naive
+    session = make_session("claude", last_activity_at=naive)
+    text = render.sessions_view("e-1", [session], now=_NOW).text
+    assert "· 5 minutes" in text
+
+
 def test_sessions_view_two_arg_callback_round_trips_hyphenated_name() -> None:  # TR-04
-    msg = render.sessions_view("e-1", [make_session("claude-2")])
+    msg = render.sessions_view("e-1", [make_session("claude-2")], now=_NOW)
     data = _flat_data(msg)
     assert "sess:e-1:claude-2" in data  # Stop callback_data is exactly the 2-arg shape
     assert "sesc:e-1:claude-2" in data  # Clear callback_data
@@ -636,7 +765,7 @@ def test_sessions_view_two_arg_callback_round_trips_hyphenated_name() -> None:  
 
 
 def test_sessions_view_empty_offers_start_and_back() -> None:  # TR-05
-    msg = render.sessions_view("e-1", [])
+    msg = render.sessions_view("e-1", [], now=_NOW)
     assert "no session" in msg.text.lower()
     data = _flat_data(msg)
     assert cb(render.CB_SESSION_START, "e-1") in data
@@ -757,6 +886,41 @@ def test_sync_result_view_empty_repos_renders_fallback() -> None:  # edge case (
     assert msg.text.strip() != ""
     assert "no repos" in msg.text.lower()
     assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
+
+
+def test_sync_outcomes_report_is_button_less_and_lists_skips() -> None:  # BT-05
+    result = make_sync_result(
+        mode=SyncMode.full_sync,
+        repos=[
+            synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
+            synced_repo("LibC", RepoSyncOutcome.skipped, reason="uncommitted changes"),
+        ],
+    )
+    msg = render.sync_outcomes_report("e-1", result)
+    assert "DesignAssistant" in msg.text
+    assert "LibC" in msg.text
+    assert "skipped" in msg.text
+    assert "uncommitted changes" in msg.text  # the no-clobber skip reason is visible
+    assert msg.buttons == []  # button-less pure report (no « nav control)
+
+
+def test_sync_outcomes_report_shares_per_repo_lines_with_result_view() -> None:  # BT-05
+    # The per-repo outcome lines must be IDENTICAL between the partial-sync result view and the
+    # full-sync follow-up report — one rendering of the data, no drift.
+    repos = [
+        synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
+        synced_repo("LibA", RepoSyncOutcome.cloned),
+        synced_repo("LibB", RepoSyncOutcome.up_to_date),
+        synced_repo("LibC", RepoSyncOutcome.skipped, reason="diverged remote"),
+    ]
+    partial = render.sync_result_view(
+        "e-1", make_sync_result(mode=SyncMode.partial_sync, repos=repos)
+    )
+    report = render.sync_outcomes_report(
+        "e-1", make_sync_result(mode=SyncMode.full_sync, repos=repos)
+    )
+    # the per-repo body (everything after the "Synced …" header line) is the same in both
+    assert partial.text.splitlines()[1:] == report.text.splitlines()[1:]
 
 
 def test_capacity_shows_three_memory_numbers() -> None:

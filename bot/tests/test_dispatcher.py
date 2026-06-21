@@ -656,11 +656,59 @@ def test_sync_restart_full_sync_then_gets_and_rerenders(controller) -> None:  # 
             ("sync_environment", "e-1", SyncMode.full_sync),
             ("get_environment", "e-1"),
         ]
-        # the tracked detail message is edited in place (no separate result sub-view)
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        assert "Synced" not in d.rec.last_text()  # no repo-result report on the full-sync path
-        assert "Starting" in d.rec.last_text()
+        # the tracked detail message is edited in place with the (transient) env detail
+        edits = d.rec.of("editMessageText")
+        assert edits[-1]["message_id"] == 80
+        assert "Starting" in edits[-1]["text"]
         assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]  # message tracked
+
+    drive(controller, body)
+
+
+def test_sync_restart_no_skip_still_surfaces_outcomes(controller) -> None:  # BT-05 (no regression)
+    # A full-sync that skips nothing still re-renders the detail in place AND posts its per-repo
+    # outcomes as a fresh, button-less follow-up message.
+    controller.sync_result = make_sync_result(
+        mode=SyncMode.full_sync,
+        repos=[synced_repo("DesignAssistant", RepoSyncOutcome.pulled)],
+        restart_performed=True,
+    )
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
+        # in-place env-detail re-render is intact (no regression)
+        assert "Starting" in d.rec.of("editMessageText")[-1]["text"]
+        # the outcomes arrive as a fresh follow-up sendMessage with no inline keyboard
+        report = d.rec.of("sendMessage")
+        assert len(report) == 1
+        assert "DesignAssistant" in report[-1]["text"]
+        assert "pulled" in report[-1]["text"]
+        assert "reply_markup" not in report[-1]  # button-less pure report (no « nav control)
+
+    drive(controller, body)
+
+
+def test_sync_restart_skip_is_visible_after_restart(controller) -> None:  # BT-05
+    controller.sync_result = make_sync_result(
+        mode=SyncMode.full_sync,
+        repos=[
+            synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
+            synced_repo("LibC", RepoSyncOutcome.skipped, reason="uncommitted changes"),
+        ],
+        restart_performed=True,
+    )
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
+        # the detail re-render edits the tracked message in place
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        # the skip (path + reason) is visible in the fresh follow-up report
+        report = d.rec.of("sendMessage")[-1]["text"]
+        assert "LibC" in report
+        assert "skipped" in report
+        assert "uncommitted changes" in report  # the no-clobber skip reason
 
     drive(controller, body)
 
@@ -671,9 +719,11 @@ def test_sync_restart_lifecycle_event_lands_it(controller) -> None:  # TS-02-05 
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
+        sends_before = len(d.rec.of("sendMessage"))  # the per-repo follow-up report
         # the env is tracked; the restart's ready lifecycle event edits the tracked message
         await d.event(event(EventType.ready, ready_env("e-1")))
-        assert d.rec.of("sendMessage") == []  # edited in place, not broadcast
+        # the event edits in place — no further broadcast send beyond the earlier report
+        assert len(d.rec.of("sendMessage")) == sends_before
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80
         assert "Ready" in d.rec.last_text()  # the ready-event header word
         # it landed on a running env — the running-only Sync button is back

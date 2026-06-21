@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import warnings
+from datetime import UTC, datetime
 
 from telegram import Update
 from telegram.constants import ChatType, ParseMode
@@ -429,7 +430,8 @@ async def _sessions(
     """Open / refresh the Sessions list, and the re-render after every op. Mirrors ``_tunnel``:
     a transient edit-in-place sub-view off the (already-tracked) env-detail message."""
     sessions = await _controller(context).list_sessions(env_id)
-    await send_or_edit(context.bot, chat_id, render.sessions_view(env_id, sessions), message_id)
+    view = render.sessions_view(env_id, sessions, now=datetime.now(UTC))
+    await send_or_edit(context.bot, chat_id, view, message_id)
 
 
 async def _session_start(
@@ -488,14 +490,17 @@ async def _sync_restart(
 ) -> None:
     """Sync + restart → full-sync (which restarts the pod), then GET the env and re-render the
     (transient) detail in place + track the message, mirroring ``_tunnel_stop`` (op → GET →
-    render). The returned ``SyncResult`` is discarded (no repo report on full-sync — D-Q2); the
-    existing lifecycle events (stopping/starting → running) land it. A ``ControllerError`` here
-    propagates to the outer ``_refuse`` (a full-sync failure is a genuine refusal)."""
+    render); the existing lifecycle events (stopping/starting → running) land the detail. The
+    full-sync's per-repo outcomes are then posted as a fresh, button-less follow-up message so a
+    no-clobber skip is visible (BT-05) — a fresh send (not an edit) keeps the tracked detail in
+    place; it carries no nav control so it never re-tracks and orphans the detail message. A
+    ``ControllerError`` here propagates to the outer ``_refuse`` (a genuine refusal)."""
     controller = _controller(context)
-    await controller.sync_environment(env_id, SyncMode.full_sync)
+    result = await controller.sync_environment(env_id, SyncMode.full_sync)
     env = await controller.get_environment(env_id)
     _state(context).track_message(env_id, chat_id, message_id)
     await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+    await send_or_edit(context.bot, chat_id, render.sync_outcomes_report(env_id, result))
 
 
 async def _sync_only(

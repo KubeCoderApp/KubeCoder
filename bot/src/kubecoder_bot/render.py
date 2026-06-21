@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import html
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from telegram import InlineKeyboardButton
 
@@ -234,6 +235,15 @@ _COMMAND_BUDGET = 200
 # count, so a single failed step's command + tail can never alone exceed the section ceiling.
 _TAIL_BUDGET = 600
 
+# Per-field caps for the env-detail body's remaining free-string contributors (each off the
+# contract, none bounded by it). Clamped with the same _clamp_escaped helper the setup section
+# uses (keep-start, visible "…" marker) so the whole message stays well under Telegram's ~4096:
+# their sum (1300) + the already-bounded setup section (~2400) + the tiny fixed markup is < 4096.
+_STATUS_REASON_BUDGET = 200  # the status_reason rider on the header line
+_ERROR_BUDGET = 600  # the error detail/title line (in error)
+_RESTART_REASON_BUDGET = 200  # the involuntary-restart reason
+_META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta line
+
 
 def _clamp_escaped(raw: str, budget: int, *, keep_end: bool) -> str:
     """HTML-escape ``raw`` so the result fits ``budget`` rendered chars, marking the cut with
@@ -343,22 +353,22 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     word = header_word if header_word is not None else _status_word(env.status)
     header = f"{_status_emoji(env.status)} <b>{esc(word)}</b>"
     if env.status_reason:
-        header += f" — {esc(env.status_reason)}"
+        header += f" — {_clamp_escaped(env.status_reason, _STATUS_REASON_BUDGET, keep_end=False)}"
     parts: list[str] = [header, f"<b>{esc(env.env_id)}</b>"]
-    meta = esc(env.repo)
+    meta = _clamp_escaped(env.repo, _META_FIELD_BUDGET, keep_end=False)
     if env.ref:
-        meta += f" · {esc(env.ref)}"
-    meta += f" · {esc(env.profile)}"
+        meta += f" · {_clamp_escaped(env.ref, _META_FIELD_BUDGET, keep_end=False)}"
+    meta += f" · {_clamp_escaped(env.profile, _META_FIELD_BUDGET, keep_end=False)}"
     parts.append(meta)
     if env.pod and env.pod.restart:
         restart = env.pod.restart
-        reason = esc(restart.reason)
+        reason = _clamp_escaped(restart.reason, _RESTART_REASON_BUDGET, keep_end=False)
         if restart.exit_code is not None:
             reason += f" (exit {restart.exit_code})"
         parts.append(f"Last restart: {reason}")
     if env.last_error and env.status == EnvStatus.error:
         detail = env.last_error.detail or env.last_error.title
-        parts.append(esc(detail))
+        parts.append(_clamp_escaped(detail, _ERROR_BUDGET, keep_end=False))
     if env.setup is not None:
         parts.extend(_setup_section(env.setup))
     links = _port_links(env)
@@ -429,13 +439,41 @@ def tunnel_message(env_id: str, status: TunnelStatus) -> RenderedMessage:
 # --- sessions ---------------------------------------------------------------------------
 
 
-def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
+def _relative_age(then: datetime, now: datetime) -> str:
+    """A coarse single-unit relative age of ``then`` measured against ``now`` — the largest
+    unit that fits (minutes / hours / days), with correct singular/plural and no "ago" suffix;
+    "just now" under a minute. Pure: ``now`` is caller-supplied so the result is deterministic
+    (still no wall-clock read). A naive (tz-less) ``then``/``now`` is defensively treated as UTC
+    so the renderer never crashes on a tz-naive ``last_activity_at`` (the subtraction would
+    otherwise raise on mixed naive/aware datetimes). A future ``then`` (negative delta) reads as
+    "just now"."""
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    total_seconds = (now - then).total_seconds()
+    minutes = int(total_seconds // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} minute" + ("" if minutes == 1 else "s")
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} hour" + ("" if hours == 1 else "s")
+    days = hours // 24
+    return f"{days} day" + ("" if days == 1 else "s")
+
+
+def sessions_view(
+    env_id: str, sessions: list[SessionView], *, now: datetime
+) -> RenderedMessage:
     """The Sessions list for a running env — one block per session + per-session Stop/Clear,
     plus Start-new / Refresh / Back. Mirrors ``tunnel_message``: edited in place off the
     env-detail message. ``summary`` is never rendered (the controller strips it). Operator data
     (names / cwd) is HTML-escaped in the body; button labels carry the raw name (Telegram button
-    text is plain, not parse_mode=HTML)."""
-    back = button("«", cb(CB_ENV, env_id))
+    text is plain, not parse_mode=HTML). ``now`` is caller-supplied so each session's last-activity
+    relative age renders deterministically (the renderer stays pure — no wall-clock read)."""
+    back = button("« Back", cb(CB_ENV, env_id))
     start_new = button("Start new", cb(CB_SESSION_START, env_id))
     refresh = button("Refresh", cb(CB_SESSIONS, env_id))
     if not sessions:
@@ -447,7 +485,7 @@ def sessions_view(env_id: str, sessions: list[SessionView]) -> RenderedMessage:
     rows: list[list[InlineKeyboardButton]] = []
     for s in sessions:
         lines.append(f"• <b>{esc(s.name)}</b> — {esc(s.state.value)}")
-        lines.append(f"<code>{esc(s.cwd)}</code> · {esc(s.last_activity_at.isoformat())}")
+        lines.append(f"<code>{esc(s.cwd)}</code> · {esc(_relative_age(s.last_activity_at, now))}")
         rows.append(
             [
                 button(f"Stop {s.name}", cb2(CB_SESSION_STOP, env_id, s.name)),
@@ -541,27 +579,47 @@ _OUTCOME_WORD = {
 }
 
 
+def _repo_outcome_lines(result: SyncResult) -> list[str]:
+    """The per-repo outcome body lines shared by every sync presentation: one line per repo
+    (``path`` + the humanized outcome word, with the ``(reason)`` on a skip), or a single
+    'No repos to sync.' fallback when the result carries no repos. The SINGLE rendering of this
+    data — both the in-place sync-result sub-view and the post-restart follow-up emit it, so the
+    operator sees identical lines from a partial-sync and a full-sync (no second presentation)."""
+    if not result.repos:
+        return ["No repos to sync."]
+    lines = []
+    for repo in result.repos:
+        word = _OUTCOME_WORD.get(repo.outcome, repo.outcome.value)
+        line = f"• <b>{esc(repo.path)}</b> — {esc(word)}"
+        if repo.outcome == RepoSyncOutcome.skipped and repo.reason:
+            line += f" ({esc(repo.reason)})"
+        lines.append(line)
+    return lines
+
+
 def sync_result_view(env_id: str, result: SyncResult) -> RenderedMessage:
     """The in-place sync-result sub-view (BT-04, BT-06). One line per repo outcome (pulled /
     cloned / up-to-date / skipped, with the skip reason for each ``skipped`` repo) and, when
     ``restart_needed`` is non-empty (a partial-sync), a 'left unapplied — needs restart: …'
     line listing the humanized field classes. Carries a ``« → cb(CB_ENV, env_id)`` back
     control — edited in place off the detail message, mirroring ``sessions_view``."""
-    lines = [f"<b>Synced</b> {esc(env_id)}"]
-    if result.repos:
-        for repo in result.repos:
-            word = _OUTCOME_WORD.get(repo.outcome, repo.outcome.value)
-            line = f"• <b>{esc(repo.path)}</b> — {esc(word)}"
-            if repo.outcome == RepoSyncOutcome.skipped and repo.reason:
-                line += f" ({esc(repo.reason)})"
-            lines.append(line)
-    else:
-        lines.append("No repos to sync.")
+    lines = [f"<b>Synced</b> {esc(env_id)}", *_repo_outcome_lines(result)]
     if result.restart_needed:
         lines.append(
             f"Left unapplied — needs restart: {esc(_humanize_deltas(result.restart_needed))}"
         )
     return RenderedMessage("\n".join(lines), [[button("«", cb(CB_ENV, env_id))]])
+
+
+def sync_outcomes_report(env_id: str, result: SyncResult) -> RenderedMessage:
+    """The button-less per-repo outcomes report posted as a fresh follow-up message AFTER a
+    sync-with-restart re-renders the env detail in place (BT-05). It reuses
+    :func:`_repo_outcome_lines` so the operator sees the SAME per-repo lines a partial-sync
+    already produces. No navigation control: a ``«`` → ``CB_ENV`` control would route to the
+    env-detail handler and re-track this report's message, orphaning the tracked detail
+    message; the report is a pure, button-less view to avoid that divergence."""
+    lines = [f"<b>Synced</b> {esc(env_id)}", *_repo_outcome_lines(result)]
+    return RenderedMessage("\n".join(lines))
 
 
 # --- capacity ---------------------------------------------------------------------------
