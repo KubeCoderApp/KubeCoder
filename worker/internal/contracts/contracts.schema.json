@@ -119,6 +119,7 @@
         "no-config",
         "admission-blocked",
         "conflict",
+        "restart-required",
         "worker-unreachable",
         "capability-unavailable",
         "internal"
