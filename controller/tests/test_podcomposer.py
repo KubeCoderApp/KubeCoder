@@ -1,14 +1,26 @@
 from __future__ import annotations
 
+import copy
 import json
+
+import pytest
 
 from kubecoder_contracts import Manifest
 from kubecoder_controller.config import ControllerConfig
+from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import PodComposer, short_tunnel_name
 
 from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST
 
 ENV_ID = "pvginkel-designassistant-abc123"
+
+# A minimal valid tool declaration (the slice-016 contract applies command=["cat"]/tty=True and
+# enforces resources.limits.memory).
+_TOOL = {
+    "name": "esp-idf",
+    "image": "registry:5000/esp-idf:latest",
+    "resources": {"limits": {"memory": "1Gi"}},
+}
 
 
 def _compose():
@@ -16,6 +28,18 @@ def _compose():
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
     return composer.compose(ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok")
+
+
+def _compose_manifest(manifest_dict, *, config_dict=None):
+    config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
+    manifest = Manifest.model_validate(manifest_dict)
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    return composer.compose(ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok")
+
+
+def _worker_app_command(pod) -> str:
+    inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
+    return " ".join(inits["worker-app"]["command"])
 
 
 def test_short_tunnel_name() -> None:
@@ -90,7 +114,10 @@ def test_pod_init_containers() -> None:
     assert inits["minio"]["restartPolicy"] == "Always"
     assert inits["postgres"]["restartPolicy"] == "Always"
     assert inits["worker-app"]["securityContext"]["runAsUser"] == 0
-    assert "cp -a /opt/kubecoder-worker/worker /dst/worker" in inits["worker-app"]["command"][-1]
+    worker_cmd = inits["worker-app"]["command"][-1]
+    assert "cp -a /opt/kubecoder-worker/worker /dst/worker" in worker_cmd
+    # the cexec symlink is staged beside the binary in the writable worker-app area (D079)
+    assert "ln -s worker /dst/cexec" in worker_cmd
 
 
 def test_no_opt_kc_path_survives_composition() -> None:
@@ -175,6 +202,10 @@ def test_dev_container_env_and_mounts() -> None:
     }
     assert env["HOME"]["value"] == "/home/ubuntu"
     assert env["VSCODE_CLI_DATA_DIR"]["value"] == "/home/ubuntu/.vscode-cli-data"
+    # cexec on PATH: /opt/kubecoder-worker is prepended (D079)
+    assert env["PATH"]["value"].startswith("/opt/kubecoder-worker:")
+    # the env's own pod name from the downward API, for cexec (D077/D079)
+    assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
     # the two auth env vars went away with the shared-home model (D061)
     assert "KUBECODER_CLAUDE_AUTH_FILE" not in env
     assert "KUBECODER_TUNNEL_AUTH_DIR" not in env
@@ -236,3 +267,193 @@ def test_github_none_omits_gh_token() -> None:
     pod = composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok").pod
     env_names = {e["name"] for e in pod["spec"]["containers"][0]["env"]}
     assert "GH_TOKEN" not in env_names
+
+
+# --- tool sidecars (D078) --------------------------------------------------------------
+
+
+def test_tool_sidecar_native_and_named() -> None:
+    # CT-01: a declared tool yields a native sidecar named exactly the tool name, carrying its
+    # declared image/args/workingDir/env/resources + the slice-016 keep-alive defaults.
+    tool = {
+        "name": "esp-idf",
+        "image": "registry:5000/esp-idf:latest",
+        "args": ["--flag"],
+        "workingDir": "/work/firmware",
+        "env": [{"name": "IDF_TARGET", "value": "esp32"}],
+        "resources": {"limits": {"memory": "2Gi"}},
+    }
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [tool]}).pod
+    inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
+    assert "esp-idf" in inits
+    sidecar = inits["esp-idf"]
+    assert sidecar["restartPolicy"] == "Always"  # native sidecar
+    assert sidecar["image"] == "registry:5000/esp-idf:latest"
+    assert sidecar["command"] == ["cat"]  # slice-016 keep-alive default
+    assert sidecar["tty"] is True  # slice-016 keep-alive default
+    assert sidecar["args"] == ["--flag"]
+    assert sidecar["workingDir"] == "/work/firmware"
+    assert sidecar["env"] == [{"name": "IDF_TARGET", "value": "esp32"}]
+    assert sidecar["resources"] == {"limits": {"memory": "2Gi"}}
+
+
+def test_tool_sidecar_omits_workingdir_and_env_when_absent() -> None:
+    # The minimal tool (no workingDir, no env) emits neither key (omit-when-empty).
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
+    sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
+    assert "workingDir" not in sidecar
+    assert "env" not in sidecar
+
+
+def test_tool_sidecar_mounts_work_and_home() -> None:
+    # CT-02: the tool mounts exactly work->/work and home-><home path>, and carries no
+    # per-container runAsUser (it inherits the pod-level securityContext = env uid).
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
+    sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
+    mounts = {m["name"]: m["mountPath"] for m in sidecar["volumeMounts"]}
+    assert mounts == {"work": "/work", "home": "/home/ubuntu"}
+    assert "securityContext" not in sidecar  # no per-container runAsUser
+
+
+def test_tool_sidecar_no_home_overlays() -> None:
+    # CT-03: the tool mounts none of the dev-container home overlays, env-config, or worker-app.
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
+    sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
+    mount_names = {m["name"] for m in sidecar["volumeMounts"]}
+    forbidden = {
+        "home-local",
+        "home-cache",
+        "home-npm",
+        "home-npm-global",
+        "home-vscode-cli-data",
+        "env-config",
+        "worker-app",
+    }
+    assert mount_names.isdisjoint(forbidden)
+
+
+@pytest.mark.parametrize("reserved", ["dev", "home-seed", "worker-app"])
+def test_tool_name_collision_rejected(reserved: str) -> None:
+    # CT-04: a tool named after a controller-emitted container (the dev container name 'dev' or
+    # an init name) is rejected as a manifest validation error from compose().
+    tool = {**_TOOL, "name": reserved}
+    with pytest.raises(ManifestInvalid):
+        _compose_manifest({**SAMPLE_MANIFEST, "tools": [tool]})
+
+
+def test_tool_name_collision_nameless_profile_does_not_crash() -> None:
+    # CT-04 (M1): a profile whose mainContainer omits 'name' must not turn the reserved-name
+    # derivation into a KeyError/500 — the dev-name entry is simply absent (read via .get('name')).
+    # A tool named 'home-seed' still raises ManifestInvalid; a non-colliding tool composes cleanly.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["mainContainer"].pop("name")
+
+    # the home-seed init name still fires
+    with pytest.raises(ManifestInvalid):
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "home-seed"}]},
+            config_dict=config_dict,
+        )
+
+    # a non-colliding tool composes cleanly (no KeyError, no 500)
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL]}, config_dict=config_dict
+    )
+    assert "esp-idf" in {c["name"] for c in composed.pod["spec"]["initContainers"]}
+
+
+# --- per-env exec RBAC (D077) ----------------------------------------------------------
+
+
+def test_per_env_rbac_composed() -> None:
+    # CT-05: every env composes a ServiceAccount + Role + RoleBinding named kc-env-<env-id>; the
+    # Role has exactly one rule (create pods/exec, resourceNames=[pod]); all carry env-id+managed
+    # labels; the RoleBinding names the SA + Role.
+    composed = _compose()
+    name = f"kc-env-{ENV_ID}"
+
+    sa = composed.service_account
+    assert sa["kind"] == "ServiceAccount"
+    assert sa["metadata"]["name"] == name
+    assert sa["metadata"]["labels"]["homelab.local/env-id"] == ENV_ID
+    assert sa["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "kubecoder"
+    # token stays auto-mounted — never disabled
+    assert "automountServiceAccountToken" not in sa
+
+    role = composed.role
+    assert role["kind"] == "Role"
+    assert role["apiVersion"] == "rbac.authorization.k8s.io/v1"
+    assert role["metadata"]["name"] == name
+    assert role["metadata"]["labels"]["homelab.local/env-id"] == ENV_ID
+    assert role["rules"] == [
+        {
+            "apiGroups": [""],
+            "resources": ["pods/exec"],
+            "verbs": ["create"],
+            "resourceNames": [ENV_ID],  # naming.pod_name(env_id) == env_id
+        }
+    ]
+
+    rb = composed.role_binding
+    assert rb["kind"] == "RoleBinding"
+    assert rb["metadata"]["name"] == name
+    assert rb["metadata"]["labels"]["homelab.local/env-id"] == ENV_ID
+    assert rb["subjects"] == [
+        {"kind": "ServiceAccount", "name": name, "namespace": "kubecoder-prd"}
+    ]
+    assert rb["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": name,
+    }
+
+
+def test_pod_sets_service_account_name() -> None:
+    # CT-06 (composition half): the pod sets serviceAccountName to the per-env SA, unconditional,
+    # and never disables the auto-mounted token anywhere.
+    pod = _compose().pod
+    assert pod["spec"]["serviceAccountName"] == f"kc-env-{ENV_ID}"
+    assert "automountServiceAccountToken" not in pod["spec"]
+    for container in pod["spec"]["containers"] + pod["spec"]["initContainers"]:
+        assert container.get("automountServiceAccountToken") is not False
+
+
+def test_dev_container_pod_name_downward_api() -> None:
+    # CT-08: the dev container carries POD_NAME from the downward API (fieldRef metadata.name).
+    dev = _compose().pod["spec"]["containers"][0]
+    env = {e["name"]: e for e in dev["env"]}
+    assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
+
+
+def test_cexec_symlink_and_path() -> None:
+    # CT-09: the worker-app init stages cexec as a relative symlink beside the binary (still
+    # copies the binary), the dev PATH leads with /opt/kubecoder-worker, and cexec is NOT under
+    # ~/.local/bin.
+    pod = _compose().pod
+    worker_cmd = _worker_app_command(pod)
+    assert "cp -a /opt/kubecoder-worker/worker /dst/worker" in worker_cmd
+    assert "ln -s worker /dst/cexec" in worker_cmd
+    dev = pod["spec"]["containers"][0]
+    path = {e["name"]: e for e in dev["env"]}["PATH"]["value"]
+    assert path.startswith("/opt/kubecoder-worker:")
+    assert ".local/bin/cexec" not in worker_cmd
+    assert ".local/bin/cexec" not in path
+
+
+def test_no_tools_still_gets_rbac_and_no_extra_containers() -> None:
+    # RE-01: an env with no tools composes its dev container + the per-env SA/Role/RoleBinding,
+    # POD_NAME, and the cexec symlink, and adds no tool containers beyond the service sidecars /
+    # home-seed / worker-app.
+    composed = _compose()  # SAMPLE_MANIFEST declares no tools
+    pod = composed.pod
+    init_names = {c["name"] for c in pod["spec"]["initContainers"]}
+    assert init_names == {"minio", "postgres", "home-seed", "worker-app"}
+
+    assert composed.service_account["metadata"]["name"] == f"kc-env-{ENV_ID}"
+    assert composed.role["metadata"]["name"] == f"kc-env-{ENV_ID}"
+    assert composed.role_binding["metadata"]["name"] == f"kc-env-{ENV_ID}"
+
+    dev = pod["spec"]["containers"][0]
+    env = {e["name"]: e for e in dev["env"]}
+    assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
+    assert "ln -s worker /dst/cexec" in _worker_app_command(pod)

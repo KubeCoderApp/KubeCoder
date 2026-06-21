@@ -94,9 +94,21 @@ class SyncService:
     def sync(self, env_id: str, mode: SyncMode) -> SyncResult:
         repo = self._resolve(env_id)
         manifest = self._read_manifest(env_id, repo)
-        candidate = self._composer.compose(
-            env_id, repo, manifest, secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES)
-        )
+        # ``compose`` can raise ``ManifestInvalid`` for a controller-reserved-name collision (a
+        # tool name shadowing the dev/home-seed/worker-app container); map it to 422 here as
+        # ``_read_manifest`` does for the contract layer, so the sync path returns a clean
+        # validation_error, not a 500 (REQ-SYNC).
+        try:
+            candidate = self._composer.compose(
+                env_id, repo, manifest, secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES)
+            )
+        except ManifestInvalid as exc:
+            raise ProblemException(
+                422,
+                ProblemType.validation_error,
+                ".kubecoder/config.yaml is invalid",
+                detail=str(exc),
+            ) from exc
 
         pod = self._k8s.get_pod(naming.pod_name(env_id))
         if pod is None:  # raced the status read; treat as not-running

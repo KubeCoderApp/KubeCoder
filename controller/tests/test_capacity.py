@@ -23,7 +23,8 @@ def _service(config, settings, metadata_store, *, running: int) -> CapacityServi
         cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
     # a stopped env never counts against the gate
     write_env(metadata_store, "e-stop", "pvginkel/B", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
-    k8s = K8sClient(settings.namespace, FakeCoreV1())  # default node srvk8s4 + placement labels
+    # default node srvk8s4 + placement labels
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), None)
     return CapacityService(config, settings, store, k8s)
 
 
@@ -77,7 +78,7 @@ def test_target_node_unmatched_raises(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     bare = SimpleNamespace(metadata=SimpleNamespace(name="other", labels={}), status=None)
-    k8s = K8sClient(settings.namespace, FakeCoreV1(nodes=[bare]))
+    k8s = K8sClient(settings.namespace, FakeCoreV1(nodes=[bare]), None)
     service = CapacityService(
         config, settings, EnvironmentStore(config, settings, metadata_store, LiveCache()), k8s
     )

@@ -190,6 +190,7 @@ class FakeCoreV1:
         self.secrets: dict[str, Any] = {}
         self.services_named: dict[str, Any] = {}
         self.pods_named: dict[str, Any] = {}
+        self.service_accounts: dict[str, Any] = {}
         self.deleted: list[tuple[str, str]] = []  # (kind, name)
         # Opt-in lingering-delete mode (default 0 = today's instant delete, every existing test
         # untouched). When > 0, delete_namespaced_pod leaves the same-named pod present + marks
@@ -247,6 +248,18 @@ class FakeCoreV1:
             raise _api_exception(404)
         return self.secrets[name]
 
+    def create_namespaced_service_account(self, _ns: str, body: Any) -> Any:
+        self.service_accounts[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_service_account(self, name: str, _ns: str, body: Any) -> Any:
+        self.service_accounts[name] = body
+        return body
+
+    def delete_namespaced_service_account(self, name: str, _ns: str) -> Any:
+        self.deleted.append(("serviceaccount", name))
+        self.service_accounts.pop(name, None)
+
     def create_namespaced_service(self, _ns: str, body: Any) -> Any:
         self.services_named[body["metadata"]["name"]] = body
         return body
@@ -298,6 +311,42 @@ class FakeCoreV1:
     def delete_namespaced_config_map(self, name: str, _ns: str) -> Any:
         self.deleted.append(("config_map", name))
         self.config_maps.pop(name, None)
+
+
+class FakeRbacV1:
+    """A stand-in for ``RbacAuthorizationV1Api`` — the per-env Role + RoleBinding CRUD the
+    lifecycle flow exercises (D077). Created objects are recorded by name; reads/deletes of an
+    absent object raise a 404 ``ApiException`` so the tolerant-delete path is exercised, exactly
+    like ``FakeCoreV1``."""
+
+    def __init__(self) -> None:
+        self.roles: dict[str, Any] = {}
+        self.role_bindings: dict[str, Any] = {}
+        self.deleted: list[tuple[str, str]] = []  # (kind, name)
+
+    def create_namespaced_role(self, _ns: str, body: Any) -> Any:
+        self.roles[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_role(self, name: str, _ns: str, body: Any) -> Any:
+        self.roles[name] = body
+        return body
+
+    def delete_namespaced_role(self, name: str, _ns: str) -> Any:
+        self.deleted.append(("role", name))
+        self.roles.pop(name, None)
+
+    def create_namespaced_role_binding(self, _ns: str, body: Any) -> Any:
+        self.role_bindings[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_role_binding(self, name: str, _ns: str, body: Any) -> Any:
+        self.role_bindings[name] = body
+        return body
+
+    def delete_namespaced_role_binding(self, name: str, _ns: str) -> Any:
+        self.deleted.append(("rolebinding", name))
+        self.role_bindings.pop(name, None)
 
 
 class FakeRepoFetcher:
@@ -357,6 +406,7 @@ def make_context(
     metadata_store: MetadataStore,
     *,
     core_v1: FakeCoreV1 | None = None,
+    rbac_v1: FakeRbacV1 | None = None,
     repo_items: list[RepoItem] | None = None,
     git: Any | None = None,
     watch_factory: Any | None = None,
@@ -377,9 +427,10 @@ def make_context(
 
     config = storage_aligned_config(config, metadata_store.root)
     core = core_v1 or FakeCoreV1()
+    rbac = rbac_v1 or FakeRbacV1()
     # The create_pod retry's inter-poll sleep is a no-op in tests (the get_pod polls themselves
     # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
-    k8s = K8sClient(settings.namespace, core, sleep=lambda _seconds: None)
+    k8s = K8sClient(settings.namespace, core, rbac, sleep=lambda _seconds: None)
     cache = LiveCache()
     store = EnvironmentStore(config, settings, metadata_store, cache)
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)

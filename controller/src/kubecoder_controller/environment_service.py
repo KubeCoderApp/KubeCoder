@@ -199,6 +199,11 @@ class EnvironmentService:
             composed = self._composer.compose(env_id, repo, manifest, control_token)
             self._k8s.apply_config_map(composed.config_map)
             self._k8s.apply_secret(composed.secret)
+            # The per-env exec RBAC trio must exist before the pod (which references the SA by
+            # name); apply SA -> Role -> RoleBinding (D077).
+            self._k8s.apply_service_account(composed.service_account)
+            self._k8s.apply_role(composed.role)
+            self._k8s.apply_role_binding(composed.role_binding)
             if composed.service is not None:  # port-less envs get no Service (PodComposer)
                 self._k8s.create_service(composed.service)  # create-if-absent (holds the LB IP)
             self._k8s.create_pod(composed.pod)
@@ -222,6 +227,11 @@ class EnvironmentService:
             self._k8s.delete_service(naming.service_name(env_id))  # releases LB IP + DNS
             self._k8s.delete_secret(naming.control_secret_name(env_id))
             self._k8s.delete_config_map(naming.env_config_map_name(env_id))
+            # The per-env exec RBAC trio (D077): delete RoleBinding -> Role -> SA (mirror-reverse
+            # of bring-up), 404-tolerant like the existing per-env deletes.
+            self._k8s.delete_role_binding(naming.env_role_binding_name(env_id))
+            self._k8s.delete_role(naming.env_role_name(env_id))
+            self._k8s.delete_service_account(naming.env_sa_name(env_id))
             self._storage.remove_env(env_id)  # rm -rf; the shared home is untouched (D061)
             self._events.emit_deleted(env_id, repo)
             logger.info("env %s deleted", env_id)

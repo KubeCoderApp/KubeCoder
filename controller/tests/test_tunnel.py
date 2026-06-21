@@ -64,7 +64,7 @@ def _service(
             data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
         )
     store = EnvironmentStore(config, settings, meta, cache)
-    return TunnelService(store, cache, K8sClient("kubecoder-prd", core), worker)
+    return TunnelService(store, cache, K8sClient("kubecoder-prd", core, None), worker)
 
 
 def test_start_proxies_to_worker_with_pod_ip_and_token(

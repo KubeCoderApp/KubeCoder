@@ -39,7 +39,7 @@ def test_create_pod_happy_path_takes_no_extra_read() -> None:
             reads.append(name)
             raise AssertionError("happy path must not poll")
 
-    K8sClient("ns", Core(), sleep=lambda _s: None).create_pod(POD)
+    K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)
     assert reads == []  # first-attempt success → zero get_pod calls
 
 
@@ -64,7 +64,7 @@ def test_create_pod_retries_when_old_pod_is_terminating() -> None:
                 return POD
             raise _api_exception(404)
 
-    result = K8sClient("ns", Core(), sleep=lambda _s: None).create_pod(POD)
+    result = K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)
     assert result is None  # create_pod returns nothing on success after the poll loop
     assert state["creates"] == 2  # initial 409 then a successful recreate
     assert state["reads"] == 2  # polled until the pod was gone
@@ -81,7 +81,7 @@ def test_create_pod_reraises_plain_already_exists() -> None:
             raise AssertionError("a plain 409 must not poll")
 
     with pytest.raises(Exception) as exc:
-        K8sClient("ns", Core(), sleep=lambda _s: None).create_pod(POD)
+        K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)
     assert exc.value.status == 409
 
 
@@ -94,7 +94,7 @@ def test_create_pod_reraises_non_409() -> None:
             raise AssertionError("a non-409 must not poll")
 
     with pytest.raises(Exception) as exc:
-        K8sClient("ns", Core(), sleep=lambda _s: None).create_pod(POD)
+        K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)
     assert exc.value.status == 500
 
 
@@ -112,8 +112,150 @@ def test_create_pod_reraises_original_409_on_timeout() -> None:
         def read_namespaced_pod(self, name: str, _ns: str) -> Any:
             return POD  # always present (stuck Terminating)
 
-    client = K8sClient("ns", Core(), clock=lambda: next(clock), sleep=lambda _s: None)
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
     with pytest.raises(Exception) as exc:
         client.create_pod(POD)
     assert exc.value.status == 409
     assert "being deleted" in (exc.value.body or "")
+
+
+# --- per-env exec RBAC (D077): apply/delete via the existing create-or-replace / tolerant -----
+# delete helpers ----------------------------------------------------------------------------
+
+SA = {"metadata": {"name": "kc-env-x"}}
+ROLE = {"metadata": {"name": "kc-env-x"}}
+ROLE_BINDING = {"metadata": {"name": "kc-env-x"}}
+
+
+class _CreateReplaceRecorder:
+    """Records create/replace calls and raises an AlreadyExists 409 once the object exists, so
+    the K8sClient's create-or-replace (409 -> replace) path is exercised end-to-end."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, Any] = {}
+        self.creates: list[str] = []
+        self.replaces: list[str] = []
+
+    def create(self, _ns: str, body: Any) -> Any:
+        name = body["metadata"]["name"]
+        self.creates.append(name)
+        if name in self.objects:
+            raise _api_exception(409, body="already exists")
+        self.objects[name] = body
+        return body
+
+    def replace(self, name: str, _ns: str, body: Any) -> Any:
+        self.replaces.append(name)
+        self.objects[name] = body
+        return body
+
+
+def test_apply_service_account_create_then_replace() -> None:
+    rec = _CreateReplaceRecorder()
+
+    class Core:
+        create_namespaced_service_account = rec.create
+        replace_namespaced_service_account = rec.replace
+
+    client = K8sClient("ns", Core(), None)
+    client.apply_service_account(SA)
+    client.apply_service_account(SA)  # the 409 on the second create -> replace in place
+
+    assert rec.creates == ["kc-env-x", "kc-env-x"]
+    assert rec.replaces == ["kc-env-x"]
+
+
+def test_apply_role_and_role_binding_create_then_replace() -> None:
+    role_rec = _CreateReplaceRecorder()
+    rb_rec = _CreateReplaceRecorder()
+
+    class Rbac:
+        create_namespaced_role = role_rec.create
+        replace_namespaced_role = role_rec.replace
+        create_namespaced_role_binding = rb_rec.create
+        replace_namespaced_role_binding = rb_rec.replace
+
+    client = K8sClient("ns", object(), Rbac())
+    client.apply_role(ROLE)
+    client.apply_role(ROLE)
+    client.apply_role_binding(ROLE_BINDING)
+    client.apply_role_binding(ROLE_BINDING)
+
+    assert role_rec.creates == ["kc-env-x", "kc-env-x"] and role_rec.replaces == ["kc-env-x"]
+    assert rb_rec.creates == ["kc-env-x", "kc-env-x"] and rb_rec.replaces == ["kc-env-x"]
+
+
+def test_delete_rbac_404_tolerant() -> None:
+    deletes: list[str] = []
+
+    def delete_404(name: str, _ns: str) -> Any:
+        deletes.append(name)
+        raise _api_exception(404)
+
+    class Core:
+        delete_namespaced_service_account = staticmethod(delete_404)
+
+    class Rbac:
+        delete_namespaced_role = staticmethod(delete_404)
+        delete_namespaced_role_binding = staticmethod(delete_404)
+
+    client = K8sClient("ns", Core(), Rbac())
+    # None of these raise despite the fake always 404-ing.
+    client.delete_role_binding("kc-env-x")
+    client.delete_role("kc-env-x")
+    client.delete_service_account("kc-env-x")
+    assert deletes == ["kc-env-x", "kc-env-x", "kc-env-x"]
+
+
+def test_connect_builds_rbac_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    # connect() builds both CoreV1 and the RBAC client from one ApiClient. A full live call needs
+    # a cluster (LV-01); here we monkeypatch kubernetes.client/config and assert both attributes
+    # are constructed from the same ApiClient instance.
+    import sys
+    import types
+
+    api_clients: list[Any] = []
+
+    class FakeApiClient:
+        def __init__(self, _cfg: Any) -> None:
+            api_clients.append(self)
+
+    class FakeCoreV1Api:
+        def __init__(self, api_client: Any) -> None:
+            self.api_client = api_client
+
+    class FakeRbacApi:
+        def __init__(self, api_client: Any) -> None:
+            self.api_client = api_client
+
+    class FakeConfiguration:
+        verify_ssl = True
+
+        @staticmethod
+        def get_default_copy() -> Any:
+            return FakeConfiguration()
+
+    class ConfigException(Exception):
+        pass
+
+    fake_client = types.SimpleNamespace(
+        ApiClient=FakeApiClient,
+        CoreV1Api=FakeCoreV1Api,
+        RbacAuthorizationV1Api=FakeRbacApi,
+        Configuration=FakeConfiguration,
+    )
+    fake_config = types.SimpleNamespace(
+        load_incluster_config=lambda: None,
+        load_kube_config=lambda: None,
+        ConfigException=ConfigException,
+    )
+    fake_kubernetes = types.SimpleNamespace(client=fake_client, config=fake_config)
+    monkeypatch.setitem(sys.modules, "kubernetes", fake_kubernetes)
+
+    client = K8sClient.connect("ns")
+
+    assert isinstance(client.core_v1, FakeCoreV1Api)
+    assert isinstance(client.rbac_v1, FakeRbacApi)
+    # both built from the SAME ApiClient
+    assert len(api_clients) == 1
+    assert client.core_v1.api_client is client.rbac_v1.api_client is api_clients[0]

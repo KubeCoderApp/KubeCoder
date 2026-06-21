@@ -48,12 +48,14 @@ class K8sClient:
         self,
         namespace: str,
         core_v1: Any,
+        rbac_v1: Any,
         *,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.namespace = namespace
         self.core_v1 = core_v1
+        self.rbac_v1 = rbac_v1
         # Test seam: the create_pod retry loop's wait cap + inter-poll sleep run off these, so
         # tests are instant + deterministic. Defaulted to production values (slice 006 LV-01).
         self._clock = clock
@@ -83,7 +85,14 @@ class K8sClient:
             cfg.verify_ssl = False
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
             logger.warning("k8s server-cert verification disabled (in-cluster, token-authed)")
-        return cls(namespace, client.CoreV1Api(client.ApiClient(cfg)))
+        # CoreV1 (pods/services/secrets/configmaps + the per-env ServiceAccount) and RBAC
+        # (the per-env Role + RoleBinding, D077) share one ApiClient.
+        api_client = client.ApiClient(cfg)
+        return cls(
+            namespace,
+            client.CoreV1Api(api_client),
+            client.RbacAuthorizationV1Api(api_client),
+        )
 
     # --- reads -------------------------------------------------------------------------
 
@@ -129,6 +138,27 @@ class K8sClient:
         self._create_or_replace(
             self.core_v1.create_namespaced_secret,
             self.core_v1.replace_namespaced_secret,
+            body,
+        )
+
+    def apply_service_account(self, body: dict[str, Any]) -> None:
+        self._create_or_replace(
+            self.core_v1.create_namespaced_service_account,
+            self.core_v1.replace_namespaced_service_account,
+            body,
+        )
+
+    def apply_role(self, body: dict[str, Any]) -> None:
+        self._create_or_replace(
+            self.rbac_v1.create_namespaced_role,
+            self.rbac_v1.replace_namespaced_role,
+            body,
+        )
+
+    def apply_role_binding(self, body: dict[str, Any]) -> None:
+        self._create_or_replace(
+            self.rbac_v1.create_namespaced_role_binding,
+            self.rbac_v1.replace_namespaced_role_binding,
             body,
         )
 
@@ -182,6 +212,15 @@ class K8sClient:
 
     def delete_config_map(self, name: str) -> None:
         self._delete(self.core_v1.delete_namespaced_config_map, name)
+
+    def delete_service_account(self, name: str) -> None:
+        self._delete(self.core_v1.delete_namespaced_service_account, name)
+
+    def delete_role(self, name: str) -> None:
+        self._delete(self.rbac_v1.delete_namespaced_role, name)
+
+    def delete_role_binding(self, name: str) -> None:
+        self._delete(self.rbac_v1.delete_namespaced_role_binding, name)
 
     # --- helpers ----------------------------------------------------------------------
 

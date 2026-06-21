@@ -273,8 +273,10 @@ def test_delete_environment_returns_202(
     resp = client.delete("/environments/pvginkel-da-abc", headers=AUTH)
     assert resp.status_code == 202
     assert resp.json()["status"] == "deleting"
-    assert {kind for kind, _ in context.k8s.core_v1.deleted} == {
-        "pod", "service", "secret", "config_map"
+    core_kinds = {kind for kind, _ in context.k8s.core_v1.deleted}
+    rbac_kinds = {kind for kind, _ in context.k8s.rbac_v1.deleted}
+    assert core_kinds | rbac_kinds == {
+        "pod", "service", "secret", "config_map", "serviceaccount", "role", "rolebinding"
     }
 
 

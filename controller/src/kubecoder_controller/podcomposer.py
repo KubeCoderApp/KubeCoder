@@ -42,6 +42,7 @@ from typing import Any
 from kubecoder_contracts import (
     GithubLevel,
     Manifest,
+    ManifestTool,
     ServiceSelector,
     WorkerCodeTunnel,
     WorkerEnvConfig,
@@ -52,6 +53,7 @@ from kubecoder_contracts import (
 from . import naming
 from .config import ControllerConfig, ProfileConfig
 from .constants import env_labels
+from .manifest_reader import ManifestInvalid
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
 # with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
@@ -76,6 +78,11 @@ HOME_DOTFILES = (".bash_logout", ".bashrc", ".npmrc", ".profile")
 _SEED_STAGE = "/seed"
 _SHARED_HOME_STAGE = "/shared-home"
 
+# The init-container names the composer emits, factored so the reserved-name collision check
+# (a tool name must not shadow one of these) and the emitting code share one source.
+HOME_SEED_NAME = "home-seed"
+WORKER_APP_NAME = "worker-app"
+
 
 @dataclass(frozen=True)
 class ComposedEnv:
@@ -86,6 +93,12 @@ class ComposedEnv:
     # has nothing to front. A later manifest that adds ports gets a Service on the next bring-up.
     service: dict[str, Any] | None
     pod: dict[str, Any]
+    # The per-env exec RBAC trio (D077), always present (unconditional, every env): a
+    # ServiceAccount (CoreV1) + a Role + a RoleBinding granting the env `create pods/exec` on
+    # its own pod, so the dev container's `cexec` can exec into a tool sidecar.
+    service_account: dict[str, Any]
+    role: dict[str, Any]
+    role_binding: dict[str, Any]
 
 
 def short_tunnel_name(env_id: str) -> str:
@@ -108,6 +121,9 @@ class PodComposer:
             secret=self._control_secret(env_id, control_token),
             service=self._service(env_id, manifest),
             pod=self._pod(env_id, manifest, profile),
+            service_account=self._service_account(env_id),
+            role=self._role(env_id),
+            role_binding=self._role_binding(env_id),
         )
 
     # --- env.json ConfigMap (the worker input contract) -------------------------------
@@ -184,9 +200,11 @@ class PodComposer:
 
     def _pod(self, env_id: str, manifest: Manifest, profile: ProfileConfig) -> dict[str, Any]:
         uid = self._config.storage.home_uid
+        self._reject_reserved_tool_names(manifest, profile)
         init_containers = [
             self._service_sidecar(name) for name, _ in _normalized_services(manifest)
         ]
+        init_containers += [self._tool_sidecar(tool) for tool in manifest.tools]
         init_containers.append(self._home_seed_init(profile))
         init_containers.append(_worker_app_init(self._config.images.worker))
         return {
@@ -195,6 +213,7 @@ class PodComposer:
             "metadata": self._meta(naming.pod_name(env_id), env_id),
             "spec": {
                 "restartPolicy": "Always",
+                "serviceAccountName": naming.env_sa_name(env_id),
                 "securityContext": {"runAsUser": uid, "runAsGroup": uid, "fsGroup": uid},
                 "affinity": self._affinity(),
                 "tolerations": self._tolerations(),
@@ -203,6 +222,26 @@ class PodComposer:
                 "volumes": self._volumes(env_id, manifest),
             },
         }
+
+    def _reject_reserved_tool_names(self, manifest: Manifest, profile: ProfileConfig) -> None:
+        """A tool name must not collide with a controller-emitted container name (CT-04).
+
+        The reserved set is *derived* from the names the composer actually emits: the profile's
+        dev container name (read via ``.get("name")`` — ``main_container`` is an unvalidated dict
+        per ``config.py``, and ``_dev_container`` never sets a name itself, so a name-less profile
+        simply contributes no dev-name entry rather than raising ``KeyError``) plus the two init
+        names. Tool-vs-tool / tool-vs-service collisions are already rejected at the slice-016
+        contract layer, so service-sidecar names are deliberately NOT in this set."""
+        reserved = {
+            name
+            for name in (profile.main_container.get("name"), HOME_SEED_NAME, WORKER_APP_NAME)
+            if name
+        }
+        for tool in manifest.tools:
+            if tool.name in reserved:
+                raise ManifestInvalid(
+                    f"tool name {tool.name!r} collides with a reserved container name"
+                )
 
     def _dev_container(
         self, env_id: str, manifest: Manifest, profile: ProfileConfig
@@ -227,12 +266,17 @@ class PodComposer:
         env: list[dict[str, Any]] = [
             {"name": "HOME", "value": home},
             {
+                # ``/opt/kubecoder-worker`` is prepended so ``cexec`` (a symlink to the worker
+                # binary staged there by the worker-app init) resolves on PATH (D079).
                 "name": "PATH",
                 "value": (
-                    f"{home}/.local/bin:/usr/local/sbin:/usr/local/bin"
+                    f"/opt/kubecoder-worker:{home}/.local/bin:/usr/local/sbin:/usr/local/bin"
                     ":/usr/sbin:/usr/bin:/sbin:/bin"
                 ),
             },
+            # The env's own pod name (downward API), so the dev container's ``cexec`` knows which
+            # pod to exec into (D077/D079).
+            {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
             {"name": "KUBECODER_ENV_JSON", "value": "/etc/kubecoder/env.json"},
             {"name": "KUBECODER_CONTROL_PORT", "value": str(CONTROL_PORT)},
             {"name": "KUBECODER_WORK_ROOT", "value": "/work"},
@@ -326,7 +370,7 @@ class PodComposer:
         ]
         mounts.append({"name": "home", "mountPath": _SHARED_HOME_STAGE})
         return {
-            "name": "home-seed",
+            "name": HOME_SEED_NAME,
             "image": profile.main_container["image"],
             # Run as root so `cp -a` can preserve times/ownership onto the root-owned emptyDir
             # mountpoints (uid 1000 can't utime them → "Operation not permitted"). The copied
@@ -348,6 +392,83 @@ class PodComposer:
             mounts.append({"name": _svc_volume(name), "mountPath": service.data_path})
             container["volumeMounts"] = mounts
         return container
+
+    def _tool_sidecar(self, tool: ManifestTool) -> dict[str, Any]:
+        """A manifest-declared tool as a native sidecar (D078): an init container with
+        ``restartPolicy: Always`` whose name is the tool name. It mounts only the shared
+        ``work`` (/work) + ``home`` (home path) volumes — *none* of the dev container's home
+        overlays, and not ``env-config``/``worker-app`` — and inherits the env uid/gid/fsGroup
+        from the pod-level securityContext (no per-container ``runAsUser``). The keep-alive
+        defaults (``command=["cat"]``, ``tty=True``) and the required ``resources.limits.memory``
+        were already applied/enforced by the slice-016 contract model, so they pass through
+        verbatim. ``workingDir``/``env`` are emitted only when present (omit-when-empty)."""
+        home = self._config.storage.home_path
+        container: dict[str, Any] = {
+            "name": tool.name,
+            "image": tool.image,
+            "command": tool.command,
+            "args": tool.args,
+            "tty": tool.tty,
+            "resources": tool.resources,
+            "restartPolicy": "Always",  # native sidecar
+            "volumeMounts": [
+                {"name": "work", "mountPath": "/work"},
+                {"name": "home", "mountPath": home},
+            ],
+        }
+        if tool.working_dir is not None:
+            container["workingDir"] = tool.working_dir
+        if tool.env:
+            container["env"] = [{"name": e.name, "value": e.value} for e in tool.env]
+        return container
+
+    # --- per-env exec RBAC (D077) ------------------------------------------------------
+
+    def _service_account(self, env_id: str) -> dict[str, Any]:
+        # Token left auto-mounted (no ``automountServiceAccountToken: false``) so the dev
+        # container's ``cexec`` can read it (CT-06).
+        return {
+            "apiVersion": "v1",
+            "kind": "ServiceAccount",
+            "metadata": self._meta(naming.env_sa_name(env_id), env_id),
+        }
+
+    def _role(self, env_id: str) -> dict[str, Any]:
+        # Exactly one rule: ``create pods/exec`` scoped via ``resourceNames`` to the env's own
+        # pod (and no other rule). ``resourceNames`` restricts the subresource because the pod
+        # name is in the request URL (D077).
+        return {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": self._meta(naming.env_role_name(env_id), env_id),
+            "rules": [
+                {
+                    "apiGroups": [""],
+                    "resources": ["pods/exec"],
+                    "verbs": ["create"],
+                    "resourceNames": [naming.pod_name(env_id)],
+                }
+            ],
+        }
+
+    def _role_binding(self, env_id: str) -> dict[str, Any]:
+        return {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": self._meta(naming.env_role_binding_name(env_id), env_id),
+            "subjects": [
+                {
+                    "kind": "ServiceAccount",
+                    "name": naming.env_sa_name(env_id),
+                    "namespace": self._namespace,
+                }
+            ],
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "Role",
+                "name": naming.env_role_name(env_id),
+            },
+        }
 
     # --- placement ---------------------------------------------------------------------
 
@@ -407,12 +528,18 @@ def _host_path(name: str, path: str) -> dict[str, Any]:
 
 
 def _worker_app_init(worker_image: str) -> dict[str, Any]:
-    # Copy the single static worker binary into the shared emptyDir (D068). Runs as root so
-    # cp -a preserves its 0755 exec bit; the main container then execs /opt/kubecoder-worker/worker.
+    # Copy the single static worker binary into the shared emptyDir (D068) and stage a relative
+    # ``cexec`` symlink beside it (D079) so the dev container resolves ``cexec`` -> ``worker`` on
+    # PATH (argv[0]-basename dispatch is slice 018's concern). Runs as root so cp -a preserves the
+    # binary's 0755 exec bit; the main container then execs /opt/kubecoder-worker/worker.
     return {
-        "name": "worker-app",
+        "name": WORKER_APP_NAME,
         "image": worker_image,
         "securityContext": {"runAsUser": 0},
-        "command": ["sh", "-c", "cp -a /opt/kubecoder-worker/worker /dst/worker"],
+        "command": [
+            "sh",
+            "-c",
+            "cp -a /opt/kubecoder-worker/worker /dst/worker && ln -s worker /dst/cexec",
+        ],
         "volumeMounts": [{"name": "worker-app", "mountPath": "/dst"}],
     }

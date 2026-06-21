@@ -42,5 +42,19 @@ def env_config_map_name(env_id: str) -> str:
     return f"{env_id}-env"
 
 
+# The per-env exec RBAC trio (D077): a ServiceAccount + Role + RoleBinding sharing one base
+# name (``kc-env-<env-id>``) so they correlate and teardown deletes each by deterministic name.
+def env_sa_name(env_id: str) -> str:
+    return f"kc-env-{env_id}"
+
+
+def env_role_name(env_id: str) -> str:
+    return f"kc-env-{env_id}"
+
+
+def env_role_binding_name(env_id: str) -> str:
+    return f"kc-env-{env_id}"
+
+
 def dns_name(env_id: str) -> str:
     return f"{env_id}.home"

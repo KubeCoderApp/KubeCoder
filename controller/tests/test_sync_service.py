@@ -354,3 +354,37 @@ def test_unknown_env_is_404(
 
     assert exc.value.problem.status == 404
     assert exc.value.problem.type == "not-found"
+
+
+# --- reserved-name collision on the sync compose path (REQ-SYNC) ------------------------
+
+
+def test_sync_reserved_name_collision_is_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-01 (REQ-SYNC): the running side is composed from a CLEAN (non-colliding) manifest,
+    # but the on-disk manifest now declares a tool named 'dev' (the SAMPLE_CONFIG dev-container
+    # name). compose() on the candidate raises ManifestInvalid (the composer's reserved-name
+    # guard), which the sync wrapper maps to a clean 422 validation_error — NOT a 500, and NOT
+    # the contract validator (a tool-vs-service collision would fire at _read_manifest instead).
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["tools"] = [
+        {
+            "name": "dev",  # the SAMPLE_CONFIG dev-container name (a composer-reserved name)
+            "image": "registry:5000/x:latest",
+            "resources": {"limits": {"memory": "1Gi"}},
+        }
+    ]
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,  # clean, so the running pod composes at fixture setup
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == "validation-error"

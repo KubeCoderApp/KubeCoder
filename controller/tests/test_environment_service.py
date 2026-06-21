@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import yaml
 
-from kubecoder_contracts import EnvStatus, EventType
+from kubecoder_contracts import EnvStatus, EventType, ProblemType
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.environment_service import EnvironmentService
@@ -24,6 +24,7 @@ from kubecoder_controller.store import EnvironmentStore
 from .conftest import (
     SAMPLE_CONFIG,
     FakeCoreV1,
+    FakeRbacV1,
     InlineExecutor,
     storage_aligned_config,
 )
@@ -99,7 +100,8 @@ class Harness:
         )
         self.config = config
         self.core = core
-        self.k8s = K8sClient("kubecoder-prd", core)
+        self.rbac = FakeRbacV1()
+        self.k8s = K8sClient("kubecoder-prd", core, self.rbac)
         self.cache = LiveCache()
         self.meta = MetadataStore(tmp_path)
         self.store = EnvironmentStore(config, settings, self.meta, self.cache)
@@ -269,6 +271,37 @@ def test_create_records_error_on_clone_failure(tmp_path: Path) -> None:
     assert refreshed.last_error.type == "internal"
 
 
+def test_bring_up_reserved_tool_name_records_validation_error(tmp_path: Path) -> None:
+    # A tool whose name collides with a controller-reserved container name ('dev', the
+    # SAMPLE_CONFIG dev/main container — NOT a service name, which would trip the contract
+    # validator at manifest-read instead) makes compose() raise ManifestInvalid inside
+    # _bring_up; the except ManifestInvalid branch records a validation_error (status error).
+    git = WritingGit(
+        {
+            "cwd": "DesignAssistant",
+            "tools": [
+                {
+                    "name": "dev",  # collides with the reserved dev/main container name
+                    "image": "registry:5000/x:latest",
+                    "resources": {"limits": {"memory": "1Gi"}},
+                }
+            ],
+        }
+    )
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None
+    assert refreshed.status == EnvStatus.error
+    assert refreshed.last_error is not None
+    assert refreshed.last_error.type == ProblemType.validation_error
+    assert EventType.error in h.types()
+    # no pod was created
+    assert env.env_id not in h.core.pods_named
+
+
 # --- stop / start / delete -------------------------------------------------------------
 
 
@@ -355,8 +388,16 @@ def test_delete_tears_down_everything_and_emits_deleted(tmp_path: Path) -> None:
 
     h.service.delete(env.env_id)
 
-    kinds = {kind for kind, _ in h.core.deleted}
-    assert kinds == {"pod", "service", "secret", "config_map"}
+    kinds = {kind for kind, _ in h.core.deleted} | {kind for kind, _ in h.rbac.deleted}
+    assert kinds == {
+        "pod",
+        "service",
+        "secret",
+        "config_map",
+        "serviceaccount",
+        "role",
+        "rolebinding",
+    }
     assert not env_dir.exists()  # rm -rf'd the env folder
     deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
     assert deleted_events and deleted_events[0].data.repo == REPO
@@ -372,6 +413,62 @@ def test_delete_emits_deleting_before_deleted(tmp_path: Path) -> None:
     types = h.types()
     assert EventType.deleting in types and EventType.deleted in types
     assert types.index(EventType.deleting) < types.index(EventType.deleted)
+
+
+def test_bring_up_applies_rbac_before_pod(tmp_path: Path) -> None:
+    # CT-06: bring-up applies the per-env SA/Role/RoleBinding, and they exist by the time the
+    # pod is created (the pod references the SA by name). The fake pod create raises a 409
+    # "object is being deleted" if the SA is absent at create time, so a spy on create_pod that
+    # asserts the SA is present proves the apply order SA -> Role -> RoleBinding -> pod.
+    h = _harness(tmp_path)
+
+    sa_at_pod_create: list[bool] = []
+    original_create_pod = h.core.create_namespaced_pod
+
+    def create_pod_spy(_ns: str, body: Any) -> Any:
+        sa_name = body["spec"]["serviceAccountName"]
+        sa_at_pod_create.append(sa_name in h.core.service_accounts)
+        return original_create_pod(_ns, body)
+
+    h.core.create_namespaced_pod = create_pod_spy  # type: ignore[method-assign]
+
+    env = h.service.create(REPO)
+    env_id = env.env_id
+
+    assert f"kc-env-{env_id}" in h.core.service_accounts
+    assert f"kc-env-{env_id}" in h.rbac.roles
+    assert f"kc-env-{env_id}" in h.rbac.role_bindings
+    assert env_id in h.core.pods_named
+    assert sa_at_pod_create == [True]  # the SA already existed when the pod was created
+
+
+def test_teardown_deletes_rbac(tmp_path: Path) -> None:
+    # CT-07: teardown deletes the RoleBinding/Role/SA alongside the existing per-env deletes.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+
+    h.service.delete(env_id)
+
+    name = f"kc-env-{env_id}"
+    assert ("serviceaccount", name) in h.core.deleted
+    assert ("role", name) in h.rbac.deleted
+    assert ("rolebinding", name) in h.rbac.deleted
+    assert name not in h.core.service_accounts
+    assert name not in h.rbac.roles
+    assert name not in h.rbac.role_bindings
+
+
+def test_teardown_rbac_delete_is_404_tolerant(tmp_path: Path) -> None:
+    # CT-07: a teardown of an env whose RBAC objects were never created (deletes hit 404) still
+    # succeeds and emits deleted — the deletes are tolerant, exactly like the existing ones.
+    h = _harness(tmp_path)
+    h.meta.write(new_metadata("pvginkel-ghost-aaaaaa", REPO, EnvOp.create))
+
+    h.service.delete("pvginkel-ghost-aaaaaa")
+
+    deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
+    assert deleted_events  # no raise despite the absent RBAC objects
 
 
 def test_delete_unknown_env_is_404(tmp_path: Path) -> None:
