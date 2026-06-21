@@ -2,8 +2,8 @@
 // D054). The operator maintains one CLAUDE.md.tmpl with capability conditionals rather
 // than a set of snippets combined in code. The template is embedded in the binary.
 //
-// The rendered bytes must be byte-faithful to the historical Jinja2 render — verified by
-// the golden test in render_test.go.
+// The rendered bytes are byte-stable across the capability matrix — verified by the golden
+// test in render_test.go.
 package claudemd
 
 import (
@@ -22,6 +22,8 @@ type Context struct {
 	GithubLevel         string // none | rw
 	CodeTunnelAutoStart bool
 	Facts               []string
+	KubeDevWrite        bool
+	KubePrdWrite        bool
 }
 
 var tmpl = template.Must(template.New("CLAUDE.md").Parse(templateSource))

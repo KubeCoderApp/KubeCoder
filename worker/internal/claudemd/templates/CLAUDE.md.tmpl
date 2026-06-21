@@ -25,6 +25,28 @@ A VS Code tunnel can be started on demand by the operator. Until then, work proc
 headless in tmux.
 {{- end }}
 
+## Kubernetes access
+
+The pod env var **`KUBE_CODER_ENVIRONMENT_ID`** holds this environment's id
+(`{{ .EnvId }}`); read it to introspect which environment you are running in.
+
+Kubeconfig files are mounted under `~/.kube`:
+
+- `~/.kube/config` — the **default** kubeconfig. Plain `kubectl` (no `--kubeconfig` flag)
+  uses it. It has contexts `dev` and `prd` (current context `prd`), granting **read-only**
+  access on both the `dev` and `prd` clusters **plus** read-write access in the `prd`
+  cluster's `development` namespace.
+{{- if .KubeDevWrite }}
+- `~/.kube/config-dev-write` — an **elevated** dev-write kubeconfig (context `dev`). It is
+  **not** the default and is **not** merged into `KUBECONFIG`; use it only by passing it
+  explicitly: `kubectl --kubeconfig ~/.kube/config-dev-write --context dev …`.
+{{- end }}
+{{- if .KubePrdWrite }}
+- `~/.kube/config-prd-write` — an **elevated** prd-write kubeconfig (context `prd`). It is
+  **not** the default and is **not** merged into `KUBECONFIG`; use it only by passing it
+  explicitly: `kubectl --kubeconfig ~/.kube/config-prd-write --context prd …`.
+{{- end }}
+
 {{ if .Facts -}}
 ## Project facts
 

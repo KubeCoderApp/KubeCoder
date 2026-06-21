@@ -76,6 +76,8 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 		GithubLevel:         string(cfg.Env.Github.Level),
 		CodeTunnelAutoStart: autoStart,
 		Facts:               facts,
+		KubeDevWrite:        cfg.Env.KubeDevWrite,
+		KubePrdWrite:        cfg.Env.KubePrdWrite,
 	}
 }
 

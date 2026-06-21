@@ -15,6 +15,18 @@ conventions.
 A VS Code tunnel is started automatically for this environment. The operator connects
 through it and attaches to your tmux session.
 
+## Kubernetes access
+
+The pod env var **`KUBE_CODER_ENVIRONMENT_ID`** holds this environment's id
+(`pvginkel-designassistant-a3efb1`); read it to introspect which environment you are running in.
+
+Kubeconfig files are mounted under `~/.kube`:
+
+- `~/.kube/config` — the **default** kubeconfig. Plain `kubectl` (no `--kubeconfig` flag)
+  uses it. It has contexts `dev` and `prd` (current context `prd`), granting **read-only**
+  access on both the `dev` and `prd` clusters **plus** read-write access in the `prd`
+  cluster's `development` namespace.
+
 ## Project facts
 
 - The web app serves on :5000.

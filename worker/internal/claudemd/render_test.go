@@ -38,11 +38,11 @@ func TestGithubLevelConditionals(t *testing.T) {
 	rw := baseCtx()
 	rw.GithubLevel = "rw"
 	rwOut := render(t, rw)
-	if !strings.Contains(rwOut, "read-write") {
+	if !strings.Contains(rwOut, "**read-write** GitHub access") {
 		t.Errorf("rw block missing")
 	}
-	if strings.Contains(rwOut, "read-only") {
-		t.Errorf("rw should not contain read-only prose")
+	if strings.Contains(rwOut, "no** GitHub") {
+		t.Errorf("rw should not contain none-block prose")
 	}
 	none := baseCtx()
 	none.GithubLevel = "none"
@@ -50,11 +50,8 @@ func TestGithubLevelConditionals(t *testing.T) {
 	if !strings.Contains(out, "no** GitHub") {
 		t.Errorf("none block missing")
 	}
-	if strings.Contains(out, "read-write") {
-		t.Errorf("none should not contain read-write")
-	}
-	if strings.Contains(out, "read-only") {
-		t.Errorf("none should not contain read-only prose")
+	if strings.Contains(out, "**read-write** GitHub access") {
+		t.Errorf("none should not contain rw-block prose")
 	}
 }
 
@@ -90,8 +87,11 @@ func TestFactsBlock(t *testing.T) {
 	}
 }
 
-// TestGoldenByteEqual asserts the Go render is byte-equal to the goldens captured from the
-// historical Jinja2 render across every (github x autostart x facts) permutation.
+// TestGoldenByteEqual asserts the Go render is byte-stable across every
+// (github x autostart x facts) permutation. The Go worker owns the render; the goldens are
+// regenerated from the template with both kube write-flags false (base kubeconfig only).
+// The write-flag dimension is independent and covered by Contains-style assertions
+// (TestKubeconfigWriteFlags / TestEnvIdEnvVarDocumented) rather than exploding this matrix.
 func TestGoldenByteEqual(t *testing.T) {
 	facts := []string{"The web app serves on :5000.", "Postgres on :5432."}
 	for _, gh := range []string{"rw", "none"} {
@@ -125,5 +125,102 @@ func TestGoldenByteEqual(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestKubeconfigBaseAlwaysListed asserts the base kubeconfig is documented unconditionally,
+// regardless of the write present-flags.
+func TestKubeconfigBaseAlwaysListed(t *testing.T) {
+	out := render(t, baseCtx())
+	if !strings.Contains(out, "## Kubernetes access") {
+		t.Errorf("Kubernetes access header missing")
+	}
+	if !strings.Contains(out, "`~/.kube/config`") {
+		t.Errorf("base kubeconfig path missing")
+	}
+	if !strings.Contains(out, "the **default** kubeconfig") {
+		t.Errorf("base kubeconfig should be documented as the default")
+	}
+}
+
+// TestKubeconfigWriteFlags covers the four write present-flag states: each write entry
+// appears only when its flag is set.
+func TestKubeconfigWriteFlags(t *testing.T) {
+	const (
+		devEntry = "`~/.kube/config-dev-write`"
+		prdEntry = "`~/.kube/config-prd-write`"
+		devUsage = "kubectl --kubeconfig ~/.kube/config-dev-write --context dev"
+		prdUsage = "kubectl --kubeconfig ~/.kube/config-prd-write --context prd"
+	)
+
+	// base only — neither write entry present.
+	base := render(t, baseCtx())
+	if !strings.Contains(base, "`~/.kube/config`") {
+		t.Errorf("base only: base kubeconfig missing")
+	}
+	if strings.Contains(base, devEntry) {
+		t.Errorf("base only: dev-write entry should be absent")
+	}
+	if strings.Contains(base, prdEntry) {
+		t.Errorf("base only: prd-write entry should be absent")
+	}
+
+	// dev-write only.
+	devCtx := baseCtx()
+	devCtx.KubeDevWrite = true
+	dev := render(t, devCtx)
+	if !strings.Contains(dev, devEntry) {
+		t.Errorf("dev-write: dev-write entry missing")
+	}
+	if !strings.Contains(dev, "context `dev`") {
+		t.Errorf("dev-write: context dev missing")
+	}
+	if !strings.Contains(dev, devUsage) {
+		t.Errorf("dev-write: usage missing")
+	}
+	if strings.Contains(dev, prdEntry) {
+		t.Errorf("dev-write: prd-write entry should be absent")
+	}
+
+	// prd-write only.
+	prdCtx := baseCtx()
+	prdCtx.KubePrdWrite = true
+	prd := render(t, prdCtx)
+	if !strings.Contains(prd, prdEntry) {
+		t.Errorf("prd-write: prd-write entry missing")
+	}
+	if !strings.Contains(prd, "context `prd`") {
+		t.Errorf("prd-write: context prd missing")
+	}
+	if !strings.Contains(prd, prdUsage) {
+		t.Errorf("prd-write: usage missing")
+	}
+	if strings.Contains(prd, devEntry) {
+		t.Errorf("prd-write: dev-write entry should be absent")
+	}
+
+	// both write flags set.
+	bothCtx := baseCtx()
+	bothCtx.KubeDevWrite = true
+	bothCtx.KubePrdWrite = true
+	both := render(t, bothCtx)
+	if !strings.Contains(both, devEntry) {
+		t.Errorf("both: dev-write entry missing")
+	}
+	if !strings.Contains(both, prdEntry) {
+		t.Errorf("both: prd-write entry missing")
+	}
+}
+
+// TestEnvIdEnvVarDocumented asserts the render documents the KUBE_CODER_ENVIRONMENT_ID env
+// var (#53) carrying this environment's id, on the kubeconfig discovery surface.
+func TestEnvIdEnvVarDocumented(t *testing.T) {
+	out := render(t, baseCtx())
+	idx := strings.Index(out, "KUBE_CODER_ENVIRONMENT_ID")
+	if idx < 0 {
+		t.Fatalf("KUBE_CODER_ENVIRONMENT_ID env var not documented")
+	}
+	if !strings.Contains(out[idx:], "pvginkel-designassistant-a3efb1") {
+		t.Errorf("env id value missing from env-var documentation")
 	}
 }
