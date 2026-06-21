@@ -34,6 +34,10 @@ const (
 // Deps are the injectable seams the modes depend on. Production wires real seams (NewDeps);
 // tests inject fakes.
 type Deps struct {
+	// Pwd is the process working directory the mode was invoked in (os.Getwd in NewDeps), used
+	// VERBATIM both as the picker's cwd filter and as the cwd a new session starts in. Empty when
+	// os.Getwd failed; both modes treat an empty Pwd as a fatal precondition (D082).
+	Pwd string
 	// Client is the localhost sub-path client.
 	Client localclient.Client
 	// RunPicker runs the Bubble Tea program to completion and returns the final model (so the
@@ -82,10 +86,16 @@ const (
 	actionExit                   // close doing nothing
 )
 
-// StartSession is the direct "Start a new session" mode: POST start on the localhost sub-path,
-// read back the assigned name, exec tmux attach to it. Returns a process exit code.
+// StartSession is the direct "Start a new session" mode: POST start in the process pwd on the
+// localhost sub-path, read back the assigned name, exec tmux attach to it. Returns a process exit
+// code. It fails loudly on an empty pwd (os.Getwd failed) — it is NOT protected by Reconnect's
+// guard, and a cwd-less start would silently default to env.cwd (V-TUI).
 func StartSession(d Deps) int {
-	op, err := d.Client.Start()
+	if d.Pwd == "" {
+		fmt.Fprintln(d.Err, "cannot determine working directory")
+		return 1
+	}
+	op, err := d.Client.Start(d.Pwd)
 	if err != nil {
 		fmt.Fprintln(d.Err, "failed to start session:", err)
 		return 1
@@ -97,15 +107,22 @@ func StartSession(d Deps) int {
 	return 0
 }
 
-// Reconnect is the unified interactive picker. Returns a process exit code.
+// Reconnect is the unified interactive picker, scoped to the process pwd. Returns a process exit
+// code. It fails loudly on an empty pwd (os.Getwd failed) — an empty pwd would match no recorded
+// (absolute) session and would start a new session in the wrong place (V-TUI).
 func Reconnect(d Deps) int {
+	if d.Pwd == "" {
+		fmt.Fprintln(d.Err, "cannot determine working directory")
+		return 1
+	}
+
 	resp, err := d.Client.List()
 	if err != nil {
 		fmt.Fprintln(d.Err, "failed to list sessions:", err)
 		return 1
 	}
 
-	entries := buildEntries(resp)
+	entries := buildEntries(resp, d.Pwd)
 
 	// No TTY: print the list (name + hint) without attaching and exit non-zero so the caller can
 	// tmux attach by name itself. Bubble Tea is NEVER constructed without a terminal.
@@ -132,22 +149,28 @@ func Reconnect(d Deps) int {
 	return activate(d, *pm.chosen)
 }
 
-// noTTYHint builds the one-line hint printed beside a session in the no-TTY fallback: its cwd +
-// a relative last-activity (and the summary when present). Synthetic rows have no hint.
+// noTTYHint builds the one-line hint printed beside a session in the no-TTY fallback: its cwd
+// (rendered relative-under-/work, WK-12) + a relative last-activity (and the summary when
+// present). Synthetic rows have no hint.
 func noTTYHint(e entry) string {
 	if e.isSynthetic {
 		return ""
 	}
-	return fmt.Sprintf("%s  %s", e.cwd, humanize(e.lastActivityAt, time.Now()))
+	return fmt.Sprintf("%s  %s", displayCwd(e.cwd), humanize(e.lastActivityAt, time.Now()))
 }
 
-// buildEntries builds the selectable list: the tracked sessions (already most-recently-active
-// first from ListLocal, but re-sorted defensively so the picker order never depends on the
-// caller), then "Start new session" ALWAYS last. With NO tracked sessions the list is exactly
+// buildEntries builds the selectable list scoped to pwd: the tracked sessions whose recorded Cwd
+// EQUALS pwd (a verbatim absolute-string compare, no normalisation — the client-side cwd filter,
+// WK-07/RE-01), re-sorted most-recently-active first so the picker order never depends on the
+// caller, then "Start new session" ALWAYS last. With NO surviving sessions the list is exactly
 // ["Exit", "Start new session"] (Exit first so a reflexive Enter closes doing nothing).
-func buildEntries(resp contracts.SessionListResponse) []entry {
-	views := make([]contracts.SessionView, len(resp.Sessions))
-	copy(views, resp.Sessions)
+func buildEntries(resp contracts.SessionListResponse, pwd string) []entry {
+	views := make([]contracts.SessionView, 0, len(resp.Sessions))
+	for _, v := range resp.Sessions {
+		if v.Cwd == pwd {
+			views = append(views, v)
+		}
+	}
 	sort.SliceStable(views, func(i, j int) bool {
 		return views[i].LastActivityAt.After(views[j].LastActivityAt)
 	})
@@ -184,7 +207,7 @@ func activate(d Deps, e entry) int {
 	case actionExit:
 		return 0 // close doing nothing
 	case actionStartnew:
-		op, err := d.Client.Start()
+		op, err := d.Client.Start(d.Pwd)
 		if err != nil {
 			fmt.Fprintln(d.Err, "failed to start session:", err)
 			return 1

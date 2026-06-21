@@ -62,9 +62,9 @@ func NewLauncher(cfg *config.Config, run wexec.Runner) *Launcher {
 // the session manager so it shares one liveness check).
 func (l *Launcher) TmuxAlive(name string) bool { return l.tmuxAlive(name) }
 
-func (l *Launcher) launchTmux(name, sessionID string) error {
+func (l *Launcher) launchTmux(name, sessionID, cwd string) error {
 	env := withHomeOverride(os.Environ(), l.cfg.Home)
-	_, err := l.run.Run(wexec.Spec{Args: BuildClaudeCommand(l.cfg, name, sessionID), Env: env})
+	_, err := l.run.Run(wexec.Spec{Args: BuildClaudeCommand(name, sessionID, cwd), Env: env})
 	return err
 }
 
@@ -85,21 +85,30 @@ func (l *Launcher) sessionSurvived(name string, settle, poll float64) bool {
 	return l.tmuxAlive(name)
 }
 
-// LaunchSession starts (or resumes) the named Claude session in tmux, skipping when it is
-// already alive: resume -> survival-poll -> fresh-fallback -> raise. An empty sessionID
-// launches fresh. A non-resumable id falls back to a fresh launch (D049).
-func (l *Launcher) LaunchSession(name, sessionID string) error {
+// LaunchSession starts (or resumes) the named Claude session in tmux in the resolved absolute
+// cwd (the launch cd target, used verbatim), skipping when it is already alive: resume ->
+// survival-poll -> fresh-fallback -> raise. An empty sessionID launches fresh. A non-resumable id
+// falls back to a fresh launch (D049).
+func (l *Launcher) LaunchSession(name, sessionID, cwd string) error {
 	if l.tmuxAlive(name) {
 		slog.Info("tmux session already running; leaving it", "session", name)
 		return nil
 	}
 
-	if sessionID != "" {
-		slog.Info("launching Claude in tmux", "session", name, "mode", "resume")
-	} else {
-		slog.Info("launching Claude in tmux", "session", name, "mode", "fresh")
+	// V21: seed the per-project trust flags for the CHOSEN launch cwd before launching so a
+	// session in a non-default cwd never stalls at Claude's folder-trust dialog. Best-effort: a
+	// write failure is logged and the launch continues (the default cwd is already seeded by
+	// SeedLauncherConfig at setup time; the trust seed is an unattended-launch convenience).
+	if err := SeedProjectTrust(l.cfg, cwd); err != nil {
+		slog.Warn("failed to seed project trust; launching anyway", "cwd", cwd, "error", err)
 	}
-	if err := l.launchTmux(name, sessionID); err != nil {
+
+	if sessionID != "" {
+		slog.Info("launching Claude in tmux", "session", name, "mode", "resume", "cwd", cwd)
+	} else {
+		slog.Info("launching Claude in tmux", "session", name, "mode", "fresh", "cwd", cwd)
+	}
+	if err := l.launchTmux(name, sessionID, cwd); err != nil {
 		return err
 	}
 	if l.sessionSurvived(name, launchSettleSeconds, launchPollSeconds) {
@@ -110,7 +119,7 @@ func (l *Launcher) LaunchSession(name, sessionID string) error {
 	// dies. Fall back to a fresh session — D049's "resume if possible, else fresh".
 	if sessionID != "" {
 		slog.Warn("resume did not survive; relaunching Claude fresh", "session", name, "id", sessionID)
-		if err := l.launchTmux(name, ""); err != nil {
+		if err := l.launchTmux(name, "", cwd); err != nil {
 			return err
 		}
 		if l.sessionSurvived(name, launchSettleSeconds, launchPollSeconds) {

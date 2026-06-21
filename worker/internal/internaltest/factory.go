@@ -125,6 +125,8 @@ type FakeSessions struct {
 	ClearErr        error
 	StopErr         error
 	StopCalls       []string
+	// StartCwds records the cwd each Start call received (server-side cwd-forwarding tests).
+	StartCwds []string
 }
 
 func (f *FakeSessions) List() contracts.SessionListResponse      { return f.ListReport }
@@ -137,7 +139,8 @@ func (f *FakeSessions) Get(name string) (contracts.SessionView, error) {
 	return f.GetView, nil
 }
 
-func (f *FakeSessions) Start() (contracts.SessionOpResult, error) {
+func (f *FakeSessions) Start(cwd string) (contracts.SessionOpResult, error) {
+	f.StartCwds = append(f.StartCwds, cwd)
 	if f.StartErr != nil {
 		return contracts.SessionOpResult{}, f.StartErr
 	}

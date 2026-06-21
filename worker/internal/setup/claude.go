@@ -140,18 +140,7 @@ func SeedLauncherConfig(cfg *config.Config) error {
 		data["numStartups"] = 1
 	}
 
-	projects, ok := data["projects"].(map[string]any)
-	if !ok {
-		projects = map[string]any{}
-		data["projects"] = projects
-	}
-	project, ok := projects[cfg.LaunchCwd()].(map[string]any)
-	if !ok {
-		project = map[string]any{}
-		projects[cfg.LaunchCwd()] = project
-	}
-	project["hasTrustDialogAccepted"] = true
-	project["hasCompletedProjectOnboarding"] = true
+	seedProjectTrustInto(data, cfg.LaunchCwd())
 
 	mergeMCPServer(data)
 
@@ -159,6 +148,42 @@ func SeedLauncherConfig(cfg *config.Config) error {
 		return err
 	}
 	slog.Info("seeded launcher config for unattended launch", "path", path)
+	return nil
+}
+
+// seedProjectTrustInto folds the per-project trust flags (hasTrustDialogAccepted +
+// hasCompletedProjectOnboarding) for cwd into a decoded ~/.claude.json object, creating the
+// projects map / project entry as needed. Byte-identical per cwd, so the merge is idempotent. It
+// is the single place the trust flags are written, shared by SeedLauncherConfig (the default cwd
+// at setup time) and SeedProjectTrust (a chosen launch cwd at launch time, V21).
+func seedProjectTrustInto(data map[string]any, cwd string) {
+	projects, ok := data["projects"].(map[string]any)
+	if !ok {
+		projects = map[string]any{}
+		data["projects"] = projects
+	}
+	project, ok := projects[cwd].(map[string]any)
+	if !ok {
+		project = map[string]any{}
+		projects[cwd] = project
+	}
+	project["hasTrustDialogAccepted"] = true
+	project["hasCompletedProjectOnboarding"] = true
+}
+
+// SeedProjectTrust merges the per-project trust flags for a chosen absolute launch cwd into
+// ~/.claude.json so a session launched in that cwd never stalls at Claude's folder-trust dialog
+// (V21). It is an idempotent read-modify-write merge mirroring SeedLauncherConfig, preserving
+// every other key (the map[string]any merge-site rule). It is keyed by the cwd the manager passes
+// down so the seam stays entirely in the setup package — the session package never imports setup.
+func SeedProjectTrust(cfg *config.Config, cwd string) error {
+	path := filepath.Join(cfg.Home, ".claude.json")
+	data := readJSONObject(path)
+	seedProjectTrustInto(data, cwd)
+	if err := writeJSONObject(path, data); err != nil {
+		return err
+	}
+	slog.Info("seeded project trust", "cwd", cwd)
 	return nil
 }
 
@@ -198,15 +223,16 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 }
 
 // BuildClaudeCommand builds the tmux command that launches (or resumes) the named Claude
-// session in cwd. The session name is both the tmux session name and the value the inner
-// command exports as $KUBECODER_SESSION_NAME, so each session's hook keys its marker by its
-// own name regardless of the tmux server's global environment.
-func BuildClaudeCommand(cfg *config.Config, name, sessionID string) []string {
+// session in the resolved absolute cwd. The cwd is the launch cd target used VERBATIM (no
+// WorkRoot join — the manager resolved it; D081). The session name is both the tmux session name
+// and the value the inner command exports as $KUBECODER_SESSION_NAME, so each session's hook keys
+// its marker by its own name regardless of the tmux server's global environment.
+func BuildClaudeCommand(name, sessionID, cwd string) []string {
 	claude := "claude --dangerously-skip-permissions"
 	if sessionID != "" {
 		claude = fmt.Sprintf("claude --resume %s --dangerously-skip-permissions", shellQuote(sessionID))
 	}
 	inner := fmt.Sprintf("export %s=%s && cd %s && exec %s",
-		session.EnvVarSessionName, shellQuote(name), shellQuote(cfg.LaunchCwd()), claude)
+		session.EnvVarSessionName, shellQuote(name), shellQuote(cwd), claude)
 	return []string{"tmux", "new-session", "-d", "-s", name, "bash", "-lc", inner}
 }

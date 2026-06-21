@@ -94,10 +94,11 @@ func TestFoldMarkerOverwritesIdAndTimestamp(t *testing.T) { // TS-01-05
 	entry := contracts.SessionEntry{
 		Name:           "claude",
 		SessionId:      "old-id",
-		Cwd:            "proj",
+		Cwd:            "/work/proj",
 		LastActivityAt: old,
 		Status:         contracts.SessionRegistryStatusRunning,
 	}
+	// Marker carries no cwd: the seeded cwd is preserved (only id + timestamp fold here).
 	FoldMarker(&entry, Marker{SessionId: "new-id", LastActivityAt: "2026-06-16T18:40:11Z"})
 
 	if entry.SessionId != "new-id" {
@@ -106,16 +107,42 @@ func TestFoldMarkerOverwritesIdAndTimestamp(t *testing.T) { // TS-01-05
 	if entry.LastActivityAt.Equal(old) {
 		t.Errorf("lastActivityAt not refined from marker")
 	}
-	if entry.Name != "claude" || entry.Cwd != "proj" || entry.Status != contracts.SessionRegistryStatusRunning {
+	if entry.Name != "claude" || entry.Cwd != "/work/proj" || entry.Status != contracts.SessionRegistryStatusRunning {
 		t.Errorf("name/cwd/status changed unexpectedly: %+v", entry)
 	}
 }
 
-func TestFoldMarkerAbsentIsNoOp(t *testing.T) { // TS-01-05 (absent half)
+// TS-02-01 (WK-02): a present marker folds its absolute cwd VERBATIM (a mid-session cd) along with
+// the id + timestamp.
+func TestFoldMarkerFoldsCwd(t *testing.T) {
+	entry := contracts.SessionEntry{Name: "claude", SessionId: "old-id", Cwd: "/work/proj", Status: contracts.SessionRegistryStatusRunning}
+	FoldMarker(&entry, Marker{SessionId: "new-id", Cwd: "/work/proj/sub", LastActivityAt: "2026-06-16T18:40:11Z"})
+	if entry.Cwd != "/work/proj/sub" {
+		t.Errorf("cwd = %q, want /work/proj/sub (folded marker cwd verbatim)", entry.Cwd)
+	}
+	if entry.SessionId != "new-id" {
+		t.Errorf("sessionId = %q, want new-id", entry.SessionId)
+	}
+}
+
+// TS-02-02 (WK-02 guard): a present marker with an EMPTY cwd does NOT clobber the seeded cwd (the
+// id still folds).
+func TestFoldMarkerEmptyCwdKeepsSeed(t *testing.T) {
+	entry := contracts.SessionEntry{Name: "claude", SessionId: "old-id", Cwd: "/work/proj", Status: contracts.SessionRegistryStatusRunning}
+	FoldMarker(&entry, Marker{SessionId: "new-id", Cwd: "", LastActivityAt: "2026-06-16T18:40:11Z"})
+	if entry.Cwd != "/work/proj" {
+		t.Errorf("cwd = %q, want /work/proj (empty marker cwd must not clobber the seed)", entry.Cwd)
+	}
+	if entry.SessionId != "new-id" {
+		t.Errorf("sessionId = %q, want new-id (id still folds)", entry.SessionId)
+	}
+}
+
+func TestFoldMarkerAbsentIsNoOp(t *testing.T) { // TS-02-03 (absent half)
 	old := time.Date(2026, 6, 16, 18, 0, 0, 0, time.UTC)
-	entry := contracts.SessionEntry{Name: "claude", SessionId: "old-id", LastActivityAt: old}
+	entry := contracts.SessionEntry{Name: "claude", SessionId: "old-id", Cwd: "/work/proj", LastActivityAt: old}
 	FoldMarker(&entry, Marker{}) // no marker on disk -> zero Marker
-	if entry.SessionId != "old-id" || !entry.LastActivityAt.Equal(old) {
+	if entry.SessionId != "old-id" || entry.Cwd != "/work/proj" || !entry.LastActivityAt.Equal(old) {
 		t.Errorf("zero marker should be a no-op, got %+v", entry)
 	}
 }

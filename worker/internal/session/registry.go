@@ -63,15 +63,22 @@ func LowestFreeName(state contracts.RuntimeState) string {
 	}
 }
 
-// FoldMarker overwrites the entry's sessionId + lastActivityAt from the per-session-name
-// marker when the marker is present (a non-empty sessionId). The marker's resumedFrom is not
-// folded — SessionEntry has no resumedFrom field. A missing/zero marker is a no-op, leaving
-// the entry's seeded values intact.
+// FoldMarker overwrites the entry's sessionId + lastActivityAt + cwd from the per-session-name
+// marker when the marker is present (a non-empty sessionId). The marker carries the SessionStart
+// hook's authoritative ABSOLUTE cwd, so folding it lets the row track a mid-session cd and
+// self-heal on a registry rebuild (WK-02); the cwd is folded verbatim, never WorkRoot-joined. The
+// marker's resumedFrom is not folded — SessionEntry has no resumedFrom field. A missing/zero
+// marker is a no-op, leaving the entry's seeded values intact.
 func FoldMarker(entry *contracts.SessionEntry, marker Marker) {
 	if marker.SessionId == "" {
 		return
 	}
 	entry.SessionId = marker.SessionId
+	// Fold the marker's cwd only when non-empty: a marker may legitimately carry an empty cwd,
+	// and overwriting a good seeded cwd with "" would lose the recorded launch directory.
+	if marker.Cwd != "" {
+		entry.Cwd = marker.Cwd
+	}
 	if ts, ok := parseMarkerTime(marker.LastActivityAt); ok {
 		entry.LastActivityAt = ts
 	}

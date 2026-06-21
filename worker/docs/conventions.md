@@ -117,7 +117,7 @@ stays summary-absent.
 
 The worker binary doubles as the two VS Code tasks via a subcommand on `os.Args[1]`
 (`dispatch` in `main.go`): `reconnect` → the unified picker, `start-session` → the direct
-start-and-attach; no/unknown subcommand → the serve path. Both modes are HTTP clients of the
+start-and-attach (in the process pwd); no/unknown subcommand → the serve path. Both modes are HTTP clients of the
 localhost sub-path (`internal/localclient`) that then `exec tmux attach` — short-lived
 foreground CLI processes, never part of the worker server's lifecycle, adding **no**
 worker→controller surface (BND-01).
@@ -129,15 +129,22 @@ repaint** (D072); the picker is rebuilt on them and styled like Claude Code's re
 entries, adaptive accent/muted colors), replacing the former hand-rolled raw-mode reader. The
 **picker** rules:
 
-- Entries = the tracked sessions, each a **two-line** entry (a bold title — the session `summary`
-  when present else its name — over a muted ` · `-joined last-activity·cwd metadata line), ordered
+- Entries = the tracked sessions **whose recorded `cwd` equals the picker's own working
+  directory** — the picker is **cwd-scoped** to the directory it is invoked in (a client-side
+  `Cwd == pwd` verbatim absolute-string match, no normalisation; D082), so sessions started in
+  other directories are not offered. Each is a **two-line** entry (a bold title — the session
+  `summary` when present else its name — over a muted ` · `-joined last-activity·cwd metadata
+  line, the `cwd` rendered **relative-under-`/work`** for display only, D087), ordered
   most-recently-active first; **`Start new session` is always the last entry**; the first entry is
-  pre-selected.
+  pre-selected. Both connect modes fail loudly (stderr + exit 1) when `os.Getwd()` fails, since
+  neither can scope or start without a pwd.
 - Arrow keys move the selection; **Enter** activates it (a session → `tmux attach -t =<name>`
-  (exact-match, #39); `Start new session` → `POST /local/sessions` then attach the returned name);
-  **Esc** exits without attaching (exit 0).
-- **No tracked sessions** → the list is exactly `["Exit", "Start new session"]` with `Exit`
-  pre-selected (a reflexive Enter closes doing nothing).
+  (exact-match, #39); `Start new session` → `POST /local/sessions` **carrying the picker's pwd**
+  (an internal localhost request body, not a `kubecoder-contracts` wire type; D082) so the new
+  session launches in that directory, then attach the returned name); **Esc** exits without
+  attaching (exit 0).
+- **No session matching the pwd** → the list is exactly `["Exit", "Start new session"]` with
+  `Exit` pre-selected (a reflexive Enter closes doing nothing).
 - **No TTY** → print the list (name + hint) without attaching and exit non-zero (so the caller
   can `tmux attach` by name itself).
 
@@ -197,8 +204,10 @@ files under `<work_root>/.kubecoder/`, **per-env** under `/work`, **not** in the
   keyed by `$KUBECODER_SESSION_NAME` (the name the worker injects into the tmux session env at
   launch). It is a worker-owned, non-wire shape carrying the hook's authoritative `sessionId`,
   `cwd`, `source`, `resumedFrom`, `lastActivityAt`. The worker **folds** the marker's
-  `sessionId` + `lastActivityAt` into the matching registry entry under its own atomic write;
-  the hook never touches `runtime-state.json`. `ReadMarker`/`ReadRegistry` swallow
+  `sessionId` + `lastActivityAt` + real `cwd` into the matching registry entry under its own
+  atomic write (so the recorded cwd tracks where Claude actually runs — including a mid-session
+  `cd` — and a stale row self-heals on a registry rebuild; D081/WK-02); the hook never touches
+  `runtime-state.json`. `ReadMarker`/`ReadRegistry` swallow
   not-found/parse errors → zero/empty.
 
 `session.Manager` is the single reusable seam over the registry (slice 004's MCP reuses it):

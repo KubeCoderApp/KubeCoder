@@ -39,7 +39,7 @@ func drive(m pickerModel, keys ...string) pickerModel {
 
 // TS-04-01: buildEntries orders [b(newer), a(older), Start new], cursor pre-selected at 0.
 func TestBuildEntriesOrderingAndPreselect(t *testing.T) {
-	entries := buildEntries(twoSessions())
+	entries := buildEntries(twoSessions(), testPwd)
 	if len(entries) != 3 {
 		t.Fatalf("entries = %d, want 3", len(entries))
 	}
@@ -57,7 +57,7 @@ func TestBuildEntriesOrderingAndPreselect(t *testing.T) {
 
 // TS-04-02: empty list -> ["Exit","Start new session"], Exit at index 0 (pre-selected).
 func TestBuildEntriesEmptyExitFirst(t *testing.T) {
-	entries := buildEntries(contracts.SessionListResponse{})
+	entries := buildEntries(contracts.SessionListResponse{}, "")
 	if len(entries) != 2 {
 		t.Fatalf("entries = %d, want 2", len(entries))
 	}
@@ -71,7 +71,7 @@ func TestBuildEntriesEmptyExitFirst(t *testing.T) {
 
 // TS-04-03: Update up clamps at 0; down then enter chooses entry a (index 1).
 func TestUpdateKeymapClampAndChoose(t *testing.T) {
-	entries := buildEntries(twoSessions())
+	entries := buildEntries(twoSessions(), testPwd)
 
 	// up at the top clamps to 0.
 	up := drive(modelWith(entries), "up")
@@ -94,7 +94,7 @@ func TestUpdateKeymapClampAndChoose(t *testing.T) {
 
 // down past the last clamps at len-1 (k/j aliases move too).
 func TestUpdateDownClampAndVimKeys(t *testing.T) {
-	entries := buildEntries(twoSessions()) // 3 entries
+	entries := buildEntries(twoSessions(), testPwd) // 3 entries
 	m := drive(modelWith(entries), "down", "down", "down", "down")
 	if m.cursor != 2 {
 		t.Errorf("cursor = %d, want 2 (clamped at len-1)", m.cursor)
@@ -108,7 +108,7 @@ func TestUpdateDownClampAndVimKeys(t *testing.T) {
 
 // TS-04-07: Esc sets quit, no chosen.
 func TestUpdateEscSetsQuit(t *testing.T) {
-	m := drive(modelWith(buildEntries(twoSessions())), "esc")
+	m := drive(modelWith(buildEntries(twoSessions(), testPwd)), "esc")
 	if !m.quit {
 		t.Errorf("quit = false, want true on Esc")
 	}
@@ -124,8 +124,8 @@ func TestViewSelectedRowStyleAndMetadata(t *testing.T) {
 	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
 	lipgloss.SetColorProfile(termenv.TrueColor)
 
-	entries := buildEntries(twoSessions()) // [b(newer), a(older), Start new]
-	m := modelWith(entries)                // cursor 0 -> b selected
+	entries := buildEntries(twoSessions(), testPwd) // [b(newer), a(older), Start new]
+	m := modelWith(entries)                         // cursor 0 -> b selected
 	out := m.View()
 
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
@@ -148,6 +148,16 @@ func TestViewSelectedRowStyleAndMetadata(t *testing.T) {
 	if !strings.Contains(meta, "1 day ago") || !strings.Contains(meta, "proj") {
 		t.Errorf("metadata line %q must carry humanized last-activity + cwd", meta)
 	}
+	// TS-08-02 (WK-12 render-vs-stored): the stored cwd is /work/proj; the rendered metadata shows
+	// the displayCwd transform ("proj", the literal "/work/" prefix stripped) and does NOT carry
+	// the absolute /work/proj — proving the transform ran, not a relative stored value. The entry's
+	// STORED cwd field stays absolute (display-only; the filter/launch keep the canonical form).
+	if strings.Contains(meta, "/work/proj") {
+		t.Errorf("metadata line %q must NOT carry the absolute /work/proj (displayCwd must strip /work/)", meta)
+	}
+	if entries[0].cwd != testPwd {
+		t.Errorf("stored cwd = %q, want the absolute %q (display is non-destructive)", entries[0].cwd, testPwd)
+	}
 
 	// An unselected row (a, lines[3]) indents under the chevron and carries no chevron rune.
 	unselected := lines[3]
@@ -164,7 +174,7 @@ func TestViewSyntheticSingleLine(t *testing.T) {
 	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
 	lipgloss.SetColorProfile(termenv.TrueColor)
 
-	entries := buildEntries(contracts.SessionListResponse{}) // [Exit, Start new]
+	entries := buildEntries(contracts.SessionListResponse{}, "") // [Exit, Start new]
 	m := modelWith(entries)
 	out := m.View()
 
@@ -188,10 +198,10 @@ func TestViewSyntheticSingleLine(t *testing.T) {
 func TestEntryTitleSummaryOrName(t *testing.T) {
 	summary := "fix the bug"
 	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "claude", Cwd: "proj", LastActivityAt: fixedNow, Summary: &summary},
-		{Name: "claude-2", Cwd: "proj", LastActivityAt: fixedNow.Add(-time.Hour)},
+		{Name: "claude", Cwd: testPwd, LastActivityAt: fixedNow, Summary: &summary},
+		{Name: "claude-2", Cwd: testPwd, LastActivityAt: fixedNow.Add(-time.Hour)},
 	}}
-	entries := buildEntries(resp)
+	entries := buildEntries(resp, testPwd)
 	if got := entries[0].title(); got != summary {
 		t.Errorf("entries[0].title() = %q, want the summary %q", got, summary)
 	}
@@ -206,11 +216,11 @@ func TestViewScrollIndicatorsOnOverflow(t *testing.T) {
 	var views []contracts.SessionView
 	for i := 0; i < 8; i++ {
 		views = append(views, contracts.SessionView{
-			Name: string(rune('a' + i)), Cwd: "proj",
+			Name: string(rune('a' + i)), Cwd: testPwd,
 			LastActivityAt: fixedNow.Add(-time.Duration(i) * time.Hour),
 		})
 	}
-	entries := buildEntries(contracts.SessionListResponse{Sessions: views})
+	entries := buildEntries(contracts.SessionListResponse{Sessions: views}, testPwd)
 	m := modelWith(entries)
 	m.height = 8 // small viewport -> overflow
 
@@ -230,7 +240,7 @@ func TestViewScrollIndicatorsOnOverflow(t *testing.T) {
 // TS-04-12: two View() calls on the same state return independent full frames (the in-place
 // redraw invariant — the model never emits cumulative history).
 func TestViewIndependentFrames(t *testing.T) {
-	m := modelWith(buildEntries(twoSessions()))
+	m := modelWith(buildEntries(twoSessions(), testPwd))
 	first := m.View()
 	second := m.View()
 	if first != second {
@@ -244,7 +254,7 @@ func TestViewIndependentFrames(t *testing.T) {
 // clean finish proves the model integrates with the program runner (the in-place repaint itself
 // is an LV-01 check on a real terminal).
 func TestPickerProgramTeatest(t *testing.T) {
-	m := modelWith(buildEntries(twoSessions())) // [b, a, Start new]
+	m := modelWith(buildEntries(twoSessions(), testPwd)) // [b, a, Start new]
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(80, 24))
 
 	tm.Send(tea.KeyMsg{Type: tea.KeyDown})

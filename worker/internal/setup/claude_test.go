@@ -258,7 +258,7 @@ func TestHookScriptByteEquivalent(t *testing.T) { // TS-07-04
 func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{}) // cwd proj, work_root /work
 
-	fresh := BuildClaudeCommand(cfg, "claude", "")
+	fresh := BuildClaudeCommand("claude", "", cfg.LaunchCwd())
 	if got := fresh[:5]; got[0] != "tmux" || got[1] != "new-session" || got[2] != "-d" || got[3] != "-s" || got[4] != "claude" {
 		t.Errorf("fresh prefix = %v", got)
 	}
@@ -273,13 +273,34 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 		t.Errorf("fresh inner should not resume: %q", innerFresh)
 	}
 
-	resume := BuildClaudeCommand(cfg, "claude-2", "8c1f-abc")
+	resume := BuildClaudeCommand("claude-2", "8c1f-abc", cfg.LaunchCwd())
 	if resume[4] != "claude-2" {
 		t.Errorf("resume tmux name = %q, want claude-2", resume[4])
 	}
 	innerResume := resume[len(resume)-1]
 	if !strings.Contains(innerResume, "claude --resume 8c1f-abc --dangerously-skip-permissions") {
 		t.Errorf("resume inner = %q", innerResume)
+	}
+}
+
+// TS-04-01 (WK-04): BuildClaudeCommand cd's to the given cwd VERBATIM (no WorkRoot join).
+func TestBuildClaudeCommandCdsToCwdVerbatim(t *testing.T) {
+	cmd := BuildClaudeCommand("claude", "", "/work/DesignAssistant")
+	inner := cmd[len(cmd)-1]
+	if !strings.Contains(inner, "cd /work/DesignAssistant") {
+		t.Errorf("inner = %q, want cd /work/DesignAssistant verbatim", inner)
+	}
+}
+
+// TS-04-02 (RE-06): a non-/work cwd cd's verbatim — never /work/home/me.
+func TestBuildClaudeCommandCdsToNonWorkCwd(t *testing.T) {
+	cmd := BuildClaudeCommand("claude", "", "/home/me")
+	inner := cmd[len(cmd)-1]
+	if !strings.Contains(inner, "cd /home/me") {
+		t.Errorf("inner = %q, want cd /home/me verbatim", inner)
+	}
+	if strings.Contains(inner, "/work/home/me") {
+		t.Errorf("inner = %q, must NOT re-root the cwd to /work/home/me", inner)
 	}
 }
 
@@ -293,7 +314,7 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 func TestBuildClaudeCommandExportsSessionName(t *testing.T) { // WK-02
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 
-	cmd := BuildClaudeCommand(cfg, "claude-2", "")
+	cmd := BuildClaudeCommand("claude-2", "", cfg.LaunchCwd())
 	inner := cmd[len(cmd)-1]
 	want := "export " + session.EnvVarSessionName + "=" + shellQuote("claude-2")
 	if !strings.Contains(inner, want) {
@@ -328,7 +349,7 @@ func TestLaunchSessionInjectsName(t *testing.T) { // FM-05 env injection
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: "/tmp/home-xyz"})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{true})
-	if err := l.LaunchSession("claude-2", ""); err != nil {
+	if err := l.LaunchSession("claude-2", "", cfg.LaunchCwd()); err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 1 {
@@ -350,11 +371,67 @@ func TestLaunchSessionInjectsName(t *testing.T) { // FM-05 env injection
 	}
 }
 
+// TS-04-03 (V21): LaunchSession seeds the per-project trust flags for the CHOSEN launch cwd in
+// ~/.claude.json (so a session in a non-default cwd never stalls at the folder-trust dialog).
+func TestLaunchSessionSeedsChosenCwdTrust(t *testing.T) {
+	home := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	run := &captureRunner{}
+	l := launcherWith(cfg, run, []bool{true})
+	if err := l.LaunchSession("claude", "", "/work/DesignAssistant"); err != nil {
+		t.Fatalf("LaunchSession: %v", err)
+	}
+	data := readJSON(t, filepath.Join(home, ".claude.json"))
+	projects, ok := data["projects"].(map[string]any)
+	if !ok {
+		t.Fatalf("projects map missing: %v", data["projects"])
+	}
+	proj, ok := projects["/work/DesignAssistant"].(map[string]any)
+	if !ok {
+		t.Fatalf("chosen-cwd project entry missing: %v", projects)
+	}
+	if proj["hasTrustDialogAccepted"] != true {
+		t.Errorf("hasTrustDialogAccepted = %v, want true (V21)", proj["hasTrustDialogAccepted"])
+	}
+	if proj["hasCompletedProjectOnboarding"] != true {
+		t.Errorf("hasCompletedProjectOnboarding = %v, want true (V21)", proj["hasCompletedProjectOnboarding"])
+	}
+}
+
+// SeedProjectTrust merges the trust flags for a chosen cwd and preserves every other key
+// (idempotent, mirrors SeedLauncherConfig).
+func TestSeedProjectTrustMergesAndPreserves(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"),
+		[]byte(`{"customKey":"keep-me","projects":{"/work/proj":{"hasTrustDialogAccepted":true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	if err := SeedProjectTrust(cfg, "/home/me"); err != nil {
+		t.Fatalf("SeedProjectTrust: %v", err)
+	}
+	data := readJSON(t, filepath.Join(home, ".claude.json"))
+	if data["customKey"] != "keep-me" {
+		t.Errorf("customKey not preserved: %v", data["customKey"])
+	}
+	projects := data["projects"].(map[string]any)
+	if _, ok := projects["/work/proj"].(map[string]any); !ok {
+		t.Errorf("existing project entry not preserved: %v", projects)
+	}
+	proj, ok := projects["/home/me"].(map[string]any)
+	if !ok {
+		t.Fatalf("chosen-cwd project entry missing: %v", projects)
+	}
+	if proj["hasTrustDialogAccepted"] != true || proj["hasCompletedProjectOnboarding"] != true {
+		t.Errorf("trust flags not set for the chosen cwd: %v", proj)
+	}
+}
+
 func TestLaunchSessionResumeSurvives(t *testing.T) { // TS-03-01
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{true})
-	if err := l.LaunchSession("claude", "sess-1"); err != nil {
+	if err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd()); err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 1 {
@@ -369,7 +446,7 @@ func TestLaunchSessionResumeFallsBackToFresh(t *testing.T) { // TS-03-02
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{false, true})
-	if err := l.LaunchSession("claude", "sess-1"); err != nil {
+	if err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd()); err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 2 {
@@ -391,7 +468,7 @@ func TestLaunchSessionFreshFailureRaises(t *testing.T) { // TS-03-06
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{false})
-	err := l.LaunchSession("claude", "")
+	err := l.LaunchSession("claude", "", cfg.LaunchCwd())
 	if err == nil || !strings.Contains(err.Error(), "did not survive") {
 		t.Fatalf("err = %v, want 'did not survive'", err)
 	}
@@ -404,7 +481,7 @@ func TestLaunchSessionResumeAndFreshFailureRaises(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{false, false})
-	err := l.LaunchSession("claude", "sess-1")
+	err := l.LaunchSession("claude", "sess-1", cfg.LaunchCwd())
 	if err == nil || !strings.Contains(err.Error(), "did not survive") {
 		t.Fatalf("err = %v, want 'did not survive'", err)
 	}
@@ -418,7 +495,7 @@ func TestLaunchSessionSkipsWhenAlreadyRunning(t *testing.T) { // TS-03-03
 	run := &captureRunner{}
 	l := NewLauncher(cfg, run)
 	l.tmuxAlive = func(string) bool { return true }
-	if err := l.LaunchSession("claude", ""); err != nil {
+	if err := l.LaunchSession("claude", "", cfg.LaunchCwd()); err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
 	if len(run.calls) != 0 {

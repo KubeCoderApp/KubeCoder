@@ -36,32 +36,25 @@ const summaryMaxLen = 200
 // best-effort: any miss returns nil. No new dependency, no expensive scan — it reads only the one
 // transcript file and walks its records.
 //
-// The registry stores the RELATIVE cwd (e.g. "proj"); Claude is launched from the absolute
-// LaunchCwd (filepath.Join(WorkRoot, cwd) = "/work/proj") and keys its transcript dir off that
-// absolute path (D041). So the summarizer holds workRoot and resolves relative -> absolute
-// before encoding — feeding the relative cwd would point at a non-existent dir and the summary
-// would be nil for every session in a real pod.
+// The registry stores the canonical ABSOLUTE cwd (D081) — the same absolute path Claude launches
+// from and keys its transcript dir off (D041) — so the summarizer encodes the recorded cwd
+// VERBATIM with no WorkRoot resolution.
 type transcriptSummarizer struct {
-	home     string
-	workRoot string
+	home string
 }
 
-// newTranscriptSummarizer builds the production summarizer rooted at the config's Home, holding
-// WorkRoot so it can resolve the registry's relative cwd to the absolute launch cwd Claude keys
-// its transcript dir off (D041).
+// newTranscriptSummarizer builds the production summarizer rooted at the config's Home.
 func newTranscriptSummarizer(cfg *config.Config) *transcriptSummarizer {
-	return &transcriptSummarizer{home: cfg.Home, workRoot: cfg.WorkRoot}
+	return &transcriptSummarizer{home: cfg.Home}
 }
 
-// transcriptPath returns the absolute transcript path for the given sessionId + (relative) cwd
-// under the configured home, following Claude's ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl
-// convention (D041). The encoded segment is keyed off the ABSOLUTE launch cwd
-// (filepath.Join(workRoot, cwd)) — matching the dir Claude actually launches from — NOT the
-// relative cwd the registry stores. It is the SINGLE place the cwd resolution + encoding lives so
-// it stays consistent.
+// transcriptPath returns the absolute transcript path for the given sessionId + absolute cwd under
+// the configured home, following Claude's ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl
+// convention (D041). The recorded cwd is already the absolute launch cwd, so it is encoded
+// VERBATIM (no WorkRoot join — that would double-root e.g. /work + /work/proj -> /work/work/proj).
+// It is the SINGLE place the cwd encoding lives so it stays consistent.
 func (s *transcriptSummarizer) transcriptPath(sessionId, cwd string) string {
-	absCwd := filepath.Join(s.workRoot, cwd)
-	return filepath.Join(s.home, ".claude", "projects", encodeCwd(absCwd), sessionId+".jsonl")
+	return filepath.Join(s.home, ".claude", "projects", encodeCwd(cwd), sessionId+".jsonl")
 }
 
 // encodeCwd mirrors Claude's project-dir encoding of an absolute cwd: every character that is

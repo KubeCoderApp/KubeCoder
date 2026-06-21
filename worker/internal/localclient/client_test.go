@@ -1,6 +1,7 @@
 package localclient_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -33,11 +34,18 @@ func TestClientList(t *testing.T) {
 	}
 }
 
-// TS-08-02: client.Start decodes a SessionOpResult.
+// TS-05-01: client.Start posts {"cwd":"..."} and decodes a SessionOpResult.
 func TestClientStart(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/local/sessions" {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		var req localclient.StartRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		if req.Cwd != "/work/DesignAssistant" {
+			t.Errorf("posted cwd = %q, want /work/DesignAssistant", req.Cwd)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"name":"claude-2","sessionId":"id-2","state":"running"}`))
@@ -45,12 +53,33 @@ func TestClientStart(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	op, err := c.Start()
+	op, err := c.Start("/work/DesignAssistant")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if op.Name != "claude-2" || op.SessionId != "id-2" || op.State != contracts.SessionStateRunning {
 		t.Fatalf("op = %+v, want claude-2/id-2/running", op)
+	}
+}
+
+// TS-05-02: an empty cwd posts {"cwd":""} (the default path) and still decodes the result.
+func TestClientStartEmptyCwd(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req localclient.StartRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		if req.Cwd != "" {
+			t.Errorf("posted cwd = %q, want empty", req.Cwd)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name":"claude","state":"running"}`))
+	}))
+	defer srv.Close()
+
+	c := localclient.NewWithBaseURL(srv.URL)
+	if _, err := c.Start(""); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 }
 
@@ -64,7 +93,7 @@ func TestClientStartError(t *testing.T) {
 	defer srv.Close()
 
 	c := localclient.NewWithBaseURL(srv.URL)
-	if _, err := c.Start(); err == nil {
+	if _, err := c.Start("/work/x"); err == nil {
 		t.Fatal("Start against 500 returned nil error, want non-nil")
 	}
 }

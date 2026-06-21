@@ -22,9 +22,10 @@ const MonitorInterval = 3 * time.Second
 // restore. It is an interface so the manager (package session) never imports package setup
 // (which holds the concrete *setup.Launcher); that keeps the import direction setup -> session.
 type launcher interface {
-	// LaunchSession starts or resumes the named session (empty id => fresh), doing the
+	// LaunchSession starts or resumes the named session (empty id => fresh) in the resolved
+	// absolute cwd (used verbatim as the launch cd target, never WorkRoot-joined), doing the
 	// survival-poll + fresh-fallback dance, and returns an error when it does not survive.
-	LaunchSession(name, sessionID string) error
+	LaunchSession(name, sessionID, cwd string) error
 	// TmuxAlive reports tmux liveness for the named session via the same seam launches use.
 	TmuxAlive(name string) bool
 }
@@ -87,47 +88,72 @@ func findIndex(state contracts.RuntimeState, name string) int {
 	return -1
 }
 
-// freshEntry builds a new running entry seeded with the relative cwd + the wall-clock now.
-func (m *Manager) freshEntry(name string) contracts.SessionEntry {
+// freshEntry builds a new running entry seeded with the resolved absolute cwd + the wall-clock
+// now. The cwd is the one resolveCwd produced for this start so the seeded row matches both the
+// launch target and the TUI's absolute pwd in that directory (seed-form == launch-target, WK-01).
+func (m *Manager) freshEntry(name, cwd string) contracts.SessionEntry {
 	return contracts.SessionEntry{
 		Name:           name,
 		SessionId:      "",
-		Cwd:            m.cfg.Env.Cwd,
+		Cwd:            cwd,
 		LastActivityAt: m.now().UTC(),
 		Status:         contracts.SessionRegistryStatusRunning,
 	}
 }
 
+// resolveCwd is the SINGLE cwd-resolution point (D081): an empty requested cwd defaults to the
+// env's configured launch cwd (cfg.LaunchCwd() — the ONLY place the WorkRoot join is applied, and
+// only to the relative env.cwd default); a non-empty requested cwd is already absolute and is
+// returned VERBATIM (never WorkRoot-joined, so /home/me is not re-rooted to /work/home/me). The
+// one resolved absolute string feeds BOTH the seed (freshEntry) AND the launch target
+// (LaunchSession), so seed-form == match-form == launch-target (RE-03).
+func (m *Manager) resolveCwd(requested string) string {
+	if requested == "" {
+		return m.cfg.LaunchCwd()
+	}
+	return requested
+}
+
 // --- start / stop / clear primitives ---
 
-// Start auto-assigns the lowest-free name, launches a fresh Claude in the env's configured
-// cwd, persists the entry (status running) ONLY after the survival poll passes, then re-reads
-// the per-name marker and folds it before building the result. A launch that does not survive
-// returns an error (surface-③ maps it to 500) with no transient entry persisted.
-func (m *Manager) Start() (contracts.SessionOpResult, error) {
+// Start auto-assigns the lowest-free name, launches a fresh Claude in the resolved cwd (an empty
+// cwd defaults to the env's configured launch cwd, so the surface-③ / bot path is unchanged; a
+// non-empty cwd is the TUI's absolute pwd used verbatim), persists the entry (status running)
+// ONLY after the survival poll passes, then re-reads the per-name marker and folds it before
+// building the result. A launch that does not survive returns an error (surface-③ maps it to 500)
+// with no transient entry persisted.
+func (m *Manager) Start(cwd string) (contracts.SessionOpResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	name := LowestFreeName(m.read())
-	return m.launchAndRecord(name, "")
+	return m.launchAndRecord(name, "", m.resolveCwd(cwd))
 }
 
 // Clear is the single reusable primitive (REQ-23): kill the named tmux session, relaunch
 // Claude fresh under the SAME name in the SAME cwd with a new id, force status running, and
 // re-read+fold the marker before building the result — leaving exactly one fresh session in
-// the slot. An unknown name returns errUnknownSession (surface-③ maps it to 404); a relaunch
-// that does not survive returns an error (mapped to 500).
+// the slot. "The SAME cwd" means the cleared row's RECORDED per-session cwd (which may reflect a
+// mid-session cd folded from the marker — the drift is intended), NOT a reset to env.cwd (V22).
+// An unknown name returns errUnknownSession (surface-③ maps it to 404); a relaunch that does not
+// survive returns an error (mapped to 500).
 func (m *Manager) Clear(name string) (contracts.SessionOpResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if findIndex(m.read(), name) < 0 {
+	state := m.read()
+	idx := findIndex(state, name)
+	if idx < 0 {
 		return contracts.SessionOpResult{}, ErrUnknownSession
 	}
+	// Read the recorded per-session cwd BEFORE relaunch so the fresh session lands in the same
+	// directory (a mid-session cd is preserved). resolveCwd returns it verbatim (it is absolute);
+	// an empty recorded cwd falls back to the env.cwd default rather than launching in "".
+	recorded := state.Sessions[idx].Cwd
 	if err := m.kill(name); err != nil {
 		return contracts.SessionOpResult{}, err
 	}
-	return m.launchAndRecord(name, "")
+	return m.launchAndRecord(name, "", m.resolveCwd(recorded))
 }
 
 // Stop kills the named tmux session and removes its registry entry. It is idempotent: an
@@ -156,10 +182,10 @@ func (m *Manager) Stop(name string) error {
 	return nil
 }
 
-// launchAndRecord launches the named session fresh (empty id => fresh, otherwise resume),
-// persists a running entry ONLY after survival, re-reads+folds the marker, and returns the
-// op result. Caller must hold the mutex.
-func (m *Manager) launchAndRecord(name, sessionID string) (contracts.SessionOpResult, error) {
+// launchAndRecord launches the named session fresh (empty id => fresh, otherwise resume) in the
+// resolved absolute cwd, persists a running entry ONLY after survival (seeded with that same cwd),
+// re-reads+folds the marker, and returns the op result. Caller must hold the mutex.
+func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.SessionOpResult, error) {
 	// A fresh launch (Start or Clear) reuses a name whose per-name marker may still hold a
 	// PRIOR session's id. Remove it before relaunch so the post-survival fold reads either the
 	// NEW hook's marker (new id) or nothing (defined empty id) — never the stale prior id.
@@ -168,19 +194,20 @@ func (m *Manager) launchAndRecord(name, sessionID string) (contracts.SessionOpRe
 			return contracts.SessionOpResult{}, err
 		}
 	}
-	if err := m.launcher.LaunchSession(name, sessionID); err != nil {
+	if err := m.launcher.LaunchSession(name, sessionID, cwd); err != nil {
 		return contracts.SessionOpResult{}, err
 	}
 
-	// Survival proven by LaunchSession; now persist the entry and fold the marker the hook
-	// wrote (defined empty id when the marker has not landed yet).
+	// Survival proven by LaunchSession; now persist the entry seeded with the launch cwd and fold
+	// the marker the hook wrote (defined empty id when the marker has not landed yet; a present
+	// marker also folds its real absolute cwd over the seed).
 	state := m.read()
 	idx := findIndex(state, name)
 	if idx < 0 {
-		state.Sessions = append(state.Sessions, m.freshEntry(name))
+		state.Sessions = append(state.Sessions, m.freshEntry(name, cwd))
 		idx = len(state.Sessions) - 1
 	} else {
-		state.Sessions[idx] = m.freshEntry(name)
+		state.Sessions[idx] = m.freshEntry(name, cwd)
 	}
 	FoldMarker(&state.Sessions[idx], ReadMarker(m.cfg.WorkRoot, name))
 	entry := state.Sessions[idx]
@@ -188,7 +215,7 @@ func (m *Manager) launchAndRecord(name, sessionID string) (contracts.SessionOpRe
 		return contracts.SessionOpResult{}, err
 	}
 
-	slog.Info("session started", "name", name, "sessionId", entry.SessionId)
+	slog.Info("session started", "name", name, "sessionId", entry.SessionId, "cwd", entry.Cwd)
 	return contracts.SessionOpResult{
 		Name:      entry.Name,
 		SessionId: entry.SessionId,
@@ -210,7 +237,10 @@ func (m *Manager) RestoreAll() error {
 	state := m.read()
 	if len(state.Sessions) == 0 {
 		slog.Info("restoring sessions", "count", 1, "mode", "empty-registry")
-		_, err := m.restoreOne(&state, m.freshEntry(TmuxSession))
+		// Seed the boot session with the resolved DEFAULT absolute cwd (/work/<env.cwd>) so a
+		// default-seeded row records its absolute path and matches the TUI's absolute pwd in that
+		// directory (RE-03).
+		_, err := m.restoreOne(&state, m.freshEntry(TmuxSession, m.resolveCwd("")))
 		return err
 	}
 
@@ -239,8 +269,13 @@ func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.Sess
 	if entry.SessionId != "" {
 		mode = "resume"
 	}
-	slog.Info("restoring session", "name", name, "mode", mode)
-	if err := m.launcher.LaunchSession(name, entry.SessionId); err != nil {
+	slog.Info("restoring session", "name", name, "mode", mode, "cwd", entry.Cwd)
+	// Launch in the row's recorded absolute cwd, routed through resolveCwd: an absolute recorded
+	// cwd is returned verbatim (the normal path), while an (unexpected) empty recorded cwd falls
+	// back to the env.cwd default rather than launching in "" — mirroring Clear's guard and keeping
+	// resolveCwd the single resolution point. The row keeps entry.Cwd as recorded; a later marker
+	// fold may update it to a mid-session cd (WK-02).
+	if err := m.launcher.LaunchSession(name, entry.SessionId, m.resolveCwd(entry.Cwd)); err != nil {
 		return contracts.SessionEntry{}, err
 	}
 

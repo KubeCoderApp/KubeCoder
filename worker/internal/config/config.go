@@ -44,7 +44,10 @@ type Config struct {
 	StatusFile string
 }
 
-// LaunchCwd is the absolute working dir Claude launches from (/work/<cwd>).
+// LaunchCwd is the absolute DEFAULT launch cwd for a cwd-less start (/work/<cwd>). It is the
+// session manager's default resolver — the ONE place the relative env.cwd default is joined onto
+// WorkRoot. It is no longer the single fixed launch cwd: a session may launch in any caller-chosen
+// absolute cwd, which is used verbatim and never WorkRoot-joined (D081).
 func (c *Config) LaunchCwd() string {
 	return filepath.Join(c.WorkRoot, c.Env.Cwd)
 }

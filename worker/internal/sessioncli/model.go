@@ -133,7 +133,8 @@ func (m pickerModel) renderEntry(i int) string {
 	}
 	if !e.isSynthetic {
 		b.WriteString("\n")
-		meta := strings.Join([]string{humanize(e.lastActivityAt, m.now), e.cwd}, " · ")
+		// cwd is rendered relative-under-/work (WK-12); the stored cwd keeps the absolute form.
+		meta := strings.Join([]string{humanize(e.lastActivityAt, m.now), displayCwd(e.cwd)}, " · ")
 		b.WriteString(chevronBlank + m.styles.meta.Render(meta))
 	}
 	return b.String()

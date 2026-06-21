@@ -6,6 +6,7 @@
 package localclient
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,13 +22,21 @@ const LocalAddr = "127.0.0.1:44556"
 // BaseURL is the fixed base URL the production binary modes talk to.
 const BaseURL = "http://" + LocalAddr
 
+// StartRequest is the internal localhost POST /local/sessions body: the TUI's pwd. It is a
+// worker-local shape (NOT a kubecoder-contracts wire type, D082) so no contract/drift-gate change
+// is needed. An absent/empty cwd means "default to env.cwd" (the surface-③ path posts none).
+type StartRequest struct {
+	Cwd string `json:"cwd"` // absolute pwd; "" => env.cwd default
+}
+
 // Client is the localhost sub-path surface the binary modes depend on. It is an interface so
 // the sessioncli decision logic fakes it (no real network in tests).
 type Client interface {
 	// List returns the summary-enriched session list (GET /local/sessions).
 	List() (contracts.SessionListResponse, error)
-	// Start starts a fresh session and returns its identity (POST /local/sessions).
-	Start() (contracts.SessionOpResult, error)
+	// Start starts a fresh session in cwd (an empty cwd defaults to env.cwd) and returns its
+	// identity (POST /local/sessions).
+	Start(cwd string) (contracts.SessionOpResult, error)
 }
 
 // HTTPClient is the production Client over net/http against a fixed base URL.
@@ -66,9 +75,13 @@ func (c *HTTPClient) List() (contracts.SessionListResponse, error) {
 	return out, nil
 }
 
-func (c *HTTPClient) Start() (contracts.SessionOpResult, error) {
+func (c *HTTPClient) Start(cwd string) (contracts.SessionOpResult, error) {
 	var out contracts.SessionOpResult
-	resp, err := c.http.Post(c.baseURL+"/local/sessions", "application/json", nil)
+	body, err := json.Marshal(StartRequest{Cwd: cwd})
+	if err != nil {
+		return out, err
+	}
+	resp, err := c.http.Post(c.baseURL+"/local/sessions", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return out, err
 	}

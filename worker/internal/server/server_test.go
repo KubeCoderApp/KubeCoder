@@ -355,7 +355,7 @@ func TestListSessionsEmpty(t *testing.T) { // TS-05-02
 	}
 }
 
-func TestStartSession(t *testing.T) { // TS-05-03
+func TestStartSession(t *testing.T) { // TS-05-03 + TS-06-01 (RE-04: surface-③ start is cwd-less)
 	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{
 		Name: "claude", SessionId: "new-id", State: contracts.SessionStateRunning,
 	}}
@@ -368,6 +368,10 @@ func TestStartSession(t *testing.T) { // TS-05-03
 	decode(t, rec, &op)
 	if op.Name != "claude" || op.SessionId != "new-id" || op.State != contracts.SessionStateRunning {
 		t.Errorf("op = %+v, want claude/new-id/running", op)
+	}
+	// The surface-③ start forwards a cwd-less default ("") — it never carries a per-session cwd.
+	if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "" {
+		t.Errorf("Start cwds = %v, want one empty-cwd default (RE-04)", fake.StartCwds)
 	}
 }
 

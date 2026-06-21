@@ -13,21 +13,23 @@ import (
 )
 
 // fakeClient is a scripted localclient.Client: List/Start return canned values or errors and
-// record whether Start was called.
+// record whether Start was called + the cwd each Start received.
 type fakeClient struct {
 	listResp   contracts.SessionListResponse
 	listErr    error
 	startResp  contracts.SessionOpResult
 	startErr   error
 	startCalls int
+	startCwds  []string
 }
 
 func (f *fakeClient) List() (contracts.SessionListResponse, error) {
 	return f.listResp, f.listErr
 }
 
-func (f *fakeClient) Start() (contracts.SessionOpResult, error) {
+func (f *fakeClient) Start(cwd string) (contracts.SessionOpResult, error) {
 	f.startCalls++
+	f.startCwds = append(f.startCwds, cwd)
 	return f.startResp, f.startErr
 }
 
@@ -83,20 +85,41 @@ func isQuit(cmd tea.Cmd) bool {
 	return ok
 }
 
+// testPwd is the absolute pwd the same-dir twoSessions() fixture is recorded in; baseDeps injects
+// it and every buildEntries(twoSessions()) callsite passes it so both rows survive the pwd filter
+// (the rendering/ordering tests need both rows).
+const testPwd = "/work/proj"
+
+// twoSessions seeds two rows in the SAME absolute dir (/work/proj): "a" (older) and "b" (newer).
+// Both survive a /work/proj pwd filter, so the ordering/preselect/render tests keep their 3-entry
+// [b, a, Start new] list. (The cross-directory filter test uses twoDirSessions().)
 func twoSessions() contracts.SessionListResponse {
 	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	return contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "a", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: older},
-		{Name: "b", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: newer},
+		{Name: "a", State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: older},
+		{Name: "b", State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: newer},
+	}}
+}
+
+// twoDirSessions seeds two rows in DISTINCT absolute dirs (/work/a and /work/b) for the
+// cross-directory filter test (RE-01): a picker scoped to one dir must never offer the other.
+func twoDirSessions() contracts.SessionListResponse {
+	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	return contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "in-a", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: older},
+		{Name: "in-b", State: contracts.SessionStateRunning, Cwd: "/work/b", LastActivityAt: newer},
 	}}
 }
 
 // baseDeps builds Deps with the given client + a scripted picker runner, recording attaches and
-// capturing stdout/stderr.
+// capturing stdout/stderr, scoped to the same-dir twoSessions() pwd (testPwd) so both rows survive
+// the filter.
 func baseDeps(client *fakeClient, attached *[]string, tty bool, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	d := Deps{
+		Pwd:       testPwd,
 		Client:    client,
 		RunPicker: scriptedRunner(keys...),
 		Out:       &out,
@@ -168,7 +191,7 @@ func TestPickerEmptyExitPreselected(t *testing.T) {
 		t.Errorf("Start called %d times, want 0", client.startCalls)
 	}
 	// The pre-selected (cursor 0) row must be Exit.
-	entries := buildEntries(client.listResp)
+	entries := buildEntries(client.listResp, testPwd)
 	if entries[0].label != exitLabel || entries[0].action != actionExit {
 		t.Fatalf("entries[0] = %+v, want the pre-selected %q", entries[0], exitLabel)
 	}
@@ -207,6 +230,7 @@ func TestPickerNoTTYPrints(t *testing.T) {
 	var out, errb bytes.Buffer
 	// RunPicker is set to a runner that fails the test loudly if the no-TTY path ever calls it.
 	d := Deps{
+		Pwd:    testPwd,
 		Client: client,
 		RunPicker: func(tea.Model) (tea.Model, error) {
 			t.Fatal("RunPicker must NOT be called without a TTY")
@@ -297,6 +321,7 @@ func TestStartSessionExecError(t *testing.T) {
 	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-3"}}
 	var out, errb bytes.Buffer
 	d := Deps{
+		Pwd:    testPwd,
 		Client: client,
 		Out:    &out,
 		Err:    &errb,
@@ -320,5 +345,155 @@ func TestAttachArgvExactMatch(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("attachArgv(claude) = %v, want %v", got, want)
 		}
+	}
+}
+
+// --- slice 025: cwd-scoped picker (WK-07/08/11, RE-01/02/06, V-TUI) ---
+
+// TS-07-01 (WK-07/RE-01): the picker scoped to /work/a offers ONLY the /work/a session; the
+// /work/b session is NEVER listed (the cross-directory filter).
+func TestPickerFiltersToPwd(t *testing.T) {
+	client := &fakeClient{listResp: twoDirSessions()}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true, "enter")
+	d.Pwd = "/work/a"
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	// cursor 0 is the only session in /work/a -> attaches in-a; in-b is never reachable.
+	if len(attached) != 1 || attached[0] != "in-a" {
+		t.Fatalf("attached = %v, want [in-a] (only the /work/a session offered)", attached)
+	}
+	// Confirm buildEntries directly: only the in-a row + the synthetic Start-new survive.
+	entries := buildEntries(twoDirSessions(), "/work/a")
+	for _, e := range entries {
+		if e.label == "in-b" || e.target == "in-b" {
+			t.Errorf("buildEntries(/work/a) offered the /work/b session: %+v", e)
+		}
+	}
+	if len(entries) != 2 || entries[0].label != "in-a" || entries[1].label != startNewLabel {
+		t.Errorf("entries = %+v, want [in-a, Start new]", entries)
+	}
+}
+
+// TS-07-02 (RE-02): /work itself is a valid, matchable cwd.
+func TestPickerMatchesWorkRoot(t *testing.T) {
+	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "at-work", State: contracts.SessionStateRunning, Cwd: "/work", LastActivityAt: time.Now()},
+	}}
+	entries := buildEntries(resp, "/work")
+	if len(entries) != 2 || entries[0].label != "at-work" {
+		t.Fatalf("entries = %+v, want the /work session offered (RE-02)", entries)
+	}
+}
+
+// TS-07-03 (RE-06): a /home/me cwd matches verbatim (a cwd outside /work is offered).
+func TestPickerMatchesNonWorkCwd(t *testing.T) {
+	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "at-home", State: contracts.SessionStateRunning, Cwd: "/home/me", LastActivityAt: time.Now()},
+	}}
+	entries := buildEntries(resp, "/home/me")
+	if len(entries) != 2 || entries[0].label != "at-home" {
+		t.Fatalf("entries = %+v, want the /home/me session offered (RE-06)", entries)
+	}
+}
+
+// TS-07-04 (WK-08): "Start new session" starts in the TUI's pwd, then attaches the returned name.
+func TestPickerStartNewPostsPwd(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions(), startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	// entries: [b, a, Start new]; Down, Down lands on the synthetic Start-new row.
+	d, _, _ := baseDeps(client, &attached, true, "down", "down", "enter")
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
+		t.Fatalf("start cwds = %v, want [%q] (start in the TUI's pwd)", client.startCwds, testPwd)
+	}
+	if len(attached) != 1 || attached[0] != "claude-2" {
+		t.Fatalf("attached = %v, want [claude-2]", attached)
+	}
+}
+
+// TS-07-05 (WK-08): the direct start-session mode starts in the TUI's pwd.
+func TestStartSessionPostsPwd(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-3"}}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true)
+	d.Pwd = "/work/DesignAssistant"
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/DesignAssistant" {
+		t.Fatalf("start cwds = %v, want [/work/DesignAssistant]", client.startCwds)
+	}
+}
+
+// TS-07-06 (WK-07/RE-01): the no-TTY fallback applies the SAME pwd filter — only the /work/a
+// session is printed.
+func TestPickerNoTTYFiltersToPwd(t *testing.T) {
+	client := &fakeClient{listResp: twoDirSessions()}
+	var attached []string
+	var out, errb bytes.Buffer
+	d := Deps{
+		Pwd:    "/work/a",
+		Client: client,
+		RunPicker: func(tea.Model) (tea.Model, error) {
+			t.Fatal("RunPicker must NOT be called without a TTY")
+			return nil, nil
+		},
+		Out:    &out,
+		Err:    &errb,
+		Attach: recordAttach(&attached, nil),
+		IsTTY:  func() bool { return false },
+	}
+	if code := Reconnect(d); code == 0 {
+		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
+	}
+	printed := out.String()
+	if !strings.Contains(printed, "in-a") {
+		t.Errorf("no-TTY output %q must list the /work/a session", printed)
+	}
+	if strings.Contains(printed, "in-b") {
+		t.Errorf("no-TTY output %q must NOT list the /work/b session (filtered)", printed)
+	}
+}
+
+// TS-07-07 (V-TUI): an empty pwd (os.Getwd failed) fails loudly in Reconnect — exit 1, a stderr
+// message, and NO localhost start posted.
+func TestReconnectEmptyPwdFailsLoudly(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions()}
+	var attached []string
+	d, _, errb := baseDeps(client, &attached, true, "enter")
+	d.Pwd = ""
+	if code := Reconnect(d); code != 1 {
+		t.Fatalf("exit = %d, want 1 (empty pwd is fatal)", code)
+	}
+	if !strings.Contains(errb.String(), "cannot determine working directory") {
+		t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (never start with an empty cwd)", client.startCalls)
+	}
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none", attached)
+	}
+}
+
+// TS-07-07 (V-TUI): the SAME guard must fire in StartSession — it is NOT protected by Reconnect's
+// guard.
+func TestStartSessionEmptyPwdFailsLoudly(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude"}}
+	var attached []string
+	d, _, errb := baseDeps(client, &attached, true)
+	d.Pwd = ""
+	if code := StartSession(d); code != 1 {
+		t.Fatalf("exit = %d, want 1 (empty pwd is fatal)", code)
+	}
+	if !strings.Contains(errb.String(), "cannot determine working directory") {
+		t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0", client.startCalls)
 	}
 }

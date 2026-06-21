@@ -32,8 +32,8 @@ func seedTwo(t *testing.T, l *fakeLauncher, sum *fakeSummarizer) *Manager {
 	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	state := contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "sess-a", Cwd: "proj", LastActivityAt: older, Status: contracts.SessionRegistryStatusRunning},
-		{Name: "claude-2", SessionId: "sess-b", Cwd: "proj", LastActivityAt: newer, Status: contracts.SessionRegistryStatusWasRunning},
+		{Name: "claude", SessionId: "sess-a", Cwd: "/work/proj", LastActivityAt: older, Status: contracts.SessionRegistryStatusRunning},
+		{Name: "claude-2", SessionId: "sess-b", Cwd: "/work/proj", LastActivityAt: newer, Status: contracts.SessionRegistryStatusWasRunning},
 	}}
 	if err := WriteRegistry(cfg.WorkRoot, state); err != nil {
 		t.Fatal(err)

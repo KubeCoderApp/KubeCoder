@@ -11,24 +11,16 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 )
 
-// testWorkRoot is the absolute work root the test summarizer resolves the relative registry cwd
-// against — matching the worker's /work mount (config.DefaultWorkRoot). Combined with the
-// relative cwd "proj" this yields the absolute launch cwd "/work/proj" Claude keys its transcript
-// dir off (D041).
-const testWorkRoot = "/work"
-
-// testRelCwd / testAbsCwd are the relative cwd the REGISTRY stores and the absolute cwd Claude
-// LAUNCHES from. The summarizer is fed the relative one; it must resolve to the absolute one
-// before encoding the transcript dir.
-const (
-	testRelCwd = "proj"
-	testAbsCwd = testWorkRoot + "/" + testRelCwd // /work/proj
-)
+// testAbsCwd is the canonical ABSOLUTE cwd the registry now stores (D081) — the same absolute
+// path Claude launches from and keys its transcript dir off (D041). The summarizer is fed this
+// value VERBATIM and must encode it with no WorkRoot resolution (V20: no double-join).
+const testAbsCwd = "/work/proj"
 
 // writeTranscriptAt writes a .jsonl transcript for sessionId under the INDEPENDENTLY-derived
 // D041 transcript dir for absCwd (NOT via the summarizer's own transcriptPath), pre-creating the
 // encoded project dir. Deriving the path here — not from the code under test — is what makes the
-// path/cwd assertions NON-tautological: the test fails if the summarizer encodes the wrong cwd.
+// path/cwd assertions NON-tautological: the test fails if the summarizer encodes the wrong cwd
+// (e.g. a re-introduced WorkRoot join would look under encodeCwd("/work/work/proj") and miss).
 func writeTranscriptAt(t *testing.T, home, absCwd, sessionId, body string) string {
 	t.Helper()
 	p := filepath.Join(home, ".claude", "projects", encodeCwd(absCwd), sessionId+".jsonl")
@@ -41,18 +33,19 @@ func writeTranscriptAt(t *testing.T, home, absCwd, sessionId, body string) strin
 	return p
 }
 
-// newTestSummarizer builds a production summarizer over a temp home and the test work root, and
-// returns it alongside the home so tests can place fixtures at the independently-derived path.
+// newTestSummarizer builds a production summarizer over a temp home (NO WorkRoot wiring — the
+// summarizer no longer holds a work root; V20), returning it alongside the home so tests can place
+// fixtures at the independently-derived path.
 func newTestSummarizer(t *testing.T) (*transcriptSummarizer, string) {
 	t.Helper()
 	home := t.TempDir()
-	return newTranscriptSummarizer(&config.Config{Home: home, WorkRoot: testWorkRoot}), home
+	return newTranscriptSummarizer(&config.Config{Home: home}), home
 }
 
 // TS-03-05: no transcript file -> nil, no error, no panic.
 func TestSummarizerNoTranscript(t *testing.T) {
 	s, _ := newTestSummarizer(t)
-	if got := s.Summarize("claude", "sess-1", testRelCwd); got != nil {
+	if got := s.Summarize("claude", "sess-1", testAbsCwd); got != nil {
 		t.Fatalf("Summarize with no transcript = %q, want nil", *got)
 	}
 }
@@ -60,30 +53,46 @@ func TestSummarizerNoTranscript(t *testing.T) {
 // Empty sessionId is a miss (no transcript locatable).
 func TestSummarizerEmptySessionId(t *testing.T) {
 	s, _ := newTestSummarizer(t)
-	if got := s.Summarize("claude", "", testRelCwd); got != nil {
+	if got := s.Summarize("claude", "", testAbsCwd); got != nil {
 		t.Fatalf("Summarize with empty sessionId = %q, want nil", *got)
 	}
 }
 
-// M-01 (regression): given the RELATIVE cwd the registry stores ("proj"), the summarizer must
-// locate the transcript at the ABSOLUTE D041 path (~/.claude/projects/-work-proj/<id>.jsonl) that
-// Claude actually writes — keyed off the absolute LAUNCH cwd. The fixture is written at the
-// independently-derived absolute path; if the summarizer encoded the relative cwd ("proj" ->
-// ~/.claude/projects/proj/...) it would open the wrong (non-existent) dir and return nil, failing
-// this test. This is the non-tautological guard the prior path tests lacked.
-func TestSummarizerResolvesRelativeCwdToAbsoluteTranscriptDir(t *testing.T) {
+// TS-03-01 (V20/RE-05): the registry now stores the canonical ABSOLUTE cwd ("/work/proj"); the
+// summarizer encodes it VERBATIM, with NO WorkRoot resolution. The fixture is written at the
+// independently-derived absolute path (encodeCwd("/work/proj") -> -work-proj); a re-introduced
+// double-join (filepath.Join("/work","/work/proj") = "/work/work/proj") would encode to a
+// different (non-existent) dir and return nil, failing this test. This is the non-tautological
+// guard against the V20 double-join regression.
+func TestSummarizerResolvesAbsoluteCwdVerbatim(t *testing.T) {
 	s, home := newTestSummarizer(t)
 	body := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"resolved via the absolute launch cwd"}]}}
 `
-	// Fixture lives at the ABSOLUTE-cwd transcript dir (what Claude writes); the summarizer is
-	// fed the RELATIVE cwd and must resolve to it.
+	// Fixture lives at the absolute-cwd transcript dir (what Claude writes); the summarizer is fed
+	// the SAME absolute cwd and must encode it once (no join either side).
 	writeTranscriptAt(t, home, testAbsCwd, "sess-1", body)
-	got := s.Summarize("claude", "sess-1", testRelCwd)
+	got := s.Summarize("claude", "sess-1", testAbsCwd)
 	if got == nil {
-		t.Fatal("Summarize fed the relative cwd = nil; want the hint at the absolute D041 transcript dir")
+		t.Fatal("Summarize fed the absolute cwd = nil; want the hint at the absolute D041 transcript dir (no double-join)")
 	}
 	if *got != "resolved via the absolute launch cwd" {
 		t.Fatalf("hint = %q, want the hint from the absolute-cwd transcript", *got)
+	}
+}
+
+// TS-03-02 (V20/RE-06): an absolute cwd OUTSIDE /work ("/home/me") resolves with NO join applied —
+// the summary hint must still resolve for a non-/work session.
+func TestSummarizerResolvesNonWorkAbsoluteCwd(t *testing.T) {
+	s, home := newTestSummarizer(t)
+	body := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hint from /home/me"}]}}
+`
+	writeTranscriptAt(t, home, "/home/me", "sess-1", body)
+	got := s.Summarize("claude", "sess-1", "/home/me")
+	if got == nil {
+		t.Fatal("Summarize fed a non-/work absolute cwd = nil; want the hint (no WorkRoot join)")
+	}
+	if *got != "hint from /home/me" {
+		t.Fatalf("hint = %q, want the hint from the /home/me transcript", *got)
 	}
 }
 
@@ -95,7 +104,7 @@ func TestSummarizerPresent(t *testing.T) {
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"the latest assistant turn"}]}}
 `
 	writeTranscriptAt(t, home, testAbsCwd, "sess-1", body)
-	got := s.Summarize("claude", "sess-1", testRelCwd)
+	got := s.Summarize("claude", "sess-1", testAbsCwd)
 	if got == nil {
 		t.Fatal("Summarize present transcript = nil, want a hint")
 	}
@@ -113,7 +122,7 @@ func TestSummarizerTruncatedTrailingLine(t *testing.T) {
 	body := `{"type":"user","message":{"role":"user","content":"a good earlier turn"}}
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"text","tex`
 	writeTranscriptAt(t, home, testAbsCwd, "sess-1", body)
-	got := s.Summarize("claude", "sess-1", testRelCwd)
+	got := s.Summarize("claude", "sess-1", testAbsCwd)
 	if got == nil {
 		t.Fatal("Summarize with truncated trailing line = nil, want the last good record")
 	}
@@ -126,7 +135,7 @@ func TestSummarizerTruncatedTrailingLine(t *testing.T) {
 func TestSummarizerOnlyTruncatedLine(t *testing.T) {
 	s, home := newTestSummarizer(t)
 	writeTranscriptAt(t, home, testAbsCwd, "sess-1", `{"type":"assistant","message":{"role":"ass`)
-	if got := s.Summarize("claude", "sess-1", testRelCwd); got != nil {
+	if got := s.Summarize("claude", "sess-1", testAbsCwd); got != nil {
 		t.Fatalf("Summarize with only a truncated line = %q, want nil", *got)
 	}
 }
@@ -145,7 +154,7 @@ func TestEncodeCwd(t *testing.T) {
 func TestSummarizerSummaryRecord(t *testing.T) {
 	s, home := newTestSummarizer(t)
 	writeTranscriptAt(t, home, testAbsCwd, "sess-1", `{"type":"summary","summary":"Refactor the auth flow"}`+"\n")
-	got := s.Summarize("claude", "sess-1", testRelCwd)
+	got := s.Summarize("claude", "sess-1", testAbsCwd)
 	if got == nil || *got != "Refactor the auth flow" {
 		t.Fatalf("Summarize = %v, want the summary record", got)
 	}
@@ -162,7 +171,7 @@ func TestSummarizerClipRuneSafe(t *testing.T) {
 	body := `{"type":"assistant","message":{"role":"assistant","content":` +
 		mustJSONString(long) + "}}\n"
 	writeTranscriptAt(t, home, testAbsCwd, "sess-1", body)
-	got := s.Summarize("claude", "sess-1", testRelCwd)
+	got := s.Summarize("claude", "sess-1", testAbsCwd)
 	if got == nil {
 		t.Fatal("Summarize multibyte transcript = nil, want a clipped hint")
 	}

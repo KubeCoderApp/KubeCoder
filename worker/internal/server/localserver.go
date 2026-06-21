@@ -1,9 +1,11 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/problem"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -27,10 +29,15 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, http.StatusOK, rt.Sessions.ListLocal())
 	})
 
-	// POST /local/sessions -> start a fresh session (lowest-free name) and return its identity;
-	// a non-surviving launch is 500 internal (mirrors surface ③ POST /sessions).
-	mux.HandleFunc("POST /local/sessions", func(w http.ResponseWriter, _ *http.Request) {
-		result, err := rt.Sessions.Start()
+	// POST /local/sessions -> start a fresh session (lowest-free name) in the request body's cwd
+	// (the TUI's pwd) and return its identity; a non-surviving launch is 500 internal (mirrors
+	// surface ③ POST /sessions). The body is decoded forgivingly: an empty/absent/malformed body
+	// yields cwd "" (default to env.cwd) — the localhost surface is the TUI's own trusted in-pod
+	// client, so a malformed body is treated as no cwd, never a 4xx (WK-08/WK-09).
+	mux.HandleFunc("POST /local/sessions", func(w http.ResponseWriter, r *http.Request) {
+		var req localclient.StartRequest
+		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves cwd ""
+		result, err := rt.Sessions.Start(req.Cwd)
 		if err != nil {
 			writeInternal(w, "failed to start session")
 			return

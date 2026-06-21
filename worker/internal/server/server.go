@@ -74,7 +74,9 @@ func New(rt *runtime.Runtime) http.Handler {
 	}))
 
 	mux.HandleFunc("POST /sessions", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
-		result, err := rt.Sessions.Start()
+		// Surface-③ start is cwd-less: it defaults to env.cwd (RE-04). The per-session cwd only
+		// arrives on the localhost sub-path (the TUI's pwd).
+		result, err := rt.Sessions.Start("")
 		if err != nil {
 			writeInternal(w, "failed to start session")
 			return

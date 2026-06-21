@@ -31,16 +31,17 @@ type fakeLauncher struct {
 type launchCall struct {
 	name      string
 	sessionID string
+	cwd       string
 }
 
 func newFakeLauncher() *fakeLauncher {
 	return &fakeLauncher{launchErr: map[string]error{}, alive: map[string]bool{}, markerOnLaunch: map[string]Marker{}}
 }
 
-func (f *fakeLauncher) LaunchSession(name, sessionID string) error {
+func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.launches = append(f.launches, launchCall{name, sessionID})
+	f.launches = append(f.launches, launchCall{name, sessionID, cwd})
 	if err := f.launchErr[name]; err != nil {
 		return err
 	}
@@ -105,11 +106,11 @@ func newManager(t *testing.T, l *fakeLauncher) (*Manager, *config.Config, *[]str
 
 // --- start primitive (TS-04-01, TS-06-04/05) ---
 
-func TestStartLowestFreeAndRunning(t *testing.T) { // TS-04-01 + lowest-free
+func TestStartLowestFreeAndRunning(t *testing.T) { // TS-01-01 (WK-01/WK-05/RE-03) + lowest-free
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 
-	res, err := m.Start()
+	res, err := m.Start("")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -127,8 +128,70 @@ func TestStartLowestFreeAndRunning(t *testing.T) { // TS-04-01 + lowest-free
 	if state.Sessions[0].LastActivityAt.IsZero() {
 		t.Errorf("lastActivityAt is the zero instant; want the seeded now")
 	}
-	if state.Sessions[0].Cwd != "proj" {
-		t.Errorf("cwd = %q, want proj (relative)", state.Sessions[0].Cwd)
+	// A cwd-less Start defaults to the env's absolute launch cwd (/work/<cwd>); the seeded row +
+	// the launch target both carry that absolute path (seed-form == launch-target, RE-03).
+	wantCwd := cfg.LaunchCwd()
+	if state.Sessions[0].Cwd != wantCwd {
+		t.Errorf("cwd = %q, want the absolute default %q", state.Sessions[0].Cwd, wantCwd)
+	}
+	calls := l.calls()
+	if len(calls) != 1 || calls[0].cwd != wantCwd {
+		t.Errorf("launch cwd = %+v, want the absolute default %q", calls, wantCwd)
+	}
+}
+
+// TS-01-02 (WK-04/WK-03): Start(absolute) launches in and records that cwd VERBATIM (no join).
+func TestStartChosenCwdVerbatim(t *testing.T) {
+	l := newFakeLauncher()
+	m, cfg, _ := newManager(t, l)
+
+	res, err := m.Start("/work/DesignAssistant")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if res.Name != "claude" {
+		t.Errorf("name = %q, want claude", res.Name)
+	}
+	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/work/DesignAssistant" {
+		t.Errorf("recorded cwd = %q, want /work/DesignAssistant (verbatim)", got)
+	}
+	calls := l.calls()
+	if len(calls) != 1 || calls[0].cwd != "/work/DesignAssistant" {
+		t.Errorf("launch cwd = %+v, want /work/DesignAssistant (no WorkRoot join)", calls)
+	}
+}
+
+// TS-01-03 (RE-06/WK-06): a cwd OUTSIDE /work is recorded + launched verbatim, never re-rooted.
+func TestStartCwdOutsideWorkNotReRooted(t *testing.T) {
+	l := newFakeLauncher()
+	m, cfg, _ := newManager(t, l)
+
+	if _, err := m.Start("/home/me"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/home/me" {
+		t.Errorf("recorded cwd = %q, want /home/me (NOT re-rooted to /work/home/me)", got)
+	}
+	calls := l.calls()
+	if len(calls) != 1 || calls[0].cwd != "/home/me" {
+		t.Errorf("launch cwd = %+v, want /home/me (no WorkRoot join)", calls)
+	}
+}
+
+// TS-01-04 (RE-02): /work itself is a valid cwd — recorded + launched as /work.
+func TestStartCwdIsWorkRoot(t *testing.T) {
+	l := newFakeLauncher()
+	m, cfg, _ := newManager(t, l)
+
+	if _, err := m.Start("/work"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/work" {
+		t.Errorf("recorded cwd = %q, want /work", got)
+	}
+	calls := l.calls()
+	if len(calls) != 1 || calls[0].cwd != "/work" {
+		t.Errorf("launch cwd = %+v, want /work", calls)
 	}
 }
 
@@ -140,7 +203,7 @@ func TestStartFoldsMarkerWhenPresent(t *testing.T) { // TS-06-04
 	// the manager's post-survival fold reads the new session's id back.
 	l.markerOnLaunch["claude"] = Marker{SessionId: "folded-id", LastActivityAt: "2026-06-19T13:00:00Z"}
 
-	res, err := m.Start()
+	res, err := m.Start("")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -156,7 +219,7 @@ func TestStartNoMarkerYieldsDefinedEmptyId(t *testing.T) { // TS-06-05
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 
-	res, err := m.Start()
+	res, err := m.Start("")
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -170,7 +233,7 @@ func TestStartNonSurvivalPersistsNothing(t *testing.T) { // m2: persist only aft
 	l.launchErr["claude"] = fmt.Errorf("did not survive")
 	m, cfg, _ := newManager(t, l)
 
-	if _, err := m.Start(); err == nil {
+	if _, err := m.Start(""); err == nil {
 		t.Fatalf("expected Start to error on non-survival")
 	}
 	if got := ReadRegistry(cfg.WorkRoot).Sessions; len(got) != 0 {
@@ -180,15 +243,18 @@ func TestStartNonSurvivalPersistsNothing(t *testing.T) { // m2: persist only aft
 
 // --- clear primitive (TS-06-01/02/03) ---
 
-func TestClearKillsAndRelaunchesFreshSameSlot(t *testing.T) { // TS-06-01/02
+func TestClearKillsAndRelaunchesFreshSameSlot(t *testing.T) { // TS-01-05 (V22) + TS-06-01/02
 	l := newFakeLauncher()
 	m, cfg, kills := newManager(t, l)
+	// The row is recorded with a NON-DEFAULT absolute cwd (e.g. a folded mid-session cd). Clear
+	// must relaunch in that SAME recorded cwd, NOT reset to env.cwd (V22).
 	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
-		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
+		{Name: "claude", SessionId: "old-id", Cwd: "/work/DesignAssistant", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	// A STALE prior-session marker is on disk; the relaunch's new SessionStart hook writes a
-	// DISTINCT new-id (modeled by the launcher). The fold must yield new-id, proving the worker
-	// removed the stale marker before relaunch and folded only the new session's id.
+	// DISTINCT new-id (modeled by the launcher) carrying no cwd, so the seeded recorded cwd
+	// survives the fold. The fold must yield new-id, proving the worker removed the stale marker
+	// before relaunch and folded only the new session's id.
 	stageMarker(t, cfg.WorkRoot, "claude", Marker{SessionId: "old-id", LastActivityAt: "2026-06-19T13:00:00Z"})
 	l.markerOnLaunch["claude"] = Marker{SessionId: "new-id", LastActivityAt: "2026-06-19T14:00:00Z"}
 
@@ -205,14 +271,18 @@ func TestClearKillsAndRelaunchesFreshSameSlot(t *testing.T) { // TS-06-01/02
 	if res.SessionId != "new-id" {
 		t.Errorf("result sessionId = %q, want new-id (relaunch + folded marker)", res.SessionId)
 	}
-	// Relaunch was fresh (no prior id passed).
+	// Relaunch was fresh (no prior id passed) and targeted the RECORDED cwd (V22 — the launch cd
+	// target equals the recorded cwd, not env.cwd).
 	calls := l.calls()
 	if len(calls) != 1 || calls[0].name != "claude" || calls[0].sessionID != "" {
 		t.Errorf("launch calls = %+v, want one fresh launch under claude", calls)
 	}
+	if calls[0].cwd != "/work/DesignAssistant" {
+		t.Errorf("launch cwd = %q, want /work/DesignAssistant (Clear reuses the recorded cwd, V22)", calls[0].cwd)
+	}
 	state := ReadRegistry(cfg.WorkRoot)
-	if len(state.Sessions) != 1 || state.Sessions[0].SessionId != "new-id" || state.Sessions[0].Cwd != "proj" {
-		t.Errorf("registry = %+v, want one fresh entry in the same slot", state.Sessions)
+	if len(state.Sessions) != 1 || state.Sessions[0].SessionId != "new-id" || state.Sessions[0].Cwd != "/work/DesignAssistant" {
+		t.Errorf("registry = %+v, want one fresh entry keeping the recorded cwd in the same slot (V22)", state.Sessions)
 	}
 }
 
@@ -414,21 +484,55 @@ func TestStopRemovesAndIsIdempotent(t *testing.T) {
 
 // --- restore-all (TS-03-01..06) ---
 
-func TestRestoreEmptyStartsOneFreshClaude(t *testing.T) { // TS-03-05
+func TestRestoreEmptyStartsOneFreshClaude(t *testing.T) { // TS-03-05 + TS-01-06 (RE-03)
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
+	wantCwd := cfg.LaunchCwd()
 	calls := l.calls()
 	if len(calls) != 1 || calls[0].name != "claude" || calls[0].sessionID != "" {
 		t.Errorf("calls = %+v, want one fresh claude", calls)
+	}
+	if calls[0].cwd != wantCwd {
+		t.Errorf("launch cwd = %q, want the absolute default %q", calls[0].cwd, wantCwd)
 	}
 	state := ReadRegistry(cfg.WorkRoot)
 	if len(state.Sessions) != 1 || state.Sessions[0].Name != "claude" ||
 		state.Sessions[0].Status != contracts.SessionRegistryStatusRunning {
 		t.Errorf("registry = %+v, want one running claude", state.Sessions)
+	}
+	// The empty-registry boot session is recorded with the absolute default cwd (RE-03), so the
+	// TUI's absolute pwd in that directory matches the seeded row.
+	if state.Sessions[0].Cwd != wantCwd {
+		t.Errorf("seeded cwd = %q, want the absolute default %q (RE-03)", state.Sessions[0].Cwd, wantCwd)
+	}
+}
+
+// TS-01-07 (WK-02/RE-06): a restored row launches in its recorded absolute cwd, and the marker the
+// hook writes on launch (a mid-session cd) is folded over the seed so the row self-heals.
+func TestRestoreFoldsMarkerCwdSelfHeal(t *testing.T) {
+	l := newFakeLauncher()
+	m, cfg, _ := newManager(t, l)
+	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-1", Cwd: "/home/me", Status: contracts.SessionRegistryStatusWasRunning},
+	}})
+	// On launch the SessionStart hook records a DEEPER cwd (a mid-session cd), folded verbatim.
+	l.markerOnLaunch["claude"] = Marker{SessionId: "sess-1", Cwd: "/home/me/sub", LastActivityAt: "2026-06-19T14:00:00Z"}
+
+	if err := m.RestoreAll(); err != nil {
+		t.Fatalf("RestoreAll: %v", err)
+	}
+	calls := l.calls()
+	// The launch targeted the PRE-FOLD recorded cwd verbatim (no WorkRoot join for a non-/work cwd).
+	if len(calls) != 1 || calls[0].cwd != "/home/me" {
+		t.Fatalf("launch cwd = %+v, want /home/me (recorded value, RE-06)", calls)
+	}
+	// The row self-heals to the marker's mid-session cd.
+	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/home/me/sub" {
+		t.Errorf("recorded cwd = %q, want /home/me/sub (folded marker cwd, WK-02)", got)
 	}
 }
 
@@ -629,7 +733,7 @@ func TestStateMachineRaceFree(t *testing.T) { // TS-04-06 (run under -race)
 		for i := 0; i < 50; i++ {
 			m.List()
 			_ = m.Stop("claude-2")
-			_, _ = m.Start()
+			_, _ = m.Start("")
 		}
 	}()
 	// SIGTERM-style flip.

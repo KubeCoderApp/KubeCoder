@@ -3,6 +3,7 @@ package server_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,17 @@ func TestLocalListEmpty(t *testing.T) {
 	}
 }
 
-// TS-01-03: POST /local/sessions -> 200 + SessionOpResult, no token.
+// doBody issues a request with a JSON body string (the localhost POST carries a StartRequest).
+func doBody(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// TS-01-03: POST /local/sessions -> 200 + SessionOpResult, no token. An empty body forwards the
+// default cwd "".
 func TestLocalStart(t *testing.T) {
 	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{
 		Name: "claude", SessionId: "new-id", State: contracts.SessionStateRunning,
@@ -85,6 +96,33 @@ func TestLocalStart(t *testing.T) {
 	decode(t, rec, &op)
 	if op.Name != "claude" || op.SessionId != "new-id" || op.State != contracts.SessionStateRunning {
 		t.Errorf("op = %+v, want claude/new-id/running", op)
+	}
+	if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "" {
+		t.Errorf("Start cwds = %v, want one empty-cwd default", fake.StartCwds)
+	}
+}
+
+// TS-05-03 (WK-08/RE-06): a {cwd} body forwards that cwd verbatim to Start.
+func TestLocalStartForwardsCwd(t *testing.T) {
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning}}
+	rec := doBody(t, localHandler(fake), "POST", "/local/sessions", `{"cwd":"/home/me"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "/home/me" {
+		t.Errorf("Start cwds = %v, want [/home/me]", fake.StartCwds)
+	}
+}
+
+// TS-05-04 (WK-09): a malformed body is forgiven — Start receives "" (default), no 4xx.
+func TestLocalStartMalformedBodyDefaults(t *testing.T) {
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning}}
+	rec := doBody(t, localHandler(fake), "POST", "/local/sessions", `{not json`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (forgiving decode, no 4xx)", rec.Code)
+	}
+	if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "" {
+		t.Errorf("Start cwds = %v, want one empty-cwd default", fake.StartCwds)
 	}
 }
 

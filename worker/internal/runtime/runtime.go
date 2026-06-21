@@ -56,7 +56,7 @@ type Sessions interface {
 	List() contracts.SessionListResponse
 	ListLocal() contracts.SessionListResponse
 	Get(name string) (contracts.SessionView, error)
-	Start() (contracts.SessionOpResult, error)
+	Start(cwd string) (contracts.SessionOpResult, error)
 	Stop(name string) error
 	Clear(name string) (contracts.SessionOpResult, error)
 	RestoreAll() error
