@@ -362,6 +362,18 @@ def test_delete_tears_down_everything_and_emits_deleted(tmp_path: Path) -> None:
     assert deleted_events and deleted_events[0].data.repo == REPO
 
 
+def test_delete_emits_deleting_before_deleted(tmp_path: Path) -> None:
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    _running(h, env.env_id)  # running first so the delete is a real transition the reconciler emits
+
+    h.service.delete(env.env_id)
+
+    types = h.types()
+    assert EventType.deleting in types and EventType.deleted in types
+    assert types.index(EventType.deleting) < types.index(EventType.deleted)
+
+
 def test_delete_unknown_env_is_404(tmp_path: Path) -> None:
     h = _harness(tmp_path)
     with pytest.raises(ProblemException) as exc:

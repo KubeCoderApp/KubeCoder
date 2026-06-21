@@ -78,11 +78,12 @@ def test_start_reaching_ready_emits_started(
     rec, cache, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "e-2", "pvginkel/DA", op=EnvOp.start)
 
-    rec.reconcile("e-2")  # starting → no event
+    rec.reconcile("e-2")  # starting → starting event
     cache.set_pod("e-2", _ready_pod())
     rec.reconcile("e-2")  # started
 
-    assert [e.type for e in emitter.events] == [EventType.started]
+    assert [e.type for e in emitter.events] == [EventType.starting, EventType.started]
+    assert emitter.events[0].data.status == EnvStatus.starting
 
 
 def test_stop_emits_stopped_when_pod_goes(
@@ -94,11 +95,28 @@ def test_stop_emits_stopped_when_pod_goes(
     rec.baseline()  # running, no emit
 
     metadata_store.set_op("e-3", EnvOp.stop)
-    rec.reconcile("e-3")  # stopping (pod still present) → no event
+    rec.reconcile("e-3")  # stopping (pod still present) → stopping event
     cache.set_pod("e-3", None)
     rec.reconcile("e-3")  # stopped
 
-    assert [e.type for e in emitter.events] == [EventType.stopped]
+    assert [e.type for e in emitter.events] == [EventType.stopping, EventType.stopped]
+    assert emitter.events[0].data.status == EnvStatus.stopping
+
+
+def test_delete_emits_one_deleting_on_entry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    rec, cache, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "e-d", "pvginkel/DA", op=EnvOp.create)
+    cache.set_pod("e-d", _ready_pod())
+    rec.baseline()  # running, no emit
+
+    metadata_store.set_op("e-d", EnvOp.delete)
+    rec.reconcile("e-d")  # deleting (pod still present) → one deleting event
+    rec.reconcile("e-d")  # unchanged deleting → no re-emit (CT-04)
+
+    assert [e.type for e in emitter.events] == [EventType.deleting]
+    assert emitter.events[0].data.status == EnvStatus.deleting
 
 
 def test_recorded_error_emits_error(
@@ -435,3 +453,36 @@ def test_disabled_emitter_is_noop() -> None:
     emitter = EventEmitter([], None)
     assert emitter.enabled is False
     emitter.emit(_envelope())  # no URLs → silently dropped, no thread needed
+
+
+def test_deliver_keeps_unset_optional_as_null_key(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A stopped env (op=stop, no pod) has pod=None — under the old exclude_none the "pod" key
+    # would have been dropped; it must now be present-but-null, matching the REST surface.
+    from kubecoder_controller.store import EnvironmentStore
+
+    cache = LiveCache()
+    store = EnvironmentStore(config, settings, metadata_store, cache)
+    write_env(metadata_store, "e-null", "pvginkel/DA", op=EnvOp.stop)
+    env = store.get("e-null")
+    assert env is not None and env.pod is None
+
+    envelope = EventEnvelope(
+        id="evt-null",
+        type=EventType.stopped,
+        time=datetime.now(UTC),
+        env_id="e-null",
+        data=env,
+    )
+
+    bodies: list[str] = []
+
+    def send(_url: str, body: str, _headers: dict[str, str]) -> int:
+        bodies.append(body)
+        return 200
+
+    emitter = EventEmitter(["http://a/cb"], None, send=send, sleep=lambda _s: None)
+    emitter.deliver(envelope)
+
+    assert '"pod":null' in bodies[0]

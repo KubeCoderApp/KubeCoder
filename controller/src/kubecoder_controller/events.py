@@ -106,7 +106,7 @@ class EventEmitter:
 
     def deliver(self, envelope: EventEnvelope) -> None:
         """Deliver one envelope to every callback URL, retrying each independently."""
-        body = envelope.model_dump_json(by_alias=True, exclude_none=True)
+        body = envelope.model_dump_json(by_alias=True)
         headers = {"Content-Type": "application/json"}
         if self._secret:
             headers["Authorization"] = f"Bearer {self._secret}"
@@ -204,9 +204,7 @@ class EventReconciler:
             prev = self._last.get(env_id)
             if env.status != prev:
                 self._last[env_id] = env.status
-                event_type = self._event_for(env_id, env.status)
-                if event_type is not None:
-                    transition_event = self._envelope(event_type, env)
+                transition_event = self._envelope(self._event_for(env_id, env.status), env)
 
         if restart_event is not None:
             logger.info(
@@ -247,7 +245,7 @@ class EventReconciler:
             )
         )
 
-    def _event_for(self, env_id: str, status: EnvStatus) -> EventType | None:
+    def _event_for(self, env_id: str, status: EnvStatus) -> EventType:
         if status == EnvStatus.running:
             meta = self._meta.read(env_id)
             # a resume reaching ready is `started`; a first build reaching ready is `ready`
@@ -258,7 +256,13 @@ class EventReconciler:
             return EventType.error
         if status == EnvStatus.provisioning:
             return EventType.provisioning  # optional/best-effort (the bot already saw the 202)
-        return None  # starting / stopping / deleting carry no event
+        if status == EnvStatus.stopping:
+            return EventType.stopping
+        if status == EnvStatus.starting:
+            return EventType.starting
+        if status == EnvStatus.deleting:
+            return EventType.deleting
+        raise ValueError(f"no event mapping for status {status!r}")
 
     @staticmethod
     def _envelope(event_type: EventType, env: Environment) -> EventEnvelope:
