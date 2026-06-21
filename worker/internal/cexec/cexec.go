@@ -23,6 +23,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -147,6 +148,23 @@ func Run(d Deps, argv []string) int {
 	stdin := selectStdin(d, plan)
 	execErr := d.Exec(ctx, plan, stdin, d.Out, d.Err)
 	return mapExit(d, execErr)
+}
+
+// watchTerminatingSignal is the pure signal→cleanup POLICY for an interactive raw-mode session
+// (the testable half of the V15/A7 signal guard — A6 keeps the real os/signal + term.Restore +
+// os.Exit wiring in seams.go). It blocks until EITHER the session ends normally (done closes —
+// the normal/error return path the deferred restore already covers) OR a terminating signal
+// arrives. On a signal it runs cleanup (restore the local terminal + cancel the exec stream) and
+// then exit(sig); on done first it returns having done NEITHER. It services at most one event, so
+// cleanup/exit fire at most once.
+func watchTerminatingSignal(sigCh <-chan os.Signal, done <-chan struct{}, cleanup func(), exit func(os.Signal)) {
+	select {
+	case <-done:
+		return
+	case sig := <-sigCh:
+		cleanup()
+		exit(sig)
+	}
 }
 
 // buildPlan assembles the ExecPlan from a parsed Invocation + resolved discovery: it decides the

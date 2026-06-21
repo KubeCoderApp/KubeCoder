@@ -5,9 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -610,6 +613,88 @@ func TestPlanDiscoveryFields(t *testing.T) {
 	want := []string{"bash", "-lc", "cd '/work/proj' && ls"}
 	if !reflect.DeepEqual(rec.plan.Command, want) {
 		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
+	}
+}
+
+// --- V15/A7: the signal→cleanup policy (hermetic — no real signal, terminal, or os.Exit) ---
+
+// On a terminating signal the watcher runs cleanup EXACTLY ONCE (restore + cancel both invoked)
+// and then the injected exit with that same signal. This is the testable half of the seam's
+// signal guard; the real os/signal wiring + term.Restore + os.Exit stay LV-only in seams.go (A6).
+func TestWatchTerminatingSignalCleansUpThenExits(t *testing.T) {
+	sigCh := make(chan os.Signal, 1)
+	done := make(chan struct{})
+
+	var cleanupCalls int
+	var exitCalls int
+	var exitSig os.Signal
+	cleanup := func() { cleanupCalls++ }
+	exit := func(s os.Signal) { exitCalls++; exitSig = s }
+
+	sigCh <- syscall.SIGTERM
+	watchTerminatingSignal(sigCh, done, cleanup, exit)
+
+	if cleanupCalls != 1 {
+		t.Errorf("cleanup called %d times, want exactly 1 (restore + cancel) on the signal path", cleanupCalls)
+	}
+	if exitCalls != 1 {
+		t.Errorf("exit called %d times, want exactly 1 after cleanup", exitCalls)
+	}
+	if exitSig != syscall.SIGTERM {
+		t.Errorf("exit signal = %v, want SIGTERM (the received signal passes through)", exitSig)
+	}
+}
+
+// The restore (terminal) and cancel (exec stream ctx) BOTH run before exit on the signal path —
+// proven through a sync.Once-guarded cleanup matching the seam's wiring: a second signal cannot
+// double-restore/double-cancel, and exit observes both already done.
+func TestWatchTerminatingSignalRestoresAndCancelsOnce(t *testing.T) {
+	sigCh := make(chan os.Signal, 1)
+	done := make(chan struct{})
+
+	var restored, cancelled, exited int
+	var once sync.Once
+	cleanup := func() { once.Do(func() { restored++; cancelled++ }) }
+	exit := func(os.Signal) {
+		// Both effects must already have run before exit.
+		if restored != 1 || cancelled != 1 {
+			t.Errorf("at exit: restored=%d cancelled=%d, want both exactly 1", restored, cancelled)
+		}
+		exited++
+	}
+
+	sigCh <- syscall.SIGINT
+	watchTerminatingSignal(sigCh, done, cleanup, exit)
+
+	// Re-running the once-guarded cleanup (as the deferred return-path would) must NOT double-fire.
+	cleanup()
+	if restored != 1 || cancelled != 1 {
+		t.Errorf("after a redundant cleanup: restored=%d cancelled=%d, want both still 1 (idempotent)", restored, cancelled)
+	}
+	if exited != 1 {
+		t.Errorf("exit called %d times, want exactly 1", exited)
+	}
+}
+
+// When the session ends normally FIRST (done closes before any signal), the watcher returns
+// without invoking cleanup or exit — the normal/error return path's deferred restore+cancel owns
+// teardown, and the guard must not double-restore or call os.Exit.
+func TestWatchTerminatingSignalDonePathSkipsCleanup(t *testing.T) {
+	sigCh := make(chan os.Signal, 1)
+	done := make(chan struct{})
+
+	var cleanupCalls, exitCalls int
+	cleanup := func() { cleanupCalls++ }
+	exit := func(os.Signal) { exitCalls++ }
+
+	close(done)
+	watchTerminatingSignal(sigCh, done, cleanup, exit)
+
+	if cleanupCalls != 0 {
+		t.Errorf("cleanup called %d times on the done-first path, want 0", cleanupCalls)
+	}
+	if exitCalls != 0 {
+		t.Errorf("exit called %d times on the done-first path, want 0", exitCalls)
 	}
 }
 

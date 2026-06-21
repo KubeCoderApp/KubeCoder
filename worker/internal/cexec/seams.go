@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/term"
@@ -143,24 +144,71 @@ func attachExec(ctx context.Context, plan ExecPlan, stdin io.Reader, stdout, std
 		opts.Stderr = nil
 	}
 
+	// The cancelable child ctx is FUNCTION-scoped (not block-scoped) so BOTH the SIGWINCH size
+	// queue (newSizeQueue) and the stream attach (StreamWithContext) below consume the SAME
+	// cancelable context that the signal-path cleanup's cancel() cancels — that is what delivers
+	// AC-2 (a local terminating signal cancels the running exec stream before os.Exit). The
+	// deferred cancel() also fires on every normal/error RETURN, so the SIGWINCH watcher and the
+	// signal-watcher goroutines tear down and nothing leaks.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	// V15 local raw mode: for an interactive PTY session put the LOCAL controlling terminal into
 	// raw mode and RESTORE on ALL exit paths. The Restore defer is registered ONLY after a
 	// successful MakeRaw — a failed MakeRaw captured no prior state, so it registers no restore and
 	// proceeds without raw (fidelity degraded, not fatal). There is no bare os.Exit between MakeRaw
-	// and the deferred restore; the exit code returns to main, which calls os.Exit AFTER the
-	// deferred restore has run.
+	// and the deferred restore on the normal/error RETURN paths; the exit code returns to main,
+	// which calls os.Exit AFTER the deferred restore has run.
+	//
+	// The deferred restore + the deferred ctx-cancel above cover only RETURNS. Go runs no defers
+	// when an unhandled signal kills the process, so a SIGINT/SIGTERM/SIGHUP arriving mid-session
+	// would otherwise leave the terminal raw and the stream uncancelled. The signal guard below
+	// closes that gap for interactive raw-mode sessions: on the first such signal it restores the
+	// terminal, cancels the exec stream (via the function-scoped cancel above), and exits 128+N —
+	// the same restore-on-signal behaviour `kubectl exec -it` provides (A7 stays LOCAL: the signal
+	// is NOT forwarded to the remote process). A sync.Once makes the signal-path and the
+	// deferred-return-path cleanups idempotent. The guard is scoped to plan.TTY only —
+	// non-TTY/batch invocations keep default signal semantics.
 	if plan.TTY {
 		fd := int(os.Stdin.Fd())
 		oldState, rawErr := term.MakeRaw(fd)
 		if rawErr != nil {
 			fmt.Fprintln(stderr, "cexec: could not set raw mode (terminal fidelity degraded):", rawErr)
 		} else {
-			defer func() { _ = term.Restore(fd, oldState) }()
+			restore := func() { _ = term.Restore(fd, oldState) }
+			defer restore()
+
+			var once sync.Once
+			cleanup := func() { once.Do(func() { restore(); cancel() }) }
+
+			sigCh := make(chan os.Signal, 1)
+			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+			go func() {
+				<-ctx.Done()
+				signal.Stop(sigCh)
+			}()
+			go watchTerminatingSignal(sigCh, ctx.Done(), cleanup, func(sig os.Signal) {
+				os.Exit(signalExitCode(sig))
+			})
 		}
+
 		opts.TerminalSizeQueue = newSizeQueue(ctx)
 	}
 
 	return exec.StreamWithContext(ctx, opts)
+}
+
+// signalExitCode maps a terminating signal to the conventional 128+N shell exit code (the code a
+// POSIX shell reports for a command killed by signal N). cexec uses os.Exit(128+N) on the
+// signal-induced path rather than re-raising the default handler so the deterministic mapping (and
+// the guaranteed prior terminal-restore + ctx-cancel) hold without rearming a now-restored terminal
+// to a fatal default handler. A non-syscall.Signal (never produced by signal.Notify here) falls
+// back to the bare 128 base.
+func signalExitCode(sig os.Signal) int {
+	if s, ok := sig.(syscall.Signal); ok {
+		return 128 + int(s)
+	}
+	return 128
 }
 
 // newFallbackExecutor builds the WebSocket-preferred / SPDY-fallback executor (A5/§6): WebSocket
