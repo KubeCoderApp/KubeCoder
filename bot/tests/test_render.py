@@ -114,7 +114,7 @@ def test_l4_port_renders_as_non_link_text(port_type: PortType) -> None:  # BT-01
         ports=[Port(name="db", port=7000, type=port_type, url=None)],
     )
     msg = render.env_detail(env)
-    assert ":7000" in msg.text
+    assert "<code>:7000</code>" in msg.text
     assert "<a href" not in msg.text
 
 
