@@ -189,6 +189,71 @@ def test_event_data_union_picks_environment_on_restarted() -> None:
     assert parsed.data.pod.restart.exit_code == 137
 
 
+@pytest.mark.parametrize(
+    ("event_type", "status"),
+    [
+        (EventType.stopping, EnvStatus.stopping),
+        (EventType.starting, EnvStatus.starting),
+        (EventType.deleting, EnvStatus.deleting),
+    ],
+)
+def test_event_data_union_picks_environment_for_transient(
+    event_type: EventType, status: EnvStatus
+) -> None:
+    # CN-01: each transient event type validates through the data union with a full
+    # Environment whose status is the matching transient EnvStatus.
+    env = _sample_environment()
+    env.status = status
+    ev = EventEnvelope(
+        id="tr4n",
+        type=event_type,
+        time=datetime(2026, 6, 21, 9, 0, 0, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    parsed = EventEnvelope.model_validate(ev.model_dump(by_alias=True))
+    assert parsed.type is event_type
+    assert isinstance(parsed.data, Environment)
+    assert parsed.data.status is status
+    assert parsed.data.env_id == env.env_id
+
+
+def test_transient_event_type_values() -> None:
+    # CN-01: the new event types carry the expected wire values.
+    assert EventType.stopping.value == "environment.stopping"
+    assert EventType.starting.value == "environment.starting"
+    assert EventType.deleting.value == "environment.deleting"
+
+
+def test_event_environment_serialises_present_but_null() -> None:
+    # CN-02: an EventEnvelope carrying an Environment with unset optionals keeps those
+    # optionals as present `null` keys — never dropped — matching the codebase-wide
+    # present-but-null convention (slice 007 CN-01, D083). pod is present here so the
+    # nested pod.restart null key can be asserted too.
+    env = _sample_environment()
+    env.ref = None  # exercise an unset top-level optional
+    env.pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=0)
+    ev = EventEnvelope(
+        id="nul1",
+        type=EventType.starting,
+        time=datetime(2026, 6, 21, 9, 0, 0, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    wire = ev.model_dump(by_alias=True)
+    data = wire["data"]
+    # top-level optionals: present keys, null values (not dropped)
+    for key in ("ref", "statusReason", "lastError", "setup"):
+        assert key in data, f"{key} key dropped"
+    assert data["ref"] is None
+    assert data["statusReason"] is None
+    assert data["lastError"] is None
+    assert data["setup"] is None
+    # nested: pod present, pod.restart present-but-null on a clean pod
+    assert "restart" in data["pod"]
+    assert data["pod"]["restart"] is None
+
+
 def test_manifest_parses_mixed_service_forms() -> None:
     raw = {
         "profile": "claude-dev",

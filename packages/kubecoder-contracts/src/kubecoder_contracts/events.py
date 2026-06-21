@@ -17,6 +17,9 @@ from .environment import Environment
 
 class EventType(StrEnum):
     provisioning = "environment.provisioning"
+    stopping = "environment.stopping"
+    starting = "environment.starting"
+    deleting = "environment.deleting"
     ready = "environment.ready"
     started = "environment.started"
     stopped = "environment.stopped"
