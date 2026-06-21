@@ -265,6 +265,12 @@ type WorkerEnvConfig struct {
 	// Github corresponds to the JSON schema field "github".
 	Github WorkerGithub `json:"github"`
 
+	// KubeDevWrite corresponds to the JSON schema field "kubeDevWrite".
+	KubeDevWrite bool `json:"kubeDevWrite,omitempty"`
+
+	// KubePrdWrite corresponds to the JSON schema field "kubePrdWrite".
+	KubePrdWrite bool `json:"kubePrdWrite,omitempty"`
+
 	// Packages corresponds to the JSON schema field "packages".
 	Packages []string `json:"packages,omitempty"`
 

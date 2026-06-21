@@ -469,6 +469,16 @@
         "github": {
           "$ref": "#/$defs/WorkerGithub"
         },
+        "kubeDevWrite": {
+          "default": false,
+          "title": "Kubedevwrite",
+          "type": "boolean"
+        },
+        "kubePrdWrite": {
+          "default": false,
+          "title": "Kubeprdwrite",
+          "type": "boolean"
+        },
         "packages": {
           "items": {
             "type": "string"

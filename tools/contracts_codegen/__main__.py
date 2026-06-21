@@ -160,6 +160,8 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         preamble=WorkerPreamble(facts=["repo is a monorepo", "python 3.13"]),
         packages=["openjdk-8-jdk", "jq"],
         setup=["uv sync", "pnpm install"],
+        kube_dev_write=True,
+        kube_prd_write=True,
         control_port=44555,
     ),
     # NON-ZERO everywhere: a non-`running`, non-empty enum slug (`succeeded`/`failed`) on each
