@@ -39,6 +39,11 @@ class ServiceSelector(ManifestBase):
 
 class ManifestCapabilities(ManifestBase):
     github: GithubLevel = GithubLevel.none
+    # Tri-state per-cluster write opt-ins (D085): None = absent = inherit the controller
+    # global default; explicit True/False forces the grant. ManifestBase has no alias
+    # generator, so the camelCase authoring keys are set explicitly.
+    kube_dev_write: bool | None = Field(default=None, alias="kubeDevWrite")
+    kube_prd_write: bool | None = Field(default=None, alias="kubePrdWrite")
 
 
 class ManifestCodeTunnel(ManifestBase):

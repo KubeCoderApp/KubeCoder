@@ -43,4 +43,9 @@ class WorkerEnvConfig(CamelModel):
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)
+    # Present-flags (D085): whether each elevated write kubeconfig is projected for this env
+    # (~/.kube/config-dev-write, ~/.kube/config-prd-write). The worker uses them only to
+    # decide whether to list each write file in CLAUDE.md (declarative, no fetch — D003).
+    kube_dev_write: bool = False
+    kube_prd_write: bool = False
     control_port: int = 44555

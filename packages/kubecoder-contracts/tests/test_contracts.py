@@ -22,14 +22,18 @@ from kubecoder_contracts import (
     EnvStatus,
     EventEnvelope,
     EventType,
+    ExposedPort,
     GithubCapability,
     GithubLevel,
     Manifest,
+    ManifestPort,
     ManifestTool,
     McpToolDefinition,
     NotificationKind,
     PodInfo,
     PodRestart,
+    Port,
+    PortType,
     ProblemType,
     RepoSyncOutcome,
     RepoSyncResult,
@@ -500,6 +504,44 @@ def test_manifest_tools_default_empty() -> None:
     assert manifest.tools == []
 
 
+def test_manifest_kube_write_capabilities_true() -> None:
+    # CN-01: each per-cluster write opt-in parses to True when authored as true.
+    manifest = Manifest.model_validate(
+        {"capabilities": {"kubeDevWrite": True, "kubePrdWrite": True}}
+    )
+    assert manifest.capabilities.kube_dev_write is True
+    assert manifest.capabilities.kube_prd_write is True
+    wire = manifest.model_dump(by_alias=True)
+    assert wire["capabilities"]["kubeDevWrite"] is True
+    assert wire["capabilities"]["kubePrdWrite"] is True
+
+
+def test_manifest_kube_write_capabilities_explicit_false() -> None:
+    # CN-01: an explicit false forces the grant off and parses to False (not None).
+    manifest = Manifest.model_validate(
+        {"capabilities": {"kubeDevWrite": False, "kubePrdWrite": False}}
+    )
+    assert manifest.capabilities.kube_dev_write is False
+    assert manifest.capabilities.kube_prd_write is False
+
+
+def test_manifest_kube_write_capabilities_absent_is_none() -> None:
+    # CN-01/CN-03: an ABSENT capability decodes to None (inherit the controller global
+    # default) — distinguishable from explicit False.
+    manifest = Manifest.model_validate({"capabilities": {"github": "rw"}})
+    assert manifest.capabilities.kube_dev_write is None
+    assert manifest.capabilities.kube_prd_write is None
+    # the None-vs-False distinction is load-bearing for the two-level resolution.
+    assert manifest.capabilities.kube_dev_write is not False
+    assert manifest.capabilities.kube_prd_write is not False
+
+
+def test_manifest_capabilities_rejects_unknown_key() -> None:
+    # CN-01: extra="forbid" still rejects an unknown sibling key in capabilities.
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"capabilities": {"kubeDevWrite": True, "kubeNope": True}})
+
+
 def test_github_level_rejects_ro() -> None:
     # CN-02: the `ro` level is gone; a manifest or worker input declaring it is rejected
     # with the default StrEnum ValidationError, surfacing both `ro` and the permitted set.
@@ -570,6 +612,54 @@ def test_worker_env_config_rejects_unknown_key() -> None:
                 "cwd": "DesignAssistant",
                 "github": {"level": "rw"},
                 "packagesz": [],
+            }
+        )
+
+
+def test_worker_env_config_kube_write_flags_round_trip() -> None:
+    # CN-02/CN-03: both present-flags round-trip true on the worker-input contract.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+            "kubeDevWrite": True,
+            "kubePrdWrite": True,
+        }
+    )
+    assert cfg.kube_dev_write is True
+    assert cfg.kube_prd_write is True
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["kubeDevWrite"] is True
+    assert wire["kubePrdWrite"] is True
+
+
+def test_worker_env_config_kube_write_flags_default_false() -> None:
+    # CN-02/CN-03: absent present-flags default to False for both dev and prd.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+        }
+    )
+    assert cfg.kube_dev_write is False
+    assert cfg.kube_prd_write is False
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["kubeDevWrite"] is False
+    assert wire["kubePrdWrite"] is False
+
+
+def test_worker_env_config_kube_write_rejects_unknown_key() -> None:
+    # CN-02: strict decoding still rejects an unknown key alongside the write flags.
+    with pytest.raises(ValidationError):
+        WorkerEnvConfig.model_validate(
+            {
+                "envId": "pvginkel-designassistant-a3efb1",
+                "cwd": "DesignAssistant",
+                "github": {"level": "rw"},
+                "kubeDevWrite": True,
+                "kubeNope": True,
             }
         )
 
@@ -1018,3 +1108,38 @@ def test_repo_sync_outcome_up_to_date_member_identifier() -> None:
 
 def test_problem_type_has_restart_required_slug() -> None:
     assert ProblemType.restart_required == "restart-required"
+
+
+# --- PortType L4 rework (#49) ----------------------------------------------------------
+
+
+def test_port_type_tcp_udp_member_identifier() -> None:
+    # CN-04: the slashed wire value lives behind an identifier-clean member name.
+    assert PortType.tcp_udp.value == "tcp/udp"
+
+
+@pytest.mark.parametrize("value", ["http", "https", "tcp", "udp", "tcp/udp"])
+def test_port_type_values_round_trip_on_carrying_models(value: str) -> None:
+    # CN-04: each of the five port-type values parses / round-trips on the models that
+    # carry the type (ManifestPort, Port, ExposedPort).
+    manifest_port = ManifestPort.model_validate({"name": "web", "port": 5000, "type": value})
+    assert manifest_port.type == PortType(value)
+    assert manifest_port.model_dump(by_alias=True)["type"] == value
+
+    port = Port.model_validate({"name": "web", "port": 5000, "type": value})
+    assert port.type == PortType(value)
+    assert Port.model_validate(port.model_dump(by_alias=True)) == port
+
+    exposed = ExposedPort.model_validate({"port": 5000, "type": value})
+    assert exposed.type == PortType(value)
+    assert ExposedPort.model_validate(exposed.model_dump(by_alias=True)) == exposed
+
+
+def test_port_type_rejects_removed_other_value() -> None:
+    # CN-04: the dropped `other` value is now rejected on every carrying model.
+    with pytest.raises(ValidationError):
+        ManifestPort.model_validate({"name": "web", "port": 5000, "type": "other"})
+    with pytest.raises(ValidationError):
+        Port.model_validate({"name": "web", "port": 5000, "type": "other"})
+    with pytest.raises(ValidationError):
+        ExposedPort.model_validate({"port": 5000, "type": "other"})

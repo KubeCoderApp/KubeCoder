@@ -35,7 +35,9 @@ class EnvStatus(StrEnum):
 class PortType(StrEnum):
     http = "http"
     https = "https"
-    other = "other"
+    tcp = "tcp"
+    udp = "udp"
+    tcp_udp = "tcp/udp"
 
 
 class GithubLevel(StrEnum):

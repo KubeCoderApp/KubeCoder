@@ -36,7 +36,9 @@ class RepoItem(CamelModel):
 
 
 class ScoredRepoItem(RepoItem):
-    distance: int  # Levenshtein distance for fuzzy search
+    # Sum of the per-query-token minimum prefix-anchored Damerau-Levenshtein distances
+    # over the repo namespace + name (slice 010 / D076); lower is a closer fuzzy match.
+    distance: int
 
 
 class CodeTunnelProfile(CamelModel):
