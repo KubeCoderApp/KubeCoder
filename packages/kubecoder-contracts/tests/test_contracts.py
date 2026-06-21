@@ -1071,12 +1071,16 @@ def test_sync_result_serialises_camel_case() -> None:
                 path="Lib", outcome=RepoSyncOutcome.skipped, reason="uncommitted changes"
             ),
         ],
-        restart_needed=[RestartDeltaField.ports, RestartDeltaField.services],
+        restart_needed=[
+            RestartDeltaField.ports,
+            RestartDeltaField.services,
+            RestartDeltaField.tools,
+        ],
         restart_performed=True,
     )
     wire = result.model_dump(by_alias=True)
     assert wire["mode"] == "full-sync"
-    assert wire["restartNeeded"] == ["ports", "services"]
+    assert wire["restartNeeded"] == ["ports", "services", "tools"]
     assert wire["restartPerformed"] is True
     assert wire["repos"][0] == {
         "path": "DesignAssistant",
@@ -1084,6 +1088,15 @@ def test_sync_result_serialises_camel_case() -> None:
         "reason": None,
     }
     assert wire["repos"][1]["outcome"] == "skipped"
+
+
+def test_restart_delta_field_has_tools_value() -> None:
+    # TS-09-01 (slice 023, D5): the new `tools` restart-delta class exists with value 'tools'
+    # and round-trips through a SyncResult carrying it.
+    assert RestartDeltaField.tools == "tools"
+    result = SyncResult(mode=SyncMode.safe_sync, restart_needed=[RestartDeltaField.tools])
+    parsed = SyncResult.model_validate(result.model_dump(by_alias=True))
+    assert parsed.restart_needed == [RestartDeltaField.tools]
 
 
 def test_sync_result_round_trips_from_camel_case() -> None:

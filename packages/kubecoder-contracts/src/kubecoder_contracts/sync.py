@@ -42,6 +42,7 @@ class RestartDeltaField(StrEnum):
     secrets = "secrets"
     github = "github"
     memory = "memory"
+    tools = "tools"  # a manifest tool-sidecar content edit / add / remove (slice 023, D5)
 
 
 class RepoSyncOutcome(StrEnum):
