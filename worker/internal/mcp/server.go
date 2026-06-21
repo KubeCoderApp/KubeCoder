@@ -14,9 +14,9 @@ const (
 )
 
 // handlerFor maps a tool name to its handler factory. Registration is driven from the parsed
-// tooldefs (the names/descriptions/schemas come from tooldefs.json verbatim); this map binds the
-// behaviour for each advertised name. A tool def with no matching handler is a build error caught
-// by NewServer.
+// tooldefs (the names/descriptions/schemas come verbatim from the tool-definition bytes imported
+// from the contracts package); this map binds the behaviour for each advertised name. A tool def
+// with no matching handler is a build error caught by NewServer.
 func handlerFor(name string, rt *runtime.Runtime) mcpsdk.ToolHandler {
 	switch name {
 	case "notification":
@@ -29,9 +29,10 @@ func handlerFor(name string, rt *runtime.Runtime) mcpsdk.ToolHandler {
 }
 
 // NewServer builds the worker's MCP server, registering exactly the tools parsed from the
-// embedded tooldefs.json via the low-level Server.AddTool — each tool's name, description, and
-// InputSchema (raw JSON) come straight from the parsed defs (served verbatim). Returns an error
-// if the embedded defs are malformed or carry a tool with no handler.
+// tool-definition bytes imported from the contracts package via the low-level Server.AddTool —
+// each tool's name, description, and InputSchema (raw JSON) come straight from the parsed defs
+// (served verbatim). Returns an error if the imported defs are malformed or carry a tool with no
+// handler.
 func NewServer(rt *runtime.Runtime) (*mcpsdk.Server, error) {
 	defs, err := parseToolDefs()
 	if err != nil {
@@ -64,7 +65,8 @@ func NewHandler(rt *runtime.Runtime) (http.Handler, error) {
 	return mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return srv }, nil), nil
 }
 
-// unhandledToolError reports a tool def in the embedded artifact that has no registered handler.
+// unhandledToolError reports a tool def in the imported contracts artifact that has no registered
+// handler.
 type unhandledToolError struct{ name string }
 
 func (e *unhandledToolError) Error() string {

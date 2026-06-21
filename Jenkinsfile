@@ -24,8 +24,10 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
 
         // Contracts drift gate (slice 001, D067): the committed worker Go contracts package
         // (schema + golden fixtures + generated .go) is a derived projection of the Python
-        // kubecoder_contracts. Re-emit it, re-run the pinned generator, run the Go round-trip
-        // wire-fidelity test, then STAGE and diff the artifacts. Staging (`git add -A` +
+        // kubecoder_contracts. Re-emit it, re-run the pinned generator, then vet + test the
+        // contracts package only (the Go round-trip wire-fidelity test lives there; the dedicated
+        // worker Go stage runs the full-module vet/test, so the suite runs once per build), then
+        // STAGE and diff the artifacts. Staging (`git add -A` +
         // `git diff --cached`) is load-bearing: a plain `git diff` ignores untracked files, so a
         // contracts change that adds a NEW model (→ a new fixture the author forgot to commit)
         // would slip a bare diff. Any drift fails the build before the images are built.
@@ -41,8 +43,12 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
                     // non-gofmt or vet-dirty output fails here with a clear message, not just
                     // as an opaque staged diff. (gofmt -l lists offending files → must be empty.)
                     sh 'test -z "$(gofmt -l internal/contracts)"'
-                    sh 'go vet ./...'
-                    sh 'go test ./...'
+                    // Scoped to the contracts package only: the dedicated worker Go stage runs the
+                    // full-module vet/test, so scoping here keeps the suite running once per build.
+                    // This scope still covers the round-trip wire-fidelity test
+                    // (internal/contracts/contracts_roundtrip_test.go).
+                    sh 'go vet ./internal/contracts/...'
+                    sh 'go test ./internal/contracts/...'
                 }
             }
             sh 'git add -A -- worker/internal/contracts'

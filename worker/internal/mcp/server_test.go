@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"testing"
@@ -80,9 +78,12 @@ func callTool(t *testing.T, cs *mcpsdk.ClientSession, name string, args any) *mc
 	return res
 }
 
-// TS-01-01 / TS-01-02 / CN-01: the advertised tools are exactly the two embedded defs, with
-// name/description/argument-schema structurally equal to tooldefs.json (parsed, not re-typed).
-func TestAdvertisedToolsMatchEmbeddedDefs(t *testing.T) {
+// TS-01-01 / TS-01-02 / CN-01: the advertised tools are exactly the two canonical defs, with
+// name/description/argument-schema structurally equal to the tool-definition bytes imported from
+// the contracts package (parsed, not re-typed). The defs are parsed straight from
+// contracts.ToolDefsJSON, directly tying the MCP surface to the canonical contracts export rather
+// than only transitively through the parseToolDefs seam.
+func TestAdvertisedToolsMatchContractsDefs(t *testing.T) {
 	rt, _ := wiredRuntime(t)
 	cs := connect(t, rt, nil)
 
@@ -93,10 +94,22 @@ func TestAdvertisedToolsMatchEmbeddedDefs(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 
-	defs, err := parseToolDefs()
+	// Parse the defs directly from the canonical contracts export, so this test fails if the MCP
+	// surface ever stops being sourced from contracts.ToolDefsJSON.
+	var defs []toolDef
+	if err := json.Unmarshal(contracts.ToolDefsJSON, &defs); err != nil {
+		t.Fatalf("unmarshal contracts.ToolDefsJSON: %v", err)
+	}
+
+	// The bytes the package parses must be exactly the imported canonical bytes.
+	parsed, err := parseToolDefs()
 	if err != nil {
 		t.Fatalf("parseToolDefs: %v", err)
 	}
+	if !reflect.DeepEqual(parsed, defs) {
+		t.Fatalf("parseToolDefs() = %v, want defs parsed from contracts.ToolDefsJSON %v", parsed, defs)
+	}
+
 	if len(res.Tools) != len(defs) || len(defs) != 2 {
 		t.Fatalf("advertised %d tools, want %d == 2", len(res.Tools), len(defs))
 	}
@@ -123,10 +136,10 @@ func TestAdvertisedToolsMatchEmbeddedDefs(t *testing.T) {
 		if tl.Description != d.Description {
 			t.Errorf("tool %q description = %q, want %q", d.Name, tl.Description, d.Description)
 		}
-		// The advertised input schema must be structurally equal to the embedded argumentSchema.
+		// The advertised input schema must be structurally equal to the canonical argumentSchema.
 		var wantSchema, gotSchema any
 		if err := json.Unmarshal(d.ArgumentSchema, &wantSchema); err != nil {
-			t.Fatalf("unmarshal embedded schema for %q: %v", d.Name, err)
+			t.Fatalf("unmarshal canonical schema for %q: %v", d.Name, err)
 		}
 		gotRaw, err := json.Marshal(tl.InputSchema)
 		if err != nil {
@@ -289,19 +302,5 @@ func TestClearEmptySessionHeaderErrors(t *testing.T) {
 				t.Errorf("forwards = %d, want 0 with an empty session", got)
 			}
 		})
-	}
-}
-
-// TestEmbeddedToolDefsMatchContracts is the drift guard: the tooldefs.json embedded in this
-// package must stay byte-equal to the canonical artifact in internal/contracts (go:embed cannot
-// reach across the package directory, so this package keeps a byte-identical copy — this test
-// ensures it can never silently drift from the source of truth).
-func TestEmbeddedToolDefsMatchContracts(t *testing.T) {
-	canonical, err := os.ReadFile(filepath.Join("..", "contracts", "tooldefs.json"))
-	if err != nil {
-		t.Fatalf("read canonical tooldefs.json: %v", err)
-	}
-	if string(toolDefsJSON) != string(canonical) {
-		t.Errorf("embedded tooldefs.json is not byte-equal to internal/contracts/tooldefs.json — re-copy the canonical artifact")
 	}
 }

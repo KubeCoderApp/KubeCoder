@@ -1,9 +1,9 @@
 // Package mcp is the worker's in-pod, localhost-only MCP server: it advertises exactly the two
-// mid-session tools (notification, clear) sourced verbatim from the embedded tooldefs.json and
-// forwards each call onto the shared notification hub. A tool call performs no local action and
-// decides nothing — the worker forwards it for the controller to act on (D002/D074). The server
-// is reached only over the loopback bind (the bind IS the security boundary; it carries no
-// bearer token, mirroring the localhost session sub-path BND-02).
+// mid-session tools (notification, clear) sourced verbatim from the tool-definition bytes imported
+// from the contracts package and forwards each call onto the shared notification hub. A tool call
+// performs no local action and decides nothing — the worker forwards it for the controller to act
+// on (D002/D074). The server is reached only over the loopback bind (the bind IS the security
+// boundary; it carries no bearer token, mirroring the localhost session sub-path BND-02).
 package mcp
 
 // MCPAddr is the fixed loopback address the worker's MCP server binds to. It sits adjacent to
