@@ -395,9 +395,7 @@ async def _delete(
         await send_or_edit(context.bot, chat_id, rendered, message_id)
         return
     _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(
-        context.bot, chat_id, render.env_detail(env, header_word="Deleting…"), message_id
-    )
+    await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
 
 
 # --- code-tunnel ------------------------------------------------------------------------

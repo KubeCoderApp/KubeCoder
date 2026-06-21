@@ -8,6 +8,8 @@ state all run for real; only the network transport is stubbed.
 
 from __future__ import annotations
 
+import pytest
+
 from kubecoder_bot import render
 from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
@@ -872,6 +874,98 @@ def test_stopped_event_shows_status_icon_exactly_once(controller) -> None:  # BT
         pause = render._STATUS_EMOJI[EnvStatus.stopped]
         assert "Stopped" in text
         assert text.count(pause) == 1  # icon in the header only, not also in the body
+
+    drive(controller, body)
+
+
+# --- transient-state progress events (slice 021) ----------------------------------------
+
+# Each transient event carries a full Environment snapshot in the matching status; the bot
+# renders the polished in-progress word from render._STATUS_WORD plus its status icon.
+_TRANSIENT_EVENTS = [
+    (EventType.stopping, EnvStatus.stopping, "Stopping…"),
+    (EventType.starting, EnvStatus.starting, "Starting…"),
+    (EventType.deleting, EnvStatus.deleting, "Deleting…"),
+]
+
+
+@pytest.mark.parametrize(("event_type", "status", "word"), _TRANSIENT_EVENTS)
+def test_transient_event_edits_tracked_message_in_place(
+    controller, event_type, status, word
+) -> None:  # BT-01
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(event_type, make_env("e-1", status=status)))
+        assert d.rec.of("sendMessage") == []  # no broadcast — edited the known message
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 55
+        text = d.rec.last_text()
+        assert word in text  # the polished in-progress word
+        assert render._STATUS_EMOJI[status] in text  # the transient status icon
+
+    drive(controller, body)
+
+
+@pytest.mark.parametrize(("event_type", "status", "word"), _TRANSIENT_EVENTS)
+def test_transient_event_for_untracked_env_broadcasts(
+    controller, event_type, status, word
+) -> None:  # BT-01
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, 7000}))
+
+    async def body(d) -> None:
+        await d.event(event(event_type, make_env("e-1", status=status)))
+        posted_to = {p["chat_id"] for p in d.rec.of("sendMessage")}
+        assert posted_to == {CHAT_ID, 7000}  # broadcast to every allow-listed chat
+        assert word in d.rec.last_text()
+        # both messages are now tracked for future in-place edits
+        assert len(d.state.messages_for("e-1")) == 2
+
+    drive(controller, body, settings=settings)
+
+
+def test_stopping_tap_and_event_render_same_word(controller) -> None:  # BT-01 (no-flicker)
+    env = make_env("e-1", status=EnvStatus.running)
+    controller.list_result = [env]
+    controller.by_id = {"e-1": env}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_STOP, "e-1"), message_id=80)  # → stopping env from FakeController
+        tap_word = render._STATUS_WORD[EnvStatus.stopping]
+        assert tap_word in d.rec.last_text()
+
+        await d.event(event(EventType.stopping, make_env("e-1", status=EnvStatus.stopping)))
+        # the follow-up transient event renders the IDENTICAL word — no "Stopping" → "Stopping…"
+        assert tap_word in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_starting_tap_and_event_render_same_word(controller) -> None:  # BT-01 (no-flicker)
+    env = make_env("e-1", status=EnvStatus.stopped)
+    controller.by_id = {"e-1": env}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_START, "e-1"), message_id=80)  # → starting env from FakeController
+        tap_word = render._STATUS_WORD[EnvStatus.starting]
+        assert tap_word in d.rec.last_text()
+
+        await d.event(event(EventType.starting, make_env("e-1", status=EnvStatus.starting)))
+        assert tap_word in d.rec.last_text()  # identical word — no flicker
+
+    drive(controller, body)
+
+
+def test_deleting_tap_and_event_render_same_word(controller) -> None:  # BT-01 (no-flicker)
+    controller.delete_returns = make_env("e-1", status=EnvStatus.deleting)
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_DELETE_OK, "e-1"), message_id=80)  # → deleting env returned
+        tap_word = render._STATUS_WORD[EnvStatus.deleting]
+        assert tap_word in d.rec.last_text()
+
+        await d.event(event(EventType.deleting, make_env("e-1", status=EnvStatus.deleting)))
+        assert tap_word in d.rec.last_text()  # identical word — no flicker
 
     drive(controller, body)
 

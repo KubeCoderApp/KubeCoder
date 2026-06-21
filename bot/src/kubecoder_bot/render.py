@@ -106,16 +106,18 @@ _STATUS_EMOJI = {
     EnvStatus.error: "❌",
 }
 
-# The synthesized header word for the tap-detail path (no surface-② event header). The
-# event-edit path overrides this with the event's own word so the ready-vs-resumed
-# distinction survives; the icon always comes from _STATUS_EMOJI either way.
+# The synthesized header word for the tap-detail path (no surface-② event header). On an
+# event edit it is overridden only for event types that have an _EVENT_HEADER_WORD entry
+# (e.g. the ready-vs-resumed distinction, which shares the `running` status); event types
+# without one — including the transient stopping/starting/deleting — fall through to this
+# synthesized word. The icon always comes from _STATUS_EMOJI either way.
 _STATUS_WORD = {
     EnvStatus.provisioning: "Provisioning",
     EnvStatus.running: "Running",
-    EnvStatus.stopping: "Stopping",
+    EnvStatus.stopping: "Stopping…",
     EnvStatus.stopped: "Stopped",
-    EnvStatus.starting: "Starting",
-    EnvStatus.deleting: "Deleting",
+    EnvStatus.starting: "Starting…",
+    EnvStatus.deleting: "Deleting…",
     EnvStatus.error: "Error",
 }
 
