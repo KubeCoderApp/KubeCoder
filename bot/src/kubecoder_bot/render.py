@@ -505,6 +505,25 @@ def _relative_age(then: datetime, now: datetime) -> str:
     return f"{days} day" + ("" if days == 1 else "s")
 
 
+def _display_cwd(cwd: str) -> str:
+    """Render a recorded absolute cwd in the operator-facing relative-under-``/work`` form (D087):
+    a cwd beginning with the literal prefix ``/work/`` shows the segment after it
+    (``/work/DesignAssistant`` → ``DesignAssistant``, ``/work/a/b`` → ``a/b``); ``/work`` itself
+    and any non-``/work`` cwd (``/home/me``, ``/tmp/x``, the non-match ``/workshop``) render the
+    absolute path verbatim. The trailing slash on the prefix is load-bearing — it keeps ``/work``
+    and ``/workshop`` from being mistaken for children of ``/work``. Display-only: the bot never
+    stores, matches, or sends cwd, so this never feeds back into anything. Mirrors the worker's
+    ``displayCwd`` (``worker/internal/sessioncli/display.go``), including the degenerate-``/work/``
+    guard — strip only when a non-empty segment follows the prefix, so a bare ``/work/`` renders
+    verbatim rather than as an empty string."""
+    prefix = "/work/"
+    if cwd.startswith(prefix):
+        rest = cwd[len(prefix) :]
+        if rest:
+            return rest
+    return cwd
+
+
 def sessions_view(
     env_id: str, sessions: list[SessionView], *, now: datetime
 ) -> RenderedMessage:
@@ -526,7 +545,10 @@ def sessions_view(
     rows: list[list[InlineKeyboardButton]] = []
     for s in sessions:
         lines.append(f"• <b>{esc(s.name)}</b> — {esc(s.state.value)}")
-        lines.append(f"<code>{esc(s.cwd)}</code> · {esc(_relative_age(s.last_activity_at, now))}")
+        lines.append(
+            f"<code>{esc(_display_cwd(s.cwd))}</code> · "
+            f"{esc(_relative_age(s.last_activity_at, now))}"
+        )
         rows.append(
             [
                 button(f"Stop {s.name}", cb2(CB_SESSION_STOP, env_id, s.name)),

@@ -786,6 +786,44 @@ def test_sessions_view_lists_each_session() -> None:  # TR-03
     assert cb(render.CB_ENV, "e-1") in data  # Back to the env detail
 
 
+def test_sessions_view_cwd_renders_relative_under_work() -> None:  # BT-01 (D087)
+    # A cwd under the literal /work/ prefix shows the segment after it; a nested path keeps the
+    # remaining segments. Pass explicit absolute cwds (the production shape) — the shared
+    # make_session default stays untouched.
+    sessions = [
+        make_session("claude", cwd="/work/DesignAssistant"),
+        make_session("claude-2", cwd="/work/a/b"),
+    ]
+    msg = render.sessions_view("e-1", sessions, now=_NOW)
+    assert "<code>DesignAssistant</code>" in msg.text
+    assert "<code>a/b</code>" in msg.text
+    # the absolute prefix is gone, never rendered as the full path
+    assert "/work/DesignAssistant" not in msg.text
+    assert "/work/a/b" not in msg.text
+
+
+def test_sessions_view_cwd_verbatim_cases() -> None:  # BT-01 (D087)
+    # /work itself, a non-/work path, the non-match /workshop, and a bare degenerate /work/
+    # all render the absolute path verbatim (the trailing-slash guard mirrors the worker).
+    for cwd in ("/work", "/home/me", "/workshop", "/work/"):
+        session = make_session("claude", cwd=cwd)
+        text = render.sessions_view("e-1", [session], now=_NOW).text
+        assert f"<code>{cwd}</code>" in text, cwd
+    # The /work prefix-test is the literal "/work/" with trailing slash, so /workshop is never
+    # mistaken for a child of /work and stripped to its tail.
+    text = render.sessions_view("e-1", [make_session("claude", cwd="/workshop")], now=_NOW).text
+    assert "<code>shop</code>" not in text
+
+
+def test_sessions_view_cwd_is_html_escaped() -> None:  # BT-01 (D087)
+    # The transformed cwd is still HTML-escaped exactly as the raw value was: an under-/work
+    # segment carrying markup-significant chars is escaped after the prefix is stripped.
+    session = make_session("claude", cwd="/work/a&b/<x>")
+    text = render.sessions_view("e-1", [session], now=_NOW).text
+    assert "<code>a&amp;b/&lt;x&gt;</code>" in text
+    assert "a&b/<x>" not in text
+
+
 def test_sessions_view_relative_age_units() -> None:  # BT-01
     # The coarse single-unit relative age picks the largest unit that fits; correct sing/plural;
     # no "ago" suffix; "just now" under a minute. Each case is a known delta before _NOW.
