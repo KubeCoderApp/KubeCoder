@@ -13,7 +13,13 @@ from typing import Any
 
 import pytest
 
-from kubecoder_contracts import Manifest, RepoSyncOutcome, RestartDeltaField, SyncMode
+from kubecoder_contracts import (
+    EnvStatus,
+    Manifest,
+    RepoSyncOutcome,
+    RestartDeltaField,
+    SyncMode,
+)
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.gitclient import RepoSync
@@ -66,11 +72,15 @@ def _make_running(
     on_disk: dict[str, Any],
     running_manifest: dict[str, Any] | None = None,
     git: RecordingGit | None = None,
+    linger_delete_polls: int = 0,
 ):
     """Materialise a running env: on-disk manifest + a seeded running pod/Service composed
-    from ``running_manifest`` (defaults to ``on_disk``, i.e. no restart-needed delta)."""
+    from ``running_manifest`` (defaults to ``on_disk``, i.e. no restart-needed delta).
+
+    ``linger_delete_polls`` opts the fake into the grace-period race: a pod delete leaves the
+    same-named pod Terminating (recreate hits the "being deleted" 409) until that many polls."""
     write_env(metadata_store, ENV_ID, REPO, manifest=on_disk)
-    core = FakeCoreV1()
+    core = FakeCoreV1(linger_delete_polls=linger_delete_polls)
     pod, service = _running_pod_for(running_manifest or on_disk)
     core.pods_named[ENV_ID] = pod
     if service is not None:
@@ -196,6 +206,39 @@ def test_full_sync_pulls_then_restarts(
     assert git.syncs  # repos pulled before the restart
     assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
     assert ENV_ID in core.pods_named  # start recreated it (inline bring-up)
+
+
+def test_full_sync_restart_survives_lingering_delete(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-06 / slice 006 LV-01 (#67): the stop deletes the pod but it lingers Terminating, so the
+    # inline start's create_pod first hits the "object is being deleted" 409. The retry polls the
+    # fake until the pod clears, then recreates — no 409 escapes, the pod is recreated, and the
+    # env ends `running` (not `error`).
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["ports"] = [
+        {"name": "web", "port": 5000, "type": "http"},
+        {"name": "api", "port": 8080, "type": "http"},
+    ]
+    git = RecordingGit()
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,
+        git=git,
+        linger_delete_polls=2,  # pod survives two read polls before it clears
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    assert result.restart_performed is True
+    assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod (then it lingered)
+    assert ENV_ID in core.pods_named  # the retry recreated it after the linger cleared
+    env = context.store.get(ENV_ID)
+    assert env is not None
+    assert env.status == EnvStatus.running  # not error — no 409 escaped _bring_up
 
 
 def test_safe_and_partial_never_delete_the_pod(

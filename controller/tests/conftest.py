@@ -157,10 +157,13 @@ def write_env(
         ws_path.write_text(json.dumps(worker_status), encoding="utf-8")
 
 
-def _api_exception(status: int) -> Exception:
+def _api_exception(status: int, *, body: str | None = None) -> Exception:
     from kubernetes.client.rest import ApiException
 
-    return ApiException(status=status, reason="fake")
+    exc = ApiException(status=status, reason="fake")
+    if body is not None:
+        exc.body = body
+    return exc
 
 
 class FakeCoreV1:
@@ -175,6 +178,8 @@ class FakeCoreV1:
         services: list[Any] | None = None,
         node: Any | None = None,
         nodes: list[Any] | None = None,
+        *,
+        linger_delete_polls: int = 0,
     ) -> None:
         self.pods = pods or []
         self.services = services or []
@@ -186,6 +191,13 @@ class FakeCoreV1:
         self.services_named: dict[str, Any] = {}
         self.pods_named: dict[str, Any] = {}
         self.deleted: list[tuple[str, str]] = []  # (kind, name)
+        # Opt-in lingering-delete mode (default 0 = today's instant delete, every existing test
+        # untouched). When > 0, delete_namespaced_pod leaves the same-named pod present + marks
+        # it Terminating; it survives this many read polls, during which create_namespaced_pod
+        # raises the "object is being deleted" 409 — modelling the real grace-period race the
+        # full-sync restart hits (slice 006 LV-01, #67).
+        self._linger_delete_polls = linger_delete_polls
+        self._terminating: dict[str, int] = {}  # pod name → remaining read polls before it clears
 
     @staticmethod
     def _default_node(name: str = "srvk8s4", memory: str = "9Gi") -> Any:
@@ -245,17 +257,35 @@ class FakeCoreV1:
         return self.services_named[name]
 
     def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
-        self.pods_named[body["metadata"]["name"]] = body
+        name = body["metadata"]["name"]
+        if name in self._terminating:
+            raise _api_exception(
+                409, body=f'object is being deleted: pods "{name}" already exists'
+            )
+        self.pods_named[name] = body
         return body
 
     def read_namespaced_pod(self, name: str, _ns: str) -> Any:
+        if name in self._terminating:
+            # Still Terminating: present for now, but each read ticks it toward clearing.
+            self._terminating[name] -= 1
+            if self._terminating[name] <= 0:
+                del self._terminating[name]
+                self.pods_named.pop(name, None)
+                raise _api_exception(404)
+            return self.pods_named[name]
         if name not in self.pods_named:
             raise _api_exception(404)
         return self.pods_named[name]
 
     def delete_namespaced_pod(self, name: str, _ns: str) -> Any:
         self.deleted.append(("pod", name))
-        self.pods_named.pop(name, None)
+        if self._linger_delete_polls > 0 and name in self.pods_named:
+            # Model the grace period: the pod lingers (still present, Terminating) and only
+            # clears after this many read polls — until then a recreate hits the 409.
+            self._terminating[name] = self._linger_delete_polls
+        else:
+            self.pods_named.pop(name, None)
 
     def delete_namespaced_service(self, name: str, _ns: str) -> Any:
         self.deleted.append(("service", name))
@@ -347,7 +377,9 @@ def make_context(
 
     config = storage_aligned_config(config, metadata_store.root)
     core = core_v1 or FakeCoreV1()
-    k8s = K8sClient(settings.namespace, core)
+    # The create_pod retry's inter-poll sleep is a no-op in tests (the get_pod polls themselves
+    # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
+    k8s = K8sClient(settings.namespace, core, sleep=lambda _seconds: None)
     cache = LiveCache()
     store = EnvironmentStore(config, settings, metadata_store, cache)
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)

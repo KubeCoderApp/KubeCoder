@@ -13,21 +13,51 @@ from __future__ import annotations
 
 import logging
 import os
+import time
+from collections.abc import Callable
 from typing import Any
 
 from .constants import MANAGED_SELECTOR
 
 logger = logging.getLogger(__name__)
 
+# A same-named pod still Terminating makes create_namespaced_pod fail with a 409 whose body
+# says the object "is being deleted". We poll until it clears, capped at this many seconds, so
+# the full-sync stop→start restart (the only back-to-back caller) recreates cleanly instead of
+# landing the env in ``error`` (slice 006 LV-01, #67).
+POD_DELETE_WAIT_SECONDS = 60.0
+POD_DELETE_POLL_SECONDS = 0.5
+
 
 def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _is_being_deleted_conflict(exc: Any) -> bool:
+    """True only for the 409 raised when a same-named object is still Terminating — k8s
+    reports it with a body/reason containing "object is being deleted". A plain
+    AlreadyExists 409 (the object genuinely exists and is not being deleted) is *not* this."""
+    if getattr(exc, "status", None) != 409:
+        return False
+    text = f"{getattr(exc, 'body', '') or ''} {getattr(exc, 'reason', '') or ''}".lower()
+    return "being deleted" in text
+
+
 class K8sClient:
-    def __init__(self, namespace: str, core_v1: Any) -> None:
+    def __init__(
+        self,
+        namespace: str,
+        core_v1: Any,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         self.namespace = namespace
         self.core_v1 = core_v1
+        # Test seam: the create_pod retry loop's wait cap + inter-poll sleep run off these, so
+        # tests are instant + deterministic. Defaulted to production values (slice 006 LV-01).
+        self._clock = clock
+        self._sleep = sleep
 
     @classmethod
     def connect(cls, namespace: str) -> K8sClient:
@@ -109,7 +139,37 @@ class K8sClient:
             self.core_v1.create_namespaced_service(self.namespace, body=body)
 
     def create_pod(self, body: dict[str, Any]) -> None:
+        """Create the env pod. The happy path (first-time create, or a /start when the old pod
+        is already gone) creates and returns with no extra reads. Only when k8s rejects the
+        create with the "object is being deleted" 409 — the full-sync restart racing the old
+        pod's termination grace period — do we poll until the same-named pod is gone and retry,
+        capped at ``POD_DELETE_WAIT_SECONDS``. On timeout the original 409 re-raises (it
+        propagates up through _bring_up's except → status ``error``); any other 409 or status
+        re-raises unchanged (slice 006 LV-01, #67)."""
+        from kubernetes.client.rest import ApiException
+
+        try:
+            self.core_v1.create_namespaced_pod(self.namespace, body=body)
+            return
+        except ApiException as exc:
+            if not _is_being_deleted_conflict(exc):
+                raise
+            self._wait_for_pod_gone(body["metadata"]["name"], deadline_exc=exc)
         self.core_v1.create_namespaced_pod(self.namespace, body=body)
+
+    def _wait_for_pod_gone(self, name: str, *, deadline_exc: Exception) -> None:
+        """Poll ``get_pod`` until the same-named (Terminating) pod is gone, capped at
+        ``POD_DELETE_WAIT_SECONDS``. Re-raises the triggering 409 if the cap is hit."""
+        start = self._clock()
+        while self.get_pod(name) is not None:
+            if self._clock() - start >= POD_DELETE_WAIT_SECONDS:
+                logger.error(
+                    "pod %s still terminating after %.0fs; giving up on recreate",
+                    name,
+                    POD_DELETE_WAIT_SECONDS,
+                )
+                raise deadline_exc
+            self._sleep(POD_DELETE_POLL_SECONDS)
 
     def delete_pod(self, name: str) -> None:
         self._delete(self.core_v1.delete_namespaced_pod, name)
