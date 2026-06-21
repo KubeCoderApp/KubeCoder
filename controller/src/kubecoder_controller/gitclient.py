@@ -54,11 +54,22 @@ def github_repo_url(repo: str) -> str:
     return f"{GITHUB_HTTPS_PREFIX}github.com/{repo}.git"
 
 
+def _label(cmd: list[str]) -> str:
+    """``git <verb>`` for the error message — skip any leading `-c <value>` / `-C <dest>`
+    option pairs (the existing-checkout sync ops prepend them) so the label names the actual
+    subcommand verb (e.g. ``git pull``) rather than ``git -c`` / ``git -C``."""
+    i = 1
+    while i + 1 < len(cmd) and cmd[i] in ("-c", "-C"):
+        i += 2
+    return " ".join(cmd[:1] + cmd[i : i + 1])
+
+
 def _default_run(cmd: list[str]) -> str:
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        label = " ".join(cmd[:2])
-        raise GitError(f"`{label}` failed ({result.returncode}): {result.stderr.strip()}")
+        raise GitError(
+            f"`{_label(cmd)}` failed ({result.returncode}): {result.stderr.strip()}"
+        )
     return result.stdout
 
 
@@ -75,6 +86,17 @@ class GitClient:
             return url
         rest = url[len(GITHUB_HTTPS_PREFIX) :]
         return f"{GITHUB_HTTPS_PREFIX}x-access-token:{self._token}@{rest}"
+
+    @staticmethod
+    def _git_in(dest: Path) -> list[str]:
+        """Argv prefix for a git op on an *existing* checkout the controller does not own.
+
+        The controller runs as root but the checkout under ``/work/<repo>`` is chowned to the
+        env uid after the initial clone, so git's dubious-ownership guard (CVE-2022-24765)
+        would trip. ``-c safe.directory=<dest>`` clears it **per-invocation**: it rides argv
+        only (mutating no global/user config, persisting nothing to ZFS or ``.git/config``),
+        and ``pull``'s internal fetch/merge inherit it via ``GIT_CONFIG_PARAMETERS``."""
+        return ["git", "-c", f"safe.directory={dest}", "-C", str(dest)]
 
     def clone_if_absent(self, url: str, dest: Path, ref: str | None = None) -> bool:
         """Full-clone ``url`` into ``dest`` unless it is already a checkout. Returns True if a
@@ -120,13 +142,13 @@ class GitClient:
             self.clone_if_absent(url, dest, ref)
             return RepoSync(RepoSyncOutcome.cloned)
 
-        porcelain = self._run(["git", "-C", str(dest), "status", "--porcelain"])
+        porcelain = self._run([*self._git_in(dest), "status", "--porcelain"])
         if porcelain.strip():
             logger.warning("repo at %s has uncommitted changes; skipping sync pull", dest)
             return RepoSync(RepoSyncOutcome.skipped, "uncommitted changes")
 
         branch = self._run(
-            ["git", "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"]
+            [*self._git_in(dest), "rev-parse", "--abbrev-ref", "HEAD"]
         ).strip()
         if branch == _DETACHED_HEAD:
             logger.warning("repo at %s is in detached HEAD; skipping sync pull", dest)
@@ -136,7 +158,7 @@ class GitClient:
             # The token rides the argv only (never `remote set-url`), so the clean remote in
             # `.git/config` keeps no credential. git redacts URL userinfo from FETCH_HEAD/reflog.
             output = self._run(
-                ["git", "-C", str(dest), "pull", "--ff-only", self._with_token(url), branch]
+                [*self._git_in(dest), "pull", "--ff-only", self._with_token(url), branch]
             )
         except GitError:
             logger.warning("repo at %s could not fast-forward (diverged); skipping", dest)

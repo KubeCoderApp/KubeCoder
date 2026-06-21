@@ -35,6 +35,21 @@ REPO = "pvginkel/DesignAssistant"
 CATALOG = "kubecoder-secret-catalog"
 
 
+def _spy_chown(context) -> list[str]:
+    """Record every ``chown_env_work`` call on the sync service's real ``StorageManager``
+    (ownership can't be faked, so we assert the call shape). Returns the recording list."""
+    recorded: list[str] = []
+    storage = context.sync_service._storage
+    original = storage.chown_env_work
+
+    def spy(env_id: str) -> None:
+        recorded.append(env_id)
+        original(env_id)
+
+    storage.chown_env_work = spy  # type: ignore[method-assign]
+    return recorded
+
+
 def _running_pod_for(manifest: dict[str, Any]) -> dict[str, Any]:
     """Compose the pod the cluster would be running for ``manifest`` (the running side)."""
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
@@ -244,11 +259,28 @@ def test_absent_extra_repo_is_cloned(
         running_manifest=on_disk,
         git=git,
     )
+    chowned = _spy_chown(context)
 
     result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
 
     by_path = {r.path: r for r in result.repos}
     assert by_path["Lib"].outcome == RepoSyncOutcome.cloned
+    # the sync-cloned extra is handed to the env uid (the work tree is chowned), as bring-up does
+    assert chowned == [ENV_ID]
+
+
+def test_plain_ff_sync_does_not_chown(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An ff-sync where nothing was cloned (every checkout already env-owned) must NOT re-walk
+    # the work tree: chown_env_work is gated strictly on a clone having happened.
+    context, _ = _make_running(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    chowned = _spy_chown(context)
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
+
+    assert all(r.outcome != RepoSyncOutcome.cloned for r in result.repos)
+    assert chowned == []
 
 
 # --- resolution (D9) --------------------------------------------------------------------

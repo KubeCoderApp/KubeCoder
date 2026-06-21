@@ -34,10 +34,13 @@ class Recorder:
 
     @staticmethod
     def _verb(cmd: list[str]) -> str:
-        # cmd is `git -C <dest> <verb> ...` for the sync ops, or `git clone …` for a clone.
-        if len(cmd) >= 4 and cmd[1] == "-C":
-            return cmd[3]
-        return cmd[1] if len(cmd) > 1 else ""
+        # The subcommand verb is the first token after any leading `-c <value>` / `-C <dest>`
+        # option pairs (the existing-checkout sync ops prepend `-c safe.directory=… -C <dest>`;
+        # a clone is just `git clone …`).
+        i = 1
+        while i + 1 < len(cmd) and cmd[i] in ("-c", "-C"):
+            i += 2
+        return cmd[i] if i < len(cmd) else ""
 
 
 def test_github_repo_url() -> None:
@@ -141,11 +144,14 @@ def test_sync_repo_fast_forwards_a_clean_checkout(tmp_path: Path) -> None:
     )
 
     assert result.outcome == RepoSyncOutcome.pulled
+    safe = f"safe.directory={dest}"
     assert rec.cmds == [
-        ["git", "-C", str(dest), "status", "--porcelain"],
-        ["git", "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"],
+        ["git", "-c", safe, "-C", str(dest), "status", "--porcelain"],
+        ["git", "-c", safe, "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"],
         [
             "git",
+            "-c",
+            safe,
             "-C",
             str(dest),
             "pull",
@@ -170,7 +176,9 @@ def test_sync_repo_skips_a_dirty_checkout(tmp_path: Path) -> None:
 
     assert result.outcome == RepoSyncOutcome.skipped
     assert result.reason == "uncommitted changes"
-    assert rec.cmds == [["git", "-C", str(dest), "status", "--porcelain"]]
+    assert rec.cmds == [
+        ["git", "-c", f"safe.directory={dest}", "-C", str(dest), "status", "--porcelain"]
+    ]
 
 
 def test_sync_repo_skips_a_diverged_remote(tmp_path: Path) -> None:
@@ -185,8 +193,11 @@ def test_sync_repo_skips_a_diverged_remote(tmp_path: Path) -> None:
 
     assert result.outcome == RepoSyncOutcome.skipped
     assert result.reason == "remote has diverged (not a fast-forward)"
-    # the pull was attempted, but nothing reset/forced afterwards
-    assert rec.cmds[-1][3] == "pull"
+    # the pull was attempted (carrying the per-invocation safe.directory), but nothing
+    # reset/forced afterwards
+    pull_cmd = rec.cmds[-1]
+    assert pull_cmd[:5] == ["git", "-c", f"safe.directory={dest}", "-C", str(dest)]
+    assert pull_cmd[5] == "pull"
     assert not any("reset" in c or "--force" in c for c in rec.cmds)
 
 
@@ -216,4 +227,10 @@ def test_sync_repo_skips_detached_head(tmp_path: Path) -> None:
 
     assert result.outcome == RepoSyncOutcome.skipped
     assert result.reason == "detached HEAD"
-    assert not any(c[3] == "pull" for c in rec.cmds if len(c) > 3)
+    assert not any("pull" in c for c in rec.cmds)
+    # the status + rev-parse reads each carried the per-invocation safe.directory
+    safe = f"safe.directory={dest}"
+    assert rec.cmds == [
+        ["git", "-c", safe, "-C", str(dest), "status", "--porcelain"],
+        ["git", "-c", safe, "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"],
+    ]

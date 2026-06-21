@@ -197,6 +197,11 @@ class SyncService:
             results.append(
                 RepoSyncResult(path=path, outcome=result.outcome, reason=result.reason)
             )
+        # A sync-cloned extra is root-owned (the controller runs as root); hand the work tree
+        # to the env uid so the pod can write it, the same way `_bring_up` does. Gate on a
+        # clone having happened so a plain ff-sync doesn't re-walk an already-env-owned tree.
+        if any(r.outcome == RepoSyncOutcome.cloned for r in results):
+            self._storage.chown_env_work(env_id)
         return results
 
     def _dev_container_name(self, manifest: Manifest) -> str | None:
