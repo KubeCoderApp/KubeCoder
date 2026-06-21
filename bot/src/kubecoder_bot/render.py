@@ -254,14 +254,21 @@ _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta 
 # shared _repo_outcome_lines helper so the partial-sync and full-sync views stay byte-identical.
 #
 # Worst-case arithmetic — 15 `skipped` repos, each with a max-length path AND reason, plus the
-# "Synced {env_id}" header and the "Left unapplied …" line — must sum to < 4096 rendered chars:
+# "Synced {env_id}" header and the "Left unapplied …" line — must sum to < 4096 rendered chars.
+# The lines are `"\n".join(...)`-ed, so the joins add (#lines − 1) newline chars on top of the
+# per-line bodies; with exactly _SYNC_REPO_CAP shown there is no "… and N more" tail (that line
+# only appears beyond the cap, and is shorter than the full skip line it would stand in for, so
+# all-15-listed is the conservative case):
 #   per skip line  = "• <b>" (5) + path (≤80) + "</b> — " (7) + "skipped" (7) + " (" (2)
-#                    + reason (≤120) + ")" (1) + "\n" (1)  ≤ 223 chars
-#   15 lines       ≤ 3345
-#   header         = "<b>Synced</b> " + env_id (env ids are bounded, ≲40) ≈ 55
-#   "Left unapplied — needs restart: " + every humanized delta (all seven ≈ 90) ≈ 122
-#   "… and N more"                                                              ≈ 14
-#   total          ≤ 3345 + 55 + 122 + 14 = 3536 < 4096  ✓ (true for BOTH sync messages)
+#                    + reason (≤120) + ")" (1)               = 222 chars   (no trailing "\n")
+#   15 skip lines  = 15 × 222                                = 3330
+#   header         = "<b>Synced</b> " (14) + env_id          = 77
+#                    env_ids are controller-minted Kubernetes resource names, so RFC 1123 bounds
+#                    them at ≤ 63 chars; 14 + 63 = 77.
+#   "Left unapplied — needs restart: " (32) + every humanized delta (all seven join to 98) = 130
+#   "\n" joins      = 17 lines − 1                            = 16
+#   total          = 3330 + 77 + 130 + 16 = 3553 < 4096  ✓
+#   (the full-sync report omits the "Left unapplied" line and one join: 3330 + 77 + 15 = 3422.)
 _SYNC_PATH_BUDGET = 80  # each repo's clamped path
 _SYNC_REASON_BUDGET = 120  # each skip reason's clamped body
 _SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
