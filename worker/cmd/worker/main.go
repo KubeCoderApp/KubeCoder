@@ -3,10 +3,12 @@
 // (surface ③) plus the unauthenticated localhost sub-path (127.0.0.1:44556), and holds the
 // pod open until SIGTERM/SIGINT.
 //
-// It also offers two connect-CLI modes: a `reconnect` / `start-session` subcommand (argv[1])
-// runs the matching sessioncli mode and exits its code; no/unknown subcommand runs the serve
-// path. These subcommands are the operator-invocable connect entrypoints (e.g. from the
-// operator's own .vscode/tasks.json); the worker itself writes no tasks file.
+// It also offers three CLI modes: a `reconnect` / `start-session` subcommand (argv[1]) runs the
+// matching sessioncli mode and exits its code; a `cexec <container> <cmd…>` subcommand execs into
+// a sibling container in the same pod (the cexec package) and exits the remote code; no/unknown
+// subcommand runs the serve path. These subcommands are the operator-invocable connect/exec
+// entrypoints (e.g. from the operator's own .vscode/tasks.json); the worker itself writes no
+// tasks file.
 package main
 
 import (
@@ -21,6 +23,7 @@ import (
 	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/capability"
+	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
@@ -46,11 +49,12 @@ const (
 	modeServe mode = iota
 	modeReconnect
 	modeStartSession
+	modeCExec
 )
 
-// dispatch classifies argv into a mode: the `reconnect` / `start-session` subcommands are the
-// two connect-CLI modes; anything else (no subcommand or an unknown one) is the serve path.
-// Pure so it is unit-tested directly; main() acts on its result.
+// dispatch classifies argv into a mode: the `reconnect` / `start-session` / `cexec` subcommands
+// are the connect/exec-CLI modes; anything else (no subcommand or an unknown one) is the serve
+// path. Pure so it is unit-tested directly; main() acts on its result.
 func dispatch(args []string) mode {
 	if len(args) < 2 {
 		return modeServe
@@ -60,6 +64,8 @@ func dispatch(args []string) mode {
 		return modeReconnect
 	case "start-session":
 		return modeStartSession
+	case "cexec":
+		return modeCExec
 	default:
 		return modeServe
 	}
@@ -73,6 +79,8 @@ func main() {
 		os.Exit(sessioncli.Reconnect(sessioncli.NewDeps()))
 	case modeStartSession:
 		os.Exit(sessioncli.StartSession(sessioncli.NewDeps()))
+	case modeCExec:
+		os.Exit(cexec.Run(cexec.NewDeps(), os.Args[2:]))
 	default:
 		if err := run(); err != nil {
 			slog.Error("worker failed", "error", err)

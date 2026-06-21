@@ -1,0 +1,136 @@
+package cexec
+
+import "fmt"
+
+// Invocation is the parsed, validated result of the cexec CLI grammar (the pure output of
+// parse). A usage error is returned as a separate error from parse, never encoded here.
+type Invocation struct {
+	// Container is the first non-flag token — the target sibling container (required).
+	Container string
+	// RemoteArgv is everything from the first remote-command word on, captured VERBATIM
+	// (never re-interpreted as a cexec flag). Empty for the -s form.
+	RemoteArgv []string
+	// ScriptStdin is the -s flag: read the script body from stdin instead of a remote command.
+	ScriptStdin bool
+	// PTYForce is the -t/-T flag: &true forces a PTY on, &false forces it off, nil lets the
+	// default (PTY iff both stdin and stdout are TTYs) decide.
+	PTYForce *bool
+}
+
+// parse turns the cexec argv (os.Args[2:] — everything after `cexec`) into an Invocation, per
+// the D079/A2 grammar:
+//
+//   - cexec's own flags -t/-T/-s are recognized BEFORE the container token OR in the flag-cluster
+//     IMMEDIATELY after it (so `cexec -t c …`, `cexec c -t …`, and `cexec c -s` all parse — WK-02).
+//   - the first non-flag token is the container.
+//   - everything from the first remote-command word on is the remote command, captured verbatim
+//     and never re-interpreted as a flag (so `cexec c idf.py build` works — WK-01).
+//   - a `--` token after the container terminates flag parsing: every subsequent token (incl. a
+//     dash-leading one) is the remote command verbatim (the documented escape for a remote command
+//     whose first word begins with a dash).
+//
+// Usage errors (the caller maps them to exit 255): no container token; -s with a non-empty remote
+// command (A3 mutual-exclusion); -t together with -s (A3); an unknown flag before the command.
+func parse(argv []string) (Invocation, error) {
+	var inv Invocation
+	i := 0
+
+	// Phase 1: leading flag-cluster before the container. A dash-leading token here is either a
+	// known cexec flag or an unknown-flag usage error — a container name is never dash-leading
+	// (it is a DNS label), so the first NON-dash token is the container.
+	for ; i < len(argv); i++ {
+		tok := argv[i]
+		if tok == "--" {
+			return Invocation{}, fmt.Errorf("missing container: a container name is required before `--`")
+		}
+		if !isDashLeading(tok) {
+			break
+		}
+		if err := applyFlag(&inv, tok); err != nil {
+			return Invocation{}, err
+		}
+	}
+
+	// The first non-flag token is the container.
+	if i >= len(argv) {
+		return Invocation{}, fmt.Errorf("missing container: usage: cexec [-t|-T] <container> [-s | <command> [args…]]")
+	}
+	inv.Container = argv[i]
+	i++
+
+	// Phase 2: the flag-cluster IMMEDIATELY after the container, until the first non-flag token,
+	// a `--` terminator, or the end of argv.
+	for ; i < len(argv); i++ {
+		tok := argv[i]
+		if tok == "--" {
+			i++ // consume the terminator; everything after is the remote command verbatim.
+			break
+		}
+		if !isFlag(tok) {
+			break
+		}
+		if err := applyFlag(&inv, tok); err != nil {
+			return Invocation{}, err
+		}
+	}
+
+	// Everything remaining is the remote command, captured verbatim.
+	if i < len(argv) {
+		inv.RemoteArgv = append([]string(nil), argv[i:]...)
+	}
+
+	if err := validate(inv); err != nil {
+		return Invocation{}, err
+	}
+	return inv, nil
+}
+
+// isFlag reports whether a token is one of cexec's own flags (-t/-T/-s). Used in the post-container
+// flag-cluster, where the first NON-cexec-flag token (dash-leading or not) starts the remote
+// command — so a dash-leading token there that isn't a known cexec flag is a remote-command word,
+// not an error.
+func isFlag(tok string) bool {
+	switch tok {
+	case "-t", "-T", "-s":
+		return true
+	default:
+		return false
+	}
+}
+
+// isDashLeading reports whether a token occupies the flag position (it starts with a dash). Used
+// in the leading pre-container phase, where the container is never dash-leading, so any dash token
+// must be a known cexec flag or an unknown-flag usage error (rejected by applyFlag). A bare "-"
+// (a conventional stdin placeholder) is NOT a flag.
+func isDashLeading(tok string) bool {
+	return len(tok) > 1 && tok[0] == '-'
+}
+
+// applyFlag records a recognized cexec flag onto the Invocation, or returns a usage error for an
+// unknown dash-leading token in the flag position.
+func applyFlag(inv *Invocation, tok string) error {
+	switch tok {
+	case "-t":
+		t := true
+		inv.PTYForce = &t
+	case "-T":
+		f := false
+		inv.PTYForce = &f
+	case "-s":
+		inv.ScriptStdin = true
+	default:
+		return fmt.Errorf("unknown flag %q (use `--` before a remote command that starts with a dash)", tok)
+	}
+	return nil
+}
+
+// validate enforces the A3 mutual-exclusion rules over a fully-parsed Invocation.
+func validate(inv Invocation) error {
+	if inv.ScriptStdin && len(inv.RemoteArgv) > 0 {
+		return fmt.Errorf("`-s` cannot be combined with a remote command (it reads the script from stdin)")
+	}
+	if inv.ScriptStdin && inv.PTYForce != nil && *inv.PTYForce {
+		return fmt.Errorf("`-t` cannot be combined with `-s` (`-s` consumes stdin as the script)")
+	}
+	return nil
+}

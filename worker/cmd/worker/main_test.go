@@ -18,10 +18,11 @@ func TestDispatch(t *testing.T) {
 		args []string
 		want mode
 	}{
-		{[]string{"worker", "reconnect"}, modeReconnect},        // TS-06-01
-		{[]string{"worker", "start-session"}, modeStartSession}, // TS-06-02
-		{[]string{"worker"}, modeServe},                         // TS-06-03 (no subcommand)
-		{[]string{"worker", "bogus"}, modeServe},                // TS-06-03 (unknown)
+		{[]string{"worker", "reconnect"}, modeReconnect},             // TS-06-02 (unchanged by cexec)
+		{[]string{"worker", "start-session"}, modeStartSession},      // TS-06-02 (unchanged by cexec)
+		{[]string{"worker", "cexec", "esp-idf", "build"}, modeCExec}, // TS-06-01
+		{[]string{"worker"}, modeServe},                              // TS-06-02 (no subcommand)
+		{[]string{"worker", "bogus"}, modeServe},                     // TS-06-02 (unknown)
 	}
 	for _, c := range cases {
 		if got := dispatch(c.args); got != c.want {

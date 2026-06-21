@@ -148,6 +148,25 @@ During slice runs `/run-slice` defines its own notification rules; otherwise not
 tasks that take or are expected to take **over 10 minutes** (on completion or when blocked),
 or when the operator says "let me know" / "notify me".
 
+## cexec — exec into a tool sidecar from the dev container
+
+`cexec <container> <cmd…>` (a worker subcommand on the dev container's PATH; D079) execs into a
+sibling **tool sidecar** in the same env pod, ssh-style, against the same `/work` + home. Forms:
+
+- `cexec esp-idf idf.py build` — post-container argv is joined **verbatim with spaces** and run via
+  the remote login shell (`bash -lc`); `cexec esp-idf 'idf.py build'` is equivalent.
+- `cexec esp-idf -s` — read the script body from **stdin** (mutually exclusive with a command).
+- `cexec -t <c> …` forces a PTY on (interactive TUIs like `menuconfig`; the local terminal goes
+  raw and is restored on exit); `cexec -T <c> …` forces it off. Default: PTY iff **both** stdin and
+  stdout are TTYs. `-t`/`-T`/`-s` are accepted before the container or right after it (`cexec <c> -s`).
+- `cexec <c> -- -flagcmd …` — `--` terminates cexec's flags so a remote command may start with `-`.
+
+The cwd is **mirrored** (`cd $PWD` remotely, valid because `/work`+home are identical both sides);
+a dev-container-only cwd falls back to the remote home with a stderr warning. Only a **curated env
+allowlist** crosses — `TERM`, `COLORTERM`, `LANG`, `LC_*` — so projected secrets (`GH_TOKEN`, the
+control token) never reach the tool image. The remote exit code passes through verbatim; transport
+failure → 125, cexec setup/usage error → 255. **No reconnect** — a dropped stream ends the command.
+
 ## When in doubt
 
 The operator prefers clarifying questions over silent assumptions. If a decision has
