@@ -108,7 +108,7 @@ def test_running_detail_has_tunnel_stop_delete() -> None:
 @pytest.mark.parametrize("port_type", [PortType.tcp, PortType.udp, PortType.tcp_udp])
 def test_l4_port_renders_as_non_link_text(port_type: PortType) -> None:  # BT-01 (#49)
     # The L4 types (tcp/udp/tcp/udp) carry no URL, so they render as bare non-link text
-    # (`:{port}`), exactly as the removed `other` type did — never as an <a href> link.
+    # (`:{port}`) — a port with no URL is never rendered as an <a href> link.
     env = make_env(
         status=EnvStatus.running,
         ports=[Port(name="db", port=7000, type=port_type, url=None)],
