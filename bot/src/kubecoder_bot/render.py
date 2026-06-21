@@ -246,6 +246,26 @@ _ERROR_BUDGET = 600  # the error detail/title line (in error)
 _RESTART_REASON_BUDGET = 200  # the involuntary-restart reason
 _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta line
 
+# Per-field caps + a visible repo cap for the shared sync per-repo report (BT-04). The contract
+# bounds neither a repo's `path` nor a skip `reason`, and the repo count is unbounded, so a
+# pathological SyncResult could blow past Telegram's ~4096 limit. We clamp each free string with
+# the same _clamp_escaped helper (keep-start, visible "…") and cap the listed repos at
+# _SYNC_REPO_CAP, summarizing the rest as "… and N more". Both the clamp and the cap live in the
+# shared _repo_outcome_lines helper so the partial-sync and full-sync views stay byte-identical.
+#
+# Worst-case arithmetic — 15 `skipped` repos, each with a max-length path AND reason, plus the
+# "Synced {env_id}" header and the "Left unapplied …" line — must sum to < 4096 rendered chars:
+#   per skip line  = "• <b>" (5) + path (≤80) + "</b> — " (7) + "skipped" (7) + " (" (2)
+#                    + reason (≤120) + ")" (1) + "\n" (1)  ≤ 223 chars
+#   15 lines       ≤ 3345
+#   header         = "<b>Synced</b> " + env_id (env ids are bounded, ≲40) ≈ 55
+#   "Left unapplied — needs restart: " + every humanized delta (all seven ≈ 90) ≈ 122
+#   "… and N more"                                                              ≈ 14
+#   total          ≤ 3345 + 55 + 122 + 14 = 3536 < 4096  ✓ (true for BOTH sync messages)
+_SYNC_PATH_BUDGET = 80  # each repo's clamped path
+_SYNC_REASON_BUDGET = 120  # each skip reason's clamped body
+_SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
+
 
 def _clamp_escaped(raw: str, budget: int, *, keep_end: bool) -> str:
     """HTML-escape ``raw`` so the result fits ``budget`` rendered chars, marking the cut with
@@ -324,11 +344,12 @@ def _setup_section(setup: SetupStatus) -> list[str]:
 def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     if env.status == EnvStatus.running:
+        # Exactly three rows (BT-02): nav (Tunnel + Sessions), destructive (Stop + Delete),
+        # then Sync sharing the bottom row with the « back control.
         return [
             [button("Tunnel", cb(CB_TUNNEL, eid)), button("Sessions", cb(CB_SESSIONS, eid))],
-            [button("Sync", cb(CB_SYNC, eid))],
             [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
-            [_BACK],
+            [button("Sync", cb(CB_SYNC, eid)), _BACK],
         ]
     if env.status == EnvStatus.stopped:
         return [
@@ -340,9 +361,20 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
             [button("Retry", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
             [_BACK],
         ]
-    # transient (provisioning / starting / stopping / deleting): the message updates itself
-    # off the surface-② event path, so it carries only the back control.
-    return [[_BACK]]
+    # transient escape hatch (BT-01): a stuck env must be recoverable from the bot. Stop is
+    # offered only where the controller accepts it — it 409s a Stop while op==delete, so a
+    # `deleting` env gets Delete (re-trigger teardown) but no Stop. Delete always routes through
+    # the existing confirm flow (CB_DELETE), never an immediate delete.
+    if env.status == EnvStatus.deleting:
+        return [
+            [button("Delete", cb(CB_DELETE, eid))],
+            [_BACK],
+        ]
+    # provisioning / starting / stopping → Stop + Delete + back, mirroring the stopped/error shape.
+    return [
+        [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
+        [_BACK],
+    ]
 
 
 def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedMessage:
@@ -541,6 +573,7 @@ _DELTA_LABEL = {
     "secrets": "secret mappings",
     "github": "GitHub access",
     "memory": "memory",
+    "tools": "tool sidecars",
 }
 
 
@@ -586,16 +619,26 @@ def _repo_outcome_lines(result: SyncResult) -> list[str]:
     (``path`` + the humanized outcome word, with the ``(reason)`` on a skip), or a single
     'No repos to sync.' fallback when the result carries no repos. The SINGLE rendering of this
     data — both the in-place sync-result sub-view and the post-restart follow-up emit it, so the
-    operator sees identical lines from a partial-sync and a full-sync (no second presentation)."""
+    operator sees identical lines from a partial-sync and a full-sync (no second presentation).
+
+    Bounded (BT-04): each ``path`` and skip ``reason`` is clamped, and the listed repos are
+    capped at ``_SYNC_REPO_CAP`` with a '… and N more' tail beyond that — both clamp and cap live
+    here so the two callers stay byte-identical."""
     if not result.repos:
         return ["No repos to sync."]
     lines = []
-    for repo in result.repos:
+    shown = result.repos[:_SYNC_REPO_CAP]
+    for repo in shown:
         word = _OUTCOME_WORD.get(repo.outcome, repo.outcome.value)
-        line = f"• <b>{esc(repo.path)}</b> — {esc(word)}"
+        path = _clamp_escaped(repo.path, _SYNC_PATH_BUDGET, keep_end=False)
+        line = f"• <b>{path}</b> — {esc(word)}"
         if repo.outcome == RepoSyncOutcome.skipped and repo.reason:
-            line += f" ({esc(repo.reason)})"
+            reason = _clamp_escaped(repo.reason, _SYNC_REASON_BUDGET, keep_end=False)
+            line += f" ({reason})"
         lines.append(line)
+    remaining = len(result.repos) - len(shown)
+    if remaining > 0:
+        lines.append(f"… and {remaining} more")
     return lines
 
 

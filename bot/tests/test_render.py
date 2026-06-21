@@ -105,6 +105,27 @@ def test_running_detail_has_tunnel_stop_delete() -> None:
     assert "designassistant-a3efb1.home:5000" in msg.text
 
 
+def test_running_detail_keyboard_is_three_rows() -> None:  # BT-02
+    # The running env-detail keyboard is exactly three rows, grouped: row 1 Tunnel + Sessions,
+    # row 2 Stop + Delete, row 3 Sync + « back.
+    env = ready_env("e-1")
+    rows = render.env_detail(env).buttons
+    assert len(rows) == 3
+    assert [b.callback_data for b in rows[0]] == [
+        cb(render.CB_TUNNEL, "e-1"),
+        cb(render.CB_SESSIONS, "e-1"),
+    ]
+    assert [b.callback_data for b in rows[1]] == [
+        cb(render.CB_STOP, "e-1"),
+        cb(render.CB_DELETE, "e-1"),
+    ]
+    assert [b.callback_data for b in rows[2]] == [
+        cb(render.CB_SYNC, "e-1"),
+        cb(render.CB_MENU, "ls"),
+    ]
+    assert [b.text for b in rows[2]] == ["Sync", "«"]
+
+
 @pytest.mark.parametrize("port_type", [PortType.tcp, PortType.udp, PortType.tcp_udp])
 def test_l4_port_renders_as_non_link_text(port_type: PortType) -> None:  # BT-01 (#49)
     # The L4 types (tcp/udp/tcp/udp) carry no URL, so they render as bare non-link text
@@ -140,23 +161,49 @@ def test_error_detail_has_retry_and_shows_reason() -> None:
     assert any(d.startswith(render.CB_START) for d in _flat_data(msg))  # Retry == start
 
 
-def test_transient_detail_only_offers_back() -> None:  # BT-02
-    # The transient statuses (provisioning/starting/stopping/deleting) update themselves off
-    # the surface-② event path, so they offer no Refresh button — only the « back control.
+@pytest.mark.parametrize(
+    "status",
+    [EnvStatus.provisioning, EnvStatus.starting, EnvStatus.stopping],
+)
+def test_transient_detail_offers_stop_delete_back(status: EnvStatus) -> None:  # BT-01 / RE-01
+    # Escape hatch: a stuck provisioning/starting/stopping env exposes Stop + Delete + back so
+    # the operator can recover from the bot (the controller accepts Stop and Delete from these
+    # states). No manual-refresh callback — the message updates off the surface-② event path.
+    env = make_env("e-1", status=status)
+    data = _flat_data(env_detail := render.env_detail(env))
+    assert cb(render.CB_STOP, "e-1") in data  # Stop control present
+    assert cb(render.CB_DELETE, "e-1") in data  # Delete control present
+    assert cb(render.CB_MENU, "ls") in data  # « back to the env list
+    assert cb(render.CB_ENV, "e-1") not in data  # no manual-refresh re-fetch
+    # two rows, mirroring the stopped/error shape: [Stop, Delete] / [«]
+    assert len(env_detail.buttons) == 2
+
+
+def test_deleting_detail_offers_delete_back_no_stop() -> None:  # BT-01 / RE-01
+    # A `deleting` env gets Delete (re-trigger teardown) + back, but NO Stop: the controller 409s
+    # a Stop while op==delete, so a Stop button there could only refuse.
+    env = make_env("e-1", status=EnvStatus.deleting)
+    data = _flat_data(env_detail := render.env_detail(env))
+    assert cb(render.CB_DELETE, "e-1") in data  # Delete control present
+    assert cb(render.CB_MENU, "ls") in data  # « back to the env list
+    assert not any(d.startswith(render.CB_STOP) for d in data)  # no Stop on a deleting env
+    assert cb(render.CB_ENV, "e-1") not in data  # no manual-refresh re-fetch
+    # two rows: [Delete] / [«]
+    assert len(env_detail.buttons) == 2
+
+
+def test_transient_delete_routes_to_confirm_flow() -> None:  # BT-01
+    # The Delete control on a transient state reuses the existing confirm flow (CB_DELETE, which
+    # raises the delete confirmation), NOT an immediate delete (CB_DELETE_OK).
     for status in (
         EnvStatus.provisioning,
         EnvStatus.starting,
         EnvStatus.stopping,
         EnvStatus.deleting,
     ):
-        msg = render.env_detail(make_env(status=status))
-        data = _flat_data(msg)
-        # the only control is « back to the env list
-        assert data == [cb(render.CB_MENU, "ls")]
-        assert _flat_text(msg) == ["«"]
-        # no Refresh button: no callback re-fetches this env's detail as a manual refresh
-        assert cb(render.CB_ENV, "pvginkel-designassistant-a3efb1") not in data
-        assert not any(d.startswith(render.CB_STOP) for d in data)
+        data = _flat_data(render.env_detail(make_env("e-1", status=status)))
+        assert cb(render.CB_DELETE, "e-1") in data
+        assert not any(d.startswith(render.CB_DELETE_OK) for d in data)
 
 
 def test_no_detail_keyboard_offers_a_refresh() -> None:  # BT-02
@@ -938,6 +985,53 @@ def test_sync_outcomes_report_shares_per_repo_lines_with_result_view() -> None: 
     )
     # the per-repo body (everything after the "Synced …" header line) is the same in both
     assert partial.text.splitlines()[1:] == report.text.splitlines()[1:]
+
+
+def test_tool_restart_delta_humanizes_to_tool_sidecars() -> None:  # BT-03
+    # The new tools delta class renders as "tool sidecars" in both the restart-needed dialog and
+    # the sync-result "Left unapplied" line, distinct from the "services / sidecars" entry.
+    dialog = render.sync_restart_dialog("e-1", [RestartDeltaField.tools])
+    assert "tool sidecars" in dialog.text
+    result = make_sync_result(
+        mode=SyncMode.partial_sync,
+        repos=[synced_repo("DesignAssistant", RepoSyncOutcome.pulled)],
+        restart_needed=[RestartDeltaField.tools],
+    )
+    view = render.sync_result_view("e-1", result)
+    assert "Left unapplied" in view.text
+    assert "tool sidecars" in view.text
+
+
+def test_sync_views_bounded_and_capped_under_telegram_limit() -> None:  # BT-04
+    # A pathological SyncResult — 30 skipped repos, each with a multi-thousand-char reason, plus
+    # every restart-delta unapplied — renders under Telegram's 4096-char limit for BOTH the
+    # partial-sync view and the full-sync follow-up, shows "… and N more", and the two views
+    # render byte-identical per-repo bodies.
+    repos = [
+        synced_repo(f"repo-{i}/" + "p" * 5000, RepoSyncOutcome.skipped, reason="r" * 5000)
+        for i in range(30)
+    ]
+    restart_needed = list(RestartDeltaField)
+    partial = render.sync_result_view(
+        "e-1",
+        make_sync_result(
+            mode=SyncMode.partial_sync, repos=repos, restart_needed=restart_needed
+        ),
+    )
+    report = render.sync_outcomes_report(
+        "e-1",
+        make_sync_result(
+            mode=SyncMode.full_sync, repos=repos, restart_needed=restart_needed
+        ),
+    )
+    assert len(partial.text) < 4096
+    assert len(report.text) < 4096
+    # only the visible cap of 15 repos is listed, then a summary tail
+    assert "… and 15 more" in partial.text
+    assert "… and 15 more" in report.text
+    # the no-drift property holds: identical per-repo body (15 repo lines + the "… and N more"
+    # tail) across both views; the partial view's trailing "Left unapplied" line is its own.
+    assert partial.text.splitlines()[1:17] == report.text.splitlines()[1:]
 
 
 def test_capacity_shows_three_memory_numbers() -> None:
