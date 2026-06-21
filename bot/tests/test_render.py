@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from kubecoder_bot import render
 from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
@@ -11,6 +13,8 @@ from kubecoder_contracts import (
     ErrorInfo,
     PodInfo,
     PodRestart,
+    Port,
+    PortType,
     Problem,
     RepoSyncOutcome,
     RestartDeltaField,
@@ -99,6 +103,19 @@ def test_running_detail_has_tunnel_stop_delete() -> None:
     assert cb(render.CB_DELETE, env.env_id) in data
     # R4/AC2: ready dumps the .home port links.
     assert "designassistant-a3efb1.home:5000" in msg.text
+
+
+@pytest.mark.parametrize("port_type", [PortType.tcp, PortType.udp, PortType.tcp_udp])
+def test_l4_port_renders_as_non_link_text(port_type: PortType) -> None:  # BT-01 (#49)
+    # The L4 types (tcp/udp/tcp/udp) carry no URL, so they render as bare non-link text
+    # (`:{port}`), exactly as the removed `other` type did — never as an <a href> link.
+    env = make_env(
+        status=EnvStatus.running,
+        ports=[Port(name="db", port=7000, type=port_type, url=None)],
+    )
+    msg = render.env_detail(env)
+    assert ":7000" in msg.text
+    assert "<a href" not in msg.text
 
 
 def test_stopped_detail_has_start_delete() -> None:

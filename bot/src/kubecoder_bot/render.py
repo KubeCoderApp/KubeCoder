@@ -199,8 +199,8 @@ def env_list(envs: list[Environment]) -> RenderedMessage:
 
 def _port_links(env: Environment) -> list[str]:
     """The exposed-port links to dump on ready (R4): app ports + service exposed ports.
-    A URL with a scheme renders as a link; a bare ``host:port`` (type ``other``) prints
-    as text."""
+    A URL with a scheme renders as a link; a bare ``host:port`` (the non-URL L4 types
+    ``tcp``/``udp``/``tcp/udp``) prints as text."""
     lines: list[str] = []
 
     def render(label: str, url: str | None, port: int) -> str:
