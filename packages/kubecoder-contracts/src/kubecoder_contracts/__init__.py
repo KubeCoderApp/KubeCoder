@@ -48,6 +48,8 @@ from .manifest import (
     ManifestCapabilities,
     ManifestCodeTunnel,
     ManifestPort,
+    ManifestTool,
+    ManifestToolEnv,
     Preamble,
     ServiceSelector,
 )
@@ -133,6 +135,8 @@ __all__ = [
     "ManifestCapabilities",
     "ManifestCodeTunnel",
     "ManifestPort",
+    "ManifestTool",
+    "ManifestToolEnv",
     "Preamble",
     "ServiceSelector",
     # mcp

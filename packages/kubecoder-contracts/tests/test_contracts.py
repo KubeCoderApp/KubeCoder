@@ -25,6 +25,7 @@ from kubecoder_contracts import (
     GithubCapability,
     GithubLevel,
     Manifest,
+    ManifestTool,
     McpToolDefinition,
     NotificationKind,
     PodInfo,
@@ -223,6 +224,215 @@ def test_manifest_rejects_unknown_key() -> None:
     # TS-01-04: extra="forbid" is preserved after adding `packages`.
     with pytest.raises(ValidationError):
         Manifest.model_validate({"profile": "claude-dev", "packagesz": []})
+
+
+# --- tool sidecars (slice 016, D078) -----------------------------------------------------
+
+
+def test_manifest_tool_full_entry_parses() -> None:
+    # A full tools entry (every field set) parses.
+    raw = {
+        "tools": [
+            {
+                "name": "esp-idf",
+                "image": "registry:5000/esp-idf:5.2",
+                "command": ["bash"],
+                "args": ["-l"],
+                "tty": False,
+                "workingDir": "/work",
+                "env": [{"name": "IDF_TARGET", "value": "esp32"}],
+                "resources": {
+                    "requests": {"cpu": "250m", "memory": "512Mi"},
+                    "limits": {"cpu": "2", "memory": "2Gi"},
+                },
+            }
+        ]
+    }
+    manifest = Manifest.model_validate(raw)
+    tool = manifest.tools[0]
+    assert tool.name == "esp-idf"
+    assert tool.image == "registry:5000/esp-idf:5.2"
+    assert tool.command == ["bash"]
+    assert tool.args == ["-l"]
+    assert tool.tty is False
+    assert tool.working_dir == "/work"
+    assert tool.env[0].name == "IDF_TARGET"
+    assert tool.env[0].value == "esp32"
+    assert tool.resources["limits"]["memory"] == "2Gi"
+
+
+def test_manifest_tool_keep_alive_defaults_apply() -> None:
+    # CN-02/C3: keep-alive defaults are applied in the model when command/tty/args/env omitted.
+    tool = ManifestTool.model_validate(
+        {"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"limits": {"memory": "2Gi"}}}
+    )
+    assert tool.command == ["cat"]
+    assert tool.tty is True
+    assert tool.args == []
+    assert tool.env == []
+    assert tool.working_dir is None
+
+
+def test_manifest_tool_working_dir_round_trips_and_tty_is_plain() -> None:
+    # workingDir (multi-word) round-trips to working_dir; tty (single word) is a plain key.
+    tool = ManifestTool.model_validate(
+        {
+            "name": "esp-idf",
+            "image": "esp-idf:5.2",
+            "workingDir": "/work/firmware",
+            "tty": False,
+            "resources": {"limits": {"memory": "2Gi"}},
+        }
+    )
+    assert tool.working_dir == "/work/firmware"
+    wire = tool.model_dump(by_alias=True)
+    assert wire["workingDir"] == "/work/firmware"
+    assert "working_dir" not in wire
+    assert wire["tty"] is False
+    assert "ttyEnabled" not in wire
+    assert ManifestTool.model_validate(wire) == tool
+
+
+def test_manifest_tool_rejects_missing_memory_limit() -> None:
+    # CN-04/C2: a tool whose resources lack limits.memory is rejected, naming the tool.
+    with pytest.raises(ValidationError) as exc:
+        ManifestTool.model_validate(
+            {"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"requests": {"cpu": "1"}}}
+        )
+    msg = str(exc.value)
+    assert "esp-idf" in msg
+    assert "limits.memory" in msg
+
+
+def test_manifest_tool_rejects_empty_memory_limit() -> None:
+    # CN-04/C2: presence + non-empty — an empty memory string is rejected.
+    with pytest.raises(ValidationError) as exc:
+        ManifestTool.model_validate(
+            {"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"limits": {"memory": ""}}}
+        )
+    assert "limits.memory" in str(exc.value)
+
+
+def test_manifest_tool_rejects_blank_memory_limit() -> None:
+    # CN-04/C2: a whitespace-only memory string is rejected too, naming the tool.
+    with pytest.raises(ValidationError) as exc:
+        ManifestTool.model_validate(
+            {"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"limits": {"memory": "   "}}}
+        )
+    msg = str(exc.value)
+    assert "esp-idf" in msg
+    assert "limits.memory" in msg
+
+
+def test_manifest_tool_missing_memory_names_tool_through_manifest() -> None:
+    # CN-04/C2: validated as part of a full Manifest, the per-tool name survives in the error.
+    raw = {
+        "tools": [{"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"requests": {}}}]
+    }
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "esp-idf" in str(exc.value)
+
+
+def test_manifest_tool_accepts_snake_case_working_dir() -> None:
+    # populate_by_name: the snake_case key `working_dir` is accepted alongside `workingDir`.
+    tool = ManifestTool.model_validate(
+        {
+            "name": "esp-idf",
+            "image": "esp-idf:5.2",
+            "working_dir": "/work/firmware",
+            "resources": {"limits": {"memory": "2Gi"}},
+        }
+    )
+    assert tool.working_dir == "/work/firmware"
+
+
+def test_manifest_tool_accepts_max_length_name() -> None:
+    # CN-05: a 63-char name (max-length RFC 1123 DNS label) is accepted; 64 is rejected.
+    name = "a" * 63
+    tool = ManifestTool.model_validate(
+        {"name": name, "image": "esp-idf:5.2", "resources": {"limits": {"memory": "2Gi"}}}
+    )
+    assert tool.name == name
+
+
+@pytest.mark.parametrize("bad_name", ["ESP-IDF", "-esp-idf", "esp_idf", "a" * 64])
+def test_manifest_tool_rejects_invalid_name(bad_name: str) -> None:
+    # CN-05: name must be a valid RFC 1123 DNS label.
+    with pytest.raises(ValidationError) as exc:
+        ManifestTool.model_validate(
+            {"name": bad_name, "image": "esp-idf:5.2", "resources": {"limits": {"memory": "2Gi"}}}
+        )
+    assert bad_name in str(exc.value)
+
+
+def test_manifest_rejects_duplicate_tool_name() -> None:
+    # CN-06: tool names are unique among tools.
+    raw = {
+        "tools": [
+            {"name": "esp-idf", "image": "a", "resources": {"limits": {"memory": "1Gi"}}},
+            {"name": "esp-idf", "image": "b", "resources": {"limits": {"memory": "1Gi"}}},
+        ]
+    }
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "esp-idf" in str(exc.value)
+
+
+def test_manifest_rejects_tool_name_colliding_with_bare_service() -> None:
+    # CN-06: a tool name equal to a bare-string service name is rejected.
+    raw = {
+        "services": ["postgres"],
+        "tools": [{"name": "postgres", "image": "a", "resources": {"limits": {"memory": "1Gi"}}}],
+    }
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "postgres" in str(exc.value)
+
+
+def test_manifest_rejects_tool_name_colliding_with_selector_service() -> None:
+    # CN-06: a tool name equal to a ServiceSelector.use is rejected.
+    raw = {
+        "services": [{"use": "minio", "expose": [9000]}],
+        "tools": [{"name": "minio", "image": "a", "resources": {"limits": {"memory": "1Gi"}}}],
+    }
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "minio" in str(exc.value)
+
+
+def test_manifest_tool_rejects_value_from_env() -> None:
+    # CN-07: a valueFrom-style env entry is rejected as an unknown key (no secret refs).
+    with pytest.raises(ValidationError):
+        ManifestTool.model_validate(
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "env": [
+                    {"name": "TOKEN", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}}
+                ],
+                "resources": {"limits": {"memory": "2Gi"}},
+            }
+        )
+
+
+def test_manifest_tool_rejects_unknown_key() -> None:
+    # CN-08: extra="forbid" rejects an unknown tool key.
+    with pytest.raises(ValidationError):
+        ManifestTool.model_validate(
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "privileged": True,
+                "resources": {"limits": {"memory": "2Gi"}},
+            }
+        )
+
+
+def test_manifest_tools_default_empty() -> None:
+    # A manifest without `tools` defaults to an empty list.
+    manifest = Manifest.model_validate({"profile": "claude-dev"})
+    assert manifest.tools == []
 
 
 def test_github_level_rejects_ro() -> None:
