@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from kubecoder_contracts import EnvStatus, GithubLevel, SetupStatus, SetupStepStatus
+from kubecoder_contracts import EnvStatus, GithubLevel, PortType, SetupStatus, SetupStepStatus
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.live import LiveCache, LivePod, LiveService
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore
 
-from .conftest import SAMPLE_MANIFEST, write_env
+from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, write_env
 
 
 def _store(config, settings, metadata_store) -> tuple[EnvironmentStore, LiveCache]:
@@ -342,3 +342,93 @@ def test_setup_malformed_dict_degrades_to_none(
     env = store.get(env_id)  # must not raise
     assert env is not None
     assert env.setup is None
+
+
+# --- slice 012: URL derivation across the new PortType set (TS-04) ----------------------
+
+
+def test_application_port_url_matrix(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-01: http/https get a URL; the three L4 types (tcp/udp/tcp/udp) get none.
+    env_id = "e-ports"
+    manifest = {
+        **SAMPLE_MANIFEST,
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http"},
+            {"name": "sec", "port": 5443, "type": "https"},
+            {"name": "raw", "port": 6000, "type": "tcp"},
+            {"name": "dgram", "port": 7000, "type": "udp"},
+            {"name": "dual", "port": 8000, "type": "tcp/udp"},
+        ],
+        "services": [],
+    }
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+
+    env = store.get(env_id)
+    assert env is not None
+    by_name = {p.name: p for p in env.ports}
+    assert by_name["web"].type == PortType.http
+    assert by_name["web"].url == f"http://{env_id}.home:5000"
+    assert by_name["sec"].url == f"https://{env_id}.home:5443"
+    assert by_name["raw"].type == PortType.tcp
+    assert by_name["raw"].url is None
+    assert by_name["dgram"].type == PortType.udp
+    assert by_name["dgram"].url is None
+    assert by_name["dual"].type == PortType.tcp_udp
+    assert by_name["dual"].url is None
+
+
+def test_service_exposed_port_url_matrix(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-02: an exposed service port's URL is derived from the catalog ServicePort.type — URL
+    # only for http/https; an exposed port absent from the catalog defaults to tcp (no URL).
+    cfg = ControllerConfig.model_validate(
+        {
+            **SAMPLE_CONFIG,
+            "services": {
+                **SAMPLE_CONFIG["services"],
+                "edge": {
+                    "container": {
+                        "name": "edge",
+                        "image": "registry:5000/edge:latest",
+                        "resources": {"limits": {"memory": "256Mi"}},
+                    },
+                    "subfolder": "edge",
+                    "ports": [
+                        {"port": 8080, "type": "http"},
+                        {"port": 8443, "type": "https"},
+                        {"port": 6000, "type": "tcp"},
+                        {"port": 7000, "type": "udp"},
+                        {"port": 9000, "type": "tcp/udp"},
+                    ],
+                },
+            },
+        }
+    )
+    env_id = "e-svc-ports"
+    manifest = {
+        **SAMPLE_MANIFEST,
+        # expose all five typed ports plus 1234 which is absent from the catalog → defaults tcp
+        "services": [{"use": "edge", "expose": [8080, 8443, 6000, 7000, 9000, 1234]}],
+        "ports": [],
+    }
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
+    store, cache = _store(cfg, settings, metadata_store)
+    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+
+    env = store.get(env_id)
+    assert env is not None
+    edge = next(s for s in env.services if s.name == "edge")
+    by_port = {p.port: p for p in edge.exposed_ports}
+    assert by_port[8080].type == PortType.http
+    assert by_port[8080].url == f"http://{env_id}.home:8080"
+    assert by_port[8443].url == f"https://{env_id}.home:8443"
+    assert by_port[6000].type == PortType.tcp and by_port[6000].url is None
+    assert by_port[7000].type == PortType.udp and by_port[7000].url is None
+    assert by_port[9000].type == PortType.tcp_udp and by_port[9000].url is None
+    # absent from the catalog → defaults to tcp, no URL
+    assert by_port[1234].type == PortType.tcp and by_port[1234].url is None

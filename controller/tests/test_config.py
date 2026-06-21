@@ -5,10 +5,13 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
+from kubecoder_contracts import PortType
 from kubecoder_controller.config import (
     ConfigError,
     ControllerConfig,
+    ServicePort,
     load_config,
     profile_memory_limit,
 )
@@ -62,3 +65,37 @@ def test_profile_resolution() -> None:
     assert config.profile("claude-dev") is config.profiles["claude-dev"]
     with pytest.raises(KeyError):
         config.profile("ghost")
+
+
+# --- slice 012: ServicePort.type default + kubeAccess block ----------------------------
+
+
+def test_service_port_type_defaults_to_tcp() -> None:
+    # TS-05-01: a service-port spec omitting ``type`` decodes to tcp (was the removed ``other``).
+    assert ServicePort.model_validate({"port": 5432}).type == PortType.tcp
+
+
+def test_kube_access_defaults_false_when_absent() -> None:
+    # TS-05-02: ControllerConfig without a kubeAccess block defaults both grants to False.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    del data["kubeAccess"]
+    config = ControllerConfig.model_validate(data)
+    assert config.kube_access.dev_write is False
+    assert config.kube_access.prd_write is False
+
+
+def test_kube_access_parses_explicit_block() -> None:
+    # TS-05-02: an explicit kubeAccess block decodes its booleans from the camelCase keys.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kubeAccess"] = {"devWrite": True, "prdWrite": False}
+    config = ControllerConfig.model_validate(data)
+    assert config.kube_access.dev_write is True
+    assert config.kube_access.prd_write is False
+
+
+def test_kube_access_rejects_unknown_key() -> None:
+    # TS-05-02: extra=forbid still rejects an unknown sibling key inside kubeAccess.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["kubeAccess"] = {"devWrite": True, "bogus": 1}
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)

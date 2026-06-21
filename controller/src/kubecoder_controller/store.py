@@ -97,7 +97,7 @@ def _port_url(dns: str | None, port: int, type_: PortType) -> str | None:
         return f"http://{dns}:{port}"
     if type_ == PortType.https:
         return f"https://{dns}:{port}"
-    return None  # `other` (e.g. raw TCP like postgres) is not URL-addressable
+    return None  # tcp / udp / tcp/udp (e.g. raw TCP like postgres) are not URL-addressable
 
 
 def _normalize_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
@@ -221,8 +221,8 @@ class EnvironmentBuilder:
             exposed = [
                 ExposedPort(
                     port=port,
-                    type=port_types.get(port, PortType.other),
-                    url=_port_url(dns_name, port, port_types.get(port, PortType.other)),
+                    type=port_types.get(port, PortType.tcp),
+                    url=_port_url(dns_name, port, port_types.get(port, PortType.tcp)),
                 )
                 for port in expose
             ]

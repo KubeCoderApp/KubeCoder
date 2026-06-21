@@ -88,10 +88,98 @@ def test_service_ports_and_dns() -> None:
     assert svc["spec"]["type"] == "LoadBalancer"
     assert svc["metadata"]["annotations"]["dns.webathome.org/hostname"] == f"{ENV_ID}.home"
     assert svc["spec"]["selector"]["homelab.local/env-id"] == ENV_ID
-    port_names = {p["name"] for p in svc["spec"]["ports"]}
-    assert "web" in port_names  # app port
-    assert "minio-9000" in port_names  # opted-in service port
-    assert "postgres-5432" not in port_names  # not exposed
+    ports = {p["name"]: p for p in svc["spec"]["ports"]}
+    assert "web" in ports  # app port
+    assert "minio-9000" in ports  # opted-in service port
+    assert "postgres-5432" not in ports  # not exposed
+    # TS-03-01: the http app port maps to a single explicit-TCP entry.
+    assert ports["web"]["protocol"] == "TCP"
+    # TS-03-04: the opted-in minio service port (catalog type http) carries explicit TCP.
+    assert ports["minio-9000"]["protocol"] == "TCP"
+
+
+def test_service_external_traffic_policy_local() -> None:
+    # TS-03-05: the env LoadBalancer Service pins externalTrafficPolicy: Local.
+    svc = _compose().service
+    assert svc["spec"]["externalTrafficPolicy"] == "Local"
+
+
+def test_service_app_port_protocol_mapping() -> None:
+    # TS-03-02 / TS-03-03: each app-port PortType maps to its k8s L4 protocol; tcp/udp splits
+    # into two same-number entries with -tcp/-udp names.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    manifest = Manifest.model_validate(
+        {
+            **SAMPLE_MANIFEST,
+            "ports": [
+                {"name": "web", "port": 5000, "type": "http"},
+                {"name": "sec", "port": 5443, "type": "https"},
+                {"name": "raw", "port": 6000, "type": "tcp"},
+                {"name": "dgram", "port": 7000, "type": "udp"},
+                {"name": "dual", "port": 8000, "type": "tcp/udp"},
+            ],
+        }
+    )
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    svc = composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok").service
+    ports = {p["name"]: p for p in svc["spec"]["ports"]}
+
+    assert ports["web"]["protocol"] == "TCP"
+    assert ports["sec"]["protocol"] == "TCP"
+    assert ports["raw"]["protocol"] == "TCP"
+    assert ports["dgram"]["protocol"] == "UDP"
+    # tcp/udp → two entries on the same port number, named <base>-tcp / <base>-udp.
+    assert "dual" not in ports  # the plain name is not emitted for a split port
+    assert ports["dual-tcp"]["protocol"] == "TCP"
+    assert ports["dual-tcp"]["port"] == 8000
+    assert ports["dual-udp"]["protocol"] == "UDP"
+    assert ports["dual-udp"]["port"] == 8000
+
+
+def test_service_port_protocol_mapping_for_service_ports() -> None:
+    # TS-03-02 / TS-03-03 / TS-03-04: an opted-in service port's protocol is looked up from the
+    # catalog ServicePort.type — incl. a tcp service port and a tcp/udp service port that splits.
+    config = ControllerConfig.model_validate(
+        {
+            **SAMPLE_CONFIG,
+            "services": {
+                **SAMPLE_CONFIG["services"],
+                "edge": {
+                    "container": {
+                        "name": "edge",
+                        "image": "registry:5000/edge:latest",
+                        "resources": {"limits": {"memory": "256Mi"}},
+                    },
+                    "subfolder": "edge",
+                    "ports": [
+                        {"port": 7100, "type": "udp"},
+                        {"port": 7200, "type": "tcp/udp"},
+                    ],
+                },
+            },
+        }
+    )
+    manifest = Manifest.model_validate(
+        {
+            **SAMPLE_MANIFEST,
+            "services": [
+                {"use": "postgres", "expose": [5432]},  # catalog type tcp
+                {"use": "edge", "expose": [7100, 7200]},
+            ],
+        }
+    )
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    svc = composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok").service
+    ports = {p["name"]: p for p in svc["spec"]["ports"]}
+
+    assert ports["postgres-5432"]["protocol"] == "TCP"  # catalog tcp
+    assert ports["edge-7100"]["protocol"] == "UDP"  # catalog udp
+    # the catalog tcp/udp service port splits into two same-number entries
+    assert "edge-7200" not in ports
+    assert ports["edge-7200-tcp"]["protocol"] == "TCP"
+    assert ports["edge-7200-tcp"]["port"] == 7200
+    assert ports["edge-7200-udp"]["protocol"] == "UDP"
+    assert ports["edge-7200-udp"]["port"] == 7200
 
 
 def test_pod_placement_and_security() -> None:
@@ -206,6 +294,10 @@ def test_dev_container_env_and_mounts() -> None:
     assert env["PATH"]["value"].startswith("/opt/kubecoder-worker:")
     # the env's own pod name from the downward API, for cexec (D077/D079)
     assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
+    # TS-02-01: the env-id is exported as a plain env var (value, not a ref).
+    assert env["KUBE_CODER_ENVIRONMENT_ID"]["value"] == ENV_ID
+    # TS-01-05: no KUBECONFIG env var — each kubeconfig is a standalone file, never merged.
+    assert "KUBECONFIG" not in env
     # the two auth env vars went away with the shared-home model (D061)
     assert "KUBECODER_CLAUDE_AUTH_FILE" not in env
     assert "KUBECODER_TUNNEL_AUTH_DIR" not in env
@@ -457,3 +549,178 @@ def test_no_tools_still_gets_rbac_and_no_extra_containers() -> None:
     env = {e["name"]: e for e in dev["env"]}
     assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
     assert "ln -s worker /dst/cexec" in _worker_app_command(pod)
+
+
+# --- slice 012: kubeconfig file-projection + two-level grant resolution (D085) ----------
+
+
+def _compose_with_grants(
+    *,
+    global_dev: bool = False,
+    global_prd: bool = False,
+    manifest_dev: bool | None = None,
+    manifest_prd: bool | None = None,
+):
+    """Compose an env with the given global kubeAccess defaults + manifest tri-state caps."""
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "kubeAccess": {"devWrite": global_dev, "prdWrite": global_prd}}
+    )
+    caps: dict[str, object] = {"github": "rw"}
+    if manifest_dev is not None:
+        caps["kubeDevWrite"] = manifest_dev
+    if manifest_prd is not None:
+        caps["kubePrdWrite"] = manifest_prd
+    manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": caps})
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    return composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok")
+
+
+def _kube_volumes(composed) -> dict[str, dict]:
+    return {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+
+
+def _kube_mounts(composed) -> dict[str, dict]:
+    dev = composed.pod["spec"]["containers"][0]
+    return {m["name"]: m for m in dev["volumeMounts"]}
+
+
+def test_base_kubeconfig_always_projected() -> None:
+    # TS-01-01: no grants → exactly the base kubeconfig volume + a subPath mount at
+    # ~/.kube/config; the volume selects the 'kubeconfig' catalog key (non-optional); no write
+    # volume/mount exists.
+    composed = _compose_with_grants()
+    vols = _kube_volumes(composed)
+    mounts = _kube_mounts(composed)
+
+    assert vols["kubeconfig"]["secret"]["secretName"] == "kubecoder-secret-catalog"
+    assert vols["kubeconfig"]["secret"]["items"] == [{"key": "kubeconfig", "path": "config"}]
+    assert "optional" not in vols["kubeconfig"]["secret"]  # fail-loud (D-A2)
+
+    assert mounts["kubeconfig"]["mountPath"] == "/home/ubuntu/.kube/config"
+    assert mounts["kubeconfig"]["subPath"] == "config"
+    assert mounts["kubeconfig"]["readOnly"] is True
+
+    assert "kubeconfig-dev-write" not in vols
+    assert "kubeconfig-dev-write" not in mounts
+    assert "kubeconfig-prd-write" not in vols
+    assert "kubeconfig-prd-write" not in mounts
+
+
+def test_dev_write_kubeconfig_projected_when_granted() -> None:
+    # TS-01-02: effective kubeDevWrite → additionally project kubeconfig-dev-write at
+    # ~/.kube/config-dev-write; base still present.
+    composed = _compose_with_grants(manifest_dev=True)
+    vols = _kube_volumes(composed)
+    mounts = _kube_mounts(composed)
+
+    assert vols["kubeconfig-dev-write"]["secret"]["items"] == [
+        {"key": "kubeconfig-dev-write", "path": "config-dev-write"}
+    ]
+    assert mounts["kubeconfig-dev-write"]["mountPath"] == "/home/ubuntu/.kube/config-dev-write"
+    assert mounts["kubeconfig-dev-write"]["subPath"] == "config-dev-write"
+    assert mounts["kubeconfig-dev-write"]["readOnly"] is True
+    assert "kubeconfig" in vols  # base still present
+    assert "kubeconfig-prd-write" not in vols
+
+
+def test_prd_write_kubeconfig_projected_when_granted() -> None:
+    # TS-01-03: effective kubePrdWrite → additionally project kubeconfig-prd-write at
+    # ~/.kube/config-prd-write; base still present.
+    composed = _compose_with_grants(manifest_prd=True)
+    vols = _kube_volumes(composed)
+    mounts = _kube_mounts(composed)
+
+    assert vols["kubeconfig-prd-write"]["secret"]["items"] == [
+        {"key": "kubeconfig-prd-write", "path": "config-prd-write"}
+    ]
+    assert mounts["kubeconfig-prd-write"]["mountPath"] == "/home/ubuntu/.kube/config-prd-write"
+    assert mounts["kubeconfig-prd-write"]["subPath"] == "config-prd-write"
+    assert mounts["kubeconfig-prd-write"]["readOnly"] is True
+    assert "kubeconfig" in vols
+    assert "kubeconfig-dev-write" not in vols
+
+
+def test_no_write_kubeconfig_without_grant() -> None:
+    # TS-01-04: both grants false → no write volume/mount at all, base present.
+    composed = _compose_with_grants(manifest_dev=False, manifest_prd=False)
+    vols = _kube_volumes(composed)
+    mounts = _kube_mounts(composed)
+    assert "kubeconfig" in vols
+    assert "kubeconfig-dev-write" not in vols and "kubeconfig-dev-write" not in mounts
+    assert "kubeconfig-prd-write" not in vols and "kubeconfig-prd-write" not in mounts
+
+
+def _env_json(composed) -> dict:
+    return json.loads(composed.config_map["data"]["env.json"])
+
+
+def test_dev_grant_two_level_truth_table() -> None:
+    # TS-01-07: per-grant two-level resolution for dev — manifest tri-state overrides the global
+    # default; absent inherits. config-dev-write projected iff effective; base always; the
+    # env.json present-flag matches the projection in every branch.
+    cases = [
+        # (global, manifest, expected_effective)
+        (False, None, False),  # default off
+        (True, None, True),  # inherit on absent
+        (False, True, True),  # opt-in
+        (True, False, False),  # opt-out
+    ]
+    for global_dev, manifest_dev, expected in cases:
+        composed = _compose_with_grants(global_dev=global_dev, manifest_dev=manifest_dev)
+        vols = _kube_volumes(composed)
+        mounts = _kube_mounts(composed)
+        env = _env_json(composed)
+        msg = f"global={global_dev} manifest={manifest_dev}"
+        assert ("kubeconfig-dev-write" in vols) is expected, msg
+        assert ("kubeconfig-dev-write" in mounts) is expected, msg
+        assert "kubeconfig" in vols, msg  # base always projected
+        assert env["kubeDevWrite"] is expected, msg
+
+
+def test_prd_grant_two_level_truth_table() -> None:
+    # TS-01-08: same four-branch resolution for the prd grant.
+    cases = [
+        (False, None, False),
+        (True, None, True),
+        (False, True, True),
+        (True, False, False),
+    ]
+    for global_prd, manifest_prd, expected in cases:
+        composed = _compose_with_grants(global_prd=global_prd, manifest_prd=manifest_prd)
+        vols = _kube_volumes(composed)
+        mounts = _kube_mounts(composed)
+        env = _env_json(composed)
+        msg = f"global={global_prd} manifest={manifest_prd}"
+        assert ("kubeconfig-prd-write" in vols) is expected, msg
+        assert ("kubeconfig-prd-write" in mounts) is expected, msg
+        assert "kubeconfig" in vols, msg
+        assert env["kubePrdWrite"] is expected, msg
+
+
+def test_present_flags_match_projection_independently() -> None:
+    # TS-01-06: dev and prd resolve independently; present-flags match exactly which write
+    # files were projected when the two grants differ.
+    composed = _compose_with_grants(manifest_dev=True, manifest_prd=False)
+    vols = _kube_volumes(composed)
+    env = _env_json(composed)
+    assert "kubeconfig-dev-write" in vols and env["kubeDevWrite"] is True
+    assert "kubeconfig-prd-write" not in vols and env["kubePrdWrite"] is False
+
+
+def test_kubeconfig_projection_leaves_env_var_catalog_refs_intact() -> None:
+    # TS-01-09: the file projection is additive — the existing secretKeyRef env-var catalog
+    # projection (GH_TOKEN, named secrets, control token) is unchanged.
+    composed = _compose()
+    env = {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert env["GH_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": "kubecoder-secret-catalog",
+        "key": "github-rw",
+    }
+    assert env["OPENAI_API_KEY"]["valueFrom"]["secretKeyRef"] == {
+        "name": "kubecoder-secret-catalog",
+        "key": "openai-api-key",
+    }
+    assert env["KUBECODER_CONTROL_TOKEN"]["valueFrom"]["secretKeyRef"] == {
+        "name": f"{ENV_ID}-control",
+        "key": "controlToken",
+    }

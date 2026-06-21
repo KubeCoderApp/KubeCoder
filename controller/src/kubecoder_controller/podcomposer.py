@@ -43,6 +43,7 @@ from kubecoder_contracts import (
     GithubLevel,
     Manifest,
     ManifestTool,
+    PortType,
     ServiceSelector,
     WorkerCodeTunnel,
     WorkerEnvConfig,
@@ -82,6 +83,29 @@ _SHARED_HOME_STAGE = "/shared-home"
 # (a tool name must not shadow one of these) and the emitting code share one source.
 HOME_SEED_NAME = "home-seed"
 WORKER_APP_NAME = "worker-app"
+
+# Kubeconfig file-projection (D085): each catalog key is projected as its own Secret volume
+# (selecting exactly that key) + a subPath dev-container volumeMount that lands it as a FILE
+# at the target path under ``~/.kube`` — by reference from the ESO catalog (D031), never
+# copied. The base ``config`` is projected for EVERY env; the two write files are gated on the
+# effective grant. Fixed key→path constants (not driven by the secret_catalog list).
+KUBECONFIG_BASE_KEY = "kubeconfig"
+KUBECONFIG_DEV_WRITE_KEY = "kubeconfig-dev-write"
+KUBECONFIG_PRD_WRITE_KEY = "kubeconfig-prd-write"
+KUBECONFIG_BASE_FILE = "config"
+KUBECONFIG_DEV_WRITE_FILE = "config-dev-write"
+KUBECONFIG_PRD_WRITE_FILE = "config-prd-write"
+
+
+@dataclass(frozen=True)
+class _KubeconfigProjection:
+    """One kubeconfig file to project: which catalog key, the in-pod absolute file path, the
+    filename component the subPath selects, and the pod volume name."""
+
+    catalog_key: str
+    abs_path: str
+    basename: str
+    volume_name: str
 
 
 @dataclass(frozen=True)
@@ -139,6 +163,9 @@ class PodComposer:
                 else profile.code_tunnel.auto_start
             )
             tunnel = WorkerCodeTunnel(auto_start=auto_start, tunnel_name=short_tunnel_name(env_id))
+        # Present-flags carry exactly the effective grants used to gate the write-file
+        # projection, so the worker never lists a kubeconfig the pod did not mount (D085).
+        effective_dev, effective_prd = self._effective_grants(manifest)
         return WorkerEnvConfig(
             env_id=env_id,
             cwd=manifest.cwd,
@@ -147,6 +174,8 @@ class PodComposer:
             preamble=WorkerPreamble(facts=manifest.preamble.facts),
             packages=manifest.packages,
             setup=manifest.setup,
+            kube_dev_write=effective_dev,
+            kube_prd_write=effective_prd,
             control_port=CONTROL_PORT,
         )
 
@@ -175,12 +204,15 @@ class PodComposer:
     # --- env-tier LoadBalancer Service -------------------------------------------------
 
     def _service(self, env_id: str, manifest: Manifest) -> dict[str, Any] | None:
-        ports: list[dict[str, Any]] = [
-            {"name": p.name, "port": p.port, "targetPort": p.port} for p in manifest.ports
-        ]
+        ports: list[dict[str, Any]] = []
+        for p in manifest.ports:
+            ports.extend(_service_port_entries(p.name, p.port, p.type))
         for name, expose in _normalized_services(manifest):
+            service_cfg = self._config.services[name]
+            port_types = {sp.port: sp.type for sp in service_cfg.ports}
             for port in expose:
-                ports.append({"name": f"{name}-{port}", "port": port, "targetPort": port})
+                port_type = port_types.get(port, PortType.tcp)
+                ports.extend(_service_port_entries(f"{name}-{port}", port, port_type))
         if not ports:
             return None  # nothing to expose → no Service (a port-less LoadBalancer is invalid)
         meta = self._meta(naming.service_name(env_id), env_id)
@@ -191,6 +223,9 @@ class PodComposer:
             "metadata": meta,
             "spec": {
                 "type": "LoadBalancer",
+                # Preserve the client source IP for env services (so the worker sees the real
+                # caller); the LB IP is per-env so no cross-node hop is lost.
+                "externalTrafficPolicy": "Local",
                 "selector": env_labels(env_id),
                 "ports": ports,
             },
@@ -258,7 +293,7 @@ class PodComposer:
             "periodSeconds": 5,
             "failureThreshold": 60,
         }
-        container["volumeMounts"] = self._dev_mounts()
+        container["volumeMounts"] = self._dev_mounts(manifest)
         return container
 
     def _dev_env(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
@@ -277,6 +312,7 @@ class PodComposer:
             # The env's own pod name (downward API), so the dev container's ``cexec`` knows which
             # pod to exec into (D077/D079).
             {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+            {"name": "KUBE_CODER_ENVIRONMENT_ID", "value": env_id},
             {"name": "KUBECODER_ENV_JSON", "value": "/etc/kubecoder/env.json"},
             {"name": "KUBECODER_CONTROL_PORT", "value": str(CONTROL_PORT)},
             {"name": "KUBECODER_WORK_ROOT", "value": "/work"},
@@ -299,7 +335,7 @@ class PodComposer:
             env.append(self._catalog_ref(env_var, catalog_name))
         return env
 
-    def _dev_mounts(self) -> list[dict[str, Any]]:
+    def _dev_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
         home = self._config.storage.home_path
         mounts = [
             {"name": "worker-app", "mountPath": "/opt/kubecoder-worker"},
@@ -312,6 +348,18 @@ class PodComposer:
         # ``.vscode-cli-data``). None take a subPath.
         for dirname in (LOCAL_OVERLAY_DIRNAME, *HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
+        # Each kubeconfig is a read-only subPath mount landing its single Secret item as a file
+        # at the exact ``~/.kube`` path (overlaying per-pod over the shared home, never persisted
+        # into it). Same projection list as _volumes, so a mount never lacks its volume (D085).
+        for proj in self._kubeconfig_projections(manifest):
+            mounts.append(
+                {
+                    "name": proj.volume_name,
+                    "mountPath": proj.abs_path,
+                    "subPath": proj.basename,
+                    "readOnly": True,
+                }
+            )
         return mounts
 
     def _volumes(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
@@ -341,6 +389,19 @@ class PodComposer:
         )
         for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
             volumes.append({"name": _overlay_volume(dirname), "emptyDir": {}})
+        # Per-file kubeconfig Secret volumes, each selecting exactly its catalog key from the
+        # ESO catalog Secret (NOT optional → a missing key fails the pod loud, D-A2/D031). Same
+        # projection list as _dev_mounts, so a volume never lacks its subPath mount (D085).
+        for proj in self._kubeconfig_projections(manifest):
+            volumes.append(
+                {
+                    "name": proj.volume_name,
+                    "secret": {
+                        "secretName": self._catalog_secret_name,
+                        "items": [{"key": proj.catalog_key, "path": proj.basename}],
+                    },
+                }
+            )
         return volumes
 
     def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
@@ -490,6 +551,51 @@ class PodComposer:
 
     # --- helpers -----------------------------------------------------------------------
 
+    def _effective_grants(self, manifest: Manifest) -> tuple[bool, bool]:
+        """The effective (dev, prd) write grants (D085): the manifest's tri-state capability
+        when set (explicit True OR False), else the controller global default. Resolved once
+        and reused for both the write-file projection and the worker present-flags so the two
+        can never disagree."""
+        cap = manifest.capabilities
+        access = self._config.kube_access
+        effective_dev = cap.kube_dev_write if cap.kube_dev_write is not None else access.dev_write
+        effective_prd = cap.kube_prd_write if cap.kube_prd_write is not None else access.prd_write
+        return effective_dev, effective_prd
+
+    def _kubeconfig_projections(self, manifest: Manifest) -> list[_KubeconfigProjection]:
+        """The kubeconfig files to project for this env: the base ``config`` always, plus a
+        write file per effective grant. _volumes and _dev_mounts iterate THIS one list so a
+        volume always has its matching subPath mount and vice-versa (D085)."""
+        home = self._config.storage.home_path
+        projections = [
+            _KubeconfigProjection(
+                catalog_key=KUBECONFIG_BASE_KEY,
+                abs_path=f"{home}/.kube/{KUBECONFIG_BASE_FILE}",
+                basename=KUBECONFIG_BASE_FILE,
+                volume_name=KUBECONFIG_BASE_KEY,
+            )
+        ]
+        effective_dev, effective_prd = self._effective_grants(manifest)
+        if effective_dev:
+            projections.append(
+                _KubeconfigProjection(
+                    catalog_key=KUBECONFIG_DEV_WRITE_KEY,
+                    abs_path=f"{home}/.kube/{KUBECONFIG_DEV_WRITE_FILE}",
+                    basename=KUBECONFIG_DEV_WRITE_FILE,
+                    volume_name=KUBECONFIG_DEV_WRITE_KEY,
+                )
+            )
+        if effective_prd:
+            projections.append(
+                _KubeconfigProjection(
+                    catalog_key=KUBECONFIG_PRD_WRITE_KEY,
+                    abs_path=f"{home}/.kube/{KUBECONFIG_PRD_WRITE_FILE}",
+                    basename=KUBECONFIG_PRD_WRITE_FILE,
+                    volume_name=KUBECONFIG_PRD_WRITE_KEY,
+                )
+            )
+        return projections
+
     def _meta(self, name: str, env_id: str) -> dict[str, Any]:
         return {"name": name, "namespace": self._namespace, "labels": env_labels(env_id)}
 
@@ -501,6 +607,23 @@ class PodComposer:
             "name": env_var,
             "valueFrom": {"secretKeyRef": {"name": self._catalog_secret_name, "key": key}},
         }
+
+
+def _service_port_entries(
+    base_name: str, port: int, port_type: PortType
+) -> list[dict[str, Any]]:
+    """Map one logical port to its k8s Service ``spec.ports`` entries by L4 protocol (D-A4,
+    Service-only): http/https/tcp → one TCP entry; udp → one UDP entry; tcp/udp → two entries
+    on the same port number named ``<base>-tcp`` / ``<base>-udp`` (k8s requires unique names
+    when >1). Single-protocol ports keep their plain name and carry an explicit ``protocol``."""
+    if port_type == PortType.udp:
+        return [{"name": base_name, "port": port, "targetPort": port, "protocol": "UDP"}]
+    if port_type == PortType.tcp_udp:
+        return [
+            {"name": f"{base_name}-tcp", "port": port, "targetPort": port, "protocol": "TCP"},
+            {"name": f"{base_name}-udp", "port": port, "targetPort": port, "protocol": "UDP"},
+        ]
+    return [{"name": base_name, "port": port, "targetPort": port, "protocol": "TCP"}]
 
 
 def _normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:

@@ -83,7 +83,7 @@ class ProfileConfig(ConfigModel):
 
 class ServicePort(ConfigModel):
     port: int
-    type: PortType = PortType.other
+    type: PortType = PortType.tcp
 
 
 class ServiceConfig(ConfigModel):
@@ -173,6 +173,14 @@ class NodeConfig(ConfigModel):
     max_environments: int
 
 
+class KubeAccessConfig(ConfigModel):
+    # The controller-global write-grant defaults (D085). An env's effective grant is the
+    # manifest's tri-state per-cluster capability when set, else this default. Drives both
+    # the elevated write-kubeconfig file projection and the worker present-flags.
+    dev_write: bool = False  # authoring key devWrite
+    prd_write: bool = False  # authoring key prdWrite
+
+
 class ControllerConfig(ConfigModel):
     """The parsed controller config file."""
 
@@ -187,6 +195,9 @@ class ControllerConfig(ConfigModel):
     images: ImagesConfig
     nodes: dict[str, NodeConfig] = Field(default_factory=dict)  # node-name -> admission cap
     default_manifest: DefaultManifestConfig = Field(default_factory=DefaultManifestConfig)
+    # Global write-grant defaults (D085); the chart renders controllerConfig.kubeAccess so this
+    # field is mandatory (extra=forbid would otherwise reject the delivered key).
+    kube_access: KubeAccessConfig = Field(default_factory=KubeAccessConfig)
 
     def profile(self, name: str | None) -> ProfileConfig:
         """Resolve a profile by name, falling back to the default. Raises KeyError for an
