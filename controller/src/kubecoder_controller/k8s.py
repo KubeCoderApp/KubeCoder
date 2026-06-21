@@ -43,6 +43,28 @@ def _is_being_deleted_conflict(exc: Any) -> bool:
     return "being deleted" in text
 
 
+def _is_already_exists_conflict(exc: Any) -> bool:
+    """True for a plain AlreadyExists 409 — the object genuinely exists and is *not* being
+    deleted. Disambiguated from the terminating-pod 409 (which carries its own wait-retry) so
+    the two 409 shapes never cross wires: a "being deleted" 409 is explicitly excluded here."""
+    if getattr(exc, "status", None) != 409:
+        return False
+    text = f"{getattr(exc, 'body', '') or ''} {getattr(exc, 'reason', '') or ''}".lower()
+    return "already exists" in text and "being deleted" not in text
+
+
+def _set_service_ports(service: Any, ports: list[dict[str, Any]]) -> None:
+    """Set ``spec.ports`` on a live Service object in place, tolerating both the model-object
+    shape (prod ``V1Service``) and a plain dict (the fake). Only ``spec.ports`` is touched, so
+    the allocated ``clusterIP``/``clusterIPs`` and the LoadBalancer ingress on the object are
+    preserved (slice 023, D8)."""
+    spec = service["spec"] if isinstance(service, dict) else service.spec
+    if isinstance(spec, dict):
+        spec["ports"] = ports
+    else:
+        spec.ports = ports
+
+
 class K8sClient:
     def __init__(
         self,
@@ -163,28 +185,50 @@ class K8sClient:
         )
 
     def create_service(self, body: dict[str, Any]) -> None:
-        """Create the env Service if absent; leave an existing one untouched (its LB IP +
-        DNS are held for the env's lifetime — R13)."""
-        if self.get_service(body["metadata"]["name"]) is None:
+        """Reconcile the env Service in place (slice 023, D8). If it is absent, create it. If it
+        is present, read-modify-write its ``spec.ports`` to the freshly-composed set while
+        **preserving the allocated ``clusterIP``/``clusterIPs`` and the LoadBalancer ingress
+        identity** (its LB IP + DNS are held for the env's lifetime — R13): those live on the
+        read object and are never copied from the composed body, which carries none. No
+        delete-and-recreate. This serves both an operator Retry re-driving the bring-up (no 409
+        on the existing Service) and a ``start``/full-sync restart applying ``ports:``/``expose:``
+        deltas to the LB so the expose restart-fingerprint delta clears (#68)."""
+        name = body["metadata"]["name"]
+        existing = self.get_service(name)
+        if existing is None:
             self.core_v1.create_namespaced_service(self.namespace, body=body)
+            return
+        _set_service_ports(existing, body["spec"]["ports"])
+        self.core_v1.replace_namespaced_service(name, self.namespace, body=existing)
+        logger.info("service %s reconciled (ports updated, IP preserved)", name)
 
     def create_pod(self, body: dict[str, Any]) -> None:
-        """Create the env pod. The happy path (first-time create, or a /start when the old pod
-        is already gone) creates and returns with no extra reads. Only when k8s rejects the
-        create with the "object is being deleted" 409 — the full-sync restart racing the old
-        pod's termination grace period — do we poll until the same-named pod is gone and retry,
-        capped at ``POD_DELETE_WAIT_SECONDS``. On timeout the original 409 re-raises (it
-        propagates up through _bring_up's except → status ``error``); any other 409 or status
-        re-raises unchanged (slice 006 LV-01, #67)."""
+        """Create the env pod, idempotently. The happy path (first-time create, or a /start when
+        the old pod is already gone) creates and returns with no extra reads. Two 409 shapes are
+        handled distinctly:
+
+        - **"object is being deleted"** — the full-sync restart racing the old pod's termination
+          grace period: poll until the same-named pod is gone and retry, capped at
+          ``POD_DELETE_WAIT_SECONDS``. On timeout the original 409 re-raises (slice 006 LV-01,
+          #67) and propagates up through _bring_up's except → status ``error``.
+        - **plain AlreadyExists** — the pod genuinely already exists (e.g. an operator Retry
+          re-driving a bring-up whose pod is already up): treat it as a success no-op and leave
+          the existing pod in place; do not replace it (slice 023, D7).
+
+        Any other 409 or status re-raises unchanged."""
         from kubernetes.client.rest import ApiException
 
+        name = body["metadata"]["name"]
         try:
             self.core_v1.create_namespaced_pod(self.namespace, body=body)
             return
         except ApiException as exc:
+            if _is_already_exists_conflict(exc):
+                logger.info("pod %s already exists; leaving it in place", name)
+                return
             if not _is_being_deleted_conflict(exc):
                 raise
-            self._wait_for_pod_gone(body["metadata"]["name"], deadline_exc=exc)
+            self._wait_for_pod_gone(name, deadline_exc=exc)
         self.core_v1.create_namespaced_pod(self.namespace, body=body)
 
     def _wait_for_pod_gone(self, name: str, *, deadline_exc: Exception) -> None:

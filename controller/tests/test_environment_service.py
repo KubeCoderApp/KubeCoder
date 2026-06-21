@@ -476,3 +476,74 @@ def test_delete_unknown_env_is_404(tmp_path: Path) -> None:
     with pytest.raises(ProblemException) as exc:
         h.service.delete("missing-000000")
     assert exc.value.problem.status == 404
+
+
+# --- operator-Retry idempotency end-to-end (slice 023, CT-03/07/08/09) -----------------
+
+
+def _service_with_identity(env_id: str, lb_ip: str, cluster_ip: str) -> dict[str, Any]:
+    """A previously-applied env Service carrying an allocated clusterIP + LB ingress and an
+    OLD/stale port set, as the cluster would hold it before a restart reconcile."""
+    return {
+        "metadata": {"name": env_id},
+        "spec": {
+            "type": "LoadBalancer",
+            "clusterIP": cluster_ip,
+            "clusterIPs": [cluster_ip],
+            "ports": [{"name": "stale", "port": 1, "targetPort": 1, "protocol": "TCP"}],
+        },
+        "status": {"loadBalancer": {"ingress": [{"ip": lb_ip}]}},
+    }
+
+
+def test_retry_redrive_reconciles_service_preserving_lb_ip(tmp_path: Path) -> None:
+    # TS-07-01: an env whose objects already exist (the recovered-error / operator-Retry shape).
+    # Re-driving _bring_up via start() must not raise and must not land back in error; the
+    # Service ports reconcile to the composed set and the LB IP / clusterIP are preserved.
+    manifest = {"cwd": "DesignAssistant", "ports": [{"name": "web", "port": 5000, "type": "http"}]}
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    # Pre-seed the env Service with an allocated identity + stale ports (the create already
+    # applied one with the composed ports; overwrite it to model the pre-restart cluster shape).
+    h.core.services_named[env_id] = _service_with_identity(env_id, "10.2.1.50", "10.96.0.9")
+    h.meta.set_op(env_id, EnvOp.stop)  # so start() proceeds (not running)
+
+    result = h.service.start(env_id)
+
+    assert result.status == EnvStatus.starting
+    refreshed = h.store.get(env_id)
+    assert refreshed.status != EnvStatus.error  # did not land back in error
+    assert refreshed.last_error is None
+    # the Service was reconciled in place: composed app port present, identity preserved
+    svc = h.core.services_named[env_id]
+    assert any(p["port"] == 5000 for p in svc["spec"]["ports"])  # composed port reached the Service
+    assert not any(p["name"] == "stale" for p in svc["spec"]["ports"])  # stale port replaced
+    assert svc["spec"]["clusterIP"] == "10.96.0.9"  # clusterIP preserved
+    assert svc["status"]["loadBalancer"]["ingress"][0]["ip"] == "10.2.1.50"  # LB IP preserved
+    assert ("service", env_id) not in h.core.deleted  # no delete-and-recreate
+    assert env_id in h.core.pods_named  # a pod was created
+
+
+def test_retry_redrive_no_op_against_existing_pod(tmp_path: Path) -> None:
+    # TS-07-02: TS-07-01 but a same-named non-terminating pod already exists → create_pod is a
+    # no-op against it; bring-up completes without error.
+    manifest = {"cwd": "DesignAssistant", "ports": [{"name": "web", "port": 5000, "type": "http"}]}
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    existing_pod = {"metadata": {"name": env_id}, "marker": "original"}
+    h.core.pods_named[env_id] = existing_pod
+    h.meta.set_op(env_id, EnvOp.stop)
+
+    result = h.service.start(env_id)
+
+    assert result.status == EnvStatus.starting
+    refreshed = h.store.get(env_id)
+    assert refreshed.status != EnvStatus.error
+    assert refreshed.last_error is None
+    assert h.core.pods_named[env_id]["marker"] == "original"  # existing pod left in place

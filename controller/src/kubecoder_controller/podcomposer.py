@@ -84,6 +84,12 @@ _SHARED_HOME_STAGE = "/shared-home"
 HOME_SEED_NAME = "home-seed"
 WORKER_APP_NAME = "worker-app"
 
+# Controller-internal pod annotation (NOT a wire contract): the comma-joined names of the
+# manifest tool sidecars composed into this pod (slice 023, D6). The restart fingerprint reads
+# it from both the running pod and the composed candidate to tell tool sidecars apart from
+# catalog-service sidecars (both are non-fixed init containers). Omitted when there are no tools.
+TOOL_SIDECARS_ANNOTATION = "kubecoder.local/tool-sidecars"
+
 # Kubeconfig file-projection (D085): each catalog key is projected as its own Secret volume
 # (selecting exactly that key) + a subPath dev-container volumeMount that lands it as a FILE
 # at the target path under ``~/.kube`` — by reference from the ESO catalog (D031), never
@@ -242,10 +248,18 @@ class PodComposer:
         init_containers += [self._tool_sidecar(tool) for tool in manifest.tools]
         init_containers.append(self._home_seed_init(profile))
         init_containers.append(_worker_app_init(self._config.images.worker))
+        meta = self._meta(naming.pod_name(env_id), env_id)
+        if manifest.tools:
+            # Self-identify the tool sidecars so the restart fingerprint can tell them apart
+            # from catalog-service sidecars (both are non-fixed init containers — D6). Omitted
+            # entirely when there are no tools (never an empty string).
+            meta["annotations"] = {
+                TOOL_SIDECARS_ANNOTATION: ",".join(tool.name for tool in manifest.tools)
+            }
         return {
             "apiVersion": "v1",
             "kind": "Pod",
-            "metadata": self._meta(naming.pod_name(env_id), env_id),
+            "metadata": meta,
             "spec": {
                 "restartPolicy": "Always",
                 "serviceAccountName": naming.env_sa_name(env_id),

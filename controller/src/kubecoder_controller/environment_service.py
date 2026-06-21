@@ -205,7 +205,10 @@ class EnvironmentService:
             self._k8s.apply_role(composed.role)
             self._k8s.apply_role_binding(composed.role_binding)
             if composed.service is not None:  # port-less envs get no Service (PodComposer)
-                self._k8s.create_service(composed.service)  # create-if-absent (holds the LB IP)
+                # Reconcile the Service in place: create when absent, else update its ports to
+                # the composed set while preserving the allocated LB IP / clusterIP (D8) — so a
+                # /start or full-sync restart applies ports/expose deltas without a delete.
+                self._k8s.create_service(composed.service)
             self._k8s.create_pod(composed.pod)
             self._events.reconcile(env_id)
             logger.info("env %s composed and applied", env_id)

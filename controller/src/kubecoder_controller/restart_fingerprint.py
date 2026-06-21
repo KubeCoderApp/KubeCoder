@@ -5,15 +5,22 @@ candidate and the running pod (+Service) to one small, fixed *restart fingerprin
 comparing member-by-member. The deltas are the set of differing field classes.
 
 One extractor (:func:`fingerprint`) runs identically over each side's ``(pod, service)`` pair,
-yielding exactly six members (the only fields a manifest edit can change that require a pod
-restart). Everything else — repo content, ``cwd``, ``ref``, ``setup``, ``preamble``, the
-extra-repo list, ``packages`` — is **not** read, so a non-composition edit yields an empty
-delta by construction (CT-05).
+yielding exactly seven members (the only fields a manifest edit can change that require a pod
+restart) — the original six plus a ``tools`` member for manifest tool sidecars (slice 023, D6).
+Everything else — repo content, ``cwd``, ``ref``, ``setup``, ``preamble``, the extra-repo list,
+``packages`` — is **not** read, so a non-composition edit yields an empty delta by construction
+(CT-05).
 
-**Noise discipline (D1):** only the six explicit scalar/sorted members are compared — never a
-deep pod-dict diff. k8s-applied defaults outside the six fields are ignored by construction;
+**Noise discipline (D1):** only the seven explicit scalar/sorted members are compared — never a
+deep pod-dict diff. k8s-applied defaults outside the seven fields are ignored by construction;
 within a field, scalars are compared (port *number*, parsed memory bytes, normalized cpu
 millicores) and every list is sorted.
+
+**Tool vs catalog-service classification (slice 023, D6):** tool sidecars and catalog-service
+sidecars are both non-fixed init containers, so the composer stamps a controller-internal pod
+annotation (``kubecoder.local/tool-sidecars``) listing the tool names. The fingerprint reads
+that set from both sides (order-independently) so tools land in the ``tools`` member and never
+in ``services``.
 
 **Value-based resources (D2):** every resource quantity is normalized before compare — memory
 via :func:`~kubecoder_controller.quantity.parse_quantity` (bytes), cpu via
@@ -33,7 +40,7 @@ from typing import Any
 from kubecoder_contracts import RestartDeltaField
 
 from .live import _get
-from .podcomposer import CONTROL_PORT, ComposedEnv
+from .podcomposer import CONTROL_PORT, TOOL_SIDECARS_ANNOTATION, ComposedEnv
 
 CONTROL_PORT_NAME = "control"
 CONTROL_TOKEN_ENV_VAR = "KUBECODER_CONTROL_TOKEN"
@@ -41,10 +48,23 @@ GH_TOKEN_ENV_VAR = "GH_TOKEN"
 # The two fixed infra init containers PodComposer always appends; not catalog services.
 _FIXED_INITS = {"home-seed", "worker-app"}
 
+# A tool sidecar's value-normalized content tuple type (image/command/args/tty/workingDir/env/
+# resources), paired with its name in the sorted ``tools`` member.
+_ToolContent = tuple[
+    tuple[str, str | None],  # ("image", image)
+    tuple[str, tuple[str, ...]],  # ("command", command)
+    tuple[str, tuple[str, ...]],  # ("args", args)
+    tuple[str, bool],  # ("tty", tty)
+    tuple[str, str | None],  # ("workingDir", working_dir)
+    tuple[str, tuple[tuple[str, str], ...]],  # ("env", sorted (name, value))
+    tuple[str, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]],  # ("resources", …)
+]
+
 
 @dataclass(frozen=True)
 class RestartFingerprint:
-    """The six restart-needed members of a pod (+Service), value-normalized + sorted."""
+    """The seven restart-needed members of a pod (+Service), value-normalized + sorted: the
+    original six plus ``tools`` for manifest tool sidecars (slice 023, D6)."""
 
     profile: tuple[str | None, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]]
     memory: int | None
@@ -52,6 +72,7 @@ class RestartFingerprint:
     ports: tuple[tuple[str, int], ...]
     secrets: tuple[tuple[str, str], ...]
     github: str | None
+    tools: tuple[tuple[str, _ToolContent], ...]
 
 
 def _as_dict(obj: Any) -> Any:
@@ -183,16 +204,123 @@ def _service_expose_ports(service: Any) -> dict[str, list[int]]:
     return grouped
 
 
-def _services(pod: Any, service: Any) -> tuple[tuple[str, tuple[int, ...]], ...]:
+def _tool_names(pod: Any) -> frozenset[str]:
+    """The set of tool-sidecar names this pod self-identifies via the
+    ``kubecoder.local/tool-sidecars`` annotation (slice 023, D6). Read order-independently from
+    both shapes (model object ``annotations`` / dict); empty for a pod with no tools (or one
+    composed before the annotation existed — accepted caveat)."""
+    annotations = _get(pod, "metadata", "annotations") or {}
+    raw = annotations.get(TOOL_SIDECARS_ANNOTATION) if isinstance(annotations, dict) else None
+    if not raw:
+        return frozenset()
+    return frozenset(name for name in raw.split(",") if name)
+
+
+def _init_containers(pod: Any) -> list[Any]:
+    return _get(pod, "spec", "initContainers") or _get(pod, "spec", "init_containers") or []
+
+
+def _services(
+    pod: Any, service: Any, tool_names: frozenset[str]
+) -> tuple[tuple[str, tuple[int, ...]], ...]:
     """Sorted ``(init_container_name, sorted(expose_ports))`` for each catalog-service init
-    container, joining the Pod's init containers with the Service's ``{name}-{port}`` ports."""
+    container, joining the Pod's init containers with the Service's ``{name}-{port}`` ports.
+    Tool-named init containers are excluded (in addition to ``_FIXED_INITS``) so a tool never
+    contributes to the catalog-service classification (slice 023, D6)."""
     expose = _service_expose_ports(service)
     out: list[tuple[str, tuple[int, ...]]] = []
-    for init in _get(pod, "spec", "initContainers") or _get(pod, "spec", "init_containers") or []:
+    for init in _init_containers(pod):
         name = _get(init, "name")
-        if name in _FIXED_INITS:
+        if name in _FIXED_INITS or name in tool_names:
             continue
         out.append((name, tuple(sorted(expose.get(name, [])))))
+    return tuple(sorted(out))
+
+
+def _normalize_resource_value(key: str, raw: Any) -> int | str:
+    """Value-normalize one resource quantity: cpu → millicores, every other quantity → parsed
+    bytes, an unparseable extended key kept by raw value."""
+    from .quantity import parse_cpu, parse_quantity
+
+    if key == "cpu":
+        return parse_cpu(raw)
+    try:
+        return parse_quantity(raw)
+    except (ValueError, TypeError):
+        return raw
+
+
+def _normalized_tool_resources(
+    container: Any,
+) -> tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]:
+    """A tool sidecar's ``resources`` value-normalized + sorted, mirroring
+    :func:`_normalized_resources` but **including** ``memory`` (a tool has no separate memory
+    member): cpu → millicores, every other quantity → parsed bytes, an unparseable extended
+    key kept by raw value.
+
+    The kube-apiserver defaults ``requests`` from ``limits`` per-key for any container that
+    omits ``requests`` (core PodSpec resource defaulting), so the *running* pod read from the
+    live ``V1Pod`` always carries a ``requests`` block while the freshly-composed candidate may
+    not (the ``ManifestTool`` model requires only ``limits.memory``). Apply the same per-key
+    defaulting here — effective ``requests[key]`` = ``requests[key]`` if present else
+    ``limits[key]`` — so a tool that omits ``requests`` normalizes identically on both sides
+    (no perpetual ``tools`` delta, CT-10), while an operator who sets a *different* ``requests``
+    value still produces a delta (slice 023)."""
+    resources = _get(container, "resources") or {}
+    limits = _get(resources, "limits") or {}
+    requests = _get(resources, "requests") or {}
+    # Effective requests = the apiserver-defaulted shape: each limits key absent from requests
+    # is mirrored in from limits.
+    effective_requests = {**limits, **requests}
+    out: list[tuple[str, tuple[tuple[str, int | str], ...]]] = []
+    for section, block in (("limits", limits), ("requests", effective_requests)):
+        normalized = [
+            (key, _normalize_resource_value(key, block[key])) for key in sorted(block)
+        ]
+        out.append((section, tuple(normalized)))
+    return tuple(out)
+
+
+def _tool_content(container: Any) -> _ToolContent:
+    """One tool sidecar's value-normalized content tuple (slice 023, D6): image, command, args,
+    tty, workingDir, env (sorted ``(name, value)``), resources. Read via ``_get`` so both the
+    model-object (camel/snake) and dict (composed) shapes work; ``working_dir``/``workingDir``
+    duality handled like the rest of the module."""
+    image = _get(container, "image")
+    command = tuple(_get(container, "command") or [])
+    args = tuple(_get(container, "args") or [])
+    tty = bool(_get(container, "tty"))
+    working_dir = _get(container, "workingDir")
+    if working_dir is None:
+        working_dir = _get(container, "working_dir")
+    env = tuple(
+        sorted(
+            (_get(e, "name"), _get(e, "value"))
+            for e in (_get(container, "env") or [])
+        )
+    )
+    return (
+        ("image", image),
+        ("command", command),
+        ("args", args),
+        ("tty", tty),
+        ("workingDir", working_dir),
+        ("env", env),
+        ("resources", _normalized_tool_resources(container)),
+    )
+
+
+def _tools(
+    pod: Any, tool_names: frozenset[str]
+) -> tuple[tuple[str, _ToolContent], ...]:
+    """Sorted ``(tool_name, value-normalized content)`` for each tool-named init container
+    (slice 023, D6). An init container named as a tool by the annotation but absent from the
+    pod is simply not represented (add/remove shows up as a membership difference)."""
+    out: list[tuple[str, _ToolContent]] = []
+    for init in _init_containers(pod):
+        name = _get(init, "name")
+        if name in tool_names:
+            out.append((name, _tool_content(init)))
     return tuple(sorted(out))
 
 
@@ -203,18 +331,22 @@ def fingerprint(
     catalog_secret_name: str,
     dev_container_name: str | None = None,
 ) -> RestartFingerprint:
-    """Reduce a ``(pod, service)`` pair to its six-member restart fingerprint."""
+    """Reduce a ``(pod, service)`` pair to its seven-member restart fingerprint."""
     pod = _as_dict(pod)
     service = _as_dict(service)
     container = _dev_container(pod, dev_container_name)
     image = _get(container, "image")
+    # The pod self-identifies its tool sidecars (D6), so tools land in the `tools` member and
+    # are excluded from the catalog-service classification — intrinsic to this `(pod, service)`.
+    tool_names = _tool_names(pod)
     return RestartFingerprint(
         profile=(image, _normalized_resources(container)),
         memory=_memory(container),
-        services=_services(pod, service),
+        services=_services(pod, service, tool_names),
         ports=_ports(container),
         secrets=_secrets(container, catalog_secret_name),
         github=_github(container, catalog_secret_name),
+        tools=_tools(pod, tool_names),
     )
 
 
@@ -244,4 +376,6 @@ def compute_restart_deltas(
         deltas.append(RestartDeltaField.github)
     if running.memory != candidate.memory:
         deltas.append(RestartDeltaField.memory)
+    if running.tools != candidate.tools:
+        deltas.append(RestartDeltaField.tools)
     return sorted(deltas)

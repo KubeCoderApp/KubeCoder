@@ -21,6 +21,7 @@ from .live import LiveCache
 from .metadata import MetadataStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .podcomposer import PodComposer
+from .recovery import RecoveryLoop, RecoveryService
 from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService
 from .storage import StorageManager
@@ -46,6 +47,8 @@ class ControllerContext:
     repo_service: RepoService
     capacity: CapacityService
     watch: WatchLoop
+    recovery: RecoveryService
+    recovery_loop: RecoveryLoop
     env_service: EnvironmentService | None = None
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
@@ -152,6 +155,11 @@ def build_context(
 
     watch = WatchLoop(k8s, cache, on_change=on_change, on_synced=reconciler.baseline)
 
+    # 023 — the stuck-env recovery backstop: a startup kick (after the watch warms the cache)
+    # plus a periodic daemon, both wired into the app lifespan.
+    recovery = RecoveryService(metadata_store, cache, reconciler)
+    recovery_loop = RecoveryLoop(recovery)
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -162,6 +170,8 @@ def build_context(
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,
+        recovery=recovery,
+        recovery_loop=recovery_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,

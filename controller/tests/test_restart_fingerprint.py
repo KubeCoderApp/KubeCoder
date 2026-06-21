@@ -14,6 +14,7 @@ from typing import Any
 
 from kubecoder_contracts import Manifest, RestartDeltaField
 from kubecoder_controller.config import ControllerConfig
+from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.podcomposer import ComposedEnv, PodComposer
 from kubecoder_controller.restart_fingerprint import (
     compute_restart_deltas,
@@ -21,7 +22,7 @@ from kubecoder_controller.restart_fingerprint import (
     fingerprint_from_composed,
 )
 
-from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST
+from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, FakeCoreV1
 
 CATALOG = "kubecoder-secret-catalog"
 DEV_NAME = "dev"
@@ -266,3 +267,224 @@ def test_full_composition_change_reports_multiple_deltas() -> None:
         }
     )
     assert _deltas(running, candidate) == [RestartDeltaField.github, RestartDeltaField.ports]
+
+
+# --- tool-aware fingerprint (slice 023, D6; CT-10/11) ----------------------------------
+
+from kubecoder_controller.podcomposer import TOOL_SIDECARS_ANNOTATION  # noqa: E402
+
+
+def _tool(**overrides: Any) -> dict[str, Any]:
+    """A manifest tool entry with sensible defaults (mirrors the ManifestTool model)."""
+    base = {
+        "name": "buildtool",
+        "image": "registry:5000/buildtool:latest",
+        "command": ["cat"],
+        "args": [],
+        "tty": True,
+        "resources": {"limits": {"memory": "1Gi"}},
+    }
+    base.update(overrides)
+    return base
+
+
+def test_unchanged_tool_yields_no_delta() -> None:
+    # TS-06-01: a running pod and candidate with the SAME tool content → no delta.
+    running = _compose({"tools": [_tool()]})
+    candidate = _compose({"tools": [_tool()]})
+    assert _deltas(running, candidate) == []
+
+
+def test_tool_image_change_reports_tools_only() -> None:
+    # TS-06-02: differ only in a tool's image → `tools` (and only `tools`).
+    running = _compose({"tools": [_tool()]})
+    candidate = _compose({"tools": [_tool(image="registry:5000/buildtool:v2")]})
+    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+
+
+def test_tool_command_args_tty_workingdir_env_changes_report_tools() -> None:
+    # TS-06-02: each of command / args / tty / workingDir / env changes → `tools` (and only it).
+    running = _compose({"tools": [_tool()]})
+    for override in (
+        {"command": ["sleep", "infinity"]},
+        {"args": ["--flag"]},
+        {"tty": False},
+        {"workingDir": "/work/build"},
+        {"env": [{"name": "LOG", "value": "debug"}]},
+    ):
+        candidate = _compose({"tools": [_tool(**override)]})
+        assert _deltas(running, candidate) == [RestartDeltaField.tools], override
+
+
+def test_tool_resources_change_reports_tools() -> None:
+    # TS-06-02: a genuine tool resources change → `tools`.
+    running = _compose({"tools": [_tool(resources={"limits": {"memory": "1Gi"}})]})
+    candidate = _compose({"tools": [_tool(resources={"limits": {"memory": "2Gi"}})]})
+    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+
+
+def test_tool_resources_canonicalisation_equivalent_yields_no_delta() -> None:
+    # TS-06-02: resources differing only by a canonicalization-equivalent quantity
+    # (4Gi vs 4096Mi, 1 vs 1000m) → NO delta.
+    running = _compose(
+        {"tools": [_tool(resources={"limits": {"memory": "4Gi", "cpu": "1"}})]}
+    )
+    candidate = _compose(
+        {"tools": [_tool(resources={"limits": {"memory": "4096Mi", "cpu": "1000m"}})]}
+    )
+    assert _deltas(running, candidate) == []
+
+
+def _default_tool_requests_from_limits(pod: dict[str, Any], tool_name: str) -> None:
+    """Mutate ``pod`` in place to model the kube-apiserver defaulting ``requests`` from
+    ``limits`` per-key for the named tool's init container (the shape the *running* pod carries
+    that a limits-only composed candidate does not)."""
+    for init in pod["spec"]["initContainers"]:
+        if init.get("name") != tool_name:
+            continue
+        resources = init["resources"]
+        limits = resources.get("limits") or {}
+        resources["requests"] = {**limits, **(resources.get("requests") or {})}
+
+
+def test_tool_with_apiserver_defaulted_requests_yields_no_delta() -> None:
+    # MAJOR-1 / TS-06-01: a tool declares ONLY limits (the model permits omitting requests). The
+    # composed candidate carries no requests; the RUNNING pod read from the live V1Pod carries a
+    # requests block the apiserver defaulted from limits (memory + cpu). The normalizer must
+    # default candidate-requests from limits the same way, so an UNCHANGED tool yields NO `tools`
+    # delta — otherwise every safe/partial sync reports a perpetual needs-restart (CT-10).
+    candidate = _compose(
+        {"tools": [_tool(resources={"limits": {"memory": "512Mi", "cpu": "500m"}})]}
+    )
+    running_pod = copy.deepcopy(candidate.pod)
+    _default_tool_requests_from_limits(running_pod, "buildtool")
+    # sanity: the running pod really carries the defaulted requests the candidate lacks
+    tool_init = next(
+        i for i in running_pod["spec"]["initContainers"] if i["name"] == "buildtool"
+    )
+    assert tool_init["resources"]["requests"] == {"memory": "512Mi", "cpu": "500m"}
+    assert "requests" not in candidate.pod["spec"]["initContainers"][0]["resources"]
+
+    running_fp = fingerprint(
+        running_pod, candidate.service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
+    )
+    assert compute_restart_deltas(running_fp, _candidate_fp(candidate)) == []
+
+
+def test_tool_with_explicit_different_requests_reports_tools() -> None:
+    # MAJOR-1 (the inverse): an operator who sets requests to a value DIFFERENT from limits is a
+    # real content change — requests override the per-key default, so a `tools` delta IS reported.
+    running = _compose(
+        {"tools": [_tool(resources={"limits": {"memory": "512Mi"}})]}
+    )
+    candidate = _compose(
+        {
+            "tools": [
+                _tool(
+                    resources={"limits": {"memory": "512Mi"}, "requests": {"memory": "256Mi"}}
+                )
+            ]
+        }
+    )
+    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+
+
+def test_added_tool_reports_tools_not_services() -> None:
+    # TS-06-03: a candidate adding a tool relative to the running pod → `tools`, NOT `services`.
+    running = _compose({"tools": []})
+    candidate = _compose({"tools": [_tool()]})
+    deltas = _deltas(running, candidate)
+    assert RestartDeltaField.tools in deltas
+    assert RestartDeltaField.services not in deltas
+
+
+def test_removed_tool_reports_tools_not_services() -> None:
+    # TS-06-03: a candidate removing a tool → `tools`, NOT `services`.
+    running = _compose({"tools": [_tool()]})
+    candidate = _compose({"tools": []})
+    deltas = _deltas(running, candidate)
+    assert RestartDeltaField.tools in deltas
+    assert RestartDeltaField.services not in deltas
+
+
+def test_catalog_service_expose_change_reports_services_not_tools() -> None:
+    # TS-06-04: differ only in a catalog-service expose port → `services`, NOT `tools`. With a
+    # tool present on both sides, the tool is correctly excluded from the services classification.
+    running = _compose(
+        {"services": [{"use": "minio", "expose": [9000]}], "tools": [_tool()]}
+    )
+    candidate = _compose(
+        {"services": [{"use": "minio", "expose": [9000, 9001]}], "tools": [_tool()]}
+    )
+    deltas = _deltas(running, candidate)
+    assert RestartDeltaField.services in deltas
+    assert RestartDeltaField.tools not in deltas
+
+
+def test_tool_annotation_order_independent() -> None:
+    # TS-06-05: the same tools listed in a different manifest order, all content identical → no
+    # delta (the annotation tool set is normalized order-independently).
+    tool_a = _tool(name="alpha")
+    tool_b = _tool(name="beta")
+    running = _compose({"tools": [tool_a, tool_b]})
+    candidate = _compose({"tools": [tool_b, tool_a]})
+    assert _deltas(running, candidate) == []
+
+
+def test_expose_delta_clears_after_create_service_reconcile() -> None:
+    # TS-05-03 / CT-09 (#68): a pre-existing env Service whose ports LACK a newly-added expose
+    # port reports a `services` delta; after create_service reconciles it in place against the
+    # composed candidate, the reconciled Service carries the new port AND the delta computed from
+    # the RECONCILED Service is empty — the perpetual #68 delta clears (round-trip, not inferred).
+    candidate = _compose({"services": [{"use": "minio", "expose": [9000, 9001]}]})
+    candidate_fp = _candidate_fp(candidate)
+
+    # The cluster's pre-reconcile Service: same identity, but missing the new minio-9001 port.
+    running_service = copy.deepcopy(candidate.service)
+    running_service["spec"]["clusterIP"] = "10.96.0.7"
+    running_service["spec"]["clusterIPs"] = ["10.96.0.7"]
+    running_service["status"] = {"loadBalancer": {"ingress": [{"ip": "10.2.1.42"}]}}
+    running_service["spec"]["ports"] = [
+        p for p in running_service["spec"]["ports"] if p["name"] != "minio-9001"
+    ]
+    assert any(p["name"] == "minio-9000" for p in running_service["spec"]["ports"])
+    assert not any(p["name"] == "minio-9001" for p in running_service["spec"]["ports"])
+
+    # Before reconcile: the stale Service drives a `services` delta against the candidate.
+    before_fp = fingerprint(
+        candidate.pod, running_service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
+    )
+    assert compute_restart_deltas(before_fp, candidate_fp) == [RestartDeltaField.services]
+
+    # Reconcile in place via create_service (the running Service already exists).
+    core = FakeCoreV1()
+    core.services_named[candidate.service["metadata"]["name"]] = running_service
+    K8sClient("ns", core, None).create_service(candidate.service)
+    reconciled = core.services_named[candidate.service["metadata"]["name"]]
+
+    # The reconciled Service carries the new expose port and preserves identity (no recreate).
+    assert any(p["name"] == "minio-9001" for p in reconciled["spec"]["ports"])
+    assert reconciled["spec"]["clusterIP"] == "10.96.0.7"
+    assert ("service", candidate.service["metadata"]["name"]) not in core.deleted
+
+    # After reconcile: the delta from the RECONCILED Service is empty (the #68 delta clears).
+    after_fp = fingerprint(
+        candidate.pod, reconciled, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
+    )
+    assert compute_restart_deltas(after_fp, candidate_fp) == []
+
+
+def test_composed_pod_stamps_tool_annotation() -> None:
+    # TS-06-06: a composed pod carries the kubecoder.local/tool-sidecars annotation listing
+    # exactly the tool names; a no-tools manifest omits it; tools contribute no Service ports.
+    with_tools = _compose({"tools": [_tool(name="alpha"), _tool(name="beta")]})
+    annotations = with_tools.pod["metadata"]["annotations"]
+    assert set(annotations[TOOL_SIDECARS_ANNOTATION].split(",")) == {"alpha", "beta"}
+
+    no_tools = _compose({"tools": []})
+    assert TOOL_SIDECARS_ANNOTATION not in (no_tools.pod["metadata"].get("annotations") or {})
+
+    # Service ports are unchanged by tools (SAMPLE_MANIFEST exposes minio:9000 + web:5000).
+    tool_svc_ports = {p["name"] for p in with_tools.service["spec"]["ports"]}
+    notool_svc_ports = {p["name"] for p in no_tools.service["spec"]["ports"]}
+    assert tool_svc_ports == notool_svc_ports

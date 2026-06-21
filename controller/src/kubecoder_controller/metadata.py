@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from pydantic.alias_generators import to_camel
 
 from kubecoder_contracts import ErrorInfo
@@ -58,10 +58,25 @@ class EnvMetadata(BaseModel):
     repo: str  # owner/Name — the create reference
     op: EnvOp
     created_at: datetime
+    # When the current ``op`` was last recorded — the grace anchor the recovery pass measures
+    # against (slice 023, D1). Stamped in ``new_metadata`` and refreshed on every ``set_op`` so a
+    # legitimate ``/start`` resets the grace window. ``created_at`` is set once and never
+    # re-stamped, so it is the wrong anchor for a long-lived env that is later ``/start``ed.
+    op_set_at: datetime = None  # type: ignore[assignment]  # the validator fills it from created_at
     # Set when an async bring-up/teardown fails (clone/compose/apply): with no live pod to
     # read a Failed phase from, the error is recorded here so status derives `error` and the
     # env is retained for inspection (controller-api.md state machine). Cleared on a retry.
     last_error: ErrorInfo | None = None
+
+    @model_validator(mode="after")
+    def _default_op_set_at(self) -> EnvMetadata:
+        # Pre-slice-023 ``metadata.json`` files carry no ``opSetAt`` (``extra="ignore"`` drops
+        # unknowns and absent fields default to None here); fall back to ``created_at`` so they
+        # validate cleanly. Those envs are healthy / have pods, so the recovery pass never fires
+        # on them and the fallback is never load-bearing (D1).
+        if self.op_set_at is None:
+            object.__setattr__(self, "op_set_at", self.created_at)
+        return self
 
 
 class MetadataStore:
@@ -109,7 +124,9 @@ class MetadataStore:
         meta = self.read(env_id)
         if meta is None:
             raise KeyError(env_id)
-        updated = meta.model_copy(update={"op": op})
+        # Refresh ``op_set_at`` alongside the op so a legitimate ``/start`` (or any op change)
+        # resets the recovery grace window (D1).
+        updated = meta.model_copy(update={"op": op, "op_set_at": datetime.now(UTC)})
         self.write(updated)
         return updated
 
@@ -157,7 +174,8 @@ class MetadataStore:
 
 
 def new_metadata(env_id: str, repo: str, op: EnvOp = EnvOp.create) -> EnvMetadata:
-    return EnvMetadata(env_id=env_id, repo=repo, op=op, created_at=datetime.now(UTC))
+    now = datetime.now(UTC)
+    return EnvMetadata(env_id=env_id, repo=repo, op=op, created_at=now, op_set_at=now)
 
 
 def _atomic_write(path: Path, text: str) -> None:

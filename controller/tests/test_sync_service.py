@@ -143,6 +143,41 @@ def test_safe_sync_with_delta_is_fail_closed(
     assert ("pod", ENV_ID) not in core.deleted
 
 
+def test_safe_sync_tool_edit_reports_tools_delta(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-01 (CT-10/11): a running env (pod carries the tool annotation) whose on-disk manifest
+    # edits a tool's content → safe-sync 409 restart-required carrying `tools`, NOT `services`.
+    tool = {
+        "name": "buildtool",
+        "image": "registry:5000/buildtool:latest",
+        "resources": {"limits": {"memory": "1Gi"}},
+    }
+    running_manifest = copy.deepcopy(SAMPLE_MANIFEST)
+    running_manifest["tools"] = [tool]
+    on_disk = copy.deepcopy(running_manifest)
+    on_disk["tools"] = [{**tool, "image": "registry:5000/buildtool:v2"}]  # edited tool content
+
+    git = RecordingGit()
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=running_manifest,
+        git=git,
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+    assert RestartDeltaField.tools in exc.value.problem.restartNeeded
+    assert RestartDeltaField.services not in exc.value.problem.restartNeeded
+    assert git.syncs == []  # detect-before-pull
+
+
 # --- partial-sync -----------------------------------------------------------------------
 
 

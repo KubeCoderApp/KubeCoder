@@ -55,6 +55,12 @@ def create_app(context: ControllerContext) -> FastAPI:
             context.emitter.start()
         # Warm the env cache + start the watch threads (blocking k8s list → off-thread).
         await anyio.to_thread.run_sync(context.watch.start)
+        # The cache is now warm, so a stuck bring-up (objects applied, no pod, no error) reads
+        # pod-less correctly: run the one-shot recovery kick (disk + cache → off-thread) before
+        # the periodic loop takes over (slice 023, D3). It MUST run after watch.start() so a
+        # pre-warm pass can't mass-error healthy running envs.
+        await anyio.to_thread.run_sync(context.recovery.recover_stuck)
+        context.recovery_loop.start()
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:
             await context.notifications.start()
@@ -62,6 +68,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             yield
         finally:
             context.watch.stop()
+            context.recovery_loop.stop()
             if context.notifications is not None:
                 await context.notifications.stop()
             if context.emitter is not None:

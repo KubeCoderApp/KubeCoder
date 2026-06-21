@@ -16,6 +16,8 @@ import pytest
 
 from kubecoder_controller.k8s import POD_DELETE_WAIT_SECONDS, K8sClient
 
+from .conftest import FakeCoreV1
+
 POD = {"metadata": {"name": "env-pod"}}
 
 
@@ -72,17 +74,22 @@ def test_create_pod_retries_when_old_pod_is_terminating() -> None:
     assert "env-pod" in pods  # the fake actually holds the recreated pod
 
 
-def test_create_pod_reraises_plain_already_exists() -> None:
+def test_create_pod_plain_already_exists_is_a_no_op() -> None:
+    # TS-04-01 (slice 023, D7): a plain AlreadyExists 409 (the pod genuinely exists and is not
+    # terminating) is a success no-op — no poll, no replace, no exception. The existing pod is
+    # left in place (the create is never re-attempted, so the body is not written).
+    state = {"creates": 0}
+
     class Core:
         def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
+            state["creates"] += 1
             raise _api_exception(409, body='pods "env-pod" already exists')  # not being deleted
 
         def read_namespaced_pod(self, name: str, _ns: str) -> Any:
-            raise AssertionError("a plain 409 must not poll")
+            raise AssertionError("a plain AlreadyExists 409 must not poll")
 
-    with pytest.raises(Exception) as exc:
-        K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)
-    assert exc.value.status == 409
+    K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)  # does not raise
+    assert state["creates"] == 1  # one attempt; the no-op never re-creates
 
 
 def test_create_pod_reraises_non_409() -> None:
@@ -117,6 +124,96 @@ def test_create_pod_reraises_original_409_on_timeout() -> None:
         client.create_pod(POD)
     assert exc.value.status == 409
     assert "being deleted" in (exc.value.body or "")
+
+
+# --- create_pod idempotency through the shared FakeCoreV1 (slice 023, D7) --------------
+
+
+def test_create_pod_no_op_against_existing_pod_via_fake() -> None:
+    # TS-04-01: FakeCoreV1 already holding a same-named non-terminating pod → AlreadyExists no-op
+    # leaves the existing pod in place (its body is not replaced by the new one).
+    core = FakeCoreV1()
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}, "marker": "original"}
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
+
+    assert core.pods_named["env-pod"]["marker"] == "original"  # not replaced
+
+
+def test_create_pod_terminating_retry_via_fake() -> None:
+    # TS-04-02: FakeCoreV1 in linger-delete mode (same-named pod still Terminating) still runs the
+    # #67 wait-retry and recreates after the pod clears (preserved behaviour).
+    core = FakeCoreV1(linger_delete_polls=1)
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
+    core.delete_namespaced_pod("env-pod", "ns")  # marks it Terminating for one read poll
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    client.create_pod({"metadata": {"name": "env-pod"}, "marker": "recreated"})
+
+    assert core.pods_named["env-pod"]["marker"] == "recreated"  # recreated after it cleared
+
+
+def test_create_pod_happy_path_via_fake() -> None:
+    # TS-04-03: no same-named pod → created on the happy path.
+    core = FakeCoreV1()
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+    client.create_pod({"metadata": {"name": "env-pod"}})
+    assert "env-pod" in core.pods_named
+
+
+# --- create_service reconcile-in-place (slice 023, D8) ---------------------------------
+
+SVC_NEW = {
+    "metadata": {"name": "env-svc"},
+    "spec": {
+        "type": "LoadBalancer",
+        "ports": [{"name": "web", "port": 5000, "targetPort": 5000, "protocol": "TCP"}],
+    },
+}
+
+
+def test_create_service_creates_when_absent() -> None:
+    # TS-05-01: no Service for the env → created.
+    core = FakeCoreV1()
+    K8sClient("ns", core, None).create_service(SVC_NEW)
+    assert core.services_named["env-svc"]["spec"]["ports"][0]["port"] == 5000
+
+
+def test_create_service_reconciles_ports_preserving_identity() -> None:
+    # TS-05-02: an existing Service with an allocated clusterIP + LB ingress and OLD ports →
+    # reconcile updates spec.ports to the composed set while preserving the clusterIP + LB IP
+    # (no delete-and-recreate).
+    core = FakeCoreV1()
+    core.services_named["env-svc"] = {
+        "metadata": {"name": "env-svc"},
+        "spec": {
+            "type": "LoadBalancer",
+            "clusterIP": "10.96.0.7",
+            "clusterIPs": ["10.96.0.7"],
+            "ports": [{"name": "old", "port": 1234, "targetPort": 1234, "protocol": "TCP"}],
+        },
+        "status": {"loadBalancer": {"ingress": [{"ip": "10.2.1.42"}]}},
+    }
+
+    composed = {
+        "metadata": {"name": "env-svc"},
+        "spec": {
+            "type": "LoadBalancer",
+            "ports": [
+                {"name": "web", "port": 5000, "targetPort": 5000, "protocol": "TCP"},
+                {"name": "api", "port": 8080, "targetPort": 8080, "protocol": "TCP"},
+            ],
+        },
+    }
+    K8sClient("ns", core, None).create_service(composed)
+
+    reconciled = core.services_named["env-svc"]
+    assert [p["port"] for p in reconciled["spec"]["ports"]] == [5000, 8080]  # composed set
+    assert reconciled["spec"]["clusterIP"] == "10.96.0.7"  # allocated identity preserved
+    assert reconciled["spec"]["clusterIPs"] == ["10.96.0.7"]
+    assert reconciled["status"]["loadBalancer"]["ingress"][0]["ip"] == "10.2.1.42"
+    assert ("service", "env-svc") not in core.deleted  # no delete-and-recreate
 
 
 # --- per-env exec RBAC (D077): apply/delete via the existing create-or-replace / tolerant -----

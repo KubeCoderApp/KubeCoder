@@ -146,12 +146,18 @@ def write_env(
     manifest: dict[str, Any] | None = None,
     worker_status: dict[str, Any] | None = None,
     created_at: datetime | None = None,
+    op_set_at: datetime | None = None,
 ) -> None:
     """Materialise a full env folder on the share: metadata.json + the on-disk manifest in
     the primary repo checkout + (optionally) the worker status file."""
     meta = new_metadata(env_id, repo, op)
+    updates: dict[str, Any] = {}
     if created_at is not None:
-        meta = meta.model_copy(update={"created_at": created_at})
+        updates["created_at"] = created_at
+    if op_set_at is not None:
+        updates["op_set_at"] = op_set_at
+    if updates:
+        meta = meta.model_copy(update=updates)
     store.write(meta)
     if manifest is not None:
         repo_name = repo.split("/")[-1]
@@ -271,6 +277,13 @@ class FakeCoreV1:
         self.services_named[body["metadata"]["name"]] = body
         return body
 
+    def replace_namespaced_service(self, name: str, _ns: str, body: Any) -> Any:
+        # Reconcile-in-place (slice 023, D8): the K8sClient hands back the *read* object with
+        # only its spec.ports swapped, so a recorded spec.clusterIP + status.loadBalancer ingress
+        # ride through untouched — the fake just records what it was handed.
+        self.services_named[name] = body
+        return body
+
     def read_namespaced_service(self, name: str, _ns: str) -> Any:
         if name not in self.services_named:
             raise _api_exception(404)
@@ -282,6 +295,11 @@ class FakeCoreV1:
             raise _api_exception(
                 409, body=f'object is being deleted: pods "{name}" already exists'
             )
+        if name in self.pods_named:
+            # A same-named, non-terminating pod already exists: k8s rejects the create with a
+            # plain AlreadyExists 409 (slice 023, D7). The K8sClient treats this as a success
+            # no-op and leaves the existing pod in place (it does NOT overwrite it).
+            raise _api_exception(409, body=f'pods "{name}" already exists')
         self.pods_named[name] = body
         return body
 
@@ -420,12 +438,14 @@ def make_context(
     clock: Any | None = None,
     exit_fn: Any | None = None,
     notifications_stream: Any | None = None,
+    recovery_clock: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.events import EventEmitter, EventReconciler
     from kubecoder_controller.notifications import NotificationSubscriptionManager
     from kubecoder_controller.podcomposer import PodComposer
+    from kubecoder_controller.recovery import RecoveryLoop, RecoveryService
     from kubecoder_controller.sessions import SessionService
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.sync_service import SyncService
@@ -507,6 +527,16 @@ def make_context(
         **watch_kwargs,
     )
 
+    # 023 — the stuck-env recovery backstop. ``recovery_clock`` is an optional DATETIME-returning
+    # fake for the grace seam (the grace compare is ``clock() - op_set_at`` where op_set_at is a
+    # datetime, so a float clock — like WatchLoop's monotonic ``clock`` seam — would TypeError);
+    # None falls through to the production ``datetime.now(UTC)`` default.
+    recovery_kwargs: dict[str, Any] = {}
+    if recovery_clock is not None:
+        recovery_kwargs["clock"] = recovery_clock
+    recovery = RecoveryService(metadata_store, cache, reconciler, **recovery_kwargs)
+    recovery_loop = RecoveryLoop(recovery)
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -517,6 +547,8 @@ def make_context(
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,
+        recovery=recovery,
+        recovery_loop=recovery_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,
