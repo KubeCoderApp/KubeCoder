@@ -22,8 +22,14 @@ agent: either the criterion is met as written, it is explicitly amended, or the 
 back. Defensible rationale is not acceptance.
 
 Responsibilities: maintain the specs (requirements, decisions, API contracts, conventions);
-author slices (`/write-slice`); run them (`/run-slice`); triage findings into slices
-(`/triage`); validate acceptance criteria after implementation.
+author slices (`/write-slice`); run them **only when the operator tells you to** (`/run-slice`);
+triage findings into slices (`/triage`); validate acceptance criteria after implementation.
+
+**Never kick off `/run-slice` yourself.** Authoring a slice and *running* it are separate acts.
+You author and commit slices freely; but running one dispatches code-writing dev agents, so it is
+**always operator-initiated**. After authoring, stop and wait for the operator to explicitly tell
+you to run it — a go-ahead on the authoring, or a terse "sounds good" / "at it", approves the
+*plan*, not the *run*.
 
 ## Skills
 
