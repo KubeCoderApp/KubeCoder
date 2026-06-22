@@ -504,6 +504,118 @@ def test_manifest_tools_default_empty() -> None:
     assert manifest.tools == []
 
 
+# --- ports: sslOffload + name validation (slice 026, D086) -------------------------------
+
+
+def test_manifest_port_ssl_offload_defaults_off() -> None:
+    # Task 1 / C2: sslOffload defaults to off when the authoring key is absent.
+    port = ManifestPort.model_validate({"name": "web", "port": 5000, "type": "http"})
+    assert port.ssl_offload is False
+
+
+def test_manifest_port_ssl_offload_round_trips_by_alias() -> None:
+    # Task 1: the multi-word camelCase key round-trips to ssl_offload (cf. workingDir).
+    port = ManifestPort.model_validate(
+        {"name": "web", "port": 5000, "type": "http", "sslOffload": True}
+    )
+    assert port.ssl_offload is True
+    wire = port.model_dump(by_alias=True)
+    assert wire["sslOffload"] is True
+    assert "ssl_offload" not in wire
+    assert ManifestPort.model_validate(wire) == port
+
+
+def test_manifest_port_ssl_offload_accepts_snake_case() -> None:
+    # populate_by_name: the snake_case key `ssl_offload` is accepted alongside `sslOffload`.
+    port = ManifestPort.model_validate(
+        {"name": "web", "port": 5000, "type": "http", "ssl_offload": True}
+    )
+    assert port.ssl_offload is True
+
+
+@pytest.mark.parametrize("bad_type", ["https", "tcp", "udp", "tcp/udp"])
+def test_manifest_port_ssl_offload_rejected_on_non_http(bad_type: str) -> None:
+    # Task 1 / C2: sslOffload: true on a non-http port is rejected, naming the port + type.
+    with pytest.raises(ValidationError) as exc:
+        ManifestPort.model_validate(
+            {"name": "web", "port": 5000, "type": bad_type, "sslOffload": True}
+        )
+    msg = str(exc.value)
+    assert "web" in msg
+    assert "sslOffload" in msg
+
+
+@pytest.mark.parametrize("ok_type", ["https", "tcp", "udp", "tcp/udp"])
+def test_manifest_port_ssl_offload_false_valid_on_any_type(ok_type: str) -> None:
+    # Task 1 / C2: sslOffload: false (explicit) requests nothing and is valid on any type.
+    port = ManifestPort.model_validate(
+        {"name": "web", "port": 5000, "type": ok_type, "sslOffload": False}
+    )
+    assert port.ssl_offload is False
+    assert port.type == PortType(ok_type)
+
+
+def test_manifest_port_ssl_offload_valid_on_http() -> None:
+    # Task 1 / C2: sslOffload: true is accepted on a type: http port.
+    port = ManifestPort.model_validate(
+        {"name": "web", "port": 5000, "type": "http", "sslOffload": True}
+    )
+    assert port.ssl_offload is True
+    assert port.type is PortType.http
+
+
+def test_manifest_port_accepts_max_length_name() -> None:
+    # Task 2: a 63-char name (max-length RFC 1123 DNS label) is accepted.
+    name = "a" * 63
+    port = ManifestPort.model_validate({"name": name, "port": 5000, "type": "http"})
+    assert port.name == name
+
+
+@pytest.mark.parametrize("bad_name", ["WEB", "-web", "web-", "a" * 64, ""])
+def test_manifest_port_rejects_invalid_name(bad_name: str) -> None:
+    # Task 2: every port name must be a valid RFC 1123 DNS label — reject uppercase, leading/
+    # trailing hyphen, over-length (64 chars), and the empty string.
+    with pytest.raises(ValidationError) as exc:
+        ManifestPort.model_validate({"name": bad_name, "port": 5000, "type": "http"})
+    assert "RFC 1123 DNS label" in str(exc.value)
+
+
+def test_manifest_rejects_invalid_port_name_through_manifest() -> None:
+    # Task 2: validated as part of a full Manifest, an invalid port name still fails.
+    raw = {"ports": [{"name": "Web", "port": 5000, "type": "http"}]}
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "Web" in str(exc.value)
+
+
+def test_manifest_rejects_duplicate_port_name() -> None:
+    # Task 2: port names are unique within the manifest.
+    raw = {
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http"},
+            {"name": "web", "port": 5001, "type": "http"},
+        ]
+    }
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "web" in str(exc.value)
+
+
+def test_manifest_port_name_may_collide_with_tool_or_service() -> None:
+    # Task 2 / C3: port names share a namespace ONLY with each other — a port name equal to a
+    # tool or service name is NOT a collision (they are separate namespaces).
+    raw = {
+        "services": ["postgres"],
+        "tools": [{"name": "esp-idf", "image": "a", "resources": {"limits": {"memory": "1Gi"}}}],
+        "ports": [
+            {"name": "postgres", "port": 5432, "type": "tcp"},
+            {"name": "esp-idf", "port": 5000, "type": "http"},
+        ],
+    }
+    manifest = Manifest.model_validate(raw)
+    assert [p.name for p in manifest.ports] == ["postgres", "esp-idf"]
+
+
 def test_manifest_kube_write_capabilities_true() -> None:
     # CN-01: each per-cluster write opt-in parses to True when authored as true.
     manifest = Manifest.model_validate(

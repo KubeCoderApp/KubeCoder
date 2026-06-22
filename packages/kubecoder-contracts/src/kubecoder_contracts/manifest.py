@@ -54,6 +54,31 @@ class ManifestPort(ManifestBase):
     name: str
     port: int
     type: PortType = PortType.http
+    # HTTP->HTTPS edge offload opt-in (D086): when true the home nginx terminates TLS for
+    # `<name>.<env-id>.home`. Only valid on a `type: http` port — the platform only
+    # edge-terminates plain-HTTP upstreams (`type: https` already means the app serves its
+    # own TLS — D084). Multi-word camelCase authoring key (cf. `workingDir`, `kubeDevWrite`).
+    ssl_offload: bool = Field(default=False, alias="sslOffload")
+
+    @model_validator(mode="after")
+    def _validate_port(self) -> ManifestPort:
+        # The port name becomes its public subdomain when offloaded and its k8s servicePort
+        # name, so it must be a valid RFC 1123 DNS label for ALL ports (regardless of type or
+        # whether offload is requested). The module-level `_DNS_LABEL` regex rejects empty or
+        # malformed labels; the separate `len > 63` clause enforces the <=63-char max (the regex
+        # is unbounded). Same two-part check as `ManifestTool._validate_tool`.
+        if not _DNS_LABEL.fullmatch(self.name) or len(self.name) > 63:
+            raise ValueError(
+                f"port name {self.name!r} is not a valid RFC 1123 DNS label "
+                "(lowercase alphanumeric and '-', must start/end alphanumeric, <=63 chars)"
+            )
+        if self.ssl_offload and self.type is not PortType.http:
+            raise ValueError(
+                f"port {self.name!r} requests sslOffload but is type {self.type.value!r}; "
+                "edge offload is only valid on a 'http' port "
+                "('https' already means the app serves its own TLS — D084)"
+            )
+        return self
 
 
 class Preamble(ManifestBase):
@@ -145,4 +170,17 @@ class Manifest(ManifestBase):
                 raise ValueError(
                     f"tool name {tool.name!r} collides with a declared service name"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_port_names(self) -> Manifest:
+        # Port names are unique among ports only (each offloaded name resolves to a distinct
+        # `<name>.<env-id>.home` hostname, and k8s requires servicePort names unique within a
+        # Service). Ports share a namespace only with each other — NOT with tool/service names,
+        # which are pod container names (D078) — so this is independent of `_validate_tool_names`.
+        seen: set[str] = set()
+        for port in self.ports:
+            if port.name in seen:
+                raise ValueError(f"duplicate port name {port.name!r}")
+            seen.add(port.name)
         return self
