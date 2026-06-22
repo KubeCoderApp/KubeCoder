@@ -16,7 +16,7 @@ You are the orchestrator. You do not write application code — you produce slic
 
 **1b. Read the issue tracker.** Fetch the outstanding items in your issue tracker's intake queue. These should be considered alongside the findings.
 
-**1c. Write a consolidated test-results document** at `../KubeCoderSpecs/test_results_YYYY-MM-DD.md`. Every item gets a numbered entry with:
+**1c. Write a consolidated triage document** at `../KubeCoderSpecs/triage_YYYY-MM-DD.md`. Every item gets a numbered entry with:
 
 - Clear description of the issue.
 - Source (findings document reference, issue-tracker id, or both).
@@ -32,7 +32,7 @@ Group related items. For every item that isn't clear, add a **QUESTION** marker.
 - Root cause (for bugs).
 - Proposed solution with specific code-level changes.
 
-**2b. Update the test-results document** with grounded analysis. Add file references, solution proposals, and follow-up questions where the code doesn't match the reported behavior.
+**2b. Update the triage document** with grounded analysis. Add file references, solution proposals, and follow-up questions where the code doesn't match the reported behavior.
 
 **2c. Present follow-up questions to the user.** Some items will have ambiguities that only live debugging or user clarification can resolve. Iterate until resolved or explicitly deferred to slice implementation.
 
@@ -122,6 +122,27 @@ For each slice, create the full documentation set. Work through slices in parall
 
 The DAG must show:
 
+- **A swim-lane batch table** — the parallel run plan, placed first (it's what the user
+  scans to pick the next dispatch). Lay it out as a markdown table: **columns are lanes**
+  (independent tracks that advance in parallel) and **rows are batches** (everything in one
+  row is dispatched together). Model it on the batching grid in
+  `triage_2026-06-19_dag.md`.
+  - **A row runs in parallel.** Every cell in a row must be mutually independent — no
+    dependency edge between any two slices in the same row. A dependency pushes the
+    dependent slice *down* into a later row, never sideways into the same row; the rows are
+    therefore the dependency layering and the columns are free of inter-row ordering.
+  - **Lanes serialize their single-writer file.** What caps parallel width is usually not
+    the dependency arrows but shared single-writer files (e.g. the controller's pod-composer,
+    the bot's render). Slices that edit the same single-writer file go in the **same lane**
+    and advance one batch at a time; name the file each lane owns.
+  - **Balance the columns.** Spread slices across lanes so the lane heights come out roughly
+    equal — don't pile one long lane next to near-empty ones. Subject to the single-writer
+    constraint, even out the heights so the run tapers smoothly rather than bottlenecking on
+    one lane. The number of lanes is your target max parallel width.
+  - **Checkbox every cell.** Each slice cell is `[ ] NNN` so the user ticks it off on
+    dispatch/complete; deferred slices use `[-]`; empty cells use `—`.
+  - Follow the table with a short **Notes** list for cross-lane edges and any pull-forward
+    reasoning (why a slice sits earlier or later than its lane order alone would suggest).
 - **Every active slice** with a one- or two-line description. Each slice appears exactly once. Every active slice gets a `[ ]` checkbox prefix so the user can tick slices off as they dispatch and complete them. Deferred slices use `[-]` instead.
 - **Soft ordering edges** between slices, annotated with the *reason* (e.g., "shares <subproject>/src/hooks/use-foo.ts", "doc should reflect the new prompt framing"). Soft edges are ordering hints that minimize merge churn and rework — not hard gates.
 - **Free roots** — slices with no predecessors, dispatchable any time — grouped separately from the ordered chain so the user can grab one at a glance.
@@ -137,7 +158,10 @@ The DAG must show:
 
 Do NOT invent hard dependencies. Slices are intentionally independent where possible — edges are hints, not gates. If you can't find a good reason for an edge, don't draw one.
 
-**Do NOT include execution waves.** The user's parallel capacity varies run-to-run. A DAG is more flexible than a wave plan — the user picks from free nodes based on current capacity.
+**The swim-lane table is a *suggested* batching, not a mandate.** The user's parallel
+capacity varies run-to-run, so keep the DAG, free roots, and cheat sheet alongside it — when
+capacity differs from the table's width, the user picks from free nodes instead. Balance the
+lanes for the common case; the rest of the doc carries the flexibility for the exceptions.
 
 **7c. Notify the user:**
 
@@ -151,4 +175,4 @@ python3 scripts/send_message.py --title "Triage complete" "N items triaged into 
 - **Don't write application code.** Your output is documentation that dev agents execute. If the user asks for an ad hoc code change, push back and suggest creating a slice.
 - **Iterate with the user.** Ambiguous items need clarification. Ask questions early — don't guess and create a slice based on assumptions.
 - **Use subagents for parallel work.** Research and slice documentation creation can both be parallelized. Batch work to keep throughput high.
-- **All information must have a home.** When triage is done, the user should be able to delete the test-results document and slice backlog — all information lives in the slice documentation and the summary.
+- **All information must have a home.** When triage is done, the user should be able to delete the triage document and slice backlog — all information lives in the slice documentation and the summary.
