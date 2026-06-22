@@ -84,6 +84,10 @@ def front_service_name(env_id: str, port_name: str) -> str:
     """The k8s object name for an offloaded port's front Service: a valid RFC 1123 DNS label
     ≤63 chars, deterministic, and cross-env-collision-safe.
 
+    Requires an already-DNS-safe ``env_id`` (the single internal caller, ``new_env_id``, always
+    produces one); the prefix is sliced from it rather than re-slugified, so a non-DNS char would
+    pass through.
+
     A naive ``<env-id>-<port-name>`` can overflow 63 (env-id up to ~57 + port-name up to 63),
     so the name is a readable env-id-derived prefix (truncated to fit) plus a ``-<16 hex>``
     suffix hashing the **domain-separated full identity** ``f"{env_id}/{port_name}"``. The whole
@@ -92,5 +96,5 @@ def front_service_name(env_id: str, port_name: str) -> str:
     differ. The 64-bit suffix closes the create-if-absent-else-replace cross-env collision hole
     (D086, slice 026 F2)."""
     digest = hashlib.sha256(f"{env_id}/{port_name}".encode()).hexdigest()[:_FRONT_HASH_HEX]
-    prefix = env_id[:_FRONT_PREFIX_MAX].strip("-")
+    prefix = env_id[:_FRONT_PREFIX_MAX].strip("-") or "env"
     return f"{prefix}-{digest}"

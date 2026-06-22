@@ -77,3 +77,12 @@ def test_front_service_name_domain_separated() -> None:
     # The `/` separator domain-separates the identity so `(a, b/c)` cannot alias `(a/b, c)`.
     # (port names can't actually contain `/`, but the separation is the safety property.)
     assert naming.front_service_name("a", "b-c") != naming.front_service_name("a-b", "c")
+
+
+def test_front_service_name_degenerate_env_id_stays_a_valid_label() -> None:
+    # Defensive: a degenerate env_id whose prefix strips to empty must still yield a valid
+    # RFC 1123 DNS label (≤63, leading-alphanumeric) — the `or "env"` fallback, not `-<16hex>`.
+    name = naming.front_service_name("", "web")
+    assert len(name) <= 63
+    assert _DNS_LABEL.fullmatch(name)
+    assert name[0].isalnum()
