@@ -1,15 +1,19 @@
 """Sync shapes — the per-env ``POST /environments/{envId}/sync`` request/response on
 surface ① (controller). See KubeCoderSpecs/api/controller-api.md.
 
-Sync fast-forward-pulls every present repo checkout in place (the D045 user-invoked
-exception, sync path only), detects which manifest edits need a pod restart by comparing the
-freshly-composed candidate against the running pod+Service, and gates the outcome on a
-request ``mode``:
+Sync is a **light touch** (D045/D090): it reconciles the env to its on-disk manifest —
+the composition reconcile + restart-on-fingerprint, gated on the request ``mode`` as before —
+**clones a newly-declared (missing) extra** repo, and **never pulls or deletes** an
+already-present checkout (a present repo, clean or with in-flight work, is left exactly as it
+was; a checkout dropped from the manifest stays on disk). It detects which manifest edits need
+a pod restart by comparing the freshly-composed candidate against the running pod+Service, and
+gates the outcome on a request ``mode``:
 
-- ``safe-sync`` (default) — no restart-needed delta → pull the repos; a restart-needed delta
-  → ``409 restart-required`` (the deltas ride the problem body), no pull, no restart.
-- ``partial-sync`` — pull the repos; never restart; return the deltas detected-but-unapplied.
-- ``full-sync`` — pull the repos, then trigger the existing stop→start restart; return
+- ``safe-sync`` (default) — no restart-needed delta → reconcile the repos; a restart-needed
+  delta → ``409 restart-required`` (the deltas ride the problem body), no restart.
+- ``partial-sync`` — reconcile the repos; never restart; return the deltas
+  detected-but-unapplied.
+- ``full-sync`` — reconcile the repos, then trigger the existing stop→start restart; return
   ``restartPerformed = true`` (the restart was *initiated*, not awaited-to-Ready).
 
 The restart-needed deltas are a plain list of field-class labels (D4): no old→new value
@@ -46,7 +50,11 @@ class RestartDeltaField(StrEnum):
 
 
 class RepoSyncOutcome(StrEnum):
-    """What sync did to one repo checkout."""
+    """What sync did to one repo checkout.
+
+    The light-touch controller (D045/D090) only ever emits ``cloned`` — a present checkout is
+    omitted from the result, not reported as ``pulled`` / ``up-to-date`` / ``skipped``. The
+    other values are retained as wire-shape surface, not narrowed away."""
 
     pulled = "pulled"
     cloned = "cloned"
@@ -59,7 +67,9 @@ class RepoSyncResult(CamelModel):
 
     path: str  # primary = the repo's own dir name; extra = its manifest path
     outcome: RepoSyncOutcome
-    reason: str | None = None  # populated only for `skipped`
+    # `reason` carries the `skipped` explanation; the light-touch controller (D045/D090) never
+    # emits `skipped`, so it leaves `reason` null in practice.
+    reason: str | None = None
 
 
 class SyncRequest(CamelModel):
