@@ -26,6 +26,12 @@ const (
 	DefaultControlPort = 44555
 	// VscodeSharedDirname is the tunnel's durable login dir inside the shared home (D061).
 	VscodeSharedDirname = ".vscode-cli-shared"
+	// VscodeServerDirname is the dedicated persistent shared-home dir onto which the per-pod
+	// CLI data dir's version-keyed `servers` subdir is redirected, so the multi-hundred-MB
+	// VS Code Remote server survives pod restarts (D088, refines D061). The name is chosen so it
+	// cannot collide with the Remote server's own `~/.vscode-server` data dir nor with the
+	// tunnel's `~/.vscode-cli-shared` auth dir.
+	VscodeServerDirname = ".vscode-cli-servers"
 	// DefaultHome is the fallback home when HOME is unset.
 	DefaultHome = "/root"
 )
@@ -55,6 +61,16 @@ func (c *Config) LaunchCwd() string {
 // VscodeSharedDir is the tunnel's shared, persisted auth dir inside the shared ZFS home (D061).
 func (c *Config) VscodeSharedDir() string {
 	return filepath.Join(c.Home, VscodeSharedDirname)
+}
+
+// VscodeServerDir is the dedicated persistent shared-home target the per-pod CLI data dir's
+// version-keyed `servers` subdir is redirected onto so the downloaded server survives pod
+// restarts (D088, refines D061). Empty when the per-pod CLI data dir is unset.
+func (c *Config) VscodeServerDir() string {
+	if c.VscodeDataDir == "" {
+		return ""
+	}
+	return filepath.Join(c.Home, VscodeServerDirname)
 }
 
 // TunnelEnabled reports whether the env carries a code-tunnel capability.

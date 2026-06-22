@@ -6,28 +6,33 @@ import (
 	"testing"
 )
 
-func TestMirrorDirCopiesTreeAndMode(t *testing.T) {
+func TestCopyFilePreservesContentsAndMode(t *testing.T) {
 	root := t.TempDir()
 	src := filepath.Join(root, "src")
-	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(src, "token.json"), "auth", 0o644)
-	mustWrite(t, filepath.Join(src, "sub", "nested"), "x", 0o644)
+	mustWrite(t, filepath.Join(src, "token.json"), "auth", 0o600)
 	mustWrite(t, filepath.Join(src, "run.sh"), "#!/bin/sh\n", 0o755)
 
-	dst := filepath.Join(root, "dst")
-	if err := MirrorDir(src, dst); err != nil {
-		t.Fatalf("MirrorDir: %v", err)
+	// Copy into a not-yet-existing nested destination (parent is created).
+	dst := filepath.Join(root, "dst", "nested")
+	if err := CopyFile(filepath.Join(src, "token.json"), filepath.Join(dst, "token.json"), nil); err != nil {
+		t.Fatalf("CopyFile token.json: %v", err)
 	}
-
 	if got := mustRead(t, filepath.Join(dst, "token.json")); got != "auth" {
 		t.Errorf("token.json = %q, want auth", got)
 	}
-	if got := mustRead(t, filepath.Join(dst, "sub", "nested")); got != "x" {
-		t.Errorf("nested = %q, want x", got)
+	info, err := os.Stat(filepath.Join(dst, "token.json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	info, err := os.Stat(filepath.Join(dst, "run.sh"))
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("token.json mode = %v, want 0600 preserved from source", info.Mode().Perm())
+	}
+
+	// The exec bit survives the WriteFile umask re-chmod.
+	if err := CopyFile(filepath.Join(src, "run.sh"), filepath.Join(dst, "run.sh"), nil); err != nil {
+		t.Fatalf("CopyFile run.sh: %v", err)
+	}
+	info, err = os.Stat(filepath.Join(dst, "run.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +43,9 @@ func TestMirrorDirCopiesTreeAndMode(t *testing.T) {
 
 func mustWrite(t *testing.T, path, body string, mode os.FileMode) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte(body), mode); err != nil {
 		t.Fatal(err)
 	}

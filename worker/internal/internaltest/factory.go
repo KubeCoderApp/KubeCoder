@@ -104,12 +104,15 @@ type FakeCodeTunnel struct {
 	Report      contracts.TunnelStatus
 	StartReport contracts.TunnelStatus
 	Stops       int
+	RetainCalls int
+	RetainErr   error
 }
 
 func (f *FakeCodeTunnel) Enabled() bool                  { return f.IsEnabled }
 func (f *FakeCodeTunnel) Status() contracts.TunnelStatus { return f.Report }
 func (f *FakeCodeTunnel) Start() contracts.TunnelStatus  { return f.StartReport }
 func (f *FakeCodeTunnel) Stop()                          { f.Stops++ }
+func (f *FakeCodeTunnel) RetainServer() error            { f.RetainCalls++; return f.RetainErr }
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
 // ListReport; ListLocal returns ListLocalReport (the summary-enriched localhost list); Get

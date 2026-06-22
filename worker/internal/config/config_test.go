@@ -135,6 +135,18 @@ func TestVscodeSharedDirDerivation(t *testing.T) {
 	}
 }
 
+func TestVscodeServerDirDerivation(t *testing.T) {
+	// Empty when the per-pod CLI data dir is unset (no redirect target).
+	if got := (&Config{Home: "/zfs/env/claude"}).VscodeServerDir(); got != "" {
+		t.Errorf("vscode server dir = %q, want empty when VscodeDataDir unset", got)
+	}
+	// Dedicated shared-home dir that cannot collide with ~/.vscode-server or ~/.vscode-cli-shared.
+	cfg := &Config{Home: "/zfs/env/claude", VscodeDataDir: "/data"}
+	if got, want := cfg.VscodeServerDir(), "/zfs/env/claude/.vscode-cli-servers"; got != want {
+		t.Errorf("vscode server dir = %q, want %q", got, want)
+	}
+}
+
 func TestStatusFileDefaults(t *testing.T) {
 	path := writeEnvJSON(t, envJSON)
 	cfg, err := Load(map[string]string{

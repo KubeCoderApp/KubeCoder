@@ -248,10 +248,11 @@ deliberately and re-run the golden test. Edit the agent preamble in the `.tmpl` 
 
 ## Filesystem helpers
 
-`internal/fsutil` provides `MirrorDir` / `CopyFile` for the shared-identity dirs. `MirrorDir`
-copies contents + file mode but **never** touches directory metadata — the shared store's root
-may be owned by a different uid, so preserving dir metadata would fail on a foreign-owned dir.
-Use these when mirroring into the shared home (the tunnel seed/writeback).
+`internal/fsutil` provides `CopyFile` for the shared-identity dirs. `CopyFile` copies a file's
+contents + the exec bit (and creates the destination's parent) but **never** touches directory
+metadata — the shared store's root may be owned by a different uid, so preserving dir metadata
+would fail on a foreign-owned dir. Use it when copying into the shared home (the tunnel
+seed/writeback).
 
 ## The ZFS status file
 

@@ -32,22 +32,28 @@ func buildNamed(t *testing.T, opts internaltest.SettingsOpts) []namedStep {
 
 func TestBuildStepsTunnelAutostart(t *testing.T) {
 	steps := buildNamed(t, internaltest.SettingsOpts{Tunnel: true, AutoStart: true})
-	want := []string{"github-auth", "render-claude-md", "launch-claude", "start-tunnel"}
+	want := []string{"github-auth", "render-claude-md", "launch-claude", "retain-vscode-server", "start-tunnel"}
 	if got := stepNames(steps); !equal(got, want) {
 		t.Fatalf("names = %v, want %v", got, want)
 	}
 	if !steps[3].enabled {
+		t.Errorf("retain-vscode-server should always be enabled when the tunnel capability is present")
+	}
+	if !steps[4].enabled {
 		t.Errorf("start-tunnel should be enabled when autoStart")
 	}
 }
 
 func TestBuildStepsTunnelNoAutostart(t *testing.T) {
 	steps := buildNamed(t, internaltest.SettingsOpts{Tunnel: true, AutoStart: false})
-	want := []string{"github-auth", "render-claude-md", "launch-claude", "start-tunnel"}
+	want := []string{"github-auth", "render-claude-md", "launch-claude", "retain-vscode-server", "start-tunnel"}
 	if got := stepNames(steps); !equal(got, want) {
 		t.Fatalf("names = %v, want %v", got, want)
 	}
-	if steps[3].enabled {
+	if !steps[3].enabled {
+		t.Errorf("retain-vscode-server should be enabled even when autoStart is false (API start needs it in place)")
+	}
+	if steps[4].enabled {
 		t.Errorf("start-tunnel should be present-but-disabled when autoStart false")
 	}
 }

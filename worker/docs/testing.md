@@ -65,7 +65,7 @@ external effect is faked through an injectable seam:
   process is never spawned — `start()`'s `running()` re-entry guard and the settle/poll loop
   are tested via an injectable `spawner` seam + `fakeTunnelClock`.
 - **filesystem** — `fsutil_test.go` builds a real tree under `t.TempDir()` and asserts
-  `MirrorDir` copies contents + the exec bit. `writer_test.go` asserts the atomic write leaves
+  `CopyFile` copies contents + the exec bit. `writer_test.go` asserts the atomic write leaves
   no `.tmp` leftover and that the run loop swallows a write error.
 - **byte-fidelity goldens** — `render_test.go` asserts the rendered `CLAUDE.md` is byte-equal
   to the committed `testdata/*.golden` (captured from the historical Jinja render);

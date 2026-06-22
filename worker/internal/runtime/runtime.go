@@ -26,6 +26,9 @@ type CodeTunnel interface {
 	Status() contracts.TunnelStatus
 	Start() contracts.TunnelStatus
 	Stop()
+	// RetainServer redirects the version-keyed VS Code server tree onto the persistent shared
+	// home before the tunnel starts, so it survives pod restarts (D088).
+	RetainServer() error
 }
 
 // Notifier is the notification-hub surface: the single seam shared by the MCP tool handlers

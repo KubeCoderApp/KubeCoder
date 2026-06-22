@@ -11,15 +11,17 @@ const (
 	StepGithubAuth   = "github-auth"
 	StepRenderClaude = "render-claude-md"
 	StepLaunchClaude = "launch-claude"
+	StepRetainServer = "retain-vscode-server"
 	StepStartTunnel  = "start-tunnel"
 )
 
 // BuildSteps assembles the ordered gating setup steps for rt: github-auth ->
-// render-claude-md -> launch-claude -> (optional, enabled iff autoStart) start-tunnel. This is
-// the single place that defines the order and which steps are enabled. The launch-claude step
-// restores the whole registry via the session manager (empty registry -> one fresh claude).
-// The apt+setup-command sequence is advisory and runs in a separate background goroutine
-// (RunAdvisorySetup) — it is not a gating step and never affects /readyz.
+// render-claude-md -> launch-claude -> (tunnel-only) retain-vscode-server ->
+// (tunnel-only, enabled iff autoStart) start-tunnel. This is the single place that defines the
+// order and which steps are enabled. The launch-claude step restores the whole registry via the
+// session manager (empty registry -> one fresh claude). The apt+setup-command sequence is
+// advisory and runs in a separate background goroutine (RunAdvisorySetup) — it is not a gating
+// step and never affects /readyz.
 func BuildSteps(rt *runtime.Runtime, runner wexec.Runner) []setupstate.Step {
 	cfg := rt.Config
 
@@ -29,10 +31,20 @@ func BuildSteps(rt *runtime.Runtime, runner wexec.Runner) []setupstate.Step {
 		{Name: StepLaunchClaude, Enabled: true, Run: func() error { return rt.Sessions.RestoreAll() }},
 	}
 
-	// start-tunnel: present only when the tunnel capability is enabled; it runs during setup
-	// only if autoStart, otherwise it is reported skipped (started later via the API). A
+	// retain-vscode-server + start-tunnel: present only when the tunnel capability is enabled.
+	// retain-vscode-server runs BEFORE the tunnel and is ALWAYS enabled when the capability is
+	// present (independent of autoStart), since an API-triggered start later must still find the
+	// server redirect in place; it redirects the version-keyed server tree onto the persistent
+	// shared home so it survives pod restarts (D088 / #62). start-tunnel runs during setup only
+	// if autoStart, otherwise it is reported skipped (started later via the API). A
 	// login_required outcome is not a failure.
 	if cfg.TunnelEnabled() {
+		steps = append(steps, setupstate.Step{
+			Name:    StepRetainServer,
+			Enabled: true,
+			Run:     func() error { return rt.CodeTunnel.RetainServer() },
+		})
+
 		autoStart := cfg.Env.CodeTunnel != nil && cfg.Env.CodeTunnel.AutoStart
 		steps = append(steps, setupstate.Step{
 			Name:    StepStartTunnel,

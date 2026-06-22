@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -17,11 +18,25 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/fsutil"
 )
 
-// Parsed from the CLI's stdout. Carried over verbatim from the Python implementation.
+// Parsed from the CLI's stdout.
 var (
 	deviceURIRe = regexp.MustCompile(`(https://\S*github\.com/login/device)`)
 	userCodeRe  = regexp.MustCompile(`\b([A-Z0-9]{4}-[A-Z0-9]{4})\b`)
-	tunnelURLRe = regexp.MustCompile(`(https://vscode\.dev/tunnel/\S+)`)
+	// tunnelUpRe keys the "tunnel is up" signal on the real `code tunnel` v1.125.1 banner line
+	// `  ➜  Tunnel:   <name>` (D088). It carries the tunnel name and NO URL, so the active
+	// signal never scrapes the web URL. The web `  ➜  Open:  https://vscode.dev/...` line is
+	// ignored — the worker builds its own deep link from the tunnel name + the workspace rule.
+	tunnelUpRe = regexp.MustCompile(`^\s*➜\s+Tunnel:\s+(\S+)\s*$`)
+)
+
+// authTokenFile is the account login credential (the ONLY file the shared-auth seed/writeback
+// moves). serversSubdir is the version-keyed server tree under the per-pod data-dir root that
+// the retention step redirects onto the shared home (D088). The CLI's tunnel-state file
+// (code_tunnel.json) and its tunnel lock stay per-pod and are never seeded or written back
+// (D088), so the worker never names them here.
+const (
+	authTokenFile = "token.json"
+	serversSubdir = "servers"
 )
 
 // startupWaitSeconds is how long start() watches for an immediate login prompt or URL.
@@ -108,34 +123,87 @@ func (t *CodeTunnel) set(status contracts.TunnelStatus) {
 	t.status = status
 }
 
-// -- shared-identity seeding (D042) --
+// -- shared-identity seeding (D042, narrowed to auth-only by D088) --
 
+// seedFromShared copies ONLY the account login credential (token.json) from the shared dir into
+// the per-pod data dir at tunnel start, so a freshly created env skips device login. It never
+// imports code_tunnel.json or the tunnel lock — each env keeps (or freshly creates) its own
+// tunnel id, so two concurrently running envs obtain distinct ids (D088 / #65).
 func (t *CodeTunnel) seedFromShared() {
 	data, shared := t.cfg.VscodeDataDir, t.cfg.VscodeSharedDir()
 	if data == "" || shared == "" {
 		return
 	}
 	_ = os.MkdirAll(data, 0o755)
-	if dirNonEmpty(shared) {
-		if err := fsutil.MirrorDir(shared, data); err != nil {
-			slog.Error("seed tunnel data dir failed", "error", err)
-			return
-		}
-		slog.Info("seeded tunnel data dir from shared auth")
+	src := filepath.Join(shared, authTokenFile)
+	if !fileExists(src) {
+		return
 	}
+	if err := fsutil.CopyFile(src, filepath.Join(data, authTokenFile), nil); err != nil {
+		slog.Error("seed tunnel auth failed", "error", err)
+		return
+	}
+	slog.Info("seeded tunnel auth from shared dir")
 }
 
+// writebackToShared copies ONLY the account login credential (token.json) from the per-pod data
+// dir back to the shared dir on reaching active, so other env pods reuse the login. It never
+// writes back code_tunnel.json or the tunnel lock (D088 / #65).
 func (t *CodeTunnel) writebackToShared() {
 	data, shared := t.cfg.VscodeDataDir, t.cfg.VscodeSharedDir()
-	if data == "" || shared == "" || !isDir(data) {
+	if data == "" || shared == "" {
+		return
+	}
+	src := filepath.Join(data, authTokenFile)
+	if !fileExists(src) {
 		return
 	}
 	_ = os.MkdirAll(shared, 0o755)
-	if err := fsutil.MirrorDir(data, shared); err != nil {
+	if err := fsutil.CopyFile(src, filepath.Join(shared, authTokenFile), nil); err != nil {
 		slog.Error("writeback tunnel auth failed", "error", err)
 		return
 	}
 	slog.Info("wrote tunnel auth back to shared dir")
+}
+
+// RetainServer redirects the per-pod CLI data dir's version-keyed `servers` subdir onto the
+// dedicated persistent shared-home dir (config.VscodeServerDirname) via a symlink, so the
+// downloaded VS Code Remote server survives pod restarts (D088 / #62, refines D061). It runs
+// during bring-up before the tunnel starts. Only the `servers` tree moves to the shared home;
+// the mutable per-pod tunnel state (code_tunnel.json, the lock, token.json, agent-host-token —
+// all data-dir-root files) stays on the per-pod overlay. The shared target is version-keyed by
+// the CLI itself (Stable-<commit> subdirs), so read-mostly cross-env sharing is safe. Idempotent
+// and tolerant of an already-present persisted server: it creates the shared target if missing
+// (never wiping it) and points the per-pod `servers` link at it, leaving existing contents intact.
+func (t *CodeTunnel) RetainServer() error {
+	data, target := t.cfg.VscodeDataDir, t.cfg.VscodeServerDir()
+	if data == "" || target == "" {
+		return nil
+	}
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		return err
+	}
+	link := filepath.Join(data, serversSubdir)
+
+	// Already the right symlink → idempotent no-op.
+	if dest, err := os.Readlink(link); err == nil && dest == target {
+		return nil
+	}
+	// Anything else occupying the path (a stale link or a leftover dir) is removed so the link
+	// can be (re)created; the shared target — the real server contents — is never touched.
+	if _, err := os.Lstat(link); err == nil {
+		if err := os.RemoveAll(link); err != nil {
+			return err
+		}
+	}
+	if err := os.Symlink(target, link); err != nil {
+		return err
+	}
+	slog.Info("redirected VS Code server to shared home", "target", target)
+	return nil
 }
 
 // -- process management --
@@ -227,8 +295,10 @@ func (t *CodeTunnel) readOutput(proc tunnelProc) {
 }
 
 func (t *CodeTunnel) handleLine(line string) {
-	if m := tunnelURLRe.FindStringSubmatch(line); m != nil {
-		url := m[1]
+	// The `  ➜  Tunnel:   <name>` banner line means the tunnel registered (D088): build the
+	// deep link independently from the tunnel name + the workspace rule — NEVER from the web URL.
+	if tunnelUpRe.MatchString(line) {
+		url := t.deepLink()
 		t.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
 		// Persist auth to the shared identity dir whenever we reach active (the token may
 		// have just been obtained or refreshed), so other env pods reuse it.
@@ -247,6 +317,44 @@ func (t *CodeTunnel) handleLine(line string) {
 			UserCode:        &userCode,
 		})
 	}
+}
+
+// deepLink builds the VS Code deep link the worker reports as the tunnel `url` (D088 / #63):
+// vscode://vscode-remote/tunnel+<tunnel-name>/<path>, where <path> is rooted at the RELATIVE form
+// of the env working dir (work/<project>) and follows the single-workspace-else-folder rule —
+// when EXACTLY ONE .code-workspace file sits in the root of the project folder the path points at
+// that file, otherwise (zero or two-plus) it points at the folder.
+func (t *CodeTunnel) deepLink() string {
+	// The path is rooted at the RELATIVE form <work-root-basename>/<project> (e.g. work/proj for
+	// the production /work/proj working dir), matching the operator-confirmed example — NOT an
+	// absolute filesystem path. The workspace scan runs against the absolute working dir.
+	cwd := t.cfg.LaunchCwd()
+	rel := filepath.Join(filepath.Base(t.cfg.WorkRoot), t.cfg.Env.Cwd)
+	path := rel
+	if ws := singleWorkspaceFile(cwd); ws != "" {
+		path = filepath.Join(rel, ws)
+	}
+	return "vscode://vscode-remote/tunnel+" + t.TunnelName() + "/" + path
+}
+
+// singleWorkspaceFile returns the lone *.code-workspace filename in dir's root, or "" when there
+// are zero or two-or-more such files (the else-folder cases).
+func singleWorkspaceFile(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var found string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".code-workspace") {
+			continue
+		}
+		if found != "" {
+			return "" // two-or-more → folder
+		}
+		found = e.Name()
+	}
+	return found
 }
 
 // Stop terminates the tunnel process (kill after 5s) and returns to inactive. Idempotent.
@@ -308,12 +416,8 @@ func (t *CodeTunnel) osSpawn(name string, env []string) (tunnelProc, error) {
 	return p, nil
 }
 
-func dirNonEmpty(path string) bool {
-	entries, err := os.ReadDir(path)
-	return err == nil && len(entries) > 0
-}
-
-func isDir(path string) bool {
+// fileExists reports whether path exists as a regular (non-directory) file.
+func fileExists(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }

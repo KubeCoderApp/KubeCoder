@@ -12,15 +12,25 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 )
 
+// activeBanner is the real `code tunnel` v1.125.1 banner line that signals the tunnel is up
+// (D088 / Q1). It carries the tunnel name and NO URL.
+func activeBanner(name string) string { return "  ➜  Tunnel:   " + name }
+
 func TestParsesDeviceLoginThenActiveAndWritesBack(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	shared := filepath.Join(home, ".vscode-cli-shared")
+	// The env working dir is WorkRoot/cwd (= work/proj relative); make it real so the deep-link
+	// builder can scan it for *.code-workspace files.
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(filepath.Join(work, "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	data := filepath.Join(root, "data")
 	if err := os.MkdirAll(data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, WorkRoot: work, VscodeData: data})
 	tunnel := NewCodeTunnel(cfg)
 
 	tunnel.handleLine("To grant access to the server, please log into " +
@@ -41,13 +51,14 @@ func TestParsesDeviceLoginThenActiveAndWritesBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tunnel.handleLine("Open this link in your browser https://vscode.dev/tunnel/ns-proj-abc123/proj")
+	tunnel.handleLine(activeBanner("ns-proj-abc123"))
 	st = tunnel.Status()
 	if st.State != contracts.TunnelStateActive {
 		t.Fatalf("state = %q, want active", st.State)
 	}
-	if st.Url == nil || *st.Url != "https://vscode.dev/tunnel/ns-proj-abc123/proj" {
-		t.Errorf("url = %v", st.Url)
+	want := "vscode://vscode-remote/tunnel+ns-proj-abc123/work/proj"
+	if st.Url == nil || *st.Url != want {
+		t.Errorf("url = %v, want %q", st.Url, want)
 	}
 	if _, err := os.Stat(filepath.Join(shared, "token.json")); err != nil {
 		t.Errorf("first login should be written back to shared dir: %v", err)
@@ -69,7 +80,7 @@ func TestWritebackFiresOnEveryActiveLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("v1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tunnel.handleLine("https://vscode.dev/tunnel/ns-proj-abc123/proj")
+	tunnel.handleLine(activeBanner("ns-proj-abc123"))
 	if got := readFile(t, filepath.Join(shared, "token.json")); got != "v1" {
 		t.Fatalf("first writeback = %q, want v1", got)
 	}
@@ -78,13 +89,13 @@ func TestWritebackFiresOnEveryActiveLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("v2"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tunnel.handleLine("https://vscode.dev/tunnel/ns-proj-abc123/proj")
+	tunnel.handleLine(activeBanner("ns-proj-abc123"))
 	if got := readFile(t, filepath.Join(shared, "token.json")); got != "v2" {
 		t.Errorf("second writeback = %q, want v2 (writeback on every active line)", got)
 	}
 }
 
-func TestSeedFromSharedCopiesExistingAuth(t *testing.T) {
+func TestSeedFromSharedCopiesOnlyAuthToken(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	shared := filepath.Join(home, ".vscode-cli-shared")
@@ -165,7 +176,7 @@ func TestStartReentryGuard(t *testing.T) {
 	tunnel := NewCodeTunnel(cfg)
 	// Pre-set a running process and a current status; start() must return it without spawning.
 	tunnel.setProc(&fakeProc{alive: true})
-	url := "https://vscode.dev/tunnel/existing"
+	url := "vscode://vscode-remote/tunnel+kubecoder-existing/work/proj"
 	tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
 
 	spawned := false
@@ -190,7 +201,7 @@ func TestStartSettleLoopBreaksEarlyOnSurfacedState(t *testing.T) {
 	// by flipping state to active on the first poll sleep, so the loop should break early.
 	tunnel.newClock = func() tunnelClock {
 		return &fakeTunnelClock{onSleep: func() {
-			url := "https://vscode.dev/tunnel/ns-proj-abc123/proj"
+			url := "vscode://vscode-remote/tunnel+kubecoder-ns-proj-abc123/work/proj"
 			tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
 		}}
 	}
