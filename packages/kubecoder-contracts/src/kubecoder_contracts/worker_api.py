@@ -22,8 +22,10 @@ class TunnelState(StrEnum):
 
 class TunnelStatus(CamelModel):
     state: TunnelState
-    # vscode://vscode-remote/tunnel+<name>/<path> deep link that opens the project
-    # in the operator's local VS Code (D088)
+    # an https link that 307-redirects (through the controller) to the vscode://
+    # deep link, so it is tappable in clients like Telegram; the worker emits the
+    # raw vscode:// value, which the controller rewrites to this https form before
+    # surfacing it (D089)
     url: str | None = None
     # present only on the first-ever device login across all envs (D042)
     verification_uri: str | None = None
