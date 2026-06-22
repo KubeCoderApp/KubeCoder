@@ -550,9 +550,33 @@ func TestRestoreResumesWithId(t *testing.T) { // TS-03-01
 	if len(calls) != 1 || calls[0].sessionID != "sess-1" {
 		t.Errorf("calls = %+v, want one resume of sess-1", calls)
 	}
+	// WK-03/WK-07: a legacy/stale RELATIVE recorded cwd (proj) is /work-joined when resolved on
+	// restart through restoreOne -> resolveCwd, never cd-ed raw from the worker's process cwd (/).
+	wantCwd := config.ResolveLaunchCwd(cfg.WorkRoot, "proj")
+	if calls[0].cwd != wantCwd {
+		t.Errorf("launch cwd = %q, want %q (relative recorded cwd /work-joined, WK-03/WK-07)", calls[0].cwd, wantCwd)
+	}
 	// was-running flipped to running on restore.
 	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Status; got != contracts.SessionRegistryStatusRunning {
 		t.Errorf("status = %q, want running (forced on restore)", got)
+	}
+}
+
+// TS-02-01 (WK-02, seam 2): Manager.resolveCwd joins a non-empty RELATIVE requested cwd onto
+// WorkRoot exactly once, returns an absolute requested cwd verbatim (D081 normal path), and falls
+// back to LaunchCwd() for the empty default branch (unchanged).
+func TestResolveCwdNormalizesAtSeam(t *testing.T) {
+	l := newFakeLauncher()
+	m, cfg, _ := newManager(t, l) // cfg.WorkRoot is a t.TempDir(); cfg.Env.Cwd = "proj"
+
+	if got, want := m.resolveCwd("X"), config.ResolveLaunchCwd(cfg.WorkRoot, "X"); got != want {
+		t.Errorf("resolveCwd(X) = %q, want %q (relative joins WorkRoot once)", got, want)
+	}
+	if got := m.resolveCwd("/home/me"); got != "/home/me" {
+		t.Errorf("resolveCwd(/home/me) = %q, want /home/me verbatim (absolute, D081)", got)
+	}
+	if got, want := m.resolveCwd(""), cfg.LaunchCwd(); got != want {
+		t.Errorf("resolveCwd(\"\") = %q, want LaunchCwd() %q (unchanged default branch)", got, want)
 	}
 }
 

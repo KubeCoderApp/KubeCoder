@@ -50,12 +50,27 @@ type Config struct {
 	StatusFile string
 }
 
+// ResolveLaunchCwd is the SINGLE cwd-normalization rule applied at BOTH resolution seams
+// (Config.LaunchCwd and session.Manager.resolveCwd), per D091. ONE rule, no third interpretation:
+// an absolute cwd is returned verbatim (no /work/work double-join — the explicit IsAbs check is why
+// filepath.Join cannot drop the leading slash), and any other cwd (relative, including the empty
+// string) is joined onto workRoot exactly once. An empty cwd is NOT absolute, so it falls into the
+// Join branch and yields workRoot cleaned — there is deliberately no special-case empty guard here;
+// each seam decides what it FEEDS this helper.
+func ResolveLaunchCwd(workRoot, cwd string) string {
+	if filepath.IsAbs(cwd) {
+		return cwd
+	}
+	return filepath.Join(workRoot, cwd)
+}
+
 // LaunchCwd is the absolute DEFAULT launch cwd for a cwd-less start (/work/<cwd>). It is the
 // session manager's default resolver — the ONE place the relative env.cwd default is joined onto
 // WorkRoot. It is no longer the single fixed launch cwd: a session may launch in any caller-chosen
-// absolute cwd, which is used verbatim and never WorkRoot-joined (D081).
+// absolute cwd, which is used verbatim and never WorkRoot-joined (D081). An absolute env.cwd is no
+// longer double-joined to /work/work/... (#80) because ResolveLaunchCwd checks IsAbs.
 func (c *Config) LaunchCwd() string {
-	return filepath.Join(c.WorkRoot, c.Env.Cwd)
+	return ResolveLaunchCwd(c.WorkRoot, c.Env.Cwd)
 }
 
 // VscodeSharedDir is the tunnel's shared, persisted auth dir inside the shared ZFS home (D061).

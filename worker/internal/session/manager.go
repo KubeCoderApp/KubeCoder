@@ -88,9 +88,9 @@ func findIndex(state contracts.RuntimeState, name string) int {
 	return -1
 }
 
-// freshEntry builds a new running entry seeded with the resolved absolute cwd + the wall-clock
-// now. The cwd is the one resolveCwd produced for this start so the seeded row matches both the
-// launch target and the TUI's absolute pwd in that directory (seed-form == launch-target, WK-01).
+// freshEntry builds a new running entry seeded with the original resolved cwd from resolveCwd
+// (the canonical record, D081) + the wall-clock now. For an existing dir this equals the launch
+// target; a launch-time existence fallback (D091) never changes what is recorded here.
 func (m *Manager) freshEntry(name, cwd string) contracts.SessionEntry {
 	return contracts.SessionEntry{
 		Name:           name,
@@ -101,17 +101,19 @@ func (m *Manager) freshEntry(name, cwd string) contracts.SessionEntry {
 	}
 }
 
-// resolveCwd is the SINGLE cwd-resolution point (D081): an empty requested cwd defaults to the
-// env's configured launch cwd (cfg.LaunchCwd() — the ONLY place the WorkRoot join is applied, and
-// only to the relative env.cwd default); a non-empty requested cwd is already absolute and is
-// returned VERBATIM (never WorkRoot-joined, so /home/me is not re-rooted to /work/home/me). The
-// one resolved absolute string feeds BOTH the seed (freshEntry) AND the launch target
-// (LaunchSession), so seed-form == match-form == launch-target (RE-03).
+// resolveCwd is the SINGLE cwd-resolution point (D081, refined by D091): an empty requested cwd
+// defaults to the env's configured launch cwd (cfg.LaunchCwd() — the relative env.cwd default joined
+// onto WorkRoot once); a non-empty requested cwd is normalized through the ONE shared rule
+// (config.ResolveLaunchCwd) — an absolute cwd is returned VERBATIM (so /home/me is not re-rooted to
+// /work/home/me), while a relative/stale recorded cwd is WorkRoot-joined once instead of being
+// cd-ed raw from the worker's process cwd (/) (#79/#81/WK-03/WK-07). The one resolved string feeds
+// BOTH the seed (freshEntry) AND the launch target (LaunchSession), so
+// seed-form == match-form == launch-target (RE-03).
 func (m *Manager) resolveCwd(requested string) string {
 	if requested == "" {
 		return m.cfg.LaunchCwd()
 	}
-	return requested
+	return config.ResolveLaunchCwd(m.cfg.WorkRoot, requested)
 }
 
 // --- start / stop / clear primitives ---

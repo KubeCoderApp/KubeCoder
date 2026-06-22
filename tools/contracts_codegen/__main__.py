@@ -114,7 +114,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     ),
     "TunnelStatus": TunnelStatus(
         state=TunnelState.login_required,
-        url="https://vscode.dev/tunnel/abc",
+        url="vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace",
         verification_uri="https://github.com/login/device",
         user_code="ABCD-1234",
         expires_at=_DT,  # type: ignore[arg-type]
@@ -132,7 +132,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         ),
         code_tunnel=TunnelStatus(
             state=TunnelState.login_required,
-            url="https://vscode.dev/tunnel/abc",
+            url="vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace",
             verification_uri="https://github.com/login/device",
             user_code="ABCD-1234",
             expires_at=_DT,  # type: ignore[arg-type]

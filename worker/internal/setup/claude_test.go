@@ -375,10 +375,11 @@ func TestLaunchSessionInjectsName(t *testing.T) { // FM-05 env injection
 // ~/.claude.json (so a session in a non-default cwd never stalls at the folder-trust dialog).
 func TestLaunchSessionSeedsChosenCwdTrust(t *testing.T) {
 	home := t.TempDir()
+	chosen := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
 	run := &captureRunner{}
 	l := launcherWith(cfg, run, []bool{true})
-	if err := l.LaunchSession("claude", "", "/work/DesignAssistant"); err != nil {
+	if err := l.LaunchSession("claude", "", chosen); err != nil {
 		t.Fatalf("LaunchSession: %v", err)
 	}
 	data := readJSON(t, filepath.Join(home, ".claude.json"))
@@ -386,7 +387,7 @@ func TestLaunchSessionSeedsChosenCwdTrust(t *testing.T) {
 	if !ok {
 		t.Fatalf("projects map missing: %v", data["projects"])
 	}
-	proj, ok := projects["/work/DesignAssistant"].(map[string]any)
+	proj, ok := projects[chosen].(map[string]any)
 	if !ok {
 		t.Fatalf("chosen-cwd project entry missing: %v", projects)
 	}

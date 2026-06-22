@@ -1,1 +1,1 @@
-{"expiresAt":"2026-06-19T12:34:56Z","state":"login_required","url":"https://vscode.dev/tunnel/abc","userCode":"ABCD-1234","verificationUri":"https://github.com/login/device"}
+{"expiresAt":"2026-06-19T12:34:56Z","state":"login_required","url":"vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace","userCode":"ABCD-1234","verificationUri":"https://github.com/login/device"}

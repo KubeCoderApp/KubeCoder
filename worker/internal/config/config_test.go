@@ -160,3 +160,35 @@ func TestStatusFileDefaults(t *testing.T) {
 		t.Errorf("status file = %q, want %q", got, want)
 	}
 }
+
+// TS-01-01 (WK-01): an absolute cwd resolves verbatim through ResolveLaunchCwd and LaunchCwd — no
+// /work/work double-join (the explicit IsAbs check, #80).
+func TestResolveLaunchCwdAbsoluteVerbatim(t *testing.T) {
+	if got := ResolveLaunchCwd("/work", "/work/DesignAssistant"); got != "/work/DesignAssistant" {
+		t.Errorf("ResolveLaunchCwd(/work, /work/DesignAssistant) = %q, want /work/DesignAssistant verbatim", got)
+	}
+	// An absolute env.cwd must NOT be re-rooted to /work/work/... via LaunchCwd either.
+	cfg := &Config{WorkRoot: "/work"}
+	cfg.Env.Cwd = "/work/DesignAssistant"
+	if got := cfg.LaunchCwd(); got != "/work/DesignAssistant" {
+		t.Errorf("LaunchCwd() = %q, want /work/DesignAssistant verbatim (no /work/work double-join)", got)
+	}
+}
+
+// TS-01-02 (WK-02, seam 1): a relative cwd is joined onto WorkRoot exactly once via ResolveLaunchCwd
+// and LaunchCwd.
+func TestResolveLaunchCwdRelativeJoinsOnce(t *testing.T) {
+	if got := ResolveLaunchCwd("/work", "DesignAssistant"); got != "/work/DesignAssistant" {
+		t.Errorf("ResolveLaunchCwd(/work, DesignAssistant) = %q, want /work/DesignAssistant", got)
+	}
+	cfg := &Config{WorkRoot: "/work"}
+	cfg.Env.Cwd = "DesignAssistant"
+	if got := cfg.LaunchCwd(); got != "/work/DesignAssistant" {
+		t.Errorf("LaunchCwd() = %q, want /work/DesignAssistant (single WorkRoot join)", got)
+	}
+	// An empty env.cwd takes the same Join branch (no special-case guard) and yields WorkRoot cleaned.
+	cfg.Env.Cwd = ""
+	if got := cfg.LaunchCwd(); got != "/work" {
+		t.Errorf("LaunchCwd() with empty env.cwd = %q, want /work", got)
+	}
+}
