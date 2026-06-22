@@ -147,6 +147,17 @@ def create_app(context: ControllerContext) -> FastAPI:
     async def delete_environment(env_id: str) -> Environment:
         return await anyio.to_thread.run_sync(context.env_service.delete, env_id)
 
+    @app.post(
+        "/environments/{env_id}/reset",
+        response_model=Environment,
+        status_code=202,
+        dependencies=auth,
+    )
+    async def reset_environment(env_id: str) -> Environment:
+        # Reset always schedules an async bring-up against a wiped work/, so it answers a fixed
+        # 202 (like create/delete). The blocking validation + submit run off the loop.
+        return await anyio.to_thread.run_sync(context.env_service.reset, env_id)
+
     @app.post("/environments/{env_id}/sync", response_model=SyncResult, dependencies=auth)
     async def sync_environment(
         env_id: str, body: SyncRequest = _DEFAULT_SYNC_REQUEST

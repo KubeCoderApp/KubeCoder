@@ -18,10 +18,9 @@ import httpx
 import pytest
 import yaml
 
-from kubecoder_contracts import RepoItem, RepoSyncOutcome
+from kubecoder_contracts import RepoItem
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
-from kubecoder_controller.gitclient import RepoSync
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
@@ -442,8 +441,8 @@ class InlineExecutor:
     """A ``concurrent.futures.Executor``-shaped stub that runs work synchronously, so a test
     can assert on the result of an async bring-up/teardown deterministically."""
 
-    def submit(self, fn: Any, *args: Any) -> None:
-        fn(*args)
+    def submit(self, fn: Any, *args: Any, **kwargs: Any) -> None:
+        fn(*args, **kwargs)
 
     def shutdown(self, wait: bool = True) -> None:  # noqa: FBT001, FBT002 — mirror Executor
         pass
@@ -451,15 +450,18 @@ class InlineExecutor:
 
 class RecordingGit:
     """A :class:`GitClient`-shaped stub that records clone/checkout/sync requests without
-    touching git. ``sync_repo`` returns a scriptable per-checkout outcome (default ``pulled``)
-    so the sync-service tests can assert per-repo results without a real git binary."""
+    touching git. ``sync_repo`` is the light-touch shim: a target whose checkout dir-name
+    last-segment is in ``absent`` is treated as a missing checkout → cloned (recorded in
+    ``syncs``, returns True); every other target is a present checkout, left untouched and
+    returning False (no record). With no ``absent`` set every target is present, so a plain
+    sync clones nothing — the present-primary-plus-extras common case."""
 
-    def __init__(self, sync_outcomes: dict[str, RepoSync] | None = None) -> None:
+    def __init__(self, absent: set[str] | None = None) -> None:
         self.clones: list[tuple[str, str, str | None]] = []
         self.checkouts: list[tuple[str, str]] = []
+        # The (url, dest, ref) of every sync_repo target that was cloned (absent on disk).
         self.syncs: list[tuple[str, str, str | None]] = []
-        # keyed by the checkout path's last segment (the repo dir name / extra path)
-        self._sync_outcomes = sync_outcomes or {}
+        self._absent = absent or set()
 
     def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
         self.clones.append((url, str(dest), ref))
@@ -468,10 +470,11 @@ class RecordingGit:
     def checkout(self, dest: Any, ref: str) -> None:
         self.checkouts.append((str(dest), ref))
 
-    def sync_repo(self, url: str, dest: Any, ref: str | None = None) -> RepoSync:
+    def sync_repo(self, url: str, dest: Any, ref: str | None = None) -> bool:
+        if Path(str(dest)).name not in self._absent:
+            return False  # present checkout — light touch, never pulled (D045/D090)
         self.syncs.append((url, str(dest), ref))
-        key = Path(str(dest)).name
-        return self._sync_outcomes.get(key, RepoSync(RepoSyncOutcome.pulled))
+        return True
 
 
 def storage_aligned_config(config: ControllerConfig, root: Path) -> ControllerConfig:

@@ -1,9 +1,10 @@
-"""SyncService orchestration (slice 006, D5/D6/D9; CT-01/02/03/06/07/09).
+"""SyncService orchestration (slice 006/030, D5/D6/D9; CT-01/02/03/04/05).
 
 Driven through ``make_context`` + ``InlineExecutor`` (the full-sync stop→start runs
 synchronously) + ``FakeCoreV1`` seeded via ``pods_named``/``services_named`` with the running
-pod+Service, a ``sync_repo``-capable ``RecordingGit`` (per-repo scripted outcomes), and
-``write_env`` for the env + on-disk manifest. No real git, cluster, or network.
+pod+Service, a light-touch ``RecordingGit`` (``sync_repo`` clones only the ``absent`` targets,
+leaving present ones untouched), and ``write_env`` for the env + on-disk manifest. No real git,
+cluster, or network.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from kubecoder_contracts import (
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
-from kubecoder_controller.gitclient import RepoSync
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.podcomposer import PodComposer
@@ -96,21 +96,29 @@ def _make_running(
 # --- safe-sync --------------------------------------------------------------------------
 
 
-def test_safe_sync_no_delta_pulls_and_does_not_restart(
+def test_sync_present_repos_are_not_pulled_or_reported(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-04-01: on-disk == running → repos pulled, restartNeeded empty, restartPerformed False,
-    # no pod delete.
+    # TS-02-01 (CT-01): a running env whose primary is already present on disk → the present
+    # repo is never cloned and is OMITTED from SyncResult.repos; no restart, no pod delete. The
+    # default RecordingGit treats every target as present (it clones nothing).
+    git = RecordingGit()  # nothing absent → every checkout is present, nothing cloned
     context, core = _make_running(
-        config, settings, metadata_store, on_disk=SAMPLE_MANIFEST
+        config, settings, metadata_store, on_disk=SAMPLE_MANIFEST, git=git
     )
+    # A sentinel in the present primary checkout: it must survive the sync untouched (the
+    # byte-for-byte proxy at the unit layer, alongside the no-clone assertion — m1).
+    primary = metadata_store.env_dir(ENV_ID) / "work" / "DesignAssistant"
+    (primary / "in-flight.txt").write_text("uncommitted work", encoding="utf-8")
+
     result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
     assert result.mode == SyncMode.safe_sync
     assert result.restart_needed == []
     assert result.restart_performed is False
-    assert {r.path for r in result.repos} == {"DesignAssistant"}
-    assert all(r.outcome == RepoSyncOutcome.pulled for r in result.repos)
+    assert result.repos == []  # present repos omitted entirely (light touch)
+    assert git.syncs == []  # no clone happened for a present checkout
+    assert (primary / "in-flight.txt").read_text(encoding="utf-8") == "uncommitted work"
     assert ("pod", ENV_ID) not in core.deleted
 
 
@@ -182,11 +190,11 @@ def test_safe_sync_tool_edit_reports_tools_delta(
 # --- partial-sync -----------------------------------------------------------------------
 
 
-def test_partial_sync_pulls_and_returns_deltas_without_restart(
+def test_partial_sync_returns_deltas_without_restart(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-04-03 (CT-06/CT-07): deltas exist, partial-sync pulls + returns the deltas
-    # detected-but-unapplied, restartPerformed False, no pod delete.
+    # TS-02-06 (CT-04): deltas exist, partial-sync returns the deltas detected-but-unapplied,
+    # restartPerformed False, no pod delete; the present repos are not pulled (no clone ran).
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
     on_disk["ports"] = [
         {"name": "web", "port": 5000, "type": "http"},
@@ -207,18 +215,18 @@ def test_partial_sync_pulls_and_returns_deltas_without_restart(
     assert result.mode == SyncMode.partial_sync
     assert RestartDeltaField.ports in result.restart_needed
     assert result.restart_performed is False
-    assert git.syncs  # repos were pulled
+    assert git.syncs == []  # present checkout never pulled (light touch)
     assert ("pod", ENV_ID) not in core.deleted
 
 
 # --- full-sync --------------------------------------------------------------------------
 
 
-def test_full_sync_pulls_then_restarts(
+def test_full_sync_restarts(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-04-04 (CT-06): full-sync pulls THEN stop->start runs (InlineExecutor) → the pod is
-    # deleted and recreated; restartPerformed True; restartNeeded carries the deltas.
+    # TS-02-07 (CT-04): full-sync triggers stop->start (InlineExecutor) → the pod is deleted and
+    # recreated; restartPerformed True; restartNeeded carries the deltas. No pull happened.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
     on_disk["ports"] = [
         {"name": "web", "port": 5000, "type": "http"},
@@ -239,7 +247,7 @@ def test_full_sync_pulls_then_restarts(
     assert result.mode == SyncMode.full_sync
     assert result.restart_performed is True
     assert RestartDeltaField.ports in result.restart_needed
-    assert git.syncs  # repos pulled before the restart
+    assert git.syncs == []  # present checkouts never pulled, even on a full-sync restart
     assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
     assert ENV_ID in core.pods_named  # start recreated it (inline bring-up)
 
@@ -290,46 +298,17 @@ def test_safe_and_partial_never_delete_the_pod(
 # --- per-repo outcomes ------------------------------------------------------------------
 
 
-def test_per_repo_skip_alongside_pull(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-04-06 (CT-03): a dirty extra checkout is skipped-with-reason while the clean primary
-    # is pulled; each keyed by its checkout path; one skip does not stop the other.
-    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
-    on_disk["repos"] = [
-        {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib", "ref": "main"}
-    ]
-    git = RecordingGit(
-        sync_outcomes={
-            "Lib": RepoSync(RepoSyncOutcome.skipped, "uncommitted changes"),
-        }
-    )
-    context, _ = _make_running(
-        config,
-        settings,
-        metadata_store,
-        on_disk=on_disk,
-        running_manifest=on_disk,
-        git=git,
-    )
-
-    result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
-
-    by_path = {r.path: r for r in result.repos}
-    assert by_path["DesignAssistant"].outcome == RepoSyncOutcome.pulled
-    assert by_path["Lib"].outcome == RepoSyncOutcome.skipped
-    assert by_path["Lib"].reason == "uncommitted changes"
-
-
 def test_absent_extra_repo_is_cloned(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-04-09 (CT-02): a newly-declared extra repo (absent checkout) is reported `cloned`.
+    # TS-02-02 (CT-02): a newly-declared extra repo (absent checkout, "Lib") is cloned and ONLY
+    # it — the present primary is not cloned/reported — reported `cloned`, and the work tree is
+    # chowned because a clone happened.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
     on_disk["repos"] = [
         {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib", "ref": "main"}
     ]
-    git = RecordingGit(sync_outcomes={"Lib": RepoSync(RepoSyncOutcome.cloned)})
+    git = RecordingGit(absent={"Lib"})  # only Lib is missing on disk → only Lib is cloned
     context, _ = _make_running(
         config,
         settings,
@@ -342,23 +321,54 @@ def test_absent_extra_repo_is_cloned(
 
     result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
 
-    by_path = {r.path: r for r in result.repos}
-    assert by_path["Lib"].outcome == RepoSyncOutcome.cloned
+    assert [r.path for r in result.repos] == ["Lib"]  # only the cloned extra is reported
+    assert result.repos[0].outcome == RepoSyncOutcome.cloned
+    assert result.repos[0].reason is None
     # the sync-cloned extra is handed to the env uid (the work tree is chowned), as bring-up does
     assert chowned == [ENV_ID]
 
 
-def test_plain_ff_sync_does_not_chown(
+def test_sync_does_not_delete_dropped_repo(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # An ff-sync where nothing was cloned (every checkout already env-owned) must NOT re-walk
-    # the work tree: chown_env_work is gated strictly on a clone having happened.
+    # TS-02-03 (CT-03): an extra ("Lib") present on disk is then DROPPED from the on-disk
+    # manifest; after sync its checkout still exists on disk, no delete is issued for it, and it
+    # is not in SyncResult.repos (it is simply not a target any more).
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)  # NO repos declared → Lib is dropped
+    git = RecordingGit()  # every present target is left untouched
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=on_disk,
+        git=git,
+    )
+    # Seed the dropped extra's checkout on disk (present before the sync).
+    dropped = metadata_store.env_dir(ENV_ID) / "work" / "Lib"
+    (dropped / ".git").mkdir(parents=True)
+    (dropped / "keep.txt").write_text("not deleted", encoding="utf-8")
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
+
+    assert dropped.is_dir()  # the dropped checkout is left in place
+    assert (dropped / "keep.txt").read_text(encoding="utf-8") == "not deleted"
+    assert result.repos == []  # nothing cloned; the dropped repo is not reported
+    assert ("service", "Lib") not in core.deleted
+    assert git.syncs == []
+
+
+def test_present_only_sync_does_not_chown(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-04 (CT-01): a sync where every checkout is already present (nothing cloned) must NOT
+    # re-walk the work tree: chown_env_work is gated strictly on a clone having happened.
     context, _ = _make_running(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
     chowned = _spy_chown(context)
 
     result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
 
-    assert all(r.outcome != RepoSyncOutcome.cloned for r in result.repos)
+    assert result.repos == []  # no RepoSyncResult with outcome=cloned
     assert chowned == []
 
 

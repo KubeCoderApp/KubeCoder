@@ -87,6 +87,17 @@ class StorageManager:
         except OSError as exc:
             logger.warning("chown of %s to uid %d failed: %s", path, uid, exc)
 
+    def reset_work(self, env_id: str) -> None:
+        """Wipe-and-recreate ONLY ``<zfs>/<env-id>/work`` — the env's working tree (its
+        checkouts). The env's ``metadata.json`` (durable identity), the service-data
+        subfolders (siblings of ``work/``), and the shared home at ``<zfs>/system/home``
+        (elsewhere) are all left intact. Distinct from :meth:`remove_env`, which removes the
+        whole env folder; a reset rebuilds the checkout under the same env-id (slice 030)."""
+        work = self.work_dir(env_id)
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True, exist_ok=True)
+        logger.info("wiped work tree for env %s", env_id)
+
     def remove_env(self, env_id: str) -> None:
         """``rm -rf`` the env folder (the shared home is untouched — it is durable ZFS)."""
         shutil.rmtree(self.env_dir(env_id), ignore_errors=True)

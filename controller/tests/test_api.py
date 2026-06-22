@@ -287,6 +287,57 @@ def test_delete_unknown_returns_404(client: TestClient) -> None:
     assert resp.json()["type"] == "not-found"
 
 
+def test_reset_environment_returns_202(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-01 (CT-09): a stopped env (op=stop, no pod in cache) → 202, Environment in starting,
+    # the pod recreated (inline bring-up against the wiped work/).
+    write_env(
+        metadata_store,
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments/pvginkel-da-abc/reset", headers=AUTH)
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "starting"
+    assert "pvginkel-da-abc" in context.k8s.core_v1.pods_named
+
+
+def test_reset_running_is_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-02 (CT-09): a running env → 409 conflict (problem+json, type conflict).
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    context.cache.set_pod(
+        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+    resp = client.post("/environments/pvginkel-da-abc/reset", headers=AUTH)
+    assert resp.status_code == 409
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "conflict"
+
+
+def test_reset_unknown_is_404(client: TestClient) -> None:
+    # TS-05-03 (CT-09): an unknown env → 404 not-found.
+    resp = client.post("/environments/ghost/reset", headers=AUTH)
+    assert resp.status_code == 404
+    assert resp.json()["type"] == "not-found"
+
+
+def test_reset_requires_auth(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-04 (CT-09): no bearer → 401.
+    client, _ = _client_ctx(config, settings, metadata_store)
+    assert client.post("/environments/pvginkel-da-abc/reset").status_code == 401
+
+
 def test_tunnel_409_when_not_running(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -398,7 +449,9 @@ def test_sync_bodyless_and_explicit_safe_sync_return_200(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-05-04: a body-less POST (no body at all) defaults to safe-sync — must NOT 422 — and a
-    # POST with {"mode":"safe-sync"} both return 200 + a camelCase SyncResult.
+    # POST with {"mode":"safe-sync"} both return 200 + a camelCase SyncResult. With a present
+    # primary on disk the light-touch sync clones nothing, so repos is empty (the present repo
+    # is omitted) — the camelCase wire shape (restartNeeded/restartPerformed) is still present.
     client, _ = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
     for resp in (
         client.post("/environments/pvginkel-da-abc/sync", headers=AUTH),
@@ -411,9 +464,7 @@ def test_sync_bodyless_and_explicit_safe_sync_return_200(
         assert body["mode"] == "safe-sync"
         assert body["restartNeeded"] == []
         assert body["restartPerformed"] is False
-        assert body["repos"][0]["path"] == "DesignAssistant"
-        assert "outcome" in body["repos"][0]
-        assert "reason" in body["repos"][0]
+        assert body["repos"] == []  # present primary omitted (light touch)
 
 
 def test_sync_safe_sync_needing_restart_is_restart_required_409(

@@ -410,6 +410,186 @@ def test_start_blocked_when_node_at_cap(tmp_path: Path) -> None:
     assert exc.value.problem.status == 409
 
 
+# --- reset (slice 030, CT-06/07/08/09) -------------------------------------------------
+
+
+def _stopped_env(tmp_path: Path, *, git: Any = None) -> tuple[Harness, str]:
+    """Create an env then mark it stopped (op=stop, no pod in cache → derives ``stopped``)."""
+    h = _harness(tmp_path, git=git or WritingGit({"cwd": "DesignAssistant"}))
+    env = h.service.create(REPO)
+    h.meta.set_op(env.env_id, EnvOp.stop)  # no pod in cache → stopped
+    assert h.store.get(env.env_id).status == EnvStatus.stopped
+    return h, env.env_id
+
+
+def test_reset_rebuilds_work_same_env_id(tmp_path: Path) -> None:
+    # TS-04-01 (CT-06): reset on a stopped env demonstrates the wipe->re-clone causal chain on
+    # disk (the REAL StorageManager.reset_work runs — NOT mocked). Seed a sentinel under work/
+    # before reset; after reset the sentinel is GONE (the wipe ran on disk) AND the primary
+    # checkout/manifest was re-created in work/ (the re-clone ran). Same env-id, op=start,
+    # naming.new_env_id never called, objects re-applied, snapshot starting.
+    git = WritingGit({"cwd": "DesignAssistant"})
+    h, env_id = _stopped_env(tmp_path, git=git)
+    work = h.meta.env_dir(env_id) / "work"
+    manifest_file = work / "DesignAssistant" / ".kubecoder" / "config.yaml"
+    assert manifest_file.is_file()  # the create clone wrote the manifest
+
+    # Seed a sentinel under work/ that only a real wipe removes.
+    sentinel = work / "leftover.txt"
+    sentinel.write_text("stale", encoding="utf-8")
+    # Make the re-clone re-write the manifest into the freshly-wiped dest (WritingGit only writes
+    # on its first clone — flip it so the reset's clone proves the re-clone by re-materialising
+    # the manifest in the wiped tree, not relying on the default-manifest drop).
+    git._first = True
+
+    spy_calls: list[str] = []
+    original_new_env_id = naming.new_env_id
+
+    def spy_new_env_id(repo: str) -> str:
+        spy_calls.append(repo)
+        return original_new_env_id(repo)
+
+    naming.new_env_id = spy_new_env_id  # type: ignore[assignment]
+    try:
+        result = h.service.reset(env_id)
+    finally:
+        naming.new_env_id = original_new_env_id  # type: ignore[assignment]
+
+    assert result.env_id == env_id  # same env-id before/after
+    assert result.status == EnvStatus.starting  # snapshot reads starting (no pod yet)
+    assert spy_calls == []  # reset NEVER mints a new env-id
+    assert not sentinel.exists()  # the wipe removed the sentinel (the real reset_work ran)
+    assert manifest_file.is_file()  # the wiped checkout/manifest was re-created (the re-clone ran)
+    assert h.meta.read(env_id).op == EnvOp.start  # reuses the start op marker
+    # the per-env objects were re-applied through the shared bring-up
+    assert f"{env_id}-env" in h.core.config_maps
+    assert f"{env_id}-control" in h.core.secrets
+    assert f"kc-env-{env_id}" in h.core.service_accounts
+    assert f"kc-env-{env_id}" in h.rbac.roles
+    assert f"kc-env-{env_id}" in h.rbac.role_bindings
+    assert env_id in h.core.pods_named
+
+
+def test_reset_preserves_home_and_metadata(tmp_path: Path) -> None:
+    # TS-04-02 (CT-07): metadata.json (durable identity) survives the wipe and <zfs>/system/home
+    # is untouched.
+    h, env_id = _stopped_env(tmp_path)
+    meta_before = h.meta.read(env_id)
+    home_file = tmp_path / "system" / "home" / ".claude.json"
+    home_file.parent.mkdir(parents=True, exist_ok=True)
+    home_file.write_text("creds", encoding="utf-8")
+
+    h.service.reset(env_id)
+
+    meta_after = h.meta.read(env_id)
+    assert meta_after is not None
+    assert meta_after.env_id == env_id and meta_after.repo == meta_before.repo
+    assert h.meta.metadata_path(env_id).is_file()  # the sibling metadata.json survived the wipe
+    assert home_file.read_text(encoding="utf-8") == "creds"  # the shared home is untouched
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected_status"),
+    [
+        ("running", 409),
+        ("provisioning", 409),
+        ("starting", 409),
+        ("stopping", 409),
+        ("deleting", 409),
+        ("error", 409),
+        ("unknown", 404),
+    ],
+)
+def test_reset_refused_unless_stopped(
+    tmp_path: Path, setup: str, expected_status: int
+) -> None:
+    # TS-04-03 (CT-09): STRICT allowlist — every non-stopped status → 409 (incl. error, running,
+    # deleting; reset does NOT carry over /start's running->200 / deleting-special-case
+    # early-returns), an unknown env → 404. The stopped case succeeds (covered separately).
+    h = _harness(tmp_path)
+    if setup == "unknown":
+        with pytest.raises(ProblemException) as exc:
+            h.service.reset("ghost-000000")
+        assert exc.value.problem.status == 404
+        return
+
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    if setup == "running":
+        _running(h, env_id)  # op=create + ready pod → running
+    elif setup == "provisioning":
+        pass  # op=create + no pod → provisioning
+    elif setup == "starting":
+        h.meta.set_op(env_id, EnvOp.start)  # op=start + no pod → starting
+    elif setup == "stopping":
+        h.meta.set_op(env_id, EnvOp.stop)
+        _running(h, env_id)  # op=stop + pod present → stopping
+    elif setup == "deleting":
+        h.meta.set_op(env_id, EnvOp.delete)  # op=delete → deleting
+    elif setup == "error":
+        from datetime import UTC, datetime
+
+        from kubecoder_contracts import ErrorInfo
+
+        h.meta.set_error(
+            env_id, ErrorInfo(type="internal", title="boom", detail=None, time=datetime.now(UTC))
+        )  # op=create + errored + no pod → error
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.reset(env_id)
+    assert exc.value.problem.status == expected_status
+    assert exc.value.problem.type == "conflict"
+
+
+def test_reset_stopped_succeeds(tmp_path: Path) -> None:
+    # TS-04-03 stopped half: a stopped env resets without raising and returns the Environment.
+    h, env_id = _stopped_env(tmp_path)
+    result = h.service.reset(env_id)
+    assert result.env_id == env_id
+    assert result.status == EnvStatus.starting
+
+
+def test_reset_blocked_when_node_at_cap(tmp_path: Path) -> None:
+    # TS-04-05 (M1/REQ-09a): reset on a STOPPED env when the node is already at its cap is refused
+    # by the same admission gate /start applies — mirrors test_create_blocked_when_node_at_cap.
+    h, env_id = _stopped_env(tmp_path)
+    # The create bring-up left a pod recorded; clear it so a re-applied pod would be observable.
+    h.core.pods_named.pop(env_id, None)
+    # SAMPLE_CONFIG caps srvk8s4 at 2; fill it with two admission-counting (running) envs.
+    for i in range(2):
+        other = f"pvginkel-z{i}-cccccc"
+        h.meta.write(new_metadata(other, REPO, EnvOp.create))
+        h.cache.set_pod(other, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.reset(env_id)
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "admission-blocked"
+    assert env_id not in h.core.pods_named  # no bring-up scheduled (no pod re-applied)
+    assert h.meta.read(env_id).op == EnvOp.stop  # op never advanced past the gate
+
+
+def test_reset_wipe_failure_records_error(tmp_path: Path) -> None:
+    # TS-04-04 (CT-06 / A3): reset_work raising inside _bring_up is caught by the error handler →
+    # status error, last_error recorded, env retained. SEPARATE from the on-disk re-clone test.
+    h, env_id = _stopped_env(tmp_path)
+
+    def boom(_env_id: str) -> None:
+        raise OSError("wipe failed")
+
+    h.service._storage.reset_work = boom  # type: ignore[method-assign]
+
+    result = h.service.reset(env_id)
+
+    assert result.status == EnvStatus.starting  # the synchronous snapshot still returns starting
+    refreshed = h.store.get(env_id)
+    assert refreshed is not None
+    assert refreshed.status == EnvStatus.error  # the wipe failure was recorded, not raised
+    assert refreshed.last_error is not None
+    assert refreshed.last_error.type == "internal"
+    assert h.meta.read(env_id) is not None  # the env is retained for inspection
+
+
 def test_delete_tears_down_everything_and_emits_deleted(tmp_path: Path) -> None:
     h = _harness(tmp_path)
     env = h.service.create(REPO)

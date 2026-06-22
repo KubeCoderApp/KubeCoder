@@ -13,6 +13,9 @@ drives convergence to ``running`` and the event reconciler emits the terminal ev
   never pulled — D045).
 - **stop** — delete the pod; keep the folder, Service, and LB IP. The watch sees the pod go
   and derives ``stopped``.
+- **reset** — wipe only ``work/`` then re-run the same bring-up under the same env-id (stopped
+  envs only, reuses ``EnvOp.start``). ``metadata.json``, the service-data subfolders, and the
+  shared ZFS home survive; the wiped checkout is re-cloned (slice 030).
 - **delete** — tear down pod → Service (releases the LB IP + DNS) → Secret/ConfigMap → the
   env's ZFS folder (``rm -rf``). The shared ZFS home is untouched (D061).
 
@@ -142,6 +145,37 @@ class EnvironmentService:
         self._executor.submit(self._bring_up, env_id, env.repo)
         return starting
 
+    # --- reset -------------------------------------------------------------------------
+
+    def reset(self, env_id: str) -> Environment:
+        """Wipe ``work/`` and rebuild it under the same env-id by re-running the shared
+        bring-up. Permitted ONLY on a ``stopped`` env — every other status (including
+        ``error``, ``running``, ``deleting``, and the transients) is refused ``409`` (RD-2).
+
+        Mirrors the start path: it reuses ``EnvOp.start`` (no new op), applies the same
+        node-admission gate, clears any recorded error, and schedules the async bring-up — but
+        with ``reset=True`` so the bring-up wipes ``work/`` first. The route answers ``202``;
+        the wiped tree is re-cloned by ``_bring_up``'s clone-if-absent path."""
+        env = self._store.get(env_id)
+        if env is None:
+            raise self._not_found(env_id)
+        # Strict allowlist — ONLY a stopped env resets. This single guard is the whole gate: it
+        # deliberately does NOT copy /start's idempotent early-returns (running → no-op,
+        # deleting → special-case), which would weaken the strict refusal (RD-2).
+        if env.status != EnvStatus.stopped:
+            raise self._conflict(env_id, "environment must be stopped to reset")
+        # Reset ends in a running pod, so it adds a node slot exactly as /start does — apply the
+        # same admission gate (a stopped env does not count against the cap, so this genuinely
+        # gates the new slot, not a backdoor around maxEnvironments).
+        self._capacity.check_admission(exclude_env_id=env_id)
+        self._meta.clear_error(env_id)
+        self._meta.set_op(env_id, EnvOp.start)
+        self._events.reconcile(env_id)
+        starting = self._require_env(env_id)  # snapshot before the async wipe + recompose
+        logger.info("env %s reset: wiping work and re-driving bring-up", env_id)
+        self._executor.submit(self._bring_up, env_id, env.repo, reset=True)
+        return starting
+
     # --- delete ------------------------------------------------------------------------
 
     def delete(self, env_id: str) -> Environment:
@@ -157,12 +191,18 @@ class EnvironmentService:
 
     # --- async execution ---------------------------------------------------------------
 
-    def _bring_up(self, env_id: str, repo: str) -> None:
-        """Clone → read/ensure manifest → compose → apply (create + start share this).
+    def _bring_up(self, env_id: str, repo: str, reset: bool = False) -> None:
+        """Clone → read/ensure manifest → compose → apply (create + start + reset share this).
+
+        When ``reset`` is True, wipe ``work/`` first (the reset path, slice 030) — done inside
+        this error-protected region so a wipe failure is recorded as ``error`` like any other
+        bring-up failure, not an uncaught worker-thread exception.
 
         Catches everything: a failure here has no pod to read a Failed phase from, so it is
         recorded on metadata.json (→ status ``error``) and emitted as ``environment.error``."""
         try:
+            if reset:
+                self._storage.reset_work(env_id)
             self._storage.ensure_system_home()
             self._storage.ensure_env(env_id, [])
 

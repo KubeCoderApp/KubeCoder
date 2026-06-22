@@ -4,39 +4,27 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import RepoSyncOutcome
-from kubecoder_controller.gitclient import GitClient, GitError, github_repo_url
+from kubecoder_controller.gitclient import GitClient, github_repo_url
 
 
 class Recorder:
     """An injectable git runner that records every argv and returns scriptable stdout.
 
-    ``stdout`` keys on the first two argv tokens after ``git -C <dest>`` (e.g. ``status`` /
-    ``rev-parse`` / ``pull``) so a test can drive the porcelain output, the current branch,
-    and the pull result. ``fail_on`` makes a matching command raise ``GitError`` (a non-ff
-    ``--ff-only`` pull)."""
+    ``stdout`` keys on the subcommand verb (e.g. ``clone`` / ``checkout`` / ``remote``) so a
+    test can drive a command's output."""
 
-    def __init__(
-        self,
-        stdout: dict[str, str] | None = None,
-        fail_on: set[str] | None = None,
-    ) -> None:
+    def __init__(self, stdout: dict[str, str] | None = None) -> None:
         self.cmds: list[list[str]] = []
         self._stdout = stdout or {}
-        self._fail_on = fail_on or set()
 
     def __call__(self, cmd: list[str]) -> str:
         self.cmds.append(cmd)
-        verb = self._verb(cmd)
-        if verb in self._fail_on:
-            raise GitError(f"`git {verb}` failed (1): boom")
-        return self._stdout.get(verb, "")
+        return self._stdout.get(self._verb(cmd), "")
 
     @staticmethod
     def _verb(cmd: list[str]) -> str:
-        # The subcommand verb is the first token after any leading `-c <value>` / `-C <dest>`
-        # option pairs (the existing-checkout sync ops prepend `-c safe.directory=… -C <dest>`;
-        # a clone is just `git clone …`).
+        # The subcommand verb is the first token after any leading `-C <dest>` option pair
+        # (`checkout`/`remote` prepend `-C <dest>`; a clone is just `git clone …`).
         i = 1
         while i + 1 < len(cmd) and cmd[i] in ("-c", "-C"):
             i += 2
@@ -112,125 +100,41 @@ def test_run_failure_propagates(tmp_path: Path) -> None:
         )
 
 
-# --- sync_repo (the sync-path ff pull / clone; slice 006) ------------------------------
+# --- sync_repo (the light-touch clone-if-absent shim; slice 030, D045/D090) ------------
 
 
 def test_sync_repo_clones_an_absent_checkout(tmp_path: Path) -> None:
-    # TS-01-01: no .git → full clone via clone_if_absent, outcome `cloned`.
+    # TS-01-01: no .git → full clone via clone_if_absent → returns True (a clone happened).
     rec = Recorder()
     dest = tmp_path / "Extra"
 
-    result = GitClient("tok", run=rec).sync_repo(
+    cloned = GitClient("tok", run=rec).sync_repo(
         "https://github.com/pvginkel/Extra.git", dest, ref="develop"
     )
 
-    assert result.outcome == RepoSyncOutcome.cloned
-    assert result.reason is None
+    assert cloned is True
     clone_cmd, remote_cmd = rec.cmds
     assert clone_cmd[:2] == ["git", "clone"]
     assert "--branch" in clone_cmd
     assert remote_cmd[:5] == ["git", "-C", str(dest), "remote", "set-url"]
 
 
-def test_sync_repo_fast_forwards_a_clean_checkout(tmp_path: Path) -> None:
-    # TS-01-02: present clean checkout on `develop` → porcelain, rev-parse, ff-only pull;
-    # the token is inline on the pull URL and there is NO `remote set-url` on the pull path.
-    rec = Recorder(stdout={"rev-parse": "develop\n", "pull": "Updating a1b2..c3d4\n"})
+def test_sync_repo_present_checkout_is_never_touched(tmp_path: Path) -> None:
+    # TS-01-02 (CT-01): a present checkout (.git exists), with in-flight uncommitted work, is
+    # left exactly as-is — sync_repo returns False, runs ZERO git commands, and the seeded
+    # sentinel survives. Keep BOTH halves: 'no command recorded' AND the sentinel-survives
+    # check is the byte-for-byte proxy at the unit layer (a sync_repo that mutated the tree off
+    # the recorded runner would be caught by the surviving sentinel).
+    rec = Recorder()
     dest = tmp_path / "DesignAssistant"
     (dest / ".git").mkdir(parents=True)
+    sentinel = dest / "in-flight.txt"
+    sentinel.write_text("uncommitted work", encoding="utf-8")
 
-    result = GitClient("secret-token", run=rec).sync_repo(
+    cloned = GitClient("tok", run=rec).sync_repo(
         "https://github.com/pvginkel/DesignAssistant.git", dest
     )
 
-    assert result.outcome == RepoSyncOutcome.pulled
-    safe = f"safe.directory={dest}"
-    assert rec.cmds == [
-        ["git", "-c", safe, "-C", str(dest), "status", "--porcelain"],
-        ["git", "-c", safe, "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"],
-        [
-            "git",
-            "-c",
-            safe,
-            "-C",
-            str(dest),
-            "pull",
-            "--ff-only",
-            "https://x-access-token:secret-token@github.com/pvginkel/DesignAssistant.git",
-            "develop",
-        ],
-    ]
-    # the token rides the argv only — never persisted via `remote set-url`
-    assert not any("set-url" in c for c in rec.cmds)
-
-
-def test_sync_repo_skips_a_dirty_checkout(tmp_path: Path) -> None:
-    # TS-01-03: any porcelain output → skipped, NO pull command, repo untouched.
-    rec = Recorder(stdout={"status": " M file.txt\n"})
-    dest = tmp_path / "DesignAssistant"
-    (dest / ".git").mkdir(parents=True)
-
-    result = GitClient("tok", run=rec).sync_repo(
-        "https://github.com/pvginkel/DesignAssistant.git", dest
-    )
-
-    assert result.outcome == RepoSyncOutcome.skipped
-    assert result.reason == "uncommitted changes"
-    assert rec.cmds == [
-        ["git", "-c", f"safe.directory={dest}", "-C", str(dest), "status", "--porcelain"]
-    ]
-
-
-def test_sync_repo_skips_a_diverged_remote(tmp_path: Path) -> None:
-    # TS-01-04: `--ff-only` exits non-zero (GitError) → skipped, no reset/force.
-    rec = Recorder(stdout={"rev-parse": "develop\n"}, fail_on={"pull"})
-    dest = tmp_path / "DesignAssistant"
-    (dest / ".git").mkdir(parents=True)
-
-    result = GitClient("tok", run=rec).sync_repo(
-        "https://github.com/pvginkel/DesignAssistant.git", dest
-    )
-
-    assert result.outcome == RepoSyncOutcome.skipped
-    assert result.reason == "remote has diverged (not a fast-forward)"
-    # the pull was attempted (carrying the per-invocation safe.directory), but nothing
-    # reset/forced afterwards
-    pull_cmd = rec.cmds[-1]
-    assert pull_cmd[:5] == ["git", "-c", f"safe.directory={dest}", "-C", str(dest)]
-    assert pull_cmd[5] == "pull"
-    assert not any("reset" in c or "--force" in c for c in rec.cmds)
-
-
-def test_sync_repo_reports_up_to_date(tmp_path: Path) -> None:
-    # TS-01-05: "Already up to date." → up-to-date; any other pull output → pulled.
-    rec = Recorder(stdout={"rev-parse": "main\n", "pull": "Already up to date.\n"})
-    dest = tmp_path / "DesignAssistant"
-    (dest / ".git").mkdir(parents=True)
-
-    result = GitClient("tok", run=rec).sync_repo(
-        "https://github.com/pvginkel/DesignAssistant.git", dest
-    )
-
-    assert result.outcome == RepoSyncOutcome.up_to_date
-    assert result.reason is None
-
-
-def test_sync_repo_skips_detached_head(tmp_path: Path) -> None:
-    # TS-01-06: rev-parse → HEAD (detached) → skipped, no pull attempted.
-    rec = Recorder(stdout={"rev-parse": "HEAD\n"})
-    dest = tmp_path / "DesignAssistant"
-    (dest / ".git").mkdir(parents=True)
-
-    result = GitClient("tok", run=rec).sync_repo(
-        "https://github.com/pvginkel/DesignAssistant.git", dest
-    )
-
-    assert result.outcome == RepoSyncOutcome.skipped
-    assert result.reason == "detached HEAD"
-    assert not any("pull" in c for c in rec.cmds)
-    # the status + rev-parse reads each carried the per-invocation safe.directory
-    safe = f"safe.directory={dest}"
-    assert rec.cmds == [
-        ["git", "-c", safe, "-C", str(dest), "status", "--porcelain"],
-        ["git", "-c", safe, "-C", str(dest), "rev-parse", "--abbrev-ref", "HEAD"],
-    ]
+    assert cloned is False
+    assert rec.cmds == []  # D045/D090: a present checkout is never pulled/fetched/reset
+    assert sentinel.read_text(encoding="utf-8") == "uncommitted work"  # byte-for-byte unchanged

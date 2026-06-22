@@ -58,3 +58,28 @@ def test_remove_env(tmp_path: Path) -> None:
     mgr.remove_env("env-1")
     assert not (tmp_path / "env-1").exists()
     mgr.remove_env("env-1")  # idempotent
+
+
+def test_reset_work_wipes_only_work(tmp_path: Path) -> None:
+    # TS-03-01 (CT-08): reset_work wipes-and-recreates ONLY work/, leaving metadata.json + the
+    # service subfolder + the shared home intact.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", ["postgres"])
+    mgr.ensure_system_home()
+    base = tmp_path / "env-1"
+    # a checkout file under work/, a sibling metadata.json, a service subfolder file, a home file
+    (base / "work" / "DesignAssistant").mkdir(parents=True)
+    (base / "work" / "DesignAssistant" / "file.txt").write_text("x", encoding="utf-8")
+    (base / "metadata.json").write_text("{}", encoding="utf-8")
+    (base / "postgres" / "data").write_text("pg", encoding="utf-8")
+    home_file = tmp_path / "system" / "home" / ".claude.json"
+    home_file.write_text("{}", encoding="utf-8")
+
+    mgr.reset_work("env-1")
+
+    assert not (base / "work" / "DesignAssistant").exists()  # the work tree was wiped
+    assert (base / "work").is_dir()  # work/ recreated (empty)
+    assert list((base / "work").iterdir()) == []
+    assert (base / "metadata.json").read_text(encoding="utf-8") == "{}"  # identity survives
+    assert (base / "postgres" / "data").read_text(encoding="utf-8") == "pg"  # service data survives
+    assert home_file.read_text(encoding="utf-8") == "{}"  # the shared home is untouched

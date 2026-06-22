@@ -1,28 +1,30 @@
-"""SyncService — the per-env sync orchestration (slice 006, controller-api.md).
+"""SyncService — the per-env sync orchestration (slice 006/030, controller-api.md).
 
-``POST /environments/{envId}/sync`` fast-forward-pulls every present repo checkout in place
-(cloning any newly-declared extra), detects which manifest edits need a pod restart, and gates
-the outcome on the request ``mode``. It spans git + the restart fingerprint + the lifecycle
-service + the store, so it is its own per-env service alongside ``TunnelService`` /
-``SessionService`` (not folded into ``EnvironmentService``).
+``POST /environments/{envId}/sync`` reconciles a **running** env to its current on-disk
+manifest: it clones any newly-declared (missing) extra repo, detects which manifest edits need
+a pod restart, and gates the outcome on the request ``mode``. It spans git + the restart
+fingerprint + the lifecycle service + the store, so it is its own per-env service alongside
+``TunnelService`` / ``SessionService`` (not folded into ``EnvironmentService``).
 
-The fixed order is **resolve → detect deltas → (mode-gated) pull → (full-sync) restart**:
+Sync is a **light touch** (D045/D090): it **never pulls** and **never deletes** an
+already-present checkout — a present repo (clean or with in-flight work) is left exactly as it
+was, and a checkout dropped from the manifest stays on disk. The only repo mutation a sync
+makes is cloning a missing extra. The fixed order is **resolve → detect deltas → (clone
+missing) → (full-sync) restart**:
 
 1. resolve the running env exactly as the tunnel proxy does (404 unknown / 409 not-running).
 2. re-read the on-disk manifest fresh + default ``cwd`` exactly as ``_bring_up``, compose a
-   candidate ``ComposedEnv``, read the running pod+Service, and detect deltas **before any
-   pull** (D5) so a safe-sync with deltas truly pulls nothing.
+   candidate ``ComposedEnv``, read the running pod+Service, and detect deltas.
 3. mode-gate:
-   - **safe-sync** with deltas → ``409 restart-required`` (the deltas ride the body); no pull,
-     no restart.
-   - **safe-sync** with no delta → pull the repos; return the result.
-   - **partial-sync** → pull the repos; never restart; return the deltas detected-but-unapplied.
-   - **full-sync** → pull the repos synchronously, then trigger the existing stop→start
-     restart; return ``restartPerformed = true`` (the restart was *initiated*, not awaited).
+   - **safe-sync** with deltas → ``409 restart-required`` (the deltas ride the body); no
+     restart.
+   - **safe-sync** with no delta → reconcile the repos + front Services; return the result.
+   - **partial-sync** → reconcile the repos + front Services; never restart; return the deltas
+     detected-but-unapplied.
+   - **full-sync** → reconcile the repos, then trigger the existing stop→start restart; return
+     ``restartPerformed = true`` (the restart was *initiated*, not awaited).
 
-Only full-sync deletes the pod. The sync's pull is the deliberate user-invoked exception to
-D045 (the restart's ``_bring_up`` only clones, so the pull is the only thing refreshing repo
-content before the recompose).
+Only full-sync deletes the pod.
 
 The whole body is blocking (git + disk + k8s), so the route runs it off the event loop via
 ``anyio.to_thread``.
@@ -128,7 +130,7 @@ class SyncService:
 
         if mode == SyncMode.safe_sync and restart_needed:
             logger.info(
-                "env %s safe-sync needs a restart (%s); not pulling", env_id, restart_needed
+                "env %s safe-sync needs a restart (%s); no mutation", env_id, restart_needed
             )
             raise ProblemException(
                 409,
@@ -139,7 +141,7 @@ class SyncService:
 
         repos = self._sync_repos(env_id, repo, manifest)
         logger.info(
-            "env %s sync mode=%s: %d repos, restartNeeded=%s",
+            "env %s sync mode=%s: %d repos cloned, restartNeeded=%s",
             env_id,
             mode,
             len(repos),
@@ -158,9 +160,9 @@ class SyncService:
             # Every NON-restarting outcome that proceeds past the 409 gate (safe-sync with no
             # delta, partial-sync) converges the HTTPS-offload front Services directly as a
             # Service-layer change — no pod restart, never a fingerprint member (slice 026, C1).
-            # A safe-sync blocked by a genuine restart delta returned 409 above, so it reaches
-            # neither the pull nor this reconcile. Reuse the already-composed candidate so the set
-            # the gate saw is the set applied.
+            # A safe-sync blocked by a genuine restart delta returned 409 above, so it never
+            # reaches this reconcile. Reuse the already-composed candidate so the set the gate
+            # saw is the set applied.
             self._k8s.reconcile_front_services(env_id, candidate.front_services)
 
         return SyncResult(
@@ -203,7 +205,9 @@ class SyncService:
     def _sync_repos(
         self, env_id: str, repo: str, manifest: Manifest
     ) -> list[RepoSyncResult]:
-        """Fast-forward each repo in place; one skip never stops the others (D6/CT-03)."""
+        """Reconcile the on-disk repos to the freshly-re-read manifest: clone a newly-declared
+        missing extra, leave every present checkout exactly as-is (never pull, never delete —
+        D045/D090). Reports only the repos it cloned; a present/untouched repo is omitted."""
         work_root = self._storage.work_dir(env_id)
         primary_path = repo_checkout_dir(work_root, repo).name
         targets = [(primary_path, github_repo_url(repo), None)]
@@ -211,18 +215,14 @@ class SyncService:
 
         results: list[RepoSyncResult] = []
         for path, url, ref in targets:
-            result = self._git.sync_repo(url, work_root / path, ref)
-            if result.outcome == RepoSyncOutcome.skipped:
-                logger.warning(
-                    "env %s repo %s skipped on sync: %s", env_id, path, result.reason
+            if self._git.sync_repo(url, work_root / path, ref):
+                results.append(
+                    RepoSyncResult(path=path, outcome=RepoSyncOutcome.cloned, reason=None)
                 )
-            results.append(
-                RepoSyncResult(path=path, outcome=result.outcome, reason=result.reason)
-            )
         # A sync-cloned extra is root-owned (the controller runs as root); hand the work tree
         # to the env uid so the pod can write it, the same way `_bring_up` does. Gate on a
-        # clone having happened so a plain ff-sync doesn't re-walk an already-env-owned tree.
-        if any(r.outcome == RepoSyncOutcome.cloned for r in results):
+        # clone having happened so a clone-less sync doesn't re-walk an already-env-owned tree.
+        if results:
             self._storage.chown_env_work(env_id)
         return results
 
