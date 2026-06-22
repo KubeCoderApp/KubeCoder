@@ -10,15 +10,21 @@ seams making it instant + deterministic).
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from kubecoder_controller import naming
 from kubecoder_controller.constants import front_service_labels
-from kubecoder_controller.k8s import POD_DELETE_WAIT_SECONDS, K8sClient
+from kubecoder_controller.k8s import (
+    IMPERATIVE_REQUEST_TIMEOUT_SECONDS,
+    POD_DELETE_WAIT_SECONDS,
+    K8sClient,
+)
+from kubecoder_controller.watch import WATCH_TIMEOUT_SECONDS
 
-from .conftest import FakeCoreV1
+from .conftest import FakeCoreV1, FakeRbacV1
 
 POD = {"metadata": {"name": "env-pod"}}
 
@@ -36,10 +42,10 @@ def test_create_pod_happy_path_takes_no_extra_read() -> None:
     reads: list[str] = []
 
     class Core:
-        def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
+        def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
             return body
 
-        def read_namespaced_pod(self, name: str, _ns: str) -> Any:
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             reads.append(name)
             raise AssertionError("happy path must not poll")
 
@@ -52,7 +58,7 @@ def test_create_pod_retries_when_old_pod_is_terminating() -> None:
     pods: dict[str, Any] = {}
 
     class Core:
-        def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
+        def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
             state["creates"] += 1
             if state["creates"] == 1:  # old pod still Terminating
                 raise _api_exception(
@@ -62,7 +68,7 @@ def test_create_pod_retries_when_old_pod_is_terminating() -> None:
             pods[body["metadata"]["name"]] = body  # the fake now holds the recreated pod
             return body
 
-        def read_namespaced_pod(self, name: str, _ns: str) -> Any:
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             state["reads"] += 1
             if state["reads"] < 2:  # present for one poll, then gone (404)
                 return POD
@@ -83,11 +89,11 @@ def test_create_pod_plain_already_exists_is_a_no_op() -> None:
     state = {"creates": 0}
 
     class Core:
-        def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
+        def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
             state["creates"] += 1
             raise _api_exception(409, body='pods "env-pod" already exists')  # not being deleted
 
-        def read_namespaced_pod(self, name: str, _ns: str) -> Any:
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             raise AssertionError("a plain AlreadyExists 409 must not poll")
 
     K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)  # does not raise
@@ -96,10 +102,10 @@ def test_create_pod_plain_already_exists_is_a_no_op() -> None:
 
 def test_create_pod_reraises_non_409() -> None:
     class Core:
-        def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
+        def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
             raise _api_exception(500, body="boom")
 
-        def read_namespaced_pod(self, name: str, _ns: str) -> Any:
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             raise AssertionError("a non-409 must not poll")
 
     with pytest.raises(Exception) as exc:
@@ -113,12 +119,12 @@ def test_create_pod_reraises_original_409_on_timeout() -> None:
     clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
 
     class Core:
-        def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
+        def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
             raise _api_exception(
                 409, body='object is being deleted: pods "env-pod" already exists'
             )
 
-        def read_namespaced_pod(self, name: str, _ns: str) -> Any:
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
             return POD  # always present (stuck Terminating)
 
     client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
@@ -235,7 +241,7 @@ class _CreateReplaceRecorder:
         self.creates: list[str] = []
         self.replaces: list[str] = []
 
-    def create(self, _ns: str, body: Any) -> Any:
+    def create(self, _ns: str, body: Any, **_kw: Any) -> Any:
         name = body["metadata"]["name"]
         self.creates.append(name)
         if name in self.objects:
@@ -243,7 +249,7 @@ class _CreateReplaceRecorder:
         self.objects[name] = body
         return body
 
-    def replace(self, name: str, _ns: str, body: Any) -> Any:
+    def replace(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
         self.replaces.append(name)
         self.objects[name] = body
         return body
@@ -287,7 +293,7 @@ def test_apply_role_and_role_binding_create_then_replace() -> None:
 def test_delete_rbac_404_tolerant() -> None:
     deletes: list[str] = []
 
-    def delete_404(name: str, _ns: str) -> Any:
+    def delete_404(name: str, _ns: str, **_kw: Any) -> Any:
         deletes.append(name)
         raise _api_exception(404)
 
@@ -471,3 +477,251 @@ def test_delete_front_services_removes_all_by_marker() -> None:
                                          _front_body(ENV_A, "api", 8080)])
     k8s.delete_front_services(ENV_A)
     assert k8s.list_front_services(ENV_A) == []
+
+
+# --- imperative request timeout (#85; TS-04) -------------------------------------------
+
+
+class _CapturingCore:
+    """A CoreV1 stand-in that records the kwargs each underlying method received, so a test can
+    assert the single timeout seam reaches a representative READ and a representative WRITE
+    (mirrors FakeStream.stream_kwargs in test_watch.py)."""
+
+    def __init__(self) -> None:
+        self.kwargs: dict[str, dict[str, Any]] = {}
+
+    def list_namespaced_pod(self, _ns: str, **kwargs: Any) -> Any:
+        self.kwargs["list_namespaced_pod"] = kwargs
+        return SimpleNamespace(items=[])
+
+    def read_namespaced_service(self, name: str, _ns: str, **kwargs: Any) -> Any:
+        # create_service reads first (get_service → _get) to decide create-vs-replace; a 404 routes
+        # it to the create branch below.
+        self.kwargs["read_namespaced_service"] = kwargs
+        raise _api_exception(404)
+
+    def create_namespaced_service(self, _ns: str, body: Any, **kwargs: Any) -> Any:
+        self.kwargs["create_namespaced_service"] = kwargs
+        return body
+
+
+def test_imperative_read_carries_request_timeout() -> None:
+    # CT-05 (TS-04-01): a representative READ (list_pods → list_namespaced_pod) passes the chosen
+    # _request_timeout to the underlying client method.
+    core = _CapturingCore()
+    K8sClient("ns", core, None).list_pods()
+    assert (
+        core.kwargs["list_namespaced_pod"]["_request_timeout"]
+        == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
+    )
+
+
+def test_imperative_timeout_constant_is_positive_and_below_watch() -> None:
+    # CT-06 (TS-04-02): the constant is a positive value strictly less than WATCH_TIMEOUT_SECONDS.
+    assert IMPERATIVE_REQUEST_TIMEOUT_SECONDS > 0
+    assert IMPERATIVE_REQUEST_TIMEOUT_SECONDS < WATCH_TIMEOUT_SECONDS
+
+
+def test_single_seam_times_both_read_and_write_paths() -> None:
+    # CT-07 (TS-04-03): the single seam covers BOTH a read (list_pods) and a write (create_service,
+    # create-when-absent branch) — no untimed imperative path, no dual timed/untimed path.
+    core = _CapturingCore()
+    client = K8sClient("ns", core, None)
+
+    client.list_pods()
+    client.create_service(SVC_NEW)
+
+    assert (
+        core.kwargs["list_namespaced_pod"]["_request_timeout"]
+        == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
+    )
+    # the read-modify-write's read (get_service → _get) and the create both carry the timeout
+    assert (
+        core.kwargs["read_namespaced_service"]["_request_timeout"]
+        == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
+    )
+    assert (
+        core.kwargs["create_namespaced_service"]["_request_timeout"]
+        == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
+    )
+
+
+# --- whole-surface seam guard (#85; CT-07 invariant) -----------------------------------
+
+
+class _ConflictingCore(FakeCoreV1):
+    """A ``FakeCoreV1`` whose configmap/secret/service-account create raises a plain AlreadyExists
+    409 when the named object already exists (the shared fake silently overwrites). This drives the
+    ``_create_or_replace`` 409→replace branch for the ``apply_*`` CoreV1 methods, so the
+    whole-surface seam guard exercises (and records the timeout on) both branches."""
+
+    def create_namespaced_config_map(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        if body["metadata"]["name"] in self.config_maps:
+            raise _api_exception(409, body="already exists")
+        return super().create_namespaced_config_map(_ns, body, **_kw)
+
+    def create_namespaced_secret(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        if body["metadata"]["name"] in self.secrets:
+            raise _api_exception(409, body="already exists")
+        return super().create_namespaced_secret(_ns, body, **_kw)
+
+    def replace_namespaced_secret(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
+        # The shared fake's replace delegates to create_namespaced_secret, which would now hit the
+        # AlreadyExists guard above (the secret already exists on the replace path). Record the
+        # replace directly instead of routing back through the conflicting create.
+        self.secrets[name] = SimpleNamespace(data={})
+        return body
+
+    def create_namespaced_service_account(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        if body["metadata"]["name"] in self.service_accounts:
+            raise _api_exception(409, body="already exists")
+        return super().create_namespaced_service_account(_ns, body, **_kw)
+
+
+class _ConflictingRbac(FakeRbacV1):
+    """A ``FakeRbacV1`` whose role/role-binding create raises a plain AlreadyExists 409 when the
+    named object already exists, so the ``apply_role``/``apply_role_binding`` 409→replace branch
+    fires (and is recorded as timed) in the whole-surface seam guard."""
+
+    def create_namespaced_role(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        if body["metadata"]["name"] in self.roles:
+            raise _api_exception(409, body="already exists")
+        return super().create_namespaced_role(_ns, body, **_kw)
+
+    def create_namespaced_role_binding(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        if body["metadata"]["name"] in self.role_bindings:
+            raise _api_exception(409, body="already exists")
+        return super().create_namespaced_role_binding(_ns, body, **_kw)
+
+
+class _RecordingFake:
+    """Wraps a real ``FakeCoreV1``/``FakeRbacV1`` (so every create/replace/read/delete branch
+    behaves exactly as in production — 404s, terminating-pod linger, selector filtering, the
+    create-or-replace 409) while RECORDING every ``_request_timeout`` an underlying client method
+    actually received. The recording list is shared across both proxies so one assertion can sweep
+    every imperative call regardless of which client (CoreV1 vs RbacV1) it landed on. Mirrors
+    FakeStream.stream_kwargs in test_watch.py, generalised to every method."""
+
+    def __init__(self, delegate: Any, recorded: list[tuple[str, Any]]) -> None:
+        self._delegate = delegate
+        self._recorded = recorded
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._delegate, name)
+        if not callable(attr):
+            return attr
+
+        def recording(*args: Any, **kwargs: Any) -> Any:
+            # Record the deadline kwarg the K8sClient passed (None when it was omitted, which is
+            # what makes a dropped ``**self._timeout()`` fail the assertion below).
+            self._recorded.append((name, kwargs.get("_request_timeout")))
+            return attr(*args, **kwargs)
+
+        return recording
+
+
+def test_every_imperative_method_carries_request_timeout() -> None:
+    # CT-07 invariant guard: drive a representative call into EVERY imperative public method of
+    # K8sClient against a recording fake, then assert EVERY underlying client call recorded
+    # ``_request_timeout == IMPERATIVE_REQUEST_TIMEOUT_SECONDS``. Because the seam is single-source
+    # (k8s.py:_timeout), dropping ``**self._timeout()`` from ANY one site (a delete_*, an apply_*
+    # branch, a list, a get) makes that site's recorded value None and fails this test — closing
+    # the gap the representative-call tests above leave open. Deterministic + offline: it reuses
+    # the shared FakeCoreV1/FakeRbacV1 state machinery through a kwargs-recording proxy.
+    recorded: list[tuple[str, Any]] = []
+    core_state = _ConflictingCore()
+    rbac_state = _ConflictingRbac()
+    core = _RecordingFake(core_state, recorded)
+    rbac = _RecordingFake(rbac_state, recorded)
+    client = K8sClient("ns", core, rbac, sleep=lambda _s: None)
+
+    env_id = "env-seam01"
+
+    # --- reads: list_pods, ping (both → list_namespaced_pod), list_services, list_front_services,
+    #     read_node, list_nodes, get_pod (404), get_service (404), get_secret (404).
+    client.list_pods()
+    client.ping()
+    client.list_services()
+    client.list_front_services(env_id)
+    client.read_node("srvk8s4")
+    client.list_nodes()
+    client.get_pod("absent")  # 404 → None (still issues the timed read)
+    client.get_service("absent")
+    client.get_secret("absent")
+
+    # --- the five apply_* : drive BOTH the create branch (first call) and the 409→replace branch
+    #     (second call, the object now exists). _create_or_replace times both branches.
+    for body, apply_once in (
+        ({"metadata": {"name": "cm-x"}}, client.apply_config_map),
+        ({"metadata": {"name": "sec-x"}}, client.apply_secret),
+        ({"metadata": {"name": "sa-x"}}, client.apply_service_account),
+        ({"metadata": {"name": "role-x"}}, client.apply_role),
+        ({"metadata": {"name": "rb-x"}}, client.apply_role_binding),
+    ):
+        apply_once(body)  # create
+        apply_once(body)  # 409 → replace
+
+    # --- create_service: create-when-absent branch then the reconcile-replace branch.
+    client.create_service(SVC_NEW)  # absent → create
+    client.create_service(SVC_NEW)  # present → read-modify-write replace
+
+    # --- reconcile_front_services: create (from empty) + replace (in place) + straggler delete.
+    front_a = _front_body(env_id, "web", 5000)
+    front_b = _front_body(env_id, "api", 8080)
+    client.reconcile_front_services(env_id, [front_a, front_b])  # both created
+    changed_a = _front_body(env_id, "web", 9090)
+    # A replaced in place, B deleted as a straggler.
+    client.reconcile_front_services(env_id, [changed_a])
+
+    # --- create_pod: first-attempt create reaching create_namespaced_pod (the terminating-pod
+    #     recreate branch is exercised by the linger tests; here we confirm the first attempt is
+    #     timed).
+    client.create_pod({"metadata": {"name": "pod-x"}})
+
+    # --- the seven delete_* (404-tolerant; here the objects mostly exist from the writes above).
+    client.delete_pod("pod-x")
+    client.delete_service(SVC_NEW["metadata"]["name"])
+    client.delete_secret("sec-x")
+    client.delete_config_map("cm-x")
+    client.delete_service_account("sa-x")
+    client.delete_role("role-x")
+    client.delete_role_binding("rb-x")
+    client.delete_front_services(env_id)  # marker-scoped: deletes the remaining front Service(s)
+
+    # Every recorded underlying call must have carried the single-seam deadline. A dropped kwarg on
+    # ANY site records None here and trips this assertion (naming the offending method).
+    untimed = [name for name, timeout in recorded if timeout != IMPERATIVE_REQUEST_TIMEOUT_SECONDS]
+    assert untimed == [], f"untimed imperative call(s): {untimed}"
+
+    # Sanity: the sweep actually reached the breadth of the surface (every distinct underlying
+    # client method we expect, so the test is not vacuously green on an empty recording).
+    methods = {name for name, _ in recorded}
+    assert methods == {
+        "list_namespaced_pod",
+        "list_namespaced_service",
+        "read_node",
+        "list_node",
+        "read_namespaced_pod",
+        "read_namespaced_service",
+        "read_namespaced_secret",
+        "create_namespaced_config_map",
+        "replace_namespaced_config_map",
+        "create_namespaced_secret",
+        "replace_namespaced_secret",
+        "create_namespaced_service_account",
+        "replace_namespaced_service_account",
+        "create_namespaced_role",
+        "replace_namespaced_role",
+        "create_namespaced_role_binding",
+        "replace_namespaced_role_binding",
+        "create_namespaced_service",
+        "replace_namespaced_service",
+        "create_namespaced_pod",
+        "delete_namespaced_pod",
+        "delete_namespaced_service",
+        "delete_namespaced_secret",
+        "delete_namespaced_config_map",
+        "delete_namespaced_service_account",
+        "delete_namespaced_role",
+        "delete_namespaced_role_binding",
+    }

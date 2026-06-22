@@ -426,6 +426,33 @@ def test_sync_reserved_name_collision_is_422(
     assert exc.value.problem.type == "validation-error"
 
 
+def test_sync_colliding_service_ports_is_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-04: the running side composes from a clean manifest, but the on-disk manifest now emits a
+    # colliding Service-port-name set (a 'dual-tcp' app port + a 'dual' tcp/udp app port both emit
+    # 'dual-tcp'). compose() on the candidate raises ManifestInvalid (the composer's emitted-set
+    # dedup), which the sync wrapper maps to a clean 422 validation_error — NOT a 500.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["ports"] = [
+        {"name": "dual-tcp", "port": 5000, "type": "tcp"},
+        {"name": "dual", "port": 6000, "type": "tcp/udp"},
+    ]
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,  # clean, so the running pod composes at fixture setup
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == "validation-error"
+
+
 # --- HTTPS edge-offload front-Service convergence on non-restarting sync (slice 026; TS-06)
 
 

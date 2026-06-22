@@ -28,6 +28,17 @@ logger = logging.getLogger(__name__)
 POD_DELETE_WAIT_SECONDS = 60.0
 POD_DELETE_POLL_SECONDS = 0.5
 
+# Per-call request deadline on every imperative CoreV1/RbacV1 call (#85). Without it a wedged
+# TCP connection to the API server blocks its anyio thread-pool slot forever, so a full
+# API-server outage burns every slot with no fail-fast. ``_request_timeout`` is the generic kwarg
+# every generated ``kubernetes`` client method accepts (the watch already passes it). Mirrors the
+# watch's ``WATCH_TIMEOUT_SECONDS``/``WATCH_REQUEST_TIMEOUT_SECONDS`` constants, but these are
+# short request/response operations (normally sub-second), not the watch's long-poll stream — so
+# 30s is comfortably *less than* ``WATCH_TIMEOUT_SECONDS`` (300) and frees a wedged slot ~20×
+# faster than the crash-only watchdog's ``STALENESS_DEADLINE_SECONDS`` (600) would bounce the pod,
+# while staying generous enough to absorb a slow-but-live, loaded API server.
+IMPERATIVE_REQUEST_TIMEOUT_SECONDS = 30.0
+
 
 def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
@@ -133,16 +144,23 @@ class K8sClient:
             client.RbacAuthorizationV1Api(api_client),
         )
 
+    def _timeout(self) -> dict[str, Any]:
+        """The single timeout seam (#85): the per-call deadline kwargs spread into EVERY
+        imperative read and write below, so no imperative path is ever issued untimed and there
+        is no dual timed/untimed path. ``_request_timeout`` is the generic kwarg every generated
+        ``kubernetes`` client method accepts (the watch already relies on this)."""
+        return {"_request_timeout": IMPERATIVE_REQUEST_TIMEOUT_SECONDS}
+
     # --- reads -------------------------------------------------------------------------
 
     def list_pods(self) -> list[Any]:
         return self.core_v1.list_namespaced_pod(
-            self.namespace, label_selector=MANAGED_SELECTOR
+            self.namespace, label_selector=MANAGED_SELECTOR, **self._timeout()
         ).items
 
     def list_services(self) -> list[Any]:
         return self.core_v1.list_namespaced_service(
-            self.namespace, label_selector=MANAGED_SELECTOR
+            self.namespace, label_selector=MANAGED_SELECTOR, **self._timeout()
         ).items
 
     def list_front_services(self, env_id: str) -> list[Any]:
@@ -150,14 +168,14 @@ class K8sClient:
         label AND the front-service marker presence, so this can never enumerate the main Service
         (no marker) nor a peer env. Used by the set-reconcile (to find stragglers) + teardown."""
         return self.core_v1.list_namespaced_service(
-            self.namespace, label_selector=front_service_selector(env_id)
+            self.namespace, label_selector=front_service_selector(env_id), **self._timeout()
         ).items
 
     def read_node(self, name: str) -> Any:
-        return self.core_v1.read_node(name)
+        return self.core_v1.read_node(name, **self._timeout())
 
     def list_nodes(self) -> list[Any]:
-        return self.core_v1.list_node().items
+        return self.core_v1.list_node(**self._timeout()).items
 
     def get_pod(self, name: str) -> Any | None:
         return self._get(self.core_v1.read_namespaced_pod, name)
@@ -170,7 +188,7 @@ class K8sClient:
 
     def ping(self) -> None:
         """Cheap reachability check for ``/readyz`` — lists pods with a small limit."""
-        self.core_v1.list_namespaced_pod(self.namespace, limit=1)
+        self.core_v1.list_namespaced_pod(self.namespace, limit=1, **self._timeout())
 
     # --- writes (imperative per-env CRUD, no exec) -------------------------------------
 
@@ -221,10 +239,12 @@ class K8sClient:
         name = body["metadata"]["name"]
         existing = self.get_service(name)
         if existing is None:
-            self.core_v1.create_namespaced_service(self.namespace, body=body)
+            self.core_v1.create_namespaced_service(self.namespace, body=body, **self._timeout())
             return
         _set_service_ports(existing, body["spec"]["ports"])
-        self.core_v1.replace_namespaced_service(name, self.namespace, body=existing)
+        self.core_v1.replace_namespaced_service(
+            name, self.namespace, body=existing, **self._timeout()
+        )
         logger.info("service %s reconciled (ports updated, IP preserved)", name)
 
     def reconcile_front_services(self, env_id: str, desired: list[dict[str, Any]]) -> None:
@@ -241,12 +261,14 @@ class K8sClient:
         for name, body in desired_by_name.items():
             current = existing.get(name)
             if current is None:
-                self.core_v1.create_namespaced_service(self.namespace, body=body)
+                self.core_v1.create_namespaced_service(self.namespace, body=body, **self._timeout())
                 created += 1
             else:
                 _set_service_annotations(current, body["metadata"]["annotations"])
                 _set_service_ports(current, body["spec"]["ports"])
-                self.core_v1.replace_namespaced_service(name, self.namespace, body=current)
+                self.core_v1.replace_namespaced_service(
+                    name, self.namespace, body=current, **self._timeout()
+                )
                 updated += 1
 
         stragglers = [name for name in existing if name not in desired_by_name]
@@ -280,7 +302,7 @@ class K8sClient:
 
         name = body["metadata"]["name"]
         try:
-            self.core_v1.create_namespaced_pod(self.namespace, body=body)
+            self.core_v1.create_namespaced_pod(self.namespace, body=body, **self._timeout())
             return
         except ApiException as exc:
             if _is_already_exists_conflict(exc):
@@ -289,7 +311,7 @@ class K8sClient:
             if not _is_being_deleted_conflict(exc):
                 raise
             self._wait_for_pod_gone(name, deadline_exc=exc)
-        self.core_v1.create_namespaced_pod(self.namespace, body=body)
+        self.core_v1.create_namespaced_pod(self.namespace, body=body, **self._timeout())
 
     def _wait_for_pod_gone(self, name: str, *, deadline_exc: Exception) -> None:
         """Poll ``get_pod`` until the same-named (Terminating) pod is gone, capped at
@@ -339,7 +361,7 @@ class K8sClient:
         from kubernetes.client.rest import ApiException
 
         try:
-            return read_fn(name, self.namespace)
+            return read_fn(name, self.namespace, **self._timeout())
         except ApiException as exc:
             if exc.status == 404:
                 return None
@@ -349,10 +371,12 @@ class K8sClient:
         from kubernetes.client.rest import ApiException
 
         try:
-            create_fn(self.namespace, body=body)
+            create_fn(self.namespace, body=body, **self._timeout())
         except ApiException as exc:
             if exc.status == 409:  # already exists → replace in place
-                replace_fn(body["metadata"]["name"], self.namespace, body=body)
+                replace_fn(
+                    body["metadata"]["name"], self.namespace, body=body, **self._timeout()
+                )
             else:
                 raise
 
@@ -360,7 +384,7 @@ class K8sClient:
         from kubernetes.client.rest import ApiException
 
         try:
-            delete_fn(name, self.namespace)
+            delete_fn(name, self.namespace, **self._timeout())
         except ApiException as exc:
             if exc.status != 404:  # already gone is success
                 raise

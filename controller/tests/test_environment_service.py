@@ -303,6 +303,35 @@ def test_bring_up_reserved_tool_name_records_validation_error(tmp_path: Path) ->
     assert env.env_id not in h.core.pods_named
 
 
+def test_bring_up_colliding_service_ports_records_validation_error(tmp_path: Path) -> None:
+    # CT-04: a manifest whose emitted Service-port-name set collides only after the tcp/udp split
+    # ('dual-tcp' app port + a 'dual' tcp/udp app port → two 'dual-tcp' entries) makes compose()
+    # raise ManifestInvalid inside _bring_up. The except ManifestInvalid branch records a
+    # validation_error (status error), NOT internal — confirming the colliding manifest never
+    # reaches a k8s create/replace call (no pod created).
+    git = WritingGit(
+        {
+            "cwd": "DesignAssistant",
+            "ports": [
+                {"name": "dual-tcp", "port": 5000, "type": "tcp"},
+                {"name": "dual", "port": 6000, "type": "tcp/udp"},
+            ],
+        }
+    )
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None
+    assert refreshed.status == EnvStatus.error
+    assert refreshed.last_error is not None
+    assert refreshed.last_error.type == ProblemType.validation_error
+    assert EventType.error in h.types()
+    # no pod was created — the colliding manifest never reached a k8s call
+    assert env.env_id not in h.core.pods_named
+
+
 # --- stop / start / delete -------------------------------------------------------------
 
 
@@ -426,10 +455,10 @@ def test_bring_up_applies_rbac_before_pod(tmp_path: Path) -> None:
     sa_at_pod_create: list[bool] = []
     original_create_pod = h.core.create_namespaced_pod
 
-    def create_pod_spy(_ns: str, body: Any) -> Any:
+    def create_pod_spy(_ns: str, body: Any, **kwargs: Any) -> Any:
         sa_name = body["spec"]["serviceAccountName"]
         sa_at_pod_create.append(sa_name in h.core.service_accounts)
-        return original_create_pod(_ns, body)
+        return original_create_pod(_ns, body, **kwargs)
 
     h.core.create_namespaced_pod = create_pod_spy  # type: ignore[method-assign]
 

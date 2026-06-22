@@ -283,22 +283,22 @@ class FakeCoreV1:
     def list_node(self, **_kw: Any) -> Any:
         return SimpleNamespace(items=self.nodes)
 
-    def read_node(self, _name: str) -> Any:
+    def read_node(self, _name: str, **_kw: Any) -> Any:
         if self.node is None:
             return SimpleNamespace(status=SimpleNamespace(allocatable={"memory": "64Gi"}))
         return self.node
 
     # --- per-env CRUD (recording) ------------------------------------------------------
 
-    def create_namespaced_config_map(self, _ns: str, body: Any) -> Any:
+    def create_namespaced_config_map(self, _ns: str, body: Any, **_kw: Any) -> Any:
         self.config_maps[body["metadata"]["name"]] = body
         return body
 
-    def replace_namespaced_config_map(self, name: str, _ns: str, body: Any) -> Any:
+    def replace_namespaced_config_map(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
         self.config_maps[name] = body
         return body
 
-    def create_namespaced_secret(self, _ns: str, body: Any) -> Any:
+    def create_namespaced_secret(self, _ns: str, body: Any, **_kw: Any) -> Any:
         # mimic k8s: stringData lands in data, base64-encoded
         data = {
             k: base64.b64encode(v.encode()).decode()
@@ -307,43 +307,45 @@ class FakeCoreV1:
         self.secrets[body["metadata"]["name"]] = SimpleNamespace(data=data)
         return body
 
-    def replace_namespaced_secret(self, name: str, _ns: str, body: Any) -> Any:
+    def replace_namespaced_secret(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
         return self.create_namespaced_secret(_ns, body)
 
-    def read_namespaced_secret(self, name: str, _ns: str) -> Any:
+    def read_namespaced_secret(self, name: str, _ns: str, **_kw: Any) -> Any:
         if name not in self.secrets:
             raise _api_exception(404)
         return self.secrets[name]
 
-    def create_namespaced_service_account(self, _ns: str, body: Any) -> Any:
+    def create_namespaced_service_account(self, _ns: str, body: Any, **_kw: Any) -> Any:
         self.service_accounts[body["metadata"]["name"]] = body
         return body
 
-    def replace_namespaced_service_account(self, name: str, _ns: str, body: Any) -> Any:
+    def replace_namespaced_service_account(
+        self, name: str, _ns: str, body: Any, **_kw: Any
+    ) -> Any:
         self.service_accounts[name] = body
         return body
 
-    def delete_namespaced_service_account(self, name: str, _ns: str) -> Any:
+    def delete_namespaced_service_account(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("serviceaccount", name))
         self.service_accounts.pop(name, None)
 
-    def create_namespaced_service(self, _ns: str, body: Any) -> Any:
+    def create_namespaced_service(self, _ns: str, body: Any, **_kw: Any) -> Any:
         self.services_named[body["metadata"]["name"]] = body
         return body
 
-    def replace_namespaced_service(self, name: str, _ns: str, body: Any) -> Any:
+    def replace_namespaced_service(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
         # Reconcile-in-place (slice 023, D8): the K8sClient hands back the *read* object with
         # only its spec.ports swapped, so a recorded spec.clusterIP + status.loadBalancer ingress
         # ride through untouched — the fake just records what it was handed.
         self.services_named[name] = body
         return body
 
-    def read_namespaced_service(self, name: str, _ns: str) -> Any:
+    def read_namespaced_service(self, name: str, _ns: str, **_kw: Any) -> Any:
         if name not in self.services_named:
             raise _api_exception(404)
         return self.services_named[name]
 
-    def create_namespaced_pod(self, _ns: str, body: Any) -> Any:
+    def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
         name = body["metadata"]["name"]
         if name in self._terminating:
             raise _api_exception(
@@ -357,7 +359,7 @@ class FakeCoreV1:
         self.pods_named[name] = body
         return body
 
-    def read_namespaced_pod(self, name: str, _ns: str) -> Any:
+    def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
         if name in self._terminating:
             # Still Terminating: present for now, but each read ticks it toward clearing.
             self._terminating[name] -= 1
@@ -370,7 +372,7 @@ class FakeCoreV1:
             raise _api_exception(404)
         return self.pods_named[name]
 
-    def delete_namespaced_pod(self, name: str, _ns: str) -> Any:
+    def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("pod", name))
         if self._linger_delete_polls > 0 and name in self.pods_named:
             # Model the grace period: the pod lingers (still present, Terminating) and only
@@ -379,15 +381,15 @@ class FakeCoreV1:
         else:
             self.pods_named.pop(name, None)
 
-    def delete_namespaced_service(self, name: str, _ns: str) -> Any:
+    def delete_namespaced_service(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("service", name))
         self.services_named.pop(name, None)
 
-    def delete_namespaced_secret(self, name: str, _ns: str) -> Any:
+    def delete_namespaced_secret(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("secret", name))
         self.secrets.pop(name, None)
 
-    def delete_namespaced_config_map(self, name: str, _ns: str) -> Any:
+    def delete_namespaced_config_map(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("config_map", name))
         self.config_maps.pop(name, None)
 
@@ -403,27 +405,27 @@ class FakeRbacV1:
         self.role_bindings: dict[str, Any] = {}
         self.deleted: list[tuple[str, str]] = []  # (kind, name)
 
-    def create_namespaced_role(self, _ns: str, body: Any) -> Any:
+    def create_namespaced_role(self, _ns: str, body: Any, **_kw: Any) -> Any:
         self.roles[body["metadata"]["name"]] = body
         return body
 
-    def replace_namespaced_role(self, name: str, _ns: str, body: Any) -> Any:
+    def replace_namespaced_role(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
         self.roles[name] = body
         return body
 
-    def delete_namespaced_role(self, name: str, _ns: str) -> Any:
+    def delete_namespaced_role(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("role", name))
         self.roles.pop(name, None)
 
-    def create_namespaced_role_binding(self, _ns: str, body: Any) -> Any:
+    def create_namespaced_role_binding(self, _ns: str, body: Any, **_kw: Any) -> Any:
         self.role_bindings[body["metadata"]["name"]] = body
         return body
 
-    def replace_namespaced_role_binding(self, name: str, _ns: str, body: Any) -> Any:
+    def replace_namespaced_role_binding(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
         self.role_bindings[name] = body
         return body
 
-    def delete_namespaced_role_binding(self, name: str, _ns: str) -> Any:
+    def delete_namespaced_role_binding(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("rolebinding", name))
         self.role_bindings.pop(name, None)
 

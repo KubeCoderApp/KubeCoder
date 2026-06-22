@@ -225,6 +225,7 @@ class PodComposer:
             for port in expose:
                 port_type = port_types.get(port, PortType.tcp)
                 ports.extend(_service_port_entries(f"{name}-{port}", port, port_type))
+        _reject_colliding_service_ports(ports)
         if not ports:
             return None  # nothing to expose → no Service (a port-less LoadBalancer is invalid)
         meta = self._meta(naming.service_name(env_id), env_id)
@@ -687,6 +688,30 @@ def _service_port_entries(
             {"name": f"{base_name}-udp", "port": port, "targetPort": port, "protocol": "UDP"},
         ]
     return [{"name": base_name, "port": port, "targetPort": port, "protocol": "TCP"}]
+
+
+def _reject_colliding_service_ports(ports: list[dict[str, Any]]) -> None:
+    """A LoadBalancer Service rejects a duplicate ``spec.ports[].name`` at apply (CT-01/CT-02).
+
+    The manifest schema (``Manifest._validate_port_names``) only dedups the *raw* port names; it
+    can't see the ``-tcp``/``-udp`` split entries the composer derives for a ``tcp/udp`` port nor
+    the ``<service>-<port>`` service-port names. So an app port literally named ``minio-9000-tcp``
+    plus an opted-in ``tcp/udp`` service port ``minio:9000`` (split into ``minio-9000-tcp`` /
+    ``minio-9000-udp``) emits two ``spec.ports[]`` named ``minio-9000-tcp`` — a collision invisible
+    to the schema, rejected only by the API server.
+
+    Run a uniform dedup over the **exact** emitted entry list (the set ``_service`` itself built),
+    so the check can never drift from what is applied, and raise the existing ``ManifestInvalid``
+    on the first duplicate (first-collision-wins, mirroring ``_reject_reserved_tool_names``)."""
+    seen: set[str] = set()
+    for entry in ports:
+        name = entry["name"]
+        if name in seen:
+            raise ManifestInvalid(
+                f"service port name {name!r} collides with another emitted Service port "
+                "(check the tcp/udp split entries and the <service>-<port> service-port names)"
+            )
+        seen.add(name)
 
 
 def _normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:

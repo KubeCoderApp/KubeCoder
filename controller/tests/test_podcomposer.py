@@ -431,6 +431,62 @@ def test_tool_sidecar_no_home_overlays() -> None:
     assert mount_names.isdisjoint(forbidden)
 
 
+def test_service_port_name_collides_with_service_split_rejected() -> None:
+    # CT-01 (TS-01-01): an app port literally named 'minio-9000-tcp' AND an opted-in tcp/udp
+    # service port minio:9000 (the composer splits it into minio-9000-tcp / minio-9000-udp) emit
+    # two spec.ports[] named 'minio-9000-tcp' — a collision the raw-name schema validator can't see
+    # (the raw names 'minio-9000-tcp' and 'minio' are distinct). compose() must raise
+    # ManifestInvalid with a message naming the colliding emitted port.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["minio"]["ports"] = [{"port": 9000, "type": "tcp/udp"}]
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "services": [{"use": "minio", "expose": [9000]}, "postgres"],
+        "ports": [{"name": "minio-9000-tcp", "port": 5000, "type": "tcp"}],
+    }
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(manifest_dict, config_dict=config_dict)
+    assert "minio-9000-tcp" in str(exc.value)
+
+
+def test_service_port_split_only_collision_rejected() -> None:
+    # CT-02 (TS-01-02): a collision visible ONLY after the tcp/udp split — an app port named
+    # 'dual-tcp' plus an app port 'dual' of type tcp/udp (split emits 'dual-tcp'). The raw port
+    # names ('dual-tcp', 'dual') are distinct, so Manifest._validate_port_names passes; only the
+    # composer's emitted-set dedup catches it.
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "services": [],
+        "ports": [
+            {"name": "dual-tcp", "port": 5000, "type": "tcp"},
+            {"name": "dual", "port": 6000, "type": "tcp/udp"},
+        ],
+    }
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(manifest_dict)
+    assert "dual-tcp" in str(exc.value)
+
+
+def test_service_port_names_no_false_positive_on_clean_manifest() -> None:
+    # CT-03 (TS-01-03): a clean manifest — plain app ports, a legitimately-unique tcp/udp split,
+    # and opted-in service ports whose <service>-<port> names don't alias any app-port name —
+    # composes without raising and yields the expected unique Service-port-name set.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["minio"]["ports"] = [{"port": 9000, "type": "http"}]
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "services": [{"use": "minio", "expose": [9000]}, "postgres"],
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http"},
+            {"name": "dual", "port": 8000, "type": "tcp/udp"},
+        ],
+    }
+    composed = _compose_manifest(manifest_dict, config_dict=config_dict)
+    names = [p["name"] for p in composed.service["spec"]["ports"]]
+    assert names == ["web", "dual-tcp", "dual-udp", "minio-9000"]
+    assert len(names) == len(set(names))  # all unique → no false positive
+
+
 @pytest.mark.parametrize("reserved", ["dev", "home-seed", "worker-app"])
 def test_tool_name_collision_rejected(reserved: str) -> None:
     # CT-04: a tool named after a controller-emitted container (the dev container name 'dev' or
