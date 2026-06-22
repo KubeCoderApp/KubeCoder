@@ -52,6 +52,22 @@ def _flat_text(msg: render.RenderedMessage) -> list[str]:
 _NOW = datetime(2026, 6, 16, 18, 30, 40, tzinfo=UTC)
 
 
+def test_callback_verb_slugs_are_unique() -> None:  # slice 030 — verb-uniqueness guard
+    # Every CB_* callback-verb string constant must carry a distinct slug; a duplicate would
+    # silently shadow an existing route. Discover them programmatically so the guard auto-covers
+    # any verb added later (slice 030 added CB_RESET / CB_RESET_OK).
+    verbs = {
+        name: value
+        for name in dir(render)
+        if name.startswith("CB_") and isinstance((value := getattr(render, name)), str)
+    }
+    seen: dict[str, str] = {}
+    for name, slug in verbs.items():
+        assert slug not in seen, f"duplicate callback slug {slug!r}: {seen[slug]} and {name}"
+        seen[slug] = name
+    assert len(set(verbs.values())) == len(verbs)
+
+
 def test_intro_lists_commands_as_buttons() -> None:
     msg = render.intro()
     assert "KubeCoder" in msg.text
