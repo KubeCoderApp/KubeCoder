@@ -1140,6 +1140,27 @@ def test_agent_notification_forward_rejects_unknown_kind() -> None:
         AgentNotificationForward.model_validate(payload)
 
 
+def test_agent_notification_forward_env_changed_kind_round_trips() -> None:
+    # TS-02-04
+    fwd = AgentNotificationForward(
+        env_id="env-1",
+        kind=NotificationKind.env_changed,
+    )
+    wire = fwd.model_dump(by_alias=True)
+    assert wire == {
+        "envId": "env-1",
+        "kind": "env-changed",
+        "message": None,
+        "sessionName": None,
+    }
+    assert AgentNotificationForward.model_validate(wire) == fwd
+
+
+def test_notification_kind_exposes_env_changed_value() -> None:
+    # TS-02-05
+    assert NotificationKind.env_changed.value == "env-changed"
+
+
 # --- TS-03: MCP tool definitions ---------------------------------------------------------
 
 

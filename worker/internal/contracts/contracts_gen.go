@@ -10,7 +10,12 @@ import "time"
 // kind;
 // the controller reads kind to branch. sessionName is the slice-003 session name
 // key
-// (SessionView.name / SessionOpResult.name).
+// (SessionView.name / SessionOpResult.name). An env-changed forward is a
+// payload-less
+// poke: env_id + kind only (message and session_name absent) — it tells the
+// controller to
+// reconcile and re-render the env's detail card when the env's worker-status
+// changes (D097).
 type AgentNotificationForward struct {
 	// EnvId corresponds to the JSON schema field "envId".
 	EnvId string `json:"envId"`
@@ -53,6 +58,7 @@ const GithubLevelRw GithubLevel = "rw"
 type NotificationKind string
 
 const NotificationKindClear NotificationKind = "clear"
+const NotificationKindEnvChanged NotificationKind = "env-changed"
 const NotificationKindNotification NotificationKind = "notification"
 
 // An RFC 9457 problem document. Extension members are allowed.

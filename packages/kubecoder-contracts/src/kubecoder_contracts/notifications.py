@@ -21,6 +21,7 @@ class NotificationKind(StrEnum):
 
     notification = "notification"
     clear = "clear"
+    env_changed = "env-changed"
 
 
 class AgentNotificationForward(CamelModel):
@@ -28,7 +29,9 @@ class AgentNotificationForward(CamelModel):
 
     The worker populates message for a notification kind and sessionName for a clear kind;
     the controller reads kind to branch. sessionName is the slice-003 session name key
-    (SessionView.name / SessionOpResult.name).
+    (SessionView.name / SessionOpResult.name). An env-changed forward is a payload-less
+    poke: env_id + kind only (message and session_name absent) — it tells the controller to
+    reconcile and re-render the env's detail card when the env's worker-status changes (D097).
     """
 
     env_id: str  # env association (always present)

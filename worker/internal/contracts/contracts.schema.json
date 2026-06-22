@@ -2,7 +2,7 @@
   "$defs": {
     "AgentNotificationForward": {
       "additionalProperties": false,
-      "description": "The flat worker\u2192controller SSE notification-forward envelope.\n\nThe worker populates message for a notification kind and sessionName for a clear kind;\nthe controller reads kind to branch. sessionName is the slice-003 session name key\n(SessionView.name / SessionOpResult.name).",
+      "description": "The flat worker\u2192controller SSE notification-forward envelope.\n\nThe worker populates message for a notification kind and sessionName for a clear kind;\nthe controller reads kind to branch. sessionName is the slice-003 session name key\n(SessionView.name / SessionOpResult.name). An env-changed forward is a payload-less\npoke: env_id + kind only (message and session_name absent) \u2014 it tells the controller to\nreconcile and re-render the env's detail card when the env's worker-status changes (D097).",
       "properties": {
         "envId": {
           "title": "Envid",
@@ -75,7 +75,8 @@
       "description": "Closed discriminator for the SSE notification forward.",
       "enum": [
         "notification",
-        "clear"
+        "clear",
+        "env-changed"
       ],
       "title": "NotificationKind",
       "type": "string"
