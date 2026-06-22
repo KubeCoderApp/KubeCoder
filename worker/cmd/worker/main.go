@@ -136,7 +136,7 @@ func run() error {
 	// The advisory apt+setup-command sequence runs in its own background goroutine, decoupled
 	// from readiness (slice 005): the env reaches Ready independent of it, and a setup failure
 	// is recorded in the status block but never gates /readyz. It honours bgCtx for shutdown.
-	go setup.RunAdvisorySetup(bgCtx, cfg, runner, rt.SetupStatus)
+	go setup.RunAdvisorySetup(bgCtx, cfg, runner, rt.SetupStatus, rt.Notifier)
 
 	// Keep the ZFS status file current for the controller's archival reconcile (D034).
 	status.NewWriter(rt).Start(bgCtx)

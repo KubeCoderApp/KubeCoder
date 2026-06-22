@@ -9,6 +9,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 
 	"log/slog"
@@ -30,7 +31,12 @@ const aptBin = "/usr/bin/apt-get"
 //
 // Cancellation: between steps it checks ctx; on cancellation it stops without launching further
 // subprocesses (the holder mutex makes any teardown-time overlap safe regardless).
-func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder) {
+//
+// On every transition (each holder publish) it also forwards a payload-less env-changed poke on
+// the notification hub (D097) so the controller re-projects and re-renders the env after re-reading
+// the just-published status. The poke is fire-and-forget and best-effort (D002): with no controller
+// subscribed the hub drops it, and it never blocks, fails, or alters the setup sequence.
+func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, notifier runtime.Notifier) {
 	slog.Info("running advisory setup", "packages", len(cfg.Env.Packages), "setupCommands", len(cfg.Env.Setup))
 
 	var steps []contracts.SetupStep
@@ -39,6 +45,12 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 		stepsCopy := make([]contracts.SetupStep, len(steps))
 		copy(stepsCopy, steps)
 		holder.Replace(&contracts.SetupStatus{Overall: computeOverall(stepsCopy), Steps: stepsCopy})
+		// Replace-then-Forward: poke after the holder reflects the new state so the controller's
+		// reconcile always re-reads the just-published status.
+		notifier.Forward(contracts.AgentNotificationForward{
+			EnvId: cfg.Env.EnvId,
+			Kind:  contracts.NotificationKindEnvChanged,
+		})
 	}
 
 	// runStep appends a running step, publishes (overall=running), runs spec, records the
