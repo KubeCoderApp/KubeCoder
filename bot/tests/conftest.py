@@ -283,6 +283,7 @@ def make_env(
     *,
     ports: list[Port] | None = None,
     tunnel_state: str = "inactive",
+    tunnel_url: str | None = None,
 ) -> Environment:
     return Environment(
         env_id=env_id,
@@ -292,7 +293,7 @@ def make_env(
         status=status,
         capabilities=Capabilities(
             claude_code=ClaudeCodeCapability(enabled=True, session_state="running"),
-            code_tunnel=CodeTunnelCapability(enabled=True, state=tunnel_state),
+            code_tunnel=CodeTunnelCapability(enabled=True, state=tunnel_state, url=tunnel_url),
             github=GithubCapability(level=GithubLevel.rw),
         ),
         ports=ports if ports is not None else [],
@@ -510,14 +511,6 @@ class FakeController:
             raise self.raise_on["start_tunnel"]
         assert self.tunnel is not None
         return self.tunnel
-
-    async def get_tunnel(self, env_id: str) -> TunnelStatus:
-        self.calls.append(("get_tunnel", env_id))
-        assert self.tunnel is not None
-        return self.tunnel
-
-    async def stop_tunnel(self, env_id: str) -> None:
-        self.calls.append(("stop_tunnel", env_id))
 
     async def list_sessions(self, env_id: str) -> list[SessionView]:
         self.calls.append(("list_sessions", env_id))

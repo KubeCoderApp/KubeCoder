@@ -94,10 +94,11 @@ def test_env_list_one_button_per_env() -> None:
     assert cb(render.CB_ENV, "e-2") in data
 
 
-def test_running_detail_has_tunnel_stop_delete() -> None:
+def test_running_detail_has_tunnel_start_stop_delete() -> None:
     env = ready_env()
     msg = render.env_detail(env)
     data = _flat_data(msg)
+    # a non-active tunnel renders the "Start tunnel" control carrying CB_TUNNEL
     assert cb(render.CB_TUNNEL, env.env_id) in data
     assert cb(render.CB_STOP, env.env_id) in data
     assert cb(render.CB_DELETE, env.env_id) in data
@@ -106,11 +107,13 @@ def test_running_detail_has_tunnel_stop_delete() -> None:
 
 
 def test_running_detail_keyboard_is_three_rows() -> None:  # BT-02
-    # The running env-detail keyboard is exactly three rows, grouped: row 1 Tunnel + Sessions,
-    # row 2 Stop + Delete, row 3 Sync + « back.
+    # The running env-detail keyboard is exactly three rows, grouped: row 1 tunnel control +
+    # Sessions, row 2 Stop + Delete, row 3 Sync + « back. A non-active tunnel renders the
+    # "Start tunnel" control carrying CB_TUNNEL.
     env = ready_env("e-1")
     rows = render.env_detail(env).buttons
     assert len(rows) == 3
+    assert rows[0][0].text == "Start tunnel"
     assert [b.callback_data for b in rows[0]] == [
         cb(render.CB_TUNNEL, "e-1"),
         cb(render.CB_SESSIONS, "e-1"),
@@ -124,6 +127,52 @@ def test_running_detail_keyboard_is_three_rows() -> None:  # BT-02
         cb(render.CB_MENU, "ls"),
     ]
     assert [b.text for b in rows[2]] == ["Sync", "«"]
+
+
+def test_running_detail_active_tunnel_renders_open_url_button() -> None:  # BT-01
+    # An active tunnel WITH a surfaced https url renders an "Open tunnel" URL button: the button
+    # carries the url directly, has no callback_data, and stays in row 1 (with Sessions). Three
+    # rows still.
+    url = "https://kubecoder-a3efb1.home/tunnel"
+    env = make_env("e-1", status=EnvStatus.running, tunnel_state="active", tunnel_url=url)
+    rows = render.env_detail(env).buttons
+    assert len(rows) == 3
+    open_btn = rows[0][0]
+    assert open_btn.text == "Open tunnel"
+    assert open_btn.url == url
+    assert open_btn.callback_data is None  # URL button — no callback to the bot
+    assert rows[0][1].callback_data == cb(render.CB_SESSIONS, "e-1")
+
+
+def test_running_detail_active_tunnel_without_url_falls_back_to_start() -> None:  # BT-01
+    # Active state but NO surfaced url → not an Open URL button; the "Start tunnel" callback
+    # control is shown instead (the Open button needs a tappable https url).
+    env = make_env("e-1", status=EnvStatus.running, tunnel_state="active", tunnel_url=None)
+    rows = render.env_detail(env).buttons
+    assert rows[0][0].text == "Start tunnel"
+    assert rows[0][0].callback_data == cb(render.CB_TUNNEL, "e-1")
+    assert rows[0][0].url is None
+
+
+def test_standalone_tunnel_screen_and_dropped_controls_are_gone() -> None:  # BT-03
+    # The standalone tunnel screen renderer and the stop/refresh tunnel verbs are deleted
+    # clean (no tombstones).
+    assert not hasattr(render, "tunnel_message")
+    assert not hasattr(render, "CB_TUNNEL_CHECK")
+    assert not hasattr(render, "CB_TUNNEL_STOP")
+    # No running env keyboard offers a stop-tunnel or tunnel-refresh control, for any tunnel
+    # state (active-with-url, active-no-url, login_required, starting, inactive).
+    for state, url in (
+        ("active", "https://x/tunnel"),
+        ("active", None),
+        ("login_required", None),
+        ("starting", None),
+        ("inactive", None),
+    ):
+        env = make_env("e-1", status=EnvStatus.running, tunnel_state=state, tunnel_url=url)
+        data = _flat_data(render.env_detail(env))
+        assert "tnls" not in [d for d in data if d is not None]  # the old stop-tunnel verb
+        assert not any(d and d.startswith("tnlck") for d in data)  # the old refresh verb
 
 
 @pytest.mark.parametrize("port_type", [PortType.tcp, PortType.udp, PortType.tcp_udp])
@@ -631,15 +680,12 @@ def test_every_status_renders_with_one_header_icon() -> None:  # BT-04
 
 def test_back_buttons_use_laquo_label() -> None:  # BT-05
     env = ready_env("e-1")
-    # env-detail back, repo picker back, delete-confirm cancel, capacity back, tunnel back,
+    # env-detail back, repo picker back, delete-confirm cancel, capacity back,
     # sessions back, session stop/clear cancels all carry the « label.
     assert "«" in _flat_text(render.env_detail(env))
     assert "«" in _flat_text(render.repo_picker([repo_item("a/b")], title="t"))
     assert "«" in _flat_text(render.repo_picker([], title="t"))
     assert "«" in _flat_text(render.delete_confirm("e-1"))
-    assert "«" in _flat_text(
-        render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive))
-    )
     assert "« Back" in _flat_text(render.sessions_view("e-1", [make_session("claude")], now=_NOW))
     assert "« Back" in _flat_text(render.sessions_view("e-1", [], now=_NOW))
     assert "«" in _flat_text(render.session_stop_confirm("e-1", "claude"))
@@ -662,7 +708,6 @@ def test_sessions_back_is_labelled_and_change_is_scoped() -> None:  # BT-02
     bare_back_views = [
         render.env_detail(ready_env("e-1")),
         render.delete_confirm("e-1"),
-        render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive)),
         render.session_stop_confirm("e-1", "claude"),
         render.session_clear_confirm("e-1", "claude"),
         render.sync_restart_dialog("e-1", [RestartDeltaField.services]),
@@ -691,7 +736,6 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.sessions_view("e-1", [make_session("claude")], now=_NOW),
         render.session_stop_confirm("e-1", "claude"),
         render.session_clear_confirm("e-1", "claude"),
-        render.tunnel_message("e-1", TunnelStatus(state=TunnelState.inactive)),
         render.sync_restart_dialog("e-1", [RestartDeltaField.services, RestartDeltaField.ports]),
         render.sync_result_view(
             "e-1",
@@ -718,23 +762,49 @@ def test_delete_confirm_yes_and_cancel() -> None:
     assert cb(render.CB_ENV, "e-1") in data  # cancel → back to detail
 
 
-def test_tunnel_active_shows_url_and_stop() -> None:
-    url = "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace"
-    msg = render.tunnel_message("e-1", TunnelStatus(state=TunnelState.active, url=url))
-    assert f'<a href="{url}">' in msg.text
-    assert cb(render.CB_TUNNEL_STOP, "e-1") in _flat_data(msg)
-
-
-def test_tunnel_login_required_shows_code() -> None:
+def test_tunnel_login_message_shows_uri_code_and_is_button_less() -> None:  # BT-04
     status = TunnelStatus(
         state=TunnelState.login_required,
         verification_uri="https://github.com/login/device",
         user_code="ABCD-1234",
     )
-    msg = render.tunnel_message("e-1", status)
+    msg = render.tunnel_login_message(status)
     assert "ABCD-1234" in msg.text
     assert "github.com/login/device" in msg.text
-    assert cb(render.CB_TUNNEL_CHECK, "e-1") in _flat_data(msg)
+    assert msg.buttons == []  # one-off button-less message (no Refresh)
+
+
+def test_tunnel_login_message_includes_expiry_when_present() -> None:  # BT-04
+    expires = datetime(2026, 6, 16, 18, 40, 0, tzinfo=UTC)
+    status = TunnelStatus(
+        state=TunnelState.login_required,
+        verification_uri="https://github.com/login/device",
+        user_code="ABCD-1234",
+        expires_at=expires,
+    )
+    msg = render.tunnel_login_message(status)
+    assert expires.isoformat() in msg.text  # expiry rendered as .isoformat()
+    # absent expiry → no Expires line
+    no_expiry = render.tunnel_login_message(
+        TunnelStatus(
+            state=TunnelState.login_required,
+            verification_uri="https://github.com/login/device",
+            user_code="ABCD-1234",
+        )
+    )
+    assert "Expires" not in no_expiry.text
+
+
+def test_tunnel_login_message_escapes_operator_data() -> None:  # BT-04
+    status = TunnelStatus(
+        state=TunnelState.login_required,
+        verification_uri="https://x/login?a=1&b=2",
+        user_code="<code>",
+    )
+    msg = render.tunnel_login_message(status)
+    assert "&amp;" in msg.text  # the & in the uri is HTML-escaped
+    assert "&lt;code&gt;" in msg.text  # the user_code markup is escaped
+    assert "<code>&lt;code&gt;</code>" in msg.text
 
 
 # --- sessions ---------------------------------------------------------------------------

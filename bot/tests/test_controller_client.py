@@ -144,19 +144,6 @@ def test_search_repos_query_and_scored_items() -> None:
     assert items[0].distance == 2
 
 
-def test_stop_tunnel_issues_delete() -> None:
-    seen: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen["method"] = request.method
-        seen["url"] = str(request.url)
-        return httpx.Response(204)
-
-    asyncio.run(_client(handler).stop_tunnel("e-1"))
-    assert seen["method"] == "DELETE"
-    assert seen["url"].endswith("/environments/e-1/tunnel")
-
-
 # --- sessions ---------------------------------------------------------------------------
 
 

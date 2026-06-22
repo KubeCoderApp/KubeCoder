@@ -133,13 +133,6 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/tunnel")
         return TunnelStatus.model_validate(resp.json())
 
-    async def get_tunnel(self, env_id: str) -> TunnelStatus:
-        resp = await self._request("GET", f"/environments/{env_id}/tunnel")
-        return TunnelStatus.model_validate(resp.json())
-
-    async def stop_tunnel(self, env_id: str) -> None:
-        await self._request("DELETE", f"/environments/{env_id}/tunnel")
-
     # --- sessions ----------------------------------------------------------------------
 
     async def list_sessions(self, env_id: str) -> list[SessionView]:

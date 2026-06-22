@@ -401,38 +401,80 @@ def test_callback_is_acked(controller) -> None:
 # --- tunnel -----------------------------------------------------------------------------
 
 
-def test_tunnel_start_active_shows_url(controller) -> None:
-    url = "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace"
-    controller.tunnel = TunnelStatus(state=TunnelState.active, url=url)
+def test_tunnel_start_re_renders_detail_in_place(controller) -> None:  # BT-02
+    # A "Start tunnel" tap starts the tunnel, then GETs the env and re-renders the detail in
+    # place on the tracked message (start_tunnel → get_environment → render.env_detail).
+    controller.tunnel = TunnelStatus(state=TunnelState.starting)
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
-        assert ("start_tunnel", "e-1") in controller.calls
-        assert f'<a href="{url}">' in d.rec.last_text()
-        assert cb(render.CB_TUNNEL_STOP, "e-1") in d.rec.last_callback_data()
+        # start THEN get, in order
+        relevant = [c for c in controller.calls if c[0] in ("start_tunnel", "get_environment")]
+        assert relevant == [("start_tunnel", "e-1"), ("get_environment", "e-1")]
+        # the env detail is edited in place on the tracked message; it is tracked
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
+        # the detail still offers the Start-tunnel control (the tunnel isn't active yet)
+        assert cb(render.CB_TUNNEL, "e-1") in d.rec.last_callback_data()
+        # no one-off device-login message on a plain start (not login_required)
+        assert d.rec.of("sendMessage") == []
 
     drive(controller, body)
 
 
-def test_tunnel_login_required_then_refresh(controller) -> None:
+def test_tunnel_start_active_re_render_shows_open_url_button(controller) -> None:  # BT-01/BT-02
+    # When the GET'd snapshot shows an active tunnel WITH a surfaced https url, the re-rendered
+    # detail offers the "Open tunnel" URL button (no callback) — no sub-screen navigation.
+    url = "https://kubecoder-a3efb1.home/tunnel"
+    controller.tunnel = TunnelStatus(state=TunnelState.active, url=url)
+    controller.by_id = {
+        "e-1": make_env("e-1", status=EnvStatus.running, tunnel_state="active", tunnel_url=url)
+    }
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
+        assert ("start_tunnel", "e-1") in controller.calls
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # edited in place
+        rows = (d.rec.sends[-1].get("reply_markup") or {}).get("inline_keyboard", [])
+        open_btn = rows[0][0]
+        assert open_btn["text"] == "Open tunnel"
+        assert open_btn["url"] == url
+        assert "callback_data" not in open_btn  # URL button — no callback to the bot
+
+    drive(controller, body)
+
+
+def test_tunnel_login_required_posts_one_off_message(controller) -> None:  # BT-04
     controller.tunnel = TunnelStatus(
         state=TunnelState.login_required,
         verification_uri="https://github.com/login/device",
         user_code="ABCD-1234",
     )
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
-        assert "ABCD-1234" in d.rec.last_text()
-        assert cb(render.CB_TUNNEL_CHECK, "e-1") in d.rec.last_callback_data()
-
-        await d.tap(cb(render.CB_TUNNEL_CHECK, "e-1"), message_id=80)
-        assert ("get_tunnel", "e-1") in controller.calls
+        assert ("start_tunnel", "e-1") in controller.calls
+        # the detail is re-rendered in place AND still shows Start tunnel (not active yet)
+        detail_edit = d.rec.of("editMessageText")[-1]
+        assert detail_edit["message_id"] == 80
+        detail_rows = (detail_edit.get("reply_markup") or {}).get("inline_keyboard", [])
+        detail_data = [
+            b["callback_data"] for row in detail_rows for b in row if "callback_data" in b
+        ]
+        assert cb(render.CB_TUNNEL, "e-1") in detail_data
+        # the device-login info arrives as a fresh, button-less one-off message
+        login = d.rec.of("sendMessage")
+        assert len(login) == 1
+        assert "ABCD-1234" in login[-1]["text"]
+        assert "github.com/login/device" in login[-1]["text"]
+        assert "reply_markup" not in login[-1]  # one-off, no buttons
 
     drive(controller, body)
 
 
-def test_tunnel_not_running_renders_refusal(controller) -> None:
+def test_tunnel_start_refusal_renders_inline(controller) -> None:  # BT-02 (refusal)
     from kubecoder_bot.controller_client import ControllerError
     from kubecoder_contracts import Problem
 
@@ -442,7 +484,9 @@ def test_tunnel_not_running_renders_refusal(controller) -> None:
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
+        # a start refusal renders inline via _refuse; no get_environment is reached
         assert "not running" in d.rec.last_text()
+        assert not any(c[0] == "get_environment" for c in controller.calls)
 
     drive(controller, body)
 

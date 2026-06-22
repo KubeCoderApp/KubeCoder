@@ -41,7 +41,7 @@ from telegram.ext import (
     filters,
 )
 
-from kubecoder_contracts import ProblemType, ScoredRepoItem, SyncMode
+from kubecoder_contracts import ProblemType, ScoredRepoItem, SyncMode, TunnelState
 
 from . import render
 from .controller_client import ControllerClient, ControllerError
@@ -312,11 +312,7 @@ async def _dispatch_callback(
     elif verb == render.CB_DELETE_OK:
         await _delete(context, chat_id, message_id, arg)
     elif verb == render.CB_TUNNEL:
-        await _tunnel(context, chat_id, message_id, arg, start=True)
-    elif verb == render.CB_TUNNEL_CHECK:
-        await _tunnel(context, chat_id, message_id, arg, start=False)
-    elif verb == render.CB_TUNNEL_STOP:
-        await _tunnel_stop(context, chat_id, message_id, arg)
+        await _tunnel(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSIONS:
         await _sessions(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSION_START:
@@ -402,21 +398,20 @@ async def _delete(
 
 
 async def _tunnel(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, *, start: bool
-) -> None:
-    controller = _controller(context)
-    status = await controller.start_tunnel(env_id) if start else await controller.get_tunnel(env_id)
-    await send_or_edit(context.bot, chat_id, render.tunnel_message(env_id, status), message_id)
-
-
-async def _tunnel_stop(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
+    """Tap "Start tunnel" → start the tunnel, then GET the env and re-render the detail in
+    place (mirroring the lifecycle op → GET → render flow, since ``start_tunnel`` returns a
+    ``TunnelStatus``, not an ``Environment``). On ``login_required`` the detail still shows
+    "Start tunnel" (the tunnel isn't active yet), so additionally post the live device-login
+    info as a fresh, button-less one-off message (BT-04)."""
     controller = _controller(context)
-    await controller.stop_tunnel(env_id)
+    status = await controller.start_tunnel(env_id)
     env = await controller.get_environment(env_id)
     _state(context).track_message(env_id, chat_id, message_id)
     await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+    if status.state == TunnelState.login_required:
+        await send_or_edit(context.bot, chat_id, render.tunnel_login_message(status))
 
 
 # --- sessions ---------------------------------------------------------------------------
@@ -425,8 +420,8 @@ async def _tunnel_stop(
 async def _sessions(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
-    """Open / refresh the Sessions list, and the re-render after every op. Mirrors ``_tunnel``:
-    a transient edit-in-place sub-view off the (already-tracked) env-detail message."""
+    """Open / refresh the Sessions list, and the re-render after every op. A transient
+    edit-in-place sub-view off the (already-tracked) env-detail message."""
     sessions = await _controller(context).list_sessions(env_id)
     view = render.sessions_view(env_id, sessions, now=datetime.now(UTC))
     await send_or_edit(context.bot, chat_id, view, message_id)
@@ -487,8 +482,8 @@ async def _sync_restart(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
     """Sync + restart → full-sync (which restarts the pod), then GET the env and re-render the
-    (transient) detail in place + track the message, mirroring ``_tunnel_stop`` (op → GET →
-    render); the existing lifecycle events (stopping/starting → running) land the detail. The
+    (transient) detail in place + track the message, following the op → GET → render flow; the
+    existing lifecycle events (stopping/starting → running) land the detail. The
     full-sync's per-repo outcomes are then posted as a fresh, button-less follow-up message so a
     no-clobber skip is visible (BT-05) — a fresh send (not an edit) keeps the tracked detail in
     place; it carries no nav control so it never re-tracks and orphans the detail message. A

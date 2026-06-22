@@ -29,7 +29,6 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStepStatus,
     SyncResult,
-    TunnelState,
     TunnelStatus,
 )
 
@@ -47,9 +46,7 @@ CB_STOP = "stop"  # stop:<envId>
 CB_START = "start"  # start:<envId> (also "retry" from error)
 CB_DELETE = "del"  # del:<envId> — ask to confirm
 CB_DELETE_OK = "delok"  # delok:<envId> — confirmed delete
-CB_TUNNEL = "tnl"  # tnl:<envId> — start/show tunnel
-CB_TUNNEL_CHECK = "tnlck"  # tnlck:<envId> — re-poll tunnel status
-CB_TUNNEL_STOP = "tnls"  # tnls:<envId> — stop tunnel
+CB_TUNNEL = "tnl"  # tnl:<envId> — start the tunnel (then re-render the env detail)
 CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list
 CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (direct)
 CB_SESSION_STOP = "sess"  # sess:<envId>:<name> — ask to confirm stop
@@ -78,6 +75,13 @@ def cb2(verb: str, env_id: str, name: str) -> str:
 def button(text: str, data: str) -> InlineKeyboardButton:
     """One inline-keyboard button: a label and the compact callback_data it carries."""
     return InlineKeyboardButton(text, callback_data=data)
+
+
+def url_button(text: str, url: str) -> InlineKeyboardButton:
+    """One inline-keyboard URL button: a label and the ``url`` it opens client-side (no
+    callback to the bot). Telegram URL buttons accept only ``http(s)``/``tg`` URLs, so the
+    caller must pass the controller's surfaced https tunnel link (D089)."""
+    return InlineKeyboardButton(text, url=url)
 
 
 # --- rendered-message value type --------------------------------------------------------
@@ -348,13 +352,25 @@ def _setup_section(setup: SetupStatus) -> list[str]:
     return lines
 
 
+def _tunnel_control(env: Environment) -> InlineKeyboardButton:
+    """The dynamic tunnel control on a running env's detail keyboard (D089). When the snapshot
+    tunnel is ``active`` AND a surfaced https ``url`` is present, it is an "Open tunnel" URL
+    button that opens that link directly (no callback, no sub-screen). Otherwise it is a
+    "Start tunnel" callback button carrying :data:`CB_TUNNEL`. Gated on tunnel state only —
+    unconditional on a running env, never gated on ``code_tunnel.enabled``."""
+    tunnel = env.capabilities.code_tunnel
+    if tunnel.state == "active" and tunnel.url:
+        return url_button("Open tunnel", tunnel.url)
+    return button("Start tunnel", cb(CB_TUNNEL, env.env_id))
+
+
 def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     if env.status == EnvStatus.running:
-        # Exactly three rows (BT-02): nav (Tunnel + Sessions), destructive (Stop + Delete),
-        # then Sync sharing the bottom row with the « back control.
+        # Exactly three rows (BT-02): nav (tunnel control + Sessions), destructive (Stop +
+        # Delete), then Sync sharing the bottom row with the « back control.
         return [
-            [button("Tunnel", cb(CB_TUNNEL, eid)), button("Sessions", cb(CB_SESSIONS, eid))],
+            [_tunnel_control(env), button("Sessions", cb(CB_SESSIONS, eid))],
             [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
             [button("Sync", cb(CB_SYNC, eid)), _BACK],
         ]
@@ -450,31 +466,20 @@ def agent_notification(env_id: str, message: str) -> RenderedMessage:
 # --- code-tunnel ------------------------------------------------------------------------
 
 
-def tunnel_message(env_id: str, status: TunnelStatus) -> RenderedMessage:
-    back = button("«", cb(CB_ENV, env_id))
-    if status.state == TunnelState.active and status.url:
-        text = f"<b>Tunnel active</b>\n<a href=\"{esc(status.url)}\">{esc(status.url)}</a>"
-        return RenderedMessage(text, [[button("Stop tunnel", cb(CB_TUNNEL_STOP, env_id)), back]])
-    if status.state == TunnelState.login_required:
-        text = (
-            "<b>Device login required</b> (one-time, shared across all envs)\n"
-            f"Open <a href=\"{esc(status.verification_uri)}\">{esc(status.verification_uri)}</a>\n"
-            f"Enter code: <code>{esc(status.user_code)}</code>"
-        )
-        if status.expires_at:
-            text += f"\nExpires: {esc(status.expires_at.isoformat())}"
-        return RenderedMessage(
-            text, [[button("I've logged in — refresh", cb(CB_TUNNEL_CHECK, env_id)), back]]
-        )
-    if status.state == TunnelState.starting:
-        return RenderedMessage(
-            "Tunnel starting…",
-            [[button("Refresh", cb(CB_TUNNEL_CHECK, env_id)), back]],
-        )
-    return RenderedMessage(
-        "Tunnel inactive.",
-        [[button("Start tunnel", cb(CB_TUNNEL, env_id)), back]],
+def tunnel_login_message(status: TunnelStatus) -> RenderedMessage:
+    """The one-off device-login message (BT-04) posted when a Start-tunnel tap reports
+    ``login_required`` — the live :class:`TunnelStatus` carries the device-login
+    ``verification_uri`` + ``user_code`` (and an optional ``expires_at``), which the env
+    snapshot does not. Button-less (no Refresh): after logging in the operator taps "Start
+    tunnel" again. Operator-facing data is HTML-escaped."""
+    text = (
+        "<b>Device login required</b> (one-time, shared across all envs)\n"
+        f"Open <a href=\"{esc(status.verification_uri)}\">{esc(status.verification_uri)}</a>\n"
+        f"Enter code: <code>{esc(status.user_code)}</code>"
     )
+    if status.expires_at:
+        text += f"\nExpires: {esc(status.expires_at.isoformat())}"
+    return RenderedMessage(text)
 
 
 # --- sessions ---------------------------------------------------------------------------
@@ -528,8 +533,8 @@ def sessions_view(
     env_id: str, sessions: list[SessionView], *, now: datetime
 ) -> RenderedMessage:
     """The Sessions list for a running env — one block per session + per-session Stop/Clear,
-    plus Start-new / Refresh / Back. Mirrors ``tunnel_message``: edited in place off the
-    env-detail message. ``summary`` is never rendered (the controller strips it). Operator data
+    plus Start-new / Refresh / Back. A transient sub-view edited in place off the env-detail
+    message. ``summary`` is never rendered (the controller strips it). Operator data
     (names / cwd) is HTML-escaped in the body; button labels carry the raw name (Telegram button
     text is plain, not parse_mode=HTML). ``now`` is caller-supplied so each session's last-activity
     relative age renders deterministically (the renderer stays pure — no wall-clock read)."""
