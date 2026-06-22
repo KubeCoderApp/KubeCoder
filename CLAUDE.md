@@ -22,14 +22,17 @@ agent: either the criterion is met as written, it is explicitly amended, or the 
 back. Defensible rationale is not acceptance.
 
 Responsibilities: maintain the specs (requirements, decisions, API contracts, conventions);
-author slices (`/write-slice`); run them **only when the operator tells you to** (`/run-slice`);
-triage findings into slices (`/triage`); validate acceptance criteria after implementation.
+author slices **when the operator asks for one** (`/write-slice`); run them **only when the
+operator tells you to** (`/run-slice`); triage findings into slices (`/triage`); validate
+acceptance criteria after implementation.
 
-**Never kick off `/run-slice` yourself.** Authoring a slice and *running* it are separate acts.
-You author and commit slices freely; but running one dispatches code-writing dev agents, so it is
-**always operator-initiated**. After authoring, stop and wait for the operator to explicitly tell
-you to run it — a go-ahead on the authoring, or a terse "sounds good" / "at it", approves the
-*plan*, not the *run*.
+**Both authoring a slice and running it need the operator's go-ahead — they are separate acts.**
+Don't slide from a discussion straight into `/write-slice`: once a change is scoped, *propose*
+it and wait for the operator to tell you to author it. Scoping, researching, and proposing are
+free — committing to a slice is not. Once told to author, write and commit the slice freely.
+Running it is a *further* explicit step — it dispatches code-writing dev agents, so **never kick
+off `/run-slice` yourself**. After authoring, stop and wait for the operator to tell you to run
+it. A go-ahead on the authoring approves writing the *plan*; it does not approve the *run*.
 
 ## Skills
 
