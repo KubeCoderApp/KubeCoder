@@ -499,6 +499,13 @@ class FakeController:
             raise self.raise_on["start_environment"]
         return make_env(env_id, status=EnvStatus.starting)
 
+    async def reset_environment(self, env_id: str) -> Environment:
+        self.calls.append(("reset_environment", env_id))
+        if "reset_environment" in self.raise_on:
+            raise self.raise_on["reset_environment"]
+        # The real reset sets op=start, so the re-rendered detail shows Starting… (mirrors start).
+        return make_env(env_id, status=EnvStatus.starting)
+
     async def delete_environment(self, env_id: str) -> Environment | None:
         self.calls.append(("delete_environment", env_id))
         if "delete_environment" in self.raise_on:

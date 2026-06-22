@@ -108,6 +108,10 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/start")
         return Environment.model_validate(resp.json())
 
+    async def reset_environment(self, env_id: str) -> Environment:
+        resp = await self._request("POST", f"/environments/{env_id}/reset")
+        return Environment.model_validate(resp.json())
+
     async def delete_environment(self, env_id: str) -> Environment | None:
         """Delete an env. An already-gone env (404) is success → returns ``None``."""
         try:

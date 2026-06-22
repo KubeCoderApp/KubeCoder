@@ -46,6 +46,8 @@ CB_STOP = "stop"  # stop:<envId>
 CB_START = "start"  # start:<envId> (also "retry" from error)
 CB_DELETE = "del"  # del:<envId> — ask to confirm
 CB_DELETE_OK = "delok"  # delok:<envId> — confirmed delete
+CB_RESET = "rst"  # rst:<envId> — ask to confirm a reset
+CB_RESET_OK = "rstok"  # rstok:<envId> — confirmed reset (wipe /work + rebuild)
 CB_TUNNEL = "tnl"  # tnl:<envId> — start the tunnel (then re-render the env detail)
 CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list
 CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (direct)
@@ -375,9 +377,11 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
             [button("Sync", cb(CB_SYNC, eid)), _BACK],
         ]
     if env.status == EnvStatus.stopped:
+        # Reset (wipe /work + rebuild, reusing the env-id) is offered only on a stopped env, on
+        # the bottom row paired with the back control (BT-01) — never a lone [Reset] row (BT-06).
         return [
             [button("Start", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
-            [_BACK],
+            [button("Reset", cb(CB_RESET, eid)), _BACK],
         ]
     if env.status == EnvStatus.error:
         return [
@@ -387,13 +391,19 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     # transient escape hatch (BT-01): a stuck env must be recoverable from the bot. Stop is
     # offered only where the controller accepts it — it 409s a Stop while op==delete, so a
     # `deleting` env gets Delete (re-trigger teardown) but no Stop. Delete always routes through
-    # the existing confirm flow (CB_DELETE), never an immediate delete.
+    # the existing confirm flow (CB_DELETE), never an immediate delete. The two controls share one
+    # row so no keyboard holds more than one single-button row (BT-06).
     if env.status == EnvStatus.deleting:
         return [
-            [button("Delete", cb(CB_DELETE, eid))],
-            [_BACK],
+            [button("Delete", cb(CB_DELETE, eid)), _BACK],
         ]
-    # provisioning / starting / stopping → Stop + Delete + back, mirroring the stopped/error shape.
+    # A stopping env is already on its way to stopped (where Delete lives), so it offers only the
+    # Stop escape hatch + back and NO Delete (BT-05) — deleting mid-stop is a needless race.
+    if env.status == EnvStatus.stopping:
+        return [
+            [button("Stop", cb(CB_STOP, eid)), _BACK],
+        ]
+    # provisioning / starting → Stop + Delete + back, the slice-023 stuck-env escape hatch.
     return [
         [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
         [_BACK],
@@ -442,6 +452,23 @@ def delete_confirm(env_id: str) -> RenderedMessage:
     )
     buttons = [
         [button("Yes, delete", cb(CB_DELETE_OK, env_id)), button("«", cb(CB_ENV, env_id))]
+    ]
+    return RenderedMessage(text, buttons)
+
+
+def reset_confirm(env_id: str) -> RenderedMessage:
+    """Confirm a reset before wiping the env's working tree. Reset clears ``/work`` and rebuilds
+    it from the on-disk manifest (reusing the same env-id), then brings the env back up — both
+    consequences are stated so the operator is not surprised. No shared-home line: reset never
+    touches the shared home, so naming it would only add noise. The cancel mirrors the other
+    confirm dialogs (``«`` → back to the env detail), not the list-bound shared ``_BACK``."""
+    text = (
+        f"Reset <b>{esc(env_id)}</b>?\n"
+        "This wipes <code>/work</code> and rebuilds it from the manifest — any uncommitted "
+        "changes are lost. The env then starts back up."
+    )
+    buttons = [
+        [button("Yes, reset", cb(CB_RESET_OK, env_id)), button("«", cb(CB_ENV, env_id))]
     ]
     return RenderedMessage(text, buttons)
 

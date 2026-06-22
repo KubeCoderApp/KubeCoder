@@ -108,6 +108,24 @@ def test_delete_other_error_raises() -> None:
         assert exc.status == 409
 
 
+def test_reset_posts_reset_path_and_returns_environment() -> None:  # BT-03
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(202, json=_env_json("e-1", status="starting"))
+
+    env = asyncio.run(_client(handler).reset_environment("e-1"))
+
+    assert seen["method"] == "POST"
+    assert seen["url"] == "http://controller:8080/environments/e-1/reset"
+    assert seen["auth"] == "Bearer api-token"
+    assert env.env_id == "e-1"
+    assert env.status == EnvStatus.starting
+
+
 def test_list_environments_passes_filters_and_parses_items() -> None:
     seen: dict = {}
 

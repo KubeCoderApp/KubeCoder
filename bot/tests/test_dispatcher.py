@@ -388,6 +388,22 @@ def test_delete_returning_env_shows_deleting(controller) -> None:
     drive(controller, body)
 
 
+def test_reset_asks_to_confirm_then_resets(controller) -> None:  # BT-02 / BT-03
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.stopped)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RESET, "e-1"), message_id=80)
+        assert cb(render.CB_RESET_OK, "e-1") in d.rec.last_callback_data()  # confirm button
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()  # cancel → env detail
+        assert ("reset_environment", "e-1") not in controller.calls  # not yet reset
+
+        await d.tap(cb(render.CB_RESET_OK, "e-1"), message_id=80)
+        assert ("reset_environment", "e-1") in controller.calls  # confirm DOES reset
+        assert "Starting" in d.rec.last_text()  # reset sets op=start → Starting…
+
+    drive(controller, body)
+
+
 def test_callback_is_acked(controller) -> None:
     controller.list_result = []
 

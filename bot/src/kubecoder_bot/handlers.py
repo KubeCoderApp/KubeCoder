@@ -311,6 +311,10 @@ async def _dispatch_callback(
         await send_or_edit(context.bot, chat_id, render.delete_confirm(arg), message_id)
     elif verb == render.CB_DELETE_OK:
         await _delete(context, chat_id, message_id, arg)
+    elif verb == render.CB_RESET:  # confirm only — no controller call (the CB_DELETE shape)
+        await send_or_edit(context.bot, chat_id, render.reset_confirm(arg), message_id)
+    elif verb == render.CB_RESET_OK:
+        await _lifecycle(context, chat_id, message_id, arg, controller.reset_environment)
     elif verb == render.CB_TUNNEL:
         await _tunnel(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSIONS:
