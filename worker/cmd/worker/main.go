@@ -6,9 +6,10 @@
 // It also offers three CLI modes: a `reconnect` / `start-session` subcommand (argv[1]) runs the
 // matching sessioncli mode and exits its code; a `cexec <container> <cmd…>` subcommand execs into
 // a sibling container in the same pod (the cexec package) and exits the remote code; no/unknown
-// subcommand runs the serve path. These subcommands are the operator-invocable connect/exec
-// entrypoints (e.g. from the operator's own .vscode/tasks.json); the worker itself writes no
-// tasks file.
+// subcommand runs the serve path. The cexec mode is ALSO reached via the slice-017 `cexec` symlink
+// (when basename(argv[0]) is `cexec`), with the container as the first arg after argv[0]. These
+// subcommands are the operator-invocable connect/exec entrypoints (e.g. from the operator's own
+// .vscode/tasks.json); the worker itself writes no tasks file.
 package main
 
 import (
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -52,35 +54,43 @@ const (
 	modeCExec
 )
 
-// dispatch classifies argv into a mode: the `reconnect` / `start-session` / `cexec` subcommands
-// are the connect/exec-CLI modes; anything else (no subcommand or an unknown one) is the serve
-// path. Pure so it is unit-tested directly; main() acts on its result.
-func dispatch(args []string) mode {
+// dispatch classifies argv into a mode and, for cexec mode, the exact post-classification cexec
+// args. The symlink form (basename of argv[0] is `cexec`) is checked FIRST: it dispatches to cexec
+// mode with the container as the first arg after argv[0] (args[1:]). Otherwise the `reconnect` /
+// `start-session` / `cexec` subcommands (keyed on args[1]) are the connect/exec-CLI modes — the
+// `worker cexec …` form's cexec args start after the `cexec` token (args[2:]); anything else (no
+// subcommand or an unknown one) is the serve path. Pure (including the arg offset) so it is
+// unit-tested directly; main() acts on its result.
+func dispatch(args []string) (mode, []string) {
+	if len(args) > 0 && filepath.Base(args[0]) == "cexec" {
+		return modeCExec, args[1:]
+	}
 	if len(args) < 2 {
-		return modeServe
+		return modeServe, nil
 	}
 	switch args[1] {
 	case "reconnect":
-		return modeReconnect
+		return modeReconnect, nil
 	case "start-session":
-		return modeStartSession
+		return modeStartSession, nil
 	case "cexec":
-		return modeCExec
+		return modeCExec, args[2:]
 	default:
-		return modeServe
+		return modeServe, nil
 	}
 }
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-	switch dispatch(os.Args) {
+	m, cargs := dispatch(os.Args)
+	switch m {
 	case modeReconnect:
 		os.Exit(sessioncli.Reconnect(sessioncli.NewDeps()))
 	case modeStartSession:
 		os.Exit(sessioncli.StartSession(sessioncli.NewDeps()))
 	case modeCExec:
-		os.Exit(cexec.Run(cexec.NewDeps(), os.Args[2:]))
+		os.Exit(cexec.Run(cexec.NewDeps(), cargs))
 	default:
 		if err := run(); err != nil {
 			slog.Error("worker failed", "error", err)
