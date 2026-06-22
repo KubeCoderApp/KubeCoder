@@ -38,9 +38,11 @@ SESSIONS_DIR = PROJECT_ROOT / ".claude" / "sessions"
 #   - contracts is the shared wire-contract package; it lives at
 #     packages/kubecoder-contracts (outside the flat member layout), so it is
 #     resolved via EXTERNAL_PROJECTS below.
+#   - vscode-extension is the KubeCoder-owned VS Code workspace extension
+#     (slice 034, D095); a top-level dir like the member apps, JS/Node not uv.
 # ---------------------------------------------------------------------------
 
-VALID_PROJECTS = ("root", "controller", "worker", "bot", "contracts")
+VALID_PROJECTS = ("root", "controller", "worker", "bot", "contracts", "vscode-extension")
 
 EXTERNAL_PROJECTS = {"contracts": PROJECT_ROOT / "packages" / "kubecoder-contracts"}
 
