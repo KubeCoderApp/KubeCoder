@@ -369,10 +369,10 @@ def test_delete_already_gone_shows_deleted_with_back_label(controller) -> None: 
         assert ("delete_environment", "e-1") in controller.calls
         text = d.rec.last_text()
         assert "Deleted" in text and "e-1" in text
-        # the inline 404-on-delete back control carries the « label, not just the callback
+        # the inline 404-on-delete back control carries the « Back label, not just the callback
         rows = (d.rec.sends[-1].get("reply_markup") or {}).get("inline_keyboard", [])
         buttons = [(b["text"], b["callback_data"]) for row in rows for b in row]
-        assert ("«", cb(render.CB_MENU, "ls")) in buttons
+        assert ("« Back", cb(render.CB_MENU, "ls")) in buttons
         assert d.state.messages_for("e-1") == []  # env untracked
 
     drive(controller, body)

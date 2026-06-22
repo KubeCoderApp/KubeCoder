@@ -124,7 +124,7 @@ def test_running_detail_has_tunnel_start_stop_delete() -> None:
 
 def test_running_detail_keyboard_is_three_rows() -> None:  # BT-02
     # The running env-detail keyboard is exactly three rows, grouped: row 1 tunnel control +
-    # Sessions, row 2 Stop + Delete, row 3 Sync + « back. A non-active tunnel renders the
+    # Sessions, row 2 Stop + Delete, row 3 Sync + « Back. A non-active tunnel renders the
     # "Start tunnel" control carrying CB_TUNNEL.
     env = ready_env("e-1")
     rows = render.env_detail(env).buttons
@@ -142,7 +142,7 @@ def test_running_detail_keyboard_is_three_rows() -> None:  # BT-02
         cb(render.CB_SYNC, "e-1"),
         cb(render.CB_MENU, "ls"),
     ]
-    assert [b.text for b in rows[2]] == ["Sync", "«"]
+    assert [b.text for b in rows[2]] == ["Sync", "« Back"]
 
 
 def test_running_detail_active_tunnel_renders_open_url_button() -> None:  # BT-01
@@ -259,9 +259,9 @@ def test_transient_detail_offers_stop_delete_back(status: EnvStatus) -> None:  #
     data = _flat_data(env_detail := render.env_detail(env))
     assert cb(render.CB_STOP, "e-1") in data  # Stop control present
     assert cb(render.CB_DELETE, "e-1") in data  # Delete control present
-    assert cb(render.CB_MENU, "ls") in data  # « back to the env list
+    assert cb(render.CB_MENU, "ls") in data  # « Back to the env list
     assert cb(render.CB_ENV, "e-1") not in data  # no manual-refresh re-fetch
-    # two rows, mirroring the stopped/error shape: [Stop, Delete] / [«]
+    # two rows, mirroring the stopped/error shape: [Stop, Delete] / [« Back]
     assert len(env_detail.buttons) == 2
 
 
@@ -301,7 +301,7 @@ def test_deleting_detail_offers_delete_back_no_stop() -> None:  # BT-06 / RE-01
 
 def test_no_detail_keyboard_has_more_than_one_single_button_row() -> None:  # BT-06
     # General layout rule: an env-detail keyboard holds AT MOST one single-button row. The
-    # deleting keyboard (the one that used to violate this) now reads [Delete, «].
+    # deleting keyboard (the one that used to violate this) now reads [Delete, « Back].
     for status in EnvStatus:
         env = make_env("e-1", status=status)
         if status == EnvStatus.error:
@@ -315,10 +315,10 @@ def test_no_detail_keyboard_has_more_than_one_single_button_row() -> None:  # BT
         msg = render.env_detail(env)
         single_button_rows = [row for row in msg.buttons if len(row) == 1]
         assert len(single_button_rows) <= 1, status
-    # the deleting keyboard specifically reads [Delete, «] — one two-button row, no lone rows.
+    # the deleting keyboard specifically reads [Delete, « Back] — one two-button row, no lone rows.
     deleting = render.env_detail(make_env("e-1", status=EnvStatus.deleting))
     labels = [[b.text for b in row] for row in deleting.buttons]
-    assert labels == [["Delete", "«"]]
+    assert labels == [["Delete", "« Back"]]
 
 
 def test_transient_delete_routes_to_confirm_flow() -> None:  # BT-01
@@ -407,6 +407,29 @@ def test_env_detail_reason_rides_on_header() -> None:  # BT-06
     msg = render.env_detail(env)
     first_line = msg.text.splitlines()[0]
     assert "node drained" in first_line  # reason rides on the header line
+
+
+@pytest.mark.parametrize("reason", ["Downloading kubecoder/dev:latest", "Starting pod"])
+def test_env_detail_curated_status_reason_rides_after_status_word(reason: str) -> None:  # BT-03
+    # Concern C: the controller's curated provisioning/starting phrase ("Downloading <image>" /
+    # "Starting pod") rides the env-detail header line AFTER the status word, separated by " — ".
+    env = make_env("e-1", status=EnvStatus.provisioning).model_copy(
+        update={"status_reason": reason}
+    )
+    header = render.env_detail(env).text.splitlines()[0]
+    word = render._status_word(EnvStatus.provisioning)
+    assert header.startswith(f"{render._STATUS_EMOJI[EnvStatus.provisioning]} <b>{word}</b>")
+    assert f"<b>{word}</b> — {reason}" in header  # the curated phrase rides after the status word
+
+
+def test_env_detail_no_status_reason_renders_no_rider() -> None:  # BT-03
+    # status_reason=None → the header is just "{icon} {Word}" with no " — <reason>" rider.
+    env = make_env("e-1", status=EnvStatus.provisioning)
+    assert env.status_reason is None
+    header = render.env_detail(env).text.splitlines()[0]
+    word = render._status_word(EnvStatus.provisioning)
+    assert header == f"{render._STATUS_EMOJI[EnvStatus.provisioning]} <b>{word}</b>"
+    assert " — " not in header  # no rider when the reason is absent
 
 
 def test_env_detail_shows_restart_reason_with_exit_code() -> None:  # BT-02
@@ -732,7 +755,7 @@ def test_env_detail_setup_failed_single_step_blows_budget_stays_within_limit() -
     assert "more failed" not in msg.text  # the one and only failed step is shown, not summarized
 
 
-def test_env_detail_no_setup_renders_as_before() -> None:  # BT-01
+def test_env_detail_no_setup_renders_as_before() -> None:  # BT-01 / BT-02
     env = ready_env("e-1")
     assert env.setup is None
     msg = render.env_detail(env)
@@ -740,6 +763,97 @@ def test_env_detail_no_setup_renders_as_before() -> None:  # BT-01
     # the detail still renders its essential lines
     assert "<b>e-1</b>" in msg.text
     assert "e-1.home:5000" in msg.text
+
+
+def test_env_detail_setup_advancing_snapshots_show_current_step_not_stale() -> None:  # BT-01
+    # Concern A: when the controller re-renders on a setup change, successive Environment snapshots
+    # carry a later running step. The renderer must show the CURRENT in-flight command, never a
+    # stale earlier one — each render reads the snapshot it is handed, so the second snapshot's
+    # in-flight command appears and the first snapshot's does not.
+    first = _with_setup(
+        "e-1",
+        SetupStepStatus.running,
+        [
+            _step("step-1", "apt-get update", SetupStepStatus.running),
+            _step("step-2", "pip install thing", SetupStepStatus.skipped),
+        ],
+    )
+    second = _with_setup(
+        "e-1",
+        SetupStepStatus.running,
+        [
+            _step("step-1", "apt-get update", SetupStepStatus.succeeded),
+            _step("step-2", "pip install thing", SetupStepStatus.running),
+        ],
+    )
+    first_msg = render.env_detail(first)
+    assert "Setup running" in first_msg.text
+    assert "apt-get update" in first_msg.text  # the first snapshot's in-flight step
+
+    second_msg = render.env_detail(second)
+    assert "Setup running" in second_msg.text
+    assert "pip install thing" in second_msg.text  # the advanced step is now in flight
+    assert "apt-get update" not in second_msg.text  # the now-succeeded earlier step is not stale
+
+
+def test_env_detail_setup_advancing_then_terminal_then_absent() -> None:  # BT-01 / BT-02
+    # The full lifecycle the controller drives through the in-place re-render: a running snapshot
+    # names the in-flight step; the terminal succeeded snapshot collapses to the "Setup succeeded"
+    # line (no per-step noise); and the controller's restart-suppression case — an Environment
+    # whose setup is absent (None) — renders NO setup line at all.
+    steps = [
+        _step("step-1", "apt-get update", SetupStepStatus.succeeded),
+        _step("step-2", "pip install thing", SetupStepStatus.running),
+    ]
+    running = render.env_detail(_with_setup("e-1", SetupStepStatus.running, steps))
+    assert "Setup running: <code>pip install thing</code>" in running.text
+    assert "Setup succeeded" not in running.text
+
+    done_steps = [
+        _step("step-1", "apt-get update", SetupStepStatus.succeeded),
+        _step("step-2", "pip install thing", SetupStepStatus.succeeded),
+    ]
+    succeeded = render.env_detail(_with_setup("e-1", SetupStepStatus.succeeded, done_steps))
+    assert "Setup succeeded" in succeeded.text
+    assert "Setup running" not in succeeded.text
+    assert "pip install thing" not in succeeded.text  # no per-step list on success
+
+    absent = ready_env("e-1")
+    assert absent.setup is None
+    assert "Setup" not in render.env_detail(absent).text  # restart-suppression → no setup line
+
+
+def test_env_detail_setup_advancing_then_terminal_failed() -> None:  # BT-01 / BT-02
+    # The advancing-to-failed variant of the lifecycle: a running snapshot names the in-flight
+    # step, then the terminal failed snapshot renders the failed section with the failing step's
+    # command + tail (and not the now-succeeded earlier step).
+    running = render.env_detail(
+        _with_setup(
+            "e-1",
+            SetupStepStatus.running,
+            [
+                _step("step-1", "apt-get update", SetupStepStatus.succeeded),
+                _step("step-2", "pip install broken", SetupStepStatus.running),
+            ],
+        )
+    )
+    assert "Setup running: <code>pip install broken</code>" in running.text
+
+    failed = render.env_detail(
+        _with_setup(
+            "e-1",
+            SetupStepStatus.failed,
+            [
+                _step("step-1", "apt-get update", SetupStepStatus.succeeded),
+                _step("step-2", "pip install broken", SetupStepStatus.failed, "ERR: no broken"),
+            ],
+        )
+    )
+    assert "Setup failed" in failed.text
+    assert "pip install broken" in failed.text  # the failing step's command
+    assert "ERR: no broken" in failed.text  # …and its tail
+    assert "Setup running" not in failed.text
+    assert "apt-get update" not in failed.text  # the succeeded earlier step is not listed
 
 
 def test_status_icon_map_covers_all_seven_statuses() -> None:  # BT-04
@@ -758,45 +872,70 @@ def test_every_status_renders_with_one_header_icon() -> None:  # BT-04
         assert msg.text.count(icon) == 1
 
 
-def test_back_buttons_use_laquo_label() -> None:  # BT-05
+def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
+    # D094: EVERY env-flow back/cancel control reads "« Back" (the word), not the bare « glyph.
+    # Assert the label on every such control, and that NONE renders a bare « without the word —
+    # the clean-break "no mix" rule (a control reading "«" alone would fail the second assert).
     env = ready_env("e-1")
-    # env-detail back, repo picker back, delete-confirm cancel, capacity back,
-    # sessions back, session stop/clear cancels all carry the « label.
-    assert "«" in _flat_text(render.env_detail(env))
-    assert "«" in _flat_text(render.repo_picker([repo_item("a/b")], title="t"))
-    assert "«" in _flat_text(render.repo_picker([], title="t"))
-    assert "«" in _flat_text(render.delete_confirm("e-1"))
-    assert "« Back" in _flat_text(render.sessions_view("e-1", [make_session("claude")], now=_NOW))
-    assert "« Back" in _flat_text(render.sessions_view("e-1", [], now=_NOW))
-    assert "«" in _flat_text(render.session_stop_confirm("e-1", "claude"))
-    assert "«" in _flat_text(render.session_clear_confirm("e-1", "claude"))
-    assert "«" in _flat_text(render.sync_restart_dialog("e-1", [RestartDeltaField.services]))
-    assert "«" in _flat_text(
-        render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()]))
-    )
-
-
-def test_sessions_back_is_labelled_and_change_is_scoped() -> None:  # BT-02
-    # The sessions-list back control is the ONLY one relabelled to « Back (with the word); its
-    # navigation target (CB_ENV) is unchanged.
-    for sessions in ([make_session("claude")], []):
-        msg = render.sessions_view("e-1", sessions, now=_NOW)
-        assert "« Back" in _flat_text(msg)
-        assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
-    # every other back/cancel control stays the bare « glyph (slice-013 convention) — proving
-    # the relabel is scoped to the sessions list.
-    bare_back_views = [
-        render.env_detail(ready_env("e-1")),
-        render.delete_confirm("e-1"),
-        render.session_stop_confirm("e-1", "claude"),
-        render.session_clear_confirm("e-1", "claude"),
-        render.sync_restart_dialog("e-1", [RestartDeltaField.services]),
-        render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()])),
-        render.repo_picker([repo_item("a/b")], title="t"),
+    back_label_views = [
+        render.env_detail(env),  # env-detail back (running)
+        render.env_detail(make_env("e-1", status=EnvStatus.stopped)),  # stopped back
+        render.env_detail(make_env("e-1", status=EnvStatus.error)),  # error back
+        render.env_detail(make_env("e-1", status=EnvStatus.deleting)),  # deleting back
+        render.env_detail(make_env("e-1", status=EnvStatus.stopping)),  # stopping back
+        render.env_detail(make_env("e-1", status=EnvStatus.provisioning)),  # provisioning back
+        render.env_detail(make_env("e-1", status=EnvStatus.starting)),  # starting back
+        render.repo_picker([repo_item("a/b")], title="t"),  # repo-picker back (rows path)
+        render.repo_picker([], title="t"),  # repo-picker back (no-matches path)
+        render.repo_create_confirm("a/b", 0),  # repo-create-confirm cancel
+        render.delete_confirm("e-1"),  # delete-confirm cancel
+        render.reset_confirm("e-1"),  # reset-confirm cancel
+        render.sessions_view("e-1", [make_session("claude")], now=_NOW),  # sessions-list back
+        render.sessions_view("e-1", [], now=_NOW),  # empty sessions-list back
+        render.session_stop_confirm("e-1", "claude"),  # session stop-confirm cancel
+        render.session_clear_confirm("e-1", "claude"),  # session clear-confirm cancel
+        render.sync_restart_dialog("e-1", [RestartDeltaField.services]),  # sync-restart back
+        render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()])),  # sync-result back
+        render.capacity_view(
+            CapacityView(
+                node="srvk8s4",
+                allocatable_memory="60Gi",
+                running_total_memory="56Gi",
+                available_memory="4Gi",
+                environments=[],
+            )
+        ),  # capacity back
     ]
-    for msg in bare_back_views:
-        assert "«" in _flat_text(msg)
-        assert "« Back" not in _flat_text(msg)
+    for msg in back_label_views:
+        labels = _flat_text(msg)
+        assert "« Back" in labels, labels  # the back/cancel control reads the word
+        # no env-flow back control renders a bare « without the word (clean-break, no mix)
+        assert "«" not in labels, labels
+
+
+def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
+    # Only the label changed: every back/cancel control's callback navigation TARGET is the same
+    # as before the relabel (the env-detail back → the env list, the confirm cancels → their
+    # parent view). Pairs the rendered « Back label with the callback_data it must still carry.
+    cases = [
+        (render.env_detail(ready_env("e-1")), cb(render.CB_MENU, "ls")),  # → env list
+        (render.repo_picker([repo_item("a/b")], title="t"), cb(render.CB_MENU, "help")),
+        (render.repo_picker([], title="t"), cb(render.CB_MENU, "help")),
+        (render.repo_create_confirm("a/b", 0), render.CB_REPO_BACK),  # → matches list
+        (render.delete_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.reset_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.sessions_view("e-1", [make_session("claude")], now=_NOW), cb(render.CB_ENV, "e-1")),
+        (render.session_stop_confirm("e-1", "claude"), cb(render.CB_SESSIONS, "e-1")),
+        (render.session_clear_confirm("e-1", "claude"), cb(render.CB_SESSIONS, "e-1")),
+        (render.sync_restart_dialog("e-1", [RestartDeltaField.services]), cb(render.CB_ENV, "e-1")),
+        (
+            render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()])),
+            cb(render.CB_ENV, "e-1"),
+        ),
+    ]
+    for msg, target in cases:
+        back = next(b for row in msg.buttons for b in row if b.text == "« Back")
+        assert back.callback_data == target, (back.callback_data, target)
 
 
 def test_action_button_labels_are_plain_text() -> None:  # BT-06
@@ -1073,7 +1212,7 @@ def test_running_detail_offers_sync() -> None:  # TS-01-01 / BT-01
     assert cb(render.CB_SESSIONS, env.env_id) in data
     assert cb(render.CB_STOP, env.env_id) in data
     assert cb(render.CB_DELETE, env.env_id) in data
-    assert cb(render.CB_MENU, "ls") in data  # « back to the env list
+    assert cb(render.CB_MENU, "ls") in data  # « Back to the env list
 
 
 def test_not_running_detail_omits_sync() -> None:  # TS-01-02 / BT-01

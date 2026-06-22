@@ -127,7 +127,7 @@ _STATUS_WORD = {
     EnvStatus.error: "Error",
 }
 
-_BACK = button("«", cb(CB_MENU, "ls"))
+_BACK = button("« Back", cb(CB_MENU, "ls"))
 
 
 def _status_emoji(status: EnvStatus) -> str:
@@ -167,10 +167,10 @@ def repo_picker(repos: list[RepoItem], *, title: str) -> RenderedMessage:
     if not repos:
         return RenderedMessage(
             f"{title}\n\nNo matches — type a repo name to search.",
-            [[button("«", cb(CB_MENU, "help"))]],
+            [[button("« Back", cb(CB_MENU, "help"))]],
         )
     rows = [[button(esc(r.repo), cb(CB_REPO, str(i)))] for i, r in enumerate(repos)]
-    rows.append([button("«", cb(CB_MENU, "help"))])
+    rows.append([button("« Back", cb(CB_MENU, "help"))])
     return RenderedMessage(f"{title}\n\nTap a repo, or type a name to search:", rows)
 
 
@@ -181,7 +181,7 @@ def repo_create_confirm(repo: str, index: int) -> RenderedMessage:
     repo-pick buttons are). Minimal copy — creating an env is not destructive."""
     text = f"Create an environment for <b>{esc(repo)}</b>?"
     buttons = [
-        [button("Yes, create", cb(CB_REPO_OK, str(index))), button("«", cb(CB_REPO_BACK))]
+        [button("Yes, create", cb(CB_REPO_OK, str(index))), button("« Back", cb(CB_REPO_BACK))]
     ]
     return RenderedMessage(text, buttons)
 
@@ -370,7 +370,7 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
     if env.status == EnvStatus.running:
         # Exactly three rows (BT-02): nav (tunnel control + Sessions), destructive (Stop +
-        # Delete), then Sync sharing the bottom row with the « back control.
+        # Delete), then Sync sharing the bottom row with the back control.
         return [
             [_tunnel_control(env), button("Sessions", cb(CB_SESSIONS, eid))],
             [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
@@ -451,7 +451,7 @@ def delete_confirm(env_id: str) -> RenderedMessage:
         "The shared home is kept."
     )
     buttons = [
-        [button("Yes, delete", cb(CB_DELETE_OK, env_id)), button("«", cb(CB_ENV, env_id))]
+        [button("Yes, delete", cb(CB_DELETE_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]
     ]
     return RenderedMessage(text, buttons)
 
@@ -461,14 +461,16 @@ def reset_confirm(env_id: str) -> RenderedMessage:
     it from the on-disk manifest (reusing the same env-id), then brings the env back up — both
     consequences are stated so the operator is not surprised. No shared-home line: reset never
     touches the shared home, so naming it would only add noise. The cancel mirrors the other
-    confirm dialogs (``«`` → back to the env detail), not the list-bound shared ``_BACK``."""
+    confirm dialogs, routing back to the env detail (``cb(CB_ENV, env_id)``) rather than the env
+    list like the shared ``_BACK`` (``cb(CB_MENU, "ls")``): they share the ``« Back`` label and
+    differ only in target."""
     text = (
         f"Reset <b>{esc(env_id)}</b>?\n"
         "This wipes <code>/work</code> and rebuilds it from the manifest — any uncommitted "
         "changes are lost. The env then starts back up."
     )
     buttons = [
-        [button("Yes, reset", cb(CB_RESET_OK, env_id)), button("«", cb(CB_ENV, env_id))]
+        [button("Yes, reset", cb(CB_RESET_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]
     ]
     return RenderedMessage(text, buttons)
 
@@ -600,7 +602,7 @@ def session_stop_confirm(env_id: str, name: str) -> RenderedMessage:
     buttons = [
         [
             button("Yes, stop", cb2(CB_SESSION_STOP_OK, env_id, name)),
-            button("«", cb(CB_SESSIONS, env_id)),
+            button("« Back", cb(CB_SESSIONS, env_id)),
         ]
     ]
     return RenderedMessage(text, buttons)
@@ -614,7 +616,7 @@ def session_clear_confirm(env_id: str, name: str) -> RenderedMessage:
     buttons = [
         [
             button("Yes, clear", cb2(CB_SESSION_CLEAR_OK, env_id, name)),
-            button("«", cb(CB_SESSIONS, env_id)),
+            button("« Back", cb(CB_SESSIONS, env_id)),
         ]
     ]
     return RenderedMessage(text, buttons)
@@ -662,7 +664,7 @@ def sync_restart_dialog(env_id: str, restart_needed: list) -> RenderedMessage:
     buttons = [
         [button("Sync + restart", cb(CB_SYNC_RESTART, env_id))],
         [button("Sync only (no restart)", cb(CB_SYNC_ONLY, env_id))],
-        [button("«", cb(CB_ENV, env_id))],
+        [button("« Back", cb(CB_ENV, env_id))],
     ]
     return RenderedMessage(text, buttons)
 
@@ -707,21 +709,21 @@ def sync_result_view(env_id: str, result: SyncResult) -> RenderedMessage:
     """The in-place sync-result sub-view (BT-04, BT-06). One line per repo outcome (pulled /
     cloned / up-to-date / skipped, with the skip reason for each ``skipped`` repo) and, when
     ``restart_needed`` is non-empty (a partial-sync), a 'left unapplied — needs restart: …'
-    line listing the humanized field classes. Carries a ``« → cb(CB_ENV, env_id)`` back
+    line listing the humanized field classes. Carries a ``« Back → cb(CB_ENV, env_id)`` back
     control — edited in place off the detail message, mirroring ``sessions_view``."""
     lines = [f"<b>Synced</b> {esc(env_id)}", *_repo_outcome_lines(result)]
     if result.restart_needed:
         lines.append(
             f"Left unapplied — needs restart: {esc(_humanize_deltas(result.restart_needed))}"
         )
-    return RenderedMessage("\n".join(lines), [[button("«", cb(CB_ENV, env_id))]])
+    return RenderedMessage("\n".join(lines), [[button("« Back", cb(CB_ENV, env_id))]])
 
 
 def sync_outcomes_report(env_id: str, result: SyncResult) -> RenderedMessage:
     """The button-less per-repo outcomes report posted as a fresh follow-up message AFTER a
     sync-with-restart re-renders the env detail in place (BT-05). It reuses
     :func:`_repo_outcome_lines` so the operator sees the SAME per-repo lines a partial-sync
-    already produces. No navigation control: a ``«`` → ``CB_ENV`` control would route to the
+    already produces. No navigation control: a ``« Back`` → ``CB_ENV`` control would route to the
     env-detail handler and re-track this report's message, orphaning the tracked detail
     message; the report is a pure, button-less view to avoid that divergence."""
     lines = [f"<b>Synced</b> {esc(env_id)}", *_repo_outcome_lines(result)]
@@ -743,7 +745,7 @@ def capacity_view(cap: CapacityView) -> RenderedMessage:
         parts.append("Environments:")
         for e in cap.environments:
             parts.append(f"• {esc(e.env_id)} — {esc(e.status.value)} — {esc(e.memory_limit)}")
-    return RenderedMessage("\n".join(parts), [[button("«", cb(CB_MENU, "help"))]])
+    return RenderedMessage("\n".join(parts), [[button("« Back", cb(CB_MENU, "help"))]])
 
 
 # --- synchronous refusals (R6) ----------------------------------------------------------

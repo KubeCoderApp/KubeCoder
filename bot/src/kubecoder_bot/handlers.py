@@ -390,7 +390,7 @@ async def _delete(
         deleted = render.deleted(env_id)
         rendered = render.RenderedMessage(
             deleted.text,
-            [[render.button("«", render.cb(render.CB_MENU, "ls"))]],
+            [[render.button("« Back", render.cb(render.CB_MENU, "ls"))]],
         )
         await send_or_edit(context.bot, chat_id, rendered, message_id)
         return
