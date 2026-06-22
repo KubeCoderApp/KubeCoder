@@ -744,7 +744,10 @@ def _sample_worker_status(*, setup: SetupStatus | None = None) -> WorkerStatus:
         env_id="pvginkel-designassistant-a3efb1",
         phase="ready",
         claude_code=ClaudeCodeStatus(enabled=True, session_state="running"),
-        code_tunnel=TunnelStatus(state=TunnelState.active, url="https://vscode.dev/tunnel/x"),
+        code_tunnel=TunnelStatus(
+            state=TunnelState.active,
+            url="vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace",
+        ),
         setup=setup,
     )
 

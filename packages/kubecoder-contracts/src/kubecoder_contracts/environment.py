@@ -78,6 +78,8 @@ class CodeTunnelCapability(CamelModel):
     enabled: bool
     auto_start: bool = False
     state: str = "inactive"  # inactive | starting | login_required | active
+    # vscode://vscode-remote/tunnel+<name>/<path> deep link that opens the project
+    # in the operator's local VS Code (D088)
     url: str | None = None
 
 
