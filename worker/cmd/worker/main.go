@@ -3,13 +3,15 @@
 // (surface ③) plus the unauthenticated localhost sub-path (127.0.0.1:44556), and holds the
 // pod open until SIGTERM/SIGINT.
 //
-// It also offers three CLI modes: a `reconnect` / `start-session` subcommand (argv[1]) runs the
-// matching sessioncli mode and exits its code; a `cexec <container> <cmd…>` subcommand execs into
-// a sibling container in the same pod (the cexec package) and exits the remote code; no/unknown
-// subcommand runs the serve path. The cexec mode is ALSO reached via the slice-017 `cexec` symlink
-// (when basename(argv[0]) is `cexec`), with the container as the first arg after argv[0]. These
-// subcommands are the operator-invocable connect/exec entrypoints (e.g. from the operator's own
-// .vscode/tasks.json); the worker itself writes no tasks file.
+// It also offers four CLI modes: a `reconnect` / `start-session` subcommand (argv[1]) runs the
+// matching sessioncli mode and exits its code; an `attach <name>` subcommand attaches the current
+// process to the exactly-named live tmux session (waiting for it to appear, never creating it —
+// the non-interactive entrypoint the VS Code session-restore extension's terminals run) and exits
+// its code; a `cexec <container> <cmd…>` subcommand execs into a sibling container in the same pod
+// (the cexec package) and exits the remote code; no/unknown subcommand runs the serve path. The
+// cexec mode is ALSO reached via the slice-017 `cexec` symlink (when basename(argv[0]) is
+// `cexec`), with the container as the first arg after argv[0]. These subcommands are the
+// operator-/extension-invocable connect/exec entrypoints; the worker itself writes no tasks file.
 package main
 
 import (
@@ -51,16 +53,17 @@ const (
 	modeServe mode = iota
 	modeReconnect
 	modeStartSession
+	modeAttach
 	modeCExec
 )
 
-// dispatch classifies argv into a mode and, for cexec mode, the exact post-classification cexec
-// args. The symlink form (basename of argv[0] is `cexec`) is checked FIRST: it dispatches to cexec
-// mode with the container as the first arg after argv[0] (args[1:]). Otherwise the `reconnect` /
-// `start-session` / `cexec` subcommands (keyed on args[1]) are the connect/exec-CLI modes — the
-// `worker cexec …` form's cexec args start after the `cexec` token (args[2:]); anything else (no
-// subcommand or an unknown one) is the serve path. Pure (including the arg offset) so it is
-// unit-tested directly; main() acts on its result.
+// dispatch classifies argv into a mode and, for the arg-bearing modes (cexec / attach), the exact
+// post-classification args. The symlink form (basename of argv[0] is `cexec`) is checked FIRST: it
+// dispatches to cexec mode with the container as the first arg after argv[0] (args[1:]). Otherwise
+// the `reconnect` / `start-session` / `attach` / `cexec` subcommands (keyed on args[1]) are the
+// connect/exec-CLI modes — the `worker cexec …` and `worker attach …` forms' args start after the
+// subcommand token (args[2:]); anything else (no subcommand or an unknown one) is the serve path.
+// Pure (including the arg offset) so it is unit-tested directly; main() acts on its result.
 func dispatch(args []string) (mode, []string) {
 	if len(args) > 0 && filepath.Base(args[0]) == "cexec" {
 		return modeCExec, args[1:]
@@ -73,6 +76,8 @@ func dispatch(args []string) (mode, []string) {
 		return modeReconnect, nil
 	case "start-session":
 		return modeStartSession, nil
+	case "attach":
+		return modeAttach, args[2:]
 	case "cexec":
 		return modeCExec, args[2:]
 	default:
@@ -89,6 +94,8 @@ func main() {
 		os.Exit(sessioncli.Reconnect(sessioncli.NewDeps()))
 	case modeStartSession:
 		os.Exit(sessioncli.StartSession(sessioncli.NewDeps()))
+	case modeAttach:
+		os.Exit(sessioncli.Attach(sessioncli.NewAttachDeps(), cargs))
 	case modeCExec:
 		os.Exit(cexec.Run(cexec.NewDeps(), cargs))
 	default:

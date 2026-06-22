@@ -62,6 +62,27 @@ times over.
   state machine runs under `-race`.
 - See `docs/testing.md` for fixtures, patterns, and infrastructure.
 
+## Packaging the VS Code session-restore extension (slice 034)
+
+The worker Go-embeds the packaged VS Code session-restore extension and installs it into the
+per-pod VS Code server via `code tunnel --install-extension`. The `.vsix` is a **build-time
+artifact**, produced by `scripts/package-extension.sh` and dropped at the **embed path**
+`internal/vscodeext/embed/extension.vsix` (gitignored; a committed `embed/.gitkeep` sentinel keeps
+the `//go:embed` directive matching on a fresh checkout). **This script is the single source CI
+invokes**, and it **must run before `go build` / `go test`** so a real vsix is embedded — a
+sentinel-only build still compiles but omits the extension (a loud `slog.Warn`).
+
+```bash
+# From worker/ (the script resolves paths from its own location, so any cwd works):
+scripts/package-extension.sh                  # no arg → packages the committed 0.0.1
+scripts/package-extension.sh 0.0.${BUILD_NUMBER}   # CI → packages at the build-numbered version
+```
+
+No arg packages the committed `0.0.1` and leaves `package.json` clean; CI passes
+`0.0.${BUILD_NUMBER}` (the version-only `--no-update-package-json` / `--no-git-tag-version` flags
+are applied only on that branch). The generated `extension.vsix` is gitignored and must never be
+committed.
+
 ## Code quality
 
 Before committing, run all of these from `worker/` and ensure they are clean:

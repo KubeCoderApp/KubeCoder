@@ -1,6 +1,7 @@
 package capability
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/pvginkel/KubeCoder/worker/internal/vscodeext"
 )
 
 // activeBanner is the real `code tunnel` v1.125.1 banner line that signals the tunnel is up
@@ -242,4 +244,126 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// --- TS-03: code tunnel argv — the pure tunnelArgs builder (--install-extension) ---
+
+// argvContainsFlag reports whether argv contains `--install-extension <value>` as adjacent
+// elements.
+func argvContainsFlag(argv []string, value string) bool {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "--install-extension" && argv[i+1] == value {
+			return true
+		}
+	}
+	return false
+}
+
+// TS-03-01: with ok=true (a real vsix materialised to vsixPath) the argv includes
+// `--install-extension <vsixPath>` right after `--accept-server-license-terms`, AND the
+// materialised bytes are present at that path. This is the LOCKED real-path assertion, driven via
+// the pure builder (the fake spawner's func(name, env) signature never receives the argv).
+func TestTunnelArgsInstallsExtensionWhenPresent(t *testing.T) {
+	// Materialise a non-empty vsix to a test-owned path and pass that exact path into the builder,
+	// modelling what osSpawn does with vscodeext.VsixPath after Start() materialised it.
+	vsixPath := filepath.Join(t.TempDir(), "extension.vsix")
+	want := []byte("PK\x03\x04 fake vsix payload")
+	if err := os.WriteFile(vsixPath, want, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	argv := tunnelArgs("ns-proj-abc123", vsixPath, true)
+
+	wantPrefix := []string{"tunnel", "--name", "ns-proj-abc123", "--accept-server-license-terms"}
+	for i, w := range wantPrefix {
+		if i >= len(argv) || argv[i] != w {
+			t.Fatalf("argv = %v, want prefix %v", argv, wantPrefix)
+		}
+	}
+	if !argvContainsFlag(argv, vsixPath) {
+		t.Fatalf("argv = %v, want --install-extension %s", argv, vsixPath)
+	}
+	// The flag follows the license-terms flag (the install rides the existing argv tail).
+	if argv[len(wantPrefix)] != "--install-extension" || argv[len(wantPrefix)+1] != vsixPath {
+		t.Fatalf("argv = %v, want --install-extension %s after %q", argv, vsixPath, wantPrefix[len(wantPrefix)-1])
+	}
+	// The materialised bytes are present at the path the argv references.
+	if got := readFile(t, vsixPath); got != string(want) {
+		t.Fatalf("vsix bytes at %s = %q, want %q", vsixPath, got, want)
+	}
+}
+
+// TS-03-02: with ok=false (sentinel-only, no real vsix) the REQUIRED behavioural assertion is
+// that the argv OMITS `--install-extension` and the rest of the argv is unchanged.
+func TestTunnelArgsOmitsExtensionWhenAbsent(t *testing.T) {
+	argv := tunnelArgs("ns-proj-abc123", vscodeext.VsixPath, false)
+
+	want := []string{"tunnel", "--name", "ns-proj-abc123", "--accept-server-license-terms"}
+	if len(argv) != len(want) {
+		t.Fatalf("argv = %v, want exactly %v (no --install-extension)", argv, want)
+	}
+	for i := range want {
+		if argv[i] != want[i] {
+			t.Fatalf("argv = %v, want %v", argv, want)
+		}
+	}
+	for _, a := range argv {
+		if a == "--install-extension" {
+			t.Fatalf("argv = %v must omit --install-extension when no vsix is embedded", argv)
+		}
+	}
+}
+
+// TS-03-03: a materialise WRITE FAILURE must gate the argv to the absent branch — Start() stores
+// the write result in t.vsixReady (NOT the compile-time embed presence), so a (false, err) from
+// the materialise seam leaves vsixReady=false and the argv osSpawn would build OMITS
+// --install-extension (the file was never written; the flag must not point at a missing path).
+func TestStartWriteFailureOmitsInstallExtension(t *testing.T) {
+	prev := materialize
+	t.Cleanup(func() { materialize = prev })
+	materialize = func() (bool, error) { return false, errors.New("read-only target") }
+
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, TunnelName: "ns-proj-abc123"})
+	tunnel := NewCodeTunnel(cfg)
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		return &fakeProc{alive: true, stdout: blockingStdout(t)}, nil
+	}
+
+	tunnel.Start()
+
+	if tunnel.vsixReady {
+		t.Fatalf("vsixReady = true after a materialise write failure, want false")
+	}
+	argv := tunnelArgs("ns-proj-abc123", vscodeext.VsixPath, tunnel.vsixReady)
+	for _, a := range argv {
+		if a == "--install-extension" {
+			t.Fatalf("argv = %v must omit --install-extension when the vsix write failed", argv)
+		}
+	}
+}
+
+// A successful materialise WRITE gates the argv to the present branch: vsixReady=true → the argv
+// osSpawn builds includes --install-extension <VsixPath>.
+func TestStartWriteSuccessIncludesInstallExtension(t *testing.T) {
+	prev := materialize
+	t.Cleanup(func() { materialize = prev })
+	materialize = func() (bool, error) { return true, nil }
+
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, TunnelName: "ns-proj-abc123"})
+	tunnel := NewCodeTunnel(cfg)
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		return &fakeProc{alive: true, stdout: blockingStdout(t)}, nil
+	}
+
+	tunnel.Start()
+
+	if !tunnel.vsixReady {
+		t.Fatalf("vsixReady = false after a successful materialise write, want true")
+	}
+	argv := tunnelArgs("ns-proj-abc123", vscodeext.VsixPath, tunnel.vsixReady)
+	if !argvContainsFlag(argv, vscodeext.VsixPath) {
+		t.Fatalf("argv = %v, want --install-extension %s after a successful write", argv, vscodeext.VsixPath)
+	}
 }

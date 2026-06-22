@@ -1,0 +1,4 @@
+# The packaged VS Code session-restore extension (slice 034) is a build-time artifact produced
+# by scripts/package-extension.sh and embedded via //go:embed. It must NOT be committed; the
+# committed embed/.gitkeep sentinel keeps the embed directive matching on a fresh checkout.
+internal/vscodeext/embed/*.vsix
