@@ -6,10 +6,11 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from kubecoder_contracts import Manifest, RepoItem
+from kubecoder_contracts import Manifest, ProblemType, RepoItem, TunnelState, TunnelStatus
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
+from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 
@@ -466,3 +467,188 @@ def test_sync_full_sync_restarts_the_pod(
     # the stop->start ran inline (InlineExecutor): the pod was deleted then recreated.
     assert ("pod", "pvginkel-da-abc") in core.deleted
     assert "pvginkel-da-abc" in core.pods_named
+
+
+# --- slice 027: tunnel/open redirect + surfaced-url https rewrite (D089) ----------------
+
+ENV_ID = "pvginkel-da-abc"
+RAW_VSCODE_URL = "vscode://vscode-remote/tunnel+abc/work"
+HTTPS_LINK = f"https://kubecoder.home/environments/{ENV_ID}/tunnel/open"
+
+
+def _tunnel_ctx(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> tuple[TestClient, ControllerContext]:
+    # A running env so the (overridden) tunnel service has a real env to act on, plus a client that
+    # does NOT auto-follow redirects so the 307 Location can be asserted.
+    write_env(
+        metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    return TestClient(create_app(context), follow_redirects=False), context
+
+
+def _stub_status(result: TunnelStatus | Exception) -> Any:
+    async def _status(_env_id: str) -> TunnelStatus:
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return _status
+
+
+def _active_status() -> TunnelStatus:
+    return TunnelStatus(state=TunnelState.active, url=RAW_VSCODE_URL)
+
+
+def test_tunnel_open_redirects_307_to_raw_vscode_no_auth(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-01: an active tunnel → 307 whose Location is EXACTLY the raw vscode:// value, with NO
+    # Authorization header (the route is unauthenticated, CT-01 + CT-03 no-auth half).
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(_active_status())
+    resp = client.get(f"/environments/{ENV_ID}/tunnel/open")
+    assert resp.status_code == 307
+    assert resp.headers["location"] == RAW_VSCODE_URL
+
+
+def _assert_bare_404(resp: Any) -> None:
+    # The no-leak property (D2): a collapsed 404 is byte-identical, empty-bodied, NOT problem+json.
+    assert resp.status_code == 404
+    assert resp.content == b""
+    assert not resp.headers.get("content-type", "").startswith("application/problem+json")
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    assert not (isinstance(body, dict) and "type" in body)
+
+
+def test_tunnel_open_404_when_no_url(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-02: status returns but url is None (inactive / login_required) → bare 404, no body.
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(
+        TunnelStatus(state=TunnelState.inactive, url=None)
+    )
+    _assert_bare_404(client.get(f"/environments/{ENV_ID}/tunnel/open"))
+
+
+def test_tunnel_open_404_when_unknown_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-03: an unknown env → TunnelService.status raises 404 → collapsed to a bare 404,
+    # byte-identical to the other collapsed outcomes.
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(
+        ProblemException(404, ProblemType.not_found, "environment 'ghost' not found")
+    )
+    _assert_bare_404(client.get(f"/environments/{ENV_ID}/tunnel/open"))
+
+
+def test_tunnel_open_404_when_stopped_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-04: a not-running env → 409 from the service → collapsed to a bare 404 on THIS route.
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(
+        ProblemException(409, ProblemType.conflict, "environment is not running")
+    )
+    _assert_bare_404(client.get(f"/environments/{ENV_ID}/tunnel/open"))
+
+
+def test_tunnel_open_404_when_worker_unreachable_502(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-05: an unreachable worker → 502 from the service → collapsed to a bare 404.
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(
+        ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
+    )
+    _assert_bare_404(client.get(f"/environments/{ENV_ID}/tunnel/open"))
+
+
+def test_tunnel_open_redirects_307_even_with_invalid_token(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-06: an invalid bearer token still 307-redirects — the route ignores the header, proving
+    # it is unauthenticated (CT-03 invalid-token half).
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(_active_status())
+    resp = client.get(
+        f"/environments/{ENV_ID}/tunnel/open",
+        headers={"Authorization": "Bearer not-the-real-token"},
+    )
+    assert resp.status_code == 307
+    assert resp.headers["location"] == RAW_VSCODE_URL
+
+
+def test_tunnel_get_surfaces_https_link(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-01: GET .../tunnel rewrites the surfaced url to the https link, preserving state.
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(_active_status())
+    resp = client.get(f"/environments/{ENV_ID}/tunnel", headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["url"] == HTTPS_LINK
+    assert body["state"] == "active"
+
+
+def test_tunnel_get_keeps_null_url_when_inactive(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-02: GET .../tunnel leaves url null when there is no raw url (no link minted).
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(
+        TunnelStatus(state=TunnelState.inactive, url=None)
+    )
+    resp = client.get(f"/environments/{ENV_ID}/tunnel", headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json()["url"] is None
+
+
+def test_tunnel_post_start_surfaces_https_link(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-03: POST .../tunnel (start) rewrites the surfaced url to the https link too (D3 item).
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+
+    async def _start(_env_id: str) -> TunnelStatus:
+        return _active_status()
+
+    context.tunnel_service.start = _start
+    resp = client.post(f"/environments/{ENV_ID}/tunnel", headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json()["url"] == HTTPS_LINK
+
+
+def test_tunnel_token_route_still_401_without_token(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-04: the token-protected GET .../tunnel is still rejected without a valid token — the
+    # contrast to the unauthenticated /tunnel/open route (CT-03 contrast half).
+    client, _ = _tunnel_ctx(config, settings, metadata_store)
+    assert client.get(f"/environments/{ENV_ID}/tunnel").status_code == 401
+
+
+def test_tunnel_open_location_is_raw_while_surfaced_url_is_https(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-05: for the SAME env, the redirect Location is the raw vscode:// while the surfaced GET
+    # url is the https link — they are deliberately different (no loop, CT-05).
+    client, context = _tunnel_ctx(config, settings, metadata_store)
+    context.tunnel_service.status = _stub_status(_active_status())
+
+    redirect = client.get(f"/environments/{ENV_ID}/tunnel/open")
+    surfaced = client.get(f"/environments/{ENV_ID}/tunnel", headers=AUTH)
+
+    assert redirect.status_code == 307
+    assert redirect.headers["location"].startswith("vscode://")
+    assert redirect.headers["location"] == RAW_VSCODE_URL
+    assert surfaced.json()["url"] == HTTPS_LINK
+    assert redirect.headers["location"] != surfaced.json()["url"]

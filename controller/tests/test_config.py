@@ -99,3 +99,49 @@ def test_kube_access_rejects_unknown_key() -> None:
     data["kubeAccess"] = {"devWrite": True, "bogus": 1}
     with pytest.raises(ValidationError):
         ControllerConfig.model_validate(data)
+
+
+# --- slice 027: externalBaseUrl + the tunnel-open link builder (D089) -------------------
+
+
+def test_external_base_url_parses_and_builds_link() -> None:
+    # TS-04-01: externalBaseUrl decodes from the camelCase key and the builder yields the https
+    # link the controller surfaces (which 307-redirects to the worker's raw vscode:// deep link).
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.external_base_url == "https://kubecoder.home"
+    assert (
+        config.tunnel_open_url("env-x")
+        == "https://kubecoder.home/environments/env-x/tunnel/open"
+    )
+
+
+def test_external_base_url_trailing_slash_safe() -> None:
+    # TS-04-02: a trailing slash on externalBaseUrl never produces a // before /environments/.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["externalBaseUrl"] = "https://kubecoder.home/"
+    config = ControllerConfig.model_validate(data)
+    assert (
+        config.tunnel_open_url("env-x")
+        == "https://kubecoder.home/environments/env-x/tunnel/open"
+    )
+
+
+def test_external_base_url_is_required_refuses_start(tmp_path: Path) -> None:
+    # TS-04-03: externalBaseUrl has NO default — removing it refuses startup (distinct from
+    # kubeAccess, which defaults). The missing required field surfaces as a ConfigError.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    del data["externalBaseUrl"]
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+    # And the underlying model rejection is a ValidationError (required, not defaulted).
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+
+
+def test_external_base_url_scheme_less_refuses_start(tmp_path: Path) -> None:
+    # A scheme-less / host-less externalBaseUrl (e.g. "kubecoder.home") would mint a broken,
+    # non-tappable link, so the validator refuses startup (aligned with D5's intent).
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["externalBaseUrl"] = "kubecoder.home"
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))

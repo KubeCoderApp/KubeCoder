@@ -12,11 +12,13 @@ loop via ``anyio.to_thread`` (the controller is otherwise async FastAPI + uvicor
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import anyio.to_thread
 from fastapi import Depends, FastAPI, Query, Response
+from fastapi.responses import RedirectResponse
 
 from kubecoder_contracts import (
     CapacityView,
@@ -45,6 +47,8 @@ from .repos import GithubUnavailable
 # safe-sync without a 422 — FastAPI treats a single Pydantic body param as required unless it
 # carries a default *value* (B008 forbids constructing it inline in the signature).
 _DEFAULT_SYNC_REQUEST = SyncRequest()
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(context: ControllerContext) -> FastAPI:
@@ -152,20 +156,52 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     # --- code-tunnel (per-env proxy to the worker) -------------------------------------
 
+    def _surface_tunnel_url(env_id: str, status: TunnelStatus) -> TunnelStatus:
+        # Rewrite the surfaced url to the https redirect link (D089) when the worker reports a raw
+        # vscode:// deep link; leave it null when there is no raw url. model_copy preserves
+        # state/verification_uri/user_code/expires_at. The service stays RAW (no-loop, D4) — the
+        # rewrite lives only here at the route layer.
+        if status.url:
+            return status.model_copy(update={"url": context.config.tunnel_open_url(env_id)})
+        return status
+
     @app.post(
         "/environments/{env_id}/tunnel", response_model=TunnelStatus, dependencies=auth
     )
     async def start_tunnel(env_id: str) -> TunnelStatus:
-        return await context.tunnel_service.start(env_id)
+        return _surface_tunnel_url(env_id, await context.tunnel_service.start(env_id))
 
     @app.get("/environments/{env_id}/tunnel", response_model=TunnelStatus, dependencies=auth)
     async def tunnel_status(env_id: str) -> TunnelStatus:
-        return await context.tunnel_service.status(env_id)
+        return _surface_tunnel_url(env_id, await context.tunnel_service.status(env_id))
 
     @app.delete("/environments/{env_id}/tunnel", status_code=204, dependencies=auth)
     async def stop_tunnel(env_id: str) -> Response:
         await context.tunnel_service.stop(env_id)
         return Response(status_code=204)
+
+    @app.get("/environments/{env_id}/tunnel/open")
+    async def tunnel_open(env_id: str) -> Response:
+        # UNAUTHENTICATED (joins /healthz, /readyz — no dependencies=auth): a tappable https link
+        # that 307-redirects to the worker's RAW vscode:// deep link (D089). The live path stays
+        # RAW (no-loop, D4) — TunnelService.status returns the vscode:// value, so the redirect
+        # target is the deep link, never this route. Every non-redirect outcome collapses to a
+        # BARE 404 with no body so an unauthenticated caller can't tell unknown / stopped /
+        # unreachable / tunnel-less apart (D2 no-leak). Catch ProblemException SPECIFICALLY — a
+        # genuine bug still surfaces as 500; never raise ProblemException here (its handler would
+        # emit a problem+json body, leaking the controller's error vocabulary).
+        try:
+            status = await context.tunnel_service.status(env_id)
+        except ProblemException:
+            # Debug-only (PUBLIC unauthenticated endpoint — scanners will hit it; keep it off
+            # info/warning to avoid log spam). Distinguishes a dead-link tap from a broken route
+            # without echoing the raw vscode:// value.
+            logger.debug("tunnel/open: no active tunnel for env %s", env_id)
+            return Response(status_code=404)
+        if not status.url:
+            logger.debug("tunnel/open: no active tunnel for env %s", env_id)
+            return Response(status_code=404)
+        return RedirectResponse(url=status.url, status_code=307)
 
     # --- sessions (per-env proxy to the worker) ----------------------------------------
 

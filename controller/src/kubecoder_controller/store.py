@@ -162,7 +162,10 @@ class EnvironmentBuilder:
                 enabled="code-tunnel" in caps,
                 auto_start=auto_start,
                 state=ws.tunnel_state or "inactive",
-                url=ws.tunnel_url,
+                # Surface the https link the controller 307-redirects to the raw vscode:// deep
+                # link (D089); the raw ``ws.tunnel_url`` is consumed only as the presence signal.
+                # This seam also covers surface-② events (they serialize the full Environment).
+                url=self._config.tunnel_open_url(meta.env_id) if ws.tunnel_url else None,
             ),
             github=GithubCapability(level=github_level),
         )

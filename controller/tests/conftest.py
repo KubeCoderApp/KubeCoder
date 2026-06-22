@@ -31,6 +31,7 @@ from kubecoder_controller.watch import WatchLoop
 
 SAMPLE_CONFIG: dict[str, Any] = {
     "defaultProfile": "claude-dev",
+    "externalBaseUrl": "https://kubecoder.home",
     "profiles": {
         "claude-dev": {
             "mainContainer": {

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
 from kubecoder_contracts import GithubLevel, PortType
@@ -185,6 +185,12 @@ class ControllerConfig(ConfigModel):
     """The parsed controller config file."""
 
     default_profile: str
+    # The external origin the operator's browser reaches the controller at (authoring key
+    # externalBaseUrl), e.g. https://kubecoder.home. The surfaced tunnel `url` is an https link
+    # under this origin that 307-redirects to the worker's raw vscode:// deep link (D089). The
+    # chart delivers it at deploy (coupled config+chart, D085 shape); REQUIRED, no default, so a
+    # missing key refuses startup rather than minting a broken link.
+    external_base_url: str
     profiles: dict[str, ProfileConfig]
     services: dict[str, ServiceConfig] = Field(default_factory=dict)
     secret_catalog: list[str] = Field(default_factory=list)  # catalog key names (ESO)
@@ -199,6 +205,25 @@ class ControllerConfig(ConfigModel):
     # field is mandatory (extra=forbid would otherwise reject the delivered key).
     kube_access: KubeAccessConfig = Field(default_factory=KubeAccessConfig)
 
+    @field_validator("external_base_url")
+    @classmethod
+    def _validate_external_base_url(cls, value: str) -> str:
+        # Permissive on purpose (D5/D089): accept http or https, allow a port and a path, but
+        # refuse an empty/scheme-less/host-less value so a malformed chart value (e.g.
+        # "kubecoder.home") refuses startup rather than silently minting a broken, non-tappable
+        # link. Do NOT mutate the value here — tunnel_open_url already rstrips at use.
+        candidate = value.strip()
+        for scheme in ("http://", "https://"):
+            if candidate.startswith(scheme):
+                host = candidate[len(scheme) :].split("/", 1)[0]
+                if host:
+                    return value
+                break
+        raise ValueError(
+            "externalBaseUrl must be an http(s) origin with a host (e.g. https://kubecoder.home);"
+            f" got {value!r}"
+        )
+
     def profile(self, name: str | None) -> ProfileConfig:
         """Resolve a profile by name, falling back to the default. Raises KeyError for an
         unknown explicit name (the manifest validator turns this into validation-error)."""
@@ -210,6 +235,15 @@ class ControllerConfig(ConfigModel):
             if entry.namespace == namespace:
                 return entry
         return None
+
+    def tunnel_open_url(self, env_id: str) -> str:
+        """The single source-of-truth https link the controller surfaces for the tunnel (D089):
+        ``<external_base_url>/environments/<env_id>/tunnel/open``. Trailing-slash-safe — the
+        ``rstrip("/")`` guarantees no ``//`` before ``/environments/``. A pure string method (no
+        imports) so both rewrite sites (``app.py`` route layer + ``store.py`` projection) reuse it
+        without an import cycle. The link 307-redirects to the worker's raw vscode:// deep link."""
+        base = self.external_base_url.rstrip("/")
+        return f"{base}/environments/{env_id}/tunnel/open"
 
 
 def container_memory_limit(container: Mapping[str, Any]) -> str | None:

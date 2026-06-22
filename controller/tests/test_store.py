@@ -28,7 +28,7 @@ def test_reconstructs_running_environment(
         manifest=SAMPLE_MANIFEST,
         worker_status={
             "sessionState": "running",
-            "tunnel": {"state": "active", "url": "https://vscode.dev/tunnel/x"},
+            "tunnel": {"state": "active", "url": "vscode://vscode-remote/tunnel+abc/work"},
             "updatedAt": "2026-06-18T10:00:00+00:00",
         },
     )
@@ -55,6 +55,11 @@ def test_reconstructs_running_environment(
     assert env.capabilities.code_tunnel.enabled
     assert env.capabilities.code_tunnel.auto_start
     assert env.capabilities.code_tunnel.state == "active"
+    # slice 027: the surfaced url is the https redirect link, NOT the raw worker vscode:// value.
+    assert (
+        env.capabilities.code_tunnel.url
+        == f"https://kubecoder.home/environments/{env_id}/tunnel/open"
+    )
     assert env.capabilities.github.level == GithubLevel.rw
 
     services = {s.name: s for s in env.services}
@@ -503,3 +508,57 @@ def test_catalog_exposed_port_url_unchanged_by_offload_param(
     env = store.get(env_id)
     minio = next(s for s in env.services if s.name == "minio")
     assert minio.exposed_ports[0].url == f"http://{env_id}.home:9000"
+
+
+# --- slice 027: code_tunnel.url projection is the https redirect link (D089) ------------
+
+
+def test_code_tunnel_url_is_https_link_when_worker_has_raw_url(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-01: an active worker tunnel (raw vscode:// url) projects the https redirect link, NOT
+    # the raw vscode:// value (CT-04 snapshot half + CT-05 projection half — no loop).
+    env_id = "e-tunnel-active"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={
+            "sessionState": "running",
+            "tunnel": {"state": "active", "url": "vscode://vscode-remote/tunnel+abc/work"},
+        },
+    )
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.capabilities.code_tunnel.state == "active"
+    assert (
+        env.capabilities.code_tunnel.url
+        == f"https://kubecoder.home/environments/{env_id}/tunnel/open"
+    )
+    assert not env.capabilities.code_tunnel.url.startswith("vscode://")
+
+
+def test_code_tunnel_url_is_null_when_worker_has_no_url(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-02: no raw tunnel url (and no worker-status file at all) → url stays null; no link is
+    # minted without a raw presence signal (CT-04 null half).
+    inactive_id = "e-tunnel-inactive"
+    write_env(
+        metadata_store,
+        inactive_id,
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={"sessionState": "running", "tunnel": {"state": "inactive"}},
+    )
+    no_status_id = "e-tunnel-no-status"
+    write_env(metadata_store, no_status_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+
+    store, _ = _store(config, settings, metadata_store)
+    inactive = store.get(inactive_id)
+    no_status = store.get(no_status_id)
+    assert inactive is not None and inactive.capabilities.code_tunnel.url is None
+    assert no_status is not None and no_status.capabilities.code_tunnel.url is None
