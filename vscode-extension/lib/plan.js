@@ -1,0 +1,115 @@
+'use strict';
+
+// Pure, vscode-free decision logic for the session-restore extension (slice 034).
+//
+// planRestore() takes plain data — the parsed SessionView array, the open
+// workspace-folder path strings, and the names of terminals already open — and
+// returns the ordered list of panel descriptors to open. It performs no I/O and
+// imports nothing, so it is fully unit-testable under `node --test` with no live
+// VS Code host (the central testability constraint, design Decision 4 / LV-03).
+//
+// A panel descriptor is a plain object (NOT a wire type):
+//   { name: string, cwd: string, command: "worker attach <name>", takeFocus: boolean }
+// takeFocus is true only for index 0 of the ordered result.
+
+// A session is well-formed when it is running and carries a non-empty name + cwd.
+// Malformed entries (missing/empty name or cwd) are dropped one by one (REQ-15),
+// never treated as fatal.
+function isRunning(session) {
+  return session && session.state === 'running';
+}
+
+function isWellFormed(session) {
+  return (
+    typeof session.name === 'string' &&
+    session.name.length > 0 &&
+    typeof session.cwd === 'string' &&
+    session.cwd.length > 0
+  );
+}
+
+// A folder F owns cwd when cwd === F or cwd is nested under F. The boundary
+// compare uses F + "/" so a string prefix that is not a path boundary does NOT
+// match (folder "/work/a" must NOT own cwd "/work/ab"). Verbatim string compare,
+// no normalisation/realpath (mirrors the D082/D087 verbatim-compare discipline).
+// An empty folder string owns nothing — guard it so it cannot scope-in every
+// absolute cwd via cwd.startsWith("/") (or "".startsWith("")).
+function folderOwns(folder, cwd) {
+  return folder.length > 0 && (cwd === folder || cwd.startsWith(folder + '/'));
+}
+
+// Of the folders that own cwd, return the longest-matching one (the owning
+// folder, REQ-06), or null if none own it. Longest match assigns each session to
+// exactly one folder so a session under nested folders opens once.
+function longestOwningFolder(folders, cwd) {
+  let best = null;
+  for (const folder of folders) {
+    if (folderOwns(folder, cwd)) {
+      if (best === null || folder.length > best.length) {
+        best = folder;
+      }
+    }
+  }
+  return best;
+}
+
+// Numeric-aware name compare so `claude` < `claude-2` < `claude-10` (REQ-08),
+// rather than the lexicographic order where `claude-10` would precede `claude-2`.
+function compareNames(a, b) {
+  return a.localeCompare(b, undefined, { numeric: true });
+}
+
+function planRestore(sessions, workspaceFolders, openTerminalNames) {
+  const folders = Array.isArray(workspaceFolders) ? workspaceFolders : [];
+  const openNames = Array.isArray(openTerminalNames) ? openTerminalNames : [];
+  const list = Array.isArray(sessions) ? sessions : [];
+
+  // 1. Keep only well-formed running sessions.
+  let candidates = list.filter(
+    (session) => isRunning(session) && isWellFormed(session)
+  );
+
+  // 2. Scope by workspace folders. No folders -> open every running session
+  //    (no-folders-opens-all, REQ-07). Otherwise keep only those owned by some
+  //    folder (longest match decides the owner; unowned sessions are dropped).
+  if (folders.length > 0) {
+    candidates = candidates.filter(
+      (session) => longestOwningFolder(folders, session.cwd) !== null
+    );
+  }
+
+  // 3. Order numeric-aware by name (REQ-08) before deduping so the kept
+  //    occurrence of any name is deterministic (the first in sorted order).
+  candidates.sort((a, b) => compareNames(a.name, b.name));
+
+  // 4. Dedupe by name in a single pass: seed `seen` from the already-open
+  //    terminals (REQ-12) and skip any session whose name is already seen,
+  //    folding the already-open dedupe and the within-list dedupe (a defensive
+  //    guard against two candidates sharing a name) into one step.
+  const seen = new Set(openNames);
+  const unique = [];
+  for (const session of candidates) {
+    if (seen.has(session.name)) {
+      continue;
+    }
+    seen.add(session.name);
+    unique.push(session);
+  }
+
+  // 5. Map to panel descriptors; only index 0 takes focus (REQ-11).
+  return unique.map((session, index) => ({
+    name: session.name,
+    cwd: session.cwd,
+    command: 'worker attach ' + session.name,
+    takeFocus: index === 0,
+  }));
+}
+
+module.exports = {
+  planRestore,
+  isRunning,
+  isWellFormed,
+  folderOwns,
+  longestOwningFolder,
+  compareNames,
+};

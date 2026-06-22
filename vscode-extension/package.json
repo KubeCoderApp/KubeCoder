@@ -1,0 +1,47 @@
+{
+  "publisher": "kubecoder",
+  "name": "kubecoder-session-restore",
+  "displayName": "KubeCoder Session Restore",
+  "description": "Reopens one terminal panel per live KubeCoder session on VS Code startup and re-attaches it.",
+  "version": "0.0.1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pvginkel/KubeCoder.git",
+    "directory": "vscode-extension"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "kubecoder.restoreSessions",
+        "title": "KubeCoder: Restore Session Terminals"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/vscode": "~1.75",
+    "@vscode/vsce": "^3.0.0"
+  }
+}

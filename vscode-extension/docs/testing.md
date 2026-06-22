@@ -1,0 +1,56 @@
+# Testing
+
+A feature without a test is incomplete. The two `vscode`-free modules carry full unit
+coverage; the host-bound wiring is live-verification only.
+
+## Layout
+
+Tests live under `test/` as `*.test.js`, one file per `lib/` module, and run via Node's
+built-in test runner — no test-framework dependency:
+
+```bash
+npm test     # node --test  (runs test/*.test.js)
+```
+
+- `test/plan.test.js` — covers the pure `lib/plan.js` planner.
+- `test/sessions.test.js` — covers the quiet-failure `lib/sessions.js` read layer.
+
+Each test uses `node:test` (`test()`) and `node:assert`.
+
+## Pure-module pattern (`lib/plan.js`)
+
+The planner takes plain data — a SessionView array, workspace-folder path strings, and
+already-open terminal names — and returns the ordered panel descriptors. Tests feed plain
+object literals and assert on the returned list: no `vscode`, no `http`, no I/O. Coverage:
+
+- running-only filter; malformed-skip (missing/empty name or cwd);
+- cwd-scoping: equal-match, nested-match, longest-match among overlapping folders, the
+  prefix-but-not-path-boundary negative (`/work/a` must not own `/work/ab`), and
+  no-folders-opens-all (empty array and `undefined` behave identically);
+- numeric-aware ordering (`claude` < `claude-2` < `claude-10`);
+- already-open dedupe; the `takeFocus` index-0 flag and the `worker attach <name>` command
+  string; and the empty-result case.
+
+## Localhost-http fixture pattern (`lib/sessions.js`)
+
+The read layer is driven against an `http.createServer()` started on an ephemeral port
+(`listen(0)`) per test, with a per-test handler scripting the response; the server is closed
+in a `finally` so the process exits cleanly. Coverage — all resolve to `[]` with no throw:
+
+- 200 happy path (array returned unchanged); 200 empty list;
+- non-200 status; invalid/non-JSON body; missing/non-array `sessions`;
+- connection refused (bind then close to get a dead port, no listener);
+- timeout (slow handler past `timeoutMs`) — asserts the promise resolves to `[]` and
+  **exactly once**, so the timeout-driven socket destroy's late event is a no-op.
+
+## What "covered" means
+
+A change is covered when each new branch of decision logic has a test (success **and** the
+skip/failure/fallback path) and every read-failure mode resolves to `[]` without throwing.
+
+## Validation boundary (LV-03)
+
+The VS Code-host-bound behaviour — real `createTerminal`, the sparkle icon, focus over the
+tunnel, `sendText` execution, and the serialization/re-read idempotency under a live reload —
+**cannot** be validated under `node --test`. It is live-verification only (LV-03) and
+requires the operator's live-cluster validation. Do not claim it as sandbox-verified.
