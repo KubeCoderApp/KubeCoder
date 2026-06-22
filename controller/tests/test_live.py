@@ -17,6 +17,7 @@ def _pod(
     phase: str = "Running",
     ready: bool = True,
     container_statuses: list[dict] | None = None,
+    init_container_statuses: list[dict] | None = None,
     reason: str | None = None,
 ) -> dict:
     status: dict = {
@@ -24,6 +25,8 @@ def _pod(
         "conditions": [{"type": "Ready", "status": "True" if ready else "False"}],
         "container_statuses": container_statuses or [],
     }
+    if init_container_statuses is not None:
+        status["init_container_statuses"] = init_container_statuses
     if reason is not None:
         status["reason"] = reason
     return {"metadata": {}, "status": status, "spec": {}}
@@ -259,3 +262,78 @@ def test_terminated_with_missing_finished_at_is_deterministic() -> None:
     live = live_pod_from_obj(pod)
     assert live.restart_reason == "Error"
     assert live.restart_exit_code == 1
+
+
+# --- slice 031: raw waiting-reason + image extraction (TS-04) ---------------------------
+
+
+def test_main_container_pulling_carries_reason_and_image() -> None:
+    # TS-04-01: a not-ready main container in state.waiting=Pulling surfaces the raw reason +
+    # the container's image (raw extraction — no curation here).
+    pod = _pod(
+        ready=False,
+        container_statuses=[
+            {
+                "image": "registry:5000/foo:latest",
+                "state": {"waiting": {"reason": "Pulling"}},
+            }
+        ],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.waiting_reason == "Pulling"
+    assert live.waiting_image == "registry:5000/foo:latest"
+
+
+def test_main_container_image_pull_failures_carry_raw_token_and_image() -> None:
+    # TS-04-02: ImagePullBackOff and ErrImagePull both surface the raw token + the image.
+    for token in ("ImagePullBackOff", "ErrImagePull"):
+        pod = _pod(
+            ready=False,
+            container_statuses=[
+                {
+                    "image": "registry:5000/bar:1.2",
+                    "state": {"waiting": {"reason": token}},
+                }
+            ],
+        )
+        live = live_pod_from_obj(pod)
+        assert live.waiting_reason == token
+        assert live.waiting_image == "registry:5000/bar:1.2"
+
+
+def test_init_container_pull_is_scanned() -> None:
+    # TS-04-03: an image-pull waiting reason sitting on an INIT container status is picked up
+    # (init containers are scanned before main containers).
+    pod = _pod(
+        ready=False,
+        init_container_statuses=[
+            {
+                "image": "registry:5000/init:latest",
+                "state": {"waiting": {"reason": "Pulling"}},
+            }
+        ],
+        container_statuses=[{"image": "registry:5000/main:latest", "state": {}}],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.waiting_reason == "Pulling"
+    assert live.waiting_image == "registry:5000/init:latest"
+
+
+def test_container_creating_carries_reason_without_image() -> None:
+    # TS-04-04: ContainerCreating / PodInitializing carry the raw reason; the image is None
+    # (k8s reports no image on those waiting states).
+    for token in ("ContainerCreating", "PodInitializing"):
+        pod = _pod(
+            ready=False,
+            container_statuses=[{"state": {"waiting": {"reason": token}}}],
+        )
+        live = live_pod_from_obj(pod)
+        assert live.waiting_reason == token
+        assert live.waiting_image is None
+
+
+def test_ready_pod_carries_no_waiting_reason() -> None:
+    # TS-04-05: a ready/running pod with no waiting container has no waiting source.
+    live = live_pod_from_obj(_pod())
+    assert live.waiting_reason is None
+    assert live.waiting_image is None

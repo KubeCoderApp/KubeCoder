@@ -30,6 +30,12 @@ class LivePod:
     # applies. Both None on a clean pod (a clean exit-0/Completed carries no reason).
     restart_reason: str | None = None
     restart_exit_code: int | None = None
+    # The raw `state.waiting.reason` of the first container in a waiting state (init or main)
+    # plus that container's image (slice 031, #78). RAW extraction only — the curation into a
+    # friendly status_reason phrase happens at projection time (store.py), not here. Both None
+    # on a pod with no waiting container (a ready/running pod).
+    waiting_reason: str | None = None
+    waiting_image: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,6 +136,22 @@ def _restart_reason(obj: Any) -> tuple[str | None, int | None]:
     return None, None
 
 
+def _waiting(obj: Any) -> tuple[str | None, str | None]:
+    """The ``(reason, image)`` of the first container in a ``state.waiting`` state, scanning
+    init containers before main containers (an init-container image pull blocks the pod and
+    runs first). Returns ``(None, None)`` for a pod with no waiting container (slice 031, #78).
+
+    Raw extraction only: the raw k8s reason token (Pulling/ImagePullBackOff/ContainerCreating
+    …) is returned verbatim; the curation into a friendly phrase is the projection's job."""
+    init_statuses = _get(obj, "status", "init_container_statuses") or []
+    container_statuses = _get(obj, "status", "container_statuses") or []
+    for cs in [*init_statuses, *container_statuses]:
+        wreason = _get(cs, "state", "waiting", "reason")
+        if wreason:
+            return wreason, _get(cs, "image")
+    return None, None
+
+
 def live_pod_from_obj(obj: Any) -> LivePod:
     conditions = _get(obj, "status", "conditions") or []
     ready = any(
@@ -138,6 +160,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     container_statuses = _get(obj, "status", "container_statuses") or []
     restart_count = sum(int(_get(cs, "restart_count") or 0) for cs in container_statuses)
     restart_reason, restart_exit_code = _restart_reason(obj)
+    waiting_reason, waiting_image = _waiting(obj)
     return LivePod(
         phase=_get(obj, "status", "phase") or "Unknown",
         ready=ready,
@@ -148,6 +171,8 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         pod_ip=_get(obj, "status", "pod_ip"),
         restart_reason=restart_reason,
         restart_exit_code=restart_exit_code,
+        waiting_reason=waiting_reason,
+        waiting_image=waiting_image,
     )
 
 

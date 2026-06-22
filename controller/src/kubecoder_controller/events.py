@@ -37,6 +37,7 @@ from kubecoder_contracts import (
     EnvStatus,
     EventEnvelope,
     EventType,
+    SetupStatus,
 )
 
 from .metadata import EnvOp, MetadataStore
@@ -147,6 +148,13 @@ def _restart_fingerprint(env: Environment) -> tuple[int, str | None, int | None]
     return (pod.restart_count, reason, exit_code)
 
 
+def _setup_for(env: Environment) -> SetupStatus | None:
+    """The projected ``Environment.setup`` the setup-change trigger tracks (already
+    restart-suppressed by the store, Concern B). ``None`` is a valid tracked value (slice
+    031, #75)."""
+    return env.setup
+
+
 class EventReconciler:
     """Turns env status transitions into events; the single emit chokepoint."""
 
@@ -162,6 +170,11 @@ class EventReconciler:
         # non-clean fingerprint first seen while the env is not-running stays pending and the
         # later running reconcile still fires exactly once (NEW-1).
         self._last_restart: dict[str, tuple[int, str | None, int | None]] = {}
+        # Per-env last *emitted-or-baselined* projected setup (slice 031, #75). Mirrors
+        # _last_restart: advanced ONLY on a change (emit OR within-pass dedup), seeded without
+        # emitting on baseline + first sight, so an advancing setup line re-renders the card
+        # while a steady-state running env stays quiet. ``None`` is a valid tracked value.
+        self._last_setup: dict[str, SetupStatus | None] = {}
         self._lock = threading.Lock()
 
     def baseline(self) -> None:
@@ -172,15 +185,18 @@ class EventReconciler:
             for env in self._store.list():
                 self._last[env.env_id] = env.status
                 self._last_restart[env.env_id] = _restart_fingerprint(env)
+                self._last_setup[env.env_id] = _setup_for(env)
 
     def reconcile(self, env_id: str) -> None:
         env = self._store.get(env_id)
         restart_event: EventEnvelope | None = None
         transition_event: EventEnvelope | None = None
+        setup_event: EventEnvelope | None = None
         with self._lock:
             if env is None:
                 self._last.pop(env_id, None)
                 self._last_restart.pop(env_id, None)
+                self._last_setup.pop(env_id, None)
                 return
 
             # --- involuntary-restart trigger (runs every call, independent of the
@@ -200,11 +216,29 @@ class EventReconciler:
                 self._last_restart[env_id] = fp
                 restart_event = self._envelope(EventType.restarted, env)
 
+            # --- setup-change trigger (mirrors the restart trigger: fires on a SetupStatus
+            # value change even when the status is unchanged, e.g. running→running with an
+            # advancing setup line; #75/D097). Advance _last_setup ONLY on a change.
+            setup = _setup_for(env)
+            setup_changed = False
+            if env_id not in self._last_setup:
+                # First sight: the env's first observation is its baseline. Seed, no emit.
+                self._last_setup[env_id] = setup
+            elif setup != self._last_setup[env_id]:
+                self._last_setup[env_id] = setup
+                setup_changed = True
+
             # --- status transition (unchanged semantics).
             prev = self._last.get(env_id)
             if env.status != prev:
                 self._last[env_id] = env.status
                 transition_event = self._envelope(self._event_for(env_id, env.status), env)
+
+            # The status-transition event already carries the fresh setup, so suppress a
+            # redundant setup_event on the same pass — but _last_setup was already advanced
+            # above so the next reconcile stays quiet (within-pass dedup, R1).
+            if setup_changed and transition_event is None:
+                setup_event = self._envelope(self._event_for(env_id, env.status), env)
 
         if restart_event is not None:
             logger.info(
@@ -216,11 +250,14 @@ class EventReconciler:
             self._emitter.emit(restart_event)
         if transition_event is not None:
             self._emitter.emit(transition_event)
+        if setup_event is not None:
+            self._emitter.emit(setup_event)
 
     def emit_deleted(self, env_id: str, repo: str) -> None:
         with self._lock:
             self._last.pop(env_id, None)
             self._last_restart.pop(env_id, None)
+            self._last_setup.pop(env_id, None)
         self._emitter.emit(
             EventEnvelope(
                 id=str(uuid4()),

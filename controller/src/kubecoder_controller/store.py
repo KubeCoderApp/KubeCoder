@@ -65,6 +65,18 @@ logger = logging.getLogger(__name__)
 WORKER_STATUS_RELPATH = Path("work/.kubecoder/worker-status.json")
 DEFAULT_MEMORY_LIMIT = "8Gi"
 
+# The derived statuses for which a stale prior-run setup blob is suppressed (Concern B, #78):
+# a restarting/stopped env must not show a leftover "Setup succeeded" line.
+_SETUP_SUPPRESSED_STATUSES = {EnvStatus.stopping, EnvStatus.starting, EnvStatus.stopped}
+# The derived statuses for which a live-pod bring-up phrase is surfaced as status_reason
+# (Concern C, #78). Gated on the derived PENDING status — NOT pod.ready — so a Failed-phase
+# pod (derived `error`) gets no misleading "Starting pod" rider.
+_SETUP_PENDING_STATUSES = {EnvStatus.provisioning, EnvStatus.starting}
+# Raw k8s `state.waiting.reason` tokens that mean an image pull is in progress / has failed.
+_PULLING_REASON = "Pulling"
+_PULL_FAILED_REASONS = {"ErrImagePull", "ImagePullBackOff"}
+_STARTING_POD_PHRASE = "Starting pod"
+
 
 @dataclass(frozen=True)
 class WorkerStatusSnapshot:
@@ -118,6 +130,32 @@ def _normalize_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
         else:
             result.append((entry, []))
     return result
+
+
+def _curated_status_reason(
+    meta: EnvMetadata, pod: LivePod | None, status: EnvStatus
+) -> str | None:
+    """The ``status_reason`` rider (slice 031, Concern C, #78).
+
+    A recorded ``last_error`` detail always wins. Otherwise, only for a still-coming-up env
+    (the derived pending statuses ``provisioning``/``starting`` — NOT ``pod.ready``, so a
+    Failed-phase pod derived ``error`` gets no rider), the live pod's raw ``waiting`` reason +
+    image is curated into a friendly lifecycle phrase. The raw k8s token is never surfaced; a
+    pull reason with no image falls back to ``Starting pod`` rather than emit ``Downloading
+    None``."""
+    if meta.last_error is not None:
+        return meta.last_error.detail
+    if status not in _SETUP_PENDING_STATUSES or pod is None:
+        return None
+    reason = pod.waiting_reason
+    if pod.waiting_image:
+        if reason == _PULLING_REASON:
+            return f"Downloading {pod.waiting_image}"
+        if reason in _PULL_FAILED_REASONS:
+            return f"Image pull failed: {pod.waiting_image}"
+    # ContainerCreating / PodInitializing, a pull reason with no image, or a not-ready
+    # container with no informative waiting reason → the generic bring-up phrase.
+    return _STARTING_POD_PHRASE
 
 
 class EnvironmentBuilder:
@@ -216,9 +254,11 @@ class EnvironmentBuilder:
             storage=Storage(env_folder=f"{self._config.storage.zfs_host_path}/{meta.env_id}"),
             created_at=meta.created_at,
             updated_at=updated_at,
-            status_reason=meta.last_error.detail if meta.last_error else None,
+            status_reason=_curated_status_reason(meta, pod, status),
             last_error=meta.last_error,
-            setup=ws.setup,
+            # Suppress a stale prior-run setup blob while the env is restarting/stopped
+            # (Concern B, #78); a running env keeps its setup line.
+            setup=None if status in _SETUP_SUPPRESSED_STATUSES else ws.setup,
         )
 
     def _build_services(

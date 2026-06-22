@@ -69,6 +69,10 @@ ResolveResult = tuple[str, str]
 StreamSource = Callable[[str, str], AbstractAsyncContextManager["AsyncIterator[str]"]]
 EmitSink = Callable[[str, str], None]
 ClearSink = Callable[[str, str], Awaitable[object]]
+# An ``env-changed`` poke drives a reconcile of the env: the injected synchronous,
+# disk-reading EventReconciler.reconcile (run off-thread). Named distinctly from the manager's
+# watch-driven on_env_changed/_reconcile_env task-lifecycle plumbing (slice 031, D097).
+ReconcileSink = Callable[[str], None]
 
 
 class Backoff:
@@ -102,6 +106,7 @@ class NotificationSubscriber:
         resolve: Callable[[str], ResolveResult | None],
         emit: EmitSink,
         clear: ClearSink,
+        reconcile: ReconcileSink,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         backoff: Backoff | None = None,
     ) -> None:
@@ -110,6 +115,7 @@ class NotificationSubscriber:
         self._resolve = resolve
         self._emit = emit
         self._clear = clear
+        self._reconcile = reconcile
         self._sleep = sleep
         self._backoff = backoff or Backoff()
 
@@ -199,6 +205,11 @@ class NotificationSubscriber:
                 return
             self._emit(forward.env_id, forward.message)
             return
+        if forward.kind == NotificationKind.env_changed:
+            # A payload-less poke (no message/sessionName is the normal shape): re-derive +
+            # re-render the env detail. reconcile reads disk, so hop it off the loop thread.
+            await anyio.to_thread.run_sync(self._reconcile, forward.env_id)
+            return
         if forward.kind == NotificationKind.clear:
             if forward.session_name is None:
                 logger.warning("clear forward without sessionName env=%s", forward.env_id)
@@ -266,6 +277,7 @@ class NotificationSubscriptionManager:
         client: httpx.AsyncClient,
         emit: EmitSink,
         clear: ClearSink,
+        reconcile: ReconcileSink,
         *,
         open_stream: StreamSource | None = None,
     ) -> None:
@@ -274,6 +286,7 @@ class NotificationSubscriptionManager:
         self._k8s = k8s
         self._emit = emit
         self._clear = clear
+        self._reconcile = reconcile
         self._open_stream = open_stream or open_worker_stream(client)
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._reconcile_tasks: set[asyncio.Task[None]] = set()
@@ -344,6 +357,7 @@ class NotificationSubscriptionManager:
             resolve=self._resolve,
             emit=self._emit,
             clear=self._clear,
+            reconcile=self._reconcile,
         )
         self._tasks[env_id] = asyncio.create_task(subscriber.run())
 

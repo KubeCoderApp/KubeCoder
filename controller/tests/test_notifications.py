@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -115,6 +116,14 @@ class RecordingClear:
         return None
 
 
+class RecordingReconcile:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __call__(self, env_id: str) -> None:
+        self.calls.append(env_id)
+
+
 async def _instant_sleep(_delay: float) -> None:
     return None
 
@@ -127,22 +136,25 @@ def _subscriber(
     stream: FakeStream,
     emit: RecordingEmit | None = None,
     clear: RecordingClear | None = None,
+    reconcile: RecordingReconcile | None = None,
     *,
     backoff: Backoff | None = None,
     sleep: Any = _instant_sleep,
-) -> tuple[NotificationSubscriber, RecordingEmit, RecordingClear]:
+) -> tuple[NotificationSubscriber, RecordingEmit, RecordingClear, RecordingReconcile]:
     emit = emit or RecordingEmit()
     clear = clear or RecordingClear()
+    reconcile = reconcile or RecordingReconcile()
     sub = NotificationSubscriber(
         "e-1",
         open_stream=stream,
         resolve=lambda _env_id: ("10.0.0.1", "tok"),
         emit=emit,
         clear=clear,
+        reconcile=reconcile,
         sleep=sleep,
         backoff=backoff,
     )
-    return sub, emit, clear
+    return sub, emit, clear, reconcile
 
 
 async def _wait_for(predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
@@ -165,7 +177,7 @@ def test_notification_forward_emits_exactly_once_verbatim() -> None:
         stream = FakeStream(
             [[_frame('{"envId":"e-1","kind":"notification","message":"build green"}'), ""]]
         )
-        sub, emit, clear = _subscriber(stream)
+        sub, emit, clear, _reconcile = _subscriber(stream)
         # consume the single frame, then let the next dial hang on instant-sleep loop: cancel.
         task = asyncio.create_task(sub.run())
         await asyncio.sleep(0)
@@ -187,7 +199,7 @@ def test_clear_forward_drives_exactly_one_clear_for_session() -> None:
         stream = FakeStream(
             [[_frame('{"envId":"e-1","kind":"clear","sessionName":"claude"}'), ""]]
         )
-        sub, emit, clear = _subscriber(stream)
+        sub, emit, clear, _reconcile = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(clear.calls))
         task.cancel()
@@ -219,7 +231,7 @@ def test_clear_failure_is_logged_and_dropped_without_crash() -> None:
         clear = RecordingClear(
             exc=ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
         )
-        sub, _emit, _clear = _subscriber(stream, emit=emit, clear=clear)
+        sub, _emit, _clear, _reconcile = _subscriber(stream, emit=emit, clear=clear)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(emit.calls))
         task.cancel()
@@ -249,7 +261,7 @@ def test_keepalive_and_invalid_frame_are_skipped_without_dropping_stream() -> No
                 ]
             ]
         )
-        sub, emit, _clear = _subscriber(stream)
+        sub, emit, _clear, _reconcile = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(emit.calls))
         task.cancel()
@@ -275,7 +287,7 @@ def test_none_fields_warn_and_produce_no_action() -> None:
                 ]
             ]
         )
-        sub, emit, clear = _subscriber(stream)
+        sub, emit, clear, _reconcile = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         # both no-op frames are processed once the subscriber drains the first dial and re-dials.
         await _wait_for(lambda: len(stream.opened) >= 2)
@@ -286,6 +298,83 @@ def test_none_fields_warn_and_produce_no_action() -> None:
             pass
         assert emit.calls == []
         assert clear.calls == []
+
+    asyncio.run(scenario())
+
+
+# --- TS-01: env-changed dispatch (CT-07) -----------------------------------------------
+
+
+def test_env_changed_forward_reconciles_without_emit_or_clear() -> None:
+    async def scenario() -> None:
+        # A payload-less env-changed poke (no message / no sessionName — the normal shape) must
+        # drive exactly one reconcile and neither emit nor clear.
+        stream = FakeStream([[_frame('{"envId":"e-1","kind":"env-changed"}'), ""]])
+        sub, emit, clear, reconcile = _subscriber(stream)
+        task = asyncio.create_task(sub.run())
+        await _wait_for(lambda: bool(reconcile.calls))
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert reconcile.calls == ["e-1"]
+        assert emit.calls == []
+        assert clear.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_env_changed_forward_logs_no_validation_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def scenario() -> None:
+        stream = FakeStream([[_frame('{"envId":"e-1","kind":"env-changed"}'), ""]])
+        sub, _emit, _clear, reconcile = _subscriber(stream)
+        task = asyncio.create_task(sub.run())
+        await _wait_for(lambda: bool(reconcile.calls))
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        # The payload-less poke is normal: no missing-field / validation warning is logged.
+        assert reconcile.calls == ["e-1"]
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+
+
+def test_interleaved_kinds_each_fire_only_their_own_sink() -> None:
+    async def scenario() -> None:
+        # A notification, a clear and an env-changed frame on one stream: each sink fires for
+        # exactly its own kind, no cross-talk.
+        stream = FakeStream(
+            [
+                [
+                    _frame('{"envId":"e-1","kind":"notification","message":"hi"}'),
+                    "",
+                    _frame('{"envId":"e-1","kind":"clear","sessionName":"claude"}'),
+                    "",
+                    _frame('{"envId":"e-1","kind":"env-changed"}'),
+                    "",
+                ]
+            ]
+        )
+        sub, emit, clear, reconcile = _subscriber(stream)
+        task = asyncio.create_task(sub.run())
+        await _wait_for(
+            lambda: bool(emit.calls) and bool(clear.calls) and bool(reconcile.calls)
+        )
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert emit.calls == [("e-1", "hi")]
+        assert clear.calls == [("e-1", "claude")]
+        assert reconcile.calls == ["e-1"]
 
     asyncio.run(scenario())
 
@@ -302,7 +391,7 @@ def test_clean_drop_eof_reconnects_and_processes_next_frame() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"second"}'), ""],
             ]
         )
-        sub, emit, _clear = _subscriber(stream)
+        sub, emit, _clear, _reconcile = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: len(emit.calls) >= 2)
         task.cancel()
@@ -327,7 +416,7 @@ def test_stalled_half_open_read_timeout_reconnects() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"recovered"}'), ""],
             ]
         )
-        sub, emit, _clear = _subscriber(stream)
+        sub, emit, _clear, _reconcile = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(emit.calls))
         task.cancel()
@@ -357,7 +446,7 @@ def test_backoff_is_bounded_and_resets_on_successful_connect() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"up"}'), ""],
             ]
         )
-        sub, emit, _clear = _subscriber(
+        sub, emit, _clear, _reconcile = _subscriber(
             stream, backoff=Backoff(base=0.5, cap=2.0), sleep=record_sleep
         )
         task = asyncio.create_task(sub.run())
@@ -380,7 +469,7 @@ def test_cancellation_is_clean() -> None:
     async def scenario() -> None:
         # a stream that yields nothing and hangs in the backoff loop forever until cancelled.
         stream = FakeStream([httpx.ConnectError("refused")])
-        sub, _emit, _clear = _subscriber(stream)
+        sub, _emit, _clear, _reconcile = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await asyncio.sleep(0)
         task.cancel()

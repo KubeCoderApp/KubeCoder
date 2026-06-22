@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from typing import Any
 
 from kubecoder_contracts import (
     EnvironmentDeletedData,
@@ -391,6 +393,162 @@ def test_emit_agent_notification_does_not_perturb_last(
     before = dict(rec._last)
     rec.emit_agent_notification("e-9", "ping")
     assert rec._last == before  # a notification is not a status transition
+
+
+# --- setup-change trigger (slice 031, #75/D097, CT-01/CT-02) ---------------------------
+
+
+def _write_setup(meta: MetadataStore, env_id: str, setup: dict[str, Any] | None) -> None:
+    """Rewrite the on-disk worker-status.json with a given setup blob (or none), so a
+    subsequent reconcile re-reads the advanced setup line during projection."""
+    ws_path = meta.env_dir(env_id) / "work" / ".kubecoder" / "worker-status.json"
+    ws_path.parent.mkdir(parents=True, exist_ok=True)
+    body: dict[str, Any] = {"sessionState": "running"}
+    if setup is not None:
+        body["setup"] = setup
+    ws_path.write_text(json.dumps(body), encoding="utf-8")
+
+
+def _setup(overall: str, *steps: tuple[str, str]) -> dict[str, Any]:
+    return {
+        "overall": overall,
+        "steps": [
+            {"name": name, "command": f"run {name}", "status": status}
+            for name, status in steps
+        ],
+    }
+
+
+def test_setup_advance_on_running_env_emits_ready(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-01: a running env whose setup advances (status unchanged) emits exactly one extra
+    # env-update typed ready (first build via _event_for), carrying the advanced setup.
+    rec, cache, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-1", "pvginkel/DA", op=EnvOp.create)
+    _write_setup(metadata_store, "s-1", _setup("running", ("a", "running")))
+    cache.set_pod("s-1", _ready_pod())
+
+    rec.reconcile("s-1")  # ready pod → status running → first-sight emits ready
+    assert [e.type for e in emitter.events] == [EventType.ready]
+    baseline = len(emitter.events)
+
+    _write_setup(metadata_store, "s-1", _setup("running", ("a", "succeeded"), ("b", "running")))
+    rec.reconcile("s-1")  # status still running, setup advanced → one more ready
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.ready]
+    assert new[0].data.setup is not None
+    assert [s.name for s in new[0].data.setup.steps] == ["a", "b"]
+
+
+def test_setup_reaching_terminal_emits_again(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-02: the setup reaches a terminal overall=succeeded → one more env-update carrying it.
+    rec, cache, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-2", "pvginkel/DA", op=EnvOp.create)
+    _write_setup(metadata_store, "s-2", _setup("running", ("a", "running")))
+    cache.set_pod("s-2", _ready_pod())
+    rec.reconcile("s-2")
+    baseline = len(emitter.events)
+
+    _write_setup(metadata_store, "s-2", _setup("succeeded", ("a", "succeeded")))
+    rec.reconcile("s-2")
+    new = emitter.events[baseline:]
+    assert len(new) == 1
+    assert new[0].data.setup is not None
+    assert new[0].data.setup.overall.value == "succeeded"
+
+
+def test_setup_advance_on_resumed_env_emits_started(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-03: a start-op (resume) env preserves the _event_for resume word — the setup-driven
+    # emit is typed started, not ready.
+    rec, cache, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-3", "pvginkel/DA", op=EnvOp.start)
+    _write_setup(metadata_store, "s-3", _setup("running", ("a", "running")))
+    cache.set_pod("s-3", _ready_pod())
+    rec.reconcile("s-3")  # starting (no pod)? pod set → started
+    baseline = len(emitter.events)
+
+    _write_setup(metadata_store, "s-3", _setup("succeeded", ("a", "succeeded")))
+    rec.reconcile("s-3")
+    new = emitter.events[baseline:]
+    assert [e.type for e in new] == [EventType.started]
+
+
+def test_unchanged_setup_does_not_re_emit(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-04: a poke + a resync replay with no setup transition emit nothing (change-gated).
+    rec, cache, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-4", "pvginkel/DA", op=EnvOp.create)
+    _write_setup(metadata_store, "s-4", _setup("succeeded", ("a", "succeeded")))
+    cache.set_pod("s-4", _ready_pod())
+    rec.reconcile("s-4")  # ready, with setup
+    baseline = len(emitter.events)
+
+    rec.reconcile("s-4")  # env-changed poke, identical setup → no emit
+    rec.reconcile("s-4")  # watch resync, identical setup → no emit
+    assert emitter.events[baseline:] == []
+
+
+def test_baseline_seeds_setup_without_emitting(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-05: baseline() seeds the tracked setup without emitting; a steady-state running env
+    # with an unchanged terminal setup is never spuriously re-rendered.
+    rec, cache, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-5", "pvginkel/DA", op=EnvOp.create)
+    _write_setup(metadata_store, "s-5", _setup("succeeded", ("a", "succeeded")))
+    cache.set_pod("s-5", _ready_pod())
+
+    rec.baseline()  # records status + setup, no emit
+    rec.reconcile("s-5")  # same status, same setup → silent
+    assert emitter.events == []
+
+
+def test_status_transition_setup_flip_emits_one_event_and_stays_quiet(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-06: on a reconcile where the status changes (running→stopping) AND the projected
+    # setup flips to None (Concern B suppression), exactly ONE event fires (the status event,
+    # carrying setup=None); the within-pass dedup advances the baseline so the next stopping
+    # reconcile is silent.
+    rec, cache, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-6", "pvginkel/DA", op=EnvOp.create)
+    _write_setup(metadata_store, "s-6", _setup("succeeded", ("a", "succeeded")))
+    cache.set_pod("s-6", _ready_pod())
+    rec.baseline()  # running, setup S1 → seeded, no emit
+
+    metadata_store.set_op("s-6", EnvOp.stop)  # → stopping (pod still present)
+    rec.reconcile("s-6")
+    transition = emitter.events
+    assert [e.type for e in transition] == [EventType.stopping]
+    assert transition[0].data.setup is None  # Concern B: setup suppressed on stopping
+
+    # The next stopping reconcile (setup still None, status still stopping) is silent.
+    rec.reconcile("s-6")
+    assert [e.type for e in emitter.events] == [EventType.stopping]
+
+
+def test_env_none_drops_tracked_setup(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The tracked setup entry is dropped when the env disappears, alongside _last/_last_restart.
+    rec, cache, _emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "s-7", "pvginkel/DA", op=EnvOp.create)
+    _write_setup(metadata_store, "s-7", _setup("running", ("a", "running")))
+    cache.set_pod("s-7", _ready_pod())
+    rec.reconcile("s-7")
+    assert "s-7" in rec._last_setup
+
+    metadata_store.metadata_path("s-7").unlink()  # the env disappears → store.get is None
+    rec.reconcile("s-7")  # env is None now
+    assert "s-7" not in rec._last_setup
+    assert "s-7" not in rec._last
+    assert "s-7" not in rec._last_restart
 
 
 # --- EventEmitter (queued, retried fan-out) --------------------------------------------

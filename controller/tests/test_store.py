@@ -562,3 +562,278 @@ def test_code_tunnel_url_is_null_when_worker_has_no_url(
     no_status = store.get(no_status_id)
     assert inactive is not None and inactive.capabilities.code_tunnel.url is None
     assert no_status is not None and no_status.capabilities.code_tunnel.url is None
+
+
+# --- slice 031: setup suppression on restart statuses (Concern B, TS-03) ----------------
+
+_SETUP_BLOB = {
+    "overall": "succeeded",
+    "steps": [
+        {
+            "name": "apt-install",
+            "command": "apt-get install -y build-essential",
+            "status": "succeeded",
+            "outputTail": "Setting up build-essential ... done",
+        }
+    ],
+}
+
+_SETUP_RUNNING_BLOB = {
+    "overall": "running",
+    "steps": [
+        {
+            "name": "uv-sync",
+            "command": "uv sync",
+            "status": "running",
+        }
+    ],
+}
+
+
+def test_setup_suppressed_while_stopping(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-01: op=stop with the pod still present → stopping, persisted setup blob suppressed.
+    env_id = "e-stopping"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+        worker_status={"setup": _SETUP_BLOB},
+    )
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.stopping
+    assert env.setup is None
+
+
+def test_setup_suppressed_while_stopped(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-02: op=stop with the pod gone → stopped, persisted setup blob suppressed.
+    env_id = "e-stopped-setup"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+        worker_status={"setup": _SETUP_BLOB},
+    )
+    store, _ = _store(config, settings, metadata_store)
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.stopped
+    assert env.setup is None
+
+
+def test_setup_suppressed_while_starting(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-03: op=start with the pod gone → starting, mid-flight setup blob suppressed.
+    env_id = "e-starting-setup"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        op=EnvOp.start,
+        manifest=SAMPLE_MANIFEST,
+        worker_status={"setup": _SETUP_RUNNING_BLOB},
+    )
+    store, _ = _store(config, settings, metadata_store)
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.starting
+    assert env.setup is None
+
+
+def test_setup_kept_while_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-04: op=create with a Ready pod → running; the suppression is scoped to the restart
+    # statuses, so a running env keeps its setup line.
+    env_id = "e-running-setup"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest=SAMPLE_MANIFEST,
+        worker_status={"setup": _SETUP_BLOB},
+    )
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.running
+    assert env.setup is not None
+    assert env.setup.overall == SetupStepStatus.succeeded
+
+
+# --- slice 031: curated status_reason projection (Concern C, TS-05/TS-06) ---------------
+
+
+def _pulling_pod(image: str | None = "registry:5000/foo:latest") -> LivePod:
+    return LivePod(
+        phase="Pending", ready=False, waiting_reason="Pulling", waiting_image=image
+    )
+
+
+def test_curated_status_reason_downloading(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-01: a not-ready pull-waiting pod → "Downloading <image>" (curated phrase + image,
+    # not the bare "Pulling" token); the derived status stays the existing pending one.
+    env_id = "e-pull"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _pulling_pod())
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.provisioning
+    assert env.status_reason == "Downloading registry:5000/foo:latest"
+
+
+def test_curated_status_reason_pull_failed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-02: ImagePullBackOff / ErrImagePull → "Image pull failed: <image>".
+    for token in ("ImagePullBackOff", "ErrImagePull"):
+        env_id = f"e-pullfail-{token.lower()}"
+        write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+        store, cache = _store(config, settings, metadata_store)
+        cache.set_pod(
+            env_id,
+            LivePod(
+                phase="Pending",
+                ready=False,
+                waiting_reason=token,
+                waiting_image="registry:5000/bar:1.2",
+            ),
+        )
+        env = store.get(env_id)
+        assert env is not None
+        assert env.status_reason == "Image pull failed: registry:5000/bar:1.2"
+
+
+def test_curated_status_reason_starting_pod(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-03: ContainerCreating / PodInitializing, a pull reason with NO image, and a
+    # not-ready container with no waiting reason all fall back to "Starting pod".
+    pods = [
+        LivePod(phase="Pending", ready=False, waiting_reason="ContainerCreating"),
+        LivePod(phase="Pending", ready=False, waiting_reason="PodInitializing"),
+        # a pull reason with NO image must not produce "Downloading None".
+        LivePod(phase="Pending", ready=False, waiting_reason="Pulling", waiting_image=None),
+        LivePod(phase="Pending", ready=False, waiting_reason="ImagePullBackOff"),
+        # a not-ready container with no informative waiting reason at all.
+        LivePod(phase="Pending", ready=False),
+    ]
+    for index, pod in enumerate(pods):
+        env_id = f"e-starting-{index}"
+        write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+        store, cache = _store(config, settings, metadata_store)
+        cache.set_pod(env_id, pod)
+        env = store.get(env_id)
+        assert env is not None
+        assert env.status == EnvStatus.provisioning
+        assert env.status_reason == "Starting pod"
+
+
+def test_curated_status_reason_none_for_ready_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-04: a ready/running env (no recorded error) carries no live-pod rider.
+    env_id = "e-ready-norider"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.running
+    assert env.status_reason is None
+
+
+def test_curated_status_reason_none_for_failed_pod(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-07: a phase=Failed pod (derived status error) with NO recorded error and ready=False
+    # gets NO "Starting pod" rider — the gate is the derived pending status, not pod.ready.
+    env_id = "e-failed-norider"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(phase="Failed", ready=False, waiting_reason="ContainerCreating"),
+    )
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.error
+    assert env.status_reason is None
+
+
+def test_curated_status_reason_recorded_error_wins(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-05: a recorded last_error wins over the curated pull-waiting phrase.
+    from kubecoder_contracts import ErrorInfo
+
+    env_id = "e-error-and-pull"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.set_error(
+        env_id,
+        ErrorInfo(
+            type="internal", title="boom", detail="bring-up exploded", time=datetime.now(UTC)
+        ),
+    )
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _pulling_pod())
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.error
+    assert env.status_reason == "bring-up exploded"
+
+
+def test_curated_status_reason_init_container_pull(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-05-06: the init-container pull case (LivePod carries the init container's pull state)
+    # projects "Downloading <image>".
+    env_id = "e-init-pull"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Pending",
+            ready=False,
+            waiting_reason="Pulling",
+            waiting_image="registry:5000/init:latest",
+        ),
+    )
+    env = store.get(env_id)
+    assert env is not None
+    assert env.status == EnvStatus.provisioning
+    assert env.status_reason == "Downloading registry:5000/init:latest"
+
+
+def test_pull_waiting_pod_still_derives_pending_status(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-06-01: a pull-waiting pod still derives the existing pending status (provisioning for
+    # create, starting for start) — the curated rider is a projection field, not a new status.
+    write_env(metadata_store, "e-pull-create", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    write_env(
+        metadata_store, "e-pull-start", "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST
+    )
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_pod("e-pull-create", _pulling_pod())
+    cache.set_pod("e-pull-start", _pulling_pod())
+    create_env = store.get("e-pull-create")
+    start_env = store.get("e-pull-start")
+    assert create_env is not None and create_env.status == EnvStatus.provisioning
+    assert start_env is not None and start_env.status == EnvStatus.starting

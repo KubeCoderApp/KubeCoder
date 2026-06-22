@@ -145,6 +145,7 @@ def build_context(
         notifications_http_client,
         emit=reconciler.emit_agent_notification,
         clear=session_service.clear,
+        reconcile=reconciler.reconcile,
     )
 
     # The watch exposes a single on_change hook; compose it so BOTH the reconciler (emits on a
