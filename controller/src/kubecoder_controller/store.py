@@ -47,6 +47,7 @@ from kubecoder_contracts import (
     Storage,
 )
 
+from . import naming
 from .config import ControllerConfig, Settings, profile_memory_limit
 from .live import LiveCache, LivePod, LiveService
 from .manifest_reader import (
@@ -90,9 +91,18 @@ def _max_dt(*values: datetime | None) -> datetime | None:
     return max(present) if present else None
 
 
-def _port_url(dns: str | None, port: int, type_: PortType) -> str | None:
+def _port_url(
+    dns: str | None, port: int, type_: PortType, offload_host: str | None = None
+) -> str | None:
     if dns is None:
         return None
+    # HTTPS edge offload (D086, slice 026): an offloaded http port's URL is the https edge
+    # hostname with NO ``:port`` — a NEW branch that shares only the ``if dns is None`` presence
+    # guard above (C2), never the ``:{port}`` formatter below. ``offload_host`` is supplied only
+    # by _build_ports for an offloaded port; it defaults None so the _build_services catalog
+    # call site (catalog exposed ports are never offloadable) is unaffected.
+    if offload_host is not None:
+        return f"https://{offload_host}"
     if type_ == PortType.http:
         return f"http://{dns}:{port}"
     if type_ == PortType.https:
@@ -158,7 +168,7 @@ class EnvironmentBuilder:
         )
 
         services = self._build_services(manifest, pod, dns_name)
-        ports = self._build_ports(manifest, dns_name)
+        ports = self._build_ports(manifest, dns_name, meta.env_id)
 
         memory_limit = (
             profile_memory_limit(profile_cfg) if profile_cfg else DEFAULT_MEMORY_LIMIT
@@ -229,7 +239,9 @@ class EnvironmentBuilder:
             result.append(ServiceStatus(name=name, state=state, exposed_ports=exposed))
         return result
 
-    def _build_ports(self, manifest: Manifest | None, dns_name: str) -> list[Port]:
+    def _build_ports(
+        self, manifest: Manifest | None, dns_name: str, env_id: str
+    ) -> list[Port]:
         if manifest is None:
             return []
         return [
@@ -237,7 +249,15 @@ class EnvironmentBuilder:
                 name=p.name,
                 port=p.port,
                 type=p.type,
-                url=_port_url(dns_name, p.port, p.type),
+                # An offloaded http port's URL is the https edge host (no :port), derived from the
+                # SAME shared helper that builds the front-Service server-name so they cannot
+                # drift (slice 026, C2); a non-offloaded port keeps http(s)://dns:port.
+                url=_port_url(
+                    dns_name,
+                    p.port,
+                    p.type,
+                    offload_host=naming.offload_host(env_id, p.name) if p.ssl_offload else None,
+                ),
             )
             for p in manifest.ports
         ]

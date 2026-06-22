@@ -4,7 +4,12 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 
-from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
+from kubecoder_controller.constants import (
+    LABEL_ENV_ID,
+    LABEL_FRONT_SERVICE,
+    LABEL_MANAGED_BY,
+    MANAGED_BY,
+)
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache
 from kubecoder_controller.watch import (
@@ -33,6 +38,7 @@ def _pod(env_id: str, *, ready: bool = True, phase: str = "Running") -> dict:
 def _service(env_id: str) -> dict:
     return {
         "metadata": {
+            "name": env_id,
             "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
             "annotations": {"dns.webathome.org/hostname": f"{env_id}.home"},
         },
@@ -297,3 +303,77 @@ def test_watchdog_does_not_exit_during_shutdown() -> None:
     clock.advance(STALENESS_DEADLINE_SECONDS + 1)
     loop._check_watchdog()
     assert codes == []
+
+
+# --- F1 front-Service guard: a front Service must never pollute the main-Service slot ----
+# (slice 026; TS-08)
+
+
+def _front_service(env_id: str, port_name: str = "web") -> dict:
+    """An HTTPS-offload front Service: env-id label + the front-service marker, NO LB IP / DNS
+    (it is ClusterIP, not the main Service). A distinct object name so it never aliases the main
+    Service in the fake's name-keyed list union."""
+    return {
+        "metadata": {
+            "name": f"{env_id}-{port_name}-front",
+            "labels": {
+                LABEL_MANAGED_BY: MANAGED_BY,
+                LABEL_ENV_ID: env_id,
+                LABEL_FRONT_SERVICE: port_name,
+            },
+        },
+        "spec": {"type": "ClusterIP"},
+    }
+
+
+def test_front_service_add_modify_does_not_touch_main_slot() -> None:
+    # TS-08-01: the main Service is in the cache; a front-Service ADD/MODIFY (same env-id +
+    # marker) leaves cache.get_service unchanged (dns_name / load_balancer_ip survive).
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)
+    loop.on_event("services", {"type": "ADDED", "object": _service("e1")})
+    before = cache.get_service("e1")
+    assert before.dns_name == "e1.home" and before.load_balancer_ip == "10.2.1.9"
+
+    loop.on_event("services", {"type": "ADDED", "object": _front_service("e1")})
+    loop.on_event("services", {"type": "MODIFIED", "object": _front_service("e1")})
+
+    assert cache.get_service("e1") == before  # main slot intact
+
+
+def test_front_service_delete_does_not_wipe_main_slot() -> None:
+    # TS-08-02: a front-Service DELETED event must not wipe the env's main-Service slot.
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache)
+    loop.on_event("services", {"type": "ADDED", "object": _service("e1")})
+
+    loop.on_event("services", {"type": "DELETED", "object": _front_service("e1")})
+
+    svc = cache.get_service("e1")
+    assert svc is not None and svc.dns_name == "e1.home" and svc.load_balancer_ip == "10.2.1.9"
+
+
+def test_resync_ignores_front_services_for_main_slot() -> None:
+    # TS-08-03: a resync where the namespace lists BOTH a main and a front Service for e1 →
+    # cache.get_service reflects the MAIN Service (front ignored for the main slot).
+    core = FakeCoreV1(services=[_service("e1"), _front_service("e1")])
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", core, None), cache)
+    loop.resync()
+    svc = cache.get_service("e1")
+    assert svc is not None and svc.dns_name == "e1.home" and svc.load_balancer_ip == "10.2.1.9"
+
+
+def test_front_service_event_does_not_fire_on_change() -> None:
+    # TS-08-04: a front-Service event EARLY-RETURNS before both set_service AND _on_change; a
+    # main-Service event in the same test DOES fire _on_change (proves the guard is
+    # marker-scoped, not a blanket suppression of services events).
+    changed: list[str] = []
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", FakeCoreV1(), None), cache, on_change=changed.append)
+
+    loop.on_event("services", {"type": "ADDED", "object": _front_service("e1")})
+    assert changed == []  # front Service → no _on_change
+
+    loop.on_event("services", {"type": "ADDED", "object": _service("e2")})
+    assert changed == ["e2"]  # a real main Service DOES fire _on_change

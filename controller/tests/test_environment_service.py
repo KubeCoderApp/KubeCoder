@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from kubecoder_contracts import EnvStatus, EventType, ProblemType
+from kubecoder_controller import naming
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.environment_service import EnvironmentService
@@ -547,3 +548,79 @@ def test_retry_redrive_no_op_against_existing_pod(tmp_path: Path) -> None:
     assert refreshed.status != EnvStatus.error
     assert refreshed.last_error is None
     assert h.core.pods_named[env_id]["marker"] == "original"  # existing pod left in place
+
+
+# --- HTTPS edge-offload front Services in bring-up + teardown (slice 026; TS-05) --------
+
+_OFFLOAD_MANIFEST = {
+    "profile": "claude-dev",
+    "cwd": "DesignAssistant",
+    "capabilities": {"github": "rw"},
+    "ports": [{"name": "web", "port": 5000, "type": "http", "sslOffload": True}],
+}
+
+
+def _front_name(env_id: str, port_name: str) -> str:
+    return naming.front_service_name(env_id, port_name)
+
+
+def test_create_with_offloaded_port_creates_front_service(tmp_path: Path) -> None:
+    # TS-05-01: create for a repo whose manifest offloads one port → the front Service is present
+    # in services_named (created after the main Service in bring-up).
+    git = WritingGit(_OFFLOAD_MANIFEST)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_id = env.env_id
+
+    assert env_id in h.core.services_named  # the main LB Service
+    front = _front_name(env_id, "web")
+    assert front in h.core.services_named  # the per-port front Service
+    assert h.core.services_named[front]["spec"]["type"] == "ClusterIP"
+    assert (
+        h.core.services_named[front]["metadata"]["annotations"][
+            "nginx.webathome.org/server-name"
+        ]
+        == f"web.{env_id}.home"
+    )
+
+
+def test_delete_removes_front_services(tmp_path: Path) -> None:
+    # TS-05-02 (CT-06): teardown deletes the front Services alongside the main Service; no front
+    # Service remains in services_named, and the deleted set includes its name.
+    git = WritingGit(_OFFLOAD_MANIFEST)
+    h = _harness(tmp_path, git=git)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    front = _front_name(env_id, "web")
+    assert front in h.core.services_named
+
+    h.service.delete(env_id)
+
+    assert front not in h.core.services_named
+    assert ("service", front) in h.core.deleted
+    assert ("service", env_id) in h.core.deleted  # the main Service too
+
+
+def test_rebring_up_port_less_after_offload_off_deletes_straggler(tmp_path: Path) -> None:
+    # TS-05-03 (A-3 / CT-04): a running env whose ONLY port was an offloaded port, then the
+    # manifest is edited to drop that port so it recomposes to composed.service is None AND
+    # front_services == []. A re-bring-up runs reconcile_front_services UNCONDITIONALLY (outside
+    # the service-not-None block) with desired=[] and deletes the orphaned front Service — proving
+    # the reconcile is de-gated from the main-Service block.
+    git = WritingGit(_OFFLOAD_MANIFEST)
+    h = _harness(tmp_path, git=git)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    front = _front_name(env_id, "web")
+    assert front in h.core.services_named
+
+    # Edit the on-disk manifest to a PORT-LESS env (no ports at all): composed.service is None.
+    checkout = h.meta.env_dir(env_id) / "work" / "DesignAssistant"
+    _write_manifest(checkout, {"profile": "claude-dev", "cwd": "DesignAssistant"})
+    # Make the pod absent so start() (not a no-op) re-drives bring-up.
+    h.service.stop(env_id)
+    h.service.start(env_id)
+
+    assert front not in h.core.services_named  # straggler deleted even though env is port-less
+    assert ("service", front) in h.core.deleted

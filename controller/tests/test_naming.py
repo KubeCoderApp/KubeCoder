@@ -31,3 +31,49 @@ def test_long_repo_slug_truncated() -> None:
     env_id = naming.new_env_id("verylongorg/" + "x" * 80)
     assert len(env_id) <= 63
     assert not env_id.startswith("-") and "--" not in env_id.rstrip("0123456789abcdef-")
+
+
+# --- HTTPS edge offload helpers (slice 026, F2 + shared host) ---------------------------
+
+_DNS_LABEL = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?")
+
+
+def test_offload_host_is_dotted_edge_name() -> None:
+    # TS-03-03: the shared host helper feeding both the front-Service server-name annotation
+    # and the read-model URL — exactly `<port-name>.<env-id>.home`.
+    assert naming.offload_host("pvginkel-da-abc123", "web") == "web.pvginkel-da-abc123.home"
+
+
+def test_front_service_name_is_valid_dns_label_at_the_boundary() -> None:
+    # TS-03-01: env-id at 57 chars + port-name at 63 chars → a valid RFC 1123 DNS label ≤63,
+    # deterministic across calls.
+    env_id = "x" * 50 + "-abc123"  # slug(50) + "-6hex" = 57, the max env-id shape
+    assert len(env_id) == 57
+    port_name = "p" * 63
+    name = naming.front_service_name(env_id, port_name)
+    assert len(name) <= 63
+    assert _DNS_LABEL.fullmatch(name)
+    assert name == naming.front_service_name(env_id, port_name)  # deterministic
+
+
+def test_front_service_name_distinct_per_port_within_env() -> None:
+    # TS-03-02: two different port names in one env → two distinct object names (no within-env
+    # collision).
+    env_id = "pvginkel-da-abc123"
+    assert naming.front_service_name(env_id, "web") != naming.front_service_name(env_id, "api")
+
+
+def test_front_service_name_distinct_across_envs_same_port() -> None:
+    # TS-03-04: the SAME port name in two DIFFERENT envs → two distinct object names. The suffix
+    # hashes the domain-separated full (env_id, port_name), so the whole env-id participates —
+    # this pins that a cross-env name collision (which would make a peer env's reconcile replace
+    # this env's front Service in the create-if-absent-else-replace branch) cannot occur.
+    assert naming.front_service_name("env-aaa111", "web") != naming.front_service_name(
+        "env-bbb222", "web"
+    )
+
+
+def test_front_service_name_domain_separated() -> None:
+    # The `/` separator domain-separates the identity so `(a, b/c)` cannot alias `(a/b, c)`.
+    # (port names can't actually contain `/`, but the separation is the safety property.)
+    assert naming.front_service_name("a", "b-c") != naming.front_service_name("a-b", "c")

@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from kubecoder_contracts import EnvStatus, GithubLevel, PortType, SetupStatus, SetupStepStatus
+from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.live import LiveCache, LivePod, LiveService
 from kubecoder_controller.metadata import EnvOp, MetadataStore
-from kubecoder_controller.store import EnvironmentStore
+from kubecoder_controller.store import EnvironmentStore, _port_url
 
 from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, write_env
 
@@ -432,3 +433,73 @@ def test_service_exposed_port_url_matrix(
     assert by_port[9000].type == PortType.tcp_udp and by_port[9000].url is None
     # absent from the catalog → defaults to tcp, no URL
     assert by_port[1234].type == PortType.tcp and by_port[1234].url is None
+
+
+# --- HTTPS edge-offload URL derivation (slice 026, CT-07; TS-09) ------------------------
+
+
+def test_offloaded_http_port_url_is_https_edge_host(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-09-01: an offloaded http port's URL is https://<port-name>.<env-id>.home (no :port);
+    # a non-offloaded http port on the same env keeps http://<env-id>.home:<port>.
+    env_id = "e-offload"
+    manifest = {
+        **SAMPLE_MANIFEST,
+        "ports": [
+            {"name": "web", "port": 5000, "type": "http", "sslOffload": True},
+            {"name": "plain", "port": 6000, "type": "http"},
+        ],
+        "services": [],
+    }
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+
+    env = store.get(env_id)
+    assert env is not None
+    by_name = {p.name: p for p in env.ports}
+    assert by_name["web"].url == f"https://web.{env_id}.home"  # https, no :port
+    assert by_name["plain"].url == f"http://{env_id}.home:6000"  # unchanged
+
+
+def test_offloaded_url_matches_front_service_server_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The offloaded host equals the front-Service server-name exactly (shared naming helper).
+    env_id = "e-shared"
+    manifest = {
+        **SAMPLE_MANIFEST,
+        "ports": [{"name": "web", "port": 5000, "type": "http", "sslOffload": True}],
+        "services": [],
+    }
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+
+    env = store.get(env_id)
+    web = next(p for p in env.ports if p.name == "web")
+    assert web.url == f"https://{naming.offload_host(env_id, 'web')}"
+
+
+def test_port_url_dns_none_returns_none_offloaded_and_not() -> None:
+    # TS-09-04: the genuine no-DNS path yields None for BOTH offloaded and non-offloaded (the
+    # identical dns-presence guard, C2). Only reachable via the direct unit call.
+    assert _port_url(None, 5000, PortType.http) is None
+    assert _port_url(None, 5000, PortType.http, offload_host="web.e.home") is None
+
+
+def test_catalog_exposed_port_url_unchanged_by_offload_param(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-09-05 (Minor-4 non-interference): a service-catalog exposed http port's URL is unchanged
+    # by this slice — _build_services calls _port_url WITHOUT the offload param (catalog ports are
+    # never offloadable), so its URL stays http://<dns>:<port>.
+    env_id = "e-catalog"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache = _store(config, settings, metadata_store)
+    cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
+
+    env = store.get(env_id)
+    minio = next(s for s in env.services if s.name == "minio")
+    assert minio.exposed_ports[0].url == f"http://{env_id}.home:9000"

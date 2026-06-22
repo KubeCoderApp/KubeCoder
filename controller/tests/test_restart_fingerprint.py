@@ -154,6 +154,17 @@ def test_packages_only_diff_reports_no_delta_by_construction() -> None:
     assert _deltas(running, candidate) == []
 
 
+def test_offload_only_diff_reports_no_delta() -> None:
+    # TS-07-01 (CT-05, slice 026): two candidates differing ONLY in a port's sslOffload flag →
+    # an EMPTY delta. Offload composes a separate front Service, never a fingerprint member; the
+    # main Service port + container port for the offloaded port are byte-for-byte identical.
+    running = _compose({"ports": [{"name": "web", "port": 5000, "type": "http"}]})
+    candidate = _compose(
+        {"ports": [{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]}
+    )
+    assert _deltas(running, candidate) == []
+
+
 # --- D2 value-based compare: canonicalisation-equivalent quantities = NO delta ----------
 
 

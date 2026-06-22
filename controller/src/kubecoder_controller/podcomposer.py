@@ -53,7 +53,7 @@ from kubecoder_contracts import (
 
 from . import naming
 from .config import ControllerConfig, ProfileConfig
-from .constants import env_labels
+from .constants import env_labels, front_service_labels
 from .manifest_reader import ManifestInvalid
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
@@ -122,6 +122,11 @@ class ComposedEnv:
     # invalid, and a port-less env (e.g. a bare claude-dev env reached only via the tunnel)
     # has nothing to front. A later manifest that adds ports gets a Service on the next bring-up.
     service: dict[str, Any] | None
+    # One ClusterIP "front" Service per offloaded app port (D086, slice 026), carrying the nginx
+    # edge-offload annotations so the home nginx terminates TLS for ``<port-name>.<env-id>.home``.
+    # Empty when no port opts into ``sslOffload``. Reconciled as a set, never restart-worthy, and
+    # independent of the main LB Service above.
+    front_services: list[dict[str, Any]]
     pod: dict[str, Any]
     # The per-env exec RBAC trio (D077), always present (unconditional, every env): a
     # ServiceAccount (CoreV1) + a Role + a RoleBinding granting the env `create pods/exec` on
@@ -150,6 +155,7 @@ class PodComposer:
             config_map=self._env_config_map(env_id, manifest, profile),
             secret=self._control_secret(env_id, control_token),
             service=self._service(env_id, manifest),
+            front_services=self._front_services(env_id, manifest),
             pod=self._pod(env_id, manifest, profile),
             service_account=self._service_account(env_id),
             role=self._role(env_id),
@@ -236,6 +242,49 @@ class PodComposer:
                 "ports": ports,
             },
         }
+
+    # --- per-port HTTPS edge-offload front Services (D086, slice 026) -------------------
+
+    def _front_services(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
+        """One ClusterIP front Service per offloaded port (``sslOffload: true``, necessarily
+        ``type: http`` — the manifest already rejects offload on any other type, so the loop
+        naturally skips non-http ports). Each carries exactly three nginx annotations (no
+        ``is-public`` — the absent flag means intranet-only step-ca, D086; no
+        ``dns.webathome.org/hostname`` — DNS is automatic from ``server-name``), selects the env
+        pod (same selector as the main Service), and exposes the port as a plain-HTTP TCP
+        upstream. The object name + the ``server-name`` host both derive from ``naming`` so the
+        cert/routing host and the read-model URL cannot drift (C2). Empty when no port is
+        offloaded."""
+        return [
+            {
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {
+                    "name": naming.front_service_name(env_id, p.name),
+                    "namespace": self._namespace,
+                    "labels": front_service_labels(env_id, p.name),
+                    "annotations": {
+                        "nginx.webathome.org/server-name": naming.offload_host(env_id, p.name),
+                        "nginx.webathome.org/enable-ssl": "yes",
+                        "nginx.webathome.org/target-port": str(p.port),
+                    },
+                },
+                "spec": {
+                    "type": "ClusterIP",
+                    "selector": env_labels(env_id),
+                    "ports": [
+                        {
+                            "name": "http",
+                            "port": p.port,
+                            "targetPort": p.port,
+                            "protocol": "TCP",
+                        }
+                    ],
+                },
+            }
+            for p in manifest.ports
+            if p.ssl_offload
+        ]
 
     # --- the env Pod -------------------------------------------------------------------
 

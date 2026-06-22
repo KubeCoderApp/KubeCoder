@@ -14,9 +14,30 @@ MANAGED_BY = "kubecoder"
 LABEL_MANAGED_BY = "app.kubernetes.io/managed-by"
 LABEL_ENV_ID = "homelab.local/env-id"
 
+# HTTP->HTTPS edge offload (D086, slice 026): a distinguishing marker the controller stamps on
+# every per-port "front" Service IN ADDITION to the two D046 labels. The value is the offloaded
+# port name (already RFC-1123 + unique within the env), so the marker doubles as a per-port
+# discriminator. The watch keys the env's main-Service cache slot ONLY off non-marker Services
+# (F1), and the marker drives the front-Service set-reconcile enumeration + teardown-by-label.
+LABEL_FRONT_SERVICE = "kubecoder.local/front-service"
+
 # Selector for "all objects this controller manages".
 MANAGED_SELECTOR = f"{LABEL_MANAGED_BY}={MANAGED_BY}"
 
 
 def env_labels(env_id: str) -> dict[str, str]:
     return {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id}
+
+
+def front_service_labels(env_id: str, port_name: str) -> dict[str, str]:
+    """The labels on an offloaded port's front Service: both D046 labels PLUS the front-service
+    marker carrying the port name (F1, slice 026)."""
+    return {**env_labels(env_id), LABEL_FRONT_SERVICE: port_name}
+
+
+def front_service_selector(env_id: str) -> str:
+    """A label selector enumerating exactly THIS env's front Services: the env-id equality term
+    AND the front-service marker presence term (doubly-scoped so it can never match the main
+    Service — no marker — nor a peer env). Drives list_front_services / the reconcile delete pass
+    / teardown (slice 026)."""
+    return f"{LABEL_ENV_ID}={env_id},{LABEL_FRONT_SERVICE}"

@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from kubecoder_controller import naming
+from kubecoder_controller.constants import front_service_labels
 from kubecoder_controller.k8s import POD_DELETE_WAIT_SECONDS, K8sClient
 
 from .conftest import FakeCoreV1
@@ -356,3 +358,116 @@ def test_connect_builds_rbac_client(monkeypatch: pytest.MonkeyPatch) -> None:
     # both built from the SAME ApiClient
     assert len(api_clients) == 1
     assert client.core_v1.api_client is client.rbac_v1.api_client is api_clients[0]
+
+
+# --- front-Service set reconcile (slice 026, D086; TS-04) -------------------------------
+
+ENV_A = "env-aaa111"
+
+
+def _front_body(env_id: str, port_name: str, port: int) -> dict[str, Any]:
+    """A composed front-Service body, mirroring PodComposer._front_services (slice 026)."""
+    return {
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {
+            "name": naming.front_service_name(env_id, port_name),
+            "namespace": "ns",
+            "labels": front_service_labels(env_id, port_name),
+            "annotations": {
+                "nginx.webathome.org/server-name": naming.offload_host(env_id, port_name),
+                "nginx.webathome.org/enable-ssl": "yes",
+                "nginx.webathome.org/target-port": str(port),
+            },
+        },
+        "spec": {
+            "type": "ClusterIP",
+            "selector": {"homelab.local/env-id": env_id},
+            "ports": [{"name": "http", "port": port, "targetPort": port, "protocol": "TCP"}],
+        },
+    }
+
+
+def test_reconcile_front_services_creates_from_empty() -> None:
+    # TS-04-01: no existing front Services → both created; list_front_services returns exactly two.
+    core = FakeCoreV1()
+    k8s = K8sClient("ns", core, None)
+    svc_a = _front_body(ENV_A, "web", 5000)
+    svc_b = _front_body(ENV_A, "api", 8080)
+
+    k8s.reconcile_front_services(ENV_A, [svc_a, svc_b])
+
+    listed = {s["metadata"]["name"] for s in k8s.list_front_services(ENV_A)}
+    assert listed == {svc_a["metadata"]["name"], svc_b["metadata"]["name"]}
+    # No delete happened on a from-empty create.
+    assert core.deleted == []
+
+
+def test_reconcile_front_services_updates_in_place_preserving_clusterip() -> None:
+    # TS-04-02: an existing front Service with an allocated clusterIP and a changed target-port
+    # is REPLACED in place (annotations + spec.ports updated, clusterIP preserved), not
+    # deleted-and-recreated.
+    core = FakeCoreV1()
+    k8s = K8sClient("ns", core, None)
+    name = naming.front_service_name(ENV_A, "web")
+    # Seed an existing front Service carrying an allocated clusterIP (as k8s would after create).
+    existing = _front_body(ENV_A, "web", 5000)
+    existing["spec"]["clusterIP"] = "10.96.0.5"
+    core.services_named[name] = existing
+
+    changed = _front_body(ENV_A, "web", 9090)  # same object name, changed target-port
+    k8s.reconcile_front_services(ENV_A, [changed])
+
+    stored = core.services_named[name]
+    assert stored["metadata"]["annotations"]["nginx.webathome.org/target-port"] == "9090"
+    assert stored["spec"]["ports"][0]["port"] == 9090
+    assert stored["spec"]["clusterIP"] == "10.96.0.5"  # preserved (not copied from the body)
+    assert ("service", name) not in core.deleted  # not delete-and-recreate
+
+
+def test_reconcile_front_services_deletes_removed_and_then_all() -> None:
+    # TS-04-03: A and B exist; reconcile to [A] deletes B (keeps A); reconcile to [] deletes A.
+    core = FakeCoreV1()
+    k8s = K8sClient("ns", core, None)
+    svc_a = _front_body(ENV_A, "web", 5000)
+    svc_b = _front_body(ENV_A, "api", 8080)
+    k8s.reconcile_front_services(ENV_A, [svc_a, svc_b])
+
+    k8s.reconcile_front_services(ENV_A, [svc_a])
+    listed = {s["metadata"]["name"] for s in k8s.list_front_services(ENV_A)}
+    assert listed == {svc_a["metadata"]["name"]}
+    assert ("service", svc_b["metadata"]["name"]) in core.deleted
+
+    k8s.reconcile_front_services(ENV_A, [])  # desired=[] deletes all
+    assert k8s.list_front_services(ENV_A) == []
+    assert ("service", svc_a["metadata"]["name"]) in core.deleted
+
+
+def test_list_front_services_scoped_to_env_and_marker() -> None:
+    # The list selector is doubly-scoped: it never returns the main Service (no marker) nor a
+    # peer env's front Service.
+    core = FakeCoreV1()
+    k8s = K8sClient("ns", core, None)
+    # main Service for ENV_A: env-id label but NO marker.
+    core.services_named[ENV_A] = {
+        "metadata": {"name": ENV_A, "labels": {"homelab.local/env-id": ENV_A,
+                                               "app.kubernetes.io/managed-by": "kubecoder"}},
+        "spec": {"type": "LoadBalancer"},
+    }
+    front_a = _front_body(ENV_A, "web", 5000)
+    front_b = _front_body("env-bbb222", "web", 5000)  # a peer env's front Service
+    core.services_named[front_a["metadata"]["name"]] = front_a
+    core.services_named[front_b["metadata"]["name"]] = front_b
+
+    listed = {s["metadata"]["name"] for s in k8s.list_front_services(ENV_A)}
+    assert listed == {front_a["metadata"]["name"]}  # only ENV_A's front Service
+
+
+def test_delete_front_services_removes_all_by_marker() -> None:
+    # Teardown deletes every front Service of an env by marker (CT-06), 404-tolerant.
+    core = FakeCoreV1()
+    k8s = K8sClient("ns", core, None)
+    k8s.reconcile_front_services(ENV_A, [_front_body(ENV_A, "web", 5000),
+                                         _front_body(ENV_A, "api", 8080)])
+    k8s.delete_front_services(ENV_A)
+    assert k8s.list_front_services(ENV_A) == []

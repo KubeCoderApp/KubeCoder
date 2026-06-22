@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from .constants import MANAGED_SELECTOR
+from .constants import MANAGED_SELECTOR, front_service_selector
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,23 @@ def _set_service_ports(service: Any, ports: list[dict[str, Any]]) -> None:
         spec["ports"] = ports
     else:
         spec.ports = ports
+
+
+def _set_service_annotations(service: Any, annotations: dict[str, str]) -> None:
+    """Set ``metadata.annotations`` on a live Service object in place (dict or model object) so a
+    front-Service reconcile can push a changed ``server-name``/``target-port`` without touching
+    the allocated ``clusterIP`` (slice 026)."""
+    meta = service["metadata"] if isinstance(service, dict) else service.metadata
+    if isinstance(meta, dict):
+        meta["annotations"] = annotations
+    else:
+        meta.annotations = annotations
+
+
+def _service_name(service: Any) -> str:
+    """The object name of a live Service (dict in the fake, model object in prod)."""
+    meta = service["metadata"] if isinstance(service, dict) else service.metadata
+    return meta["name"] if isinstance(meta, dict) else meta.name
 
 
 class K8sClient:
@@ -126,6 +143,14 @@ class K8sClient:
     def list_services(self) -> list[Any]:
         return self.core_v1.list_namespaced_service(
             self.namespace, label_selector=MANAGED_SELECTOR
+        ).items
+
+    def list_front_services(self, env_id: str) -> list[Any]:
+        """The env's per-port HTTPS-offload front Services (slice 026): selected by the env-id
+        label AND the front-service marker presence, so this can never enumerate the main Service
+        (no marker) nor a peer env. Used by the set-reconcile (to find stragglers) + teardown."""
+        return self.core_v1.list_namespaced_service(
+            self.namespace, label_selector=front_service_selector(env_id)
         ).items
 
     def read_node(self, name: str) -> Any:
@@ -202,6 +227,41 @@ class K8sClient:
         self.core_v1.replace_namespaced_service(name, self.namespace, body=existing)
         logger.info("service %s reconciled (ports updated, IP preserved)", name)
 
+    def reconcile_front_services(self, env_id: str, desired: list[dict[str, Any]]) -> None:
+        """Converge the env's HTTPS-offload front Services to ``desired`` (slice 026, D086),
+        keyed by object name. For each desired Service: create when absent, else read-modify-write
+        its annotations + ``spec.ports`` in place — preserving the allocated ``clusterIP`` (mirror
+        the slice-023 D8 in-place idiom). Delete every existing front Service (enumerated by the
+        env-id + marker selector) whose name is not in ``desired`` (404-tolerant). ``desired=[]``
+        correctly deletes ALL of the env's front Services (offload turned fully off)."""
+        existing = {_service_name(svc): svc for svc in self.list_front_services(env_id)}
+        desired_by_name = {body["metadata"]["name"]: body for body in desired}
+
+        created = updated = 0
+        for name, body in desired_by_name.items():
+            current = existing.get(name)
+            if current is None:
+                self.core_v1.create_namespaced_service(self.namespace, body=body)
+                created += 1
+            else:
+                _set_service_annotations(current, body["metadata"]["annotations"])
+                _set_service_ports(current, body["spec"]["ports"])
+                self.core_v1.replace_namespaced_service(name, self.namespace, body=current)
+                updated += 1
+
+        stragglers = [name for name in existing if name not in desired_by_name]
+        for name in stragglers:
+            self.delete_service(name)
+
+        if created or updated or stragglers:
+            logger.info(
+                "env %s front services reconciled: +%d ~%d -%d",
+                env_id,
+                created,
+                updated,
+                len(stragglers),
+            )
+
     def create_pod(self, body: dict[str, Any]) -> None:
         """Create the env pod, idempotently. The happy path (first-time create, or a /start when
         the old pod is already gone) creates and returns with no extra reads. Two 409 shapes are
@@ -244,6 +304,13 @@ class K8sClient:
                 )
                 raise deadline_exc
             self._sleep(POD_DELETE_POLL_SECONDS)
+
+    def delete_front_services(self, env_id: str) -> None:
+        """Delete all of the env's HTTPS-offload front Services by marker (slice 026, CT-06):
+        they carry generated names, so enumerate them by the env-id + marker selector and delete
+        each (404-tolerant). Used by teardown."""
+        for svc in self.list_front_services(env_id):
+            self.delete_service(_service_name(svc))
 
     def delete_pod(self, name: str) -> None:
         self._delete(self.core_v1.delete_namespaced_pod, name)

@@ -210,6 +210,12 @@ class EnvironmentService:
                 # /start or full-sync restart applies ports/expose deltas without a delete.
                 self._k8s.create_service(composed.service)
             self._k8s.create_pod(composed.pod)
+            # Converge the per-port HTTPS-offload front Services to exactly the env's currently-
+            # offloaded ports (slice 026, D086). UNCONDITIONAL — outside the service-not-None
+            # block above — so a port-less env (composed.service is None, front_services == [])
+            # that dropped its last offloaded port still runs straggler cleanup (desired=[] deletes
+            # all). A no-op for envs that never offloaded a port.
+            self._k8s.reconcile_front_services(env_id, composed.front_services)
             self._events.reconcile(env_id)
             logger.info("env %s composed and applied", env_id)
         except ManifestInvalid as exc:
@@ -228,6 +234,9 @@ class EnvironmentService:
         try:
             self._k8s.delete_pod(naming.pod_name(env_id))
             self._k8s.delete_service(naming.service_name(env_id))  # releases LB IP + DNS
+            # The per-port HTTPS-offload front Services have generated names, so delete them by
+            # marker — delete_front_services enumerates exactly this env's set (slice 026, CT-06).
+            self._k8s.delete_front_services(env_id)
             self._k8s.delete_secret(naming.control_secret_name(env_id))
             self._k8s.delete_config_map(naming.env_config_map_name(env_id))
             # The per-env exec RBAC trio (D077): delete RoleBinding -> Role -> SA (mirror-reverse

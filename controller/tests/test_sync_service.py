@@ -20,6 +20,7 @@ from kubecoder_contracts import (
     RestartDeltaField,
     SyncMode,
 )
+from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.gitclient import RepoSync
@@ -423,3 +424,98 @@ def test_sync_reserved_name_collision_is_422(
 
     assert exc.value.problem.status == 422
     assert exc.value.problem.type == "validation-error"
+
+
+# --- HTTPS edge-offload front-Service convergence on non-restarting sync (slice 026; TS-06)
+
+
+def _front_services_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """The front Services PodComposer would compose for ``manifest`` (the running side)."""
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    composer = PodComposer(config, "kubecoder-prd", CATALOG)
+    composed = composer.compose(ENV_ID, REPO, Manifest.model_validate(manifest), "tok")
+    return composed.front_services
+
+
+def _seed_front_services(core: FakeCoreV1, manifest: dict[str, Any]) -> None:
+    for front in _front_services_for(manifest):
+        core.services_named[front["metadata"]["name"]] = front
+
+
+def test_partial_sync_creates_front_service_for_offload_flip(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-06-01: a running env whose on-disk manifest flips sslOffload ON for a port (no other
+    # restart-worthy delta) → the front Service is created on partial-sync; NO stop()/start();
+    # restartPerformed False.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["ports"] = [{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]
+    running = copy.deepcopy(SAMPLE_MANIFEST)
+    running["ports"] = [{"name": "web", "port": 5000, "type": "http"}]  # offload OFF
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=running
+    )
+    front = naming.front_service_name(ENV_ID, "web")
+    assert front not in core.services_named  # not present before sync
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
+
+    assert result.restart_performed is False
+    assert ("pod", ENV_ID) not in core.deleted  # no restart
+    assert front in core.services_named  # the front Service was created
+
+
+def test_safe_sync_no_delta_deletes_front_service_on_offload_off(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-06-02: a running env (front Service present) whose on-disk manifest flips offload OFF.
+    # Offload is never a fingerprint member, so safe-sync sees NO delta → proceeds; the front
+    # Service is deleted; no restart.
+    running = copy.deepcopy(SAMPLE_MANIFEST)
+    running["ports"] = [{"name": "web", "port": 5000, "type": "http", "sslOffload": True}]
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["ports"] = [{"name": "web", "port": 5000, "type": "http"}]  # offload OFF
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=running
+    )
+    _seed_front_services(core, running)  # the env is running its offloaded front Service
+    front = naming.front_service_name(ENV_ID, "web")
+    assert front in core.services_named
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.restart_needed == []  # offload is never a fingerprint member
+    assert result.restart_performed is False
+    assert ("pod", ENV_ID) not in core.deleted  # no restart
+    assert front not in core.services_named  # the front Service was deleted
+    assert ("service", front) in core.deleted
+
+
+def test_safe_sync_blocked_by_real_delta_applies_no_front_service_change(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-06-03: a running env with a GENUINE restart-worthy delta (an added container port) AND an
+    # offload flip → 409 restart-required is raised BEFORE any front-Service reconcile; the front
+    # Services are unchanged (nothing applied), and no pull ran.
+    running = copy.deepcopy(SAMPLE_MANIFEST)
+    running["ports"] = [{"name": "web", "port": 5000, "type": "http"}]
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["ports"] = [
+        {"name": "web", "port": 5000, "type": "http", "sslOffload": True},  # offload flip
+        {"name": "api", "port": 8080, "type": "http"},  # genuine restart-worthy port add
+    ]
+    git = RecordingGit()
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=running, git=git
+    )
+    front = naming.front_service_name(ENV_ID, "web")
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+    assert RestartDeltaField.ports in exc.value.problem.restartNeeded
+    assert git.syncs == []  # nothing pulled
+    assert front not in core.services_named  # no front Service created
+    assert ("pod", ENV_ID) not in core.deleted

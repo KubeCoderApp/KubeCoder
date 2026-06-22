@@ -7,11 +7,21 @@ DNS name. The 6-hex suffix lets multiple envs target the same repo.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 
 _NON_LABEL = re.compile(r"[^a-z0-9]+")
 MAX_SLUG_LEN = 50  # leave room for the "-<6hex>" suffix under the 63-char label cap
+
+# The hex width of the front-Service object-name hash suffix (F2, slice 026). 16 hex digits =
+# 64 bits, so two *different* envs' front-Service names are astronomically unlikely to collide
+# — load-bearing because reconcile_front_services is create-if-absent-else-REPLACE keyed on the
+# object name, and a cross-env name collision would silently replace a peer env's Service in the
+# replace branch (D086).
+_FRONT_HASH_HEX = 16
+# Keep ``<prefix>-<16hex>`` a valid DNS label ≤63: 63 - 16 - 1(separator) = 46.
+_FRONT_PREFIX_MAX = 63 - _FRONT_HASH_HEX - 1
 
 
 def slugify(repo: str) -> str:
@@ -58,3 +68,29 @@ def env_role_binding_name(env_id: str) -> str:
 
 def dns_name(env_id: str) -> str:
     return f"{env_id}.home"
+
+
+# HTTP->HTTPS edge offload (D086, slice 026). The offloaded host is the single source of truth
+# shared by BOTH the front-Service ``nginx.webathome.org/server-name`` annotation and the
+# read-model ``Port.url`` — derived once here so the cert/routing host and the URL can never
+# drift (C2).
+def offload_host(env_id: str, port_name: str) -> str:
+    """The offloaded port's edge host: ``<port-name>.<env-id>.home`` (the dotted DNS name the
+    home nginx terminates TLS for). Not length-bound — it's a dotted name, not a single label."""
+    return f"{port_name}.{env_id}.home"
+
+
+def front_service_name(env_id: str, port_name: str) -> str:
+    """The k8s object name for an offloaded port's front Service: a valid RFC 1123 DNS label
+    ≤63 chars, deterministic, and cross-env-collision-safe.
+
+    A naive ``<env-id>-<port-name>`` can overflow 63 (env-id up to ~57 + port-name up to 63),
+    so the name is a readable env-id-derived prefix (truncated to fit) plus a ``-<16 hex>``
+    suffix hashing the **domain-separated full identity** ``f"{env_id}/{port_name}"``. The whole
+    globally-unique env-id participates (not a truncated prefix), and the ``/`` separator is
+    domain separation so ``(a, b/c)`` cannot alias ``(a/b, c)`` — two *different* envs' names
+    differ. The 64-bit suffix closes the create-if-absent-else-replace cross-env collision hole
+    (D086, slice 026 F2)."""
+    digest = hashlib.sha256(f"{env_id}/{port_name}".encode()).hexdigest()[:_FRONT_HASH_HEX]
+    prefix = env_id[:_FRONT_PREFIX_MAX].strip("-")
+    return f"{prefix}-{digest}"

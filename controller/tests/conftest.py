@@ -179,6 +179,45 @@ def _api_exception(status: int, *, body: str | None = None) -> Exception:
     return exc
 
 
+def _obj_meta(obj: Any) -> Any:
+    return obj.get("metadata") if isinstance(obj, dict) else getattr(obj, "metadata", None)
+
+
+def _obj_name(obj: Any) -> str | None:
+    meta = _obj_meta(obj)
+    if meta is None:
+        return None
+    return meta.get("name") if isinstance(meta, dict) else getattr(meta, "name", None)
+
+
+def _obj_labels(obj: Any) -> dict[str, str]:
+    meta = _obj_meta(obj)
+    if meta is None:
+        return {}
+    labels = meta.get("labels") if isinstance(meta, dict) else getattr(meta, "labels", None)
+    return labels or {}
+
+
+def _labels_match(obj: Any, label_selector: str | None) -> bool:
+    """Honour a k8s ``label_selector`` over an object's labels: comma-separated terms, each
+    either ``key=value`` (equality) or a bare ``key`` (presence); an object matches iff it
+    satisfies ALL terms. An empty/None selector matches everything."""
+    if not label_selector:
+        return True
+    labels = _obj_labels(obj)
+    for term in label_selector.split(","):
+        term = term.strip()
+        if not term:
+            continue
+        if "=" in term:
+            key, _, value = term.partition("=")
+            if labels.get(key.strip()) != value.strip():
+                return False
+        elif term not in labels:
+            return False
+    return True
+
+
 class FakeCoreV1:
     """A stand-in for ``CoreV1Api`` — read paths plus the per-env CRUD the lifecycle/tunnel
     flows exercise. Created objects are recorded; reads of an absent object raise a 404
@@ -223,8 +262,22 @@ class FakeCoreV1:
     def list_namespaced_pod(self, _ns: str, **_kw: Any) -> Any:
         return SimpleNamespace(items=self.pods)
 
-    def list_namespaced_service(self, _ns: str, **_kw: Any) -> Any:
-        return SimpleNamespace(items=self.services)
+    def list_namespaced_service(
+        self, _ns: str, label_selector: str | None = None, **_kw: Any
+    ) -> Any:
+        # The fake holds Services in TWO stores: ``self.services`` (the fixture/watch-seeded list)
+        # and ``self.services_named`` (objects created/reconciled through the write path). Every
+        # real read here passes a non-empty selector — the watch warm-up + stream pass
+        # MANAGED_SELECTOR, list_front_services passes ``env-id=…,front-service`` — so there is no
+        # no-selector read-path to special-case. Union both stores, de-dup by object name (the
+        # created store wins), then filter by ``label_selector`` so one method serves every caller.
+        union: dict[str, Any] = {}
+        for obj in self.services:
+            union[_obj_name(obj)] = obj
+        for name, obj in self.services_named.items():
+            union[name] = obj
+        items = [obj for obj in union.values() if _labels_match(obj, label_selector)]
+        return SimpleNamespace(items=items)
 
     def list_node(self, **_kw: Any) -> Any:
         return SimpleNamespace(items=self.nodes)

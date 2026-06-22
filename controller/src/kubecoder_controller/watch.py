@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from .constants import LABEL_ENV_ID, MANAGED_SELECTOR
+from .constants import LABEL_ENV_ID, LABEL_FRONT_SERVICE, MANAGED_SELECTOR
 from .k8s import K8sClient
 from .live import LiveCache, LivePod, LiveService, live_pod_from_obj, live_service_from_obj
 
@@ -46,12 +46,23 @@ def _default_watch_factory() -> Any:
     return k8s_watch.Watch()
 
 
-def env_id_of(obj: Any) -> str | None:
+def _labels_of(obj: Any) -> dict[str, str]:
     meta = obj.get("metadata") if isinstance(obj, dict) else getattr(obj, "metadata", None)
-    labels = (
+    return (
         (meta.get("labels") if isinstance(meta, dict) else getattr(meta, "labels", None)) or {}
     )
-    return labels.get(LABEL_ENV_ID)
+
+
+def env_id_of(obj: Any) -> str | None:
+    return _labels_of(obj).get(LABEL_ENV_ID)
+
+
+def is_front_service(obj: Any) -> bool:
+    """True for an HTTPS-offload front Service — it carries the ``front-service`` marker label
+    (slice 026, F1). The watch must NEVER key an env's main-Service cache slot from one of these
+    (they share the env-id label but carry no LB IP / DNS), so it skips them in both resync and
+    on_event."""
+    return LABEL_FRONT_SERVICE in _labels_of(obj)
 
 
 class WatchLoop:
@@ -99,6 +110,10 @@ class WatchLoop:
                 pods[env_id] = live_pod_from_obj(pod)
         services: dict[str, LiveService] = {}
         for svc in self._client.list_services():
+            # A front Service shares the env-id but is not the main Service — never let it
+            # populate the env's main-Service slot (F1, else it wipes dns_name/load_balancer_ip).
+            if is_front_service(svc):
+                continue
             env_id = env_id_of(svc)
             if env_id:
                 services[env_id] = live_service_from_obj(svc)
@@ -174,6 +189,12 @@ class WatchLoop:
         # signal we want is "the stream is delivering", not "a managed object changed".
         self._mark_fresh(kind)
         obj = event.get("object")
+        # A front Service (services stream) is a complete no-op on the watch path (F1): it shares
+        # the env-id but is not the main Service, so it must never touch the env's main-Service
+        # cache slot (set_service) NOR fire _on_change (a front Service has no bearing on env
+        # status — a spurious reconcile/notification is wasted work). Early-return before BOTH.
+        if kind == "services" and is_front_service(obj):
+            return
         env_id = env_id_of(obj)
         if not env_id:
             return

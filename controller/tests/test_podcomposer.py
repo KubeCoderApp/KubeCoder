@@ -6,7 +6,14 @@ import json
 import pytest
 
 from kubecoder_contracts import Manifest
+from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig
+from kubecoder_controller.constants import (
+    LABEL_ENV_ID,
+    LABEL_FRONT_SERVICE,
+    LABEL_MANAGED_BY,
+    env_labels,
+)
 from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import PodComposer, short_tunnel_name
 
@@ -724,3 +731,120 @@ def test_kubeconfig_projection_leaves_env_var_catalog_refs_intact() -> None:
         "name": f"{ENV_ID}-control",
         "key": "controlToken",
     }
+
+
+# --- HTTPS edge-offload front Services (slice 026, D086; TS-01 / TS-02) -----------------
+
+
+def _offloaded_manifest(ports):
+    return {**SAMPLE_MANIFEST, "ports": ports}
+
+
+def test_front_service_composition_for_offloaded_port() -> None:
+    # TS-01-01: one offloaded http port → one ClusterIP front Service with EXACTLY three nginx
+    # annotations, the env-pod selector, the TCP spec.ports entry, and the two D046 labels plus
+    # the front-service marker.
+    composed = _compose_manifest(
+        _offloaded_manifest([{"name": "web", "port": 5000, "type": "http", "sslOffload": True}])
+    )
+    assert len(composed.front_services) == 1
+    front = composed.front_services[0]
+
+    assert front["kind"] == "Service"
+    assert front["spec"]["type"] == "ClusterIP"
+    assert front["metadata"]["name"] == naming.front_service_name(ENV_ID, "web")
+    assert front["metadata"]["namespace"] == "kubecoder-prd"
+
+    # Exactly the three annotations — no is-public, no dns.webathome.org/hostname.
+    assert front["metadata"]["annotations"] == {
+        "nginx.webathome.org/server-name": f"web.{ENV_ID}.home",
+        "nginx.webathome.org/enable-ssl": "yes",
+        "nginx.webathome.org/target-port": "5000",  # the port number AS A STRING
+    }
+    # server-name == the shared offload host helper (cert/routing can't drift from the URL).
+    assert (
+        front["metadata"]["annotations"]["nginx.webathome.org/server-name"]
+        == naming.offload_host(ENV_ID, "web")
+    )
+
+    # Labels: both D046 labels PLUS the marker carrying the port name.
+    assert front["metadata"]["labels"] == {
+        LABEL_MANAGED_BY: "kubecoder",
+        LABEL_ENV_ID: ENV_ID,
+        LABEL_FRONT_SERVICE: "web",
+    }
+    # Selector == the env pod (same as the main Service).
+    assert front["spec"]["selector"] == env_labels(ENV_ID)
+    # One TCP spec.ports entry exposing the port number, plain-HTTP upstream.
+    assert front["spec"]["ports"] == [
+        {"name": "http", "port": 5000, "targetPort": 5000, "protocol": "TCP"}
+    ]
+
+
+def test_no_front_service_for_non_offloaded_ports() -> None:
+    # TS-01-02: a non-offloaded http port and an env whose ports never opt into offload produce
+    # no front Service at all (front_services empty).
+    composed = _compose_manifest(
+        _offloaded_manifest(
+            [
+                {"name": "web", "port": 5000, "type": "http"},  # http, NOT offloaded
+                {"name": "raw", "port": 6000, "type": "tcp"},
+            ]
+        )
+    )
+    assert composed.front_services == []
+    # SAMPLE_MANIFEST itself (its one http port is not offloaded) also yields none.
+    assert _compose().front_services == []
+
+
+def test_two_offloaded_ports_yield_two_distinct_front_services() -> None:
+    # TS-01-03: two distinct offloaded http ports → two front Services, one per port, with
+    # distinct object names and distinct server-name/target-port (one server-name ↔ one
+    # target-port each, D086).
+    composed = _compose_manifest(
+        _offloaded_manifest(
+            [
+                {"name": "web", "port": 5000, "type": "http", "sslOffload": True},
+                {"name": "api", "port": 8080, "type": "http", "sslOffload": True},
+            ]
+        )
+    )
+    assert len(composed.front_services) == 2
+    by_marker = {s["metadata"]["labels"][LABEL_FRONT_SERVICE]: s for s in composed.front_services}
+    assert set(by_marker) == {"web", "api"}
+    # Distinct object names.
+    names = {s["metadata"]["name"] for s in composed.front_services}
+    assert len(names) == 2
+    # Distinct server-name / target-port per port.
+    assert by_marker["web"]["metadata"]["annotations"]["nginx.webathome.org/server-name"] == (
+        f"web.{ENV_ID}.home"
+    )
+    assert by_marker["web"]["metadata"]["annotations"]["nginx.webathome.org/target-port"] == "5000"
+    assert by_marker["api"]["metadata"]["annotations"]["nginx.webathome.org/server-name"] == (
+        f"api.{ENV_ID}.home"
+    )
+    assert by_marker["api"]["metadata"]["annotations"]["nginx.webathome.org/target-port"] == "8080"
+
+
+def test_offload_does_not_alter_main_service_or_pod() -> None:
+    # TS-02-01 (CT-03): an offloaded port is STILL an entry on the main LB Service and STILL a
+    # container port on the dev container; the main Service's annotations stay only the
+    # dns.webathome.org/hostname.
+    composed = _compose_manifest(
+        _offloaded_manifest([{"name": "web", "port": 5000, "type": "http", "sslOffload": True}])
+    )
+    main = composed.service
+    assert main is not None and main["spec"]["type"] == "LoadBalancer"
+    main_ports = {p["name"]: p for p in main["spec"]["ports"]}
+    assert "web" in main_ports  # the offloaded port is still on the main LB Service
+    assert main_ports["web"] == {
+        "name": "web",
+        "port": 5000,
+        "targetPort": 5000,
+        "protocol": "TCP",
+    }
+    assert main["metadata"]["annotations"] == {"dns.webathome.org/hostname": f"{ENV_ID}.home"}
+
+    dev = composed.pod["spec"]["containers"][0]
+    container_ports = {p["name"]: p for p in dev["ports"]}
+    assert container_ports["web"]["containerPort"] == 5000

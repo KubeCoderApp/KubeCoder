@@ -148,10 +148,20 @@ class SyncService:
 
         restart_performed = False
         if mode == SyncMode.full_sync:
+            # Full-sync converges the front Services through the restart's _bring_up (stop→start),
+            # so it is NOT reconciled directly here (avoid a double-reconcile).
             self._env_service.stop(env_id)
             self._env_service.start(env_id)
             restart_performed = True
             logger.info("env %s full-sync: restart initiated", env_id)
+        else:
+            # Every NON-restarting outcome that proceeds past the 409 gate (safe-sync with no
+            # delta, partial-sync) converges the HTTPS-offload front Services directly as a
+            # Service-layer change — no pod restart, never a fingerprint member (slice 026, C1).
+            # A safe-sync blocked by a genuine restart delta returned 409 above, so it reaches
+            # neither the pull nor this reconcile. Reuse the already-composed candidate so the set
+            # the gate saw is the set applied.
+            self._k8s.reconcile_front_services(env_id, candidate.front_services)
 
         return SyncResult(
             mode=mode,
