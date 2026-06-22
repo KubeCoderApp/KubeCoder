@@ -402,12 +402,13 @@ def test_callback_is_acked(controller) -> None:
 
 
 def test_tunnel_start_active_shows_url(controller) -> None:
-    controller.tunnel = TunnelStatus(state=TunnelState.active, url="https://vscode.dev/tunnel/x")
+    url = "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace"
+    controller.tunnel = TunnelStatus(state=TunnelState.active, url=url)
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
         assert ("start_tunnel", "e-1") in controller.calls
-        assert "vscode.dev/tunnel/x" in d.rec.last_text()
+        assert f'<a href="{url}">' in d.rec.last_text()
         assert cb(render.CB_TUNNEL_STOP, "e-1") in d.rec.last_callback_data()
 
     drive(controller, body)

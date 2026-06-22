@@ -719,8 +719,9 @@ def test_delete_confirm_yes_and_cancel() -> None:
 
 
 def test_tunnel_active_shows_url_and_stop() -> None:
-    msg = render.tunnel_message("e-1", TunnelStatus(state=TunnelState.active, url="https://t/x"))
-    assert "https://t/x" in msg.text
+    url = "vscode://vscode-remote/tunnel+kubecoder-a3efb1/work/DesignAssistant/DesignAssistant.code-workspace"
+    msg = render.tunnel_message("e-1", TunnelStatus(state=TunnelState.active, url=url))
+    assert f'<a href="{url}">' in msg.text
     assert cb(render.CB_TUNNEL_STOP, "e-1") in _flat_data(msg)
 
 
