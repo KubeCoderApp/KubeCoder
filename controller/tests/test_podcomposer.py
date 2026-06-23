@@ -296,6 +296,10 @@ def test_dev_container_env_and_mounts() -> None:
         "key": "openai-api-key",
     }
     assert env["HOME"]["value"] == "/home/ubuntu"
+    # TZ projected from config (SAMPLE_CONFIG omits timezone → the Europe/Amsterdam default).
+    assert env["TZ"]["value"] == "Europe/Amsterdam"
+    # ...and exactly once (the name-keyed dict above would otherwise mask a duplicate entry).
+    assert sum(1 for e in dev["env"] if e["name"] == "TZ") == 1
     assert env["VSCODE_CLI_DATA_DIR"]["value"] == "/home/ubuntu/.vscode-cli-data"
     # cexec on PATH: /opt/kubecoder-worker is prepended (D079)
     assert env["PATH"]["value"].startswith("/opt/kubecoder-worker:")
@@ -319,6 +323,31 @@ def test_dev_container_env_and_mounts() -> None:
     assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"
     assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"
     assert "claude" not in mounts  # no per-env ~/.claude mount any more
+
+
+def test_dev_container_tz_honors_configured_timezone() -> None:
+    # An explicit timezone is projected verbatim into the dev container's TZ env var.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["timezone"] = "America/New_York"
+    pod = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict).pod
+    dev = pod["spec"]["containers"][0]
+    env = {e["name"]: e for e in dev["env"]}
+    assert env["TZ"]["value"] == "America/New_York"
+    # ...and projected exactly once.
+    assert sum(1 for e in dev["env"] if e["name"] == "TZ") == 1
+
+
+def test_tz_projected_into_dev_container_only() -> None:
+    # CT-02 (dev-container-only scope): TZ is projected into the dev container and into NO other
+    # composed container. Compose a pod carrying the SAMPLE_MANIFEST services (minio + postgres
+    # sidecars) plus a tool sidecar, so every non-dev container — the service sidecars, the tool
+    # sidecar, the home-seed init, and the worker-app init — is exercised.
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
+    dev = pod["spec"]["containers"][0]
+    assert "TZ" in {e["name"] for e in dev["env"]}
+    # Every init container (service sidecars, the tool sidecar, home-seed, worker-app) is TZ-free.
+    for init in pod["spec"]["initContainers"]:
+        assert "TZ" not in {e["name"] for e in init.get("env", [])}, init["name"]
 
 
 def test_pod_volumes_hostpaths() -> None:

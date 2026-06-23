@@ -101,6 +101,23 @@ def test_kube_access_rejects_unknown_key() -> None:
         ControllerConfig.model_validate(data)
 
 
+# --- slice 036: timezone (projected as the env pod's TZ) --------------------------------
+
+
+def test_timezone_defaults_to_amsterdam_when_absent() -> None:
+    # An absent timezone key (SAMPLE_CONFIG omits it) defaults to Europe/Amsterdam.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.timezone == "Europe/Amsterdam"
+
+
+def test_timezone_honored_when_set() -> None:
+    # An explicit timezone is decoded verbatim from the single-word key.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["timezone"] = "America/New_York"
+    config = ControllerConfig.model_validate(data)
+    assert config.timezone == "America/New_York"
+
+
 # --- slice 027: externalBaseUrl + the tunnel-open link builder (D089) -------------------
 
 

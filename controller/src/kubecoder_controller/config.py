@@ -191,6 +191,11 @@ class ControllerConfig(ConfigModel):
     # chart delivers it at deploy (coupled config+chart, D085 shape); REQUIRED, no default, so a
     # missing key refuses startup rather than minting a broken link.
     external_base_url: str
+    # The IANA timezone projected as the env pod's dev-container ``TZ`` (the dev image no longer
+    # bakes one). Optional-with-default, so an absent key still parses. Deliberately un-validated:
+    # a verbatim pass-through string — a bogus/empty value is projected as-is, never a startup
+    # refusal (unlike external_base_url, which does validate).
+    timezone: str = "Europe/Amsterdam"
     profiles: dict[str, ProfileConfig]
     services: dict[str, ServiceConfig] = Field(default_factory=dict)
     secret_catalog: list[str] = Field(default_factory=list)  # catalog key names (ESO)

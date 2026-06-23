@@ -364,6 +364,9 @@ class PodComposer:
         home = self._config.storage.home_path
         env: list[dict[str, Any]] = [
             {"name": "HOME", "value": home},
+            # The dev image no longer bakes a timezone; the controller projects the configured
+            # one so the env pod keeps correct local time (verbatim pass-through).
+            {"name": "TZ", "value": self._config.timezone},
             {
                 # ``/opt/kubecoder-worker`` is prepended so ``cexec`` (a symlink to the worker
                 # binary staged there by the worker-app init) resolves on PATH (D079).
