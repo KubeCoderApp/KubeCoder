@@ -10,6 +10,7 @@
 const vscode = require('vscode');
 const { fetchSessions } = require('./lib/sessions');
 const { planRestore } = require('./lib/plan');
+const { buildTerminalOptions } = require('./lib/terminal');
 
 const SESSIONS_HOST = '127.0.0.1';
 const SESSIONS_PORT = 44556;
@@ -57,11 +58,15 @@ async function runRestoreOnce() {
     }
 
     log('opening terminal ' + panel.name + ' in ' + panel.cwd);
-    const terminal = vscode.window.createTerminal({
-      name: panel.name,
-      cwd: panel.cwd,
-      iconPath: new vscode.ThemeIcon('sparkle'),
-    });
+    // The terminal is created transient (isTransient: true, set in
+    // buildTerminalOptions) so VS Code does not persist/revive it across a window
+    // reload — the extension is the sole opener of session panels (EX-09). The
+    // sparkle icon is constructed here because this is the only module that may
+    // import `vscode`; the options object itself is built by the vscode-free
+    // helper so the opt-out is unit-testable.
+    const terminal = vscode.window.createTerminal(
+      buildTerminalOptions(panel, new vscode.ThemeIcon('sparkle'))
+    );
     // sendText appends a newline by default so the attach line executes.
     terminal.sendText(panel.command);
     // show(false) focuses the first panel; show(true) reveals the rest without
