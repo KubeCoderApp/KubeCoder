@@ -2,10 +2,19 @@
 
 Topic-area docs for the shared wire-contract package. This page is a pure fan-out index.
 
-- [conventions.md](conventions.md) — the package's pydantic conventions: the
-  `CamelModel` base, field naming and aliasing, optionality/defaults, enums, how the
-  three API surfaces map to modules, and the rule that any model change is mirrored in
-  `../../KubeCoderSpecs/api/*.md` and every consuming app.
+- [conventions.md](conventions.md) — the package's pydantic conventions: the two base
+  classes (`CamelModel` / `ManifestBase`), field naming and aliasing, optionality/defaults,
+  the enum wire-value rule, present-but-null serialization (D083), and how the API surfaces
+  and non-HTTP contracts map to modules.
+- [code-style.md](code-style.md) — the mechanical style: workspace-root ruff config, Pydantic
+  v2 + modern typing, the `@model_validator` pattern, the cite-the-spec module docstring, and
+  the re-export discipline.
+- [testing.md](testing.md) — what "covered" means: the round-trip / union / present-but-null /
+  manifest-invariant / enum-closure assertions in `test_contracts.py`, the `_sample_*` fixture
+  pattern, and the codegen + Go round-trip suites.
+- [go-codegen.md](go-codegen.md) — the Go projection of the worker subset (D067): how the
+  emitter + normalization passes work, the CI drift gate, and the worker-closure rule you hit
+  when editing a worker-subset model.
 
 ## Maintaining this index
 
