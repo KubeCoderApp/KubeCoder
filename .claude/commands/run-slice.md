@@ -74,7 +74,7 @@ python3 /work/KubeCoder/scripts/preflight.py
 
 After reading all slice documents and passing infrastructure checks, present a pre-flight summary to the user before starting any agent work.
 
-1. **Work rundown.** Summarize which agents will run based on which briefs exist, with a brief description of what each will deliver (1–3 sentences per agent). Include any issue-tracker items in the Planned list tagged for this slice.
+1. **Work rundown.** Summarize which agents will run based on which briefs exist, with a brief description of what each will deliver (1–3 sentences per agent). Include the slice's card on the Kanban board (in To Do).
 2. **High-impact decisions.** Flag decisions with significant architectural, data-model, or cross-slice implications (new Kubernetes objects/labels the controller reconciles, new API patterns, cross-subproject changes, wire-contract changes). Skip this section if the slice is primarily low-impact work.
 3. **Clarifications.** If anything is ambiguous, contradictory, or could go multiple ways, ask the user now — before any agent starts.
 4. **Notify and wait.** Send a push notification and wait for the user to respond before proceeding. Do not start Step 0c until the user confirms (e.g., "go", "looks good", "proceed").
@@ -158,7 +158,7 @@ Pair each question with its answer directly. Do the same for other subprojects (
 
 The bar is *direction change*. Clarifications, style preferences, picking a tunable value the agent simply asked about, and "yes that's right" confirmations do **not** go in the log — only cases where the agent was about to do something different and you turned them.
 
-**Log deferred items.** If any Q&A exchange surfaces work out of scope for the current slice but needing future attention (a missing feature, a known limitation, a future improvement), create an entry on the issue log immediately — don't rely on the QA log alone.
+**Log deferred items.** If any Q&A exchange surfaces work out of scope for the current slice but needing future attention (a missing feature, a known limitation, a future improvement), create a card in the Triage **Inbox** (tagged `KubeCoder`) immediately — don't rely on the QA log alone.
 
 **Decide whether to allow follow-up questions.** Use your judgment:
 - If the questions show the agent has a good understanding and your answers are clarifications or minor tweaks, skip the follow-up round and go straight to execution.
@@ -216,7 +216,7 @@ Write the updated `api_contract.json` back to the slice directory.
 
 If any endpoint has `verified: false`, assess whether it's a significant gap (missing endpoint, wrong schema) or a minor difference (field ordering, naming convention). Significant gaps → notify the user and stop. Minor differences are fine.
 
-**Log any issues** (gaps, deferred items, workarounds) to the issue log.
+**Log any issues** (gaps, deferred items, workarounds) as cards in the Triage **Inbox** (tagged `KubeCoder`).
 
 ### Step 4+: Run the consumer subprojects
 
@@ -282,7 +282,7 @@ Review `../KubeCoderSpecs/slices/<SLICE_DIR>/qa_log.md` end-to-end. Look for:
 - **Contract/spec drift** — cases where implementation diverged from the original brief.
 - **Design decisions with future implications.**
 
-For each item found, create a card on the issue log. Don't duplicate items already logged inline during Q&A.
+For each item found, create a card in the Triage **Inbox** (tagged `KubeCoder`). Don't duplicate items already logged inline during Q&A.
 
 ### Step 9b: Reconcile the project docs
 
@@ -327,13 +327,10 @@ Notify the user that the slice is complete (or partially complete if there are o
 
 ## Issue log
 
-Whenever you encounter something that needs future attention — a gap in the API, a deferred feature, a workaround, a missing field, a known limitation — log it to the issue tracker. See root `CLAUDE.md` for the card conventions.
+Whenever you encounter something that needs future attention — a gap in the API, a deferred feature, a workaround, a missing field, a known limitation — log it as a card in the Triage board's **Inbox** (tagged `KubeCoder`). See root `CLAUDE.md` for the two-board model and the card conventions.
 
 **Card lifecycle during a slice run:**
-- When a slice **starts**, check the Planned list for cards with the slice's label. These are issues the slice is expected to address.
-- When an issue is **implemented** by a dev agent (code committed), move its card from Planned → Implemented.
-- When new issues are **discovered** during the slice (QA log, spec review, test failures), create them in the New list. If the issue is scoped into the current or a follow-up slice, also move it to Planned.
-- At the **end of the slice** (Step 10), review all cards with the slice's label and ensure they are in the correct list:
-  - Delivered items → **Implemented**
-  - Items scoped for a follow-up slice → **Planned** (with the follow-up slice's label)
-  - Unplanned items still in New → leave in **New** for triage
+- When a slice **starts**, find the slice's card on the **Kanban** board (in **To Do**) — `/write-slice` created it — and move it to **In Progress**.
+- When the slice's work is **implemented and verified**, move its Kanban card **In Progress → Done**.
+- When new issues are **discovered** during the slice (QA log, spec review, test failures), create them as cards in the Triage **Inbox** (tagged `KubeCoder`). They are fresh intake for a future triage, not part of this slice's Kanban card.
+- At the **end of the slice** (Step 10), confirm the slice's Kanban card is in **Done** and that every newly-discovered item is captured in the Triage **Inbox**.

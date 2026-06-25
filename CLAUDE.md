@@ -163,21 +163,30 @@ Prepare those, propose the exact command, and wait.
 
 ## Issue log (Trello)
 
-The issue log is the **KubeCoder Trello board** (https://trello.com/b/a71gZV5m/kubecoder).
-When the user asks to add something, create a card in the **New** list; when they ask about
-outstanding issues, read from the board. Cards flow New → Reviewed → Planned → Implemented, but the
-**source cards are just collected thoughts and ideas** — they have no standalone value once a slice
-forms. `/triage` archives any card that won't become a slice (already implemented, duplicate) and
-moves the rest New → Reviewed; when `/write-slice` forms a slice it **archives the source cards and
-replaces them with a single card representing the slice** (Planned, slice-labelled), which
-`/run-slice` carries to Implemented.
+Two **shared** boards span every project; KubeCoder's cards are the ones tagged **`KubeCoder`**.
+- **Triage** (https://trello.com/b/ETTRJ8iW/triage) — all incoming, unstructured work: bugs, ideas,
+  change requests. Lists **Inbox → Accepted → Later → Won't Do**.
+- **Kanban** (https://trello.com/b/QNGUAXri/kanban) — slices only. Lists **To Do → In Progress → Done**.
+
+**One owner tag per card = the bare GitHub repo name that owns the work** (from the repo's `origin`,
+not the folder name); for everything here that is **`KubeCoder`**. The same tag/colour is mirrored on
+both boards. Because the boards are shared, a KubeCoder session acts **only** on `KubeCoder`-tagged
+cards — leave other projects' cards alone, and treat untagged cards as not-yet-claimed (don't adopt
+them silently). The operator tags cards on intake.
+
+When the user asks to add something, create a card in the Triage **Inbox** tagged `KubeCoder`; when
+they ask about outstanding issues, read the `KubeCoder` cards on the Triage board. Flow: items land
+in **Inbox** → `/triage` groups them into change-request bundles and moves the source cards **Inbox →
+Accepted** (parking deferred items in **Later**, rejected ones in **Won't Do**, archiving only
+already-done/duplicate ones) → `/write-slice` archives the source cards and opens **one slice card on
+the Kanban board (To Do)** → `/run-slice` moves that card **To Do → In Progress → Done**.
 
 **Card conventions:**
-- **Title** — short, descriptive.
-- **Labels** — one type label plus one or more area labels:
-  - Type: `Bug`, `Enhancement`, `Tech Debt`, `Needs Discussion`.
-  - Area: `Controller`, `Worker`, `Bot`, `Contracts`, `Infrastructure`.
-- **Description** — markdown: one-line summary, **Details** (bulleted), **Action**, **Origin**.
+- **Owner tag only** — the project repo label (`KubeCoder`). No type or area labels.
+- **Triage cards** are short-term and disposable; the text just needs to make the item obvious later
+  — a one-line summary and enough detail to recognise it. Don't over-format.
+- **Kanban (slice) cards** — clear title, a short summary with the highlights (not a restatement of
+  the slice), and a pointer to the slice folder plus the source-card ids it subsumes.
 
 ## Push notifications
 

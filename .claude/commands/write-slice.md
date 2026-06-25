@@ -49,7 +49,7 @@ design work into it. You need to understand:
 
 **Capture every explicit request.** If the bundle (or the operator) says "I want X," X MUST become an acceptance criterion — not a suggestion, not a nice-to-have, not something softened into a different approach because it seems easier. If you think X is problematic or infeasible, say so and discuss it. Do not silently substitute a different approach.
 
-Check the issue tracker (the cards the bundle references, now in the **Reviewed** list) for any context the bundle didn't capture.
+Check the issue tracker (the `KubeCoder` cards the bundle references, now in the Triage board's **Accepted** list) for any context the bundle didn't capture.
 
 ### Step 1b: Reconcile with the bundle and challenge — return to the operator only on a delta
 
@@ -327,7 +327,7 @@ Once the slice is approved:
 
 1. **Absorb all source material into the slice.** Everything in the bundle — the `change_request.md` content, the Q&A, the referenced issue-tracker items, and any attachment — MUST be reflected in the slice (overview, acceptance criteria, briefs, `authoring_notes.md`). Only a *substantial* attachment worth keeping verbatim (a long prior design doc) should move to live next to the slice and be linked from the overview; everything else is absorbed in place.
 2. **Delete the bundle.** When the slice is complete and self-contained, delete the `change_requests/<slug>/` folder — the operator should be able to delete it with nothing lost. The issue-tracker items are **kept** (they track the work; their content lives in the slice now).
-3. **Replace the source cards with a slice card.** The source cards (in **Reviewed**) were just collected thoughts and ideas — they have no standalone value now that the slice exists. Create **one new card in Planned that represents the slice** (title = the slice title; one type label + area labels; the slice label; a description that summarizes the slice, points to the slice folder, and **lists the source-card ids it subsumes** so the thread from raw idea to slice survives the archive). Then **archive the source cards** that fed this slice. If you split the bundle into multiple slices, create one slice card per slice — each listing the source ids it subsumes — and archive the source cards across them. From here that single slice card is what flows **Planned → Implemented**.
+3. **Replace the source cards with a slice card.** The source cards (`KubeCoder`-tagged, in the Triage board's **Accepted** list) were just collected thoughts and ideas — they have no standalone value now that the slice exists. Create **one new card on the Kanban board in the To Do list that represents the slice** (title = the slice title; the `KubeCoder` owner tag and no other labels; a short description that gives the highlights — not a restatement of the slice — points to the slice folder, and **lists the source-card ids it subsumes** so the thread from raw idea to slice survives the archive). Then **archive the source cards** that fed this slice. If you split the bundle into multiple slices, create one Kanban card per slice — each listing the source ids it subsumes — and archive the source cards across them. From here that single slice card is what flows **To Do → In Progress → Done**.
 
 ### Step 11: Lodge the slice's decisions in the docs
 
@@ -371,6 +371,6 @@ Before presenting the slice to the user, verify:
 - [ ] Overview is summary-level — it does not restate brief detail.
 - [ ] `authoring_notes.md` exists with the Decision Log (options + grounds) and any Open Questions.
 - [ ] The change-request bundle's material is fully absorbed, and the bundle is deleted once the slice is complete.
-- [ ] Source cards are archived and replaced by a single **Planned** card per slice (slice label, a pointer to the slice, and the list of subsumed source-card ids).
+- [ ] Source cards are archived and replaced by a single Kanban **To Do** card per slice (`KubeCoder` tag, a short highlights summary, a pointer to the slice, and the list of subsumed source-card ids).
 - [ ] Slice is added to the **Pending** section of `../KubeCoderSpecs/README.md` as a single one-line entry (no status blob).
 - [ ] Each decision or convention the slice establishes is lodged in the owning `docs/` topic doc and in the thin `DNNN` index (per the documentation model).

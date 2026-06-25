@@ -35,8 +35,10 @@ agents) execute.
 ### Phase 1: Collect and consolidate
 
 **1a. Gather every input.** Read the findings document if one was passed. Pull in the relevant
-chat discussion. Fetch the outstanding items in the issue tracker's intake queue (the **New**
-list). All three are inputs and are considered together.
+chat discussion. Fetch the outstanding `KubeCoder`-tagged cards in the Triage board's **Inbox**
+list — the project's intake queue. Leave cards tagged for other projects alone, and treat untagged
+cards as not-yet-claimed; if asked to consider a card without the `KubeCoder` tag, say so rather than
+adopting it. All three are inputs and are considered together.
 
 **1b. Write a transient triage working document** at `../KubeCoderSpecs/handovers/triage_YYYY-MM-DD.md`
 (transient docs live in `handovers/`, never at the specs root). Give every item a numbered entry
@@ -128,19 +130,20 @@ on — not to invent design, write acceptance criteria, or propose an implementa
 
 ### Phase 6: Update the issue tracker
 
-The tracker cards are just collected thoughts and ideas — they have no standalone value once a slice
-forms. For each card that was folded into a bundle:
+The Triage cards are just collected thoughts and ideas — they have no standalone value once a slice
+forms. For each `KubeCoder` card that was folded into a bundle:
 
-- Add type labels (`Bug`, `Enhancement`, `Tech Debt`) and area labels if missing.
-- Rewrite the card description with structured markdown (summary, details, action, origin) where it
-  is thin — enough that the bundle stands on its own.
-- Move the card from **New** to **Reviewed** — reviewed and grouped into a change request, not yet
-  sliced.
+- Keep the `KubeCoder` owner tag and nothing else — the model drops type and area labels.
+- Rewrite the card description only where it is too thin to recognise later — enough that the bundle
+  stands on its own. Don't over-format; these cards are short-lived.
+- Move the card from **Inbox** to **Accepted** — grouped into a change request, not yet sliced.
 
 These are temporary **source cards**: when `/write-slice` forms a slice from the bundle it
-**archives the source cards and replaces them with a single card that represents the slice** (which
-then flows **Planned → Implemented**). The only cards you archive yourself here are the
-already-implemented / duplicate ones separated out in Phase 3 — never the ones bound for a bundle.
+**archives the source cards and opens a single card on the Kanban board (To Do) that represents the
+slice** (which then flows **To Do → In Progress → Done**). The only cards you archive yourself here
+are the already-implemented / duplicate ones separated out in Phase 3 — never the ones bound for a
+bundle. Items the operator wants parked rather than sliced go to **Later**; ones rejected outright go
+to **Won't Do**.
 
 ### Phase 7: Finish
 
