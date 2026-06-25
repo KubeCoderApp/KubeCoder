@@ -28,6 +28,8 @@ EOF
 
 Do **not** notify for routine progress. Only notify when the user needs to act or when the workflow has reached its end.
 
+**Normative keywords.** MUST / MUST NOT / SHOULD / SHOULD NOT / MAY in a slice's acceptance criteria, briefs, and overview carry their RFC 2119 / BCP 14 meaning — read them as binding requirements when answering agent questions and seeding the verification log.
+
 ## Slice file formats
 
 Slices are authored by the `/write-slice` skill. The layout:
@@ -292,7 +294,12 @@ Summarize what happened:
 - Acceptance criteria results — count `source: ac` entries in `verification.json` by `verdict`. At this point all should be `passed` (failed/uncertain were routed back in Step 8c); if any remain unresolved, Step 8c was skipped and you must go back.
 - Any failures blocked on identified gaps (link to issue log entries).
 
-Move the slice from the **Pending** section to the **Completed** section in `../KubeCoderSpecs/README.md`.
+Move the slice to completed (only when it is fully complete):
+
+- **In `../KubeCoderSpecs/README.md`**, move the slice's entry from the **Pending** section to the **Completed** section, and update its link to the new `slices/completed/<SLICE_DIR>/...` path.
+- **On disk**, `git mv ../KubeCoderSpecs/slices/<SLICE_DIR> ../KubeCoderSpecs/slices/completed/<SLICE_DIR>` (create `slices/completed/` if it does not exist) so the active `slices/` view shows only in-flight work. The slice folder stays intact as its record.
+
+Commit the move together with the rest of the slice's specs artifacts. (A slice the operator defers or cancels instead goes to `slices/deferred/` or `slices/cancelled/` — those folders are created lazily, only when first needed; the archived MVP docs under `slices/archive/` are left untouched.)
 
 Notify the user that the slice is complete (or partially complete if there are outstanding items).
 
