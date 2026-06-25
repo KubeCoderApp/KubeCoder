@@ -8,6 +8,33 @@ doc. Read the entry for the area you're working in.
 - [documentation-model.md](documentation-model.md) — meta: how this documentation set is organized
   and kept current (layout rules, the thin decision index, who maintains it). Skip for normal changes.
 
+## Architecture (`architecture/`)
+
+- [architecture/topology.md](architecture/topology.md) — the five components, the
+  operator→bot→controller→worker call graph, and the directional/trust rules (the worker never dials
+  out; the bot never touches k8s/OpenBao/worker).
+- [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the three wire surfaces (①/②/③),
+  who serves and consumes each, the shared REST conventions, and why the boundary exists; links out to
+  the `api/*.md` contracts.
+
+## Cross-cutting conventions (`conventions/`)
+
+- [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes, no
+  backwards-compat, no API versioning, no tombstones; deployed as one set.
+- [conventions/no-database.md](conventions/no-database.md) — no database: env state lives in k8s
+  objects labelled `env-id`; the controller reconciles from the cluster, the bot from the controller.
+- [conventions/secrets.md](conventions/secrets.md) — secrets are ESO-backed and projected as named
+  env vars; never hand-roll Secrets; the controller has no OpenBao identity.
+- [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: one uv workspace
+  (contracts + controller + bot), the worker as a standalone Go module, one built image per app.
+
+## Platform & deployment (`platform/`)
+
+- [platform/node-placement.md](platform/node-placement.md) — the srvk8s4 dedicated-node taint +
+  tolerations and storage-anchored placement; the bot is unpinned.
+- [platform/shared-home.md](platform/shared-home.md) — one shared durable ZFS home for every env pod,
+  per-pod overlays, no CephFS and no history archival.
+
 ## Maintaining this index
 
 Add a one-line entry when a topic doc is added here, and keep it a pure fan-out — descriptions only,

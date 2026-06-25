@@ -1,0 +1,46 @@
+# The three wire surfaces
+
+KubeCoder is three apps with three wire contracts between them, separated by **direction × trust
+boundary** (D007). The contracts themselves are the authoritative, complete description; this doc is
+the map that says what each surface is and where to read it — it does not restate them.
+
+| # | Surface | Direction | Producer → Consumer | Contract |
+| --- | --- | --- | --- | --- |
+| ① | Controller REST API | inbound (north) | bot → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
+| ② | Controller events | outbound (north) | controller → bot callback sink | [`api/controller-events.md`](../../../KubeCoderSpecs/api/controller-events.md) |
+| ③ | Worker REST API | inbound (south) | controller → worker | [`api/worker-api.md`](../../../KubeCoderSpecs/api/worker-api.md) |
+
+There is deliberately **no worker→controller surface** (D002) — see
+[topology.md](topology.md) for the trust rule that drives it.
+
+## Why a controller API at all
+
+Not to enable extra frontends: it exists because forcing all orchestration through one clean,
+testable API boundary yields a better product (D043). A future MCP adapter being a cheap second north
+client is a *consequence* of that boundary, not its justification. The boundary's depth — how the
+controller enforces it — lives in the controller scope; this doc only records the principle.
+
+## Why this seam
+
+Direction × trust is the natural seam. It keeps the bot's two jobs legible (it *calls* ① and
+*receives* ②), and it makes the south, low-trust worker visibly distinct from the north bot. The same
+seam is what makes a future MCP adapter cheap — it is just another north client of ①.
+
+## Shared REST conventions
+
+All three surfaces share one set of conventions, specified once in
+[`api/README.md`](../../../KubeCoderSpecs/api/README.md): **no API versioning** (bare paths — a
+controller/worker skew is fixed by restarting on the new image, D026; see
+[change-discipline.md](../conventions/change-discipline.md)); **RFC 9457 problem+json** errors with
+stable `type` slugs; **per-hop bearer tokens** that are never shared across hops; **idempotency keys**
+on create; **async 202-then-event** for provision/teardown; and unauthenticated `/healthz` + `/readyz`
+on every service. Read `api/README.md` for the detail rather than duplicating it here.
+
+## Beyond the three surfaces
+
+The controller also drives the worker **declaratively**, through a per-env ConfigMap + pod-spec env
+(secrets projected by `secretKeyRef` from the ESO catalog, see
+[secrets.md](../conventions/secrets.md)) + a per-env Secret holding the control token. This non-HTTP
+input contract is documented alongside the worker API. Two further channels are *additions to the
+worker surface*, not new top-level surfaces: the localhost-only sub-path the vscode-extension reads
+(D071), and the Claude↔worker MCP over localhost (D074); both are covered by the worker contract.
