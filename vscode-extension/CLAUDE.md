@@ -52,6 +52,15 @@ embed) and installs it on every `code tunnel` start via `--install-extension`. T
 packaging step, the worker Go-embed wiring, and the `worker attach` subcommand are **out of
 scope for this subproject** — see slice 034.
 
+## Documentation
+
+This subproject's design + conventions live in **`docs/`** as small, single-topic docs indexed by
+**`docs/index.md`** — the entry point a plan's required-reading list is built from, so keep each doc
+small and its index line precise. Cross-cutting and system-level design lives in the **root**
+[`docs/`](../docs/index.md), and the [documentation model](../docs/documentation-model.md) is how the
+whole set is organized and kept current. A change that alters the design or a convention here is not
+done until its doc — and, for a decision, the thin `DNNN` index — reflects it.
+
 ## Design philosophy
 
 Clean breaking changes, no tombstones, testability is critical — the root

@@ -49,6 +49,8 @@ from triage straight into authoring (still producing the bundle, never from a su
   + API contract + briefs + an authoring decision log).
 - `/run-slice` — dispatch the dev agents through the major/minor change workflow + verify.
 - `/arch-design` — a grounded design doc for a cross-cutting decision (use sparingly).
+- `/update-docs` — bring the project documentation set into line with reality (seed a scope or
+  sweep it for drift); optional focus hint. See [`docs/documentation-model.md`](docs/documentation-model.md).
 - `/refactor-audit`, `/quality-improver`, `/quality-issue-finder` — code-health-driven
   cleanup backlogs. Code health runs as `uv run python -m tools.code_health`.
 
@@ -58,9 +60,10 @@ The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/N
 (per-feature slices; completed slices move under `slices/completed/`, deferred/cancelled under
 `slices/{deferred,cancelled}/` created lazily, the MVP component docs archived under
 `slices/archive/`), `change_requests/<slug>/` (triage's change-request bundles — the input to
-`/write-slice`), `api/*.md` (the three wire contracts), `decisions.md` (append-only `DNNN` log —
-read before overruling anything). **Transient docs** (handovers, scratch plans) live in
-`../KubeCoderSpecs/handovers/`, never in this app repo.
+`/write-slice`), `api/*.md` (the three wire contracts), `decisions.md` (the `DNNN` decision log — being reduced
+to a thin index as its rationale moves into the project docs; read before overruling anything).
+**Transient docs** (handovers, scratch plans) live in `../KubeCoderSpecs/handovers/`, never in
+this app repo.
 
 **Commit straight to `main`, as you go — don't ask.** This is a one-person homelab shop:
 no feature branches, no PRs, no "shall I commit?" checkpoints. Spec work *is* the work —
@@ -69,6 +72,18 @@ soon as each coherent piece is done, small and often, in whichever repo it lives
 (`../KubeCoderSpecs` for specs, this repo for orchestrator docs/tools). The same applies to
 the sibling repos. Stage only the files you changed (leave unrelated working-tree edits
 alone). Pushing to a remote is the only step that still warrants a heads-up.
+
+## Documentation
+
+Project design + conventions live in **`docs/`** — one `docs/` per scope (the **root** for
+cross-cutting and system-level design, plus one per subproject), organized as small, discoverable
+topic docs indexed for reading-list assembly. The rules and the maintenance model are in
+[`docs/documentation-model.md`](docs/documentation-model.md). The short version: design rationale is
+ordinary documentation, not a do's-and-don'ts log; `DNNN` ids stay as stable anchors but
+`decisions.md` is only the thin **decision index** pointing at the doc that holds each one; and
+**doc upkeep follows authorship** — the slice writer reflects a decision into the docs as it records
+it. The set is being built out from the legacy `decisions.md`; until then that file remains the fat
+append-only log — see [`../KubeCoderSpecs/handovers/seed_documentation_set.md`](../KubeCoderSpecs/handovers/seed_documentation_set.md).
 
 ## Design philosophy
 

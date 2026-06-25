@@ -36,14 +36,17 @@ it as a workspace dependency. The human-readable companion contracts live in
 Planning documents (change briefs, plans, plan reviews, code reviews) and the
 human-readable API contracts are stored in a separate specs repo at `../KubeCoderSpecs`.
 If you need context on a slice, feature, or prior design decision, look there — start
-with `../KubeCoderSpecs/api/*.md` for the wire surfaces and `decisions.md` for the `Dxxx`
-references the models cite.
+with `../KubeCoderSpecs/api/*.md` for the wire surfaces; the `Dxxx` decisions the models cite are
+indexed in `decisions.md`, with their rationale in the project `docs/` (see Documentation).
 
 ## Documentation
 
-Package-specific documentation is in **`docs/`**. See **`docs/index.md`** for the index;
-it links to `docs/conventions.md` (the pydantic conventions these models follow).
-`docs/index.md` is the entry point.
+This package's design + conventions live in **`docs/`** as small, single-topic docs indexed by
+**`docs/index.md`** — the entry point a plan's required-reading list is built from, so keep each
+doc small and its index line precise. Cross-cutting and system-level design lives in the **root**
+[`docs/`](../../docs/index.md), and the [documentation model](../../docs/documentation-model.md) is
+how the whole set is organized and kept current. A change that alters the design or a convention
+here is not done until its doc — and, for a decision, the thin `DNNN` index — reflects it.
 
 This `CLAUDE.md` intentionally stays lean. It is prepended to every turn and to every
 dev-agent subagent dispatched from this subproject, so every line here is paid for many
