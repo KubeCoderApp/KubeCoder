@@ -1,20 +1,78 @@
 # Worker documentation index
 
-Topic-area docs for the KubeCoder worker. Each link below points at one focused area.
+Topic-area documentation for the KubeCoder worker (a static Go binary). This file is a pure fan-out:
+one line per topic doc. Cross-cutting and system-level design lives in the root
+[`docs/`](../../docs/index.md); read the entry for the area you're working in.
 
-- [code-style.md](code-style.md) — the Go formatting/vet rules, error-handling and logging
-  patterns (`log/slog`), and the package-layout conventions the worker actually uses.
-- [testing.md](testing.md) — how the `*_test.go` files are organized, the shared
-  `internaltest` factory + fake capabilities, `httptest` API tests, and how filesystem /
-  subprocess / tmux / tunnel / clock behaviour is faked via injectable seams.
-- [conventions.md](conventions.md) — the worker's structural conventions: the `cmd/worker` +
-  `internal/{server,capability,setup,…}` layout, per-env-token bearer auth, the
-  ConfigMap/Secret input contract, the setup state machine, the control port, filesystem
-  helpers, and use of the generated `internal/contracts` package.
+## Foundations
+
+- [startup-and-lifecycle.md](startup-and-lifecycle.md) — what the worker does on boot, the background
+  goroutines, the three listeners, and the SIGTERM graceful-shutdown order (no preStop).
+- [binary-modes.md](binary-modes.md) — the argv dispatcher and the five invocation modes (serve /
+  reconnect / start-session / attach / cexec), the cexec symlink form, packaging, and no-tasks-file.
+- [config-input.md](config-input.md) — the declarative input contract: the strict `env.json` decode +
+  the pod-env overlay; the worker fetches nothing.
+- [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join cwd rule at both
+  seams, and the missing-dir launch fallback.
+- [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
+  the worker's own in-process structs.
+- [status-file.md](status-file.md) — the per-env status file the controller reads (never a callback).
+- [cexec.md](cexec.md) — exec into a sibling tool container via the k8s API; the grammar, cwd mirror,
+  and the curated env allowlist (the security boundary).
+- [vscode-extension.md](vscode-extension.md) — embedding, materialising, and `--install-extension`-ing
+  the session-restore extension that reopens session panels.
+
+## HTTP surfaces (`api/`)
+
+- [api/surface-3.md](api/surface-3.md) — the control API (surface ③): the route inventory and the
+  thin-route→capability conventions.
+- [api/auth.md](api/auth.md) — the per-env bearer-token check (constant-time); the localhost listeners
+  carry none.
+- [api/problem-json.md](api/problem-json.md) — RFC 9457 errors and the four worker slugs
+  (401/404/409/500).
+- [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556` session
+  sub-path (the bind is the boundary) and the cwd-carrying start.
+- [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
+  best-effort hub, and the `env-changed` poke.
+- [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server, its two forward-only tools, and the
+  calling-session header.
+
+## Setup (`setup/`)
+
+- [setup/state-machine.md](setup/state-machine.md) — the ordered gating steps that drive `/readyz`.
+- [setup/advisory.md](setup/advisory.md) — the advisory apt + `setup:` phase that never gates readiness.
+- [setup/github-auth.md](setup/github-auth.md) — git identity + the token-gated credential store.
+- [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook,
+  and the resume→survival→fresh launch dance.
+- [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded CLAUDE.md template
+  and its byte-stable goldens.
+
+## Sessions (`sessions/`)
+
+- [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md) — the runtime-state registry, the
+  hook markers, naming, the manager primitives, and exact-match tmux targeting.
+- [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
+  SIGTERM flip and the reaper's in-lock re-check.
+- [sessions/connect-cli.md](sessions/connect-cli.md) — the reconnect/start-session TUI (Bubble Tea),
+  cwd scoping, and relative-cwd display.
+- [sessions/attach.md](sessions/attach.md) — the non-interactive `worker attach <name>` mode the
+  extension runs (poll-then-attach, never creates).
+
+## Capabilities (`capabilities/`)
+
+- [capabilities/claude-code.md](capabilities/claude-code.md) — the read-only claude-code status
+  derivation.
+- [capabilities/code-tunnel.md](capabilities/code-tunnel.md) — the `code tunnel` state machine, the
+  deep-link URL, shared-auth/per-env-id, and server retention.
+
+## Process docs
+
+- [code-style.md](code-style.md) — Go formatting/vet, package layout, types, error handling, logging.
+- [testing.md](testing.md) — the seam-and-fake test model, `httptest` for the API, and what "covered"
+  means.
 
 ## Maintaining this index
 
-This file is a pure fan-out index — it only links to the topic docs above, with a one-line
-description each. When you add a new topic-area doc under `worker/docs/`, add a line here;
-when you remove one, delete its line. Keep the descriptions to a single line and put the
-actual content in the topic file, not here.
+Add a one-line entry when a topic doc is added; keep this a pure fan-out (descriptions only). When a
+convention changes, update its topic doc, not this index. The set is built and swept per the
+[documentation model](../../docs/documentation-model.md).

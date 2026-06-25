@@ -17,10 +17,12 @@ code matches it.
 
 - `cmd/worker/main.go` is `package main` — the only entrypoint. Everything else lives under
   `internal/` so nothing is importable outside the module.
-- One concern per package: `config`, `runtime`, `setupstate`, `setup`, `exec`, `claudemd`,
-  `session`, `capability`, `fsutil`, `status`, `problem`, `server`. The HTTP layer
-  (`internal/server`) depends on `internal/runtime` + the capability/setup packages, never the
-  reverse — keep that direction so a future non-HTTP surface can sit beside `server`.
+- One concern per package: `config`, `runtime`, `setupstate`, `setup`, `setupstatus`, `exec`,
+  `claudemd`, `session`, `sessioncli`, `capability`, `cexec`, `mcp`, `notify`, `localclient`,
+  `vscodeext`, `fsutil`, `status`, `problem`, `server`. The HTTP layer (`internal/server`) depends on
+  `internal/runtime` + the capability/setup packages, never the reverse — keep that direction so a
+  future non-HTTP surface can sit beside `server`. The `session` package never imports `setup` (the
+  manager drives launches through an injected interface), keeping the direction `setup → session`.
 - **Never edit anything under `internal/contracts/`** — it is generated (slice 001) and
   drift-gated in CI.
 
@@ -38,7 +40,7 @@ code matches it.
 
 - API errors go through `internal/problem`: build a `*problem.Error` with a status, a
   `contracts.ProblemType` slug, and a title, then `problem.Write(w, err)` serialises it as RFC
-  9457 `application/problem+json`. The worker only ever emits `unauthenticated` (401),
+  9457 `application/problem+json`. The worker emits `unauthenticated` (401), `not-found` (404),
   `capability-unavailable` (409), and `internal` (500). Never write ad-hoc error JSON.
 - Setup steps return an `error`; a non-nil error from a step is recorded on `/readyz` by
   `setupstate.RunSetup`, which stops the run — so "fail loudly" is correct for a setup step.
