@@ -1,178 +1,156 @@
 # Triage
 
-Turn a batch of findings into grounded, sliced implementation work. Argument: path to a findings document (e.g., `tmp/uat_testing.md`).
+Turn a batch of findings, requests, and issue-tracker items into grounded **change-request
+bundles** — self-contained work packages the slice writer picks up later. Argument (optional):
+path to a findings document (e.g., `tmp/uat_testing.md`).
 
-The findings document can be a UAT run, a list of bugs, a change-request dump, or any unstructured collection of issues. This skill converts it into fully documented implementation slices ready to run.
+The input can be a UAT run, a list of bugs, a change-request dump, chat discussion, or any
+unstructured collection of issues. Triage understands it, groups it by subject, and writes one
+bundle per group. **Triage does not write slices** — that is the slice writer's job, in a
+separate, deliberate act.
+
+## Triage is mandatory — and it stops at the bundle
+
+- **Every change that will become a slice goes through triage first.** This is a hard rule. The
+  bundle is the required input to `/write-slice`; there is no slicing without one.
+- **Triage does not start `/write-slice` itself.** When the bundles are written, stop. The
+  operator picks a bundle up later — usually in a fresh session — and runs `/write-slice` then.
+  Do not assume the operator will action every bundle immediately.
+- **The one exception** is narrow: if the operator is in a hurry, the request is a single
+  isolated change, and you genuinely judge it minimal (a clear bug fix, a cosmetic fix, an
+  impactful-but-honestly-straightforward change), you *may* continue from triage straight into
+  `/write-slice` in the **same interactive session**. This still produces the bundle, and the
+  full slice-writing process still applies. **Never** do this from a sub-agent, and never use it
+  to skip building the bundle.
 
 ## What this skill does
 
-You are the orchestrator. You do not write application code — you produce slice documentation that dev agents will execute.
+You are the orchestrator. You do not write application code, and you do not design the
+implementation — you produce work packages that the slice writer (and, downstream, the dev
+agents) execute.
 
 ## Procedure
 
 ### Phase 1: Collect and consolidate
 
-**1a. Read the findings document** passed as the argument.
+**1a. Gather every input.** Read the findings document if one was passed. Pull in the relevant
+chat discussion. Fetch the outstanding items in the issue tracker's intake queue (the **New**
+list). All three are inputs and are considered together.
 
-**1b. Read the issue tracker.** Fetch the outstanding items in your issue tracker's intake queue. These should be considered alongside the findings.
+**1b. Write a transient triage working document** at `../KubeCoderSpecs/handovers/triage_YYYY-MM-DD.md`
+(transient docs live in `handovers/`, never at the specs root). Give every item a numbered entry
+with:
 
-**1c. Write a consolidated triage document** at `../KubeCoderSpecs/triage_YYYY-MM-DD.md`. Every item gets a numbered entry with:
+- A clear description of the issue.
+- Its source (findings-document reference, issue-tracker id, or both).
 
-- Clear description of the issue.
-- Source (findings document reference, issue-tracker id, or both).
+This document is scratch — it exists to drive the clarification loop and is **deleted at the end
+of triage** (Phase 7), once all information has been absorbed into the bundles.
 
-Group related items. For every item that isn't clear, add a **QUESTION** marker. Present the document to the user and iterate on questions until all items are understood.
+**1c. Clarify until you fully understand every item.** For every item that is vague, missing
+information, or that simply needs research before it can be understood, add a **QUESTION** marker.
+Present the document to the operator and iterate until every item is understood. Understanding the
+request fully is the whole point of this phase — do not guess.
 
-### Phase 2: Ground in code
+**Do not group items into bundles yet.** Phase 1 is about understanding individual items, not
+deciding how they cluster.
 
-**2a. Research every item.** For each item, find the relevant code. Use `Explore` subagents in parallel batches to investigate groups of related items. For each item, record:
+### Phase 2: Ground enough to understand
 
-- Exact file paths and line numbers.
-- Current implementation state.
-- Root cause (for bugs).
-- Proposed solution with specific code-level changes.
+Research items only to the depth needed to *understand* them — not to design or implement them.
+The deep, file:line grounding that briefs depend on is the **slice writer's** job, not triage's.
 
-**2b. Update the triage document** with grounded analysis. Add file references, solution proposals, and follow-up questions where the code doesn't match the reported behavior.
+- For an item whose meaning or feasibility is unclear, read the relevant code (use `Explore`
+  sub-agents in parallel for groups of related items) until you understand what is actually being
+  asked and whether it is coherent.
+- Record findings back into the triage working document, and raise follow-up **QUESTION** markers
+  where the code contradicts the reported behaviour or the request is ambiguous.
+- If an item genuinely required research to understand, capture that research as a separate
+  document — it becomes an attachment in the item's bundle (Phase 5).
 
-**2c. Present follow-up questions to the user.** Some items will have ambiguities that only live debugging or user clarification can resolve. Iterate until resolved or explicitly deferred to slice implementation.
+Iterate follow-up questions with the operator until resolved or explicitly deferred.
 
-### Phase 3: Separate non-slice items
+### Phase 3: Separate non-actionable items
 
-**3a. Identify items that don't belong in slices:**
+Identify items that should not become slice work:
 
-- Infrastructure or tooling quality issues that bypass the dev-agent workflow → extract to a dedicated notes file.
-- Already-fixed items → mark as resolved and remove.
-- Discussion points without actionable work → flag for user.
+- **Already fixed** → mark resolved and drop.
+- **Pure discussion / no actionable work** → flag for the operator.
+- **Infrastructure or tooling work that bypasses the dev-agent slice workflow** (e.g. orchestrator
+  tooling, chart-only ops) → note it for the operator; it is handled outside slices.
 
-**3b. Present the separation to the user** for confirmation before proceeding to slicing.
+Present the separation to the operator for confirmation before grouping.
 
-### Phase 4: Create slices
+### Phase 4: Group into logical categories
 
-**4a. Design the slice grouping.** Group items into slices following these principles:
+Group the remaining items into **change requests**. Follow these rules:
 
-- Each slice should be independently runnable.
-- Minimize dependencies between slices (a few are fine).
-- Don't make slices too big — 3–6 items per slice is typical.
-- Group by area (same screen, same backend service, same subsystem).
-- Keep controller-only work separate from bot/worker-only work where it makes sense.
+- **Group by related subject**, not by slice boundaries. You are deciding what work is *about the
+  same thing*, not authoring slices. The slice writer decides slice boundaries later.
+- **Do not use the number of API surfaces or applications touched as a grouping metric.**
+  Delivering a feature end-to-end and correct matters more than limiting development complexity.
+- **Favor larger groups.** It is easier for the slice writer to split one bundle into two slices
+  than to notice adjacent work that was scattered across separate bundles and never came into
+  view. When in doubt, group together.
 
-**4b. Write `../KubeCoderSpecs/slice_backlog.json`** with the slice plan:
+### Phase 5: Write the change-request bundles
 
-```json
-{
-  "created": "YYYY-MM-DD",
-  "source": "path/to/findings",
-  "slices": [
-    {
-      "id": "NNN",
-      "name": "snake_case_name",
-      "title": "Human readable title",
-      "items": ["1a", "2b", "3c"],
-      "areas": ["controller"],
-      "dependencies": [],
-      "status": "pending"
-    }
-  ]
-}
-```
+For each group, create a bundle under `../KubeCoderSpecs/change_requests/<snake_case_slug>/`. The
+`change_requests/` folder sits next to `slices/`; bundles persist there until the operator actions
+them (do not assume immediate action).
 
-**4c. Present the slice plan to the user** for review. Adjust groupings based on feedback.
+Each bundle contains:
 
-**4d. Create slice directories** under `../KubeCoderSpecs/slices/NNN_name/`. Continue the existing numbering sequence.
+- **`change_request.md`** — a self-contained write-up of the change request. It must absorb **all**
+  the relevant material so the slice writer can work from the bundle alone:
+  - A one-line summary, then the detail of what is being requested and why.
+  - **Abstracts of every referenced artifact** — the relevant content of findings-document
+    sections, issue-tracker cards, and chat discussion, pulled in (not just linked).
+  - The **Q&A** you did with the operator during clarification, captured so the slice writer
+    inherits that understanding.
+  - **References to the issue-tracker items** that belong to this change request (by id).
+- **Attachments (optional)** — any research document you produced in Phase 2, and any pre-existing
+  prior work that informs the request. If a relevant document already lives in `handovers/` (a
+  prior design or proposal), **move it into the bundle** so the slice writer has it in one place.
 
-### Phase 5: Write slice documentation
+Your job here is to *bundle and absorb existing material* into a form the slice writer can focus
+on — not to invent design, write acceptance criteria, or propose an implementation.
 
-For each slice, create the full documentation set. Work through slices in parallel batches using background agents.
+### Phase 6: Update the issue tracker
 
-**Authoring order matters:**
+For each tracker card that was folded into a bundle:
 
-1. **First pass — overview, acceptance criteria, API contract.** These define what the slice does, what must be true when done, and what API changes are needed. Delegate to subagents in parallel. Each agent creates:
-   - `overview.md` — requirements (R1, R2, …), background, dependencies, scope.
-   - `acceptance_criteria.json` — structured criteria with IDs (CT-01, WK-01, BT-01, CN-01, RE-01).
-   - `api_contract.json` — endpoints and schema changes (or empty if no API changes).
+- Add type labels (`Bug`, `Enhancement`, `Tech Debt`) and area labels if missing.
+- Rewrite the card description with structured markdown (summary, details, action, origin) where
+  it is thin.
+- Move the card from **New** to **Reviewed** — it has been reviewed and grouped into a change
+  request, but not yet planned into a slice. (`/write-slice` moves it on to **Planned** when it
+  authors the slice.)
 
-   KubeCoder has no frontend, so slices never need UX design — go straight from acceptance criteria to briefs.
+### Phase 7: Finish
 
-2. **Second pass — briefs.** Write per-subproject briefs that reference the acceptance criteria. Delegate to subagents in parallel.
+**7a. Delete the transient triage working document.** All information must by now live in the
+bundles — the operator should be able to delete the triage scratch doc with nothing lost. If
+anything would be lost, it has not been absorbed yet; fix that before deleting.
 
-**Track progress:** Update `slice_backlog.json` status as each slice completes its documentation. Use `docs_complete` when all files are written.
-
-### Phase 6: Update slice index and issue tracker
-
-**6a. Update `../KubeCoderSpecs/README.md`** — add all new slices to the **Pending** section.
-
-**6b. Update the issue tracker.** For each tracker entry that was assigned to a slice:
-
-- Add a slice label (e.g., "Slice 048") — create the label if it doesn't exist.
-- Add type labels (Bug, Enhancement, Tech Debt) and area labels.
-- Rewrite the entry description with structured markdown (summary, details, action, origin).
-- Move the entry from the intake queue to "planned."
-
-### Phase 7: Write summary and DAG
-
-**7a. Create a summary document** at `../KubeCoderSpecs/<triage_name>_summary.md` covering:
-
-- What was done (item count, slice count).
-- What the user needs to review (technical designs, architecture decisions).
-- Slice overview table (number, title, areas, dependencies, items).
-- Removed/deferred items.
-- Files created/modified.
-
-**7b. Create a run DAG** at `../KubeCoderSpecs/<triage_name>_dag.md`. The user keeps this open in a notepad next to the execution run to pick the next slice to dispatch — optimise for clarity, copy-paste friendliness, and "can I glance at this and know what's runnable right now."
-
-The DAG must show:
-
-- **A swim-lane batch table** — the parallel run plan, placed first (it's what the user
-  scans to pick the next dispatch). Lay it out as a markdown table: **columns are lanes**
-  (independent tracks that advance in parallel) and **rows are batches** (everything in one
-  row is dispatched together). Model it on the batching grid in
-  `triage_2026-06-19_dag.md`.
-  - **A row runs in parallel.** Every cell in a row must be mutually independent — no
-    dependency edge between any two slices in the same row. A dependency pushes the
-    dependent slice *down* into a later row, never sideways into the same row; the rows are
-    therefore the dependency layering and the columns are free of inter-row ordering.
-  - **Lanes serialize their single-writer file.** What caps parallel width is usually not
-    the dependency arrows but shared single-writer files (e.g. the controller's pod-composer,
-    the bot's render). Slices that edit the same single-writer file go in the **same lane**
-    and advance one batch at a time; name the file each lane owns.
-  - **Balance the columns.** Spread slices across lanes so the lane heights come out roughly
-    equal — don't pile one long lane next to near-empty ones. Subject to the single-writer
-    constraint, even out the heights so the run tapers smoothly rather than bottlenecking on
-    one lane. The number of lanes is your target max parallel width.
-  - **Checkbox every cell.** Each slice cell is `[ ] NNN` so the user ticks it off on
-    dispatch/complete; deferred slices use `[-]`; empty cells use `—`.
-  - Follow the table with a short **Notes** list for cross-lane edges and any pull-forward
-    reasoning (why a slice sits earlier or later than its lane order alone would suggest).
-- **Every active slice** with a one- or two-line description. Each slice appears exactly once. Every active slice gets a `[ ]` checkbox prefix so the user can tick slices off as they dispatch and complete them. Deferred slices use `[-]` instead.
-- **Soft ordering edges** between slices, annotated with the *reason* (e.g., "shares <subproject>/src/hooks/use-foo.ts", "doc should reflect the new prompt framing"). Soft edges are ordering hints that minimize merge churn and rework — not hard gates.
-- **Free roots** — slices with no predecessors, dispatchable any time — grouped separately from the ordered chain so the user can grab one at a glance.
-- **An ASCII visual** of the DAG. Keep it monospace-clean, no heavy Unicode that renders badly in a plain notepad. Nodes appear once, each with a `[ ]` checkbox. Draw the arrows.
-- **Deferred slices** in a separate section so they don't clutter the runnable set but are still visible. Use `[-]` prefix.
-- **A cheat sheet** at the bottom: max parallel width, longest path, pure sinks, pure sources. This is what the user scans when deciding how many slices to dispatch at once.
-
-**How to discover the edges:**
-
-1. **File overlap.** For each pair of slices touching the same subproject, list the files each slice will write. Same file → soft edge. Adjacent files in the same area (same directory, same test file, same hook) → soft edge. Read the briefs you just wrote — the grounded file paths are the source of truth.
-2. **Logical sequencing.** A slice that produces a fact another slice consumes (a new convention, a new doc, a new disablement) gets an edge. Example: a disablement slice should land before a documentation slice that describes "this is disabled."
-3. **Contract changes.** A slice that changes a shared contract (API response shape, error taxonomy, event shape) should land before slices that consume the new contract.
-
-Do NOT invent hard dependencies. Slices are intentionally independent where possible — edges are hints, not gates. If you can't find a good reason for an edge, don't draw one.
-
-**The swim-lane table is a *suggested* batching, not a mandate.** The user's parallel
-capacity varies run-to-run, so keep the DAG, free roots, and cheat sheet alongside it — when
-capacity differs from the table's width, the user picks from free nodes instead. Balance the
-lanes for the common case; the rest of the doc carries the flexibility for the exceptions.
-
-**7c. Notify the user:**
+**7b. Notify the operator:**
 
 ```bash
-python3 scripts/send_message.py --title "Triage complete" "N items triaged into M slices. Summary at ../KubeCoderSpecs/..._summary.md. Run DAG at ../KubeCoderSpecs/..._dag.md."
+python3 scripts/send_message.py --title "Triage complete" "N items triaged into M change-request bundles under ../KubeCoderSpecs/change_requests/. Run /write-slice on a bundle when ready."
 ```
+
+Then stop. Do not start `/write-slice` (except under the narrow interactive minimal-change
+exception at the top of this skill).
 
 ## Key principles
 
-- **Ground everything in code.** Don't propose solutions without reading the relevant source files. File paths and line numbers make briefs actionable.
-- **Don't write application code.** Your output is documentation that dev agents execute. If the user asks for an ad hoc code change, push back and suggest creating a slice.
-- **Iterate with the user.** Ambiguous items need clarification. Ask questions early — don't guess and create a slice based on assumptions.
-- **Use subagents for parallel work.** Research and slice documentation creation can both be parallelized. Batch work to keep throughput high.
-- **All information must have a home.** When triage is done, the user should be able to delete the triage document and slice backlog — all information lives in the slice documentation and the summary.
+- **Ground only to understand.** Read enough code to understand and de-risk each item. Leave the
+  deep file:line grounding to the slice writer — doing it twice wastes effort and goes stale.
+- **Don't write slices, don't design.** Triage's output is grouped, absorbed work packages. No
+  acceptance criteria, no briefs, no API contracts, no implementation proposals.
+- **Favor larger groups.** Splitting later is cheap; missing adjacent work is expensive.
+- **Iterate with the operator.** Ambiguous items get a QUESTION and a conversation, not a guess.
+- **All information must have a home in the bundle.** When triage is done, the triage working
+  document is deleted and every fact lives in a `change_request.md` or its attachments.
+- **Don't write application code.** If the operator asks for an ad hoc code change, push back and
+  route it through a bundle (or, if it truly qualifies, the interactive minimal-change exception).
