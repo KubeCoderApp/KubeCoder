@@ -14,6 +14,23 @@ links a topic area with a one-line description. Read the file for the area you'r
   (httpx) usage, render/state separation, the reconcile-from-controller model, config +
   Telegram chat-id gating, and the offline-boot rule.
 
+### Telegram UX language (`ux/`)
+
+The rules that govern how messages and buttons read to the operator (the *language*, as opposed
+to the structural mechanics in `conventions.md`).
+
+- [ux/navigation.md](ux/navigation.md) — the click-first model (D040), the entry surface
+  (slash-command menu + inline intro), and the `« Back` control (D094) with its routing table.
+- [ux/button-rows.md](ux/button-rows.md) — inline-keyboard shaping: the per-status env-detail
+  keyboards, the ≤1-single-button-row + back-pairing rules, no-Refresh-on-detail, and the
+  minimal-emoji button-glyph rule.
+- [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps, the single
+  header line, event-driven word overrides, the status_reason rider, and length budgets.
+- [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` confirm dialogs and their
+  body copy, confirm-on-fuzzy create (D076), the three-choice sync dialog, and inline refusals.
+- [ux/tunnel.md](ux/tunnel.md) — the dynamic Open/Start tunnel control and the one-off
+  device-login message (D089).
+
 ## Maintaining this index
 
 When you add a new topic-area doc under `docs/`, add a one-line entry here. Keep this file a

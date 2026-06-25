@@ -51,7 +51,7 @@ they remain the unit a slice writer cites. What changes is where the *content* l
   | ID   | Decision                                  | Where                          |
   | ---- | ----------------------------------------- | ------------------------------ |
   | D043 | The controller REST API is the boundary   | controller/docs/api-boundary.md |
-  | D094 | Back controls render the word `« Back`     | bot/docs/navigation.md         |
+  | D094 | Back controls render the word `« Back`     | bot/docs/ux/navigation.md      |
 
   Keep every line **≤100 characters**: the id, a short description, and a link to the doc that holds
   the rationale. The index is a registry, not a record — depth goes in the doc, never in the table.
