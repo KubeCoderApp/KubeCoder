@@ -1,23 +1,88 @@
 # Controller documentation index
 
-Topic-area docs for the KubeCoder controller. This page is a pure fan-out — the rules live in
-the linked files. Plan-writers survey this index to build the required-reading list for each
-plan.
+Topic-area docs for the KubeCoder controller. This page is a pure fan-out — the design lives in the
+linked files. Plan-writers survey this index to build the required-reading list for each plan.
+
+## Process
 
 - **[code-style.md](code-style.md)** — the ruff ruleset (py313, line 100, E/W/F/I/B/C4/UP),
-  type-hint expectations, and the error-handling + logging patterns the controller uses.
-  *Required reading for every plan.*
-- **[testing.md](testing.md)** — how `controller/tests/` is organized, the pytest conventions
-  (`--import-mode=importlib`), and the real `conftest.py` fixtures / `FakeCoreV1` / TestClient
-  / `InlineExecutor` patterns that let a test stand up the runtime with no cluster.
-- **[conventions.md](conventions.md)** — the controller's architecture conventions: the
-  request → service → k8s-client layering, the reconcile-from-cluster (no-DB) model,
-  event emission against the contract, the shared `kubecoder-contracts` models, ESO-projected
-  secrets, per-hop bearer auth, and the anyio/async patterns.
+  type-hint expectations, and the error-handling + logging patterns. *Required reading for every plan.*
+- **[testing.md](testing.md)** — how `controller/tests/` is organized, the pytest conventions, and the
+  `conftest.py` fixtures / `FakeCoreV1` / TestClient / `InlineExecutor` patterns that stand up the
+  runtime with no cluster.
+
+## Architecture (`architecture/`)
+
+- **[architecture/api-boundary.md](architecture/api-boundary.md)** — the REST API as the orchestration
+  boundary (D043): the route inventory, the 202-async + `Location` shape, and the unauthenticated
+  no-leak `tunnel/open` redirect (D089).
+- **[architecture/wiring.md](architecture/wiring.md)** — the `ControllerContext` composition root, the
+  request→service→infrastructure layering, and the concurrency model (anyio off-thread + the
+  plain-thread/asyncio subsystems + lifespan ordering).
+- **[architecture/contracts.md](architecture/contracts.md)** — the shared `kubecoder-contracts` wire
+  models vs the controller's own config models; a contract change is a cross-app refactor.
+- **[architecture/auth.md](architecture/auth.md)** — per-hop bearer auth (D004): the constant-time
+  inbound compare and the open routes.
+- **[architecture/errors.md](architecture/errors.md)** — the problem+json error model, the
+  `ProblemType` slug catalog, and validate-synchronously-then-record-async.
+
+## State — the no-DB reconcile family (`state/`)
+
+- **[state/reconcile-from-cluster.md](state/reconcile-from-cluster.md)** — no database (D019/D046): the
+  four sources an `Environment` is rebuilt from, and the env-id label join key.
+- **[state/storage-and-metadata.md](state/storage-and-metadata.md)** — the ZFS pool layout, the
+  `metadata.json` record (op / `opSetAt` / `lastError`, atomic writes), and the recents MRU.
+- **[state/status-derivation.md](state/status-derivation.md)** — the pure status truth table (D012), the
+  curated `status_reason` rider, and setup suppression (D092).
+- **[state/watch.md](state/watch.md)** — the k8s watch (D002): list→watch→relist into the cache, the
+  self-heal + crash-only watchdog, and front-Service filtering.
+
+## Lifecycle (`lifecycle/`)
+
+- **[lifecycle/operations.md](lifecycle/operations.md)** — create/start/stop/delete/reset: validate-sync
+  → 202 → async, and record-don't-raise failures.
+- **[lifecycle/provisioning.md](lifecycle/provisioning.md)** — bring-up internals: the controller clones
+  (D045), the default manifest (D060) + `ref:` redirect (D064), compose + apply order.
+- **[lifecycle/sync.md](lifecycle/sync.md)** — light-touch sync (D090, never pull/delete), the restart
+  fingerprint, and the safe/partial/full mode gate.
+- **[lifecycle/recovery.md](lifecycle/recovery.md)** — stuck-env self-heal: detect an interrupted
+  bring-up past grace and record an error for the operator to Retry (never auto-re-drive).
+- **[lifecycle/admission.md](lifecycle/admission.md)** — the per-node environment count cap (D066) and
+  the informational `/capacity` memory view.
+
+## Kubernetes (`kubernetes/`)
+
+- **[kubernetes/imperative-client.md](kubernetes/imperative-client.md)** — `K8sClient` (D051):
+  imperative per-env CRUD, the per-call timeout, and the idempotent applies (terminating-pod wait,
+  already-exists no-op, in-place Service reconcile).
+- **[kubernetes/pod-composition.md](kubernetes/pod-composition.md)** — composing the per-env objects:
+  the shared home + overlays + ImageVolume, placement, the dev container, and service/tool sidecars
+  (D029/D030/D078).
+- **[kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md)** — ESO-projected
+  secrets by reference (D031) and the kubeconfig file projections + write grants (D085).
+- **[kubernetes/exec-rbac.md](kubernetes/exec-rbac.md)** — the per-env exec SA/Role/RoleBinding scoped
+  to the env's own pod (D077), granted via escalate/bind not exec (D080).
+- **[kubernetes/https-offload.md](kubernetes/https-offload.md)** — the per-port HTTP→HTTPS edge-offload
+  front Services (D086): the marker label and the set-reconcile.
+
+## Surfaces (`surfaces/`)
+
+- **[surfaces/events.md](surfaces/events.md)** — surface ② lifecycle events: the reconciler chokepoint
+  (D024) and the at-least-once emitter (D025).
+- **[surfaces/worker-client.md](surfaces/worker-client.md)** — surface ③ outbound: the worker control
+  client (D004/D063) and the 502 mapping.
+- **[surfaces/notifications.md](surfaces/notifications.md)** — surface ③ SSE subscriber (D074): the
+  env-changed poke (D097), agent-notification re-emit, and clear.
+
+## Configuration (`config/`)
+
+- **[config/config-model.md](config/config-model.md)** — the chart-delivered config file (D058/D030),
+  the startup guards, and the operational `Settings` env vars.
+- **[config/repo-discovery.md](config/repo-discovery.md)** — live GitHub enumeration (D047), the fuzzy
+  matcher (D076), private-repo enumeration + the default manifest (D060), and recents.
 
 ## Maintaining this index
 
-When you add a new topic-area doc under `docs/`, add a one-line entry here so the survey picks
-it up. Keep entries to a single descriptive line; the detail belongs in the linked file, not
-in this index. Plan-writers dispatch an Explore agent to survey `docs/`, so a doc that isn't
-linked here is a doc that won't be read.
+When you add a topic-area doc under `docs/`, add a one-line entry here so the survey picks it up. Keep
+entries to a single descriptive line; the detail belongs in the linked file. A doc that isn't linked
+here is a doc that won't be read.
