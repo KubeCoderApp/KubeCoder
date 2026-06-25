@@ -98,6 +98,10 @@ Group the remaining items into **change requests**. Follow these rules:
 - **Favor larger groups.** It is easier for the slice writer to split one bundle into two slices
   than to notice adjacent work that was scattered across separate bundles and never came into
   view. When in doubt, group together.
+- **Sanity-check against under-grouping.** Before finalizing, glance at the areas/files each item
+  touches (from Phase 2's grounding): items that hit the same area or the same file almost certainly
+  belong together. Over-grouping is cheap for the slice writer to split; *scattering* related work
+  across separate bundles is the expensive miss — that is the one to catch here.
 
 ### Phase 5: Write the change-request bundles
 

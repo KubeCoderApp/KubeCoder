@@ -47,16 +47,17 @@ design work into it. You need to understand:
 
 Check the issue tracker (the cards the bundle references, now in the **Reviewed** list) for any context the bundle didn't capture.
 
-### Step 1b: Confirm understanding and challenge — with the operator
+### Step 1b: Reconcile with the bundle and challenge — return to the operator only on a delta
 
-Before writing the slice, have a short dialog with the operator. This is mandatory for any non-trivial slice; it keeps the slice faithful to the operator's intent and stops every downstream agent (plan, code-writer, reviewer) from inheriting a silent deviation.
+The bundle is the **authoritative statement of intent** — triage already clarified it with the operator and absorbed that Q&A. Do **not** re-interview the operator or re-derive what the bundle already settles; that just spends the same touchpoint twice. Instead:
 
-1. **Confirm your understanding.** State back, in your own words: what the request is, why it is being requested, and what the expected result is. Let the operator correct you.
-2. **Challenge when the request cuts against an established pattern** — project or general (style, architecture, infrastructure, security; `CLAUDE.md`; `decisions.md`; the API contracts). The sole purpose is to ensure you do not deviate from the request without the operator being aware. Likely outcomes:
+1. **Take the bundle's understanding as your baseline.** Read it as authoritative and record your reading in `authoring_notes.md`. You do not need a confirm-back round for anything the bundle already answers.
+2. **Challenge when the request cuts against an established pattern** — project or general (style, architecture, infrastructure, security; `CLAUDE.md`; `decisions.md`; the API contracts). This is what deeper grounding newly surfaces, so it is the part worth raising. The sole purpose is to ensure you do not deviate from the request without the operator being aware. Likely outcomes:
    - The operator changes their mind → the request improves.
    - The operator overrules your objection → you MUST capture *why*, so the direction is explicit.
    - You learn context you were missing → it is critical to a correct end product.
-3. **Record the outcome in the slice** (the working document below, and the overview's Constraints/Decisions). Writing it down is what stops a later agent — which will share your instinct — from accidentally re-deviating.
+3. **Return to the operator only on a genuine delta** — a pattern conflict, an ambiguity the bundle did not resolve, or something your grounding revealed that changes the shape. If the bundle is clear and grounding surfaces nothing to raise, proceed without a round; the operator still reviews everything at Step 9.
+4. **Record the outcome in the slice** (the working document below, and the overview's Constraints/Decisions). Writing it down is what stops a later agent — which will share your instinct — from accidentally re-deviating.
 
 ### Step 1c: Keep an authoring working document (`authoring_notes.md`)
 
@@ -322,7 +323,7 @@ Once the slice is approved:
 
 1. **Absorb all source material into the slice.** Everything in the bundle — the `change_request.md` content, the Q&A, the referenced issue-tracker items, and any attachment — MUST be reflected in the slice (overview, acceptance criteria, briefs, `authoring_notes.md`). Only a *substantial* attachment worth keeping verbatim (a long prior design doc) should move to live next to the slice and be linked from the overview; everything else is absorbed in place.
 2. **Delete the bundle.** When the slice is complete and self-contained, delete the `change_requests/<slug>/` folder — the operator should be able to delete it with nothing lost. The issue-tracker items are **kept** (they track the work; their content lives in the slice now).
-3. **Replace the source cards with a slice card.** The source cards (in **Reviewed**) were just collected thoughts and ideas — they have no standalone value now that the slice exists. Create **one new card in Planned that represents the slice** (title = the slice title; one type label + area labels; the slice label; a description that summarizes the slice and points to the slice folder), then **archive the source cards** that fed this slice. If you split the bundle into multiple slices, create one slice card per slice and archive the source cards across them. From here that single slice card is what flows **Planned → Implemented**.
+3. **Replace the source cards with a slice card.** The source cards (in **Reviewed**) were just collected thoughts and ideas — they have no standalone value now that the slice exists. Create **one new card in Planned that represents the slice** (title = the slice title; one type label + area labels; the slice label; a description that summarizes the slice, points to the slice folder, and **lists the source-card ids it subsumes** so the thread from raw idea to slice survives the archive). Then **archive the source cards** that fed this slice. If you split the bundle into multiple slices, create one slice card per slice — each listing the source ids it subsumes — and archive the source cards across them. From here that single slice card is what flows **Planned → Implemented**.
 
 ## Your role
 
@@ -356,5 +357,5 @@ Before presenting the slice to the user, verify:
 - [ ] Overview is summary-level — it does not restate brief detail.
 - [ ] `authoring_notes.md` exists with the Decision Log (options + grounds) and any Open Questions.
 - [ ] The change-request bundle's material is fully absorbed, and the bundle is deleted once the slice is complete.
-- [ ] Source cards are archived and replaced by a single **Planned** card per slice (slice label + a pointer to the slice).
+- [ ] Source cards are archived and replaced by a single **Planned** card per slice (slice label, a pointer to the slice, and the list of subsumed source-card ids).
 - [ ] Slice is added to the **Pending** section of `../KubeCoderSpecs/README.md`.
