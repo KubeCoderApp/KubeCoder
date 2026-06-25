@@ -1,6 +1,15 @@
 # Write Slice
 
-Author an implementation slice. Argument: a short description of what the slice should deliver (e.g., "session lock rework using User FK").
+Author an implementation slice. **Required input: a change-request bundle** produced by `/triage`,
+under `../KubeCoderSpecs/change_requests/<slug>/`. Argument: the path to that bundle (or its slug).
+
+A slice is never authored from a bare request — it is authored from a bundle. If you were handed a
+raw request with no bundle, stop and run `/triage` first (the only exception is the narrow
+interactive minimal-change path described in `/triage`, which still produces the bundle).
+
+**Normative keywords.** MUST / MUST NOT / SHOULD / SHOULD NOT / MAY in the slice's acceptance
+criteria, briefs, and overview carry their RFC 2119 / BCP 14 meaning. Use them deliberately when
+stating requirements.
 
 ## What you produce
 
@@ -8,9 +17,10 @@ A complete slice directory under `../KubeCoderSpecs/slices/<NUMBER>_<snake_case_
 
 ```
 <NUMBER>_<snake_case_name>/
-  overview.md                 — what the slice delivers, why, dependencies
+  overview.md                 — summary of what the slice delivers, why, dependencies
   acceptance_criteria.json    — testable conditions confirming the slice is done
   api_contract.json           — structured API specification
+  authoring_notes.md          — authoring decision log + open questions (kept as a record)
   grounding_check.md          — per-brief record of verified file:line citations
                                 (always required when any brief is produced)
   <subproject>/brief.md       — scoped brief for that subproject's dev agent
@@ -23,19 +33,41 @@ Add the slice to the **Pending** section of `../KubeCoderSpecs/README.md`.
 
 ## Procedure
 
-### Step 1: Understand the request
+### Step 1: Read the change-request bundle
 
-Read the user's description. If it's vague, ask clarifying questions before proceeding. You need to understand:
+Read every file in the bundle — `change_request.md` and any attachments. The bundle is your source
+of truth: triage has already absorbed the findings, the issue-tracker cards, the Q&A, and any prior
+design work into it. You need to understand:
 
 - **What problem** is being solved or what capability is being added.
-- **Which surfaces** are affected (controller, worker, bot, contracts, or a combination).
-- **What the user expects** to see when the slice is done.
+- **Which surfaces** are likely affected (controller, worker, bot, contracts, or a combination).
+- **What the operator expects** to see when the slice is done.
 
-**Capture every explicit request.** If the user says "I want X," X must become an acceptance criterion — not a suggestion, not a nice-to-have, not something softened into a different approach because it seems easier. If you think X is problematic or infeasible, say so and discuss it. Do not silently substitute a different approach.
+**Capture every explicit request.** If the bundle (or the operator) says "I want X," X MUST become an acceptance criterion — not a suggestion, not a nice-to-have, not something softened into a different approach because it seems easier. If you think X is problematic or infeasible, say so and discuss it. Do not silently substitute a different approach.
 
-**Push back when needed.** If the user's request has issues — conflicts with existing architecture, technically infeasible, would create problems downstream — raise it now. A conversation about feasibility is always better than silently delivering something different.
+Check the issue tracker (the cards the bundle references, now in the **Reviewed** list) for any context the bundle didn't capture.
 
-Check the issue log (Planned list) for cards related to this work — they may contain context, constraints, or prior decisions.
+### Step 1b: Confirm understanding and challenge — with the operator
+
+Before writing the slice, have a short dialog with the operator. This is mandatory for any non-trivial slice; it keeps the slice faithful to the operator's intent and stops every downstream agent (plan, code-writer, reviewer) from inheriting a silent deviation.
+
+1. **Confirm your understanding.** State back, in your own words: what the request is, why it is being requested, and what the expected result is. Let the operator correct you.
+2. **Challenge when the request cuts against an established pattern** — project or general (style, architecture, infrastructure, security; `CLAUDE.md`; `decisions.md`; the API contracts). The sole purpose is to ensure you do not deviate from the request without the operator being aware. Likely outcomes:
+   - The operator changes their mind → the request improves.
+   - The operator overrules your objection → you MUST capture *why*, so the direction is explicit.
+   - You learn context you were missing → it is critical to a correct end product.
+3. **Record the outcome in the slice** (the working document below, and the overview's Constraints/Decisions). Writing it down is what stops a later agent — which will share your instinct — from accidentally re-deviating.
+
+### Step 1c: Keep an authoring working document (`authoring_notes.md`)
+
+While you write the slice, maintain `authoring_notes.md` in the slice folder. It carries two logs and stays in the slice as a permanent record — distinct from `qa_log.md`, which `/run-slice` keeps for the dev-agent Q&A.
+
+- **Decision Log.** Every point where you could have gone one way or another and picked one: log the options, the choice, and the ground for it. Valid grounds are (a) common sense / standard practice, or (b) project documentation / rules / decisions (cite a `DNNN` where one applies). This is what lets the operator — and later agents — see *why* the slice is shaped the way it is.
+- **Open Questions.** Questions for the operator, each with a clear, empty slot for the answer.
+
+Keep the structure strict and simple: headings and bullets, **no tables**, and an obvious place for the operator to type each answer.
+
+**Write the slice iteratively** when it is non-trivial: make some progress, log your decisions and questions, ask the operator to answer the open questions, then continue. Repeat until the slice is done. When the operator reviews the decisions and asks you to change one, treat it exactly as if they had answered an open question — go back into the loop and revise. That is a *good* outcome: without it the slice would likely have shipped something the operator didn't want.
 
 ### Step 2: Research the codebase
 
@@ -49,6 +81,10 @@ Before writing anything, understand the current state:
 Do not write briefs based on assumptions about what the code looks like. Read it.
 
 **Adjust research to fit the request.** A feature adding a new API endpoint needs you to understand models, services, and existing patterns. A mechanical change like "normalize every version pin" does not — it needs a clear rule and broad scope. Match the depth of your research to what the user actually asked for, and carry that through to the briefs: if the request is rule-based, the brief should state the rule and let the agent apply it, not enumerate every individual change (which agents misread as a closed set).
+
+### Step 2b: Decide whether to split the bundle
+
+One bundle usually becomes one slice. Dev agents do significant work in one sitting, and bundling keeps cycle time down — so the default is a single slice. Split the bundle into multiple slices only when there is a **clear** need (a genuine blocking dependency between parts, or work too large to stay coherent in one slice). When you split, record the split and its reason in `authoring_notes.md`. Prefer one slice; do not split for tidiness.
 
 ### Step 3: Assign a slice number
 
@@ -66,6 +102,8 @@ Structure:
 4. **Current state** — what exists today (if relevant).
 5. **Dependencies** — which prior slices must be complete.
 6. **Scope** — what surfaces are affected; explicitly note what's out of scope.
+
+**Keep the overview at summary level.** The overview orients a reader — it is not where the working detail lives. The per-subproject **briefs carry the detail** (current-state `file:line` citations, task specifics, edge cases); the overview summarizes. Do not restate a brief's contents in the overview — state the outcome and the requirements at a glance and let the brief hold the rest. A reader should grasp the slice from the overview and reach for a brief when they need one subproject's specifics. This is deliberate: keeping detail in one place avoids the overview/brief duplication that otherwise drifts out of sync.
 
 ### Step 5: Write acceptance criteria
 
@@ -267,16 +305,24 @@ Most slices follow an existing pattern and do not need a separate `/arch-design`
 
 For "follow the existing pattern" slices, the brief plus the dev agent's own planning is sufficient. Do not default to running arch-design as a safety net.
 
-### Step 9: Present to user
+### Step 9: Present to the operator
 
-Show the user a summary of what you've written:
+Show the operator a summary of what you've written:
 
 - Which agents will run.
 - Key requirements and acceptance criteria.
-- Any design decisions or trade-offs you made.
-- Questions or ambiguities that need resolution.
+- The **Decision Log and any Open Questions** in `authoring_notes.md` — present the working document alongside the slice so the operator can review the decisions and push back.
+- Any design decisions or trade-offs you made, and any ambiguities still open.
 
-Wait for the user to review and approve before considering the slice complete.
+Wait for the operator to review and approve. If they challenge a decision or answer an open question, go back into the authoring loop (Step 1c) and revise before considering the slice complete.
+
+### Step 10: Absorb the bundle and update the tracker
+
+Once the slice is approved:
+
+1. **Absorb all source material into the slice.** Everything in the bundle — the `change_request.md` content, the Q&A, the referenced issue-tracker items, and any attachment — MUST be reflected in the slice (overview, acceptance criteria, briefs, `authoring_notes.md`). Only a *substantial* attachment worth keeping verbatim (a long prior design doc) should move to live next to the slice and be linked from the overview; everything else is absorbed in place.
+2. **Delete the bundle.** When the slice is complete and self-contained, delete the `change_requests/<slug>/` folder — the operator should be able to delete it with nothing lost. The issue-tracker items are **kept** (they track the work; their content lives in the slice now).
+3. **Update the issue tracker.** For each card folded into this slice: make sure it is current and free of duplicated content (the issue log tracks the work, it is not the record of content), add the slice label, and move it **Reviewed → Planned**.
 
 ## Your role
 
@@ -307,4 +353,8 @@ Before presenting the slice to the user, verify:
 - [ ] Each brief references which acceptance criteria IDs it covers.
 - [ ] Briefs live under `<SLICE_DIR>/<subproject>/brief.md`, not at the slice root.
 - [ ] Grounding pass has been run and `grounding_check.md` exists in the slice directory with every `file:line` citation verified and zero unchecked claims.
+- [ ] Overview is summary-level — it does not restate brief detail.
+- [ ] `authoring_notes.md` exists with the Decision Log (options + grounds) and any Open Questions.
+- [ ] The change-request bundle's material is fully absorbed, and the bundle is deleted once the slice is complete.
+- [ ] Each folded issue-tracker card is moved **Reviewed → Planned** with the slice label.
 - [ ] Slice is added to the **Pending** section of `../KubeCoderSpecs/README.md`.
