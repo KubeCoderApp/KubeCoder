@@ -3,9 +3,18 @@
 Topic-area docs for the KubeCoder session-restore VS Code extension. Each link below points
 at one focused area.
 
-- [code-style.md](code-style.md) — the JS/Node code-style baseline: the module layout (pure
-  `lib/` vs `vscode` wiring), CommonJS, the zero-runtime-dependency rule, quiet-failure
-  logging, and naming.
+- [conventions.md](conventions.md) — what the extension is and does (reopen panels, never
+  recreate sessions; D095), the four-module `vscode`-free testability split, and the
+  workspace-extension kind.
+- [restore-flow.md](restore-flow.md) — activation (onStartupFinished, never-throw), the two
+  idempotency guards, the `planRestore` scoping/ordering/dedupe pipeline, and the
+  transient-terminal + `exec worker attach` panel model.
+- [packaging.md](packaging.md) — `npm run package` → `.vsix`, the zero-runtime-dep / devDep-pin
+  rules, and the worker-owned embed → `--install-extension` → `exec worker attach` contract this
+  artifact plugs into.
+- [code-style.md](code-style.md) — the JS/Node code-style baseline: CommonJS + strictness, the
+  zero-runtime-dependency rule, quiet-failure logging, error handling, and verbatim path
+  compares.
 - [testing.md](testing.md) — the `node --test` layout, the pure-module and localhost-http
   fixture patterns, and what "covered" means here (the LV-03 host-bound behaviour is out of
   automated scope).

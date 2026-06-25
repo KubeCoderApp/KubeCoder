@@ -5,23 +5,8 @@ JavaScript. There is no transpile or bundle step beyond `vsce package`, and no h
 lint/format stack — keep it small and self-contained. The rules below describe what the
 existing code does so new code matches it.
 
-## Module layout
-
-The central constraint is a three-way split so the decision logic is testable with no live
-VS Code host:
-
-- **`lib/plan.js`** — **pure**, `vscode`-free decision logic. It imports nothing, performs
-  no I/O, and takes/returns plain data. `planRestore(sessions, workspaceFolders,
-  openTerminalNames)` returns the ordered list of panel descriptors to open.
-- **`lib/sessions.js`** — **`vscode`-free** quiet-failure HTTP read over Node's built-in
-  `http` module only (never assume a global `fetch`). It returns the parsed session array,
-  or `[]` on every failure; it never rejects.
-- **`extension.js`** — the thin `vscode`-aware wiring (`activate`/`deactivate`, the command
-  registration, and the create/send/show loop). This is the **only** module that imports
-  `vscode`.
-
-Keep `vscode` out of `lib/`. Logic that needs unit coverage belongs in a `lib/` module;
-`extension.js` holds only the host glue that cannot be unit-tested under `node --test`.
+The module layout and the `vscode`-free testability split are in
+[conventions.md](conventions.md); this doc is the JS/Node style the modules follow.
 
 ## CommonJS + strictness
 

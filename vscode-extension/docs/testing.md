@@ -14,10 +14,12 @@ npm test     # node --test  (runs test/*.test.js)
 
 - `test/plan.test.js` — covers the pure `lib/plan.js` planner.
 - `test/sessions.test.js` — covers the quiet-failure `lib/sessions.js` read layer.
+- `test/terminal.test.js` — covers the pure `lib/terminal.js` options builder (the
+  `isTransient` opt-out, no injected `env` block, the exact returned shape).
 
 Each test uses `node:test` (`test()`) and `node:assert`.
 
-## Pure-module pattern (`lib/plan.js`)
+## Pure-module pattern (`lib/plan.js`, `lib/terminal.js`)
 
 The planner takes plain data — a SessionView array, workspace-folder path strings, and
 already-open terminal names — and returns the ordered panel descriptors. Tests feed plain
@@ -28,8 +30,12 @@ object literals and assert on the returned list: no `vscode`, no `http`, no I/O.
   prefix-but-not-path-boundary negative (`/work/a` must not own `/work/ab`), and
   no-folders-opens-all (empty array and `undefined` behave identically);
 - numeric-aware ordering (`claude` < `claude-2` < `claude-10`);
-- already-open dedupe; the `takeFocus` index-0 flag and the `worker attach <name>` command
-  string; and the empty-result case.
+- already-open dedupe; the `takeFocus` index-0 flag and the `exec worker attach <name>`
+  command string; and the empty-result case.
+
+`lib/terminal.js` follows the same pattern: `buildTerminalOptions(panel, iconPath)` takes
+plain inputs and returns the plain options object, asserted for `isTransient: true`, the
+passed-through `iconPath`, no injected `env` block (EX-10), and the exact shape.
 
 ## Localhost-http fixture pattern (`lib/sessions.js`)
 

@@ -1,0 +1,44 @@
+# Packaging & provisioning
+
+How this subproject becomes a `.vsix` and how that artifact reaches a running env pod. The
+build is owned here; the embed/install and the `worker attach` subcommand are owned by the
+**worker** — this doc records the extension's side of that contract and points at the worker
+for the rest.
+
+## Building the .vsix
+
+```bash
+npm run package   # vsce package -> kubecoder-session-restore-<version>.vsix
+```
+
+The packaging rules that keep the artifact small and predictable:
+
+- **Zero runtime dependencies** — only the host-provided `vscode` module is available at
+  runtime; do not add one.
+- **`devDependencies` are exactly** `@vscode/vsce` (packaging) and `@types/vscode` (editor
+  types). `@types/vscode` is pinned to the `engines.vscode` floor (`~1.75`), **not** a floating
+  `^` that would resolve up to the deployed server version and let a sub-floor API typecheck
+  cleanly.
+- `package.json` + `package-lock.json` are committed so CI can `npm ci`; `.vscodeignore`
+  excludes `test/`, `docs/`, and `CLAUDE.md` from the package.
+
+A built `.vsix` is committed at the subproject root. The worker build regenerates it on its own
+during the image build, so treat the committed copy as a convenience artifact, not the source
+of truth — the source is this subproject.
+
+## The provisioning contract (worker-owned)
+
+The artifact plugs into a worker-side chain; the worker is the owner of each step, documented
+in the worker docs:
+
+1. The worker **Go-embeds** the `.vsix` and builds it at image time
+   (`scripts/package-extension.sh`).
+2. On every `code tunnel` start the worker installs it via `code tunnel --install-extension`,
+   gated on the actual write (D095). VS Code's extension scanner is authoritative, so the
+   install is correct-by-construction and idempotent/version-keyed.
+3. The panels the extension opens run **`exec worker attach <name>`** — the worker's
+   non-interactive attach subcommand (exit codes 1/2/3, poll-then-attach, never creates a
+   session).
+
+Do not re-document the worker internals here; when the embed or attach behaviour changes, the
+owning doc is in `worker/docs/`.
