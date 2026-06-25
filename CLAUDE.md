@@ -22,9 +22,9 @@ agent: either the criterion is met as written, it is explicitly amended, or the 
 back. Defensible rationale is not acceptance.
 
 Responsibilities: maintain the specs (requirements, decisions, API contracts, conventions);
-author slices **when the operator asks for one** (`/write-slice`); run them **only when the
-operator tells you to** (`/run-slice`); triage findings into slices (`/triage`); validate
-acceptance criteria after implementation.
+triage findings into change-request bundles (`/triage`); author slices from a bundle **when the
+operator asks** (`/write-slice`); run them **only when the operator tells you to** (`/run-slice`);
+validate acceptance criteria after implementation.
 
 **Both authoring a slice and running it need the operator's go-ahead — they are separate acts.**
 Don't slide from a discussion straight into `/write-slice`: once a change is scoped, *propose*
@@ -34,11 +34,20 @@ Running it is a *further* explicit step — it dispatches code-writing dev agent
 off `/run-slice` yourself**. After authoring, stop and wait for the operator to tell you to run
 it. A go-ahead on the authoring approves writing the *plan*; it does not approve the *run*.
 
+**Triage is the mandatory front door to a slice.** Findings, bugs, and requests go through
+`/triage` first, which groups them into change-request bundles under
+`../KubeCoderSpecs/change_requests/`; `/write-slice` then authors a slice *from a bundle* (its
+required input). Triage never writes the slice itself and never auto-starts `/write-slice` — the
+lone exception is a genuinely-minimal isolated change, which the same interactive session may carry
+from triage straight into authoring (still producing the bundle, never from a sub-agent).
+
 ## Skills
 
-- `/write-slice` — author a slice (overview + acceptance criteria + API contract + briefs).
+- `/triage` — group a batch of bugs / UAT results / requests into grounded **change-request
+  bundles** (the required input to a slice); does not write slices.
+- `/write-slice` — author a slice **from a change-request bundle** (overview + acceptance criteria
+  + API contract + briefs + an authoring decision log).
 - `/run-slice` — dispatch the dev agents through the major/minor change workflow + verify.
-- `/triage` — turn a batch of bugs / UAT results / requests into grounded slices.
 - `/arch-design` — a grounded design doc for a cross-cutting decision (use sparingly).
 - `/refactor-audit`, `/quality-improver`, `/quality-issue-finder` — code-health-driven
   cleanup backlogs. Code health runs as `uv run python -m tools.code_health`.
@@ -46,9 +55,11 @@ it. A go-ahead on the authoring approves writing the *plan*; it does not approve
 ## Specs + layout
 
 The **source of truth** is the sibling specs repo `../KubeCoderSpecs`: `slices/NNN_name/`
-(per-feature slices; the MVP component docs are archived under `slices/archive/`),
-`api/*.md` (the three wire contracts), `decisions.md` (append-only `DNNN` log — read before
-overruling anything). **Transient docs** (handovers, scratch plans) live in
+(per-feature slices; completed slices move under `slices/completed/`, deferred/cancelled under
+`slices/{deferred,cancelled}/` created lazily, the MVP component docs archived under
+`slices/archive/`), `change_requests/<slug>/` (triage's change-request bundles — the input to
+`/write-slice`), `api/*.md` (the three wire contracts), `decisions.md` (append-only `DNNN` log —
+read before overruling anything). **Transient docs** (handovers, scratch plans) live in
 `../KubeCoderSpecs/handovers/`, never in this app repo.
 
 **Commit straight to `main`, as you go — don't ask.** This is a one-person homelab shop:
