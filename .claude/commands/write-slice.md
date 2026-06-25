@@ -29,7 +29,11 @@ A complete slice directory under `../KubeCoderSpecs/slices/<NUMBER>_<snake_case_
 
 Only create the subproject folder for surfaces the slice actually touches — a controller-only slice has only a `controller/` folder. Orchestrator-owned files (everything listed above the subproject folders) stay at the slice root; the `<subproject>/` subfolders are the dev agent's own working directory and hold both the brief and the dev-agent artifacts (plan, change brief, code reviews, etc.) produced during `/run-slice`.
 
-Add the slice to the **Pending** section of `../KubeCoderSpecs/README.md`.
+Add the slice to the **Pending** section of `../KubeCoderSpecs/README.md` as a **single
+line** matching the existing entries — `- **NNN** — <short title>: <one-clause summary>
+(#refs; DNNN)`. No status blob: the slice's `overview.md` is where the detail lives. The
+README slice index is a lean catalogue (mirroring the thin `decisions.md` index), not a
+narrative.
 
 ## Procedure
 
@@ -368,5 +372,5 @@ Before presenting the slice to the user, verify:
 - [ ] `authoring_notes.md` exists with the Decision Log (options + grounds) and any Open Questions.
 - [ ] The change-request bundle's material is fully absorbed, and the bundle is deleted once the slice is complete.
 - [ ] Source cards are archived and replaced by a single **Planned** card per slice (slice label, a pointer to the slice, and the list of subsumed source-card ids).
-- [ ] Slice is added to the **Pending** section of `../KubeCoderSpecs/README.md`.
+- [ ] Slice is added to the **Pending** section of `../KubeCoderSpecs/README.md` as a single one-line entry (no status blob).
 - [ ] Each decision or convention the slice establishes is lodged in the owning `docs/` topic doc and in the thin `DNNN` index (per the documentation model).

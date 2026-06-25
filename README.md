@@ -31,15 +31,17 @@ a **uv** project. Images build in `../DockerImages`; the chart that deploys them
 (`kubecoder`) lives in [`../HelmCharts`](../HelmCharts); the node they run on is
 provisioned in [`../Ansible`](../Ansible).
 
-> **Status:** scaffolding only — no app code yet. The dedicated node (`srvk8s4`) is
-> built and verified. **Start from [`HANDOVER.md`](HANDOVER.md)** — it carries the
-> as-built node state, the taint contract every KubeCoder pod must honour, and the
-> recommended next steps.
+> **Status:** the MVP is built, deployed to the homelab (`kubecoder-prd`), and
+> demonstrated end-to-end; the repo now runs in **maintenance mode** under the slice
+> workflow (see [`CLAUDE.md`](CLAUDE.md)). The taint contract every KubeCoder pod must
+> honour is in the specs handover,
+> [`../KubeCoderSpecs/handovers/HANDOVER.md`](../KubeCoderSpecs/handovers/HANDOVER.md).
 
 ## Where to look
 
-- [`HANDOVER.md`](HANDOVER.md) — the build starting point (read this first).
-- [`../KubeCoderSpecs/README.md`](../KubeCoderSpecs/README.md) — overview + the MVP cut.
+- [`CLAUDE.md`](CLAUDE.md) — orchestrator role + the slice workflow (read this first).
+- [`docs/`](docs/) — design + conventions (architecture, platform, per-subproject).
+- [`../KubeCoderSpecs/README.md`](../KubeCoderSpecs/README.md) — the slice index + folder layout.
 - [`../KubeCoderSpecs/slices/`](../KubeCoderSpecs/slices/) — per-slice requirements + acceptance.
 - [`../KubeCoderSpecs/api/`](../KubeCoderSpecs/api/) — the three API contracts.
 - [`../KubeCoderSpecs/decisions.md`](../KubeCoderSpecs/decisions.md) — the decision log.

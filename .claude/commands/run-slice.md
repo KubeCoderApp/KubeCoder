@@ -305,7 +305,7 @@ Summarize what happened:
 
 Move the slice to completed (only when it is fully complete):
 
-- **In `../KubeCoderSpecs/README.md`**, move the slice's entry from the **Pending** section to the **Completed** section, and update its link to the new `slices/completed/<SLICE_DIR>/...` path.
+- **In `../KubeCoderSpecs/README.md`**, move the slice's entry from the **Pending** section to the **Completed** section, kept in slice-number order. It stays the **same single line** — `- **NNN** — <short title>: <one-clause summary> (#refs; DNNN)`. Do **not** copy the Step 10 run report (deploy status, AC counts, live-proven notes, agent outcomes) into the README — that detail lives in the slice's `overview.md`, the memory state notes, and git history. The slice index is a lean catalogue, not a status log.
 - **On disk**, `git mv ../KubeCoderSpecs/slices/<SLICE_DIR> ../KubeCoderSpecs/slices/completed/<SLICE_DIR>` (create `slices/completed/` if it does not exist) so the active `slices/` view shows only in-flight work. The slice folder stays intact as its record.
 
 Commit the move together with the rest of the slice's specs artifacts. (A slice the operator defers or cancels instead goes to `slices/deferred/` or `slices/cancelled/` — those folders are created lazily, only when first needed; the archived MVP docs under `slices/archive/` are left untouched.)
