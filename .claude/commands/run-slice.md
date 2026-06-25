@@ -284,6 +284,15 @@ Review `../KubeCoderSpecs/slices/<SLICE_DIR>/qa_log.md` end-to-end. Look for:
 
 For each item found, create a card on the issue log. Don't duplicate items already logged inline during Q&A.
 
+### Step 9b: Reconcile the project docs
+
+A slice that changed the design or a convention is not complete until the project docs reflect what was actually built (per [`docs/documentation-model.md`](docs/documentation-model.md) — the slice author already lodged the slice's decisions in the docs at authoring time; this step confirms reality matches). Scoped to what this slice touched:
+
+- For each decision or convention the slice established or changed, confirm the owning `docs/` topic doc states the design **as implemented**, not just as authored. Where the implementation diverged from the authored intent (watch the `qa_log.md` drift items from Step 9), fix the doc and its thin `DNNN` index row, or run `/update-docs` with a hint to reconcile that scope.
+- Design that landed during implementation but has no doc home gets one — a small topic doc, added to the scope's `index.md`.
+
+A full sweep is `/update-docs`'s job, not this step's. Commit any doc changes with the rest of the slice's specs artifacts.
+
 ### Step 10: Report results
 
 Summarize what happened:

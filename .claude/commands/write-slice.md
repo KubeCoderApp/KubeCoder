@@ -325,6 +325,16 @@ Once the slice is approved:
 2. **Delete the bundle.** When the slice is complete and self-contained, delete the `change_requests/<slug>/` folder — the operator should be able to delete it with nothing lost. The issue-tracker items are **kept** (they track the work; their content lives in the slice now).
 3. **Replace the source cards with a slice card.** The source cards (in **Reviewed**) were just collected thoughts and ideas — they have no standalone value now that the slice exists. Create **one new card in Planned that represents the slice** (title = the slice title; one type label + area labels; the slice label; a description that summarizes the slice, points to the slice folder, and **lists the source-card ids it subsumes** so the thread from raw idea to slice survives the archive). Then **archive the source cards** that fed this slice. If you split the bundle into multiple slices, create one slice card per slice — each listing the source ids it subsumes — and archive the source cards across them. From here that single slice card is what flows **Planned → Implemented**.
 
+### Step 11: Lodge the slice's decisions in the docs
+
+The decisions and conventions this slice establishes are project documentation, not just a slice artifact — and you, the slice author, are the one to lodge them (per [`docs/documentation-model.md`](docs/documentation-model.md)). You already recorded them in `authoring_notes.md` and the overview; now give them their durable home:
+
+- For each decision or convention the slice establishes or changes, write its rationale into the owning `docs/` topic doc — this subproject's, or the **root** `docs/` for cross-cutting design — splitting or adding a small topic doc rather than growing one. State it as the design, not as a dated log entry.
+- Add or update its row in the thin decision index (`../KubeCoderSpecs/decisions.md`): `ID | decision | where`, ≤100-character lines, linking to the doc. Mint the next `DNNN` for a new standing decision; keep existing ids stable.
+- Leave **how-it-works detail that depends on the final implementation** to `/run-slice`'s close-out reconcile or a later `/update-docs` sweep — at authoring time you document the *decision*, not the finished code.
+
+Commit the doc changes with the rest of the slice's specs artifacts.
+
 ## Your role
 
 You are a **work coordinator and validator**, not a technical architect. Your value is in:
@@ -359,3 +369,4 @@ Before presenting the slice to the user, verify:
 - [ ] The change-request bundle's material is fully absorbed, and the bundle is deleted once the slice is complete.
 - [ ] Source cards are archived and replaced by a single **Planned** card per slice (slice label, a pointer to the slice, and the list of subsumed source-card ids).
 - [ ] Slice is added to the **Pending** section of `../KubeCoderSpecs/README.md`.
+- [ ] Each decision or convention the slice establishes is lodged in the owning `docs/` topic doc and in the thin `DNNN` index (per the documentation model).
