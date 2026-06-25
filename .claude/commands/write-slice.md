@@ -322,7 +322,7 @@ Once the slice is approved:
 
 1. **Absorb all source material into the slice.** Everything in the bundle — the `change_request.md` content, the Q&A, the referenced issue-tracker items, and any attachment — MUST be reflected in the slice (overview, acceptance criteria, briefs, `authoring_notes.md`). Only a *substantial* attachment worth keeping verbatim (a long prior design doc) should move to live next to the slice and be linked from the overview; everything else is absorbed in place.
 2. **Delete the bundle.** When the slice is complete and self-contained, delete the `change_requests/<slug>/` folder — the operator should be able to delete it with nothing lost. The issue-tracker items are **kept** (they track the work; their content lives in the slice now).
-3. **Update the issue tracker.** For each card folded into this slice: make sure it is current and free of duplicated content (the issue log tracks the work, it is not the record of content), add the slice label, and move it **Reviewed → Planned**.
+3. **Replace the source cards with a slice card.** The source cards (in **Reviewed**) were just collected thoughts and ideas — they have no standalone value now that the slice exists. Create **one new card in Planned that represents the slice** (title = the slice title; one type label + area labels; the slice label; a description that summarizes the slice and points to the slice folder), then **archive the source cards** that fed this slice. If you split the bundle into multiple slices, create one slice card per slice and archive the source cards across them. From here that single slice card is what flows **Planned → Implemented**.
 
 ## Your role
 
@@ -356,5 +356,5 @@ Before presenting the slice to the user, verify:
 - [ ] Overview is summary-level — it does not restate brief detail.
 - [ ] `authoring_notes.md` exists with the Decision Log (options + grounds) and any Open Questions.
 - [ ] The change-request bundle's material is fully absorbed, and the bundle is deleted once the slice is complete.
-- [ ] Each folded issue-tracker card is moved **Reviewed → Planned** with the slice label.
+- [ ] Source cards are archived and replaced by a single **Planned** card per slice (slice label + a pointer to the slice).
 - [ ] Slice is added to the **Pending** section of `../KubeCoderSpecs/README.md`.

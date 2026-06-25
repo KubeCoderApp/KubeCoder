@@ -150,8 +150,12 @@ Prepare those, propose the exact command, and wait.
 
 The issue log is the **KubeCoder Trello board** (https://trello.com/b/a71gZV5m/kubecoder).
 When the user asks to add something, create a card in the **New** list; when they ask about
-outstanding issues, read from the board. The slice lifecycle moves cards
-New → Reviewed → Planned → Implemented.
+outstanding issues, read from the board. Cards flow New → Reviewed → Planned → Implemented, but the
+**source cards are just collected thoughts and ideas** — they have no standalone value once a slice
+forms. `/triage` archives any card that won't become a slice (already implemented, duplicate) and
+moves the rest New → Reviewed; when `/write-slice` forms a slice it **archives the source cards and
+replaces them with a single card representing the slice** (Planned, slice-labelled), which
+`/run-slice` carries to Implemented.
 
 **Card conventions:**
 - **Title** — short, descriptive.

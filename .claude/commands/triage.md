@@ -16,12 +16,13 @@ separate, deliberate act.
 - **Triage does not start `/write-slice` itself.** When the bundles are written, stop. The
   operator picks a bundle up later — usually in a fresh session — and runs `/write-slice` then.
   Do not assume the operator will action every bundle immediately.
-- **The one exception** is narrow: if the operator is in a hurry, the request is a single
-  isolated change, and you genuinely judge it minimal (a clear bug fix, a cosmetic fix, an
-  impactful-but-honestly-straightforward change), you *may* continue from triage straight into
-  `/write-slice` in the **same interactive session**. This still produces the bundle, and the
-  full slice-writing process still applies. **Never** do this from a sub-agent, and never use it
-  to skip building the bundle.
+- **The one exception is operator-initiated — never your own judgement.** Only when the **operator
+  explicitly asks** you to carry straight on into `/write-slice` in the same session may you do so,
+  and only if you also agree the request is a single isolated, genuinely minimal change (a clear bug
+  fix, a cosmetic fix, an impactful-but-honestly-straightforward change). You never decide this on
+  your own: absent an explicit operator request, you stop at the bundle, full stop. If the operator
+  asks but you judge the change is not minimal, say so. Even when you do proceed, the bundle is still
+  produced, the full slice-writing process still applies, and you **never** do this from a sub-agent.
 
 ## What this skill does
 
@@ -68,13 +69,18 @@ The deep, file:line grounding that briefs depend on is the **slice writer's** jo
 - If an item genuinely required research to understand, capture that research as a separate
   document — it becomes an attachment in the item's bundle (Phase 5).
 
+A concrete goal of this phase is to gather enough information that you can group the items **with
+confidence** in Phase 4 — you have to understand what each item really is before you can judge what
+it belongs with. If you cannot yet tell where an item clusters, you do not understand it well enough.
+
 Iterate follow-up questions with the operator until resolved or explicitly deferred.
 
 ### Phase 3: Separate non-actionable items
 
 Identify items that should not become slice work:
 
-- **Already fixed** → mark resolved and drop.
+- **Already implemented, or a duplicate** → **archive the card** (leave a short comment saying why).
+  It never reaches a bundle.
 - **Pure discussion / no actionable work** → flag for the operator.
 - **Infrastructure or tooling work that bypasses the dev-agent slice workflow** (e.g. orchestrator
   tooling, chart-only ops) → note it for the operator; it is handled outside slices.
@@ -118,14 +124,19 @@ on — not to invent design, write acceptance criteria, or propose an implementa
 
 ### Phase 6: Update the issue tracker
 
-For each tracker card that was folded into a bundle:
+The tracker cards are just collected thoughts and ideas — they have no standalone value once a slice
+forms. For each card that was folded into a bundle:
 
 - Add type labels (`Bug`, `Enhancement`, `Tech Debt`) and area labels if missing.
-- Rewrite the card description with structured markdown (summary, details, action, origin) where
-  it is thin.
-- Move the card from **New** to **Reviewed** — it has been reviewed and grouped into a change
-  request, but not yet planned into a slice. (`/write-slice` moves it on to **Planned** when it
-  authors the slice.)
+- Rewrite the card description with structured markdown (summary, details, action, origin) where it
+  is thin — enough that the bundle stands on its own.
+- Move the card from **New** to **Reviewed** — reviewed and grouped into a change request, not yet
+  sliced.
+
+These are temporary **source cards**: when `/write-slice` forms a slice from the bundle it
+**archives the source cards and replaces them with a single card that represents the slice** (which
+then flows **Planned → Implemented**). The only cards you archive yourself here are the
+already-implemented / duplicate ones separated out in Phase 3 — never the ones bound for a bundle.
 
 ### Phase 7: Finish
 
