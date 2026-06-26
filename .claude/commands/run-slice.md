@@ -330,7 +330,7 @@ Notify the user that the slice is complete (or partially complete if there are o
 Whenever you encounter something that needs future attention — a gap in the API, a deferred feature, a workaround, a missing field, a known limitation — log it as a card in the Triage board's **Inbox** (tagged `KubeCoder`). See root `CLAUDE.md` for the two-board model and the card conventions.
 
 **Card lifecycle during a slice run:**
-- When a slice **starts**, find the slice's card on the **Kanban** board (in **To Do**) — `/write-slice` created it — and move it to **In Progress**.
+- When a slice **starts**, find the slice's card on the **Kanban** board (in **To Do**) — `/write-slice` created it, titled `[NNN]` with the slice number — and move it to **In Progress**.
 - When the slice's work is **implemented and verified**, move its Kanban card **In Progress → Done**.
 - When new issues are **discovered** during the slice (QA log, spec review, test failures), create them as cards in the Triage **Inbox** (tagged `KubeCoder`). They are fresh intake for a future triage, not part of this slice's Kanban card.
 - At the **end of the slice** (Step 10), confirm the slice's Kanban card is in **Done** and that every newly-discovered item is captured in the Triage **Inbox**.

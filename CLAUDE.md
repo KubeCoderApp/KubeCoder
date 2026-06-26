@@ -185,8 +185,9 @@ the Kanban board (To Do)** → `/run-slice` moves that card **To Do → In Progr
 - **Owner tag only** — the project repo label (`KubeCoder`). No type or area labels.
 - **Triage cards** are short-term and disposable; the text just needs to make the item obvious later
   — a one-line summary and enough detail to recognise it. Don't over-format.
-- **Kanban (slice) cards** — clear title, a short summary with the highlights (not a restatement of
-  the slice), and a pointer to the slice folder plus the source-card ids it subsumes.
+- **Kanban (slice) cards** — title prefixed with the slice number in brackets (`[NNN] <title>`); a
+  short summary with the highlights (not a restatement of the slice); and a pointer to the slice
+  folder plus the source-card ids it subsumes. The `KubeCoder` label already shows the repo.
 
 ## Push notifications
 
