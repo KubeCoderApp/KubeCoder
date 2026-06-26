@@ -105,7 +105,37 @@ One bundle usually becomes one slice. Dev agents do significant work in one sitt
 
 ### Step 3: Assign a slice number
 
-Check `../KubeCoderSpecs/README.md` for the next available number. Use a letter suffix (e.g., `087b`) if this is follow-up work to an existing slice.
+Slice numbers come from a **shared lock-guarded counter** so concurrent `/write-slice` sessions never
+collide — several may run at once against the same `../KubeCoderSpecs` working tree, and reading the
+README (or scanning `slices/`) for "the next number" races: two sessions pick the same one. Allocate
+with this single command and use the number it prints:
+
+```bash
+S=../KubeCoderSpecs/slices
+N=$(
+  exec 9>"$S/.slice-alloc.lock"      # host-local lock; flock serializes concurrent allocators
+  flock 9
+  n=$(( 10#$(cat "$S/.next-slice" 2>/dev/null || echo 0) ))
+  hi=$(find "$S" -maxdepth 2 -type d -printf '%f\n' 2>/dev/null | sed -nE 's/^([0-9]{3})_.*/\1/p' | sort -n | tail -1)
+  hi=$(( 10#${hi:-0} + 1 ))          # floor at the highest NNN_ on disk (self-heals if counter drifts)
+  [ "$n" -ge "$hi" ] || n=$hi
+  while find "$S" -maxdepth 2 -type d -name "$(printf '%03d' "$n")_*" | grep -q .; do n=$((n+1)); done
+  printf '%03d\n' "$((n+1))" > "$S/.next-slice"   # persist the reservation BEFORE the slice dir exists
+  printf '%03d' "$n"
+)
+echo "Allocated slice $N"
+```
+
+The reservation is written **before** your slice folder is created, so a concurrent session sees the
+bump immediately. `.slice-alloc.lock` and `.next-slice` are host-local coordination, **git-ignored**
+(not spec artifacts); `.next-slice` self-seeds from the highest `NNN_` on disk if it is ever missing.
+A burned number (allocate, then abandon the slice) leaves a harmless gap — the accepted cost of
+collision-safety. The README slice index is no longer the number oracle; you still add the slice to
+it (Step 10), but the counter — not the README — decides the number.
+
+**Follow-up work** to an existing slice does **not** use the allocator — pick a letter suffix tied to
+that slice (e.g. `087b`), since the number deliberately follows slice 087 rather than being freshly
+sequenced.
 
 ### Step 4: Write the overview
 
