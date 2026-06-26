@@ -12,6 +12,12 @@ in-flight work) is left exactly as it was, and a checkout dropped from the manif
 a thin clone-if-absent shim — see [provisioning.md](provisioning.md)). A clone hands the new tree to
 the env uid.
 
+Because cloning is the only mutation, the result reports **only the repos it cloned**: a present or
+untouched checkout is omitted entirely. Each `RepoSyncResult` carries its checkout `path` and an
+`outcome` that is always `cloned` — the sole `RepoSyncOutcome` value the contract defines. There is no
+skip `reason`; the fat four-outcome enum the light-touch change first kept as wire-shape surface has
+been narrowed to the emittable set.
+
 ## What needs a restart, and the mode gate
 
 Some manifest edits (a profile/image change, a memory or port change, a service/tool/secret/github
