@@ -67,10 +67,22 @@ The bundle is the **authoritative statement of intent** — triage already clari
 
 While you write the slice, maintain `authoring_notes.md` in the slice folder. It carries two logs and stays in the slice as a permanent record — distinct from `qa_log.md`, which `/run-slice` keeps for the dev-agent Q&A.
 
-- **Decision Log.** Every point where you could have gone one way or another and picked one: log the options, the choice, and the ground for it. Valid grounds are (a) common sense / standard practice, or (b) project documentation / rules / decisions (cite a `DNNN` where one applies). This is what lets the operator — and later agents — see *why* the slice is shaped the way it is.
-- **Open Questions.** Questions for the operator, each with a clear, empty slot for the answer.
+- **Decision Log — genuine A/B decisions only.** Log a point **only** when you weighed real alternatives and the choice could reasonably have gone the other way (e.g. *which CLI framework*, *what the exit codes are*, *whether to split the bundle*). Do **not** log requirements, restatements of the brief, natural or forced outcomes, or administrative bookkeeping — these are not decisions and they bury the ones that matter. Things that do **not** belong: "no behaviour change to X" (a requirement); "no wire-contract / chart / regen impact" (a natural outcome); "decision id = DNNN" or "design doc placed at …" (administrative); "called out the edge cases" (a requirement). If an item has no plausible alternative, leave it out. Aim for a short log of real decisions, not a diary. Use this **exact format**, one entry per decision (headings and bullets, **no tables**):
 
-Keep the structure strict and simple: headings and bullets, **no tables**, and an obvious place for the operator to type each answer.
+  ```
+  - <short description of the decision>
+    - <the options / alternatives that were on the table>
+    - <the choice> — <the reasoning, citing a DNNN or a rule where one applies>
+  ```
+
+- **Open Questions.** Questions for the operator that the bundle did not settle. Use this format, with the answer slot written as `_Unanswered_` until the operator fills it in:
+
+  ```
+  - <the question>
+    - _Unanswered_
+  ```
+
+  When a question is answered, replace `_Unanswered_` with the answer; if it was a real A/B, also fold the resolved choice into the Decision Log.
 
 **Write the slice iteratively** when it is non-trivial: make some progress, log your decisions and questions, ask the operator to answer the open questions, then continue. Repeat until the slice is done. When the operator reviews the decisions and asks you to change one, treat it exactly as if they had answered an open question — go back into the loop and revise. That is a *good* outcome: without it the slice would likely have shipped something the operator didn't want.
 
@@ -325,7 +337,7 @@ Wait for the operator to review and approve. If they challenge a decision or ans
 
 Once the slice is approved:
 
-1. **Absorb all source material into the slice.** Everything in the bundle — the `change_request.md` content, the Q&A, the referenced issue-tracker items, and any attachment — MUST be reflected in the slice (overview, acceptance criteria, briefs, `authoring_notes.md`). Only a *substantial* attachment worth keeping verbatim (a long prior design doc) should move to live next to the slice and be linked from the overview; everything else is absorbed in place.
+1. **Absorb all source material into the slice.** Everything in the bundle — the `change_request.md` content, the Q&A, the referenced issue-tracker items, and any attachment — MUST be reflected in the slice (overview, acceptance criteria, briefs, `authoring_notes.md`). Only a *substantial* attachment worth keeping verbatim (a long prior design doc, e.g. an arch-design) lives **inside the slice directory** and is linked from the overview; everything else is absorbed in place. **Slice-owned documents — including any design doc — stay with the slice; never park them in `handovers/`** (that folder is for transient cross-session handoffs and accrues cruft). For a design that spans a multi-slice program, keep it in the **keystone slice's** directory and reference it from the program's other slices — it survives there (the slice moves to `completed/`) after the change-request bundle is deleted.
 2. **Delete the bundle.** When the slice is complete and self-contained, delete the `change_requests/<slug>/` folder — the operator should be able to delete it with nothing lost. The issue-tracker items are **kept** (they track the work; their content lives in the slice now).
 3. **Replace the source cards with a slice card.** The source cards (`KubeCoder`-tagged, in the Triage board's **Accepted** list) were just collected thoughts and ideas — they have no standalone value now that the slice exists. Create **one new card on the Kanban board in the To Do list that represents the slice** (title = `[NNN] <slice title>` — the slice number in brackets so the card shows which slice it is; the `KubeCoder` owner tag and no other labels; a short description that gives the highlights — not a restatement of the slice — points to the slice folder, and **lists the source-card ids it subsumes** so the thread from raw idea to slice survives the archive). Then **archive the source cards** that fed this slice. If you split the bundle into multiple slices, create one Kanban card per slice — each listing the source ids it subsumes — and archive the source cards across them. From here that single slice card is what flows **To Do → In Progress → Done**.
 
