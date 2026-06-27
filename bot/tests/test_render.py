@@ -251,34 +251,37 @@ def test_error_detail_has_retry_and_shows_reason() -> None:
     "status",
     [EnvStatus.provisioning, EnvStatus.starting],
 )
-def test_transient_detail_offers_stop_delete_back(status: EnvStatus) -> None:  # BT-01 / RE-01
-    # Escape hatch: a stuck provisioning/starting env exposes Stop + Delete + back so the operator
-    # can recover from the bot (the controller accepts Stop and Delete from these states). No
-    # manual-refresh callback — the message updates off the surface-② event path.
+def test_transient_detail_offers_kill_delete_back(status: EnvStatus) -> None:  # BT-02 / RE-01
+    # Escape hatch: a stuck provisioning/starting env exposes Kill + Delete + back so the operator
+    # can recover from the bot (Kill force-removes the pod, which the controller accepts from these
+    # states). Stop is NOT offered here — it is replaced by Kill. No manual-refresh callback — the
+    # message updates off the surface-② event path.
     env = make_env("e-1", status=status)
     data = _flat_data(env_detail := render.env_detail(env))
-    assert cb(render.CB_STOP, "e-1") in data  # Stop control present
+    assert cb(render.CB_KILL, "e-1") in data  # Kill control present
+    assert cb(render.CB_STOP, "e-1") not in data  # Stop replaced by Kill on a transitional state
     assert cb(render.CB_DELETE, "e-1") in data  # Delete control present
     assert cb(render.CB_MENU, "ls") in data  # « Back to the env list
     assert cb(render.CB_ENV, "e-1") not in data  # no manual-refresh re-fetch
-    # two rows, mirroring the stopped/error shape: [Stop, Delete] / [« Back]
+    # two rows, mirroring the stopped/error shape: [Kill, Delete] / [« Back]
     assert len(env_detail.buttons) == 2
 
 
-def test_stopping_detail_offers_stop_back_no_delete() -> None:  # BT-05
+def test_stopping_detail_offers_kill_back_no_delete() -> None:  # BT-02
     # A stopping env is already on its way to stopped (where Delete lives), so it offers only the
-    # Stop escape hatch beside the back control and NO Delete — deleting mid-stop is a needless
+    # Kill escape hatch beside the back control and NO Delete — deleting mid-stop is a needless
     # race. provisioning / starting still offer Delete (asserted above).
     env = make_env("e-1", status=EnvStatus.stopping)
     msg = render.env_detail(env)
     rows = [[b.callback_data for b in row] for row in msg.buttons]
-    assert rows == [[cb(render.CB_STOP, "e-1"), cb(render.CB_MENU, "ls")]]
+    assert rows == [[cb(render.CB_KILL, "e-1"), cb(render.CB_MENU, "ls")]]
     data = _flat_data(msg)
     assert not any(d.startswith(render.CB_DELETE) for d in data)  # no Delete on a stopping env
+    assert not any(d.startswith(render.CB_STOP) for d in data)  # Stop replaced by Kill
     assert cb(render.CB_ENV, "e-1") not in data  # no manual-refresh re-fetch
 
 
-def test_provisioning_starting_still_offer_delete() -> None:  # BT-05
+def test_provisioning_starting_still_offer_delete() -> None:  # BT-02
     # The split of stopping out of the shared fallthrough must leave provisioning / starting
     # unchanged — they keep Delete as the slice-023 stuck-env escape hatch.
     for status in (EnvStatus.provisioning, EnvStatus.starting):
@@ -286,15 +289,44 @@ def test_provisioning_starting_still_offer_delete() -> None:  # BT-05
         assert cb(render.CB_DELETE, "e-1") in data, status
 
 
-def test_deleting_detail_offers_delete_back_no_stop() -> None:  # BT-06 / RE-01
-    # A `deleting` env gets Delete (re-trigger teardown) + back on ONE row, but NO Stop: the
-    # controller 409s a Stop while op==delete, so a Stop button there could only refuse. The two
-    # controls share a row so the keyboard holds no single-button row (BT-06).
+def test_running_detail_keeps_stop_not_kill() -> None:  # BT-02
+    # A running env keeps Stop (now the confirm trigger) and never offers Kill — Kill belongs only
+    # on the transitional states where a graceful stop is what's failing.
+    data = _flat_data(render.env_detail(make_env("e-1", status=EnvStatus.running)))
+    assert cb(render.CB_STOP, "e-1") in data
+    assert not any(d.startswith(render.CB_KILL) for d in data)
+
+
+def test_kill_offered_only_on_transitional_states() -> None:  # BT-02
+    # Kill appears on exactly stopping/starting/provisioning and NO other status (running,
+    # stopped, error, deleting all omit it — so the bot never offers Kill where the controller
+    # would refuse it, mirroring how Stop is kept off `deleting`).
+    transitional = {EnvStatus.stopping, EnvStatus.starting, EnvStatus.provisioning}
+    for status in EnvStatus:
+        env = make_env("e-1", status=status)
+        if status == EnvStatus.error:
+            env = env.model_copy(
+                update={
+                    "last_error": ErrorInfo(
+                        type="internal", title="boom", detail="x", time=datetime.now(UTC)
+                    )
+                }
+            )
+        data = _flat_data(render.env_detail(env))
+        has_kill = any(d.startswith(render.CB_KILL + ":") for d in data)
+        assert has_kill == (status in transitional), status
+
+
+def test_deleting_detail_offers_delete_back_no_kill() -> None:  # BT-02 / RE-01
+    # A `deleting` env gets Delete (re-trigger teardown) + back on ONE row, but NO Kill: the
+    # controller 409s a Kill while op==delete, so a Kill button there could only refuse. The two
+    # controls share a row so the keyboard holds no single-button row (BT-05).
     env = make_env("e-1", status=EnvStatus.deleting)
     msg = render.env_detail(env)
     rows = [[b.callback_data for b in row] for row in msg.buttons]
     assert rows == [[cb(render.CB_DELETE, "e-1"), cb(render.CB_MENU, "ls")]]
     data = _flat_data(msg)
+    assert not any(d.startswith(render.CB_KILL) for d in data)  # no Kill on a deleting env
     assert not any(d.startswith(render.CB_STOP) for d in data)  # no Stop on a deleting env
     assert cb(render.CB_ENV, "e-1") not in data  # no manual-refresh re-fetch
 
@@ -890,6 +922,8 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.repo_create_confirm("a/b", 0),  # repo-create-confirm cancel
         render.delete_confirm("e-1"),  # delete-confirm cancel
         render.reset_confirm("e-1"),  # reset-confirm cancel
+        render.stop_confirm("e-1"),  # stop-confirm cancel
+        render.kill_confirm("e-1"),  # kill-confirm cancel
         render.sessions_view("e-1", [make_session("claude")], now=_NOW),  # sessions-list back
         render.sessions_view("e-1", [], now=_NOW),  # empty sessions-list back
         render.session_stop_confirm("e-1", "claude"),  # session stop-confirm cancel
@@ -924,6 +958,8 @@ def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
         (render.repo_create_confirm("a/b", 0), render.CB_REPO_BACK),  # → matches list
         (render.delete_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.reset_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.stop_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.kill_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.sessions_view("e-1", [make_session("claude")], now=_NOW), cb(render.CB_ENV, "e-1")),
         (render.session_stop_confirm("e-1", "claude"), cb(render.CB_SESSIONS, "e-1")),
         (render.session_clear_confirm("e-1", "claude"), cb(render.CB_SESSIONS, "e-1")),
@@ -952,6 +988,8 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.env_detail(ready_env("e-1")),
         render.env_detail(make_env("e-1", status=EnvStatus.stopped)),
         render.delete_confirm("e-1"),
+        render.stop_confirm("e-1"),
+        render.kill_confirm("e-1"),
         render.sessions_view("e-1", [make_session("claude")], now=_NOW),
         render.session_stop_confirm("e-1", "claude"),
         render.session_clear_confirm("e-1", "claude"),
@@ -995,6 +1033,34 @@ def test_reset_confirm_copy_names_both_consequences_and_omits_shared_home() -> N
     assert "uncommitted" in text  # uncommitted changes are lost
     assert "starts back up" in text  # the come-back-up consequence
     assert "shared home" not in text  # reset never touches the shared home — no noise line
+
+
+def test_stop_confirm_yes_and_cancel() -> None:  # BT-01 / BT-05
+    msg = render.stop_confirm("e-1")
+    data = _flat_data(msg)
+    assert cb(render.CB_STOP_OK, "e-1") in data  # confirm
+    assert cb(render.CB_ENV, "e-1") in data  # cancel → back to the env detail
+
+
+def test_stop_confirm_copy_names_what_stop_does() -> None:  # BT-01
+    text = render.stop_confirm("e-1").text
+    assert "e-1" in text
+    assert "tears the pod down" in text  # stop tears the pod down
+    assert "can be started again" in text  # the env can be started again
+
+
+def test_kill_confirm_yes_and_cancel() -> None:  # BT-03 / BT-05
+    msg = render.kill_confirm("e-1")
+    data = _flat_data(msg)
+    assert cb(render.CB_KILL_OK, "e-1") in data  # confirm
+    assert cb(render.CB_ENV, "e-1") in data  # cancel → back to the env detail
+
+
+def test_kill_confirm_copy_names_force_removal() -> None:  # BT-03
+    text = render.kill_confirm("e-1").text
+    assert "e-1" in text
+    assert "force-removes the pod" in text  # the distinct, stronger force-removal message
+    assert "stuck env" in text  # the recovery escape-hatch framing
 
 
 def test_tunnel_login_message_shows_uri_code_and_is_button_less() -> None:  # BT-04

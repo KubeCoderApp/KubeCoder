@@ -14,6 +14,8 @@ detail — see [navigation.md](navigation.md)):
 | ------------------------------ | ---------------- | ----------------------- |
 | Delete an env                  | `Yes, delete`    | `delete_confirm`        |
 | Reset an env                   | `Yes, reset`     | `reset_confirm`         |
+| Stop an env                    | `Yes, stop`      | `stop_confirm`          |
+| Kill a stuck env               | `Yes, kill`      | `kill_confirm`          |
 | Stop a session                 | `Yes, stop`      | `session_stop_confirm`  |
 | Clear a session                | `Yes, clear`     | `session_clear_confirm` |
 | Create from a fuzzy match      | `Yes, create`    | `repo_create_confirm`   |
@@ -24,6 +26,13 @@ the operator is not surprised. `delete_confirm` enumerates what is removed (pod,
 it wipes `/work` and rebuilds from the manifest, then brings the env back up — and **deliberately
 omits** the shared-home line, because reset never touches the shared home and naming it would only add
 noise (pinned in `test_render.py`).
+
+`stop_confirm` and `kill_confirm` are the two env-lifecycle confirms added in slice 051 (#25/#29).
+`stop_confirm` gates the **graceful** Stop on a `running` env and names that it tears the pod down but
+the env can be started again. `kill_confirm` is the **escape hatch** offered in place of Stop on the
+transitional states (`stopping`/`starting`/`provisioning`): its copy is stronger and distinct — it
+names that the pod is **force-removed** to recover a stuck env. Kill is kept off `deleting` (where the
+controller would `409`), so the bot never offers it where it would be refused.
 
 ### Confirm-on-fuzzy create (D076)
 

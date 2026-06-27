@@ -303,8 +303,14 @@ async def _dispatch_callback(
         await _menu(context, chat_id, message_id, arg)
     elif verb == render.CB_ENV:
         await _show_env(context, chat_id, message_id, arg)
-    elif verb == render.CB_STOP:
+    elif verb == render.CB_STOP:  # confirm only — no controller call (the CB_DELETE shape)
+        await send_or_edit(context.bot, chat_id, render.stop_confirm(arg), message_id)
+    elif verb == render.CB_STOP_OK:
         await _lifecycle(context, chat_id, message_id, arg, controller.stop_environment)
+    elif verb == render.CB_KILL:  # confirm only — no controller call (the CB_DELETE shape)
+        await send_or_edit(context.bot, chat_id, render.kill_confirm(arg), message_id)
+    elif verb == render.CB_KILL_OK:
+        await _lifecycle(context, chat_id, message_id, arg, controller.kill_environment)
     elif verb == render.CB_START:
         await _lifecycle(context, chat_id, message_id, arg, controller.start_environment)
     elif verb == render.CB_DELETE:

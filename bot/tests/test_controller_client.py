@@ -126,6 +126,25 @@ def test_reset_posts_reset_path_and_returns_environment() -> None:  # BT-03
     assert env.status == EnvStatus.starting
 
 
+def test_kill_posts_kill_path_and_returns_environment() -> None:  # BT-04
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        # Both 200 (idempotent no-op) and 202 (force-deleted) carry an Environment body; 202 here.
+        return httpx.Response(202, json=_env_json("e-1", status="stopping"))
+
+    env = asyncio.run(_client(handler).kill_environment("e-1"))
+
+    assert seen["method"] == "POST"
+    assert seen["url"] == "http://controller:8080/environments/e-1/kill"
+    assert seen["auth"] == "Bearer api-token"
+    assert env.env_id == "e-1"
+    assert env.status == EnvStatus.stopping
+
+
 def test_list_environments_passes_filters_and_parses_items() -> None:
     seen: dict = {}
 

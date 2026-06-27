@@ -42,7 +42,10 @@ CB_REPO = "r"  # r:<index into the chat's candidate list>
 CB_REPO_OK = "rok"  # rok:<index> — confirmed create of a fuzzy-search match
 CB_REPO_BACK = "rbk"  # rbk — back from the confirm to the matches list
 CB_ENV = "e"  # e:<envId> — env detail
-CB_STOP = "stop"  # stop:<envId>
+CB_STOP = "stop"  # stop:<envId> — ask to confirm a stop
+CB_STOP_OK = "stopok"  # stopok:<envId> — confirmed stop
+CB_KILL = "kill"  # kill:<envId> — ask to confirm a force-kill (transitional escape hatch)
+CB_KILL_OK = "killok"  # killok:<envId> — confirmed force-kill
 CB_START = "start"  # start:<envId> (also "retry" from error)
 CB_DELETE = "del"  # del:<envId> — ask to confirm
 CB_DELETE_OK = "delok"  # delok:<envId> — confirmed delete
@@ -388,24 +391,27 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
             [button("Retry", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
             [_BACK],
         ]
-    # transient escape hatch (BT-01): a stuck env must be recoverable from the bot. Stop is
-    # offered only where the controller accepts it — it 409s a Stop while op==delete, so a
-    # `deleting` env gets Delete (re-trigger teardown) but no Stop. Delete always routes through
-    # the existing confirm flow (CB_DELETE), never an immediate delete. The two controls share one
-    # row so no keyboard holds more than one single-button row (BT-06).
+    # transient escape hatch (BT-02): a stuck env must be recoverable from the bot. The transitional
+    # states (stopping/starting/provisioning) where a graceful stop is what's failing offer Kill
+    # (force-remove the pod, slice-023 escape hatch) instead of Stop — Kill routes through its own
+    # confirm flow (CB_KILL), never an immediate kill. Kill is offered only where the controller
+    # accepts it — it 409s a Kill while op==delete, so a `deleting` env gets Delete (re-trigger
+    # teardown) but no Kill. Delete always routes through the existing confirm flow (CB_DELETE),
+    # never an immediate delete. The two controls share one row so no keyboard holds more than one
+    # single-button row (BT-05).
     if env.status == EnvStatus.deleting:
         return [
             [button("Delete", cb(CB_DELETE, eid)), _BACK],
         ]
     # A stopping env is already on its way to stopped (where Delete lives), so it offers only the
-    # Stop escape hatch + back and NO Delete (BT-05) — deleting mid-stop is a needless race.
+    # Kill escape hatch + back and NO Delete (BT-02) — deleting mid-stop is a needless race.
     if env.status == EnvStatus.stopping:
         return [
-            [button("Stop", cb(CB_STOP, eid)), _BACK],
+            [button("Kill", cb(CB_KILL, eid)), _BACK],
         ]
-    # provisioning / starting → Stop + Delete + back, the slice-023 stuck-env escape hatch.
+    # provisioning / starting → Kill + Delete + back, the slice-023 stuck-env escape hatch.
     return [
-        [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
+        [button("Kill", cb(CB_KILL, eid)), button("Delete", cb(CB_DELETE, eid))],
         [_BACK],
     ]
 
@@ -471,6 +477,35 @@ def reset_confirm(env_id: str) -> RenderedMessage:
     )
     buttons = [
         [button("Yes, reset", cb(CB_RESET_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]
+    ]
+    return RenderedMessage(text, buttons)
+
+
+def stop_confirm(env_id: str) -> RenderedMessage:
+    """Confirm a stop before tearing the env's pod down. Stop is graceful — it removes the pod
+    but keeps the env, which can be started again — so the copy names that consequence. The cancel
+    routes back to the env detail (``cb(CB_ENV, env_id)``), mirroring the other confirm dialogs."""
+    text = (
+        f"Stop <b>{esc(env_id)}</b>?\n"
+        "This tears the pod down; the env can be started again."
+    )
+    buttons = [
+        [button("Yes, stop", cb(CB_STOP_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]
+    ]
+    return RenderedMessage(text, buttons)
+
+
+def kill_confirm(env_id: str) -> RenderedMessage:
+    """Confirm a force-kill of a stuck env before the controller force-removes its pod. Kill is
+    the slice-023 recovery escape hatch for a transitional env a graceful stop can't unstick, so
+    the copy is stronger and distinct from Stop's — it names the forced pod removal. The cancel
+    routes back to the env detail (``cb(CB_ENV, env_id)``), mirroring the other confirm dialogs."""
+    text = (
+        f"Kill <b>{esc(env_id)}</b>?\n"
+        "This force-removes the pod to recover a stuck env; the env can be started again."
+    )
+    buttons = [
+        [button("Yes, kill", cb(CB_KILL_OK, env_id)), button("« Back", cb(CB_ENV, env_id))]
     ]
     return RenderedMessage(text, buttons)
 

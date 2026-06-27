@@ -104,6 +104,10 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/stop")
         return Environment.model_validate(resp.json())
 
+    async def kill_environment(self, env_id: str) -> Environment:
+        resp = await self._request("POST", f"/environments/{env_id}/kill")
+        return Environment.model_validate(resp.json())
+
     async def start_environment(self, env_id: str) -> Environment:
         resp = await self._request("POST", f"/environments/{env_id}/start")
         return Environment.model_validate(resp.json())

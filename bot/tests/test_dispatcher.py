@@ -339,7 +339,12 @@ def test_ls_lists_then_detail_then_stop(controller) -> None:
         await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
         assert cb(render.CB_STOP, "e-1") in d.rec.last_callback_data()
 
+        # Stop now raises a confirm first; only the affirmative performs the stop.
         await d.tap(cb(render.CB_STOP, "e-1"), message_id=80)
+        assert cb(render.CB_STOP_OK, "e-1") in d.rec.last_callback_data()  # confirm button
+        assert ("stop_environment", "e-1") not in controller.calls  # not yet stopped
+
+        await d.tap(cb(render.CB_STOP_OK, "e-1"), message_id=80)
         assert ("stop_environment", "e-1") in controller.calls
         assert "Stopping" in d.rec.last_text()
 
@@ -400,6 +405,81 @@ def test_reset_asks_to_confirm_then_resets(controller) -> None:  # BT-02 / BT-03
         await d.tap(cb(render.CB_RESET_OK, "e-1"), message_id=80)
         assert ("reset_environment", "e-1") in controller.calls  # confirm DOES reset
         assert "Starting" in d.rec.last_text()  # reset sets op=start → Starting…
+
+    drive(controller, body)
+
+
+def test_stop_asks_to_confirm_then_stops(controller) -> None:  # BT-01
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_STOP, "e-1"), message_id=80)
+        assert cb(render.CB_STOP_OK, "e-1") in d.rec.last_callback_data()  # confirm button
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()  # cancel → env detail
+        assert ("stop_environment", "e-1") not in controller.calls  # not yet stopped
+
+        await d.tap(cb(render.CB_STOP_OK, "e-1"), message_id=80)
+        assert ("stop_environment", "e-1") in controller.calls  # confirm DOES stop
+        assert "Stopping" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_stop_cancel_returns_to_detail_with_no_action(controller) -> None:  # BT-01
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_STOP, "e-1"), message_id=80)  # confirm shown
+        assert ("stop_environment", "e-1") not in controller.calls
+
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # « Back → env detail
+        assert ("stop_environment", "e-1") not in controller.calls  # still no stop
+        assert ("get_environment", "e-1") in controller.calls  # re-rendered the detail
+        assert cb(render.CB_STOP, "e-1") in d.rec.last_callback_data()  # the running detail again
+
+    drive(controller, body)
+
+
+def test_kill_asks_to_confirm_then_kills(controller) -> None:  # BT-03
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_KILL, "e-1"), message_id=80)
+        assert cb(render.CB_KILL_OK, "e-1") in d.rec.last_callback_data()  # confirm button
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()  # cancel → env detail
+        assert "force-removes the pod" in d.rec.last_text()  # the distinct force-removal copy
+        assert ("kill_environment", "e-1") not in controller.calls  # not yet killed
+
+        await d.tap(cb(render.CB_KILL_OK, "e-1"), message_id=80)
+        assert ("kill_environment", "e-1") in controller.calls  # confirm DOES kill
+        assert "Stopping" in d.rec.last_text()  # kill force-deletes with op=stop → Stopping…
+
+    drive(controller, body)
+
+
+def test_kill_cancel_returns_to_detail_with_no_action(controller) -> None:  # BT-03
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_KILL, "e-1"), message_id=80)  # confirm shown
+        assert ("kill_environment", "e-1") not in controller.calls
+
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # « Back → env detail
+        assert ("kill_environment", "e-1") not in controller.calls  # still no kill
+        assert ("get_environment", "e-1") in controller.calls  # re-rendered the detail
+        assert cb(render.CB_KILL, "e-1") in d.rec.last_callback_data()  # the starting detail again
+
+    drive(controller, body)
+
+
+def test_kill_refusal_surfaces_inline(controller) -> None:  # BT-03 / RE-01
+    # A controller refusal on Kill surfaces inline via _refuse, like every other lifecycle refusal.
+    controller.raise_on["kill_environment"] = admission_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_KILL_OK, "e-1"), message_id=80)
+        assert ("kill_environment", "e-1") in controller.calls
+        assert "capacity" in d.rec.last_text().lower()  # the refusal rendered inline
 
     drive(controller, body)
 
@@ -990,7 +1070,8 @@ def test_stopping_tap_and_event_render_same_word(controller) -> None:  # BT-01 (
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
-        await d.tap(cb(render.CB_STOP, "e-1"), message_id=80)  # → stopping env from FakeController
+        # CB_STOP_OK (the confirm affirmative) performs the stop → stopping env from FakeController.
+        await d.tap(cb(render.CB_STOP_OK, "e-1"), message_id=80)
         tap_word = render._STATUS_WORD[EnvStatus.stopping]
         assert tap_word in d.rec.last_text()
 

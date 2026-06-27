@@ -493,6 +493,13 @@ class FakeController:
             raise self.raise_on["stop_environment"]
         return make_env(env_id, status=EnvStatus.stopping)
 
+    async def kill_environment(self, env_id: str) -> Environment:
+        self.calls.append(("kill_environment", env_id))
+        if "kill_environment" in self.raise_on:
+            raise self.raise_on["kill_environment"]
+        # Kill force-deletes the pod with op=stop, so the re-rendered detail shows Stopping…
+        return make_env(env_id, status=EnvStatus.stopping)
+
     async def start_environment(self, env_id: str) -> Environment:
         self.calls.append(("start_environment", env_id))
         if "start_environment" in self.raise_on:
