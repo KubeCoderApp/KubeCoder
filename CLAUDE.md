@@ -48,6 +48,8 @@ from triage straight into authoring (still producing the bundle, never from a su
 - `/write-slice` — author a slice **from a change-request bundle** (overview + acceptance criteria
   + API contract + briefs + an authoring decision log).
 - `/run-slice` — dispatch the dev agents through the major/minor change workflow + verify.
+- `/slice-dag` — schedule the pending slices into a check-off **lane plan** across parallel
+  `/run-slice` sessions (ordering honoured, merge work minimised); maintains `slices/DAG.md`.
 - `/arch-design` — a grounded design doc for a cross-cutting decision (use sparingly).
 - `/update-docs` — bring the project documentation set into line with reality (seed a scope or
   sweep it for drift); optional focus hint. See [`docs/documentation-model.md`](docs/documentation-model.md).
