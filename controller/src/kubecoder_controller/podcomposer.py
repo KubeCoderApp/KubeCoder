@@ -346,7 +346,7 @@ class PodComposer:
         self, env_id: str, manifest: Manifest, profile: ProfileConfig
     ) -> dict[str, Any]:
         container = dict(profile.main_container)  # the profile's k8s container spec (D030)
-        container["args"] = [WORKER_ENTRYPOINT]
+        container["args"] = [WORKER_ENTRYPOINT, "serve"]
         container["env"] = self._dev_env(env_id, manifest)
         container["ports"] = [{"containerPort": CONTROL_PORT, "name": "control"}] + [
             {"containerPort": p.port, "name": p.name} for p in manifest.ports

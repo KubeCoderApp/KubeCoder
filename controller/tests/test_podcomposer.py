@@ -279,7 +279,7 @@ def test_home_seed_init_container() -> None:
 def test_dev_container_env_and_mounts() -> None:
     pod = _compose().pod
     dev = pod["spec"]["containers"][0]
-    assert dev["args"] == ["/opt/kubecoder-worker/worker"]
+    assert dev["args"] == ["/opt/kubecoder-worker/worker", "serve"]
     env = {e["name"]: e for e in dev["env"]}
 
     # control token from the per-env Secret; GH_TOKEN + OPENAI_API_KEY by reference (D031)
@@ -323,6 +323,14 @@ def test_dev_container_env_and_mounts() -> None:
     assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"
     assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"
     assert "claude" not in mounts  # no per-env ~/.claude mount any more
+
+
+def test_dev_container_serves_via_serve_subcommand() -> None:
+    # The dev container must launch the worker with the ``serve`` subcommand so a created
+    # env pod starts the worker service (bare ``worker`` now prints help, not serves).
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    assert dev["args"] == ["/opt/kubecoder-worker/worker", "serve"]
 
 
 def test_dev_container_tz_honors_configured_timezone() -> None:
