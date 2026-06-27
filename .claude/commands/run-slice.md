@@ -312,6 +312,14 @@ Commit the move together with the rest of the slice's specs artifacts. (A slice 
 
 Notify the user that the slice is complete (or partially complete if there are outstanding items).
 
+**Do not push, and do not deploy. The run ends at commits-on-local-`main` + this report.** Pushing
+to a remote (and any prod deploy) is the operator's call alone and needs their *explicit* green
+light — never push because the slice finished, the suite is green, or a message said "merge with
+origin." Several slice sessions usually run **in parallel against the shared repos**, so an
+unsanctioned push moves `origin/main` out from under the other in-flight sessions *and* triggers a
+prod rollout. List the unpushed commits, *offer* to push, and wait for the explicit go. See root
+`CLAUDE.md`, *Deploying KubeCoder*.
+
 ## Important notes
 
 - **The test suite is green before every slice.** This is a hard assumption. If tests fail after a slice run, the slice's changes caused the regression. Do NOT dismiss failures as "pre-existing" or "flaky" — this has been wrong every time. Always send the owning agent back with the explicit instruction that the suite was green and their changes caused the failure.
@@ -319,6 +327,7 @@ Notify the user that the slice is complete (or partially complete if there are o
 - **Answer questions yourself.** You have full access to all project documentation. Do not ask the user to answer the dev agent's questions.
 - **Do not put code in briefs or answers.** Describe *what* and *why*, not *how*.
 - **Stop on failure.** If any agent fails, report to the user and stop.
+- **Never push to a remote — explicit green light only.** A slice run finishes at local commits + a report; it does **not** `git push` and does **not** deploy. Pushing/deploying is always the operator's explicit call — it moves `origin/main` under the other parallel slice sessions on the shared repos *and* rolls prod. "Merge with origin," "get this on main," a finished slice, or a green suite are **not** authorization. Prepare and propose; then wait. See root `CLAUDE.md`, *Deploying KubeCoder*.
 - **Do not run agents in parallel.** Subprojects may have dependencies — the leading subproject must complete before consumers can start.
 - **Run subprojects sequentially**, not in parallel. Resource constraints during test suites make parallel runs unreliable.
 - **Timeouts.** Dev agents may take a long time, especially running end-to-end tests. Default timeout is 2 hours per invocation. On timeout, check the session state file at `.claude/sessions/<project>.json` before deciding to resume or restart.

@@ -73,7 +73,10 @@ when you author or amend a slice, a decision, or an API contract, **commit it yo
 soon as each coherent piece is done, small and often, in whichever repo it lives
 (`../KubeCoderSpecs` for specs, this repo for orchestrator docs/tools). The same applies to
 the sibling repos. Stage only the files you changed (leave unrelated working-tree edits
-alone). Pushing to a remote is the only step that still warrants a heads-up.
+alone). **Pushing to a remote is never yours to initiate** — it always requires the operator's
+*explicit* green light (see *Deploying KubeCoder* for the hard rule). An instruction that merely
+mentions the remote — "merge your work with origin," "get this onto main," "integrate upstream" —
+is **not** that go-ahead: prepare and propose the push, then wait for an unambiguous "push" / "deploy."
 
 ## Documentation
 
@@ -128,19 +131,33 @@ in [`../KubeCoderSpecs/handovers/HANDOVER.md`](../KubeCoderSpecs/handovers/HANDO
 
 ## Deploying KubeCoder
 
-KubeCoder is **not in active use yet**, so the orchestrator may deploy it and take disruptive
-actions (recreate envs, roll the release) **without per-action confirmation**. Two paths:
+**HARD RULE — pushing to a remote and deploying to prod ALWAYS require the operator's *explicit*
+green light. No exceptions, no inference.** Two reasons it is the one always-gated step: (1) the
+operator usually runs **several slice / dev-agent sessions in parallel against the shared
+`KubeCoder` and `KubeCoderSpecs` repos** — a push you weren't told to make moves `origin/main` out
+from under those other in-flight sessions and wreaks havoc on their work; (2) it triggers an
+irreversible-by-you prod rollout. So you may *prepare* a push (rebase, reconcile, run the suite) and
+*propose* it, but you do **not** run `git push` to any remote, and you do **not** run a chart
+deploy, until the operator tells you to **in those words**. A surrounding task instruction — "merge
+your work with origin," "get this onto main," "reconcile and integrate," finishing a slice, or an
+earlier approval of a *different* push — is **not** the green light. When unsure whether you have the
+go, you don't — ask.
 
-**App changes (controller / bot / worker) — push to deploy.** Commit and push `origin/main`;
-CI (`Jenkinsfile`) runs validate (`uv sync` + ruff + pytest) → the contracts drift gate →
-builds the controller/worker/bot images → triggers the HelmCharts **target-state** pipeline,
-which rolls `kubecoder-prd` to the new image digest. Running env pods are left untouched (a new
-worker image only takes effect on a fresh env create); rollback = redeploy the prior digest.
-Give the operator a courtesy heads-up before pushing.
+For everything *below* a push, KubeCoder is **not in active use yet**, so the orchestrator may freely
+take disruptive *cluster* actions to debug — recreate envs, inspect pods/logs/events — **without**
+per-action confirmation. The two deploy paths, each taken **only after the operator's explicit go**:
 
-**Chart changes (`/work/HelmCharts`) — deploy directly.** Edit the chart under
-`charts/kubecoder/` (and per-stage values under `configs/prd/kubecoder/`); then from
-`/work/HelmCharts`, in **one** shell (the env doesn't persist across Bash calls):
+**App changes (controller / bot / worker) — push to deploy** *(only on the operator's explicit go —
+see the hard rule above)*. Commit and push `origin/main`; CI (`Jenkinsfile`) runs validate
+(`uv sync` + ruff + pytest) → the contracts drift gate → builds the controller/worker/bot images →
+triggers the HelmCharts **target-state** pipeline, which rolls `kubecoder-prd` to the new image
+digest. Running env pods are left untouched (a new worker image only takes effect on a fresh env
+create); rollback = redeploy the prior digest.
+
+**Chart changes (`/work/HelmCharts`) — deploy on the operator's explicit go** (the hard rule above
+applies — a chart deploy hits prd just as a push does). Edit the chart under
+`charts/kubecoder/` (and per-stage values under `configs/prd/kubecoder/`); then, once the operator
+has said to deploy, from `/work/HelmCharts`, in **one** shell (the env doesn't persist across Bash calls):
 
 ```bash
 export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass BAO_CACERT=/work/HelmCharts/homelab-root.crt
