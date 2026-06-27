@@ -114,10 +114,10 @@ test('flags only index 0 takeFocus and carries the attach command string', () =>
   assert.deepStrictEqual(panels[0], {
     name: 'first',
     cwd: '/work/first',
-    command: 'exec worker attach first',
+    command: 'exec worker session attach first',
     takeFocus: true,
   });
-  assert.strictEqual(panels[1].command, 'exec worker attach second');
+  assert.strictEqual(panels[1].command, 'exec worker session attach second');
 });
 
 // TS-01-10 — empty result, no throw.

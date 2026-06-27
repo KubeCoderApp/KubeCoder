@@ -30,7 +30,7 @@ object literals and assert on the returned list: no `vscode`, no `http`, no I/O.
   prefix-but-not-path-boundary negative (`/work/a` must not own `/work/ab`), and
   no-folders-opens-all (empty array and `undefined` behave identically);
 - numeric-aware ordering (`claude` < `claude-2` < `claude-10`);
-- already-open dedupe; the `takeFocus` index-0 flag and the `exec worker attach <name>`
+- already-open dedupe; the `takeFocus` index-0 flag and the `exec worker session attach <name>`
   command string; and the empty-result case.
 
 `lib/terminal.js` follows the same pattern: `buildTerminalOptions(panel, iconPath)` takes

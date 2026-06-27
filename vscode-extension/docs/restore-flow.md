@@ -53,11 +53,11 @@ persistence, so VS Code does not revive it as a dead shell across a window reloa
 the extension the **sole opener** of session panels: it reopens exactly the currently-live
 sessions, freshly attached, by construction (EX-09).
 
-The command sent into each panel is **`exec worker attach <name>`**, not a bare `worker attach
+The command sent into each panel is **`exec worker session attach <name>`**, not a bare `worker session attach
 <name>`. It is `sendText`'d into the panel's login shell, so the shell runs its init (resolving
 PATH/env) and then `exec` **replaces** the shell process with attach; when attach exits there
 is no shell prompt to fall back to, so VS Code disposes the panel rather than leaving a dead
-shell. The worker side of `worker attach` is documented in the worker's session docs.
+shell. The worker side of `worker session attach` is documented in the worker's session docs.
 
 Focus follows the descriptor: `show(false)` focuses index 0, `show(true)` reveals the rest
 without stealing focus (EX-05).

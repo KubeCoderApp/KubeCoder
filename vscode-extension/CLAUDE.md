@@ -2,7 +2,7 @@
 
 This subproject is a small, KubeCoder-owned VS Code **workspace** extension. On VS Code
 startup inside the env pod it reopens **one terminal panel per live Claude/tmux session**
-and re-attaches it via `worker attach <name>`, closing the UI-only gap where a restarted
+and re-attaches it via `worker session attach <name>`, closing the UI-only gap where a restarted
 pod's already-revived sessions (`RestoreAll`, D069) are invisible in the reconnecting VS
 Code window. It does **not** recreate sessions — it only reopens panels and re-attaches.
 
@@ -49,7 +49,7 @@ npm run package   # vsce package -> kubecoder-session-restore-<version>.vsix
 
 The build packages this subproject into a `.vsix`; the worker embeds that artifact (Go
 embed) and installs it on every `code tunnel` start via `--install-extension`. The CI
-packaging step, the worker Go-embed wiring, and the `worker attach` subcommand are **out of
+packaging step, the worker Go-embed wiring, and the `worker session attach` subcommand are **out of
 scope for this subproject** — see slice 034.
 
 ## Documentation

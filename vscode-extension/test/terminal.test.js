@@ -7,7 +7,7 @@ const { buildTerminalOptions } = require('../lib/terminal');
 // A panel descriptor as produced by lib/plan.js (plain data, no vscode).
 function panel(overrides) {
   return Object.assign(
-    { name: 'claude', cwd: '/work/proj', command: 'exec worker attach claude', takeFocus: true },
+    { name: 'claude', cwd: '/work/proj', command: 'exec worker session attach claude', takeFocus: true },
     overrides
   );
 }
