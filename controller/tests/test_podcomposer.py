@@ -15,7 +15,12 @@ from kubecoder_controller.constants import (
     env_labels,
 )
 from kubecoder_controller.manifest_reader import ManifestInvalid
-from kubecoder_controller.podcomposer import PodComposer, short_tunnel_name
+from kubecoder_controller.podcomposer import (
+    PodComposer,
+    persistent_overlay_dirs,
+    short_tunnel_name,
+    validate_home_overlays,
+)
 
 from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST
 
@@ -233,36 +238,39 @@ def test_no_opt_kc_path_survives_composition() -> None:
         assert "/opt/kc" not in surface, f"/opt/kc survived composition in: {surface!r}"
 
 
-def test_service_data_persistence() -> None:
-    # A service with a dataPath gets its env subfolder hostPath-mounted into the sidecar so
-    # its data survives a pod restart; a service without one stays ephemeral.
+def test_service_data_under_sidecars() -> None:
+    # TS-03-01 (CT-05): a service with a dataPath gets its env subfolder hostPath-mounted into
+    # the sidecar so its data survives a pod restart; the host side now lives under the new
+    # sidecars/ parent, while the in-container mount path (data_path) is UNCHANGED. A service
+    # without a dataPath stays ephemeral.
     composed = _compose()
     pod = composed.pod
     inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
     vols = {v["name"]: v for v in pod["spec"]["volumes"]}
 
-    # postgres (dataPath set) — hostPath volume + a matching volumeMount
-    assert vols["svc-postgres"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/postgres"
+    # postgres (dataPath set) — hostPath volume under sidecars/ + a matching volumeMount
+    assert vols["svc-postgres"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/sidecars/postgres"
     pg_mounts = {m["name"]: m["mountPath"] for m in inits["postgres"]["volumeMounts"]}
-    assert pg_mounts["svc-postgres"] == "/var/lib/postgresql/data"
+    assert pg_mounts["svc-postgres"] == "/var/lib/postgresql/data"  # in-container path unchanged
 
     # minio (no dataPath) — no persistent volume, no mount (ephemeral)
     assert "svc-minio" not in vols
     assert "volumeMounts" not in inits["minio"]
 
 
-def test_home_seed_init_container() -> None:
-    # The home-seed init copies the image's overlay dirs + dotfiles without shadowing them:
-    # runs the dev image, stages overlays into emptyDirs, writes dotfiles to the shared home.
+def test_home_seed_seeds_only_npm_global() -> None:
+    # TS-01-05: the home-seed init seeds only the remaining per-pod overlay (.npm-global) +
+    # the dotfiles. .cache/.npm moved to the per-env persistent tier (start empty, never seeded);
+    # .local is a k8s ImageVolume (see test_pod_volumes_hostpaths) — none appear in the loop.
     pod = _compose().pod
     seed = {c["name"]: c for c in pod["spec"]["initContainers"]}["home-seed"]
     assert seed["image"] == "registry:5000/kube-coder-dev:latest"
     assert seed["securityContext"]["runAsUser"] == 0  # cp -a needs root to preserve onto emptyDirs
     script = seed["command"][-1]
-    # the script loops over the overlay dirs / dotfiles, reading the image home, writing the
-    # emptyDir stage (overlays) and the shared home (dotfiles)
-    # .local is no longer seeded — it's a k8s ImageVolume (see test_pod_volumes_hostpaths)
-    assert "for d in .cache .npm .npm-global;" in script
+    # the script loops over .npm-global only now (no .cache/.npm/.local)
+    assert "for d in .npm-global;" in script
+    assert ".cache" not in script
+    assert ".npm-global" in script and "for d in .npm;" not in script
     assert ".local" not in script
     assert 'cp -a "/home/ubuntu/$d/." "/seed/$d/"' in script
     assert "for f in .bash_logout .bashrc .npmrc .profile;" in script
@@ -271,6 +279,7 @@ def test_home_seed_init_container() -> None:
     # the shared home is mounted ASIDE (not over /home/ubuntu) so the image originals show
     assert seed_mounts["home"] == "/shared-home"
     assert "home-local" not in seed_mounts  # .local is not seeded any more
+    assert "home-cache" not in seed_mounts and "home-npm" not in seed_mounts  # moved to persistent
     assert seed_mounts["home-npm-global"] == "/seed/.npm-global"
     # it must NOT mount the shared home over /home/ubuntu, or the image's home is shadowed
     assert "/home/ubuntu" not in set(seed_mounts.values())
@@ -316,12 +325,15 @@ def test_dev_container_env_and_mounts() -> None:
     mounts = {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
     assert mounts["work"] == "/work"
     assert mounts["worker-app"] == "/opt/kubecoder-worker"
-    # the single shared home + per-pod overlays on top of it
+    # the single shared home + the three overlay tiers on top of it (all at $HOME/<dir>)
     assert mounts["home"] == "/home/ubuntu"
+    assert mounts["home-local"] == "/home/ubuntu/.local"  # ImageVolume
+    assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"  # per-pod emptyDir
+    assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"  # per-pod emptyDir
+    # .cache/.npm are now per-env persistent overlays (still mounted at $HOME/<dir>)
     assert mounts["home-cache"] == "/home/ubuntu/.cache"
-    assert mounts["home-local"] == "/home/ubuntu/.local"
-    assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"
-    assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"
+    assert mounts["home-npm"] == "/home/ubuntu/.npm"
+    assert mounts["home-vscode-cli-servers"] == "/home/ubuntu/.vscode-cli-servers"
     assert "claude" not in mounts  # no per-env ~/.claude mount any more
 
 
@@ -369,7 +381,8 @@ def test_pod_volumes_hostpaths() -> None:
         vols["home-local"]["image"]["reference"]
         == "registry:5000/kube-coder-dev-local-home:latest"
     )
-    # the other overlays stay per-pod emptyDirs, not hostPaths
+    # .npm-global + .vscode-cli-data stay per-pod emptyDirs, not hostPaths
+    assert vols["home-npm-global"]["emptyDir"] == {}
     assert vols["home-vscode-cli-data"]["emptyDir"] == {}
     assert vols["worker-app"]["emptyDir"] == {}
     assert vols["env-config"]["configMap"]["name"] == f"{ENV_ID}-env"
@@ -377,6 +390,256 @@ def test_pod_volumes_hostpaths() -> None:
     assert "claude" not in vols
     assert "tunnel-shared" not in vols
     assert "claude-shared" not in vols
+
+
+# --- per-env persistent home-overlay tier (D096; TS-01) --------------------------------
+
+
+def _vols(composed) -> dict[str, dict]:
+    return {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+
+
+def _dev_mounts(composed) -> dict[str, str]:
+    dev = composed.pod["spec"]["containers"][0]
+    return {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
+
+
+_SYSTEM_OVERLAYS = (
+    ".cache",
+    ".npm",
+    ".vscode-cli-servers",
+    ".vscode-server",
+    ".vscode-remote-containers",
+)
+
+
+def test_persistent_overlays_default_system_list() -> None:
+    # TS-01-01: a manifest with no home_overlays → each system-list dir is a hostPath volume at
+    # <zfsHost>/<env-id>/home/<dir> (DirectoryOrCreate) mounted at $HOME/<dir>; none is an emptyDir.
+    composed = _compose()
+    vols = _vols(composed)
+    mounts = _dev_mounts(composed)
+    for dirname in _SYSTEM_OVERLAYS:
+        vol = f"home-{dirname.lstrip('.')}"
+        assert vols[vol]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/{dirname}"
+        assert vols[vol]["hostPath"]["type"] == "DirectoryOrCreate"
+        assert "emptyDir" not in vols[vol]
+        assert mounts[vol] == f"/home/ubuntu/{dirname}"
+
+
+def test_persistent_overlays_union_manifest() -> None:
+    # TS-01-02: homeOverlays [.gradle, .nuget] → the persistent set is the system list followed
+    # by .gradle, .nuget (system-first then manifest declaration order); each a hostPath under
+    # <env-id>/home/<dir> mounted at $HOME/<dir>.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".gradle", ".nuget"]})
+    vols = _vols(composed)
+    mounts = _dev_mounts(composed)
+    for dirname in (".gradle", ".nuget"):
+        vol = f"home-{dirname.lstrip('.')}"
+        assert vols[vol]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/{dirname}"
+        assert mounts[vol] == f"/home/ubuntu/{dirname}"
+    # order is system-first then manifest declaration order
+    persistent = [
+        v["name"]
+        for v in composed.pod["spec"]["volumes"]
+        if v["name"].startswith("home-") and "hostPath" in v
+    ]
+    assert persistent == [
+        "home-cache",
+        "home-npm",
+        "home-vscode-cli-servers",
+        "home-vscode-server",
+        "home-vscode-remote-containers",
+        "home-gradle",
+        "home-nuget",
+    ]
+
+
+def test_persistent_overlay_dirs_helper_dedups_and_orders() -> None:
+    # The single-source-of-truth helper: system list first, then manifest entries not already
+    # present, deduplicated across the system list AND repeats within the manifest, order-preserved.
+    manifest = Manifest.model_validate(
+        {**SAMPLE_MANIFEST, "homeOverlays": [".cache", ".gradle", ".gradle", ".nuget"]}
+    )
+    assert persistent_overlay_dirs(manifest) == [
+        ".cache",
+        ".npm",
+        ".vscode-cli-servers",
+        ".vscode-server",
+        ".vscode-remote-containers",
+        ".gradle",
+        ".nuget",
+    ]
+
+
+def test_persistent_overlays_dedup_system_entry() -> None:
+    # TS-01-03: homeOverlays [.cache] duplicates a system entry → exactly ONE .cache volume and
+    # ONE .cache mount (no duplicate volume name, which would be an invalid pod).
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".cache"]})
+    cache_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-cache"]
+    assert len(cache_vols) == 1
+    dev = composed.pod["spec"]["containers"][0]
+    cache_mounts = [m for m in dev["volumeMounts"] if m["name"] == "home-cache"]
+    assert len(cache_mounts) == 1
+
+
+def test_ephemeral_overlays_are_npm_global_and_vscode_data() -> None:
+    # TS-01-04: .npm-global + .vscode-cli-data are per-pod emptyDir volumes; .cache/.npm are NOT
+    # emptyDirs (they are hostPath persistent now); .local is the ImageVolume.
+    composed = _compose()
+    vols = _vols(composed)
+    assert vols["home-npm-global"]["emptyDir"] == {}
+    assert vols["home-vscode-cli-data"]["emptyDir"] == {}
+    assert "emptyDir" not in vols["home-cache"] and "hostPath" in vols["home-cache"]
+    assert "emptyDir" not in vols["home-npm"] and "hostPath" in vols["home-npm"]
+    assert "image" in vols["home-local"]
+
+
+def test_shared_tier_not_overlaid() -> None:
+    # TS-01-06: the shared-tier dirs (.claude, .claude.json, .vscode-cli-shared, the dotfiles) are
+    # NOT overlay volumes; the shared home hostPath + the .local ImageVolume are unchanged.
+    composed = _compose()
+    vols = _vols(composed)
+    for shared in ("home-claude", "home-claude.json", "home-vscode-cli-shared"):
+        assert shared not in vols
+    assert vols["home"]["hostPath"]["path"] == "/zpool-dev/system/home"
+    assert vols["home-local"]["image"]["reference"] == (
+        "registry:5000/kube-coder-dev-local-home:latest"
+    )
+
+
+def test_persistent_overlay_backing_path_stable() -> None:
+    # TS-01-07 (CT-07): two compositions of the same env_id (two pod generations) resolve a given
+    # persistent overlay to the IDENTICAL <zfsHost>/<env-id>/home/<dir> path — restart-survival by
+    # construction.
+    first = _compose()
+    second = _compose()
+    p1 = {v["name"]: v for v in first.pod["spec"]["volumes"]}["home-cache"]
+    p2 = {v["name"]: v for v in second.pod["spec"]["volumes"]}["home-cache"]
+    assert p1["hostPath"]["path"] == p2["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.cache"
+
+
+def test_vscode_cli_servers_persistent_and_writable() -> None:
+    # RE-01: the worker's RetainServer symlink target ~/.vscode-cli-servers is present as a per-env
+    # persistent overlay at the same in-container path — backed by durable host storage, not the
+    # shared home (no worker change needed).
+    composed = _compose()
+    vols = _vols(composed)
+    mounts = _dev_mounts(composed)
+    assert vols["home-vscode-cli-servers"]["hostPath"]["path"] == (
+        f"/zpool-dev/{ENV_ID}/home/.vscode-cli-servers"
+    )
+    assert mounts["home-vscode-cli-servers"] == "/home/ubuntu/.vscode-cli-servers"
+
+
+# --- home_overlays admission guards (D096; TS-02) --------------------------------------
+
+
+def test_reject_home_overlay_cross_tier_ephemeral() -> None:
+    # TS-02-01 (GUARD-Q1): a home_overlays entry naming a per-pod ephemeral dir (.npm-global) is
+    # rejected — it would emit a second volume/mount at the same $HOME path.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".npm-global"]})
+    assert ".npm-global" in str(exc.value)
+
+
+@pytest.mark.parametrize("entry", [".vscode-cli-data", ".local"])
+def test_reject_home_overlay_cross_tier_vscode_data_and_local(entry: str) -> None:
+    # TS-02-02 (GUARD-Q1): .vscode-cli-data (ephemeral) and .local (ImageVolume) are both rejected.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
+    assert entry in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [".Foo", "...", ".foo_bar", "x-", "." + "a" * 60],  # last: home-<60a> = 65 chars > 63
+)
+def test_reject_home_overlay_dns1123_unsafe(entry: str) -> None:
+    # TS-02-03 (GUARD-Q2): an entry that PASSES the contract validator but derives an invalid
+    # DNS-1123 volume name is rejected, naming the entry + the derived name. The length bound is
+    # on the DERIVED vol ('home-' + body), not the raw entry.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
+    msg = str(exc.value)
+    assert entry in msg
+    assert f"home-{entry.lstrip('.')}" in msg
+
+
+def test_accept_ordinary_home_overlays() -> None:
+    # TS-02-04: ordinary names compose cleanly as persistent hostPath overlays (home-gradle/
+    # home-nuget/home-cargo/home-m2).
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "homeOverlays": [".gradle", ".nuget", ".cargo", ".m2"]}
+    )
+    vols = _vols(composed)
+    for vol in ("home-gradle", "home-nuget", "home-cargo", "home-m2"):
+        assert "hostPath" in vols[vol]
+
+
+def test_validate_home_overlays_pure() -> None:
+    # TS-02-06 (Major #1): validate_home_overlays is callable directly (no composer instance) —
+    # raises for a cross-tier and a DNS-unsafe entry, returns None for a clean manifest, so it can
+    # run in _bring_up before ensure_env.
+    bad_cross = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [".npm-global"]})
+    bad_dns = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": ["..."]})
+    clean = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [".gradle"]})
+    with pytest.raises(ManifestInvalid):
+        validate_home_overlays(bad_cross)
+    with pytest.raises(ManifestInvalid):
+        validate_home_overlays(bad_dns)
+    assert validate_home_overlays(clean) is None
+
+
+# --- M1: derived-volume-name collision closes the alternate-dotting bypass (TS-02-07) ---
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "npm-global",  # home-npm-global collides with the .npm-global ephemeral volume
+        "cache",  # home-cache collides with the system-list .cache volume
+        "local",  # home-local collides with the .local ImageVolume
+        "..npm-global",  # lstrips to home-npm-global — same collision via different dotting
+    ],
+)
+def test_reject_home_overlay_alternate_dotting_collision_pure(entry: str) -> None:
+    # M1 (GUARD-Q1): a contract-valid entry whose DERIVED volume name collides with a built-in
+    # tier — even though the AUTHORED string differs from the built-in's authored dir — is rejected
+    # by the pure validator (it would otherwise emit a pod with duplicate volume names).
+    manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
+    with pytest.raises(ManifestInvalid) as exc:
+        validate_home_overlays(manifest)
+    msg = str(exc.value)
+    assert entry in msg
+    assert f"home-{entry.lstrip('.')}" in msg  # the derived volume name is named
+
+
+@pytest.mark.parametrize("entry", ["npm-global", "cache", "local", "..npm-global"])
+def test_reject_home_overlay_alternate_dotting_collision_compose(entry: str) -> None:
+    # M1: the same bypass cases are rejected on the compose/create path (sync 422 / create error),
+    # not just via the pure validator.
+    with pytest.raises(ManifestInvalid):
+        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
+
+
+def test_reject_home_overlay_manifest_internal_derived_dup() -> None:
+    # M1: two manifest entries that derive the SAME volume name (.gradle + gradle → home-gradle)
+    # cannot coexist — rejected, naming both entries' shared derived volume.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".gradle", "gradle"]})
+    msg = str(exc.value)
+    assert "home-gradle" in msg
+
+
+def test_verbatim_system_overlay_dedups_not_rejected() -> None:
+    # M1 (CT-01): a VERBATIM system-list entry (.cache) is a legitimate dedup — it does NOT trip
+    # the built-in-collision guard, and composes to exactly one .cache volume/mount.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".cache"]})
+    cache_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-cache"]
+    assert len(cache_vols) == 1
+    dev = composed.pod["spec"]["containers"][0]
+    assert len([m for m in dev["volumeMounts"] if m["name"] == "home-cache"]) == 1
 
 
 def test_no_seed_repo_init() -> None:

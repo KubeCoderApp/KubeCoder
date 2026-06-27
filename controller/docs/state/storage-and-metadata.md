@@ -13,17 +13,33 @@ The controller mounts the share at `storage.zfsMountPath` (e.g. `/zfs`) and owns
 ```
 <zfs>/<env-id>/metadata.json
 <zfs>/<env-id>/work/...            # the repo checkouts (the manifest lives in the primary repo)
-<zfs>/<env-id>/<service-subfolder>/...   # per-service persistent data
+<zfs>/<env-id>/home/<dir>/...      # one dir per per-env persistent home overlay (D096)
+<zfs>/<env-id>/sidecars/<subfolder>/...   # each catalog service's persistent data (D096)
 <zfs>/system/home                 # the one shared home, mounted on every env pod
 <zfs>/system/recents.json         # the repo MRU
 ```
 
-Everything system-wide lives under `<zfs>/system/` so the pool root holds only env folders (D061).
-`StorageManager` creates the env tree (`ensure_env`, idempotent, never touching an existing checkout),
-chowns the work tree to the home uid after the root-running controller clones into it
-(`chown_env_work` — see [provisioning.md](../lifecycle/provisioning.md)), wipes only `work/` on a
-reset (`reset_work`), and `rm -rf`s the whole env folder on delete (`remove_env`) — the shared home is
-never touched.
+`<env-id>/state/` is a **sibling** of these (worker-private per-env state, D099 / slice 044) — owned
+by that work, not created here. Everything system-wide lives under `<zfs>/system/` so the pool root
+holds only env folders (D061).
+
+The env folder carries the durable counterparts of the three home tiers
+([shared-home](../../../docs/platform/shared-home.md)): the **per-env persistent** overlays back
+`home/<dir>` (one hostPath dir per overlay — the system list `.cache .npm .vscode-cli-servers
+.vscode-server .vscode-remote-containers` unioned with the manifest's `homeOverlays`), and each catalog
+service's data lives under `sidecars/<subfolder>`. The **shared** tier is the one `<zfs>/system/home`,
+and the **per-pod ephemeral** tier (`.npm-global`, `.vscode-cli-data`) is an `emptyDir` with no on-share
+backing.
+
+`StorageManager.ensure_env(env_id, persistent_overlay_dirs, service_subfolders)` creates the env tree
+(idempotent, never touching an existing checkout): `work/`, one `home/<dir>` per persistent overlay, and
+one `sidecars/<subfolder>` per service. It **chowns only a freshly-created** overlay/sidecar dir to the
+home uid (an already-present dir — and its content/ownership — is left untouched, so a service that
+re-owned its data dir survives a restart and a persistent overlay's contents persist, CT-07). It also
+chowns the work tree to the home uid after the root-running controller clones into it (`chown_env_work`
+— see [provisioning.md](../lifecycle/provisioning.md)), wipes **only** `work/` on a reset (`reset_work`
+— `metadata.json`, `home/`, and `sidecars/` all survive, D090/D096), and `rm -rf`s the whole env folder
+on delete (`remove_env`) — the shared home is never touched.
 
 ## metadata.json
 

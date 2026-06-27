@@ -15,22 +15,66 @@ def _manager(tmp_path: Path) -> StorageManager:
 
 def test_ensure_env_creates_tree(tmp_path: Path) -> None:
     mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", ["postgres", "minio"])
+    mgr.ensure_env("env-1", [], ["postgres", "minio"])
     base = tmp_path / "env-1"
     assert (base / "work").is_dir()
-    assert (base / "postgres").is_dir()
-    assert (base / "minio").is_dir()
+    # service data now lives under the sidecars/ parent (D096), not the bare env folder
+    assert (base / "sidecars" / "postgres").is_dir()
+    assert (base / "sidecars" / "minio").is_dir()
+    assert not (base / "postgres").exists()  # the old bare location is gone
     # No per-env claude/ dir any more — the home is shared (D061).
     assert not (base / "claude").exists()
 
 
+def test_ensure_env_creates_home_and_sidecars(tmp_path: Path) -> None:
+    # TS-04-01 (CT-06): ensure_env provisions work/ + home/<dir> (per-env persistent overlays) +
+    # sidecars/<subfolder>; the freshly-created home/ + sidecars/ dirs are chowned (a logged
+    # no-op without root, so the call never raises).
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [".cache", ".npm", ".gradle"], ["postgres"])
+    base = tmp_path / "env-1"
+    assert (base / "work").is_dir()
+    assert (base / "home" / ".cache").is_dir()
+    assert (base / "home" / ".npm").is_dir()
+    assert (base / "home" / ".gradle").is_dir()
+    assert (base / "sidecars" / "postgres").is_dir()
+
+
 def test_ensure_env_idempotent_preserves_checkout(tmp_path: Path) -> None:
     mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [])
+    mgr.ensure_env("env-1", [], [])
     marker = tmp_path / "env-1" / "work" / "repo" / ".git"
     marker.mkdir(parents=True)
-    mgr.ensure_env("env-1", [])  # re-running must not wipe an existing checkout
+    mgr.ensure_env("env-1", [], [])  # re-running must not wipe an existing checkout
     assert marker.is_dir()
+
+
+def test_ensure_env_idempotent_preserves_overlays_and_sidecars(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # TS-04-02 (CT-07): a re-bring-up (restart) re-creates only the missing dirs and explicitly
+    # does NOT re-chown an already-present home/<dir> or sidecars/<subfolder> — preserving the
+    # 'chown only freshly-created' invariant a sidecar that re-owned its data dir relies on.
+    mgr = _manager(tmp_path)
+    chowned: list[Path] = []
+    monkeypatch.setattr(mgr, "_chown_to_home_uid", lambda path: chowned.append(path))
+
+    mgr.ensure_env("env-1", [".cache"], ["postgres"])
+    base = tmp_path / "env-1"
+    # the freshly-created home/.cache + sidecars/postgres were chowned on first run
+    assert base / "home" / ".cache" in chowned
+    assert base / "sidecars" / "postgres" in chowned
+
+    # drop sentinel content into both, then re-run
+    (base / "home" / ".cache" / "blob").write_text("c", encoding="utf-8")
+    (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
+    chowned.clear()
+    mgr.ensure_env("env-1", [".cache"], ["postgres"])
+
+    # nothing was re-chowned (the dirs already existed) and the content survives
+    assert chowned == []
+    assert (base / "home" / ".cache" / "blob").read_text(encoding="utf-8") == "c"
+    assert (base / "sidecars" / "postgres" / "data").read_text(encoding="utf-8") == "pg"
 
 
 def test_ensure_system_home(tmp_path: Path) -> None:
@@ -44,7 +88,7 @@ def test_chown_env_work_is_safe_and_recursive(tmp_path: Path) -> None:
     # Without root the chown to the home uid is a no-op for already-owned files (or logged);
     # the call must never raise and must walk the whole work tree incl. the clone.
     mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [])
+    mgr.ensure_env("env-1", [], [])
     checkout = tmp_path / "env-1" / "work" / "Animals"
     checkout.mkdir(parents=True)
     (checkout / "file.txt").write_text("x", encoding="utf-8")
@@ -53,25 +97,31 @@ def test_chown_env_work_is_safe_and_recursive(tmp_path: Path) -> None:
 
 
 def test_remove_env(tmp_path: Path) -> None:
+    # TS-04-04: remove_env rm -rf's the whole env folder, incl. home/ + sidecars/; idempotent.
     mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [])
+    mgr.ensure_env("env-1", [".cache"], ["postgres"])
+    base = tmp_path / "env-1"
+    assert (base / "home" / ".cache").is_dir() and (base / "sidecars" / "postgres").is_dir()
     mgr.remove_env("env-1")
-    assert not (tmp_path / "env-1").exists()
+    assert not base.exists()
     mgr.remove_env("env-1")  # idempotent
 
 
-def test_reset_work_wipes_only_work(tmp_path: Path) -> None:
-    # TS-03-01 (CT-08): reset_work wipes-and-recreates ONLY work/, leaving metadata.json + the
-    # service subfolder + the shared home intact.
+def test_reset_work_preserves_home_and_sidecars(tmp_path: Path) -> None:
+    # TS-04-03 (CT-08): reset_work wipes-and-recreates ONLY work/, leaving metadata.json, the
+    # per-env persistent overlays (home/), the service subfolder (sidecars/), and the shared home
+    # intact.
     mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", ["postgres"])
+    mgr.ensure_env("env-1", [".cache"], ["postgres"])
     mgr.ensure_system_home()
     base = tmp_path / "env-1"
-    # a checkout file under work/, a sibling metadata.json, a service subfolder file, a home file
+    # a checkout file under work/, a sibling metadata.json, a persistent-overlay file, a service
+    # subfolder file, a shared-home file
     (base / "work" / "DesignAssistant").mkdir(parents=True)
     (base / "work" / "DesignAssistant" / "file.txt").write_text("x", encoding="utf-8")
     (base / "metadata.json").write_text("{}", encoding="utf-8")
-    (base / "postgres" / "data").write_text("pg", encoding="utf-8")
+    (base / "home" / ".cache" / "blob").write_text("c", encoding="utf-8")
+    (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
     home_file = tmp_path / "system" / "home" / ".claude.json"
     home_file.write_text("{}", encoding="utf-8")
 
@@ -81,5 +131,7 @@ def test_reset_work_wipes_only_work(tmp_path: Path) -> None:
     assert (base / "work").is_dir()  # work/ recreated (empty)
     assert list((base / "work").iterdir()) == []
     assert (base / "metadata.json").read_text(encoding="utf-8") == "{}"  # identity survives
-    assert (base / "postgres" / "data").read_text(encoding="utf-8") == "pg"  # service data survives
+    # the persistent overlay + the service data both survive a reset
+    assert (base / "home" / ".cache" / "blob").read_text(encoding="utf-8") == "c"
+    assert (base / "sidecars" / "postgres" / "data").read_text(encoding="utf-8") == "pg"
     assert home_file.read_text(encoding="utf-8") == "{}"  # the shared home is untouched

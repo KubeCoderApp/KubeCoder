@@ -187,7 +187,9 @@ def test_create_drops_default_manifest_and_applies_objects(tmp_path: Path) -> No
     assert EventType.provisioning in h.types()
 
 
-def test_create_clones_extra_repos_and_makes_service_subfolders(tmp_path: Path) -> None:
+def test_create_makes_service_subfolders_under_sidecars(tmp_path: Path) -> None:
+    # TS-05-02: extra repos cloned + service data dirs created under <env-id>/sidecars/<subfolder>
+    # (the new sidecars/ parent, D096), not the old bare <env-id>/<subfolder>.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -204,11 +206,67 @@ def test_create_clones_extra_repos_and_makes_service_subfolders(tmp_path: Path) 
     assert ("https://github.com/pvginkel/Specs.git", str(env_dir / "work" / "Specs"), "main") in (
         git.clones
     )
-    # service subfolders created
-    assert (env_dir / "postgres").is_dir()
-    assert (env_dir / "minio").is_dir()
+    # service subfolders created under sidecars/, not the old bare location
+    assert (env_dir / "sidecars" / "postgres").is_dir()
+    assert (env_dir / "sidecars" / "minio").is_dir()
+    assert not (env_dir / "postgres").exists()
     # this manifest exposes minio:9000 → a Service IS created
     assert env.env_id in h.core.services_named
+
+
+def test_create_provisions_home_overlays_and_sidecars(tmp_path: Path) -> None:
+    # TS-05-01 (CT-06): with the REAL StorageManager, a create provisions <env-id>/home/.cache
+    # (a system-list overlay), <env-id>/home/.gradle (a manifest overlay), and
+    # <env-id>/sidecars/postgres on disk.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "services": ["postgres"],
+        "homeOverlays": [".gradle"],
+    }
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_dir = h.meta.env_dir(env.env_id)
+
+    assert (env_dir / "home" / ".cache").is_dir()  # system-list overlay
+    assert (env_dir / "home" / ".gradle").is_dir()  # manifest overlay
+    assert (env_dir / "sidecars" / "postgres").is_dir()
+
+
+# includes 'npm-global' (alternate-dotting bypass: derived home-npm-global collides on the
+# DERIVED name even though the authored string differs from .npm-global — M1).
+@pytest.mark.parametrize("bad_overlay", [".npm-global", "...", "npm-global"])
+def test_create_invalid_overlay_records_error_and_leaves_no_stray_dir(
+    tmp_path: Path, bad_overlay: str
+) -> None:
+    # TS-05-03 (Major #1): a create whose manifest carries an invalid home_overlays entry records
+    # environment.error (validate_home_overlays raised ManifestInvalid BEFORE ensure_env) AND
+    # leaves no <env-id>/home/<bad> dir on disk — validate-before-provision.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "homeOverlays": [bad_overlay],
+    }
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    env_dir = h.meta.env_dir(env_id)
+
+    # the env recorded an error (the invalid manifest surfaced as environment.error)
+    refreshed = h.store.get(env_id)
+    assert refreshed is not None
+    assert refreshed.status == EnvStatus.error
+    assert refreshed.last_error is not None
+    assert refreshed.last_error.type == ProblemType.validation_error
+    assert EventType.error in h.types()
+    # no stray home/ overlay dir was mkdir'd (the home/ subtree never came into existence)
+    assert not (env_dir / "home").exists()
+    # and no pod was applied
+    assert env_id not in h.core.pods_named
 
 
 def test_create_follows_ref_redirection_and_rereads_manifest(tmp_path: Path) -> None:
@@ -228,8 +286,8 @@ def test_create_follows_ref_redirection_and_rereads_manifest(tmp_path: Path) -> 
     assert git.clones[0] == ("https://github.com/pvginkel/DesignAssistant.git", primary, None)
     assert git.checkouts == [(primary, "develop")]
     # develop's full manifest took effect: a re-read after bring-up shows the redirected ref +
-    # the postgres service it declares (and its subfolder on disk)
-    assert (env_dir / "postgres").is_dir()
+    # the postgres service it declares (and its subfolder on disk, under sidecars/ — D096)
+    assert (env_dir / "sidecars" / "postgres").is_dir()
     refreshed = h.store.get(env.env_id)
     assert refreshed is not None
     assert refreshed.ref == "develop"

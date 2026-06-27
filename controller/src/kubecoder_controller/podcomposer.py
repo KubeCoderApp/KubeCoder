@@ -22,20 +22,32 @@ for the controller model:
 - **placement** (nodeAffinity storage+performance + the performance toleration) and
   **``runAsUser``** = the configured home uid (D050/D056/D061) stamped on.
 
-The env home is a **single shared ZFS folder** mounted at ``/home/<user>`` on every env pod
-(D061): one box, many shells. It holds the shared claude.ai credential, ``~/.claude``, and
-``~/.claude.json`` (incl. the operator's MCP config). ``.local`` is a Kubernetes
-**ImageVolume** mounting the local-home image's root directly at ``$HOME/.local`` (no
-``subPath``) — the kubelet distributes ``.local`` (where ``.local/bin/claude`` lives) instead
-of the home-seed init. The other dirs that must reflect the image rather than the shared home
-(``.cache``/``.npm``/``.npm-global``) are **per-pod ``emptyDir`` overlays** seeded from the
-image by an init container, and ``.vscode-cli-data`` is a per-pod overlay because the VS Code
-tunnel doesn't tolerate concurrent writers. The four shell dotfiles are copied from the image
-into the shared home at start (k8s can't mount-overlay a single file).
+The env home is split into **three storage tiers** mounted over a single shared ZFS folder at
+``/home/<user>`` on every env pod (D061/D096):
+
+- **Shared** — the shared ZFS home itself (``<zfs>/system/home``), one folder for all envs.
+  It holds the shared claude.ai credential, ``~/.claude``, ``~/.claude.json`` (incl. the
+  operator's MCP config), the git identity/credentials (``~/.gitconfig`` / ``~/.git-credentials``
+  stay shared across envs by deliberate operator choice), and ``.vscode-cli-shared``. Anything
+  not overlaid by one of the other two tiers resolves here. The four shell dotfiles are copied
+  from the image into the shared home at start (k8s can't mount-overlay a single file).
+- **Per-pod ephemeral** (``emptyDir``) — ``.npm-global`` (image-seeded by the home-seed init so
+  an image bump takes effect, not shadowed by the shared home) and ``.vscode-cli-data`` (the VS
+  Code tunnel's working copy — a fresh-per-pod overlay because the tunnel doesn't tolerate
+  concurrent writers). ``.local`` is a Kubernetes **ImageVolume** mounting the local-home
+  image's root directly at ``$HOME/.local`` (no ``subPath``) — the kubelet distributes
+  ``.local`` (where ``.local/bin/claude`` lives) instead of the home-seed init.
+- **Per-env persistent** (``hostPath`` under ``<env-id>/home/<dir>``) — a controller system list
+  (``.cache``/``.npm``/``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``)
+  unioned-and-deduplicated with the manifest's ``home_overlays`` (see ``persistent_overlay_dirs``).
+  Each is backed by durable per-env host storage (like ``work/`` and the sidecar subfolders),
+  mounted at ``$HOME/<dir>``, **starts empty** (never image-seeded — slice 036 already un-baked
+  ``.cache``/``.npm`` from the dev image), and survives a pod restart / stop→start.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -64,8 +76,25 @@ GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
 # Per-pod emptyDir overlays seeded from the image's home at start, so an image/Claude bump
 # actually takes effect instead of being shadowed by the shared home (D061). ``.local`` is
 # NOT here — it's a Kubernetes ImageVolume mounting the local-home image's root (see
-# LOCAL_OVERLAY_DIRNAME / _volumes), not an emptyDir, and is not seeded.
-HOME_OVERLAY_DIRS = (".cache", ".npm", ".npm-global")
+# LOCAL_OVERLAY_DIRNAME / _volumes), not an emptyDir, and is not seeded. ``.cache``/``.npm``
+# moved to the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS, D096), so only the
+# image-owned ``.npm-global`` remains a seeded per-pod emptyDir here.
+HOME_OVERLAY_DIRS = (".npm-global",)
+# The controller's built-in per-env persistent overlay dirs (D096): each is hostPath-backed
+# under ``<env-id>/home/<dir>`` (not an emptyDir, not the shared home), starts empty, and
+# survives a pod restart. Unioned-and-deduplicated with the manifest's ``home_overlays`` by
+# ``persistent_overlay_dirs``. ``.cache``/``.npm`` live here (their caches are worth keeping
+# per env); the VS Code server trees keep a tunnel/remote session's installed servers per env.
+SYSTEM_PERSISTENT_OVERLAY_DIRS = (
+    ".cache",
+    ".npm",
+    ".vscode-cli-servers",
+    ".vscode-server",
+    ".vscode-remote-containers",
+)
+# The per-env folder level under which each catalog service's persistent data subfolder lives
+# (``<env-id>/sidecars/<subfolder>``); applied identically by the composer hostPath and storage.
+SIDECARS_SUBDIR = "sidecars"
 # ``.local`` is distributed as a k8s ImageVolume (the local-home image's root is its contents),
 # mounted at ``$HOME/.local`` with no subPath — not an emptyDir, and not seeded.
 LOCAL_OVERLAY_DIRNAME = ".local"
@@ -139,6 +168,98 @@ class ComposedEnv:
 def short_tunnel_name(env_id: str) -> str:
     """A VS Code tunnel name ≤20 chars (de-risk #3): ``kubecoder-<6hex suffix of env-id>``."""
     return f"kubecoder-{env_id.rsplit('-', 1)[-1]}"[:20]
+
+
+# A DNS-1123 *label*: lowercase alphanumerics and ``-``, starting and ending alphanumeric. The
+# derived overlay volume name (``home-<dir>``) must satisfy this (it becomes a k8s object name).
+_DNS1123_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+
+
+def persistent_overlay_dirs(manifest: Manifest) -> list[str]:
+    """The env's per-env persistent overlay dirs (D096): the controller system list followed by
+    each ``manifest.home_overlays`` entry not already present — deduplicated across the system
+    list AND repeats within the manifest, preserving order (system first, then new manifest
+    entries in declaration order). This single helper is the source of truth for BOTH the pod
+    volumes/mounts (``_volumes`` / ``_dev_mounts``) AND the host ``home/<dir>`` mkdir+chown
+    (``storage.ensure_env``), so the dirs the pod mounts always equal the dirs storage provisions.
+    """
+    dirs = list(SYSTEM_PERSISTENT_OVERLAY_DIRS)
+    seen = set(dirs)
+    for overlay in manifest.home_overlays:
+        if overlay not in seen:
+            dirs.append(overlay)
+            seen.add(overlay)
+    return dirs
+
+
+# Every controller built-in home-overlay dir whose derived volume name a manifest entry may not
+# collide with: the local-home ImageVolume, the per-pod ephemeral emptyDirs, AND the system
+# persistent list. A duplicate volume name is an invalid pod — EXCEPT a verbatim system-list
+# entry, which is a legitimate dedup (handled in validate_home_overlays).
+_RESERVED_OVERLAY_DIRS = (
+    LOCAL_OVERLAY_DIRNAME,
+    *HOME_OVERLAY_DIRS,
+    VSCODE_DATA_DIRNAME,
+    *SYSTEM_PERSISTENT_OVERLAY_DIRS,
+)
+
+
+def validate_home_overlays(manifest: Manifest) -> None:
+    """Reject a contract-valid ``home_overlays`` entry the controller can't realize (D096).
+
+    A pure, free-standing validator (not a composer method) so it can run both inside ``_pod``
+    (the sync path composes a candidate but never provisions) AND from ``_bring_up`` *before*
+    ``storage.ensure_env`` mkdir's anything (the create path, so a rejected create leaves no
+    stray ``home/<bad>`` dir on disk). Calling it twice on the create path is harmless. Raises
+    :class:`ManifestInvalid`, surfacing as sync ``422`` / create ``environment.error`` like the
+    other admission guards. The contract layer already rejected blank/``/``/``.``/``..``/absolute
+    entries, so each entry here is a single non-empty component.
+
+    The collision checks are all on the **derived** volume name ``_overlay_volume(entry)`` (=
+    ``home-<entry.lstrip('.')>``), because that — not the authored string — is what becomes a
+    k8s volume name and what a duplicate makes an invalid pod. Two entries with different dotting
+    (e.g. ``cache`` vs ``.cache``, or ``npm-global`` vs ``.npm-global``) derive the SAME volume
+    name and so cannot coexist. Three rejections, each naming the offending entry + derived name:
+
+    - **(Q2) DNS-1123-unsafe derived name** — ``vol`` is not a valid DNS-1123 label. The ``≤63``
+      bound is on the **derived** ``vol`` (the ``home-`` prefix adds 5 chars), not the raw entry.
+      Reachable rejects (each passes the contract, fails here): ``.Foo`` (uppercase), ``...``
+      (all-dots → ``home-`` ends in ``-``), ``.foo_bar`` (underscore), ``x-`` (trailing dash),
+      and an over-length name.
+    - **(Q1) built-in-tier collision** — ``vol`` is a name a controller built-in already occupies
+      (the ImageVolume ``.local``, a per-pod ephemeral, or a system persistent-list dir). The lone
+      exception: an entry that is **verbatim** a system-list member is a legitimate dedup (CT-01),
+      allowed and deduplicated by :func:`persistent_overlay_dirs`. So ``.cache`` is fine but
+      ``cache``/``.npm-global``/``local`` are rejected.
+    - **manifest-internal duplicate** — ``vol`` was already produced by an earlier manifest entry
+      (e.g. ``.gradle`` + ``gradle`` both derive ``home-gradle``).
+
+    Ordinary names (``.gradle``/``.m2``/``.cargo``/``.nuget``) pass.
+    """
+    system_verbatim = frozenset(SYSTEM_PERSISTENT_OVERLAY_DIRS)
+    reserved_volumes = frozenset(_overlay_volume(d) for d in _RESERVED_OVERLAY_DIRS)
+    seen: dict[str, str] = {}  # derived vol -> the earlier manifest entry that produced it
+    for overlay in manifest.home_overlays:
+        vol = _overlay_volume(overlay)
+        if not (len(vol) <= 63 and _DNS1123_LABEL.match(vol)):
+            raise ManifestInvalid(
+                f"home overlay {overlay!r} derives an invalid Kubernetes volume name {vol!r} "
+                "(must be a DNS-1123 label: lowercase alphanumerics and '-', ≤63 chars)"
+            )
+        if overlay in system_verbatim:
+            continue  # a legitimate dedup of a built-in persistent dir (CT-01)
+        if vol in reserved_volumes:
+            raise ManifestInvalid(
+                f"home overlay {overlay!r} derives the volume name {vol!r}, which collides with a "
+                "built-in home tier (a per-pod ephemeral, the local-home ImageVolume, or a system "
+                "persistent overlay) — not per-env persistent"
+            )
+        if vol in seen:
+            raise ManifestInvalid(
+                f"home overlay {overlay!r} derives the volume name {vol!r}, already derived by "
+                f"home overlay {seen[vol]!r} — two entries cannot map to one volume"
+            )
+        seen[vol] = overlay
 
 
 class PodComposer:
@@ -292,6 +413,11 @@ class PodComposer:
     def _pod(self, env_id: str, manifest: Manifest, profile: ProfileConfig) -> dict[str, Any]:
         uid = self._config.storage.home_uid
         self._reject_reserved_tool_names(manifest, profile)
+        # Reject an unrealizable home_overlays entry at the compose seam so the SYNC path (which
+        # composes a candidate but never calls ensure_env) surfaces it as a 422 (D096). The CREATE
+        # path also calls this earlier in _bring_up, before provisioning — calling the pure
+        # validator twice is harmless.
+        validate_home_overlays(manifest)
         init_containers = [
             self._service_sidecar(name) for name, _ in _normalized_services(manifest)
         ]
@@ -411,9 +537,13 @@ class PodComposer:
             {"name": "home", "mountPath": home},
         ]
         # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
-        # (see _volumes); the rest are emptyDirs (seeded from the image by the init, except
-        # ``.vscode-cli-data``). None take a subPath.
+        # (see _volumes); the rest are emptyDirs (``.npm-global`` seeded from the image by the
+        # init, ``.vscode-cli-data`` not). None take a subPath.
         for dirname in (LOCAL_OVERLAY_DIRNAME, *HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
+            mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
+        # Per-env persistent overlays (hostPath, see _volumes), mounted at $HOME/<dir> over the
+        # shared home. The volume name matches _volumes (single source of truth, D096).
+        for dirname in persistent_overlay_dirs(manifest):
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         # Each kubeconfig is a read-only subPath mount landing its single Secret item as a file
         # at the exact ``~/.kube`` path (overlaying per-pod over the shared home, never persisted
@@ -440,11 +570,18 @@ class PodComposer:
             _host_path("home", self._config.storage.home_host_path),
         ]
         # Each enabled service with a data path hostPath-mounts its env subfolder so the
-        # service's data outlives a pod restart/stop-start (R9 layout; D029).
+        # service's data outlives a pod restart/stop-start (R9 layout; D029). The host-side
+        # subfolder lives under the ``sidecars/`` level (D096); the in-container mount path
+        # (``service.data_path``, set in _service_sidecar) is unchanged.
         for name, _ in _normalized_services(manifest):
             service = self._config.services[name]
             if service.data_path:
-                volumes.append(_host_path(_svc_volume(name), f"{env_root}/{service.subfolder}"))
+                volumes.append(
+                    _host_path(
+                        _svc_volume(name),
+                        f"{env_root}/{SIDECARS_SUBDIR}/{service.subfolder}",
+                    )
+                )
         # ``.local`` is a k8s ImageVolume mounting the local-home image's root (the kubelet
         # distributes it); only `reference` is set so the kubelet's default pull policy
         # (`Always` for `:latest`) applies, matching every other container here.
@@ -456,6 +593,13 @@ class PodComposer:
         )
         for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
             volumes.append({"name": _overlay_volume(dirname), "emptyDir": {}})
+        # Per-env persistent overlays: a durable hostPath under ``<env-id>/home/<dir>`` (not an
+        # emptyDir, not the shared home), so caches/server trees survive a pod restart (D096).
+        # Same list ``storage.ensure_env`` provisions + chowns, so the dirs match (single source).
+        for dirname in persistent_overlay_dirs(manifest):
+            volumes.append(
+                _host_path(_overlay_volume(dirname), f"{env_root}/home/{dirname}")
+            )
         # Per-file kubeconfig Secret volumes, each selecting exactly its catalog key from the
         # ESO catalog Secret (NOT optional → a missing key fails the pod loud, D-A2/D031). Same
         # projection list as _dev_mounts, so a volume never lacks its subPath mount (D085).
@@ -474,12 +618,14 @@ class PodComposer:
     def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
         """Seed the per-pod home overlays + the shell dotfiles from the **image's** home.
 
-        Runs the dev image (so it sees the baked-in ``.cache``/``.npm``/``.npm-global``) but
-        does **not** mount the shared home over ``/home/<user>`` — the shared home is mounted
-        aside at ``/shared-home`` — so the image's originals aren't shadowed. Copies each
-        overlay dir into its emptyDir and each dotfile into the shared home (D061). ``.local``
-        is not seeded here: it's a k8s ImageVolume the kubelet mounts directly (see _volumes).
-        Runs as the env uid so the copies are owned correctly."""
+        Runs the dev image (so it sees the baked-in ``.npm-global``) but does **not** mount the
+        shared home over ``/home/<user>`` — the shared home is mounted aside at ``/shared-home``
+        — so the image's originals aren't shadowed. Copies each per-pod overlay dir
+        (``HOME_OVERLAY_DIRS`` = ``.npm-global``) into its emptyDir and each dotfile into the
+        shared home (D061). ``.cache``/``.npm`` are NOT seeded here — they moved to the per-env
+        persistent tier, which starts empty (D096). ``.local`` is not seeded either: it's a k8s
+        ImageVolume the kubelet mounts directly (see _volumes). Runs as root so the copies land
+        on the root-owned emptyDir mountpoints (the copied files keep the image's uid)."""
         home = self._config.storage.home_path
         overlays = " ".join(HOME_OVERLAY_DIRS)
         dotfiles = " ".join(HOME_DOTFILES)

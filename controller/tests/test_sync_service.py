@@ -463,6 +463,30 @@ def test_sync_colliding_service_ports_is_422(
     assert exc.value.problem.type == "validation-error"
 
 
+def test_sync_invalid_home_overlay_is_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-05 (D096): the running side composes from a clean manifest, but the on-disk manifest
+    # now declares a cross-tier home overlay ('.npm-global'). compose() on the candidate raises
+    # ManifestInvalid (validate_home_overlays in _pod), which the sync wrapper maps to a clean 422
+    # validation_error — the sync path surfaces the guard with no ensure_env call.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["homeOverlays"] = [".npm-global"]
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,  # clean, so the running pod composes at fixture setup
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == "validation-error"
+
+
 # --- HTTPS edge-offload front-Service convergence on non-restarting sync (slice 026; TS-06)
 
 

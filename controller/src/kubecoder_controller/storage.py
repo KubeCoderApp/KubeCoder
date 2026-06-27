@@ -1,9 +1,16 @@
-"""StorageManager — the env's folders on the mounted ZFS share (R9/D046/D061).
+"""StorageManager — the env's folders on the mounted ZFS share (R9/D046/D061/D096).
 
 The controller mounts the share at ``storage.zfsMountPath`` (e.g. ``/zfs``) and owns each
-env's folder tree there: ``<zfs>/<env-id>/{work,<service subfolders>}`` plus
-``metadata.json``. (Env pods hostPath-mount the *node* path ``<zfsHostPath>/<env-id>/work``
-for ``/work`` — D050.) On delete, the whole env folder is removed.
+env's folder tree there::
+
+    <zfs>/<env-id>/metadata.json        # durable identity (op, timestamps)
+    <zfs>/<env-id>/work/...             # the cloned checkout (mounted at /work)
+    <zfs>/<env-id>/home/<dir>/...       # one dir per per-env persistent home overlay (D096)
+    <zfs>/<env-id>/sidecars/<subfolder> # each catalog service's persistent data (D096)
+
+(``state/`` is a sibling owned by the worker-private-state work, D099 / slice 044 — not
+created here.) Env pods hostPath-mount the *node* paths ``<zfsHostPath>/<env-id>/{work, home/*,
+sidecars/*}`` — D050. On delete, the whole env folder is removed.
 
 There is **no per-env ``claude/`` dir and no ``_shared`` dirs** any more (D061): the
 claude.ai identity, ``~/.claude``, and ``~/.claude.json`` all live in the single shared ZFS
@@ -20,10 +27,15 @@ import shutil
 from pathlib import Path
 
 from .config import ControllerConfig
+from .podcomposer import SIDECARS_SUBDIR
 
 logger = logging.getLogger(__name__)
 
 WORK_DIRNAME = "work"
+# The per-env ``home/`` parent under which each persistent home-overlay backing dir lives
+# (``<env-id>/home/<dir>``). NOT ``config.HOME_SUBDIR``, which names the *shared system* home
+# at ``<zfs>/system/home`` — a different concept (D096).
+ENV_HOME_SUBDIR = "home"
 
 
 class StorageManager:
@@ -43,21 +55,34 @@ class StorageManager:
         login into it once; every env pod then mounts it at ``/home/<user>``."""
         Path(self._config.storage.home_mount_path).mkdir(parents=True, exist_ok=True)
 
-    def ensure_env(self, env_id: str, service_subfolders: list[str]) -> None:
+    def ensure_env(
+        self,
+        env_id: str,
+        persistent_overlay_dirs: list[str],
+        service_subfolders: list[str],
+    ) -> None:
         """Create the env's folder tree (idempotent). Never touches an existing checkout.
 
-        A *freshly* created service subfolder is chowned to the home uid so a sidecar that
-        runs as that uid (e.g. opensearch/minio) can write its data dir; an already-present
-        subfolder is left untouched so a service that re-owns its data dir as a different uid
-        (e.g. postgres' root entrypoint dropping to the postgres user) isn't disturbed on a
-        restart."""
+        Provisions ``work/``, one ``home/<dir>`` per persistent home overlay (D096), and one
+        ``sidecars/<subfolder>`` per catalog service. A *freshly* created overlay/sidecar dir is
+        chowned to the home uid so the env (or a sidecar that runs as that uid, e.g.
+        opensearch/minio) can write it; an already-present dir is left untouched so a service
+        that re-owns its data dir as a different uid (e.g. postgres' root entrypoint dropping to
+        the postgres user) isn't disturbed on a restart, and a persistent overlay's contents
+        survive (CT-07)."""
         base = self.env_dir(env_id)
         (base / WORK_DIRNAME).mkdir(parents=True, exist_ok=True)
+        for dirname in persistent_overlay_dirs:
+            self._ensure_chowned_dir(base / ENV_HOME_SUBDIR / dirname)
         for sub in service_subfolders:
-            path = base / sub
-            if not path.exists():
-                path.mkdir(parents=True)
-                self._chown_to_home_uid(path)
+            self._ensure_chowned_dir(base / SIDECARS_SUBDIR / sub)
+
+    def _ensure_chowned_dir(self, path: Path) -> None:
+        """Create ``path`` (and parents) if absent, chowning ONLY a freshly-created dir to the
+        home uid — leaving an already-present dir (and its content/ownership) untouched."""
+        if not path.exists():
+            path.mkdir(parents=True)
+            self._chown_to_home_uid(path)
 
     def chown_env_work(self, env_id: str) -> None:
         """Chown the env's ``work`` tree (incl. the cloned repos) to the home uid.
@@ -89,10 +114,11 @@ class StorageManager:
 
     def reset_work(self, env_id: str) -> None:
         """Wipe-and-recreate ONLY ``<zfs>/<env-id>/work`` — the env's working tree (its
-        checkouts). The env's ``metadata.json`` (durable identity), the service-data
-        subfolders (siblings of ``work/``), and the shared home at ``<zfs>/system/home``
-        (elsewhere) are all left intact. Distinct from :meth:`remove_env`, which removes the
-        whole env folder; a reset rebuilds the checkout under the same env-id (slice 030)."""
+        checkouts). The env's ``metadata.json`` (durable identity), the per-env persistent home
+        overlays (``home/``), the service-data subfolders (``sidecars/``) — all siblings of
+        ``work/`` — and the shared home at ``<zfs>/system/home`` (elsewhere) are left intact
+        (D090/D096). Distinct from :meth:`remove_env`, which removes the whole env folder; a
+        reset rebuilds the checkout under the same env-id (slice 030)."""
         work = self.work_dir(env_id)
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True, exist_ok=True)

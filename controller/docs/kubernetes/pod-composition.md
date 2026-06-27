@@ -33,20 +33,33 @@ Always`), the manifest **tool sidecars** (D078 — see below), a **home-seed** i
 ## The shared home and its overlays
 
 The env home is the single shared ZFS home mounted at `/home/<user>` on every env pod
-([shared-home](../../../docs/platform/shared-home.md), D061). Because the shared home would otherwise
-shadow image-provided directories, the composer layers **per-pod overlays** on top: `.local` is a
-Kubernetes **ImageVolume** mounting the local-home image's root at `$HOME/.local` (the kubelet
-distributes it, where `.local/bin/claude` lives — D075); `.cache`/`.npm`/`.npm-global` are per-pod
-`emptyDir`s seeded from the image by the home-seed init; `.vscode-cli-data` is a per-pod overlay
-because the tunnel can't tolerate concurrent writers. The shell dotfiles are copied from the image
-into the shared home at start (Kubernetes can't mount-overlay a single file).
+([shared-home](../../../docs/platform/shared-home.md), D061), split into three tiers the composer
+layers as overlays (D096):
+
+- **Shared** — the ZFS home itself; anything not overlaid resolves here (`~/.claude`, `~/.claude.json`,
+  `.vscode-cli-shared`, the git identity/credentials — kept shared by intent). The shell dotfiles are
+  copied from the image into the shared home at start (Kubernetes can't mount-overlay a single file).
+- **Per-pod ephemeral** (`emptyDir`) — `.npm-global` (the one image-seeded overlay the home-seed init
+  still copies) and `.vscode-cli-data` (the tunnel's per-pod working copy — it can't tolerate
+  concurrent writers). `.local` is a Kubernetes **ImageVolume** mounting the local-home image's root at
+  `$HOME/.local` (the kubelet distributes it, where `.local/bin/claude` lives — D075), not seeded.
+- **Per-env persistent** (`hostPath`) — the system list `.cache`/`.npm`/`.vscode-cli-servers`/
+  `.vscode-server`/`.vscode-remote-containers` unioned-and-deduplicated with the manifest's
+  `homeOverlays` (`persistent_overlay_dirs`), each backed by a durable per-env dir at
+  `<env-id>/home/<dir>`, mounted at `$HOME/<dir>`, starting empty and surviving a restart. The same
+  list drives both the pod volumes/mounts and the host-side mkdir+chown (`storage.ensure_env`), so they
+  can't drift. `.cache`/`.npm` live here now — the home-seed init no longer seeds them. A `homeOverlays`
+  entry is rejected (`ManifestInvalid` → sync `422` / create `environment.error`) if it collides with a
+  non-persistent tier (`.npm-global`/`.vscode-cli-data`/`.local`) or derives an invalid DNS-1123 volume
+  name (`home-<dir>`).
 
 ## Sidecars
 
 Catalog **service sidecars** are raw Kubernetes container specs from the config (D029); an enabled
-service with a `dataPath` hostPath-mounts its env subfolder so its data survives a restart, and the
-catalog ships Postgres/OpenSearch/MinIO/RabbitMQ with per-env persistence via `dataPath` (D065 — the
-catalog *shape* is [config-model.md](../config/config-model.md)). Manifest **tool sidecars** (D078)
+service with a `dataPath` hostPath-mounts its env subfolder (at `<env-id>/sidecars/<subfolder>` on the
+share — the in-container `dataPath` is unchanged, D096) so its data survives a restart, and the catalog
+ships Postgres/OpenSearch/MinIO/RabbitMQ with per-env persistence via `dataPath` (D065 — the catalog
+*shape* is [config-model.md](../config/config-model.md)). Manifest **tool sidecars** (D078)
 are native sidecars named by the tool name, mounting only the shared `work` + `home` volumes (not the
 dev container's overlays), inheriting the pod-level uid; their keep-alive defaults and required memory
 limit are enforced at the contract layer and pass through verbatim. The composer rejects a tool name

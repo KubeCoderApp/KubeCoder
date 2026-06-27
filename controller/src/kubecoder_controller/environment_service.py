@@ -53,7 +53,7 @@ from .manifest_reader import (
     repo_checkout_dir,
 )
 from .metadata import EnvOp, MetadataStore, new_metadata
-from .podcomposer import PodComposer
+from .podcomposer import PodComposer, persistent_overlay_dirs, validate_home_overlays
 from .storage import StorageManager
 from .store import EnvironmentStore
 
@@ -223,7 +223,9 @@ class EnvironmentService:
             if reset:
                 self._storage.reset_work(env_id)
             self._storage.ensure_system_home()
-            self._storage.ensure_env(env_id, [])
+            # Pre-clone: provision only work/ (the clone needs a landing dir); the manifest isn't
+            # read yet, so home/ + sidecars/ are provisioned post-manifest below.
+            self._storage.ensure_env(env_id, [], [])
 
             work_root = self._storage.work_dir(env_id)
             primary_dest = repo_checkout_dir(work_root, repo)
@@ -245,7 +247,12 @@ class EnvironmentService:
             if manifest.cwd is None:
                 manifest = manifest.model_copy(update={"cwd": repo.split("/")[-1]})
 
-            self._storage.ensure_env(env_id, self._service_subfolders(manifest))
+            # Validate home_overlays BEFORE provisioning so a rejected entry raises ManifestInvalid
+            # (→ environment.error) without ever mkdir'ing a stray home/<bad> dir on disk (D096).
+            validate_home_overlays(manifest)
+            self._storage.ensure_env(
+                env_id, persistent_overlay_dirs(manifest), self._service_subfolders(manifest)
+            )
 
             for extra in manifest.repos:
                 self._git.clone_if_absent(extra.url, work_root / extra.path, ref=extra.ref)
