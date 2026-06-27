@@ -616,6 +616,63 @@ def test_manifest_port_name_may_collide_with_tool_or_service() -> None:
     assert [p.name for p in manifest.ports] == ["postgres", "esp-idf"]
 
 
+# --- home overlays (slice 046, D096) -----------------------------------------------------
+
+
+def test_manifest_home_overlays_default_empty() -> None:
+    # Task 1: a manifest without `homeOverlays` defaults to an empty list.
+    manifest = Manifest.model_validate({"profile": "claude-dev"})
+    assert manifest.home_overlays == []
+
+
+def test_manifest_home_overlays_round_trips_by_alias() -> None:
+    # Task 1: the camelCase authoring key round-trips to home_overlays; leading-dot names and
+    # ordering/duplicates are preserved (no trim, no dedup). The repeated ".gradle" proves the
+    # contract does not deduplicate — the dedup/union with the system list is the controller's job.
+    overlays = [".gradle", ".nuget", ".cache", "node_modules", ".gradle"]
+    manifest = Manifest.model_validate({"homeOverlays": overlays})
+    assert manifest.home_overlays == overlays
+    wire = manifest.model_dump(by_alias=True)
+    assert wire["homeOverlays"] == overlays
+    assert "home_overlays" not in wire
+    assert Manifest.model_validate(wire) == manifest
+
+
+def test_manifest_home_overlays_accepts_snake_case() -> None:
+    # Task 1: populate_by_name allows the snake_case key too.
+    manifest = Manifest.model_validate({"home_overlays": [".gradle"]})
+    assert manifest.home_overlays == [".gradle"]
+
+
+@pytest.mark.parametrize(
+    "bad_overlay",
+    ["/etc", "foo/bar", "..", ".", "", "   "],
+)
+def test_manifest_home_overlays_rejects_invalid_entry(bad_overlay: str) -> None:
+    # Task 2: reject absolute, path-separator, traversal/non-child ('.'/'..'), and empty/blank
+    # entries — each naming the offending value, matching the _validate_tool/_validate_port style.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"homeOverlays": [bad_overlay]})
+    assert repr(bad_overlay) in str(exc.value)
+
+
+def test_manifest_home_overlays_accepts_backslash_name() -> None:
+    # Task 2 / C3: a backslash is a legal Linux filename char — only '/' is a separator, so a
+    # single component containing '\' is accepted.
+    manifest = Manifest.model_validate({"homeOverlays": ["weird\\name"]})
+    assert manifest.home_overlays == ["weird\\name"]
+
+
+def test_manifest_home_overlays_accepts_padded_value_verbatim() -> None:
+    # Task 2 / C3: "no trim" applies to content-bearing values too. A value with leading/trailing
+    # whitespace around real content is ACCEPTED and stored VERBATIM (untrimmed) — distinct from
+    # the empty/whitespace-only reject cases. Surrounding whitespace is a legal part of a Linux
+    # filename, so the contract does not strip it (the controller, not the contract, owns any
+    # normalization).
+    manifest = Manifest.model_validate({"homeOverlays": [" foo "]})
+    assert manifest.home_overlays == [" foo "]
+
+
 def test_manifest_kube_write_capabilities_true() -> None:
     # CN-01: each per-cluster write opt-in parses to True when authored as true.
     manifest = Manifest.model_validate(

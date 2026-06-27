@@ -151,6 +151,31 @@ class Manifest(ManifestBase):
     code_tunnel: ManifestCodeTunnel | None = Field(default=None, alias="codeTunnel")
     preamble: Preamble = Field(default_factory=Preamble)
     ports: list[ManifestPort] = Field(default_factory=list)
+    # Extra direct-child directories of the env home to persist per-env, unioned with the
+    # controller's built-in system list (D096). Each entry is a single home-relative
+    # directory name; the dedup/union is the controller's job — the contract only validates.
+    home_overlays: list[str] = Field(default_factory=list, alias="homeOverlays")
+
+    @model_validator(mode="after")
+    def _validate_home_overlays(self) -> Manifest:
+        # Each overlay must name a single direct child directory of the env home: not absolute,
+        # not containing a path separator (Linux home -> only '/'; a backslash is a legal
+        # filename char), not a traversal/non-child segment ('.' or '..'), and not empty/blank.
+        # No trimming and no dedup — accept any other single component, including leading-dot
+        # names like '.gradle'. Single ValueError per bad entry naming the offending value,
+        # matching the `_validate_tool` / `_validate_port` style.
+        for overlay in self.home_overlays:
+            if (
+                not overlay.strip()
+                or overlay.startswith("/")
+                or "/" in overlay
+                or overlay in (".", "..")
+            ):
+                raise ValueError(
+                    f"home overlay {overlay!r} must be a single home-relative directory name "
+                    "(not absolute, not containing '/', not '.' or '..', not empty/blank)"
+                )
+        return self
 
     @model_validator(mode="after")
     def _validate_tool_names(self) -> Manifest:
