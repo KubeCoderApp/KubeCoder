@@ -33,7 +33,7 @@ func newRealClock() *realClock { return &realClock{start: time.Now()} }
 func (c *realClock) monotonic() float64    { return time.Since(c.start).Seconds() }
 func (c *realClock) sleep(seconds float64) { time.Sleep(time.Duration(seconds * float64(time.Second))) }
 
-// AttachDeps are the injectable seams the non-interactive `worker attach <name>` mode depends on.
+// AttachDeps are the injectable seams the non-interactive `worker session attach <name>` mode depends on.
 // Production wires the real liveness check + tmux-attach exec (NewAttachDeps); tests inject a
 // scripted liveness fake, a recording attach seam, and a fakeClock so polls never really sleep.
 // There is deliberately NO create/start seam: attach only ever attaches a session the liveness
@@ -62,7 +62,7 @@ func NewAttachDeps() AttachDeps {
 	}
 }
 
-// Attach is the non-interactive `worker attach <name>` mode the VS Code extension's terminals run.
+// Attach is the non-interactive `worker session attach <name>` mode the VS Code extension's terminals run.
 // It attaches the current process to the exactly-named live tmux session (reusing attachTmux +
 // session.TmuxTarget — the single exact-match source), waiting for the session to appear rather
 // than creating it. Returns a process exit code:
@@ -76,7 +76,7 @@ func NewAttachDeps() AttachDeps {
 // lets Attach fall through to return 0.
 func Attach(d AttachDeps, args []string) int {
 	if len(args) != 1 {
-		fmt.Fprintln(d.Err, "usage: worker attach <session-name>")
+		fmt.Fprintln(d.Err, "usage: worker session attach <session-name>")
 		return 2
 	}
 	name := args[0]

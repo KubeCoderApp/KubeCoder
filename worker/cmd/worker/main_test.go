@@ -5,65 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"reflect"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
-
-// --- TS-06: subcommand dispatch ---
-
-// TestDispatch covers BOTH the mode classification and the exact post-classification arg offset
-// for every invocation form. The arg-slice assertions are what pin the offsets so the two cexec
-// forms (symlink → args[1:]; `worker cexec …` → args[2:]) and the `worker attach …` form
-// (args[2:]) can never be transposed. wantArgs is asserted for modeCExec + modeAttach (the
-// arg-bearing modes); for the other modes dispatch returns a nil slice.
-func TestDispatch(t *testing.T) {
-	cases := []struct {
-		name     string
-		args     []string
-		wantMode mode
-		wantArgs []string
-	}{
-		// worker-form subcommands keyed on args[1] (unchanged by the symlink fix).
-		{"worker reconnect", []string{"worker", "reconnect"}, modeReconnect, nil},            // TS-06-02
-		{"worker start-session", []string{"worker", "start-session"}, modeStartSession, nil}, // TS-06-02
-		// `worker attach <name>` → attach args start AFTER the attach token (args[2:]). TS-02-01.
-		{"worker attach", []string{"worker", "attach", "foo"}, modeAttach, []string{"foo"}},
-		// `worker cexec …` → cexec args start AFTER the cexec token (args[2:]). AC-2.
-		{"worker cexec", []string{"worker", "cexec", "esp-idf", "build"}, modeCExec, []string{"esp-idf", "build"}}, // TS-06-01
-		// serve paths: no subcommand, unknown subcommand, and the entrypoint full path. AC-4.
-		{"worker bare", []string{"worker"}, modeServe, nil},                                // TS-06-02 (no subcommand)
-		{"worker bogus", []string{"worker", "bogus"}, modeServe, nil},                      // TS-06-02 (unknown)
-		{"entrypoint full path", []string{"/opt/kubecoder-worker/worker"}, modeServe, nil}, // AC-4 (entrypoint → serve)
-		{"entrypoint full path + args", []string{"/opt/kubecoder-worker/worker", "reconnect"}, modeReconnect, nil},
-		// `worker attach …` invoked via the full entrypoint path → still modeAttach (basename
-		// handling unaffected), args still args[2:]. TS-02-02.
-		{"entrypoint full path attach", []string{"/opt/kubecoder-worker/worker", "attach", "foo"}, modeAttach, []string{"foo"}},
-
-		// --- symlink form: basename of argv[0] is `cexec` → cexec mode, args = args[1:]. AC-1/AC-3. ---
-		// Bare symlink → cexec mode with EMPTY args (flows to cexec.Run → usage error / exit 255, NOT serve). AC-3.
-		{"symlink bare", []string{"cexec"}, modeCExec, []string{}},
-		// Symlink with container + command → container is the FIRST cexec arg (args[1:]). AC-1.
-		{"symlink full form", []string{"cexec", "toolbox", "echo", "hi"}, modeCExec, []string{"toolbox", "echo", "hi"}},
-		// Symlink invoked via a full path → still detected by basename `cexec`. AC-1/AC-5.
-		{"symlink full path", []string{"/opt/kubecoder-worker/cexec", "esp-idf", "build"}, modeCExec, []string{"esp-idf", "build"}},
-		// Bare symlink via a full path → cexec mode, empty args (→ 255). AC-3.
-		{"symlink full path bare", []string{"/opt/kubecoder-worker/cexec"}, modeCExec, []string{}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			gotMode, gotArgs := dispatch(c.args)
-			if gotMode != c.wantMode {
-				t.Errorf("dispatch(%v) mode = %d, want %d", c.args, gotMode, c.wantMode)
-			}
-			if (c.wantMode == modeCExec || c.wantMode == modeAttach) && !reflect.DeepEqual(gotArgs, c.wantArgs) {
-				t.Errorf("dispatch(%v) args = %#v, want %#v", c.args, gotArgs, c.wantArgs)
-			}
-		})
-	}
-}
 
 // fakeServer is a scripted httpServer: ListenAndServe blocks until Shutdown is called (then
 // returns http.ErrServerClosed) unless serveErr is set, in which case it returns that error

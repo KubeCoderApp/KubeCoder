@@ -29,4 +29,4 @@ FROM registry:5000/debian
 COPY --from=build /out/worker /opt/kubecoder-worker/worker
 
 EXPOSE 44555
-ENTRYPOINT ["/opt/kubecoder-worker/worker"]
+ENTRYPOINT ["/opt/kubecoder-worker/worker", "serve"]

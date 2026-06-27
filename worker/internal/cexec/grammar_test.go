@@ -1,7 +1,10 @@
 package cexec
 
 import (
+	"bytes"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -139,6 +142,87 @@ func TestParseGrammar(t *testing.T) {
 				t.Errorf("PTYForce = %v, want %v", fmtPtr(got.PTYForce), fmtPtr(c.want.PTYForce))
 			}
 		})
+	}
+}
+
+// TS-05-01: a LEADING -h / --help (no container yet) is recognised as a help request — parse
+// returns the errHelp sentinel, distinct from a normal Invocation and from a usage error.
+func TestParseLeadingHelpSignal(t *testing.T) {
+	for _, tok := range []string{"-h", "--help"} {
+		got, err := parse([]string{tok})
+		if !errors.Is(err, errHelp) {
+			t.Errorf("parse([%q]) err = %v, want errHelp", tok, err)
+		}
+		if got.Container != "" || got.RemoteArgv != nil || got.ScriptStdin || got.PTYForce != nil {
+			t.Errorf("parse([%q]) Invocation = %+v, want zero on a help request", tok, got)
+		}
+	}
+}
+
+// TS-05-03 / WK-08: a -h/--help AFTER the container is a normal remote-command token captured in
+// RemoteArgv verbatim — NOT a help request.
+func TestParsePostContainerHelpIsVerbatim(t *testing.T) {
+	for _, tok := range []string{"-h", "--help"} {
+		got, err := parse([]string{"c", tok})
+		if err != nil {
+			t.Fatalf("parse([c %q]) err = %v, want nil (verbatim passthrough)", tok, err)
+		}
+		if got.Container != "c" {
+			t.Errorf("Container = %q, want c", got.Container)
+		}
+		if !reflect.DeepEqual(got.RemoteArgv, []string{tok}) {
+			t.Errorf("RemoteArgv = %v, want [%q] verbatim", got.RemoteArgv, tok)
+		}
+	}
+}
+
+// TS-05-04: a bare symlink (no args) is the missing-container usage error — NOT a help request.
+func TestParseBareIsUsageNotHelp(t *testing.T) {
+	_, err := parse([]string{})
+	if err == nil {
+		t.Fatal("parse([]) err = nil, want a missing-container usage error")
+	}
+	if errors.Is(err, errHelp) {
+		t.Errorf("parse([]) returned errHelp — a bare symlink is NOT a help request")
+	}
+}
+
+// TS-05-02: cexec.Run with a leading --help prints Usage() to Out (stdout) and returns 0.
+func TestRunLeadingHelpPrintsUsage(t *testing.T) {
+	for _, tok := range []string{"-h", "--help"} {
+		var out, errb bytes.Buffer
+		d := Deps{Out: &out, Err: &errb}
+		if code := Run(d, []string{tok}); code != 0 {
+			t.Errorf("Run([%q]) = %d, want 0", tok, code)
+		}
+		if out.String() != Usage()+"\n" {
+			t.Errorf("Run([%q]) Out = %q, want Usage()+newline", tok, out.String())
+		}
+		if errb.Len() != 0 {
+			t.Errorf("Run([%q]) wrote to stderr %q, want nothing (help is not an error)", tok, errb.String())
+		}
+	}
+
+	// A bare symlink (no args) is a usage error → 255 with a stderr message, not the help path.
+	var out, errb bytes.Buffer
+	d := Deps{Out: &out, Err: &errb}
+	if code := Run(d, []string{}); code != exitSetup {
+		t.Errorf("Run([]) = %d, want %d (missing container, not help)", code, exitSetup)
+	}
+	if out.Len() != 0 {
+		t.Errorf("Run([]) wrote Usage() to stdout for a bare symlink; want the error on stderr only")
+	}
+}
+
+// TS-05-05: Usage() is the single shared source — the cexec cobra command's Long renders the same
+// text the leading-help path prints. (The constructor lives in cmd/worker; here we assert Usage()
+// is non-empty and self-consistent so both consumers derive from it.)
+func TestUsageIsSingleSource(t *testing.T) {
+	if strings.TrimSpace(Usage()) == "" {
+		t.Fatal("Usage() is empty")
+	}
+	if Usage() != usageText {
+		t.Error("Usage() must return the single usageText source verbatim")
 	}
 }
 

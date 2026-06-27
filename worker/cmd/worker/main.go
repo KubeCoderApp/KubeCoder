@@ -1,17 +1,19 @@
-// Command worker is the in-pod KubeCoder worker entrypoint: it loads the per-env input,
-// kicks off setup in the background, serves the control API on the private control port
-// (surface ③) plus the unauthenticated localhost sub-path (127.0.0.1:44556), and holds the
-// pod open until SIGTERM/SIGINT.
+// Command worker is the in-pod KubeCoder worker entrypoint and its connect/exec CLIs, built on a
+// cobra command tree (newRootCmd, cli.go). `serve` runs the env server: it loads the per-env
+// input, kicks off setup in the background, serves the control API on the private control port
+// (surface ③) plus the unauthenticated localhost sub-path (127.0.0.1:44556) plus the loopback MCP
+// server, and holds the pod open until SIGTERM/SIGINT.
 //
-// It also offers four CLI modes: a `reconnect` / `start-session` subcommand (argv[1]) runs the
-// matching sessioncli mode and exits its code; an `attach <name>` subcommand attaches the current
-// process to the exactly-named live tmux session (waiting for it to appear, never creating it —
-// the non-interactive entrypoint the VS Code session-restore extension's terminals run) and exits
-// its code; a `cexec <container> <cmd…>` subcommand execs into a sibling container in the same pod
-// (the cexec package) and exits the remote code; no/unknown subcommand runs the serve path. The
-// cexec mode is ALSO reached via the slice-017 `cexec` symlink (when basename(argv[0]) is
-// `cexec`), with the container as the first arg after argv[0]. These subcommands are the
-// operator-/extension-invocable connect/exec entrypoints; the worker itself writes no tasks file.
+// The non-serve commands are short-lived foreground CLIs that exit their own code: the `session`
+// category (`create` starts a fresh session, `reconnect` — and bare `worker session` — opens the
+// interactive picker, `attach <name>` non-interactively attaches the exactly-named live tmux
+// session the VS Code session-restore extension's terminals reopen, never creating it); the `env`
+// category (a memberless parent today; later slices add `env sync`/`env rename`); and `cexec
+// <container> <cmd…>`, which execs into a sibling container in the same pod (the cexec package) and
+// exits the remote code. cexec is ALSO reached via the slice-017 `cexec` symlink (when
+// basename(argv[0]) is `cexec`), with the container as the first arg after argv[0] — a pre-cobra
+// short-circuit (isCexecSymlink). Bare `worker` prints help and exits 0; it never serves. The
+// worker itself writes no tasks file.
 package main
 
 import (
@@ -22,12 +24,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/capability"
-	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
@@ -36,7 +36,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/server"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
-	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/setup"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
 	"github.com/pvginkel/KubeCoder/worker/internal/status"
@@ -46,64 +45,30 @@ import (
 // ample for the sub-second registry persist plus draining in-flight requests.
 const shutdownTimeout = 10 * time.Second
 
-// mode is the worker's invocation mode, classified from argv by dispatch.
-type mode int
-
-const (
-	modeServe mode = iota
-	modeReconnect
-	modeStartSession
-	modeAttach
-	modeCExec
-)
-
-// dispatch classifies argv into a mode and, for the arg-bearing modes (cexec / attach), the exact
-// post-classification args. The symlink form (basename of argv[0] is `cexec`) is checked FIRST: it
-// dispatches to cexec mode with the container as the first arg after argv[0] (args[1:]). Otherwise
-// the `reconnect` / `start-session` / `attach` / `cexec` subcommands (keyed on args[1]) are the
-// connect/exec-CLI modes — the `worker cexec …` and `worker attach …` forms' args start after the
-// subcommand token (args[2:]); anything else (no subcommand or an unknown one) is the serve path.
-// Pure (including the arg offset) so it is unit-tested directly; main() acts on its result.
-func dispatch(args []string) (mode, []string) {
-	if len(args) > 0 && filepath.Base(args[0]) == "cexec" {
-		return modeCExec, args[1:]
-	}
-	if len(args) < 2 {
-		return modeServe, nil
-	}
-	switch args[1] {
-	case "reconnect":
-		return modeReconnect, nil
-	case "start-session":
-		return modeStartSession, nil
-	case "attach":
-		return modeAttach, args[2:]
-	case "cexec":
-		return modeCExec, args[2:]
-	default:
-		return modeServe, nil
-	}
-}
-
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 
-	m, cargs := dispatch(os.Args)
-	switch m {
-	case modeReconnect:
-		os.Exit(sessioncli.Reconnect(sessioncli.NewDeps()))
-	case modeStartSession:
-		os.Exit(sessioncli.StartSession(sessioncli.NewDeps()))
-	case modeAttach:
-		os.Exit(sessioncli.Attach(sessioncli.NewAttachDeps(), cargs))
-	case modeCExec:
-		os.Exit(cexec.Run(cexec.NewDeps(), cargs))
-	default:
-		if err := run(); err != nil {
-			slog.Error("worker failed", "error", err)
-			os.Exit(1)
-		}
+	// cexec symlink short-circuit (WK-07): checked BEFORE building/executing cobra, because the
+	// symlink argv carries the container as the first arg after argv[0] with no command token, so
+	// cobra would misresolve it. The post-argv[0] args (args[1:]) flow verbatim to cexec.Run.
+	if len(os.Args) > 0 && isCexecSymlink(os.Args[0]) {
+		exit(cexecRun(cexecDeps(), os.Args[1:]))
+		return
 	}
+
+	// Build + execute the cobra tree. Every ACTION command os.Exits its own code from inside RunE
+	// (via the exit seam), so control returns here for ONLY two cobra-handled paths:
+	//   - a non-nil error → a cobra usage/resolution error (unknown command, bad flag, an Args
+	//     validator failure); cobra has already printed the error + usage to stderr → exit 2.
+	//   - a nil error → cobra rendered help (bare worker, the `help` command, any `--help`/`-h`,
+	//     or a memberless category parent) → exit 0.
+	// serve→1 and the command-specific 3/125/255/remote codes are surfaced from RunE before control
+	// ever reaches here, so they can never collapse into this generic usage path.
+	if err := newRootCmd().Execute(); err != nil {
+		exit(2)
+		return
+	}
+	exit(0)
 }
 
 func run() error {

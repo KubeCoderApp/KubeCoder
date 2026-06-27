@@ -8,8 +8,8 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 
 - [startup-and-lifecycle.md](startup-and-lifecycle.md) — what the worker does on boot, the background
   goroutines, the three listeners, and the SIGTERM graceful-shutdown order (no preStop).
-- [binary-modes.md](binary-modes.md) — the argv dispatcher and the five invocation modes (serve /
-  reconnect / start-session / attach / cexec), the cexec symlink form, packaging, and no-tasks-file.
+- [binary-modes.md](binary-modes.md) — the cobra command tree (serve / session create·reconnect·attach /
+  env / cexec), the help model + exit-code convention, the cexec symlink form, packaging, and no-tasks-file.
 - [config-input.md](config-input.md) — the declarative input contract: the strict `env.json` decode +
   the pod-env overlay; the worker fetches nothing.
 - [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join cwd rule at both
@@ -53,9 +53,9 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
   hook markers, naming, the manager primitives, and exact-match tmux targeting.
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
   SIGTERM flip and the reaper's in-lock re-check.
-- [sessions/connect-cli.md](sessions/connect-cli.md) — the reconnect/start-session TUI (Bubble Tea),
-  cwd scoping, and relative-cwd display.
-- [sessions/attach.md](sessions/attach.md) — the non-interactive `worker attach <name>` mode the
+- [sessions/connect-cli.md](sessions/connect-cli.md) — the `session reconnect`/`session create` TUI
+  (Bubble Tea), cwd scoping, and relative-cwd display.
+- [sessions/attach.md](sessions/attach.md) — the non-interactive `worker session attach <name>` mode the
   extension runs (poll-then-attach, never creates).
 
 ## Capabilities (`capabilities/`)

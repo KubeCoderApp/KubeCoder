@@ -1,45 +1,82 @@
 # Binary modes
 
-The worker is a single binary with several invocation modes. `dispatch` (`cmd/worker/main.go`)
-classifies `os.Args` into a mode; `main` acts on the result. Every non-serve mode is a short-lived
-**foreground CLI** process that exits its own code — none is part of the worker server's lifecycle,
-and none adds a worker→controller surface (they dial the localhost sub-path or the Kubernetes API
-server, never the controller; D002).
+The worker is a single binary with a **cobra** command tree built by `newRootCmd` (`cmd/worker/cli.go`);
+`main` (`cmd/worker/main.go`) executes it and maps the result to a process exit code. Bare `worker`
+prints help — it does **not** serve. Every non-serve command is a short-lived **foreground CLI**
+process that exits its own code: none is part of the worker server's lifecycle, and none adds a
+worker→controller surface (they dial the localhost sub-path or the Kubernetes API server, never the
+controller; D002).
 
-## The modes
+## The command taxonomy
 
-| Invocation | Mode | What it does |
-| --- | --- | --- |
-| (no/unknown subcommand) | serve | the worker server (see [startup-and-lifecycle.md](startup-and-lifecycle.md)) |
-| `worker reconnect` | reconnect | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
-| `worker start-session` | start-session | start a fresh session and attach ([sessions/connect-cli.md](sessions/connect-cli.md)) |
-| `worker attach <name>` | attach | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
-| `worker cexec <container> <cmd…>` | cexec | exec into a sibling container ([cexec.md](cexec.md)) |
+Commands follow a simple rule: an action verb that takes arguments or composes lives under a
+**category**; a small, vetted set of verbs sits at the top level. The tree:
 
-`dispatch` is pure (including the post-classification arg offset) so it is unit-tested directly. The
-arg-bearing modes (`attach`, `cexec`) take their args after the subcommand token; the symlink form
-below takes them after `argv[0]`.
+| Command | What it does |
+| --- | --- |
+| `worker serve` | the worker server (see [startup-and-lifecycle.md](startup-and-lifecycle.md)) |
+| `worker session reconnect` (and bare `worker session`) | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `worker session create` | start a fresh session and attach ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `worker session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
+| `worker env` | per-env operations — a memberless category parent today; later slices add `env sync` / `env rename` |
+| `worker cexec <container> <cmd…>` | exec into a sibling container ([cexec.md](cexec.md)) |
+| `worker help` / `worker <cmd> --help` | cobra's built-in help |
+
+`serve` and `cexec` are the two vetted top-level verbs; `session` and `env` are categories. New
+per-env or per-session verbs are added as one-row registrations under their category, not as fresh
+top-level names.
+
+## Help model
+
+- Bare `worker`, `worker help`, `worker --help`, and `worker -h` print the help page (the full
+  top-level command listing) to **stdout** and exit **0**. Bare `worker` never serves.
+- `worker <command> --help` prints that command's usage to stdout and exits 0 — including
+  `worker session --help` (which lists `create`/`reconnect`/`attach`) and the bare-category
+  `worker env`.
+- An unrecognised command (`worker bogus`, or a stray `worker session bogus`) prints an error to
+  **stderr** and exits with the usage code **2** — it never silently starts the service.
+
+## Exit-code convention
+
+A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every exit:
+
+- **0** — success, including bare `worker` and any help render.
+- **2** — a usage error: an unknown command, a bad flag, or an `Args`-validator failure. These are
+  the only paths that reach `main` through cobra's `Execute()` error.
+- **1** — a generic runtime failure. A `serve` runtime failure stays at **1** (it is surfaced
+  directly from the command's `RunE`, never collapsed into the usage path).
+- The connect/exec commands surface their **own** integer codes directly from `RunE`:
+  `session attach` → 3 (never live) / 2 (wrong positional count) / 1 (attach failure);
+  `cexec` → 125 (transport) / 255 (setup or usage) / the remote exit code verbatim.
+
+Because each action command exits its own code from inside `RunE`, only cobra's usage/resolution
+errors reach `main`'s exit-2 path, and only a help render reaches its exit-0 path — a serve failure
+or a command-specific code can never collapse into the generic usage code.
 
 ## The cexec symlink form
 
-`cexec` is also reached without the `worker` prefix: `dispatch` checks `filepath.Base(argv[0])`
-**first**, so when the binary is invoked through a `cexec` symlink (on the dev container's PATH) the
-container is the first arg after `argv[0]`. This is how the operator runs `cexec esp-idf idf.py
-build` ergonomically; the `worker cexec …` subcommand form is the same code.
+`cexec` is also reached without the `worker` prefix: `main` checks `filepath.Base(os.Args[0])`
+(`isCexecSymlink`) **before** building or executing cobra, so when the binary is invoked through a
+`cexec` symlink (on the dev container's PATH) the container is the first arg after `argv[0]`
+(`os.Args[1:]`, passed verbatim to `cexec.Run`). This is how the operator runs `cexec esp-idf idf.py
+build` ergonomically; the `worker cexec …` subcommand form is the same code. The `cexec` command
+sets `DisableFlagParsing`, so pflag never reinterprets the post-container argv — `internal/cexec`'s
+grammar remains the sole parser (see [cexec.md](cexec.md)).
 
 ## Packaging
 
 The worker ships as a **single static Go binary** (`CGO_ENABLED=0`, D068) — there is no `/opt/kc`
 bundle or interpreter to distribute. The controller copies it into the env pod's shared volume at
-`/opt/kubecoder-worker/worker`; the embedded VS Code extension materialises beside it at
-`/opt/kubecoder-worker/extension.vsix` (see [vscode-extension.md](vscode-extension.md)). The dev
-container *image* it runs inside is built separately (in the DockerImages repo); the worker only
-relies on `git`, `tmux`, `jq`, and the VS Code `code` CLI being present.
+`/opt/kubecoder-worker/worker`; the image ENTRYPOINT invokes `serve` explicitly. The embedded VS
+Code extension materialises beside the binary at `/opt/kubecoder-worker/extension.vsix` (see
+[vscode-extension.md](vscode-extension.md)). The dev container *image* it runs inside is built
+separately (in the DockerImages repo); the worker only relies on `git`, `tmux`, `jq`, and the VS
+Code `code` CLI being present.
 
 ## No VS Code tasks
 
 The worker delivers **no** VS Code `tasks.json` into operator trees (D073). VS Code ignores
 user/global tasks over a Remote connection, and injecting `.vscode/tasks.json` into an operator's
-`/work/<repo>` checkout risks churn and accidental commits. The connect/attach entrypoints above are
+`/work/<repo>` checkout risks churn and accidental commits. The connect/attach commands above are
 the operator- and extension-invocable surface instead; session reopening is done by the installed
 extension (see [vscode-extension.md](vscode-extension.md)), not a tasks file.

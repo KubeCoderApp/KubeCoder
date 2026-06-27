@@ -1,6 +1,37 @@
 package cexec
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// usageText is the SINGLE source for cexec's usage/help string. It is rendered by both the cobra
+// `cexec` command's Long/usage (so `worker help cexec` and the leading-help short-circuit print the
+// same text) and the Q2 leading-`-h`/`--help` path in Run. Keep it the only place this text lives.
+const usageText = `cexec execs into a sibling tool container in the same env pod, ssh-style.
+
+Usage:
+  cexec [-t|-T] <container> [-s | <command> [args…]]
+  worker cexec [-t|-T] <container> [-s | <command> [args…]]
+
+Flags:
+  -t  force a PTY on (interactive TUIs); the local terminal goes raw and is restored on exit.
+  -T  force a PTY off.
+  -s  read the script body from stdin (mutually exclusive with a command).
+  --  terminate cexec's flags so a remote command may start with a dash.
+
+Everything after the container is passed to the remote login shell (bash -lc) VERBATIM. The cwd is
+mirrored; only a curated env allowlist (TERM, COLORTERM, LANG, LC_*) crosses into the tool image.`
+
+// Usage returns cexec's usage/help text — the single shared source for the cobra command's
+// Long/usage and the leading-help short-circuit (Q2).
+func Usage() string { return usageText }
+
+// errHelp is the distinguished sentinel parse returns for a LEADING `-h`/`--help` at the container
+// position (no container yet — a help request). Run maps it to printing Usage() to stdout and
+// returning 0. A `-h`/`--help` AFTER the container is a normal remote-command token and is never
+// recognised here (WK-08).
+var errHelp = errors.New("cexec: help requested")
 
 // Invocation is the parsed, validated result of the cexec CLI grammar (the pure output of
 // parse). A usage error is returned as a separate error from parse, never encoded here.
@@ -40,6 +71,12 @@ func parse(argv []string) (Invocation, error) {
 	// (it is a DNS label), so the first NON-dash token is the container.
 	for ; i < len(argv); i++ {
 		tok := argv[i]
+		// Q2: a LEADING `-h`/`--help` (no container yet) is a help request — recognised here, before
+		// applyFlag, so it never reaches the unknown-flag path. A `-h`/`--help` AFTER the container is
+		// a normal remote-command token (phase 2 / RemoteArgv), never a help request (WK-08).
+		if tok == "-h" || tok == "--help" {
+			return Invocation{}, errHelp
+		}
 		if tok == "--" {
 			return Invocation{}, fmt.Errorf("missing container: a container name is required before `--`")
 		}

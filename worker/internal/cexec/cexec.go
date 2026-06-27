@@ -3,8 +3,8 @@
 // tools/remotecommand against the pod `exec` subresource (D079). It is the worker's first
 // Kubernetes client and its first local-terminal raw-mode handling.
 //
-// cexec is a short-lived foreground CLI mode of the worker binary (like sessioncli's
-// reconnect/start-session), never part of the worker server's lifecycle. It discovers everything
+// cexec is a short-lived foreground CLI command of the worker binary (like sessioncli's
+// `session` subcommands), never part of the worker server's lifecycle. It discovers everything
 // it needs at runtime — the own pod from the downward-API `POD_NAME` env var, the namespace from
 // the SA mount, the API server + token + CA from rest.InClusterConfig() — and dials the API
 // SERVER only, never the controller (BND-01/D002).
@@ -21,6 +21,7 @@ package cexec
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -114,6 +115,12 @@ type Deps struct {
 func Run(d Deps, argv []string) int {
 	inv, err := parse(argv)
 	if err != nil {
+		// Q2: a LEADING -h/--help prints cexec's own usage to stdout and exits 0 — a help request,
+		// not a setup error. Every other parse error is a usage error mapped to 255.
+		if errors.Is(err, errHelp) {
+			fmt.Fprintln(d.Out, Usage())
+			return 0
+		}
 		fmt.Fprintln(d.Err, "cexec:", err)
 		return exitSetup
 	}

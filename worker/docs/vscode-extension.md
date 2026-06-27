@@ -26,7 +26,7 @@ stable on-disk path so `code tunnel --install-extension` can load it:
 ## Reopening sessions
 
 The extension reopens one terminal per live session by running the worker's non-interactive
-`worker attach <name>` mode (see [sessions/attach.md](sessions/attach.md)); it reopens panels, it does
+`worker session attach <name>` mode (see [sessions/attach.md](sessions/attach.md)); it reopens panels, it does
 not recreate sessions (the worker's restore-all does that). Installing a programmatic extension into
 KubeCoder-owned server infrastructure is consistent with the no-tasks-file rule (D073), not a reversal
 of it — it touches no operator tree.

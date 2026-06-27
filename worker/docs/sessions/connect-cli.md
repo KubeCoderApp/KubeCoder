@@ -1,9 +1,10 @@
 # The connect CLI
 
-Two worker-binary modes give the operator an in-terminal way to reach sessions: `worker reconnect`
-(an interactive picker) and `worker start-session` (start-and-attach). Both are short-lived foreground
-HTTP clients of the localhost sub-path that then `exec tmux attach` — they add no worker→controller
-surface (D002). `internal/sessioncli` holds the decision logic.
+Two worker-binary `session` subcommands give the operator an in-terminal way to reach sessions:
+`worker session reconnect` (an interactive picker, also the bare `worker session` default) and
+`worker session create` (start-and-attach). Both are short-lived foreground HTTP clients of the
+localhost sub-path that then `exec tmux attach` — they add no worker→controller surface (D002).
+`internal/sessioncli` holds the decision logic.
 
 ## The interactive picker
 
