@@ -337,6 +337,13 @@ class K8sClient:
     def delete_pod(self, name: str) -> None:
         self._delete(self.core_v1.delete_namespaced_pod, name)
 
+    def force_delete_pod(self, name: str) -> None:
+        """Force-delete the pod: an immediate, zero-grace deletion (slice 051, CT-01) for the Kill
+        escape hatch — a pod ignoring graceful termination is removed at once. Routes through the
+        same 404-tolerant, timed delete seam as ``delete_pod`` (graceful deletion is unchanged for
+        stop/teardown); the only difference is the zero ``grace_period_seconds``."""
+        self._delete(self.core_v1.delete_namespaced_pod, name, grace_period_seconds=0)
+
     def delete_service(self, name: str) -> None:
         self._delete(self.core_v1.delete_namespaced_service, name)
 
@@ -380,11 +387,11 @@ class K8sClient:
             else:
                 raise
 
-    def _delete(self, delete_fn: Any, name: str) -> None:
+    def _delete(self, delete_fn: Any, name: str, **opts: Any) -> None:
         from kubernetes.client.rest import ApiException
 
         try:
-            delete_fn(name, self.namespace, **self._timeout())
+            delete_fn(name, self.namespace, **opts, **self._timeout())
         except ApiException as exc:
             if exc.status != 404:  # already gone is success
                 raise

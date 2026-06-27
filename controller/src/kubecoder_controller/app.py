@@ -135,6 +135,12 @@ def create_app(context: ControllerContext) -> FastAPI:
         response.status_code = 200 if env.status == EnvStatus.stopped else 202
         return env
 
+    @app.post("/environments/{env_id}/kill", response_model=Environment, dependencies=auth)
+    async def kill_environment(env_id: str, response: Response) -> Environment:
+        env = await anyio.to_thread.run_sync(context.env_service.kill, env_id)
+        response.status_code = 200 if env.status == EnvStatus.stopped else 202
+        return env
+
     @app.post("/environments/{env_id}/start", response_model=Environment, dependencies=auth)
     async def start_environment(env_id: str, response: Response) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.start, env_id)

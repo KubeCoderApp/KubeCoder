@@ -244,6 +244,10 @@ class FakeCoreV1:
         self.pods_named: dict[str, Any] = {}
         self.service_accounts: dict[str, Any] = {}
         self.deleted: list[tuple[str, str]] = []  # (kind, name)
+        # Per pod-delete, the kwargs delete_namespaced_pod received — so a test can assert at the
+        # seam that kill passes a zero-grace deletion option (grace_period_seconds=0) where stop
+        # passes none (slice 051, CT-06). Keyed by pod name → the last delete's kwargs.
+        self.pod_delete_kwargs: dict[str, dict[str, Any]] = {}
         # Opt-in lingering-delete mode (default 0 = today's instant delete, every existing test
         # untouched). When > 0, delete_namespaced_pod leaves the same-named pod present + marks
         # it Terminating; it survives this many read polls, during which create_namespaced_pod
@@ -373,6 +377,7 @@ class FakeCoreV1:
 
     def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("pod", name))
+        self.pod_delete_kwargs[name] = _kw
         if self._linger_delete_polls > 0 and name in self.pods_named:
             # Model the grace period: the pod lingers (still present, Terminating) and only
             # clears after this many read polls — until then a recreate hits the 409.

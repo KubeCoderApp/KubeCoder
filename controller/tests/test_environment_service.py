@@ -370,6 +370,80 @@ def test_stop_unknown_env_is_404(tmp_path: Path) -> None:
     assert exc.value.problem.status == 404
 
 
+# --- kill (slice 051) ------------------------------------------------------------------
+
+
+def test_kill_force_deletes_pod_where_stop_is_graceful(tmp_path: Path) -> None:
+    # CT-01/CT-06: at the k8s seam, kill passes a zero-grace deletion option
+    # (grace_period_seconds=0) where stop passes none — the forced deletion is the sole
+    # behavioural difference from stop.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    _running(h, env.env_id)
+
+    h.service.kill(env.env_id)
+    assert h.core.pod_delete_kwargs[env.env_id].get("grace_period_seconds") == 0
+
+    other = h.service.create(REPO)
+    _running(h, other.env_id)
+    h.service.stop(other.env_id)
+    assert "grace_period_seconds" not in h.core.pod_delete_kwargs[other.env_id]
+
+
+def test_kill_sets_op_stop_and_derives_stopped_once_pod_gone(tmp_path: Path) -> None:
+    # CT-02: kill records op=stop so a killed env (pod gone, no cache entry) derives stopped — it
+    # converges to stopped, whatever transitional state it was in, and is not re-created.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)  # no pod in cache
+
+    result = h.service.kill(env.env_id)
+
+    assert h.meta.read(env.env_id).op == EnvOp.stop
+    assert ("pod", env.env_id) in h.core.deleted
+    assert result.status == EnvStatus.stopped
+
+
+def test_kill_is_idempotent_200_when_pod_less(tmp_path: Path) -> None:
+    # CT-03: kill on an already-stopped (pod-less) env is a no-op success deriving stopped → 200.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    h.meta.set_op(env.env_id, EnvOp.stop)  # no pod in cache → stopped
+
+    result = h.service.kill(env.env_id)
+    assert result.status == EnvStatus.stopped
+
+
+def test_kill_with_pod_present_derives_transitional(tmp_path: Path) -> None:
+    # CT-04: when a pod is force-deleted the env reads in its transitional state (op=stop + pod
+    # still in cache until the watch fires → stopping), so the route answers 202.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    _running(h, env.env_id)  # pod present in cache
+
+    result = h.service.kill(env.env_id)
+    assert result.status == EnvStatus.stopping
+
+
+def test_kill_refused_409_while_deleting(tmp_path: Path) -> None:
+    # CT-04: a kill must not fight a teardown — mirror stop's delete guard (op=delete → 409).
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    h.meta.set_op(env.env_id, EnvOp.delete)
+
+    with pytest.raises(ProblemException) as exc:
+        h.service.kill(env.env_id)
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "conflict"
+
+
+def test_kill_unknown_env_is_404(tmp_path: Path) -> None:
+    # CT-04: an unknown env → 404.
+    h = _harness(tmp_path)
+    with pytest.raises(ProblemException) as exc:
+        h.service.kill("nope-000000")
+    assert exc.value.problem.status == 404
+
+
 def test_start_rotates_token_and_recreates_pod(tmp_path: Path) -> None:
     h = _harness(tmp_path)
     env = h.service.create(REPO)

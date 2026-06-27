@@ -504,6 +504,10 @@ class _CapturingCore:
         self.kwargs["create_namespaced_service"] = kwargs
         return body
 
+    def delete_namespaced_pod(self, name: str, _ns: str, **kwargs: Any) -> Any:
+        self.kwargs["delete_namespaced_pod"] = kwargs
+        return SimpleNamespace()
+
 
 def test_imperative_read_carries_request_timeout() -> None:
     # CT-05 (TS-04-01): a representative READ (list_pods → list_namespaced_pod) passes the chosen
@@ -544,6 +548,26 @@ def test_single_seam_times_both_read_and_write_paths() -> None:
         core.kwargs["create_namespaced_service"]["_request_timeout"]
         == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
     )
+
+
+def test_force_delete_pod_passes_zero_grace_and_timeout() -> None:
+    # slice 051 (CT-01/CT-06): force_delete_pod issues a zero-grace deletion AND carries the
+    # single-seam request timeout — the forced path keeps the same deadline guarantee as the
+    # graceful one, differing only by grace_period_seconds=0.
+    core = _CapturingCore()
+    K8sClient("ns", core, None).force_delete_pod("env-pod")
+    kwargs = core.kwargs["delete_namespaced_pod"]
+    assert kwargs["grace_period_seconds"] == 0
+    assert kwargs["_request_timeout"] == IMPERATIVE_REQUEST_TIMEOUT_SECONDS
+
+
+def test_delete_pod_passes_no_grace_option() -> None:
+    # slice 051 (CT-06): the graceful delete_pod stays unchanged for stop/teardown — it passes no
+    # grace_period_seconds, so the forced deletion is the sole difference. (delete_pod's timed-seam
+    # invariant is proven by the whole-surface sweep + single-seam test.)
+    core = _CapturingCore()
+    K8sClient("ns", core, None).delete_pod("env-pod")
+    assert "grace_period_seconds" not in core.kwargs["delete_namespaced_pod"]
 
 
 # --- whole-surface seam guard (#85; CT-07 invariant) -----------------------------------
@@ -678,7 +702,11 @@ def test_every_imperative_method_carries_request_timeout() -> None:
     #     timed).
     client.create_pod({"metadata": {"name": "pod-x"}})
 
-    # --- the seven delete_* (404-tolerant; here the objects mostly exist from the writes above).
+    # --- the delete_* (404-tolerant; here the objects mostly exist from the writes above).
+    #     force_delete_pod (slice 051) shares delete_namespaced_pod with delete_pod, so it must
+    #     carry the seam timeout too — drive it so a dropped **self._timeout() on the forced path
+    #     trips this sweep.
+    client.force_delete_pod("pod-x")
     client.delete_pod("pod-x")
     client.delete_service(SVC_NEW["metadata"]["name"])
     client.delete_secret("sec-x")

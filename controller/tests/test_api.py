@@ -247,6 +247,66 @@ def test_stop_already_stopped_returns_200(
     assert resp.json()["status"] == "stopped"
 
 
+def test_kill_environment_force_deletes_and_returns_202(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 051 (CT-04): a pod present → 202 (transitional stopping), force-deleted at the seam
+    # (grace_period_seconds=0).
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, context = _client_ctx(config, settings, metadata_store)
+    context.cache.set_pod(
+        "pvginkel-da-abc", LivePod(phase="Running", ready=True, node_name="srvk8s4")
+    )
+    resp = client.post("/environments/pvginkel-da-abc/kill", headers=AUTH)
+    assert resp.status_code == 202
+    assert resp.json()["status"] == "stopping"
+    assert ("pod", "pvginkel-da-abc") in context.k8s.core_v1.deleted
+    assert context.k8s.core_v1.pod_delete_kwargs["pvginkel-da-abc"]["grace_period_seconds"] == 0
+
+
+def test_kill_already_stopped_returns_200(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 051 (CT-03): a pod-less env → idempotent 200 no-op (stopped).
+    write_env(
+        metadata_store,
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        op=EnvOp.stop,
+        manifest=SAMPLE_MANIFEST,
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments/pvginkel-da-abc/kill", headers=AUTH)  # no pod → stopped
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "stopped"
+
+
+def test_kill_while_deleting_returns_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 051 (CT-04): a kill must not fight a teardown — op=delete → 409 conflict.
+    write_env(
+        metadata_store,
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        op=EnvOp.delete,
+        manifest=SAMPLE_MANIFEST,
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)
+    resp = client.post("/environments/pvginkel-da-abc/kill", headers=AUTH)
+    assert resp.status_code == 409
+    assert resp.json()["type"] == "conflict"
+
+
+def test_kill_unknown_returns_404(client: TestClient) -> None:
+    # slice 051 (CT-04): an unknown env → 404 not-found.
+    resp = client.post("/environments/ghost/kill", headers=AUTH)
+    assert resp.status_code == 404
+    assert resp.json()["type"] == "not-found"
+
+
 def test_start_environment_returns_202(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

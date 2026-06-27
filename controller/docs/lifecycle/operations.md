@@ -14,6 +14,12 @@ the terminal event.
   `op=start`, schedule the same bring-up with a fresh control token. Idempotent (`running` → 200).
 - **stop** — set `op=stop` and delete the pod; the folder, Service, and LB IP are kept. The watch sees
   the pod go and derives `stopped`. Refused while the env is being deleted.
+- **kill** — the force escape hatch: set `op=stop` and **force-delete** the pod (immediate, zero
+  grace) regardless of the env's current state, so a pod wedged in a transitional state
+  (`stopping`/`starting`/`provisioning`) that a graceful stop can't clear is removed and the env
+  converges to `stopped`. Differs from stop only in the forced deletion — only the pod is touched
+  (folder, Service, LB IP, Secret, ConfigMap kept); idempotent (pod-less → 200), refused while the
+  env is being deleted (slice 051, D111).
 - **reset** — permitted **only** on a `stopped` env (every other status, including `error` and
   `running`, is refused 409). It re-checks admission, clears the error, reuses `op=start`, and
   schedules the bring-up with `reset=True` so it wipes `work/` first (slice 030). `metadata.json`, the

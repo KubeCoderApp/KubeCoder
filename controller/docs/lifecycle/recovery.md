@@ -20,6 +20,11 @@ operator to **Retry** — it deliberately does **not** auto-re-drive the bring-u
 re-runs the existing bring-up, which the idempotent-apply fixes make safe to repeat (see
 [imperative-client.md](../kubernetes/imperative-client.md)). One env's failure never aborts the pass.
 
+A stuck **stop** (a pod ignoring graceful termination, leaving the env in `stopping`) is out of this
+pass's scope — it acts only on bring-up ops (`create`/`start`). The operator clears such an env with
+the force-**kill** action (a zero-grace pod deletion; see [operations.md](operations.md)) rather than
+any automatic re-drive (slice 051, D111).
+
 ## When it runs
 
 `RecoveryLoop` is a periodic daemon thread (the same shape as the watch watchdog: a stop Event, an

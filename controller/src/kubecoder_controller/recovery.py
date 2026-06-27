@@ -39,7 +39,10 @@ GRACE = 300.0
 # ``POD_DELETE_WAIT_SECONDS`` — deliberately not controller-config fields.
 TICK = 60.0
 
-# The recovered-env operations the pass acts on (a pending bring-up); stop/delete never stick.
+# The recovered-env operations the pass acts on (a pending bring-up). A stop CAN stick (a pod
+# wedged Terminating leaves the env in stopping); that is cleared by the operator-triggered Kill
+# escape hatch (slice 051), not by this automatic pass — auto-recovery of a stuck stop is out of
+# scope, so the pass deliberately acts only on bring-up ops.
 _BRINGUP_OPS = {EnvOp.create, EnvOp.start}
 
 

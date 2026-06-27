@@ -125,6 +125,25 @@ class EnvironmentService:
         self._events.reconcile(env_id)
         return self._require_env(env_id)
 
+    # --- kill --------------------------------------------------------------------------
+
+    def kill(self, env_id: str) -> Environment:
+        """Force-tear the pod down (immediate, zero-grace) — the recovery escape hatch for an env
+        wedged in a transitional state (slice 051). Mirrors ``stop`` exactly except the pod is
+        force-deleted: it sets ``op=stop`` so the env converges to ``stopped`` (no new op), touches
+        only the pod (folder/Service/IP/Secret/ConfigMap untouched), and never clears the error
+        flag. Idempotent: pod-less → ``200``. The route answers ``200`` if it was already stopped,
+        else ``202``."""
+        meta = self._meta.read(env_id)
+        if meta is None:
+            raise self._not_found(env_id)
+        if meta.op == EnvOp.delete:
+            raise self._conflict(env_id, "environment is being deleted")
+        self._meta.set_op(env_id, EnvOp.stop)
+        self._k8s.force_delete_pod(naming.pod_name(env_id))
+        self._events.reconcile(env_id)
+        return self._require_env(env_id)
+
     # --- start -------------------------------------------------------------------------
 
     def start(self, env_id: str) -> Environment:
