@@ -93,6 +93,19 @@ def test_callback_from_unauthorised_chat_ignored(controller) -> None:
     drive(controller, body)
 
 
+def test_action_bar_label_from_unauthorised_chat_ignored(controller) -> None:
+    # The action-bar labels arrive as plain text; the group -1 auth gate is content-agnostic,
+    # so a label from a non-allow-listed chat must be dropped before any handler runs — no
+    # controller call, no outbound send (BT-02 must not open a back door past the gate).
+    async def body(d) -> None:
+        await d.message("Envs", chat_id=OTHER_CHAT_ID)
+        await d.message("Create", chat_id=OTHER_CHAT_ID)
+        assert d.rec.sends == []
+        assert controller.calls == []
+
+    drive(controller, body)
+
+
 # --- AC1: menu UX -----------------------------------------------------------------------
 
 

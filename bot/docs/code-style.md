@@ -38,10 +38,10 @@ configured once at the workspace root (`/work/KubeCoder/pyproject.toml`) and app
   let it escape. A non-problem error body is synthesised into a `Problem` so rendering never
   crashes.
 - A blanket `except Exception` is used **only** at the edges where one failure must not
-  sink the whole operation — per-chat broadcast in `events.py`, the cosmetic
-  `setMyCommands` call and the startup reconcile in `context.py`/`app.py`. Each such site
-  carries a `# noqa: BLE001` with a one-line reason; do not add bare `except Exception`
-  elsewhere.
+  sink the whole operation — per-chat broadcast in `events.py`, the cosmetic startup
+  identity-chrome calls (`setMyDescription` / `setMyShortDescription`) and the startup
+  reconcile in `context.py`/`app.py`. Each such site carries a `# noqa: BLE001` with a
+  one-line reason; do not add bare `except Exception` elsewhere.
 - `send_or_edit` swallows Telegram's benign "message is not modified" `BadRequest` and
   re-raises everything else (`messaging.py`).
 
