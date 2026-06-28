@@ -42,10 +42,12 @@ from kubecoder_contracts import (
     ReadyStep,
     ReadyzReport,
     RuntimeState,
+    SessionCwdsResponse,
     SessionEntry,
     SessionListResponse,
     SessionOpResult,
     SessionRegistryStatus,
+    SessionStartRequest,
     SessionState,
     SessionView,
     SetupStatus,
@@ -79,6 +81,8 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     SessionView,
     SessionListResponse,
     SessionOpResult,
+    SessionStartRequest,
+    SessionCwdsResponse,
     AgentNotificationForward,
 )
 
@@ -163,6 +167,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         preamble=WorkerPreamble(facts=["repo is a monorepo", "python 3.13"]),
         packages=["openjdk-8-jdk", "jq"],
         setup=["uv sync", "pnpm install"],
+        repo_dirs=["DesignAssistant", "shared-lib"],
         kube_dev_write=True,
         kube_prd_write=True,
         control_port=44555,
@@ -237,6 +242,13 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         state=SessionState.running,
         session_id="sess-new",
     ),
+    # `cwd` MUST be a non-empty string: a None would serialize to a Go zero leaf the
+    # `_assert_no_zero_values` guard rejects (and `*string,omitempty` would drop on remarshal).
+    # The cwd-absent ⇒ None case lives only in the pytest test (test_contracts.py), never here.
+    "SessionStartRequest": SessionStartRequest(cwd="DesignAssistant/docs"),
+    # A non-empty list of non-empty plain-ASCII /work-relative dir names (no `<`/`>`/`&`): an
+    # empty list would be a zero leaf the guard rejects and break the Go byte-equal remarshal.
+    "SessionCwdsResponse": SessionCwdsResponse(cwds=["DesignAssistant", "DesignAssistant/docs"]),
     # BOTH optional fields (`message`, `sessionName`) MUST be non-zero: each maps to a Go
     # `*string,omitempty`, so a nil (None) would be dropped on the remarshal and break
     # byte-equality (the drift gate). The strings are ALSO plain ASCII with no `<`/`>`/`&`:

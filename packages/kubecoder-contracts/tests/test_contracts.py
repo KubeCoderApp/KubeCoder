@@ -40,10 +40,12 @@ from kubecoder_contracts import (
     RestartDeltaField,
     RuntimeState,
     ServiceSelector,
+    SessionCwdsResponse,
     SessionEntry,
     SessionListResponse,
     SessionOpResult,
     SessionRegistryStatus,
+    SessionStartRequest,
     SessionState,
     SessionView,
     SetupStatus,
@@ -920,6 +922,37 @@ def test_worker_env_config_packages_default_empty() -> None:
     assert cfg.packages == []
 
 
+def test_worker_env_config_repo_dirs_round_trip() -> None:
+    # TS-03-01: an ordered `repoDirs` list round-trips camelCase ↔ snake_case and re-serializes
+    # `by_alias` back to the ordered list (primary-first ordering is a controller concern,
+    # asserted structurally here).
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+            "repoDirs": ["DesignAssistant", "shared-lib"],
+        }
+    )
+    assert cfg.repo_dirs == ["DesignAssistant", "shared-lib"]
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["repoDirs"] == ["DesignAssistant", "shared-lib"]
+
+
+def test_worker_env_config_repo_dirs_default_empty() -> None:
+    # TS-03-02: a WorkerEnvConfig without `repoDirs` defaults to an empty list (matching
+    # packages/setup) and re-serializes `repoDirs` as [].
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+        }
+    )
+    assert cfg.repo_dirs == []
+    assert cfg.model_dump(by_alias=True)["repoDirs"] == []
+
+
 def test_worker_env_config_rejects_unknown_key() -> None:
     # TS-01-04: extra="forbid" is preserved after adding `packages`.
     with pytest.raises(ValidationError):
@@ -1254,6 +1287,42 @@ def test_session_op_result_round_trips_camel_case() -> None:
     assert wire["sessionId"] == "sess-new"
     assert wire["state"] == "running"
     assert SessionOpResult.model_validate(wire) == result
+
+
+def test_session_cwds_response_round_trips() -> None:
+    # TS-01-01: a non-empty ordered list of /work-relative path strings round-trips; the
+    # single-word field's alias equals its name (assert the wire key is `cwds`).
+    resp = SessionCwdsResponse(cwds=["DesignAssistant", "DesignAssistant/docs"])
+    wire = resp.model_dump(by_alias=True)
+    assert wire["cwds"] == ["DesignAssistant", "DesignAssistant/docs"]
+    assert SessionCwdsResponse.model_validate(wire) == resp
+
+
+def test_session_cwds_response_empty_is_valid() -> None:
+    # TS-01-02: an empty candidate list is valid (the empty-set discovery case).
+    resp = SessionCwdsResponse.model_validate({"cwds": []})
+    assert resp.cwds == []
+
+
+def test_session_start_request_round_trips_with_cwd() -> None:
+    # TS-02-01: cwd populated → the wire carries `cwd` and round-trips back equal.
+    req = SessionStartRequest(cwd="DesignAssistant/docs")
+    wire = req.model_dump(by_alias=True)
+    assert wire["cwd"] == "DesignAssistant/docs"
+    assert SessionStartRequest.model_validate(wire) == req
+
+
+def test_session_start_request_cwd_absent_is_none() -> None:
+    # TS-02-02: cwd absent ⇒ None (today's cwd-less behaviour).
+    req = SessionStartRequest.model_validate({})
+    assert req.cwd is None
+
+
+def test_session_start_request_rejects_suppress_emit() -> None:
+    # TS-02-03: extra="forbid" rejects the localhost-local `suppressEmit` key — proving it is
+    # NOT on this contract.
+    with pytest.raises(ValidationError):
+        SessionStartRequest.model_validate({"suppressEmit": True})
 
 
 # --- TS-01: agent.notification event + AgentNotificationData -----------------------------

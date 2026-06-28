@@ -191,6 +191,21 @@
       "title": "RuntimeState",
       "type": "object"
     },
+    "SessionCwdsResponse": {
+      "additionalProperties": false,
+      "description": "The launch-cwd candidate list \u2014 ordered ``/work``-relative path strings (D087).\n\nEach entry is a candidate launch directory in the D087 display form (e.g.\n``DesignAssistant``, ``DesignAssistant/docs``). Returned by the worker's surface-\u2462 +\nlocalhost candidate endpoints and proxied by the controller on surface \u2460.",
+      "properties": {
+        "cwds": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Cwds",
+          "type": "array"
+        }
+      },
+      "title": "SessionCwdsResponse",
+      "type": "object"
+    },
     "SessionEntry": {
       "additionalProperties": false,
       "description": "One persisted registry row (the worker owns the file path + IO).",
@@ -273,6 +288,18 @@
       ],
       "title": "SessionRegistryStatus",
       "type": "string"
+    },
+    "SessionStartRequest": {
+      "additionalProperties": false,
+      "description": "The optional create-op input \u2014 the operator's chosen launch cwd (D104 amends D4).\n\n``cwd`` is a ``/work``-relative or absolute path the worker resolves through its single\nrule (D091) and records as the session's cwd (D081). Absent \u21d2 today's cwd-less behaviour\n(launch in the env's configured cwd). ``cwd`` ONLY \u2014 the worker-local localhost create\nbody's ``suppressEmit`` is localhost-only and is rejected here by ``extra=\"forbid\"``.",
+      "properties": {
+        "cwd": {
+          "title": "Cwd",
+          "type": "string"
+        }
+      },
+      "title": "SessionStartRequest",
+      "type": "object"
     },
     "SessionState": {
       "description": "Live session liveness derived by the worker from registry \u2a1d live tmux (D2).",
@@ -504,6 +531,13 @@
         },
         "preamble": {
           "$ref": "#/$defs/WorkerPreamble"
+        },
+        "repoDirs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Repodirs",
+          "type": "array"
         },
         "setup": {
           "items": {

@@ -65,10 +65,12 @@ from .notifications import AgentNotificationForward, NotificationKind
 from .problem import Problem, ProblemType
 from .session import (
     RuntimeState,
+    SessionCwdsResponse,
     SessionEntry,
     SessionListResponse,
     SessionOpResult,
     SessionRegistryStatus,
+    SessionStartRequest,
     SessionState,
     SessionView,
 )
@@ -156,10 +158,12 @@ __all__ = [
     "ProblemType",
     # session
     "RuntimeState",
+    "SessionCwdsResponse",
     "SessionEntry",
     "SessionListResponse",
     "SessionOpResult",
     "SessionRegistryStatus",
+    "SessionStartRequest",
     "SessionState",
     "SessionView",
     # setup_status

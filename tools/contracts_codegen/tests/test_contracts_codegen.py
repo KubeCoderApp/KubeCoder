@@ -2,7 +2,7 @@
 
 Drives the in-memory builders (`build_schema` / `build_fixtures` / `build_tool_defs`) and
 the `tmp_path` writer seam — no real repo path, no subprocess, no network. Reads
-`kubecoder_contracts` live. Verifies the normalized projection (27 defs incl. ProblemType,
+`kubecoder_contracts` live. Verifies the normalized projection (29 defs incl. ProblemType,
 Problem closed, nullables collapsed, enum/alias slugs verbatim), determinism/idempotence,
 the fully-populated fixtures, the union-escape guard, and the MCP tool-defs artifact.
 """
@@ -33,10 +33,12 @@ EXPECTED_DEFS = {
     "ReadyStep",
     "ReadyzReport",
     "RuntimeState",
+    "SessionCwdsResponse",
     "SessionEntry",
     "SessionListResponse",
     "SessionOpResult",
     "SessionRegistryStatus",
+    "SessionStartRequest",
     "SessionState",
     "SessionView",
     "SetupStatus",
@@ -82,14 +84,15 @@ def _has_null_anyof(node: Any) -> bool:
     return False
 
 
-def test_schema_has_27_defs_including_problem_type() -> None:
-    # TS-04-01: exactly 27 defs, exact key set incl. ProblemType (unreachable transitively),
+def test_schema_has_29_defs_including_problem_type() -> None:
+    # TS-04-01: exactly 29 defs, exact key set incl. ProblemType (unreachable transitively),
     # the AgentNotificationForward + NotificationKind defs (slice 004), the
     # SetupStatus/SetupStep/SetupStepStatus closure reachable from WorkerStatus.setup (slice 005),
-    # and the WorkerClaudeCode def reachable from WorkerEnvConfig.claudeCode (slice 048).
+    # the WorkerClaudeCode def reachable from WorkerEnvConfig.claudeCode (slice 048), and the
+    # SessionCwdsResponse + SessionStartRequest worker-closure shapes (slice 049).
     defs = build_schema()["$defs"]
     assert set(defs) == EXPECTED_DEFS
-    assert len(defs) == 27
+    assert len(defs) == 29
 
 
 def test_problem_type_present_with_all_slugs() -> None:

@@ -120,6 +120,17 @@ type RuntimeState struct {
 	Sessions []SessionEntry `json:"sessions,omitempty"`
 }
 
+// The launch-cwd candidate list — ordered “/work“-relative path strings (D087).
+//
+// Each entry is a candidate launch directory in the D087 display form (e.g.
+// “DesignAssistant“, “DesignAssistant/docs“). Returned by the worker's
+// surface-③ +
+// localhost candidate endpoints and proxied by the controller on surface ①.
+type SessionCwdsResponse struct {
+	// Cwds corresponds to the JSON schema field "cwds".
+	Cwds []string `json:"cwds,omitempty"`
+}
+
 // One persisted registry row (the worker owns the file path + IO).
 type SessionEntry struct {
 	// Cwd corresponds to the JSON schema field "cwd".
@@ -160,6 +171,22 @@ type SessionRegistryStatus string
 
 const SessionRegistryStatusRunning SessionRegistryStatus = "running"
 const SessionRegistryStatusWasRunning SessionRegistryStatus = "was-running"
+
+// The optional create-op input — the operator's chosen launch cwd (D104 amends
+// D4).
+//
+// “cwd“ is a “/work“-relative or absolute path the worker resolves through its
+// single
+// rule (D091) and records as the session's cwd (D081). Absent ⇒ today's cwd-less
+// behaviour
+// (launch in the env's configured cwd). “cwd“ ONLY — the worker-local localhost
+// create
+// body's “suppressEmit“ is localhost-only and is rejected here by
+// “extra="forbid"“.
+type SessionStartRequest struct {
+	// Cwd corresponds to the JSON schema field "cwd".
+	Cwd *string `json:"cwd,omitempty"`
+}
 
 type SessionState string
 
@@ -290,6 +317,9 @@ type WorkerEnvConfig struct {
 
 	// Preamble corresponds to the JSON schema field "preamble".
 	Preamble *WorkerPreamble `json:"preamble,omitempty"`
+
+	// RepoDirs corresponds to the JSON schema field "repoDirs".
+	RepoDirs []string `json:"repoDirs,omitempty"`
 
 	// Setup corresponds to the JSON schema field "setup".
 	Setup []string `json:"setup,omitempty"`

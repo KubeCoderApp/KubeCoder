@@ -52,6 +52,8 @@ var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"SessionView":         roundTrip[SessionView],
 	"SessionListResponse": roundTrip[SessionListResponse],
 	"SessionOpResult":     roundTrip[SessionOpResult],
+	"SessionCwdsResponse": roundTrip[SessionCwdsResponse],
+	"SessionStartRequest": roundTrip[SessionStartRequest],
 
 	"AgentNotificationForward": roundTrip[AgentNotificationForward],
 	"SetupStatus":              roundTrip[SetupStatus],
