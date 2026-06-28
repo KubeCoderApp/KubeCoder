@@ -875,6 +875,38 @@ def test_worker_env_config_camel() -> None:
     assert wire["packages"] == ["openjdk-8-jdk"]
 
 
+def test_worker_env_config_claude_code_round_trip() -> None:
+    # CN-01: the always-present `claudeCode` block round-trips camelCase ↔ snake_case and
+    # re-serializes `by_alias` back to `"claudeCode": {"autoStart": true}`.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+            "claudeCode": {"autoStart": True},
+        }
+    )
+    assert cfg.claude_code.auto_start is True
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["claudeCode"] == {"autoStart": True}
+
+
+def test_worker_env_config_claude_code_default_suppressed() -> None:
+    # CN-01: a WorkerEnvConfig WITHOUT a `claudeCode` key yields a present (non-None) block
+    # whose `autoStart` defaults to False.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+        }
+    )
+    assert cfg.claude_code is not None
+    assert cfg.claude_code.auto_start is False
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["claudeCode"] == {"autoStart": False}
+
+
 def test_worker_env_config_packages_default_empty() -> None:
     # TS-01-02: a WorkerEnvConfig without `packages` defaults to an empty list.
     cfg = WorkerEnvConfig.model_validate(

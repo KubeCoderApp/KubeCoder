@@ -246,6 +246,11 @@ type TunnelStatus struct {
 	VerificationUri *string `json:"verificationUri,omitempty"`
 }
 
+type WorkerClaudeCode struct {
+	// AutoStart corresponds to the JSON schema field "autoStart".
+	AutoStart bool `json:"autoStart,omitempty"`
+}
+
 type WorkerCodeTunnel struct {
 	// AutoStart corresponds to the JSON schema field "autoStart".
 	AutoStart bool `json:"autoStart,omitempty"`
@@ -256,6 +261,9 @@ type WorkerCodeTunnel struct {
 
 // Content of the per-env ConfigMap the worker reads at startup.
 type WorkerEnvConfig struct {
+	// ClaudeCode corresponds to the JSON schema field "claudeCode".
+	ClaudeCode *WorkerClaudeCode `json:"claudeCode,omitempty"`
+
 	// CodeTunnel corresponds to the JSON schema field "codeTunnel".
 	CodeTunnel *WorkerCodeTunnel `json:"codeTunnel,omitempty"`
 

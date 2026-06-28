@@ -2,7 +2,7 @@
 
 Drives the in-memory builders (`build_schema` / `build_fixtures` / `build_tool_defs`) and
 the `tmp_path` writer seam — no real repo path, no subprocess, no network. Reads
-`kubecoder_contracts` live. Verifies the normalized projection (26 defs incl. ProblemType,
+`kubecoder_contracts` live. Verifies the normalized projection (27 defs incl. ProblemType,
 Problem closed, nullables collapsed, enum/alias slugs verbatim), determinism/idempotence,
 the fully-populated fixtures, the union-escape guard, and the MCP tool-defs artifact.
 """
@@ -45,6 +45,7 @@ EXPECTED_DEFS = {
     "StepStatus",
     "TunnelState",
     "TunnelStatus",
+    "WorkerClaudeCode",
     "WorkerCodeTunnel",
     "WorkerEnvConfig",
     "WorkerGithub",
@@ -81,13 +82,14 @@ def _has_null_anyof(node: Any) -> bool:
     return False
 
 
-def test_schema_has_26_defs_including_problem_type() -> None:
-    # TS-04-01: exactly 26 defs, exact key set incl. ProblemType (unreachable transitively),
-    # the AgentNotificationForward + NotificationKind defs (slice 004), and the
-    # SetupStatus/SetupStep/SetupStepStatus closure reachable from WorkerStatus.setup (slice 005).
+def test_schema_has_27_defs_including_problem_type() -> None:
+    # TS-04-01: exactly 27 defs, exact key set incl. ProblemType (unreachable transitively),
+    # the AgentNotificationForward + NotificationKind defs (slice 004), the
+    # SetupStatus/SetupStep/SetupStepStatus closure reachable from WorkerStatus.setup (slice 005),
+    # and the WorkerClaudeCode def reachable from WorkerEnvConfig.claudeCode (slice 048).
     defs = build_schema()["$defs"]
     assert set(defs) == EXPECTED_DEFS
-    assert len(defs) == 26
+    assert len(defs) == 27
 
 
 def test_problem_type_present_with_all_slugs() -> None:
@@ -119,6 +121,10 @@ def test_specific_nullables_collapse_to_non_null_branch() -> None:
     assert detail["type"] == "string" and "anyOf" not in detail
     code_tunnel = defs["WorkerEnvConfig"]["properties"]["codeTunnel"]
     assert code_tunnel == {"$ref": "#/$defs/WorkerCodeTunnel"}
+    # claudeCode is NON-nullable (always present), so it is already a plain $ref — no anyOf
+    # to collapse — but assert the projected shape stays a bare ref alongside codeTunnel.
+    claude_code = defs["WorkerEnvConfig"]["properties"]["claudeCode"]
+    assert claude_code == {"$ref": "#/$defs/WorkerClaudeCode"}
 
 
 def test_enum_wire_values_verbatim() -> None:
@@ -145,9 +151,11 @@ def test_aliases_verbatim() -> None:
     # TS-01-06: explicit camelCase aliases are literal property keys.
     defs = build_schema()["$defs"]
     assert "autoStart" in defs["WorkerCodeTunnel"]["properties"]
+    assert "autoStart" in defs["WorkerClaudeCode"]["properties"]
     assert "sessionState" in defs["ClaudeCodeStatus"]["properties"]
     assert "controlPort" in defs["WorkerEnvConfig"]["properties"]
     assert "codeTunnel" in defs["WorkerEnvConfig"]["properties"]
+    assert "claudeCode" in defs["WorkerEnvConfig"]["properties"]
     assert "tunnelName" in defs["WorkerCodeTunnel"]["properties"]
     for key in ("verificationUri", "userCode", "expiresAt"):
         assert key in defs["TunnelStatus"]["properties"]

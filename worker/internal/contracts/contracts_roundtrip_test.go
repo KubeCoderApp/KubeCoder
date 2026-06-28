@@ -42,6 +42,7 @@ var cases = map[string]func(t *testing.T, data []byte) []byte{
 	"WorkerStatus":     roundTrip[WorkerStatus],
 	"WorkerGithub":     roundTrip[WorkerGithub],
 	"WorkerCodeTunnel": roundTrip[WorkerCodeTunnel],
+	"WorkerClaudeCode": roundTrip[WorkerClaudeCode],
 	"WorkerPreamble":   roundTrip[WorkerPreamble],
 	"WorkerEnvConfig":  roundTrip[WorkerEnvConfig],
 	"Problem":          roundTrip[Problem],

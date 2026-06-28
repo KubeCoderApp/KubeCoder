@@ -27,6 +27,12 @@ class WorkerCodeTunnel(CamelModel):
     tunnel_name: str
 
 
+class WorkerClaudeCode(CamelModel):
+    # Defaults to suppressed: the env does NOT auto-seed the default `claude` session
+    # unless a profile sets this true (deployment-wide, no manifest override).
+    auto_start: bool = False
+
+
 class WorkerPreamble(CamelModel):
     facts: list[str] = Field(default_factory=list)
 
@@ -40,6 +46,9 @@ class WorkerEnvConfig(CamelModel):
     # None when the code-tunnel capability is not enabled for this env → the tunnel
     # endpoints answer 409 capability-unavailable.
     code_tunnel: WorkerCodeTunnel | None = None
+    # Always present (Claude is never an absent capability) — the block always carries a
+    # defined `autoStart`; defaults suppressed (no default `claude` session auto-seeded).
+    claude_code: WorkerClaudeCode = Field(default_factory=WorkerClaudeCode)
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)
