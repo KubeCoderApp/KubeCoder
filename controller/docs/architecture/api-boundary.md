@@ -35,6 +35,17 @@ surface-② event and is always observable by polling. The one synchronous refus
 gate (409 — see [admission.md](../lifecycle/admission.md)). Errors are problem+json (see
 [errors.md](errors.md)).
 
+## Who may call the boundary (D043/D101/D102)
+
+Surface ① is normally driven by the operator (the bot) with the global operator token, which is
+**unrestricted**. As of slice 039 it also admits a per-env **self-action token** — an env-scoped
+principal authorized **only** for its own env's whitelisted self-actions (`sync` today), default-deny
+everywhere else. This is how the worker's short-lived in-pod CLI reaches the controller for its own
+env (D101): the action still goes through this one boundary (reinforcing D043) rather than mutating
+cluster state directly, and the long-lived worker *server* still never calls the controller. The
+principal resolution + the self-action guard (200/401/403 semantics) are documented in
+[auth.md](auth.md).
+
 ## The tunnel-open redirect (D089)
 
 `GET /environments/{id}/tunnel/open` is deliberately **unauthenticated** (it joins `/healthz` and

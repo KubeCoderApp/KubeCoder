@@ -224,3 +224,36 @@ def test_external_base_url_scheme_less_refuses_start(tmp_path: Path) -> None:
     data["externalBaseUrl"] = "kubecoder.home"
     with pytest.raises(ConfigError):
         load_config(_write(tmp_path, data))
+
+
+# --- slice 039: internalBaseUrl — required + validated in-cluster base URL (D102, CT-03) ----
+
+
+def test_loads_internal_base_url(tmp_path: Path) -> None:
+    # TS-03-03 (CT-03, positive): a valid in-cluster internalBaseUrl parses to the field verbatim.
+    config = load_config(_write(tmp_path, SAMPLE_CONFIG))
+    assert (
+        config.internal_base_url
+        == "http://kubecoder-controller.kubecoder-prd.svc.cluster.local:8080"
+    )
+
+
+def test_missing_internal_base_url_refuses_start(tmp_path: Path) -> None:
+    # TS-03-01 (CT-03): internalBaseUrl has NO default — removing it refuses startup (required field
+    # under extra=forbid). Driven through load_config so the ValidationError becomes a ConfigError.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    del data["internalBaseUrl"]
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+    # And the underlying model rejection is a ValidationError (required, not defaulted).
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+
+
+def test_hostless_internal_base_url_rejected(tmp_path: Path) -> None:
+    # TS-03-02 (CT-03): a host-less / scheme-less internalBaseUrl (e.g. "kubecoder-controller") is
+    # rejected by the validator → ConfigError (mirrors the external_base_url shape rule).
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["internalBaseUrl"] = "kubecoder-controller"
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))

@@ -218,6 +218,13 @@ class ControllerConfig(ConfigModel):
     # chart delivers it at deploy (coupled config+chart, D085 shape); REQUIRED, no default, so a
     # missing key refuses startup rather than minting a broken link.
     external_base_url: str
+    # The in-cluster origin the env pod's in-pod CLI reaches surface ① at (authoring key
+    # internalBaseUrl), e.g. http://kubecoder-controller.<ns>.svc.cluster.local:<port>. Delivered
+    # into each env pod as the plain ``KUBECODER_CONTROLLER_URL`` env var so a self-action token can
+    # call the controller for its own env (slice 039, D102). The chart renders it at deploy (coupled
+    # config+chart); REQUIRED, no default, and validated like external_base_url so a missing or
+    # host-less value refuses startup rather than handing the pod a broken base URL.
+    internal_base_url: str
     # The IANA timezone projected as the env pod's dev-container ``TZ`` (the dev image no longer
     # bakes one). Optional-with-default, so an absent key still parses. Deliberately un-validated:
     # a verbatim pass-through string — a bogus/empty value is projected as-is, never a startup
@@ -256,6 +263,26 @@ class ControllerConfig(ConfigModel):
                 break
         raise ValueError(
             "externalBaseUrl must be an http(s) origin with a host (e.g. https://kubecoder.home);"
+            f" got {value!r}"
+        )
+
+    @field_validator("internal_base_url")
+    @classmethod
+    def _validate_internal_base_url(cls, value: str) -> str:
+        # Same shape rule as external_base_url (D102): accept http or https with a host (a port and
+        # a path are fine), but refuse an empty/scheme-less/host-less value so a malformed chart
+        # value (e.g. "kubecoder-controller") refuses startup rather than handing the env pod a base
+        # URL it cannot dial. Do NOT mutate the value here.
+        candidate = value.strip()
+        for scheme in ("http://", "https://"):
+            if candidate.startswith(scheme):
+                host = candidate[len(scheme) :].split("/", 1)[0]
+                if host:
+                    return value
+                break
+        raise ValueError(
+            "internalBaseUrl must be an http(s) origin with a host"
+            " (e.g. http://kubecoder-controller.kubecoder-prd.svc.cluster.local:8080);"
             f" got {value!r}"
         )
 

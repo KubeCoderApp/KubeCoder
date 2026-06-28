@@ -41,6 +41,7 @@ from kubecoder_contracts import (
 )
 
 from . import naming
+from .auth import make_self_action_token
 from .capacity import CapacityService
 from .config import ControllerConfig, Settings
 from .errors import ProblemException
@@ -63,6 +64,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 CONTROL_TOKEN_BYTES = 32
+# The self-action token is minted with the same machinery as the control token but is a distinct,
+# independent credential (surface ① env-scoped bearer vs surface ③ worker bearer), so it gets its
+# own named byte length — the two may diverge later (slice 039, D102).
+SELF_ACTION_TOKEN_BYTES = 32
 
 
 class EnvironmentService:
@@ -265,7 +270,14 @@ class EnvironmentService:
             self._storage.chown_env_work(env_id)
 
             control_token = secrets.token_urlsafe(CONTROL_TOKEN_BYTES)
-            composed = self._composer.compose(env_id, repo, manifest, control_token)
+            # A second, distinct per-env credential: the surface-① self-action token, prefixed with
+            # the env-id so the guard can resolve which env's Secret to read (slice 039, D102).
+            self_action_token = make_self_action_token(
+                env_id, secrets.token_urlsafe(SELF_ACTION_TOKEN_BYTES)
+            )
+            composed = self._composer.compose(
+                env_id, repo, manifest, control_token, self_action_token
+            )
             self._k8s.apply_config_map(composed.config_map)
             self._k8s.apply_secret(composed.secret)
             # The per-env exec RBAC trio must exist before the pod (which references the SA by

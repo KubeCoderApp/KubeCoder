@@ -33,11 +33,18 @@ the south REST surface ③. The three surfaces are described in [wire-surfaces.m
 These constraints are load-bearing — they keep the control plane single-directional and the trust
 boundaries simple:
 
-- **The worker never originates a call.** It is a pure server. The controller learns env and pod
-  state from its **Kubernetes watch** (pods labelled `env-id`) and by *calling* the worker over ③;
-  "setup complete" is just pod Readiness, not a callback (D002). The controller *subscribes* to a
-  worker SSE notification channel (D074/D097), but even there the controller is the client that
-  dials — so the rule is "the worker never dials out," not "no controller↔worker traffic."
+- **The worker *server* never originates a call.** It is a pure server. The controller learns env
+  and pod state from its **Kubernetes watch** (pods labelled `env-id`) and by *calling* the worker
+  over ③; "setup complete" is just pod Readiness, not a callback (D002). The controller *subscribes*
+  to a worker SSE notification channel (D074/D097), but even there the controller is the client that
+  dials — so the rule is "the worker *server* never dials out," not "no controller↔worker traffic."
+- **The worker's in-pod CLI may call surface ① — but only for its own env (D101).** The non-serve,
+  operator-invoked CLI modes are separate short-lived client processes acting *as the operator*; they
+  may call the controller's inbound REST API restricted to their **own** env via a per-env
+  self-action token + a controller-side guard (D102, see
+  [controller auth.md](../../controller/docs/architecture/auth.md)). This refines — does not break —
+  the rule above: the long-lived server is still pull-only, and the action still goes through the one
+  orchestration boundary (D043) rather than mutating cluster state directly.
 - **The bot never touches Kubernetes, OpenBao, or the worker.** Surfaces ① and ② are its whole
   world; it is a thin adapter over the controller (D040). Operator → bot auth is a Telegram user-id
   allowlist.

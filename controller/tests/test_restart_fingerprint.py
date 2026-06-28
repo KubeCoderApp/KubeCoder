@@ -41,7 +41,9 @@ def _compose(manifest_overrides: dict[str, Any] | None = None) -> ComposedEnv:
     raw = copy.deepcopy(SAMPLE_MANIFEST)
     raw.update(manifest_overrides or {})
     manifest = Manifest.model_validate(raw)
-    return _composer(config).compose("env-abc", "pvginkel/DesignAssistant", manifest, "tok")
+    return _composer(config).compose(
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok"
+    )
 
 
 def _running_fp(composed: ComposedEnv):
@@ -68,7 +70,11 @@ def test_profile_image_change_reports_profile() -> None:
     config = _config()
     config.profiles["claude-dev"].main_container["image"] = "registry:5000/other:latest"
     candidate = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", Manifest.model_validate(SAMPLE_MANIFEST), "tok"
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(SAMPLE_MANIFEST),
+        "tok",
+        "env-abc.self-tok",
     )
     assert _deltas(running, candidate) == [RestartDeltaField.profile]
 
@@ -82,7 +88,11 @@ def test_memory_value_change_reports_memory() -> None:
         "requests": {"memory": "4Gi"},
     }
     candidate = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", Manifest.model_validate(SAMPLE_MANIFEST), "tok"
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(SAMPLE_MANIFEST),
+        "tok",
+        "env-abc.self-tok",
     )
     assert _deltas(running, candidate) == [RestartDeltaField.memory]
 
@@ -145,6 +155,30 @@ def test_non_composition_edits_report_no_delta() -> None:
     assert _deltas(running, candidate) == []
 
 
+def test_self_action_token_diff_reports_no_delta() -> None:
+    # M-2 (slice 039): the sync candidate compose threads a FRESH throwaway self-action token (a
+    # different body than the running pod's), so the running pod and the candidate carry DIFFERENT
+    # `selfActionToken` values. This must produce NO restart-delta: the new KUBECODER_ENV_TOKEN
+    # secretKeyRef targets the per-env `{env_id}-control` Secret, which restart_fingerprint._secrets
+    # filters out (it only hashes CATALOG-Secret refs) — exactly like the control token. The plain
+    # KUBECODER_CONTROLLER_URL var is not fingerprinted at all. Asymmetric on purpose (mirroring the
+    # real bring-up-vs-sync divergence), so moving the ref onto the catalog Secret would fail this.
+    config = _config()
+    manifest = Manifest.model_validate(copy.deepcopy(SAMPLE_MANIFEST))
+    running = _composer(config).compose(
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.running-body"
+    )
+    candidate = _composer(config).compose(
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.candidate-body"
+    )
+    # sanity: the two composes really do carry different self-action tokens (asymmetric input)
+    assert (
+        running.secret["stringData"]["selfActionToken"]
+        != candidate.secret["stringData"]["selfActionToken"]
+    )
+    assert _deltas(running, candidate) == []
+
+
 def test_packages_only_diff_reports_no_delta_by_construction() -> None:
     # TS-02-10 (CONSTRUCTION GUARANTEE — NOT a CT-05 assertion): `packages` is a slice-005
     # worker setup field, not a PodComposer input, so the extractor never reads it and it
@@ -179,7 +213,11 @@ def test_canonicalisation_equivalent_resources_report_no_delta() -> None:
         "requests": {"memory": "4096Mi", "cpu": "1000m"},
     }
     candidate = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", Manifest.model_validate(SAMPLE_MANIFEST), "tok"
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(SAMPLE_MANIFEST),
+        "tok",
+        "env-abc.self-tok",
     )
 
     # the running pod the cluster actually canonicalised to (author-written verbatim)
@@ -203,7 +241,11 @@ def test_cpu_value_change_reports_profile() -> None:
         "requests": {"memory": "8Gi", "cpu": "1"},
     }
     running = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", Manifest.model_validate(SAMPLE_MANIFEST), "tok"
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(SAMPLE_MANIFEST),
+        "tok",
+        "env-abc.self-tok",
     )
     config2 = _config()
     config2.profiles["claude-dev"].main_container["resources"] = {
@@ -211,7 +253,11 @@ def test_cpu_value_change_reports_profile() -> None:
         "requests": {"memory": "8Gi", "cpu": "2"},
     }
     candidate = _composer(config2).compose(
-        "env-abc", "pvginkel/DesignAssistant", Manifest.model_validate(SAMPLE_MANIFEST), "tok"
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(SAMPLE_MANIFEST),
+        "tok",
+        "env-abc.self-tok",
     )
     assert _deltas(running, candidate) == [RestartDeltaField.profile]
 

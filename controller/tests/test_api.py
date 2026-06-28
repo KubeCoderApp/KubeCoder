@@ -441,7 +441,11 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
 
     composer = PodComposer(config_for_sync(), "kubecoder-prd", "kubecoder-secret-catalog")
     composed = composer.compose(
-        "pvginkel-da-abc", "pvginkel/DesignAssistant", Manifest.model_validate(on_disk), "tok"
+        "pvginkel-da-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(on_disk),
+        "tok",
+        "pvginkel-da-abc.self-tok",
     )
     return composed.pod, composed.service
 

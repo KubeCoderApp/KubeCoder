@@ -10,8 +10,11 @@ the map that says what each surface is and where to read it — it does not rest
 | ② | Controller events | outbound (north) | controller → bot callback sink | [`api/controller-events.md`](../../../KubeCoderSpecs/api/controller-events.md) |
 | ③ | Worker REST API | inbound (south) | controller → worker | [`api/worker-api.md`](../../../KubeCoderSpecs/api/worker-api.md) |
 
-There is deliberately **no worker→controller surface** (D002) — see
-[topology.md](topology.md) for the trust rule that drives it.
+There is deliberately **no worker→controller *server* surface** (D002) — the long-lived worker
+server never dials the controller. The worker binary's short-lived **in-pod CLI** modes, however, may
+call surface ① for their **own** env via a per-env self-action token (D101/D102) — a separate client
+process acting as the operator, not the server. See [topology.md](topology.md) for the trust rule
+and [controller auth.md](../../controller/docs/architecture/auth.md) for the principal model + guard.
 
 ## Why a controller API at all
 

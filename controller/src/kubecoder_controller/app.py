@@ -37,7 +37,7 @@ from kubecoder_contracts import (
     TunnelStatus,
 )
 
-from .auth import make_token_dependency
+from .auth import SELF_ACTION_SYNC, make_self_action_guard
 from .config import profile_memory_limit
 from .context import ControllerContext
 from .errors import ProblemException, problem_exception_handler
@@ -89,8 +89,13 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     app = FastAPI(title="KubeCoder controller", lifespan=lifespan)
     app.add_exception_handler(ProblemException, problem_exception_handler)
-    require_token = make_token_dependency(context.settings.api_token)
-    auth = [Depends(require_token)]
+    # Surface ① resolves a bearer to a principal and authorizes per route (D102): the operator token
+    # is unrestricted; a per-env self-action token is authorized only on its own env's whitelisted
+    # self-action. Every guarded route is operator-only EXCEPT sync, which declares the sync
+    # self-action; the guard reads {env_id} from request.path_params (None on env-less routes).
+    guard = make_self_action_guard(context)
+    operator_only = [Depends(guard(None))]
+    sync_auth = [Depends(guard(SELF_ACTION_SYNC))]
 
     # --- health ------------------------------------------------------------------------
 
@@ -107,21 +112,26 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     # --- environments ------------------------------------------------------------------
 
-    @app.get("/environments", response_model=ListResponse[Environment], dependencies=auth)
+    @app.get("/environments", response_model=ListResponse[Environment], dependencies=operator_only)
     async def list_environments(
         status: EnvStatus | None = None, repo: str | None = None
     ) -> ListResponse[Environment]:
         items = await anyio.to_thread.run_sync(lambda: context.store.list(status, repo))
         return ListResponse[Environment](items=items)
 
-    @app.get("/environments/{env_id}", response_model=Environment, dependencies=auth)
+    @app.get("/environments/{env_id}", response_model=Environment, dependencies=operator_only)
     async def get_environment(env_id: str) -> Environment:
         env = await anyio.to_thread.run_sync(context.store.get, env_id)
         if env is None:
             raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
         return env
 
-    @app.post("/environments", response_model=Environment, status_code=202, dependencies=auth)
+    @app.post(
+        "/environments",
+        response_model=Environment,
+        status_code=202,
+        dependencies=operator_only,
+    )
     async def create_environment(
         body: CreateEnvironmentRequest, response: Response
     ) -> Environment:
@@ -129,26 +139,31 @@ def create_app(context: ControllerContext) -> FastAPI:
         response.headers["Location"] = f"/environments/{env.env_id}"
         return env
 
-    @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=auth)
+    @app.post("/environments/{env_id}/stop", response_model=Environment, dependencies=operator_only)
     async def stop_environment(env_id: str, response: Response) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.stop, env_id)
         response.status_code = 200 if env.status == EnvStatus.stopped else 202
         return env
 
-    @app.post("/environments/{env_id}/kill", response_model=Environment, dependencies=auth)
+    @app.post("/environments/{env_id}/kill", response_model=Environment, dependencies=operator_only)
     async def kill_environment(env_id: str, response: Response) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.kill, env_id)
         response.status_code = 200 if env.status == EnvStatus.stopped else 202
         return env
 
-    @app.post("/environments/{env_id}/start", response_model=Environment, dependencies=auth)
+    @app.post(
+        "/environments/{env_id}/start", response_model=Environment, dependencies=operator_only
+    )
     async def start_environment(env_id: str, response: Response) -> Environment:
         env = await anyio.to_thread.run_sync(context.env_service.start, env_id)
         response.status_code = 200 if env.status == EnvStatus.running else 202
         return env
 
     @app.delete(
-        "/environments/{env_id}", response_model=Environment, status_code=202, dependencies=auth
+        "/environments/{env_id}",
+        response_model=Environment,
+        status_code=202,
+        dependencies=operator_only,
     )
     async def delete_environment(env_id: str) -> Environment:
         return await anyio.to_thread.run_sync(context.env_service.delete, env_id)
@@ -157,14 +172,14 @@ def create_app(context: ControllerContext) -> FastAPI:
         "/environments/{env_id}/reset",
         response_model=Environment,
         status_code=202,
-        dependencies=auth,
+        dependencies=operator_only,
     )
     async def reset_environment(env_id: str) -> Environment:
         # Reset always schedules an async bring-up against a wiped work/, so it answers a fixed
         # 202 (like create/delete). The blocking validation + submit run off the loop.
         return await anyio.to_thread.run_sync(context.env_service.reset, env_id)
 
-    @app.post("/environments/{env_id}/sync", response_model=SyncResult, dependencies=auth)
+    @app.post("/environments/{env_id}/sync", response_model=SyncResult, dependencies=sync_auth)
     async def sync_environment(
         env_id: str, body: SyncRequest = _DEFAULT_SYNC_REQUEST
     ) -> SyncResult:
@@ -183,23 +198,25 @@ def create_app(context: ControllerContext) -> FastAPI:
         return status
 
     @app.post(
-        "/environments/{env_id}/tunnel", response_model=TunnelStatus, dependencies=auth
+        "/environments/{env_id}/tunnel", response_model=TunnelStatus, dependencies=operator_only
     )
     async def start_tunnel(env_id: str) -> TunnelStatus:
         return _surface_tunnel_url(env_id, await context.tunnel_service.start(env_id))
 
-    @app.get("/environments/{env_id}/tunnel", response_model=TunnelStatus, dependencies=auth)
+    @app.get(
+        "/environments/{env_id}/tunnel", response_model=TunnelStatus, dependencies=operator_only
+    )
     async def tunnel_status(env_id: str) -> TunnelStatus:
         return _surface_tunnel_url(env_id, await context.tunnel_service.status(env_id))
 
-    @app.delete("/environments/{env_id}/tunnel", status_code=204, dependencies=auth)
+    @app.delete("/environments/{env_id}/tunnel", status_code=204, dependencies=operator_only)
     async def stop_tunnel(env_id: str) -> Response:
         await context.tunnel_service.stop(env_id)
         return Response(status_code=204)
 
     @app.get("/environments/{env_id}/tunnel/open")
     async def tunnel_open(env_id: str) -> Response:
-        # UNAUTHENTICATED (joins /healthz, /readyz — no dependencies=auth): a tappable https link
+        # UNAUTHENTICATED (joins /healthz, /readyz — no auth dependency): a tappable https link
         # that 307-redirects to the worker's RAW vscode:// deep link (D089). The live path stays
         # RAW (no-loop, D4) — TunnelService.status returns the vscode:// value, so the redirect
         # target is the deep link, never this route. Every non-redirect outcome collapses to a
@@ -225,7 +242,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.get(
         "/environments/{env_id}/sessions",
         response_model=SessionListResponse,
-        dependencies=auth,
+        dependencies=operator_only,
     )
     async def list_sessions(env_id: str) -> SessionListResponse:
         return await context.session_service.list(env_id)
@@ -233,13 +250,13 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.post(
         "/environments/{env_id}/sessions",
         response_model=SessionOpResult,
-        dependencies=auth,
+        dependencies=operator_only,
     )
     async def start_session(env_id: str) -> SessionOpResult:
         return await context.session_service.start(env_id)
 
     @app.delete(
-        "/environments/{env_id}/sessions/{name}", status_code=204, dependencies=auth
+        "/environments/{env_id}/sessions/{name}", status_code=204, dependencies=operator_only
     )
     async def stop_session(env_id: str, name: str) -> Response:
         await context.session_service.stop(env_id, name)
@@ -248,14 +265,14 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.post(
         "/environments/{env_id}/sessions/{name}/clear",
         response_model=SessionOpResult,
-        dependencies=auth,
+        dependencies=operator_only,
     )
     async def clear_session(env_id: str, name: str) -> SessionOpResult:
         return await context.session_service.clear(env_id, name)
 
     # --- repos -------------------------------------------------------------------------
 
-    @app.get("/repos", dependencies=auth)
+    @app.get("/repos", dependencies=operator_only)
     async def list_repos(
         q: str | None = None,
         sort: RepoSort = RepoSort.name,
@@ -271,14 +288,14 @@ def create_app(context: ControllerContext) -> FastAPI:
                 502, ProblemType.worker_unreachable, "GitHub is unreachable", detail=str(exc)
             ) from exc
 
-    @app.get("/repos/recent", dependencies=auth)
+    @app.get("/repos/recent", dependencies=operator_only)
     async def recent_repos() -> ListResponse:
         items = await anyio.to_thread.run_sync(context.repo_service.recents)
         return ListResponse(items=items)
 
     # --- profiles & capacity -----------------------------------------------------------
 
-    @app.get("/profiles", response_model=ListResponse[ProfileItem], dependencies=auth)
+    @app.get("/profiles", response_model=ListResponse[ProfileItem], dependencies=operator_only)
     def list_profiles() -> ListResponse[ProfileItem]:
         items = [
             ProfileItem(
@@ -291,7 +308,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         ]
         return ListResponse[ProfileItem](items=items)
 
-    @app.get("/capacity", response_model=CapacityView, dependencies=auth)
+    @app.get("/capacity", response_model=CapacityView, dependencies=operator_only)
     async def capacity() -> CapacityView:
         return await anyio.to_thread.run_sync(context.capacity.capacity)
 

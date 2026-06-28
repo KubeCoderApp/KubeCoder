@@ -102,7 +102,11 @@ class SyncService:
         # validation_error, not a 500 (REQ-SYNC).
         try:
             candidate = self._composer.compose(
-                env_id, repo, manifest, secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES)
+                env_id,
+                repo,
+                manifest,
+                secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES),
+                secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES),
             )
         except ManifestInvalid as exc:
             raise ProblemException(

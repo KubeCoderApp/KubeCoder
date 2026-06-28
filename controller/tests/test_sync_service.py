@@ -61,7 +61,9 @@ def _running_pod_for(manifest: dict[str, Any]) -> dict[str, Any]:
     """Compose the pod the cluster would be running for ``manifest`` (the running side)."""
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     composer = PodComposer(config, "kubecoder-prd", CATALOG)
-    composed = composer.compose(ENV_ID, REPO, Manifest.model_validate(manifest), "tok")
+    composed = composer.compose(
+        ENV_ID, REPO, Manifest.model_validate(manifest), "tok", f"{ENV_ID}.self-tok"
+    )
     return composed.pod, composed.service
 
 
@@ -567,7 +569,9 @@ def _front_services_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     """The front Services PodComposer would compose for ``manifest`` (the running side)."""
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     composer = PodComposer(config, "kubecoder-prd", CATALOG)
-    composed = composer.compose(ENV_ID, REPO, Manifest.model_validate(manifest), "tok")
+    composed = composer.compose(
+        ENV_ID, REPO, Manifest.model_validate(manifest), "tok", f"{ENV_ID}.self-tok"
+    )
     return composed.front_services
 
 

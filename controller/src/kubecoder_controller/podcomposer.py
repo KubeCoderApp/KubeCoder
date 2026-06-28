@@ -292,12 +292,17 @@ class PodComposer:
         self._catalog_secret_name = catalog_secret_name
 
     def compose(
-        self, env_id: str, repo: str, manifest: Manifest, control_token: str
+        self,
+        env_id: str,
+        repo: str,
+        manifest: Manifest,
+        control_token: str,
+        self_action_token: str,
     ) -> ComposedEnv:
         profile = self._config.profile(manifest.profile)
         return ComposedEnv(
             config_map=self._env_config_map(env_id, manifest, profile),
-            secret=self._control_secret(env_id, control_token),
+            secret=self._control_secret(env_id, control_token, self_action_token),
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
             pod=self._pod(env_id, manifest, profile),
@@ -351,13 +356,20 @@ class PodComposer:
 
     # --- per-env control-token Secret --------------------------------------------------
 
-    def _control_secret(self, env_id: str, control_token: str) -> dict[str, Any]:
+    def _control_secret(
+        self, env_id: str, control_token: str, self_action_token: str
+    ) -> dict[str, Any]:
+        # The per-env Secret carries BOTH per-env credentials: the surface-③ worker control token
+        # and the surface-① self-action token (distinct keys, never interchanged — slice 039, D102).
         return {
             "apiVersion": "v1",
             "kind": "Secret",
             "metadata": self._meta(naming.control_secret_name(env_id), env_id),
             "type": "Opaque",
-            "stringData": {"controlToken": control_token},
+            "stringData": {
+                "controlToken": control_token,
+                "selfActionToken": self_action_token,
+            },
         }
 
     # --- env-tier LoadBalancer Service -------------------------------------------------
@@ -565,6 +577,13 @@ class PodComposer:
             self._secret_ref(
                 "KUBECODER_CONTROL_TOKEN", naming.control_secret_name(env_id), "controlToken"
             ),
+            # The per-env surface-① self-action bearer + the controller's in-cluster base URL, so
+            # the in-pod CLI can call surface ① for its own env (slice 039, D102). The token is a
+            # secretKeyRef (the new Secret key); the base URL is a plain config-sourced value.
+            self._secret_ref(
+                "KUBECODER_ENV_TOKEN", naming.control_secret_name(env_id), "selfActionToken"
+            ),
+            {"name": "KUBECODER_CONTROLLER_URL", "value": self._config.internal_base_url},
         ]
         # GH_TOKEN by github level, projected from the ESO catalog (D031).
         catalog_key = GITHUB_CATALOG_KEY.get(manifest.capabilities.github)

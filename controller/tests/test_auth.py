@@ -1,0 +1,322 @@
+"""Adversarial guard suite for surface ①'s principal model + self-action guard (slice 039, D102).
+
+Drives the guard through the real FastAPI app (``TestClient`` + ``FakeCoreV1``) — no cluster, no
+network. The operator path must stay byte-for-byte unchanged (CT-04); an env-scoped principal is
+authorized ONLY on its own env's whitelisted ``sync`` self-action (CT-05). Every other outcome is a
+403 (recognized env principal, non-whitelisted/cross-env — CT-06/CT-07) or a 401 (absent / garbage
+/ charset-invalid / unknown-env / wrong-body — CT-08).
+"""
+
+from __future__ import annotations
+
+import base64
+from typing import Any
+
+import pytest
+
+from kubecoder_controller.app import create_app
+from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.live import LivePod
+from kubecoder_controller.metadata import MetadataStore
+
+from .conftest import SAMPLE_MANIFEST, FakeCoreV1, make_context, write_env
+
+ENV_ID = "pvginkel-da-abc"
+OTHER_ENV_ID = "netide-thing-def"
+OPERATOR = {"Authorization": "Bearer test-token"}
+SELF_ACTION_BODY = "self-action-body"
+
+
+def _env_token(env_id: str, body: str = SELF_ACTION_BODY) -> str:
+    return f"{env_id}.{body}"
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _seed_self_action_secret(core: FakeCoreV1, env_id: str, token: str) -> None:
+    """Seed the env's ``{env_id}-control`` Secret with a ``selfActionToken`` the way the real apply
+    path stores it: a ``.data`` mapping of base64-encoded values (FakeCoreV1's round-trip shape)."""
+    from types import SimpleNamespace
+
+    existing = getattr(core.secrets.get(f"{env_id}-control"), "data", None) or {}
+    data = dict(existing)
+    data["selfActionToken"] = base64.b64encode(token.encode()).decode()
+    core.secrets[f"{env_id}-control"] = SimpleNamespace(data=data)
+
+
+def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
+    from kubecoder_controller.podcomposer import PodComposer
+
+    config = ControllerConfig.model_validate(_sample_config())
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composed = composer.compose(
+        ENV_ID, "pvginkel/DesignAssistant", _manifest(on_disk), "tok", _env_token(ENV_ID)
+    )
+    return composed.pod, composed.service
+
+
+def _sample_config() -> dict[str, Any]:
+    from .conftest import SAMPLE_CONFIG
+
+    return SAMPLE_CONFIG
+
+
+def _manifest(on_disk: dict[str, Any]) -> Any:
+    from kubecoder_contracts import Manifest
+
+    return Manifest.model_validate(on_disk)
+
+
+def _running_sync_setup(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    core: FakeCoreV1,
+) -> Any:
+    """A running env whose pod+Service are present in ``core`` so ``POST .../sync`` reaches 200."""
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    pod, service = _running_pod_service(SAMPLE_MANIFEST)
+    core.pods_named[ENV_ID] = pod
+    if service is not None:
+        core.services_named[ENV_ID] = service
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    return context
+
+
+# --- CT-04: the operator token is unrestricted (no regression to the bot path) ----------
+
+
+def test_operator_token_unrestricted_on_non_sync_route(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-01 (CT-04): the operator token authorizes a non-sync, non-env route (GET /environments)
+    # AND an own-env lifecycle route (POST .../stop) exactly as today — unrestricted principal.
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    assert client.get("/environments", headers=OPERATOR).status_code == 200
+    # stop is operator-only (not a whitelisted self-action); the operator still drives it (2xx).
+    assert client.post(f"/environments/{ENV_ID}/stop", headers=OPERATOR).status_code in (200, 202)
+
+
+def test_missing_and_bad_operator_bearer_401(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-02 (CT-08): no Authorization header and a wrong bearer both → 401 (operator-path
+    # failure semantics preserved).
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    assert client.get("/environments").status_code == 401
+    assert client.get("/environments", headers=_bearer("wrong")).status_code == 401
+
+
+# --- CT-05: own-env sync via the env token is allowed -----------------------------------
+
+
+def test_env_token_own_sync_allowed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-03 (CT-05): the env's own self-action token on its own sync route → 200, the sync runs
+    # identically to the operator path.
+    core = FakeCoreV1()
+    context = _running_sync_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(f"/environments/{ENV_ID}/sync", headers=_bearer(_env_token(ENV_ID)))
+    assert resp.status_code == 200
+    assert resp.json()["restartPerformed"] is False
+
+
+# --- CT-06: cross-env env token on sync is refused (403) --------------------------------
+
+
+def test_env_token_cross_env_sync_403(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-04 (CT-06): env A's token on env B's sync route → 403 (token parses to A + matches A's
+    # Secret, but the route's {env_id} is B). No sync.
+    core = FakeCoreV1()
+    context = _running_sync_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, OTHER_ENV_ID, _env_token(OTHER_ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(f"/environments/{ENV_ID}/sync", headers=_bearer(_env_token(OTHER_ENV_ID)))
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "forbidden"
+
+
+# --- CT-07: env token on non-whitelisted routes is refused (403) ------------------------
+
+
+def test_env_token_own_reset_403(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-05 (CT-07): the env's own token on its own reset route → 403 — reset is NOT whitelisted.
+    core = FakeCoreV1()
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(f"/environments/{ENV_ID}/reset", headers=_bearer(_env_token(ENV_ID)))
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "forbidden"
+
+
+def test_env_token_non_whitelisted_routes_403(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-06 (CT-07): the env's own token on an own-env lifecycle route (POST .../stop) AND a
+    # non-env route (GET /repos) → 403 on both (default-deny on non-whitelisted routes).
+    core = FakeCoreV1()
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    stop = client.post(f"/environments/{ENV_ID}/stop", headers=_bearer(_env_token(ENV_ID)))
+    assert stop.status_code == 403 and stop.json()["type"] == "forbidden"
+    repos = client.get("/repos", headers=_bearer(_env_token(ENV_ID)))
+    assert repos.status_code == 403 and repos.json()["type"] == "forbidden"
+
+
+# --- CT-08: absent / unparseable / unknown / wrong-body bearers → 401 -------------------
+
+
+def test_garbage_no_dot_bearer_401(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-07 (CT-08): a bearer with no '.' (garbage, or a control-token-shaped value) never parses
+    # to an env principal → 401 (a control token can never authorize surface ①).
+    core = FakeCoreV1()
+    context = _running_sync_setup(config, settings, metadata_store, core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(f"/environments/{ENV_ID}/sync", headers=_bearer("no-dot-here"))
+    assert resp.status_code == 401
+    assert resp.json()["type"] == "unauthenticated"
+
+
+def test_unknown_env_prefix_401(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-08 (CT-08): a syntactically-valid but unknown env prefix (no Secret) → get_secret None →
+    # 401.
+    core = FakeCoreV1()
+    context = _running_sync_setup(config, settings, metadata_store, core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(
+        "/environments/doesnotexist-aaaaaa/sync",
+        headers=_bearer("doesnotexist-aaaaaa.body"),
+    )
+    assert resp.status_code == 401
+    assert resp.json()["type"] == "unauthenticated"
+
+
+def test_real_env_wrong_body_401(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-01-09 (CT-08): a real env's prefix but the WRONG token body → the full-token compare fails
+    # → 401 (the prefix alone never authorizes).
+    core = FakeCoreV1()
+    context = _running_sync_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(
+        f"/environments/{ENV_ID}/sync", headers=_bearer(_env_token(ENV_ID, "WRONG-body"))
+    )
+    assert resp.status_code == 401
+    assert resp.json()["type"] == "unauthenticated"
+
+
+# --- CT-08 (MAJOR fail-closed fix): a charset-invalid prefix → 401 with NO get_secret ---
+
+
+class _RaisingSecretCoreV1(FakeCoreV1):
+    """A FakeCoreV1 whose ``read_namespaced_secret`` raises a NON-404 ApiException (the way a real
+    cluster would reject a syntactically-invalid Secret name). It proves the guard never reaches the
+    read for a charset-invalid prefix — and that even if it did, the fail-closed read-back would not
+    surface a 500."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.secret_reads: list[str] = []
+
+    def read_namespaced_secret(self, name: str, _ns: str, **_kw: Any) -> Any:
+        from .conftest import _api_exception
+
+        self.secret_reads.append(name)
+        raise _api_exception(422, body=f'Secret "{name}" is invalid')
+
+
+@pytest.mark.parametrize("prefix", ["Bad/Name", "a b", "", "envabc\n"])
+def test_charset_invalid_prefix_401_no_secret_read(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, prefix: str
+) -> None:
+    # TS-01-10 (CT-08, MAJOR fix): a token whose '.'-prefix is charset-invalid as a k8s name is
+    # rejected 401 by is_env_id_shaped BEFORE any get_secret — so it can never re-raise a non-404 as
+    # a 500. The raising fake would surface a non-404 if the guard ever called it; assert it never
+    # did (secret_reads stays empty) and the response is a clean 401. The "envabc\n" case (M-1) pins
+    # the fullmatch fix: a `$`-anchored regex matches before a trailing newline, so a "envabc\n"
+    # prefix would otherwise slip past the PRIMARY guard and reach the read — fullmatch rejects it.
+    core = _RaisingSecretCoreV1()
+    context = _running_sync_setup(config, settings, metadata_store, core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(f"/environments/{ENV_ID}/sync", headers=_bearer(f"{prefix}.body"))
+    assert resp.status_code == 401
+    assert resp.json()["type"] == "unauthenticated"
+    assert core.secret_reads == []  # the read-back was never reached
+
+
+def test_valid_prefix_read_back_failure_fails_closed_401(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-08 (belt-and-suspenders): a charset-VALID env prefix whose Secret read raises a NON-404 is
+    # treated as fail-closed → 401, never a surfaced 500. Proves read_self_action_token swallows ANY
+    # read failure (so even if the charset guard were ever loosened, the guard cannot leak a 500).
+    core = _RaisingSecretCoreV1()
+    context = _running_sync_setup(config, settings, metadata_store, core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(f"/environments/{ENV_ID}/sync", headers=_bearer(_env_token(ENV_ID)))
+    assert resp.status_code == 401
+    assert resp.json()["type"] == "unauthenticated"
+    assert core.secret_reads == [f"{ENV_ID}-control"]  # the read WAS attempted and failed closed
+
+
+@pytest.mark.parametrize("good", ["envabc", "pvginkel-da-abc", "a", "0-9-z"])
+def test_is_env_id_shaped_accepts_valid_env_ids(good: str) -> None:
+    from kubecoder_controller.auth import is_env_id_shaped
+
+    assert is_env_id_shaped(good)
+
+
+@pytest.mark.parametrize("bad", ["Bad/Name", "a b", "", "envabc\n", "\nenvabc", "env.abc", "ENV"])
+def test_is_env_id_shaped_rejects_invalid_prefixes(bad: str) -> None:
+    # M-1: the predicate must FULLY match — a trailing/leading newline is rejected. A `$`-anchored
+    # regex would accept "envabc\n" (`$` matches before a trailing \n); fullmatch won't.
+    from kubecoder_controller.auth import is_env_id_shaped
+
+    assert not is_env_id_shaped(bad)
