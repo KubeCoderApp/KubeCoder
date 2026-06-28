@@ -43,7 +43,21 @@ The terminal `deleted` line is rendered separately by `render.deleted` as `🗑�
 {env_id}` with **no buttons**, so editing the tracked message clears its keyboard. Agent
 notifications (`agent_notification`, event `agent.notification`) render the agent's message
 **verbatim** — only the env-id scoping label is HTML-escaped, the agent's own markup is preserved —
-with no buttons and no decorative emoji.
+with no decorative emoji and a single inline **Open** button (`CB_ENV`) that navigates to that env's
+detail (slice 041, BT-06).
+
+## The setup-failed Headlamp link
+
+The advisory-setup section (`_setup_section`, `render.py`) has three forms — `Setup running: …`,
+`Setup succeeded`, and the `Setup failed:` block (per failed step's command + output tail). On the
+**failed branch only** — and **independent of `env.status`** (an advisory-setup failure does not kill
+the pod, so a *running* env can carry a failed setup) — when `KUBECODER_HEADLAMP_LOGS_URL` is
+configured the block ends with one `<a href>` body line, **Open in Headlamp**, deep-linking to the env
+pod's container logs. The link is pure templating (D040): the configured opaque URL with its literal
+`{env_id}` token replaced by the env id, HTML-escaped (mirroring the tunnel device-login line, see
+[tunnel.md](tunnel.md)). It is a **body line, not a button**, so the env-detail keyboard shape is
+unchanged across every status. Unset ⇒ no line, no error; the line is one short addition to the
+already budget-clamped block, so the 4096 ceiling holds (slice 041, BT-09..BT-11).
 
 ## The status_reason rider
 

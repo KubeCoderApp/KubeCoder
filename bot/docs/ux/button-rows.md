@@ -56,10 +56,17 @@ Refresh would be redundant chrome.
   trailing `[Create]` row.
 - **Sessions view** (`sessions_view`): one `[Stop {name}, Clear {name}]` row per live session, then
   `[Start new, Refresh]`, then `[« Back]`.
+- **The action bar** (`action_keyboard`) is a **`ReplyKeyboardMarkup`**, not an inline keyboard — a
+  single row `[Create] [Envs] [Capacity]` shown in the compose area, persistent across messages
+  (`is_persistent` + `resize_keyboard`). Being a reply keyboard, it is **exempt from the inline
+  single-button-row invariant** above (those rules are asserted only for inline env-detail keyboards),
+  and it is the entry surface — see [navigation.md](navigation.md). It carries no `« Back` (it is the
+  always-available top level) and no Help.
 
 ## Minimal emoji on buttons
 
 The only glyphs allowed on a button are the per-status status icons (see
 [status-formatting.md](status-formatting.md)) and the `«` in the back control; every other label is
 plain text (acceptance BT-06, slice 013; pinned by the glyph allow-list in `test_render.py`). Buttons
-read as words, not icon soup.
+read as words, not icon soup. The rule **extends to the reply-keyboard action-bar labels** (Create /
+Envs / Capacity — plain words, no emoji; pinned alongside the inline labels in `test_render.py`).

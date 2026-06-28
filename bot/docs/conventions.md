@@ -34,22 +34,31 @@ handlers (PTB tries handlers in registration order, and groups run lowest-first)
   `ApplicationHandlerStop` for everyone else, so an unauthorised update produces **no**
   outbound calls (R5/AC6). DM-only — no group chats.
 - **`/create`** is a `ConversationHandler` with one state `AWAITING_REPO`: entry via the
-  `/create` command or the `m:create` tap, a `MessageHandler` for typed fuzzy search, a
-  `CallbackQueryHandler(pattern="^rok:")` (confirm-create of a fuzzy match) and a
-  `CallbackQueryHandler(pattern="^rbk$")` (back from the confirm to the matches list)
-  registered before a `CallbackQueryHandler(pattern="^r:")` for repo taps (registration
-  order; `^r:` doesn't match `rok:`/`rbk` anyway), and fallbacks (`/start`, `/help`,
-  `m:help`) that exit back to the intro. `allow_reentry=True`, `per_message=False` (the
-  PTB mixed-handler warning is deliberately suppressed in a `warnings.catch_warnings()`
-  block — keep that comment).
+  `/create` command, the `m:create` tap, **or the `Create` action-bar label** (a
+  `MessageHandler(Regex("^Create$"))` entry_point so a Create tap enters — and, under
+  `allow_reentry=True`, re-enters mid-create); a `MessageHandler` for typed fuzzy search whose
+  filter **excludes the three action-bar labels** (`TEXT & ~COMMAND & ~Regex("^(Create|Envs|
+  Capacity)$")`) so a tap is never swallowed as a query; a `CallbackQueryHandler(pattern="^rok:")`
+  (confirm-create) and `CallbackQueryHandler(pattern="^rbk$")` (back to matches) before
+  `CallbackQueryHandler(pattern="^r:")` for repo taps; and fallbacks (`/start`, `/help`,
+  `m:help` → intro, plus a `MessageHandler(Regex("^(Envs|Capacity)$"))` that **abandons** the
+  create and runs the hub action). `allow_reentry=True`, `per_message=False` (the PTB
+  mixed-handler warning is deliberately suppressed in a `warnings.catch_warnings()` block — keep
+  that comment).
 - **Commands:** `/start` + `/help` → intro, `/ls`, `/capacity`.
+- **Action-bar hub taps** (`MessageHandler(Regex("^(Envs|Capacity)$"))`) registered **before**
+  the idle-text catch-all so an idle Envs/Capacity tap routes to its hub action (= `/ls` /
+  `/capacity`) rather than re-dumping the intro. Create from idle is the conversation entry_point.
 - **One catch-all `CallbackQueryHandler(on_callback)`** for every per-env button and the
   remaining menu taps (`m:create` / `r:` / `rok:` / `rbk` are owned by the conversation and
   never reach here).
 - **Idle text** (`MessageHandler(TEXT & ~COMMAND)`) and an **unknown-command** handler both
   re-dump the intro (R1). They are registered last so specific handlers win.
 
-The native `/` command menu is `BOT_COMMANDS` (registered on startup via `setMyCommands`).
+The entry surface is the **persistent reply-keyboard action bar** (Create / Envs / Capacity),
+carried by the intro — there is no native `/` command menu (`set_my_commands` is not called).
+Startup sets the bot's profile chrome instead (`set_my_description` + `set_my_short_description`,
+non-fatal). See [ux/navigation.md](ux/navigation.md).
 
 ## The dispatcher / callback-data pattern (`handlers.py` + `render.py`)
 
@@ -87,8 +96,17 @@ The native `/` command menu is `BOT_COMMANDS` (registered on startup via `setMyC
   (`html.escape`). Synchronous refusals render via `render.refusal(problem)` (R6).
 - **`messaging.send_or_edit`** is the single send/edit path shared by handlers and the event
   renderer: edit a tracked `message_id` in place (button navigation / lifecycle edits) or
-  send fresh (typed commands / broadcasts). It wraps rows in an `InlineKeyboardMarkup`,
-  disables link previews, and swallows Telegram's "message is not modified" no-op.
+  send fresh (typed commands / broadcasts). A **fresh send carries exactly one** of {the
+  persistent reply keyboard, an inline keyboard, nothing}: if `RenderedMessage.reply_keyboard`
+  is set (only `intro()` does) it attaches that `ReplyKeyboardMarkup`, else its rows wrap in an
+  `InlineKeyboardMarkup`, else `None`. A reply keyboard is invalid on `editMessageText`, so the
+  **edit path never attaches one** (it relies on the keyboard already being persistent). It
+  disables link previews and swallows Telegram's "message is not modified" no-op.
+- **`disable_notification`** is a default-**loud** flag on `send_or_edit`, applied only on the
+  fresh send (edits inherently never notify): the **surface-② lifecycle broadcast** passes silent
+  for every event except `environment.error` (loud), `agent.notification` passes loud, and **every
+  handler-driven fresh send keeps the default and stays loud**. Only `events.py` ever computes a
+  silent value — handlers never pass the flag.
 - **`state.py` (`BotState`)** holds only ephemeral, disposable in-memory state: env→message
   tracking (so a lifecycle event edits the right message per chat) and a bounded seen-event
   set for de-dup. Losing it on restart is harmless — the bot reconciles from the controller.
@@ -116,7 +134,9 @@ The native `/` command menu is `BOT_COMMANDS` (registered on startup via `setMyC
 - All config is read from the pod environment in `load_settings` — the bot holds **no**
   business config (D017/D040). Keys: `KUBECODER_BOT_TOKEN`, `KUBECODER_CONTROLLER_URL`,
   `KUBECODER_API_TOKEN`, `KUBECODER_CALLBACK_SECRET`, `KUBECODER_ALLOWED_CHAT_IDS`,
-  `KUBECODER_TELEGRAM_API_BASE`. Secrets are ESO-materialised env vars — **never** in code or
+  `KUBECODER_TELEGRAM_API_BASE`, and `KUBECODER_HEADLAMP_LOGS_URL` (an **opaque** deep-link
+  template for the setup-failed Headlamp link; the `{env_id}` token is substituted, the value is
+  never parsed; unset ⇒ no link). Secrets are ESO-materialised env vars — **never** in code or
   config files.
 - `KUBECODER_ALLOWED_CHAT_IDS` is a CSV of ints parsed leniently (blanks/junk skipped,
   negative ids kept). **Empty ⇒ the bot answers nobody** — a safe default. Multiple chat ids
