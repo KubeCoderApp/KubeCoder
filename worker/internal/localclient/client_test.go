@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
@@ -32,6 +33,68 @@ func TestClientList(t *testing.T) {
 	}
 	if resp.Sessions[0].Summary == nil || *resp.Sessions[0].Summary != "hi" {
 		t.Fatalf("summary = %v, want \"hi\"", resp.Sessions[0].Summary)
+	}
+}
+
+// TS-01-01: client.Cwds GETs /local/sessions/cwds and decodes the ordered candidate list.
+func TestClientCwds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/local/sessions/cwds" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"cwds":["KubeCoder/worker","KubeCoder"]}`))
+	}))
+	defer srv.Close()
+
+	c := localclient.NewWithBaseURL(srv.URL)
+	cwds, err := c.Cwds()
+	if err != nil {
+		t.Fatalf("Cwds: %v", err)
+	}
+	if len(cwds) != 2 || cwds[0] != "KubeCoder/worker" || cwds[1] != "KubeCoder" {
+		t.Fatalf("cwds = %v, want [KubeCoder/worker KubeCoder] in order", cwds)
+	}
+}
+
+// TS-01-02: a non-200 surfaces as an error naming the route+status (mirrors List()'s error shape).
+func TestClientCwdsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"type":"internal","status":500,"title":"boom"}`))
+	}))
+	defer srv.Close()
+
+	c := localclient.NewWithBaseURL(srv.URL)
+	cwds, err := c.Cwds()
+	if err == nil {
+		t.Fatal("Cwds against 500 returned nil error, want non-nil")
+	}
+	if !strings.Contains(err.Error(), "/local/sessions/cwds") || !strings.Contains(err.Error(), "500") {
+		t.Errorf("err = %v, want it to name the route + status", err)
+	}
+	if cwds != nil {
+		t.Errorf("cwds = %v, want nil on error", cwds)
+	}
+}
+
+// TS-01-03: an empty/absent cwds key decodes to a nil slice and no error (the empty-candidate case
+// the funnel falls back on).
+func TestClientCwdsEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	c := localclient.NewWithBaseURL(srv.URL)
+	cwds, err := c.Cwds()
+	if err != nil {
+		t.Fatalf("Cwds: %v", err)
+	}
+	if len(cwds) != 0 {
+		t.Errorf("cwds = %v, want empty/nil (the omitted-key case)", cwds)
 	}
 }
 

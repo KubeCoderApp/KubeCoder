@@ -69,6 +69,13 @@ type Deps struct {
 	// IsTTY reports whether a real terminal is attached. The picker prints-and-exits-non-zero
 	// when there is no TTY (and never constructs the tea.Program without a terminal).
 	IsTTY func() bool
+	// LaunchCwd / LaunchCwdSet carry the `--cwd <path>` override (slice 050, WK-05). When
+	// LaunchCwdSet is true the create funnel forces LaunchCwd as the launch cwd VERBATIM (no CLI
+	// validation) and skips the launch-folder picker for EVERY create in the invocation; presence is
+	// detected via cobra's Flags().Changed("cwd"), so `--cwd ""` forces "" (→ env.cwd default). Both
+	// default to the zero value = "no override; resolve the launch cwd via the folder picker".
+	LaunchCwd    string
+	LaunchCwdSet bool
 }
 
 // entry is one selectable picker row: a session (action=actionAttach, target=name) or a
@@ -289,20 +296,65 @@ func activate(d Deps, e entry) int {
 	}
 }
 
-// createSession creates a fresh session in the pwd and applies the transport (WK-08/10/16):
+// resolveLaunchCwd resolves the cwd a new session launches in, fronting the create funnel with the
+// launch-folder picker (slice 050, D104). It returns the resolved cwd to send to Client.Start and a
+// cancelled flag (Esc/Ctrl+C -> the create is aborted with no Start). The order:
+//   - --cwd given (Q1): force LaunchCwd verbatim and skip the picker for THIS create;
+//   - fetch error (Q4): create in pwd with a VISIBLE stderr warning (never hard-fail a create);
+//   - no candidates (WK-06): create in pwd directly (no dead-end picker);
+//   - no TTY (Q2): skip the picker and create in pwd (a non-interactive create still works);
+//   - otherwise: run the folder picker; the chosen row's launchCwd is the create cwd (WK-02), and
+//     Esc/Ctrl+C (or a runner error) cancels the create.
+func resolveLaunchCwd(d Deps) (cwd string, cancelled bool) {
+	if d.LaunchCwdSet {
+		return d.LaunchCwd, false
+	}
+
+	cands, err := d.Client.Cwds()
+	if err != nil {
+		fmt.Fprintln(d.Err, "warning: could not fetch launch-folder candidates:", err)
+		return d.Pwd, false
+	}
+	if len(cands) == 0 {
+		return d.Pwd, false
+	}
+	if !d.IsTTY() {
+		return d.Pwd, false
+	}
+
+	entries, cursor := buildFolderEntries(cands, d.Pwd)
+	final, err := d.RunPicker(newFolderModel(entries, cursor))
+	if err != nil {
+		fmt.Fprintln(d.Err, "picker error:", err)
+		return "", true // treat a runner failure as a cancel (no create), like Esc
+	}
+	fm := final.(folderModel)
+	if fm.quit || fm.chosen == nil {
+		return "", true // Esc / ctrl+c (or no choice) -> cancel the create
+	}
+	return fm.chosen.launchCwd, false
+}
+
+// createSession creates a fresh session and applies the transport (WK-08/10/16). It first resolves
+// the launch cwd through resolveLaunchCwd (the launch-folder picker / --cwd override, slice 050):
+//   - a cancel (Esc/Ctrl+C) returns 0 with NO Start (no session started);
 //   - --attach: create WITHOUT emitting (no double-open) and attach in place, no confirmation;
 //   - auto/--no-attach: create emitting; if deliverable -> confirm + exit; else auto falls back to
 //     an in-place attach, no-attach prints the distinct honest line and exits.
 func createSession(d Deps) int {
+	cwd, cancelled := resolveLaunchCwd(d)
+	if cancelled {
+		return 0 // the operator cancelled the folder picker — exit 0, start nothing
+	}
 	if d.Transport == TransportAttach {
-		op, _, err := d.Client.Start(d.Pwd, true) // suppress emit (no double-open)
+		op, _, err := d.Client.Start(cwd, true) // suppress emit (no double-open)
 		if err != nil {
 			fmt.Fprintln(d.Err, "failed to start session:", err)
 			return 1
 		}
 		return attachInPlace(d, op.Name)
 	}
-	op, deliverable, err := d.Client.Start(d.Pwd, false)
+	op, deliverable, err := d.Client.Start(cwd, false)
 	if err != nil {
 		fmt.Fprintln(d.Err, "failed to start session:", err)
 		return 1

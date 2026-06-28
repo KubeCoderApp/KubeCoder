@@ -58,6 +58,10 @@ var ErrNotFound = errors.New("session not found")
 type Client interface {
 	// List returns the summary-enriched session list (GET /local/sessions).
 	List() (contracts.SessionListResponse, error)
+	// Cwds returns the launch-cwd candidate list — the /work-relative folders carrying a tracked
+	// CLAUDE.md across the configured repos, in discovery order (GET /local/sessions/cwds). The
+	// in-pod folder picker offers these as launch directories (D104, slice 050).
+	Cwds() ([]string, error)
 	// Start starts a fresh session in cwd (an empty cwd defaults to env.cwd). suppressEmit=true
 	// creates without emitting an open-session signal (--attach). It returns the wire identity PLUS
 	// whether the emitted signal was deliverable (POST /local/sessions).
@@ -102,6 +106,25 @@ func (c *HTTPClient) List() (contracts.SessionListResponse, error) {
 		return out, err
 	}
 	return out, nil
+}
+
+// Cwds GETs /local/sessions/cwds and returns the candidate launch directories (the discoverer's
+// /work-relative ordered list). It mirrors List(): GET, status check, decode the contract, return
+// the field. An empty/absent cwds key decodes to a nil slice (the funnel's empty-candidate case).
+func (c *HTTPClient) Cwds() ([]string, error) {
+	var out contracts.SessionCwdsResponse
+	resp, err := c.http.Get(c.baseURL + "/local/sessions/cwds")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET /local/sessions/cwds: status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out.Cwds, nil
 }
 
 func (c *HTTPClient) Start(cwd string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {

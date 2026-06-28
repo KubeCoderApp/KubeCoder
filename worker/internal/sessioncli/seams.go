@@ -39,6 +39,18 @@ func NewDeps(transport Transport) Deps {
 	}
 }
 
+// NewDepsWithCwd wires the production seams like NewDeps and additionally threads the `--cwd <path>`
+// override (slice 050, WK-05): cwdSet is cobra's Flags().Changed("cwd") and cwd the flag value. When
+// cwdSet is true the create funnel forces cwd and skips the launch-folder picker; the create-path
+// commands (bare `session` / `session create`) use this constructor, while `reconnect` keeps the
+// plain NewDeps (it carries no --cwd).
+func NewDepsWithCwd(transport Transport, cwd string, cwdSet bool) Deps {
+	d := NewDeps(transport)
+	d.LaunchCwd = cwd
+	d.LaunchCwdSet = cwdSet
+	return d
+}
+
 // isTTY reports whether stdin is a real terminal, the stdlib idiom: a character device has the
 // os.ModeCharDevice bit set.
 func isTTY() bool {

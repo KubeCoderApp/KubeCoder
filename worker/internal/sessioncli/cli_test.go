@@ -30,10 +30,21 @@ type fakeClient struct {
 	openDeliverable bool
 	openErr         error
 	openCalls       []string
+
+	// cwds/cwdsErr script the launch-cwd candidate fetch (mirroring listResp/listErr); cwdsCalls
+	// counts the calls so a test can assert Cwds was NOT consulted under --cwd (WK-05).
+	cwds      []string
+	cwdsErr   error
+	cwdsCalls int
 }
 
 func (f *fakeClient) List() (contracts.SessionListResponse, error) {
 	return f.listResp, f.listErr
+}
+
+func (f *fakeClient) Cwds() ([]string, error) {
+	f.cwdsCalls++
+	return f.cwds, f.cwdsErr
 }
 
 func (f *fakeClient) Start(cwd string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {
@@ -587,6 +598,34 @@ func TestSmartDefaultOneRunningOpens(t *testing.T) {
 	}
 }
 
+// reviewer Minor 2 (Q1 / WK-05): bare `worker session --cwd <path>` with EXACTLY ONE running in-cwd
+// session OPENS that session — no create happens — so --cwd is inert. Locks that --cwd applies only
+// to a create: the existing session is opened, Start is never reached, and Cwds() is never consulted.
+func TestSmartDefaultOneRunningCwdInert(t *testing.T) {
+	at := time.Now()
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
+		openDeliverable: true,
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	d.LaunchCwdSet = true
+	d.LaunchCwd = "/some/forced/path"
+
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
+		t.Errorf("OpenExisting calls = %v, want [claude] (the single existing session is opened)", client.openCalls)
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (no create -> --cwd is inert on the open path)", client.startCalls)
+	}
+	if client.cwdsCalls != 0 {
+		t.Errorf("Cwds called %d times, want 0 (the open path never resolves a launch cwd)", client.cwdsCalls)
+	}
+}
+
 // TS-08-03: >=2 RUNNING in-cwd -> the reconnect picker runs (cwd-scoped).
 func TestSmartDefaultTwoOrMorePicker(t *testing.T) {
 	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
@@ -765,6 +804,320 @@ func TestPickerExitDoesNothing(t *testing.T) {
 }
 
 // --- TS-10: transport overrides (--attach / --no-attach) ---
+
+// --- slice 050: the launch-folder picker funnel (TS-03) ---
+
+// folderKeys drives ONLY a folderModel headlessly with the scripted keys, returning any other model
+// (the reconnect pickerModel) unchanged — so a Deps shared across the reconnect picker AND the folder
+// picker can script the folder picker without the reconnect picker consuming its keys (reviewer
+// Minor A). For the folder model it stops as soon as a tea.Quit is produced (Enter/Esc).
+func folderKeys(keys ...string) func(tea.Model) (tea.Model, error) {
+	return func(m tea.Model) (tea.Model, error) {
+		if _, ok := m.(folderModel); !ok {
+			return m, nil
+		}
+		cur := m
+		for _, k := range keys {
+			next, cmd := cur.Update(keyMsg(k))
+			cur = next
+			if isQuit(cmd) {
+				break
+			}
+		}
+		return cur, nil
+	}
+}
+
+// folderDeps builds Deps for the folder-picker funnel tests: a TTY, the scripted folder runner, and
+// the given pwd (which decides pre-highlight vs the current-folder row).
+func folderDeps(client *fakeClient, attached *[]string, pwd string, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
+	var out, errb bytes.Buffer
+	d := Deps{
+		Pwd:       pwd,
+		Client:    client,
+		RunPicker: folderKeys(keys...),
+		Out:       &out,
+		Err:       &errb,
+		Attach:    recordAttach(attached, nil),
+		IsTTY:     func() bool { return true },
+	}
+	return d, &out, &errb
+}
+
+// TS-03-01 (WK-02): a TTY create with candidates, Down to a candidate + Enter -> Start receives the
+// chosen candidate string verbatim, then attaches the returned name (no subscriber -> fallback).
+func TestCreateFolderPickerChosenCandidateReachesStart(t *testing.T) {
+	client := &fakeClient{
+		cwds:      []string{"KubeCoder/worker", "KubeCoder"},
+		startResp: contracts.SessionOpResult{Name: "claude-2"},
+	}
+	var attached []string
+	// pwd not a candidate -> entries [KubeCoder/worker, KubeCoder, Current folder]; Down picks KubeCoder.
+	d, _, _ := folderDeps(client, &attached, "/work/Other", "down", "enter")
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
+		t.Fatalf("start cwds = %v, want [KubeCoder] (the chosen candidate string verbatim)", client.startCwds)
+	}
+	if len(attached) != 1 || attached[0] != "claude-2" {
+		t.Fatalf("attached = %v, want [claude-2]", attached)
+	}
+}
+
+// TS-03-02 (WK-03): a single Enter on a pre-highlighted candidate (the pwd is a candidate) starts in
+// that matching candidate string.
+func TestCreateFolderPickerPreHighlightSingleEnter(t *testing.T) {
+	client := &fakeClient{
+		cwds:      []string{"KubeCoder/worker", "KubeCoder"},
+		startResp: contracts.SessionOpResult{Name: "claude-2"},
+	}
+	var attached []string
+	d, _, _ := folderDeps(client, &attached, "/work/KubeCoder/worker", "enter")
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder/worker" {
+		t.Fatalf("start cwds = %v, want [KubeCoder/worker] (the pre-highlighted candidate)", client.startCwds)
+	}
+}
+
+// TS-03-03 (WK-04): selecting the "Current folder" row starts in the ABSOLUTE pwd, not the display
+// string.
+func TestCreateFolderPickerCurrentFolderSendsAbsolutePwd(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	// entries [KubeCoder, Current folder (Other)]; cursor 0 -> Down lands on the current-folder row.
+	d, _, _ := folderDeps(client, &attached, "/work/Other", "down", "enter")
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Other" {
+		t.Fatalf("start cwds = %v, want [/work/Other] (the ABSOLUTE pwd, not the display string)", client.startCwds)
+	}
+}
+
+// TS-03-04 (WK-06): empty candidates, no --cwd -> the picker is NOT run and Start receives d.Pwd.
+func TestCreateEmptyCandidatesFallsBackToPwd(t *testing.T) {
+	client := &fakeClient{cwds: nil, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	d := Deps{
+		Pwd:    "/work/Here",
+		Client: client,
+		RunPicker: func(tea.Model) (tea.Model, error) {
+			t.Fatal("RunPicker must NOT be called with no candidates")
+			return nil, nil
+		},
+		Out:    &bytes.Buffer{},
+		Err:    &bytes.Buffer{},
+		Attach: recordAttach(&attached, nil),
+		IsTTY:  func() bool { return true },
+	}
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Here" {
+		t.Fatalf("start cwds = %v, want [/work/Here] (pwd fallback on empty candidates)", client.startCwds)
+	}
+}
+
+// TS-03-05 (Q4): a candidate-fetch error -> Start receives d.Pwd, exit 0, a VISIBLE stderr warning,
+// the picker not run.
+func TestCreateFetchErrorWarnsAndFallsBackToPwd(t *testing.T) {
+	client := &fakeClient{cwdsErr: fmt.Errorf("discovery hiccup"), startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	var out, errb bytes.Buffer
+	d := Deps{
+		Pwd:    "/work/Here",
+		Client: client,
+		RunPicker: func(tea.Model) (tea.Model, error) {
+			t.Fatal("RunPicker must NOT be called on a fetch error")
+			return nil, nil
+		},
+		Out:    &out,
+		Err:    &errb,
+		Attach: recordAttach(&attached, nil),
+		IsTTY:  func() bool { return true },
+	}
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Here" {
+		t.Fatalf("start cwds = %v, want [/work/Here] (pwd fallback on a fetch error)", client.startCwds)
+	}
+	if !strings.Contains(errb.String(), "discovery hiccup") || !strings.Contains(errb.String(), "warning") {
+		t.Errorf("stderr = %q, want a visible warning naming the fetch error (Q4)", errb.String())
+	}
+}
+
+// TS-03-06 (Q2): no TTY with candidates -> the picker is NOT run and Start receives d.Pwd.
+func TestCreateNoTTYSkipsPickerCreatesInPwd(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	d := Deps{
+		Pwd:    "/work/Here",
+		Client: client,
+		RunPicker: func(tea.Model) (tea.Model, error) {
+			t.Fatal("RunPicker must NOT be called without a TTY")
+			return nil, nil
+		},
+		Out:    &bytes.Buffer{},
+		Err:    &bytes.Buffer{},
+		Attach: recordAttach(&attached, nil),
+		IsTTY:  func() bool { return false },
+	}
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Here" {
+		t.Fatalf("start cwds = %v, want [/work/Here] (no-TTY create still works, in pwd)", client.startCwds)
+	}
+}
+
+// TS-03-07 (Q3): Esc in the folder picker cancels the create — no Start, exit 0.
+func TestCreateFolderPickerCancel(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}}
+	var attached []string
+	d, _, _ := folderDeps(client, &attached, "/work/Other", "esc")
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0 (cancel)", code)
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (Esc cancels the create)", client.startCalls)
+	}
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none on cancel", attached)
+	}
+}
+
+// TS-03-D (reviewer Minor D): a RunPicker error is treated as a cancel — no Start, exit 0, a "picker
+// error" line on d.Err.
+func TestCreateFolderPickerRunnerErrorTreatedAsCancel(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}}
+	var attached []string
+	var out, errb bytes.Buffer
+	d := Deps{
+		Pwd:    "/work/Other",
+		Client: client,
+		RunPicker: func(tea.Model) (tea.Model, error) {
+			return nil, fmt.Errorf("tty exploded")
+		},
+		Out:    &out,
+		Err:    &errb,
+		Attach: recordAttach(&attached, nil),
+		IsTTY:  func() bool { return true },
+	}
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0 (runner error treated as cancel)", code)
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (a runner error must not start a session)", client.startCalls)
+	}
+	if !strings.Contains(errb.String(), "picker error") {
+		t.Errorf("stderr = %q, want a 'picker error' line", errb.String())
+	}
+}
+
+// TS-03-08 (WK-05): --cwd forces the value and skips the picker; Cwds() is NOT consulted.
+func TestCreateLaunchCwdForcesAndSkipsPicker(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	d := Deps{
+		Pwd:    "/work/Other",
+		Client: client,
+		RunPicker: func(tea.Model) (tea.Model, error) {
+			t.Fatal("RunPicker must NOT be called under --cwd")
+			return nil, nil
+		},
+		Out:          &bytes.Buffer{},
+		Err:          &bytes.Buffer{},
+		Attach:       recordAttach(&attached, nil),
+		IsTTY:        func() bool { return true },
+		LaunchCwd:    "/work/picked",
+		LaunchCwdSet: true,
+	}
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/picked" {
+		t.Fatalf("start cwds = %v, want [/work/picked] (--cwd forced verbatim)", client.startCwds)
+	}
+	if client.cwdsCalls != 0 {
+		t.Errorf("Cwds() consulted %d times under --cwd, want 0", client.cwdsCalls)
+	}
+}
+
+// TS-03-09 (WK-05): --cwd "" (LaunchCwdSet, empty value) forces "" verbatim, picker skipped.
+func TestCreateLaunchCwdEmptyForced(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	d := Deps{
+		Pwd:          "/work/Other",
+		Client:       client,
+		RunPicker:    func(tea.Model) (tea.Model, error) { t.Fatal("picker must not run under --cwd"); return nil, nil },
+		Out:          &bytes.Buffer{},
+		Err:          &bytes.Buffer{},
+		Attach:       recordAttach(&attached, nil),
+		IsTTY:        func() bool { return true },
+		LaunchCwd:    "",
+		LaunchCwdSet: true,
+	}
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "" {
+		t.Fatalf("start cwds = %v, want [\"\"] (the worker re-roots it to env.cwd)", client.startCwds)
+	}
+	if client.cwdsCalls != 0 {
+		t.Errorf("Cwds() consulted %d times under --cwd \"\", want 0", client.cwdsCalls)
+	}
+}
+
+// TS-03-10 (WK-02, reviewer Minor A): the folder picker fronts the reconnect picker's "Start new
+// session" path too (activate -> createSession). With a TTY + non-empty cwds, choosing "Start new"
+// then a candidate in the folder picker starts in that candidate. The model-branching runner drives
+// the reconnect picker to "Start new" and the folder picker to the candidate independently.
+func TestReconnectStartNewRunsFolderPicker(t *testing.T) {
+	client := &fakeClient{
+		listResp:  twoSessions(), // [b, a, Start new]; the synthetic Start-new row is last
+		cwds:      []string{"KubeCoder/worker", "KubeCoder"},
+		startResp: contracts.SessionOpResult{Name: "claude-9"},
+	}
+	var attached []string
+	var out, errb bytes.Buffer
+	// A runner that branches on model type: the reconnect pickerModel gets Down,Down,Enter (lands on
+	// "Start new"); the folderModel gets Down,Enter (picks the second candidate, KubeCoder).
+	runner := func(m tea.Model) (tea.Model, error) {
+		switch m.(type) {
+		case pickerModel:
+			return scriptedRunner("down", "down", "enter")(m)
+		case folderModel:
+			return scriptedRunner("down", "enter")(m)
+		default:
+			t.Fatalf("unexpected model type %T", m)
+			return nil, nil
+		}
+	}
+	d := Deps{
+		Pwd:       testPwd, // a candidate? no — testPwd=/work/proj is not in cwds, so a current-folder row appears too
+		Client:    client,
+		RunPicker: runner,
+		Out:       &out,
+		Err:       &errb,
+		Attach:    recordAttach(&attached, nil),
+		IsTTY:     func() bool { return true },
+	}
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	// The reconnect picker chose "Start new" -> createSession -> the folder picker chose KubeCoder.
+	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
+		t.Fatalf("start cwds = %v, want [KubeCoder] (the folder picker ran on the Start-new path)", client.startCwds)
+	}
+	if len(attached) != 1 || attached[0] != "claude-9" {
+		t.Fatalf("attached = %v, want [claude-9]", attached)
+	}
+}
 
 // TS-10-01: --attach with a subscriber present forces an in-place attach AND suppresses the emit
 // (create posts suppressEmit=true; open-existing skips the signal entirely); no confirmation.

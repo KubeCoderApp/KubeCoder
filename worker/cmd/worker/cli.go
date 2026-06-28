@@ -112,6 +112,23 @@ func transportOf(cmd *cobra.Command) sessioncli.Transport {
 	return sessioncli.TransportAuto
 }
 
+// addLaunchCwdFlag registers the --cwd local string flag on a CREATE-path session command (bare
+// `session` and `session create` only, slice 050 / WK-05). It is NOT a persistent flag on the parent
+// and is NOT registered on `reconnect`/`attach`, so `worker session reconnect --cwd` is cobra's
+// unknown-flag usage error (exit 2).
+func addLaunchCwdFlag(cmd *cobra.Command) {
+	cmd.Flags().String("cwd", "", "force the launch directory and skip the folder picker (no validation; an absent flag shows the picker)")
+}
+
+// depsWithCwd builds the production Deps for a create-path command, threading the --cwd override:
+// presence is detected via Flags().Changed("cwd") (so `--cwd ""` forces "" and an absent flag shows
+// the picker), and the value is read verbatim (no CLI validation; the worker's ResolveLaunchCwd
+// handles a bad path, D091).
+func depsWithCwd(cmd *cobra.Command) sessioncli.Deps {
+	cwd, _ := cmd.Flags().GetString("cwd")
+	return sessioncli.NewDepsWithCwd(transportOf(cmd), cwd, cmd.Flags().Changed("cwd"))
+}
+
 // newSessionCmd builds the `session` category: bare `worker session` runs the smart default (its own
 // RunE), while `create`/`reconnect`/`attach` are real subcommands. `Args: cobra.NoArgs` on the
 // parent is load-bearing: with a RunE present, cobra would otherwise treat an unmatched first token
@@ -131,11 +148,12 @@ func newSessionCmd() *cobra.Command {
 		Long:  "session groups the worker's connect verbs. Bare `worker session` runs the smart default (create / open / picker).",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(smartSession(sessioncli.NewDeps(transportOf(cmd))))
+			exit(smartSession(depsWithCwd(cmd)))
 			return nil
 		},
 	}
 	addTransportFlags(session)
+	addLaunchCwdFlag(session)
 
 	create := &cobra.Command{
 		Use:           "create",
@@ -144,11 +162,12 @@ func newSessionCmd() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(startSession(sessioncli.NewDeps(transportOf(cmd))))
+			exit(startSession(depsWithCwd(cmd)))
 			return nil
 		},
 	}
 	addTransportFlags(create)
+	addLaunchCwdFlag(create)
 
 	reconnectCmd := &cobra.Command{
 		Use:           "reconnect",

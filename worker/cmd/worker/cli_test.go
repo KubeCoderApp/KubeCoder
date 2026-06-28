@@ -398,6 +398,109 @@ func TestSessionSingleTransportFlagThreaded(t *testing.T) {
 	}
 }
 
+// --- slice 050: the --cwd launch-folder override flag (TS-04) ---
+
+// TS-04-01: --cwd is a flag on bare `session` AND `session create`; reconnect/attach carry NONE, and
+// the session parent has no persistent --cwd.
+func TestLaunchCwdFlagPresence(t *testing.T) {
+	session := findCmd(t, newRootCmd(), "session")
+	if session.Flags().Lookup("cwd") == nil {
+		t.Error("bare session must carry the --cwd flag (a create path)")
+	}
+	create := findCmd(t, session, "create")
+	if create.Flags().Lookup("cwd") == nil {
+		t.Error("session create must carry the --cwd flag")
+	}
+	for _, name := range []string{"reconnect", "attach"} {
+		sub := findCmd(t, session, name)
+		if sub.Flags().Lookup("cwd") != nil {
+			t.Errorf("session %s must NOT carry the --cwd flag (create-only, WK-05)", name)
+		}
+	}
+	// Not a PERSISTENT flag on the parent (else it would leak to reconnect/attach).
+	if session.PersistentFlags().Lookup("cwd") != nil {
+		t.Error("session must not carry a persistent --cwd flag")
+	}
+}
+
+// TS-04-02: `session create --cwd /work/picked` threads LaunchCwdSet=true, LaunchCwd=/work/picked.
+func TestLaunchCwdThreadedOnCreate(t *testing.T) {
+	origStart := startSession
+	t.Cleanup(func() { startSession = origStart })
+	var got sessioncli.Deps
+	startSession = func(d sessioncli.Deps) int { got = d; return 0 }
+
+	if code, _, _ := runCLI(t, []string{"session", "create", "--cwd", "/work/picked"}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !got.LaunchCwdSet || got.LaunchCwd != "/work/picked" {
+		t.Errorf("create threaded LaunchCwdSet=%v LaunchCwd=%q, want true /work/picked", got.LaunchCwdSet, got.LaunchCwd)
+	}
+}
+
+// TS-04-03: bare `session --cwd /work/x` threads the override into the smart-default seam's Deps.
+func TestLaunchCwdThreadedOnBareSession(t *testing.T) {
+	origSmart := smartSession
+	t.Cleanup(func() { smartSession = origSmart })
+	var got sessioncli.Deps
+	smartSession = func(d sessioncli.Deps) int { got = d; return 0 }
+
+	if code, _, _ := runCLI(t, []string{"session", "--cwd", "/work/x"}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !got.LaunchCwdSet || got.LaunchCwd != "/work/x" {
+		t.Errorf("bare session threaded LaunchCwdSet=%v LaunchCwd=%q, want true /work/x", got.LaunchCwdSet, got.LaunchCwd)
+	}
+}
+
+// TS-04-04: `session create` with NO --cwd => LaunchCwdSet=false (absent flag shows the picker).
+func TestLaunchCwdAbsentDefaultsUnset(t *testing.T) {
+	origStart := startSession
+	t.Cleanup(func() { startSession = origStart })
+	var got sessioncli.Deps
+	startSession = func(d sessioncli.Deps) int { got = d; return 0 }
+
+	if code, _, _ := runCLI(t, []string{"session", "create"}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if got.LaunchCwdSet {
+		t.Errorf("create with no --cwd threaded LaunchCwdSet=true, want false (show the picker)")
+	}
+}
+
+// TS-04-05: `session reconnect --cwd /work/x` is an unknown-flag usage error -> exit 2, and the
+// reconnect seam is NOT invoked.
+func TestLaunchCwdRejectedOnReconnect(t *testing.T) {
+	origReconnect := reconnect
+	t.Cleanup(func() { reconnect = origReconnect })
+	calls := 0
+	reconnect = func(sessioncli.Deps) int { calls++; return 0 }
+
+	code, _, _ := runCLI(t, []string{"session", "reconnect", "--cwd", "/work/x"})
+	if code != 2 {
+		t.Fatalf("session reconnect --cwd exit = %d, want 2 (unknown-flag usage error)", code)
+	}
+	if calls != 0 {
+		t.Errorf("reconnect seam invoked %d times, want 0 (the bad flag is rejected before RunE)", calls)
+	}
+}
+
+// TS-04-06: `session create --cwd ""` (empty value present) threads LaunchCwdSet=true, LaunchCwd=""
+// (presence via Flags().Changed, not emptiness).
+func TestLaunchCwdEmptyValueStillSet(t *testing.T) {
+	origStart := startSession
+	t.Cleanup(func() { startSession = origStart })
+	var got sessioncli.Deps
+	startSession = func(d sessioncli.Deps) int { got = d; return 0 }
+
+	if code, _, _ := runCLI(t, []string{"session", "create", "--cwd", ""}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !got.LaunchCwdSet || got.LaunchCwd != "" {
+		t.Errorf("--cwd \"\" threaded LaunchCwdSet=%v LaunchCwd=%q, want true \"\"", got.LaunchCwdSet, got.LaunchCwd)
+	}
+}
+
 // --- TS-03: env sync command wiring ---
 
 // TS-03-01: bare `env sync` calls the envSync seam once with the default mode "safe-sync" and

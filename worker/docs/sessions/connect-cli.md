@@ -44,6 +44,44 @@ unit-tested without a real terminal, tmux, or network. Entries render two lines 
 summary or name, plus cwd and relative last-activity), most-recently-active first, with synthetic
 `Start new session` / `Exit` rows.
 
+## The launch-folder picker on the create paths (D104)
+
+Every path that **creates** a new session — the bare-`session` `0 → create` branch, `session create`,
+and the reconnect picker's "Start new session" — funnels through one place (`createSession`), so they
+all front the create with a **launch-folder picker** before the localhost create. It is a separate,
+single-line Bubble Tea model (no Ctrl+A, no two-line metadata) reusing the picker's `styleSet`/chevron
+render; its footer surfaces the cancel key (`esc · cancel`). The candidates are the env's tracked
+`CLAUDE.md` folders, fetched `/work`-relative in discovery order from the localhost
+`GET /local/sessions/cwds` endpoint (the same list slice 049 serves; see
+[launch-cwd-discovery.md](launch-cwd-discovery.md)) through `localclient.Cwds()`. The chosen folder's
+launch cwd reaches the create **instead of** the verbatim pwd.
+
+- **Pre-highlight the current folder.** When `workpath.Display(pwd)` equals a candidate string, that
+  candidate is pre-selected, so a single Enter launches in the folder the operator is standing in. The
+  match is a pure display-space string compare — render-only, never a launch/match form.
+- **The "Current folder" entry.** When the calling cwd is **not** a candidate, an unhighlighted
+  `Current folder (<cwd>)` row is appended (label `/work`-relative via `workpath.Display`, launch
+  target the **absolute** pwd), with the cursor on the first discovered candidate, not this row. There
+  is no synthetic `/work`/`default` entry.
+- **Fallbacks, never a dead end.** No candidates → create in the pwd directly (no picker). A
+  candidate-fetch error → create in the pwd with a **visible stderr warning** (never hard-fail). No TTY
+  → skip the picker and create in the pwd (a non-interactive create still works — distinct from the
+  reconnect picker's print-and-exit-1). Esc/Ctrl+C (or a runner failure) **cancels** the create: exit
+  0, no session started.
+
+## The `--cwd <path>` flag (WK-05)
+
+`--cwd <path>` forces the launch cwd to `<path>` and **skips the folder picker entirely**, for **every**
+create in that invocation (it threads through the create funnel, including the reconnect picker's "Start
+new session"). The path is **not** validated by the CLI — sent verbatim; the worker's single
+`ResolveLaunchCwd` rule plus its launch-time missing-dir fallback degrade a bad path with a warning
+(D091), rather than the CLI bricking. It is a **local** flag on bare `worker session` and `worker session
+create` only — not a persistent flag on the `session` parent, and not on `reconnect`/`attach`, so
+`worker session reconnect --cwd` is cobra's unknown-flag usage error (exit 2). Presence is detected via
+`Flags().Changed("cwd")`, so `--cwd ""` is honoured (forces `""` → the env.cwd default) and an absent
+flag means "show the picker". On the 1-running bare-`session` path no create happens, so `--cwd` is inert
+there — it applies only to a create.
+
 ## cwd scoping (D082, amended by D103)
 
 The mode's process working directory (`Pwd`, from `os.Getwd`) is used **verbatim** both as the

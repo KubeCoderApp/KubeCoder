@@ -29,6 +29,23 @@ carries the TUI's pwd, and surface-③ `POST /sessions` now carries an **optiona
 (D104 — no longer always cwd-less; an absent cwd still defaults to `env.cwd`). The candidates the
 operator picks from come from the [launch-cwd discovery routine](sessions/launch-cwd-discovery.md).
 
+## What the in-pod picker sends (D104)
+
+The in-pod CLI's launch-folder picker (see [sessions/connect-cli.md](sessions/connect-cli.md)) picks a
+launch cwd ahead of every create and sends it as that localhost create cwd, so it round-trips through
+the **same single rule**:
+
+- a chosen **candidate** is its own `/work`-relative string (e.g. `KubeCoder/worker`), sent verbatim →
+  `ResolveLaunchCwd` re-roots the relative string onto `/work` once (`/work/KubeCoder/worker`);
+- the **"Current folder"** entry sends the **absolute** pwd (not the display label), so `ResolveLaunchCwd`
+  returns it verbatim and the recorded cwd matches future pwd filters (D082);
+- `--cwd <path>` sends `<path>` verbatim with no CLI validation; a missing dir degrades via the
+  launch-time existence fallback below (D091), not a CLI error.
+
+Matching (pre-highlight) and rendering happen in **display** space; only the canonical
+candidate/absolute form is ever sent, so a chosen folder round-trips to the exact directory the operator
+picked.
+
 ## Launch-time existence fallback
 
 The resolved directory may be stale or deleted (a renamed manifest cwd, a removed project). Rather
