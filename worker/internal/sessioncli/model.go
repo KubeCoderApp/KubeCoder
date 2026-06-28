@@ -6,6 +6,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
 
 // chevron is the selected-row marker; unselected rows indent by the same visible width so titles
@@ -40,20 +42,30 @@ func newStyleSet() styleSet {
 // chosen/quit decision; the runner returns the final model and Reconnect acts on chosen/quit.
 // The model holds no external effects — every action (attach / start) happens AFTER the program
 // quits and restores the terminal (so the attach exec runs on a clean tty).
+//
+// It also holds the full session list (resp) + the calling pwd + the allFolders toggle so Ctrl+A can
+// rebuild the entries between the cwd-scoped (default) and all-folders views (WK-14) without a new
+// localhost call.
 type pickerModel struct {
-	entries []entry
-	cursor  int
-	chosen  *entry // set on Enter
-	quit    bool   // set on Esc / ctrl+c (exit without attaching)
-	height  int    // viewport rows (from tea.WindowSizeMsg); 0 => unbounded
-	styles  styleSet
-	now     time.Time // reference instant for the humanizer (injected; defaults to time.Now)
+	resp       contracts.SessionListResponse // the full list, for the Ctrl+A rebuild
+	pwd        string                        // the cwd-scope filter
+	allFolders bool                          // false: cwd-scoped (default); true: all folders (Ctrl+A)
+	entries    []entry
+	cursor     int
+	chosen     *entry // set on Enter
+	quit       bool   // set on Esc / ctrl+c (exit without attaching)
+	height     int    // viewport rows (from tea.WindowSizeMsg); 0 => unbounded
+	styles     styleSet
+	now        time.Time // reference instant for the humanizer (injected; defaults to time.Now)
 }
 
-// newPickerModel builds the model with the first entry pre-selected and the production styles.
-func newPickerModel(entries []entry) pickerModel {
+// newPickerModel builds the model from the full list scoped to pwd, with the first entry pre-selected
+// and the production styles. Ctrl+A later toggles to the all-folders view.
+func newPickerModel(resp contracts.SessionListResponse, pwd string) pickerModel {
 	return pickerModel{
-		entries: entries,
+		resp:    resp,
+		pwd:     pwd,
+		entries: buildEntries(resp, pwd),
 		cursor:  0,
 		styles:  newStyleSet(),
 		now:     time.Now(),
@@ -79,6 +91,22 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "down", "j":
 			if m.cursor < len(m.entries)-1 {
 				m.cursor++
+			}
+			return m, nil
+		case "ctrl+a":
+			// Toggle the cwd-scoped (default) <-> all-folders view (WK-14) and rebuild the entries,
+			// clamping the cursor into the (possibly shorter/longer) new list. Render is unchanged.
+			m.allFolders = !m.allFolders
+			if m.allFolders {
+				m.entries = buildAllFolderEntries(m.resp)
+			} else {
+				m.entries = buildEntries(m.resp, m.pwd)
+			}
+			if m.cursor >= len(m.entries) {
+				m.cursor = len(m.entries) - 1
+			}
+			if m.cursor < 0 {
+				m.cursor = 0
 			}
 			return m, nil
 		case "enter":
@@ -115,7 +143,20 @@ func (m pickerModel) View() string {
 		b.WriteString(m.styles.scroll.Render("↓"))
 		b.WriteString("\n")
 	}
+	// A single dim footer surfaces the Ctrl+A all-folders toggle (otherwise invisible, WK-14) and
+	// its current state. It reuses the muted metadata style and is the only footer line.
+	b.WriteString(m.styles.meta.Render(m.footer()))
+	b.WriteString("\n")
 	return b.String()
+}
+
+// footer is the one-line Ctrl+A toggle hint: it advertises the key and the action it WOULD take from
+// the current state — "all folders" while cwd-scoped, "this folder only" while expanded.
+func (m pickerModel) footer() string {
+	if m.allFolders {
+		return "ctrl+a · this folder only"
+	}
+	return "ctrl+a · all folders"
 }
 
 // renderEntry renders a single entry: a session is two lines (bold title + muted ` · `-joined

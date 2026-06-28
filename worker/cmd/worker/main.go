@@ -33,6 +33,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/notify"
+	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/server"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -80,7 +81,13 @@ func run() error {
 	runner := wexec.OSRunner{}
 	sessions := session.NewManager(cfg, setup.NewLauncher(cfg, runner))
 	hub := notify.New()
-	rt := runtime.New(cfg, capability.NewClaudeCode(cfg), capability.NewCodeTunnel(cfg), sessions, hub)
+	// The SECOND hub: the open-session push channel (D103), DISTINCT from the controller's
+	// /notifications hub (WK-05). server.NewLocal's SSE route + open-existing route reach it via
+	// rt.OpenSession; the manager Forwards a signal on create / open-existing via the field-injected
+	// setter (NewManager's signature stays stable).
+	openHub := opensession.New()
+	sessions.SetOpenSignaler(openHub)
+	rt := runtime.New(cfg, capability.NewClaudeCode(cfg), capability.NewCodeTunnel(cfg), sessions, hub, openHub)
 
 	steps := setup.BuildSteps(rt, runner)
 	names := make([]string, len(steps))

@@ -13,17 +13,19 @@ import (
 
 // NewDeps wires the production seams: the real localhost client, the Bubble Tea program runner
 // over os.Stdin/os.Stdout, the stdout/stderr writers, the tmux-attach exec (replacing the process
-// image), and the TTY detector. The decision logic in cli.go + the model in model.go are what
-// tests cover; these seams are exercised live (LV-01) — real tmux attach + a real terminal cannot
-// be sandbox-verified.
-func NewDeps() Deps {
+// image), and the TTY detector. The transport (auto/attach/no-attach) is threaded from the cobra
+// --attach/--no-attach flags. The decision logic in cli.go + the model in model.go are what tests
+// cover; these seams are exercised live (LV-01) — real tmux attach + a real terminal cannot be
+// sandbox-verified.
+func NewDeps(transport Transport) Deps {
 	// Observe the process working directory once (the directory the VS Code task was invoked in).
 	// An error leaves Pwd "" so the modes fail loudly (cli.go guards an empty pwd) rather than
 	// silently mis-scoping the picker or starting in env.cwd.
 	pwd, _ := os.Getwd()
 	return Deps{
-		Pwd:    pwd,
-		Client: localclient.New(),
+		Pwd:       pwd,
+		Client:    localclient.New(),
+		Transport: transport,
 		RunPicker: func(m tea.Model) (tea.Model, error) {
 			// Inline rendering (no alt-screen): the picker is a list and the `code tunnel` task
 			// terminal may be a degraded PTY. Bubble Tea owns raw mode + restores the terminal on

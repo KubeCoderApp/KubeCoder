@@ -75,13 +75,16 @@ func New(rt *runtime.Runtime) http.Handler {
 
 	mux.HandleFunc("POST /sessions", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		// Surface-③ start is cwd-less: it defaults to env.cwd (RE-04). The per-session cwd only
-		// arrives on the localhost sub-path (the TUI's pwd).
-		result, err := rt.Sessions.Start("")
+		// arrives on the localhost sub-path (the TUI's pwd). The create still emits an open-session
+		// signal (the emit lives in Manager.Start, so the Telegram path opens a terminal with no
+		// controller change), but the controller does NOT need deliverability: surface ③ writes a
+		// PURE contracts.SessionOpResult and never exposes the StartOutcome.Deliverable flag.
+		outcome, err := rt.Sessions.Start("", false)
 		if err != nil {
 			writeInternal(w, "failed to start session")
 			return
 		}
-		writeJSON(w, http.StatusOK, result)
+		writeJSON(w, http.StatusOK, outcome.Result)
 	}))
 
 	mux.HandleFunc("DELETE /sessions/{name}", requireToken(token, func(w http.ResponseWriter, r *http.Request) {

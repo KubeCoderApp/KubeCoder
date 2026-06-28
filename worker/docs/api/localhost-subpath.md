@@ -20,12 +20,49 @@ no second registry/tmux implementation.
   tail); ordered most-recently-active first so the picker renders in order from one call. The
   surface-③ `GET /sessions` deliberately omits the summary (it never calls the summarizer), so the
   pod-IP list stays summary-absent.
-- `POST /local/sessions` — start a fresh session in the request body's **cwd** (the TUI's pwd). The
-  body is decoded **forgivingly**: an empty/absent/malformed body yields cwd `""` (default to the env
-  cwd), never a 4xx — the localhost surface is the TUI's own trusted in-pod client (`StartRequest` is
-  a worker-local, non-contract shape, D082, so carrying the pwd needs no wire change).
+- `POST /local/sessions` — start a fresh session in the request body's **cwd** (the TUI's pwd) and
+  return its identity **plus `deliverable`**. The body is decoded **forgivingly**: an
+  empty/absent/malformed body yields cwd `""` (default to the env cwd), never a 4xx — the localhost
+  surface is the TUI's own trusted in-pod client (`StartRequest` is a worker-local, non-contract
+  shape, D082, so carrying the pwd needs no wire change). The body also carries an optional
+  `suppressEmit` boolean: `true` (the CLI's `--attach` path) creates **without** emitting an
+  open-session signal, so a connected extension does not *also* open a transient terminal. On a
+  normal create the worker emits one open-session signal (see below); the response is the worker-local
+  `StartResponse` = the wire `SessionOpResult` fields **plus** `deliverable` (a subscriber was
+  connected at emit time).
+- `POST /local/sessions/{name}/open` — ask the extension to **open an existing session** by name,
+  **signal-only** (it creates no session, D103). A known name emits one open-session signal carrying
+  the name + the **registry's recorded cwd** (so a cross-folder reconnect opens in the session's own
+  directory) and returns the worker-local `OpenResponse` = `{ "deliverable": <bool> }`. An **unknown
+  name → 404 `not-found`** (mirroring `GET /local/sessions/{name}`'s mapping) and emits **no** signal.
+- `GET /local/sessions/events` — the **open-session SSE stream** the in-pod VS Code session-restore
+  extension subscribes to (D103). Response `Content-Type: text/event-stream`, long-lived, with
+  `: keepalive` comment lines every 20s (like `/notifications`). Each open-session event is one bare
+  frame `data: {"name":"…","cwd":"…"}\n\n` — a JSON object with **exactly** the field names `name`
+  and `cwd` (the session name + its resolved absolute cwd). Unauthenticated like every `/local/*`
+  route (the bind is the boundary), so a request against the surface-③ pod-IP mux is 404. The stream
+  is **best-effort with no replay** (parity with `/notifications`); on a no-flusher writer it is 500,
+  and a client disconnect (request ctx done) makes the handler return and unsubscribe.
 - `GET /local/sessions/{name}` — connect-info for one session (summary-enriched); an unknown name is
   404 `not-found`.
+
+### Open-session push channel + the isolation / deliverability rules (D103)
+
+A session **create** (`POST /local/sessions`, and the surface-③ `POST /sessions` Telegram path —
+both funnel through `session.Manager.Start`) and an **open-existing** request emit exactly **one**
+open-session signal so a connected extension opens its terminal panel; relaunch-in-place (`clear`)
+and boot-restore (`RestoreAll`) emit **none** (they are not new sessions). The signal carries the
+session's name + the **recorded** registry cwd, so the terminal opens in the right directory.
+
+This channel is a **separate hub instance + dedicated type** from the controller's `/notifications`
+channel (the `opensession` package vs `notify`): an open-session signal is **never** delivered to a
+`/notifications` subscriber and a controller forward is **never** delivered to an open-session
+subscriber. The type difference makes cross-delivery impossible to even compile.
+
+`deliverable` is the open-session hub's `SubscriberCount() > 0` read **at emit time**. The read and
+the actual fan-out are **not atomic** — a subscriber connecting in the gap can cause a rare
+double-open (the extension's name-keyed dedup catches it) or a rare no-open (re-run `worker session`).
+This is an accepted caveat, not a defect to engineer away.
 
 The CLI side that drives these is the connect picker ([../sessions/connect-cli.md](../sessions/connect-cli.md)),
 reached through the `localclient` HTTP client — the only caller (no worker→controller surface, D002).

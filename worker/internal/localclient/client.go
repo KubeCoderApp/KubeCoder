@@ -8,6 +8,7 @@ package localclient
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -22,21 +23,49 @@ const LocalAddr = "127.0.0.1:44556"
 // BaseURL is the fixed base URL the production binary modes talk to.
 const BaseURL = "http://" + LocalAddr
 
-// StartRequest is the internal localhost POST /local/sessions body: the TUI's pwd. It is a
-// worker-local shape (NOT a kubecoder-contracts wire type, D082) so no contract/drift-gate change
-// is needed. An absent/empty cwd means "default to env.cwd" (the surface-③ path posts none).
+// StartRequest is the internal localhost POST /local/sessions body: the TUI's pwd plus the
+// suppress-emit control (the --attach path creates WITHOUT emitting an open-session signal, so the
+// extension does not ALSO open a transient terminal — no double-open, WK-16). It is a worker-local
+// shape (NOT a kubecoder-contracts wire type, D082) so carrying the extra field needs no
+// contract/drift-gate change. An absent/empty cwd means "default to env.cwd" (the surface-③ path
+// posts none).
 type StartRequest struct {
-	Cwd string `json:"cwd"` // absolute pwd; "" => env.cwd default
+	Cwd          string `json:"cwd"`                    // absolute pwd; "" => env.cwd default
+	SuppressEmit bool   `json:"suppressEmit,omitempty"` // true => create but do NOT emit an open-session signal
 }
+
+// StartResponse is the worker-local POST /local/sessions response: the wire SessionOpResult fields
+// PLUS deliverability (a subscriber connected at emit time). It is a worker-local shape (not a
+// contract) so adding deliverable needs no contract change; the surface-③ POST /sessions stays a
+// pure SessionOpResult and never carries it.
+type StartResponse struct {
+	contracts.SessionOpResult
+	Deliverable bool `json:"deliverable"`
+}
+
+// OpenResponse is the worker-local POST /local/sessions/{name}/open response: deliverability only
+// (the route creates no session, so there is no SessionOpResult to return).
+type OpenResponse struct {
+	Deliverable bool `json:"deliverable"`
+}
+
+// ErrNotFound is the typed error OpenExisting returns for a 404 (an unknown session name) so the CLI
+// can branch on it (vs. a transport/5xx error).
+var ErrNotFound = errors.New("session not found")
 
 // Client is the localhost sub-path surface the binary modes depend on. It is an interface so
 // the sessioncli decision logic fakes it (no real network in tests).
 type Client interface {
 	// List returns the summary-enriched session list (GET /local/sessions).
 	List() (contracts.SessionListResponse, error)
-	// Start starts a fresh session in cwd (an empty cwd defaults to env.cwd) and returns its
-	// identity (POST /local/sessions).
-	Start(cwd string) (contracts.SessionOpResult, error)
+	// Start starts a fresh session in cwd (an empty cwd defaults to env.cwd). suppressEmit=true
+	// creates without emitting an open-session signal (--attach). It returns the wire identity PLUS
+	// whether the emitted signal was deliverable (POST /local/sessions).
+	Start(cwd string, suppressEmit bool) (result contracts.SessionOpResult, deliverable bool, err error)
+	// OpenExisting requests the extension open an EXISTING session by name (signal-only). It returns
+	// whether the signal was deliverable; an unknown name yields ErrNotFound (POST
+	// /local/sessions/{name}/open).
+	OpenExisting(name string) (deliverable bool, err error)
 }
 
 // HTTPClient is the production Client over net/http against a fixed base URL.
@@ -75,22 +104,44 @@ func (c *HTTPClient) List() (contracts.SessionListResponse, error) {
 	return out, nil
 }
 
-func (c *HTTPClient) Start(cwd string) (contracts.SessionOpResult, error) {
-	var out contracts.SessionOpResult
-	body, err := json.Marshal(StartRequest{Cwd: cwd})
+func (c *HTTPClient) Start(cwd string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {
+	var out StartResponse
+	body, err := json.Marshal(StartRequest{Cwd: cwd, SuppressEmit: suppressEmit})
 	if err != nil {
-		return out, err
+		return contracts.SessionOpResult{}, false, err
 	}
 	resp, err := c.http.Post(c.baseURL+"/local/sessions", "application/json", bytes.NewReader(body))
 	if err != nil {
-		return out, err
+		return contracts.SessionOpResult{}, false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("POST /local/sessions: status %d", resp.StatusCode)
+		return contracts.SessionOpResult{}, false, fmt.Errorf("POST /local/sessions: status %d", resp.StatusCode)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return out, err
+		return contracts.SessionOpResult{}, false, err
 	}
-	return out, nil
+	return out.SessionOpResult, out.Deliverable, nil
+}
+
+// OpenExisting POSTs /local/sessions/{name}/open to ask the extension to open an existing session.
+// A 404 maps to ErrNotFound (so the CLI distinguishes an unknown name from a transport failure); a
+// 200 decodes the deliverability flag.
+func (c *HTTPClient) OpenExisting(name string) (bool, error) {
+	resp, err := c.http.Post(c.baseURL+"/local/sessions/"+name+"/open", "application/json", nil)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return false, ErrNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("POST /local/sessions/%s/open: status %d", name, resp.StatusCode)
+	}
+	var out OpenResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return false, err
+	}
+	return out.Deliverable, nil
 }

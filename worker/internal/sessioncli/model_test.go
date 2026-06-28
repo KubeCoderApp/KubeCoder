@@ -17,11 +17,16 @@ import (
 // fixedNow is the reference instant the model-view tests humanize against.
 var fixedNow = time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
 
-// modelWith builds a pickerModel from the given entries with a fixed humanizer now.
+// modelWith builds a pickerModel directly from the given entries with a fixed humanizer now (the
+// render/keymap tests set their entries explicitly; the Ctrl+A toggle tests build via
+// newPickerModel(resp, pwd) so resp/pwd are populated for the rebuild).
 func modelWith(entries []entry) pickerModel {
-	m := newPickerModel(entries)
-	m.now = fixedNow
-	return m
+	return pickerModel{
+		entries: entries,
+		cursor:  0,
+		styles:  newStyleSet(),
+		now:     fixedNow,
+	}
 }
 
 // drive feeds the scripted key strings into the model via Update, stopping at the first quit.
@@ -49,9 +54,12 @@ func TestBuildEntriesOrderingAndPreselect(t *testing.T) {
 	if entries[2].label != startNewLabel || !entries[2].isSynthetic {
 		t.Errorf("last entry = %+v, want synthetic %q", entries[2], startNewLabel)
 	}
-	m := newPickerModel(entries)
+	m := newPickerModel(twoSessions(), testPwd)
 	if m.cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (first pre-selected)", m.cursor)
+	}
+	if len(m.entries) != 3 {
+		t.Errorf("model entries = %d, want 3 (cwd-scoped: b, a, Start new)", len(m.entries))
 	}
 }
 
@@ -179,9 +187,9 @@ func TestViewSyntheticSingleLine(t *testing.T) {
 	out := m.View()
 
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	// Two synthetic rows separated by a blank line => exactly 3 lines.
-	if len(lines) != 3 {
-		t.Fatalf("synthetic view lines = %d (%q), want 3 (two single-line rows + a blank separator)", len(lines), lines)
+	// Two synthetic rows separated by a blank line, then the one-line Ctrl+A footer => 4 lines.
+	if len(lines) != 4 {
+		t.Fatalf("synthetic view lines = %d (%q), want 4 (two single-line rows + a blank separator + the footer)", len(lines), lines)
 	}
 	if !strings.Contains(lines[0], exitLabel) {
 		t.Errorf("line 0 = %q, want the Exit row", lines[0])
@@ -191,6 +199,9 @@ func TestViewSyntheticSingleLine(t *testing.T) {
 	}
 	if !strings.Contains(lines[2], startNewLabel) {
 		t.Errorf("line 2 = %q, want the Start row", lines[2])
+	}
+	if !strings.Contains(lines[3], "ctrl+a") {
+		t.Errorf("line 3 = %q, want the Ctrl+A toggle footer", lines[3])
 	}
 }
 
@@ -234,6 +245,107 @@ func TestViewScrollIndicatorsOnOverflow(t *testing.T) {
 	sel := entries[m.cursor].title()
 	if !strings.Contains(out, sel) {
 		t.Errorf("view must show the selected row %q; got %q", sel, out)
+	}
+}
+
+// --- slice 047: the Ctrl+A all-folders toggle (TS-11) ---
+
+// labelsOf returns the entry labels (for asserting the toggled list contents).
+func labelsOf(entries []entry) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.label)
+	}
+	return out
+}
+
+// TS-11-01: the picker default is cwd-scoped (lists only the calling cwd's session).
+func TestPickerDefaultCwdScoped(t *testing.T) {
+	m := newPickerModel(twoDirSessions(), "/work/a")
+	// entries: [in-a, Start new] — the /work/b session is NOT listed by default.
+	got := labelsOf(m.entries)
+	for _, l := range got {
+		if l == "in-b" {
+			t.Errorf("default picker listed the cross-folder session %q; want cwd-scoped only %v", l, got)
+		}
+	}
+	if len(m.entries) != 2 || m.entries[0].label != "in-a" {
+		t.Errorf("entries = %v, want [in-a, Start new] (cwd-scoped, D082)", got)
+	}
+}
+
+// TS-11-02: Ctrl+A expands the entry list to BOTH folders' running sessions.
+func TestPickerCtrlAExpandsAllFolders(t *testing.T) {
+	m := newPickerModel(twoDirSessions(), "/work/a")
+	expanded := drive(m, "ctrl+a")
+	if !expanded.allFolders {
+		t.Error("allFolders = false after Ctrl+A, want true")
+	}
+	got := labelsOf(expanded.entries)
+	hasA, hasB := false, false
+	for _, l := range got {
+		if l == "in-a" {
+			hasA = true
+		}
+		if l == "in-b" {
+			hasB = true
+		}
+	}
+	if !hasA || !hasB {
+		t.Errorf("expanded entries = %v, want BOTH in-a and in-b (all folders, WK-14)", got)
+	}
+}
+
+// TS-11-03: after Ctrl+A, selecting a cross-folder (/work/b) session routes activate to
+// OpenExisting(name) (opening in that session's OWN cwd from the registry, not Pwd).
+func TestPickerCrossFolderOpensOwnCwd(t *testing.T) {
+	at := time.Now()
+	// in-b is newer, so after the all-folders sort it is first (cursor 0). Pwd is /work/a.
+	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "in-a", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at.Add(-time.Hour)},
+		{Name: "in-b", State: contracts.SessionStateRunning, Cwd: "/work/b", LastActivityAt: at},
+	}}
+	client := &fakeClient{listResp: resp, openDeliverable: true}
+	var attached []string
+	// Ctrl+A expands; in-b is the most-recent so cursor 0; Enter chooses it.
+	d, out, _ := smartDeps(client, &attached, TransportAuto, "ctrl+a", "enter")
+	d.Pwd = "/work/a"
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "in-b" {
+		t.Errorf("OpenExisting calls = %v, want [in-b] (cross-folder pick via Ctrl+A opens by name)", client.openCalls)
+	}
+	if !strings.Contains(out.String(), "Opening session \"in-b\" in VS Code") {
+		t.Errorf("stdout = %q, want the confirmation for in-b", out.String())
+	}
+}
+
+// The View footer surfaces the Ctrl+A toggle and reflects its current state (cwd-scoped advertises
+// "all folders"; expanded advertises "this folder only").
+func TestPickerFooterReflectsToggleState(t *testing.T) {
+	m := newPickerModel(twoDirSessions(), "/work/a")
+	if !strings.Contains(m.View(), "ctrl+a · all folders") {
+		t.Errorf("cwd-scoped footer = %q, want it to advertise `ctrl+a · all folders`", m.View())
+	}
+	expanded := drive(m, "ctrl+a")
+	if !strings.Contains(expanded.View(), "ctrl+a · this folder only") {
+		t.Errorf("expanded footer = %q, want it to advertise `ctrl+a · this folder only`", expanded.View())
+	}
+}
+
+// TS-11-04: Ctrl+A twice toggles back to the cwd-scoped view.
+func TestPickerCtrlAToggleBack(t *testing.T) {
+	m := newPickerModel(twoDirSessions(), "/work/a")
+	back := drive(m, "ctrl+a", "ctrl+a")
+	if back.allFolders {
+		t.Error("allFolders = true after two Ctrl+A presses, want false (toggled back)")
+	}
+	got := labelsOf(back.entries)
+	for _, l := range got {
+		if l == "in-b" {
+			t.Errorf("after toggling back the picker listed the cross-folder session %q; want cwd-scoped %v", l, got)
+		}
 	}
 }
 

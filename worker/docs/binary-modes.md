@@ -15,8 +15,9 @@ Commands follow a simple rule: an action verb that takes arguments or composes l
 | Command | What it does |
 | --- | --- |
 | `worker serve` | the worker server (see [startup-and-lifecycle.md](startup-and-lifecycle.md)) |
-| `worker session reconnect` (and bare `worker session`) | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
-| `worker session create` | start a fresh session and attach ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `worker session` (bare) | the smart default — create / open / picker, scoped to the cwd ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `worker session reconnect` | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `worker session create` | start a fresh session ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `worker session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
 | `worker env` | per-env operations — a category parent; `env sync` is its first member (a later slice adds `env rename`) |
 | `worker env sync [--mode <m>]` | reconcile this pod's own env via the controller's sync API (the in-pod self-action; D101) |

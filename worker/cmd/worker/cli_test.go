@@ -96,6 +96,31 @@ func TestSessionSubcommands(t *testing.T) {
 	}
 }
 
+// TS-12-02: bare/create/reconnect carry --attach AND --no-attach; `session attach` carries NEITHER.
+func TestSessionTransportFlagsPresence(t *testing.T) {
+	session := findCmd(t, newRootCmd(), "session")
+	for _, flag := range []string{"attach", "no-attach"} {
+		if session.Flags().Lookup(flag) == nil {
+			t.Errorf("bare session must carry the --%s flag", flag)
+		}
+	}
+	for _, name := range []string{"create", "reconnect"} {
+		sub := findCmd(t, session, name)
+		for _, flag := range []string{"attach", "no-attach"} {
+			if sub.Flags().Lookup(flag) == nil {
+				t.Errorf("session %s must carry the --%s flag", name, flag)
+			}
+		}
+	}
+	// `session attach` carries NEITHER transport flag (WK-11 — it is unchanged).
+	attach := findCmd(t, session, "attach")
+	for _, flag := range []string{"attach", "no-attach"} {
+		if attach.Flags().Lookup(flag) != nil {
+			t.Errorf("session attach must NOT carry the --%s flag (unchanged, WK-11)", flag)
+		}
+	}
+}
+
 // TS-03-04 (was the memberless TS-01-03): env is now a non-memberless category that lists `sync` as
 // a member, still with a non-empty one-line summary, visible in root help.
 func TestEnvCategoryHasSyncMember(t *testing.T) {
@@ -246,19 +271,19 @@ func TestSessionAttachHelpExitsZero(t *testing.T) {
 }
 
 // TS-02-08: `session bogus` trips the session parent's Args: cobra.NoArgs → usage error to stderr,
-// exit 2 (consistent with `worker bogus`); bare `worker session` still hits RunE → Reconnect.
+// exit 2 (consistent with `worker bogus`); the smart default must NOT run for a stray token.
 func TestSessionBogusExitsTwo(t *testing.T) {
-	origReconnect := reconnect
-	t.Cleanup(func() { reconnect = origReconnect })
-	reconnectCalls := 0
-	reconnect = func(sessioncli.Deps) int { reconnectCalls++; return 0 }
+	origSmart := smartSession
+	t.Cleanup(func() { smartSession = origSmart })
+	smartCalls := 0
+	smartSession = func(sessioncli.Deps) int { smartCalls++; return 0 }
 
 	code, _, stderr := runCLI(t, []string{"session", "bogus"})
 	if code != 2 {
 		t.Fatalf("session bogus exit = %d, want 2 (usage error)", code)
 	}
-	if reconnectCalls != 0 {
-		t.Error("session bogus ran Reconnect — the stray token must be rejected instead")
+	if smartCalls != 0 {
+		t.Error("session bogus ran the smart default — the stray token must be rejected instead")
 	}
 	// cobra reports the stray token as a usage error on stderr (an "unknown command" line naming
 	// the bad token), consistent with the root-level `worker bogus` behaviour.
@@ -267,19 +292,109 @@ func TestSessionBogusExitsTwo(t *testing.T) {
 	}
 }
 
-// Bare `worker session` (zero args) hits the parent RunE → Reconnect, exit code surfaced verbatim.
-func TestBareSessionReconnects(t *testing.T) {
-	origReconnect := reconnect
-	t.Cleanup(func() { reconnect = origReconnect })
-	calls := 0
-	reconnect = func(sessioncli.Deps) int { calls++; return 0 }
+// TS-12-01: bare `worker session` (zero args) routes to the smartSession seam (NOT reconnect), exit
+// code surfaced verbatim.
+func TestBareSessionRoutesSmartDefault(t *testing.T) {
+	origSmart, origReconnect := smartSession, reconnect
+	t.Cleanup(func() { smartSession, reconnect = origSmart, origReconnect })
+	smartCalls, reconnectCalls := 0, 0
+	smartSession = func(sessioncli.Deps) int { smartCalls++; return 0 }
+	reconnect = func(sessioncli.Deps) int { reconnectCalls++; return 0 }
 
 	code, _, _ := runCLI(t, []string{"session"})
 	if code != 0 {
-		t.Fatalf("bare session exit = %d, want 0 (Reconnect's code)", code)
+		t.Fatalf("bare session exit = %d, want 0 (smartSession's code)", code)
 	}
-	if calls != 1 {
-		t.Errorf("bare session ran Reconnect %d times, want exactly 1", calls)
+	if smartCalls != 1 {
+		t.Errorf("bare session ran smartSession %d times, want exactly 1", smartCalls)
+	}
+	if reconnectCalls != 0 {
+		t.Errorf("bare session ran reconnect %d times, want 0 (bare routes to the smart default)", reconnectCalls)
+	}
+}
+
+// TS-12-03: `worker session --attach --no-attach` (and on create/reconnect) is a usage error → exit
+// 2, and the action seam is NOT invoked.
+func TestSessionBothTransportFlagsExitsTwo(t *testing.T) {
+	for _, argv := range [][]string{
+		{"session", "--attach", "--no-attach"},
+		{"session", "create", "--attach", "--no-attach"},
+		{"session", "reconnect", "--attach", "--no-attach"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			origSmart, origStart, origReconnect := smartSession, startSession, reconnect
+			t.Cleanup(func() { smartSession, startSession, reconnect = origSmart, origStart, origReconnect })
+			var calls int
+			smartSession = func(sessioncli.Deps) int { calls++; return 0 }
+			startSession = func(sessioncli.Deps) int { calls++; return 0 }
+			reconnect = func(sessioncli.Deps) int { calls++; return 0 }
+
+			code, _, _ := runCLI(t, argv)
+			if code != 2 {
+				t.Fatalf("%v exit = %d, want 2 (mutually-exclusive flags)", argv, code)
+			}
+			if calls != 0 {
+				t.Errorf("%v invoked the action seam %d times, want 0 (the flag conflict is a usage error)", argv, calls)
+			}
+		})
+	}
+}
+
+// TS-12-04: `worker session attach <name>` still routes to attachSession unchanged, and no transport
+// flag is parsed (it carries none).
+func TestSessionAttachUnchanged(t *testing.T) {
+	origAttach := attachSession
+	t.Cleanup(func() { attachSession = origAttach })
+	var gotArgs []string
+	attachSession = func(_ sessioncli.AttachDeps, args []string) int { gotArgs = args; return 3 }
+
+	code, _, _ := runCLI(t, []string{"session", "attach", "mysess"})
+	if code != 3 {
+		t.Fatalf("session attach exit = %d, want 3 (Attach's code, unchanged)", code)
+	}
+	if !equalSlice(gotArgs, []string{"mysess"}) {
+		t.Errorf("Attach received args %#v, want [mysess]", gotArgs)
+	}
+	// --attach is NOT a transport flag here: it is a positional, passed through verbatim.
+	gotArgs = nil
+	if code, _, _ := runCLI(t, []string{"session", "attach", "--no-attach"}); code != 3 {
+		// `--no-attach` is not a registered flag on attach, so cobra would normally error; but attach
+		// has no Args validator and Attach owns the count. A bad flag IS a cobra usage error (exit 2).
+		// Either way attachSession must not silently mis-handle it. We assert it does not crash to 0.
+		if code == 0 {
+			t.Errorf("session attach --no-attach exit = 0, want a non-zero (no transport flags on attach)")
+		}
+	}
+}
+
+// TS-12-05: a single --attach (or --no-attach) threads the resolved Transport into the action seam's
+// Deps.
+func TestSessionSingleTransportFlagThreaded(t *testing.T) {
+	cases := []struct {
+		argv []string
+		want sessioncli.Transport
+	}{
+		{[]string{"session", "--attach"}, sessioncli.TransportAttach},
+		{[]string{"session", "--no-attach"}, sessioncli.TransportNoAttach},
+		{[]string{"session"}, sessioncli.TransportAuto},
+		{[]string{"session", "create", "--attach"}, sessioncli.TransportAttach},
+		{[]string{"session", "reconnect", "--no-attach"}, sessioncli.TransportNoAttach},
+	}
+	for _, c := range cases {
+		t.Run(strings.Join(c.argv, " "), func(t *testing.T) {
+			origSmart, origStart, origReconnect := smartSession, startSession, reconnect
+			t.Cleanup(func() { smartSession, startSession, reconnect = origSmart, origStart, origReconnect })
+			var got sessioncli.Transport
+			capture := func(d sessioncli.Deps) int { got = d.Transport; return 0 }
+			smartSession, startSession, reconnect = capture, capture, capture
+
+			if code, _, _ := runCLI(t, c.argv); code != 0 {
+				t.Fatalf("%v exit = %d, want 0", c.argv, code)
+			}
+			if got != c.want {
+				t.Errorf("%v threaded Transport = %v, want %v", c.argv, got, c.want)
+			}
+		})
 	}
 }
 
@@ -392,13 +507,14 @@ func TestSymlinkShortCircuitArgOffset(t *testing.T) {
 
 // --- TS-06: session command wiring ---
 
-// TS-06-01: create → StartSession, reconnect AND bare session → Reconnect; the returned code is
-// surfaced verbatim.
+// TS-06-01: create → StartSession, reconnect → Reconnect, bare session → SmartSession; the returned
+// code is surfaced verbatim.
 func TestSessionWiring(t *testing.T) {
-	origStart, origReconnect := startSession, reconnect
-	t.Cleanup(func() { startSession, reconnect = origStart, origReconnect })
+	origSmart, origStart, origReconnect := smartSession, startSession, reconnect
+	t.Cleanup(func() { smartSession, startSession, reconnect = origSmart, origStart, origReconnect })
 
-	var startCalls, reconnectCalls int
+	var smartCalls, startCalls, reconnectCalls int
+	smartSession = func(sessioncli.Deps) int { smartCalls++; return 5 }
 	startSession = func(sessioncli.Deps) int { startCalls++; return 7 }
 	reconnect = func(sessioncli.Deps) int { reconnectCalls++; return 9 }
 
@@ -412,11 +528,15 @@ func TestSessionWiring(t *testing.T) {
 	if code, _, _ := runCLI(t, []string{"session", "reconnect"}); code != 9 {
 		t.Errorf("session reconnect exit = %d, want 9 (Reconnect's code)", code)
 	}
-	if code, _, _ := runCLI(t, []string{"session"}); code != 9 {
-		t.Errorf("bare session exit = %d, want 9 (Reconnect's code)", code)
+	if reconnectCalls != 1 {
+		t.Errorf("Reconnect called %d times, want 1 (the reconnect subcommand only)", reconnectCalls)
 	}
-	if reconnectCalls != 2 {
-		t.Errorf("Reconnect called %d times, want 2 (reconnect subcommand + bare session)", reconnectCalls)
+
+	if code, _, _ := runCLI(t, []string{"session"}); code != 5 {
+		t.Errorf("bare session exit = %d, want 5 (SmartSession's code)", code)
+	}
+	if smartCalls != 1 {
+		t.Errorf("SmartSession called %d times, want 1 (bare session routes to the smart default)", smartCalls)
 	}
 }
 

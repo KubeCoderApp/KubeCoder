@@ -110,10 +110,11 @@ func TestStartLowestFreeAndRunning(t *testing.T) { // TS-01-01 (WK-01/WK-05/RE-0
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 
-	res, err := m.Start("")
+	out, err := m.Start("", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	res := out.Result
 	if res.Name != "claude" {
 		t.Errorf("name = %q, want claude", res.Name)
 	}
@@ -145,10 +146,11 @@ func TestStartChosenCwdVerbatim(t *testing.T) {
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 
-	res, err := m.Start("/work/DesignAssistant")
+	out, err := m.Start("/work/DesignAssistant", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	res := out.Result
 	if res.Name != "claude" {
 		t.Errorf("name = %q, want claude", res.Name)
 	}
@@ -166,7 +168,7 @@ func TestStartCwdOutsideWorkNotReRooted(t *testing.T) {
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 
-	if _, err := m.Start("/home/me"); err != nil {
+	if _, err := m.Start("/home/me", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/home/me" {
@@ -183,7 +185,7 @@ func TestStartCwdIsWorkRoot(t *testing.T) {
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 
-	if _, err := m.Start("/work"); err != nil {
+	if _, err := m.Start("/work", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/work" {
@@ -203,10 +205,11 @@ func TestStartFoldsMarkerWhenPresent(t *testing.T) { // TS-06-04
 	// the manager's post-survival fold reads the new session's id back.
 	l.markerOnLaunch["claude"] = Marker{SessionId: "folded-id", LastActivityAt: "2026-06-19T13:00:00Z"}
 
-	res, err := m.Start("")
+	out, err := m.Start("", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	res := out.Result
 	if res.SessionId != "folded-id" {
 		t.Errorf("result sessionId = %q, want folded-id (marker fold)", res.SessionId)
 	}
@@ -219,12 +222,12 @@ func TestStartNoMarkerYieldsDefinedEmptyId(t *testing.T) { // TS-06-05
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 
-	res, err := m.Start("")
+	out, err := m.Start("", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if res.SessionId != "" {
-		t.Errorf("result sessionId = %q, want \"\" (defined no-marker-yet result)", res.SessionId)
+	if out.Result.SessionId != "" {
+		t.Errorf("result sessionId = %q, want \"\" (defined no-marker-yet result)", out.Result.SessionId)
 	}
 }
 
@@ -233,7 +236,7 @@ func TestStartNonSurvivalPersistsNothing(t *testing.T) { // m2: persist only aft
 	l.launchErr["claude"] = fmt.Errorf("did not survive")
 	m, cfg, _ := newManager(t, l)
 
-	if _, err := m.Start(""); err == nil {
+	if _, err := m.Start("", false); err == nil {
 		t.Fatalf("expected Start to error on non-survival")
 	}
 	if got := ReadRegistry(cfg.WorkRoot).Sessions; len(got) != 0 {
@@ -813,7 +816,7 @@ func TestStateMachineRaceFree(t *testing.T) { // TS-04-06 (run under -race)
 		for i := 0; i < 50; i++ {
 			m.List()
 			_ = m.Stop("claude-2")
-			_, _ = m.Start("")
+			_, _ = m.Start("", false)
 		}
 	}()
 	// SIGTERM-style flip.

@@ -26,6 +26,7 @@ var exit = os.Exit
 // exit code.
 var (
 	runServe      = run
+	smartSession  = sessioncli.SmartSession
 	startSession  = sessioncli.StartSession
 	reconnect     = sessioncli.Reconnect
 	attachSession = sessioncli.Attach
@@ -90,58 +91,88 @@ func newServeCmd() *cobra.Command {
 	}
 }
 
-// newSessionCmd builds the `session` category: bare `worker session` reconnects (its own RunE),
-// while `create`/`reconnect`/`attach` are real subcommands. `Args: cobra.NoArgs` on the parent is
-// load-bearing: with a RunE present, cobra would otherwise treat an unmatched first token
-// (`worker session bogus`) as a positional arg and silently run Reconnect — NoArgs trips it into a
-// usage error (exit 2) instead, matching root-level unknown-command behaviour. Bare `worker
-// session` (zero args) still hits the parent RunE → Reconnect.
+// addTransportFlags registers the mutually-exclusive --attach/--no-attach bool flags on a session
+// command (bare/create/reconnect, WK-16). MarkFlagsMutuallyExclusive makes cobra return a usage
+// error (validated BEFORE RunE) when both are set, which main maps to exit 2.
+func addTransportFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool("attach", false, "force an in-place tmux attach and suppress the open-session signal")
+	cmd.Flags().Bool("no-attach", false, "signal the extension but never fall back to an in-place attach")
+	cmd.MarkFlagsMutuallyExclusive("attach", "no-attach")
+}
+
+// transportOf resolves a command's --attach/--no-attach flags to a sessioncli.Transport. The flags
+// are mutually exclusive (enforced by cobra before RunE), so at most one is set; neither => Auto.
+func transportOf(cmd *cobra.Command) sessioncli.Transport {
+	if v, _ := cmd.Flags().GetBool("attach"); v {
+		return sessioncli.TransportAttach
+	}
+	if v, _ := cmd.Flags().GetBool("no-attach"); v {
+		return sessioncli.TransportNoAttach
+	}
+	return sessioncli.TransportAuto
+}
+
+// newSessionCmd builds the `session` category: bare `worker session` runs the smart default (its own
+// RunE), while `create`/`reconnect`/`attach` are real subcommands. `Args: cobra.NoArgs` on the
+// parent is load-bearing: with a RunE present, cobra would otherwise treat an unmatched first token
+// (`worker session bogus`) as a positional arg and silently run the smart default — NoArgs trips it
+// into a usage error (exit 2) instead, matching root-level unknown-command behaviour. Bare `worker
+// session` (zero args) still hits the parent RunE → the smart default. The --attach/--no-attach
+// transport flags are on bare/create/reconnect; `session attach` carries NEITHER (WK-11).
 func newSessionCmd() *cobra.Command {
-	// The session parent does NOT silence errors/usage: its `Args: cobra.NoArgs` turns a stray
-	// `worker session bogus` into a usage error that cobra must print (error + usage to stderr) on
-	// its way to the §main usage→2 arm — matching root-level unknown-command behaviour. Its bare
-	// RunE always exits and returns nil, so there is no runtime error for cobra to double-print.
+	// The session parent does NOT silence errors/usage: its `Args: cobra.NoArgs` (and the
+	// both-transport-flags mutual-exclusion) turn a stray `worker session bogus` / `--attach
+	// --no-attach` into a usage error that cobra must print (error + usage to stderr) on its way to
+	// the §main usage→2 arm — matching root-level unknown-command behaviour. Its bare RunE always
+	// exits and returns nil, so there is no runtime error for cobra to double-print.
 	session := &cobra.Command{
 		Use:   "session",
-		Short: "Connect to Claude sessions (reconnect picker / start / attach)",
-		Long:  "session groups the worker's connect verbs. Bare `worker session` opens the reconnect picker.",
+		Short: "Connect to Claude sessions (smart default / create / reconnect / attach)",
+		Long:  "session groups the worker's connect verbs. Bare `worker session` runs the smart default (create / open / picker).",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(reconnect(sessioncli.NewDeps()))
+			exit(smartSession(sessioncli.NewDeps(transportOf(cmd))))
 			return nil
 		},
 	}
+	addTransportFlags(session)
+
+	create := &cobra.Command{
+		Use:           "create",
+		Short:         "Start a fresh session in the current directory and attach",
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(startSession(sessioncli.NewDeps(transportOf(cmd))))
+			return nil
+		},
+	}
+	addTransportFlags(create)
+
+	reconnectCmd := &cobra.Command{
+		Use:           "reconnect",
+		Short:         "Open the interactive session picker for the current directory",
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(reconnect(sessioncli.NewDeps(transportOf(cmd))))
+			return nil
+		},
+	}
+	addTransportFlags(reconnectCmd)
 
 	session.AddCommand(
-		&cobra.Command{
-			Use:           "create",
-			Short:         "Start a fresh session in the current directory and attach",
-			Args:          cobra.NoArgs,
-			SilenceErrors: true,
-			SilenceUsage:  true,
-			RunE: func(cmd *cobra.Command, args []string) error {
-				exit(startSession(sessioncli.NewDeps()))
-				return nil
-			},
-		},
-		&cobra.Command{
-			Use:           "reconnect",
-			Short:         "Open the interactive session picker for the current directory",
-			Args:          cobra.NoArgs,
-			SilenceErrors: true,
-			SilenceUsage:  true,
-			RunE: func(cmd *cobra.Command, args []string) error {
-				exit(reconnect(sessioncli.NewDeps()))
-				return nil
-			},
-		},
+		create,
+		reconnectCmd,
 		&cobra.Command{
 			Use:           "attach <name>",
 			Short:         "Non-interactively attach to a named live session (never creates one)",
 			SilenceErrors: true,
 			SilenceUsage:  true,
 			// No Args validator: Attach owns the positional-count check (exit 2 with its own message),
-			// so its codes/messages stay unchanged across the migration.
+			// so its codes/messages stay unchanged across the migration. No transport flags (WK-11).
 			RunE: func(cmd *cobra.Command, args []string) error {
 				exit(attachSession(sessioncli.NewAttachDeps(), args))
 				return nil

@@ -13,6 +13,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
@@ -116,8 +117,9 @@ func (f *FakeCodeTunnel) RetainServer() error            { f.RetainCalls++; retu
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
 // ListReport; ListLocal returns ListLocalReport (the summary-enriched localhost list); Get
-// returns GetView unless GetErr is set; Start/Clear return OpResult unless their *Err is set;
-// Stop records its calls.
+// returns GetView unless GetErr is set; Start returns OpResult+StartDeliverable unless StartErr is
+// set; Clear returns OpResult unless ClearErr is set; OpenExisting returns OpenDeliverable unless
+// OpenErr is set; Stop records its calls.
 type FakeSessions struct {
 	ListReport      contracts.SessionListResponse
 	ListLocalReport contracts.SessionListResponse
@@ -130,6 +132,15 @@ type FakeSessions struct {
 	StopCalls       []string
 	// StartCwds records the cwd each Start call received (server-side cwd-forwarding tests).
 	StartCwds []string
+	// StartSuppress records the suppressEmit flag each Start call received (the --attach path).
+	StartSuppress []bool
+	// StartDeliverable is the deliverability the StartOutcome carries (server deliverability tests).
+	StartDeliverable bool
+	// OpenDeliverable is the deliverability OpenExisting returns; OpenErr forces an error (e.g. the
+	// unknown-session sentinel); OpenCalls records the names OpenExisting was asked to open.
+	OpenDeliverable bool
+	OpenErr         error
+	OpenCalls       []string
 }
 
 func (f *FakeSessions) List() contracts.SessionListResponse      { return f.ListReport }
@@ -142,12 +153,21 @@ func (f *FakeSessions) Get(name string) (contracts.SessionView, error) {
 	return f.GetView, nil
 }
 
-func (f *FakeSessions) Start(cwd string) (contracts.SessionOpResult, error) {
+func (f *FakeSessions) Start(cwd string, suppressEmit bool) (runtime.StartOutcome, error) {
 	f.StartCwds = append(f.StartCwds, cwd)
+	f.StartSuppress = append(f.StartSuppress, suppressEmit)
 	if f.StartErr != nil {
-		return contracts.SessionOpResult{}, f.StartErr
+		return runtime.StartOutcome{}, f.StartErr
 	}
-	return f.OpResult, nil
+	return runtime.StartOutcome{Result: f.OpResult, Deliverable: f.StartDeliverable}, nil
+}
+
+func (f *FakeSessions) OpenExisting(name string) (bool, error) {
+	f.OpenCalls = append(f.OpenCalls, name)
+	if f.OpenErr != nil {
+		return false, f.OpenErr
+	}
+	return f.OpenDeliverable, nil
 }
 
 func (f *FakeSessions) Stop(name string) error {
@@ -227,27 +247,95 @@ func (f *FakeNotifier) ForwardsSnapshot() []contracts.AgentNotificationForward {
 	return out
 }
 
+// FakeOpenSignaler is a scripted runtime.OpenSignaler for the open-session SSE / isolation tests. It
+// mirrors FakeNotifier: it records every forwarded Signal (Forwards) and maintains an in-memory
+// subscriber registry like the real opensession.Hub, so tests inspect Forwards for the emitted
+// shapes and read a subscribed channel to assert delivery (and isolation from /notifications, WK-05).
+// Safe for concurrent use.
+type FakeOpenSignaler struct {
+	mu          sync.Mutex
+	Forwards    []opensession.Signal
+	subscribers map[chan opensession.Signal]struct{}
+}
+
+// NewFakeOpenSignaler builds an empty FakeOpenSignaler.
+func NewFakeOpenSignaler() *FakeOpenSignaler {
+	return &FakeOpenSignaler{subscribers: map[chan opensession.Signal]struct{}{}}
+}
+
+func (f *FakeOpenSignaler) Forward(s opensession.Signal) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Forwards = append(f.Forwards, s)
+	for ch := range f.subscribers {
+		select {
+		case ch <- s:
+		default:
+		}
+	}
+}
+
+func (f *FakeOpenSignaler) Subscribe() chan opensession.Signal {
+	ch := make(chan opensession.Signal, 8)
+	f.mu.Lock()
+	if f.subscribers == nil {
+		f.subscribers = map[chan opensession.Signal]struct{}{}
+	}
+	f.subscribers[ch] = struct{}{}
+	f.mu.Unlock()
+	return ch
+}
+
+func (f *FakeOpenSignaler) Unsubscribe(ch chan opensession.Signal) {
+	f.mu.Lock()
+	delete(f.subscribers, ch)
+	f.mu.Unlock()
+}
+
+func (f *FakeOpenSignaler) SubscriberCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.subscribers)
+}
+
+// ForwardsSnapshot returns a copy of the recorded signals (safe to read concurrently).
+func (f *FakeOpenSignaler) ForwardsSnapshot() []opensession.Signal {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]opensession.Signal, len(f.Forwards))
+	copy(out, f.Forwards)
+	return out
+}
+
 // MakeRuntime builds a Runtime from opts with fake capabilities matching the tunnel flag.
 func MakeRuntime(opts SettingsOpts) *runtime.Runtime {
 	return MakeRuntimeWith(opts, &FakeSessions{})
 }
 
 // MakeRuntimeWith builds a Runtime from opts with the given Sessions fake (and the default
-// fake claude-code + code-tunnel capabilities + a fresh FakeNotifier).
+// fake claude-code + code-tunnel capabilities + a fresh FakeNotifier + a fresh FakeOpenSignaler).
 func MakeRuntimeWith(opts SettingsOpts, sessions runtime.Sessions) *runtime.Runtime {
 	return MakeRuntimeWithNotifier(opts, sessions, NewFakeNotifier())
 }
 
 // MakeRuntimeWithNotifier builds a Runtime from opts with the given Sessions fake and the given
-// Notifier (so MCP/SSE tests inject a recording FakeNotifier and inspect it).
+// Notifier (so MCP/SSE tests inject a recording FakeNotifier and inspect it). The open-session
+// signaler is a fresh FakeOpenSignaler.
 func MakeRuntimeWithNotifier(opts SettingsOpts, sessions runtime.Sessions, notifier runtime.Notifier) *runtime.Runtime {
+	return MakeRuntimeWithHubs(opts, sessions, notifier, NewFakeOpenSignaler())
+}
+
+// MakeRuntimeWithHubs builds a Runtime from opts with the given Sessions fake, Notifier, and
+// OpenSignaler (so the open-session SSE + WK-05 isolation tests inject both recording hubs and
+// inspect them).
+func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier runtime.Notifier, openSession runtime.OpenSignaler) *runtime.Runtime {
 	cfg := MakeConfig(opts)
 	claude := &FakeClaudeCode{Report: contracts.ClaudeCodeStatus{Enabled: true, SessionState: "stopped"}}
 	tunnel := &FakeCodeTunnel{
 		IsEnabled: opts.Tunnel,
 		Report:    contracts.TunnelStatus{State: contracts.TunnelStateInactive},
 	}
-	return runtime.New(cfg, claude, tunnel, sessions, notifier)
+	return runtime.New(cfg, claude, tunnel, sessions, notifier, openSession)
 }
 
 // SeedRegistry writes a RuntimeState to runtime-state.json under workRoot (the worker-equivalent

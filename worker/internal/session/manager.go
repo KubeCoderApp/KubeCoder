@@ -10,6 +10,8 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
+	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 )
 
 // MonitorInterval is the cadence at which the reaper samples tracked tmux sessions for
@@ -34,6 +36,16 @@ type launcher interface {
 // replace it with a fake; the production implementation shells out via killTmuxSession.
 type killSessionFunc func(name string) error
 
+// noopSignaler is the Manager.openSignaler default before main.go wires the real opensession.Hub
+// (via SetOpenSignaler). An emit through it is a harmless no-op (deliverable=false) — which is also
+// correct for the boot RestoreAll path (no emit on restore anyway).
+type noopSignaler struct{}
+
+func (noopSignaler) Forward(opensession.Signal)             {}
+func (noopSignaler) Subscribe() chan opensession.Signal     { return make(chan opensession.Signal) }
+func (noopSignaler) Unsubscribe(ch chan opensession.Signal) {}
+func (noopSignaler) SubscriberCount() int                   { return 0 }
+
 // Manager is the single reusable seam over the per-env session registry. It owns the registry
 // file IO, the running<->was-running status machine, the monitor (reaper), and the SIGTERM
 // flip-and-persist routine. Every read-modify-write of the registry is serialized behind one
@@ -53,19 +65,35 @@ type Manager struct {
 	// view paths (ListLocal/Get) ONLY; the surface-③ List never calls it (so the pod-IP list
 	// stays summary-absent). Overridable in tests so they never read a real transcript.
 	summarizer summarizer
+	// openSignaler is the open-session hub the manager Forwards a signal to on a genuine create
+	// (Start) and on an open-existing request (OpenExisting), and reads SubscriberCount from for
+	// deliverability (D103). It is field-injected (the kill/now/summarizer idiom): NewManager
+	// defaults it to a no-op so the signature stays stable; production wires the real
+	// opensession.Hub via SetOpenSignaler; in-package tests set it directly (like m.kill).
+	openSignaler runtime.OpenSignaler
 
 	mu sync.Mutex
 }
 
-// NewManager builds a Manager wired to the launch primitive and production seams.
+// NewManager builds a Manager wired to the launch primitive and production seams. The open-session
+// signaler defaults to a no-op (field-injection keeps the signature stable); main.go wires the real
+// opensession.Hub via SetOpenSignaler.
 func NewManager(cfg *config.Config, l launcher) *Manager {
 	return &Manager{
-		cfg:        cfg,
-		launcher:   l,
-		kill:       killTmuxSession,
-		now:        time.Now,
-		summarizer: newTranscriptSummarizer(cfg),
+		cfg:          cfg,
+		launcher:     l,
+		kill:         killTmuxSession,
+		now:          time.Now,
+		summarizer:   newTranscriptSummarizer(cfg),
+		openSignaler: noopSignaler{},
 	}
+}
+
+// SetOpenSignaler wires the real open-session hub (called once from main.go after NewManager).
+// NewManager's signature stays stable; this is the production-only setter (in-package tests set the
+// field directly).
+func (m *Manager) SetOpenSignaler(s runtime.OpenSignaler) {
+	m.openSignaler = s
 }
 
 // --- registry IO under the lock ---
@@ -123,13 +151,56 @@ func (m *Manager) resolveCwd(requested string) string {
 // non-empty cwd is the TUI's absolute pwd used verbatim), persists the entry (status running)
 // ONLY after the survival poll passes, then re-reads the per-name marker and folds it before
 // building the result. A launch that does not survive returns an error (surface-③ maps it to 500)
-// with no transient entry persisted.
-func (m *Manager) Start(cwd string) (contracts.SessionOpResult, error) {
+// with no transient entry persisted AND no open-session signal (the emit is strictly after launch
+// success).
+//
+// On success it emits ONE open-session signal (WK-03) carrying the assigned name + the RECORDED
+// entry cwd (what launchAndRecord persisted, after any FoldMarker overwrite — NOT a recomputed
+// resolveCwd(cwd), so the emitted cwd can never diverge from the registry cwd a later open-existing
+// carries, WK-02), and reports whether it was deliverable (a subscriber connected at emit time).
+// suppressEmit (the --attach path) skips the Forward and leaves deliverable=false. The emit runs
+// under the manager lock; Forward is non-blocking so it cannot stall the lock.
+func (m *Manager) Start(cwd string, suppressEmit bool) (runtime.StartOutcome, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	name := LowestFreeName(m.read())
-	return m.launchAndRecord(name, "", m.resolveCwd(cwd))
+	result, recordedCwd, err := m.launchAndRecord(name, "", m.resolveCwd(cwd))
+	if err != nil {
+		return runtime.StartOutcome{}, err // NO emit (WK-04)
+	}
+	deliverable := false
+	if !suppressEmit {
+		deliverable = m.emitOpenSignal(result.Name, recordedCwd)
+	}
+	return runtime.StartOutcome{Result: result, Deliverable: deliverable}, nil
+}
+
+// OpenExisting requests the extension open an EXISTING session by name (signal-only — it creates no
+// session). It looks the name up under the manager lock, returns ErrUnknownSession (mapped to 404)
+// with NO emit for an unknown name, else emits ONE open-session signal carrying the name + the
+// registry's recorded cwd (so a cross-folder reconnect opens in the session's own dir, WK-14) and
+// reports deliverability (WK-06/07).
+func (m *Manager) OpenExisting(name string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.read()
+	idx := findIndex(state, name)
+	if idx < 0 {
+		return false, ErrUnknownSession // NO emit (WK-06)
+	}
+	return m.emitOpenSignal(name, state.Sessions[idx].Cwd), nil
+}
+
+// emitOpenSignal reads the open-session hub's subscriber count (deliverability at emit time, a
+// non-atomic read — the accepted caveat, D103) then Forwards exactly one Signal. Caller holds the
+// lock; Forward is non-blocking.
+func (m *Manager) emitOpenSignal(name, cwd string) bool {
+	deliverable := m.openSignaler.SubscriberCount() > 0
+	m.openSignaler.Forward(opensession.Signal{Name: name, Cwd: cwd})
+	slog.Info("open-session signal emitted", "name", name, "cwd", cwd, "deliverable", deliverable)
+	return deliverable
 }
 
 // Clear is the single reusable primitive (REQ-23): kill the named tmux session, relaunch
@@ -155,7 +226,10 @@ func (m *Manager) Clear(name string) (contracts.SessionOpResult, error) {
 	if err := m.kill(name); err != nil {
 		return contracts.SessionOpResult{}, err
 	}
-	return m.launchAndRecord(name, "", m.resolveCwd(recorded))
+	// Clear is a relaunch-in-place, NOT a new session — it never emits an open-session signal
+	// (WK-04). It funnels through launchAndRecord (which never emits), not Start.
+	result, _, err := m.launchAndRecord(name, "", m.resolveCwd(recorded))
+	return result, err
 }
 
 // Stop kills the named tmux session and removes its registry entry. It is idempotent: an
@@ -186,18 +260,21 @@ func (m *Manager) Stop(name string) error {
 
 // launchAndRecord launches the named session fresh (empty id => fresh, otherwise resume) in the
 // resolved absolute cwd, persists a running entry ONLY after survival (seeded with that same cwd),
-// re-reads+folds the marker, and returns the op result. Caller must hold the mutex.
-func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.SessionOpResult, error) {
+// re-reads+folds the marker, and returns the op result PLUS the RECORDED entry cwd (the seeded cwd
+// after any FoldMarker overwrite) so Start can emit the open-session signal carrying the exact cwd
+// the registry holds. It NEVER emits a signal itself — the emit lives in Start (so Clear/restore,
+// which also call launchAndRecord, never emit, WK-04). Caller must hold the mutex.
+func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.SessionOpResult, string, error) {
 	// A fresh launch (Start or Clear) reuses a name whose per-name marker may still hold a
 	// PRIOR session's id. Remove it before relaunch so the post-survival fold reads either the
 	// NEW hook's marker (new id) or nothing (defined empty id) — never the stale prior id.
 	if sessionID == "" {
 		if err := RemoveMarker(m.cfg.WorkRoot, name); err != nil {
-			return contracts.SessionOpResult{}, err
+			return contracts.SessionOpResult{}, "", err
 		}
 	}
 	if err := m.launcher.LaunchSession(name, sessionID, cwd); err != nil {
-		return contracts.SessionOpResult{}, err
+		return contracts.SessionOpResult{}, "", err
 	}
 
 	// Survival proven by LaunchSession; now persist the entry seeded with the launch cwd and fold
@@ -214,7 +291,7 @@ func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.Sessio
 	FoldMarker(&state.Sessions[idx], ReadMarker(m.cfg.WorkRoot, name))
 	entry := state.Sessions[idx]
 	if err := m.write(state); err != nil {
-		return contracts.SessionOpResult{}, err
+		return contracts.SessionOpResult{}, "", err
 	}
 
 	slog.Info("session started", "name", name, "sessionId", entry.SessionId, "cwd", entry.Cwd)
@@ -222,7 +299,7 @@ func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.Sessio
 		Name:      entry.Name,
 		SessionId: entry.SessionId,
 		State:     contracts.SessionStateRunning,
-	}, nil
+	}, entry.Cwd, nil
 }
 
 // --- restore-on-boot ---

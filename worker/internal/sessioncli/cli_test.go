@@ -12,8 +12,10 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
 
-// fakeClient is a scripted localclient.Client: List/Start return canned values or errors and
-// record whether Start was called + the cwd each Start received.
+// fakeClient is a scripted localclient.Client: List/Start/OpenExisting return canned values or
+// errors and record their calls. startDeliverable/openDeliverable drive the transport branching
+// (subscriber present vs absent); startSuppress records the suppressEmit flag each Start received
+// (the --attach path); openCalls/openErr drive the open-existing route.
 type fakeClient struct {
 	listResp   contracts.SessionListResponse
 	listErr    error
@@ -21,16 +23,29 @@ type fakeClient struct {
 	startErr   error
 	startCalls int
 	startCwds  []string
+
+	startDeliverable bool
+	startSuppress    []bool
+
+	openDeliverable bool
+	openErr         error
+	openCalls       []string
 }
 
 func (f *fakeClient) List() (contracts.SessionListResponse, error) {
 	return f.listResp, f.listErr
 }
 
-func (f *fakeClient) Start(cwd string) (contracts.SessionOpResult, error) {
+func (f *fakeClient) Start(cwd string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {
 	f.startCalls++
 	f.startCwds = append(f.startCwds, cwd)
-	return f.startResp, f.startErr
+	f.startSuppress = append(f.startSuppress, suppressEmit)
+	return f.startResp, f.startDeliverable, f.startErr
+}
+
+func (f *fakeClient) OpenExisting(name string) (bool, error) {
+	f.openCalls = append(f.openCalls, name)
+	return f.openDeliverable, f.openErr
 }
 
 // recordAttach returns an Attach seam that records the requested name (and never execs).
@@ -71,6 +86,8 @@ func keyMsg(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyEsc}
 	case "ctrl+c":
 		return tea.KeyMsg{Type: tea.KeyCtrlC}
+	case "ctrl+a":
+		return tea.KeyMsg{Type: tea.KeyCtrlA}
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
@@ -495,5 +512,343 @@ func TestStartSessionEmptyPwdFailsLoudly(t *testing.T) {
 	}
 	if client.startCalls != 0 {
 		t.Errorf("Start called %d times, want 0", client.startCalls)
+	}
+}
+
+// --- slice 047: smart default (TS-08), transport branching (TS-09), overrides (TS-10) ---
+
+// runningView is a RUNNING SessionView in cwd (a smart-default count keys on running-in-cwd).
+func runningView(name, cwd string, at time.Time) contracts.SessionView {
+	return contracts.SessionView{Name: name, State: contracts.SessionStateRunning, Cwd: cwd, LastActivityAt: at}
+}
+
+// stoppedView is a STOPPED SessionView in cwd (it must count as 0 for the smart default, Q1).
+func stoppedView(name, cwd string, at time.Time) contracts.SessionView {
+	return contracts.SessionView{Name: name, State: contracts.SessionStateStopped, Cwd: cwd, LastActivityAt: at}
+}
+
+// smartDeps builds Deps for the smart-default tests (a TTY so a >=2 case can run the picker), with
+// the given transport.
+func smartDeps(client *fakeClient, attached *[]string, transport Transport, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
+	var out, errb bytes.Buffer
+	d := Deps{
+		Pwd:       testPwd,
+		Client:    client,
+		Transport: transport,
+		RunPicker: scriptedRunner(keys...),
+		Out:       &out,
+		Err:       &errb,
+		Attach:    recordAttach(attached, nil),
+		IsTTY:     func() bool { return true },
+	}
+	return d, &out, &errb
+}
+
+// TS-08-01: 0 RUNNING in-cwd (incl. a lone STOPPED in-cwd) -> create fresh (Client.Start called).
+func TestSmartDefaultZeroRunningCreates(t *testing.T) {
+	at := time.Now()
+	client := &fakeClient{
+		listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{stoppedView("claude", testPwd, at)}},
+		startResp: contracts.SessionOpResult{Name: "claude-2"},
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if client.startCalls != 1 {
+		t.Errorf("Start called %d times, want 1 (a lone stopped in-cwd session counts as 0)", client.startCalls)
+	}
+	if len(client.openCalls) != 0 {
+		t.Errorf("OpenExisting called %v, want none (0-running -> create, never auto-open a dead session)", client.openCalls)
+	}
+}
+
+// TS-08-02: exactly 1 RUNNING in-cwd -> open that one via OpenExisting (no picker, no create).
+func TestSmartDefaultOneRunningOpens(t *testing.T) {
+	at := time.Now()
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
+		openDeliverable: true, // a subscriber is present -> signal-and-confirm, no attach
+	}
+	var attached []string
+	d, out, _ := smartDeps(client, &attached, TransportAuto)
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
+		t.Errorf("OpenExisting calls = %v, want [claude]", client.openCalls)
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (exactly-1 opens, never creates)", client.startCalls)
+	}
+	if !strings.Contains(out.String(), "Opening session \"claude\" in VS Code") {
+		t.Errorf("stdout = %q, want the VS Code confirmation", out.String())
+	}
+}
+
+// TS-08-03: >=2 RUNNING in-cwd -> the reconnect picker runs (cwd-scoped).
+func TestSmartDefaultTwoOrMorePicker(t *testing.T) {
+	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("a", testPwd, older), runningView("b", testPwd, newer)}},
+		openDeliverable: true,
+	}
+	var attached []string
+	// entries: [b, a, Start new]; Enter on b -> OpenExisting(b).
+	d, _, _ := smartDeps(client, &attached, TransportAuto, "enter")
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "b" {
+		t.Errorf("OpenExisting calls = %v, want [b] (the picker ran and Enter chose b)", client.openCalls)
+	}
+}
+
+// TS-08-04: 1 running in ANOTHER cwd + 0 in the calling cwd -> create fresh (cwd-scoped count).
+func TestSmartDefaultCrossCwdNotCounted(t *testing.T) {
+	at := time.Now()
+	client := &fakeClient{
+		listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("elsewhere", "/work/other", at)}},
+		startResp: contracts.SessionOpResult{Name: "claude"},
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if client.startCalls != 1 {
+		t.Errorf("Start called %d times, want 1 (the cross-cwd running session is not counted)", client.startCalls)
+	}
+	if len(client.openCalls) != 0 {
+		t.Errorf("OpenExisting calls = %v, want none", client.openCalls)
+	}
+}
+
+// TS-08-05: `session create` always creates regardless of in-cwd sessions.
+func TestSessionCreateAlwaysCreates(t *testing.T) {
+	at := time.Now()
+	client := &fakeClient{
+		listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at), runningView("claude-2", testPwd, at)}},
+		startResp: contracts.SessionOpResult{Name: "claude-3"},
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if client.startCalls != 1 || len(client.openCalls) != 0 {
+		t.Errorf("create: startCalls=%d openCalls=%v, want 1 start / 0 open (no smart default)", client.startCalls, client.openCalls)
+	}
+}
+
+// TS-08-06: `session reconnect` always shows the picker for 0/1/many in-cwd sessions.
+func TestSessionReconnectAlwaysPicker(t *testing.T) {
+	at := time.Now()
+	// Exactly one running in-cwd: the smart default would auto-open, but reconnect must run the
+	// picker. With the cwd-scoped picker over a single session, Enter chooses it (OpenExisting).
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
+		openDeliverable: true,
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto, "enter")
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
+		t.Errorf("reconnect OpenExisting = %v, want [claude] (picker ran, not the 1-running auto-open)", client.openCalls)
+	}
+}
+
+// TS-08-07 (V-TUI): the smart default fails loudly on an empty Pwd — exit 1, a stderr message, and
+// NO List/Start/OpenExisting call.
+func TestSmartDefaultEmptyPwdFailsLoud(t *testing.T) {
+	client := &fakeClient{}
+	var attached []string
+	d, _, errb := smartDeps(client, &attached, TransportAuto)
+	d.Pwd = ""
+	if code := SmartSession(d); code != 1 {
+		t.Fatalf("exit = %d, want 1 (empty pwd is fatal)", code)
+	}
+	if !strings.Contains(errb.String(), "cannot determine working directory") {
+		t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
+	}
+	if client.startCalls != 0 || len(client.openCalls) != 0 {
+		t.Errorf("startCalls=%d openCalls=%v, want zero (never list/start/open with an empty pwd)", client.startCalls, client.openCalls)
+	}
+}
+
+// --- TS-09: transport branching (signal vs fallback) ---
+
+// TS-09-01: create, deliverable=true -> confirm, return 0, no attach.
+func TestCreateDeliverableConfirmsNoAttach(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
+	var attached []string
+	d, out, _ := smartDeps(client, &attached, TransportAuto)
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "Opening session \"claude-2\" in VS Code") {
+		t.Errorf("stdout = %q, want the confirmation", out.String())
+	}
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none (deliverable -> no in-place attach)", attached)
+	}
+}
+
+// TS-09-02: create, deliverable=false -> tmux attach in place, NO confirmation.
+func TestCreateNotDeliverableFallsBackAttach(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: false}
+	var attached []string
+	d, out, _ := smartDeps(client, &attached, TransportAuto)
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(attached) != 1 || attached[0] != "claude-2" {
+		t.Errorf("attached = %v, want [claude-2] (no subscriber -> fall back to attach)", attached)
+	}
+	if strings.Contains(out.String(), "Opening session") {
+		t.Errorf("stdout = %q, want NO confirmation on the attach fallback", out.String())
+	}
+}
+
+// TS-09-03: open-existing, deliverable=true -> confirm, return 0, no attach.
+func TestOpenExistingDeliverableConfirmsNoAttach(t *testing.T) {
+	at := time.Now()
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
+		openDeliverable: true,
+	}
+	var attached []string
+	d, out, _ := smartDeps(client, &attached, TransportAuto)
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "Opening session \"claude\" in VS Code") {
+		t.Errorf("stdout = %q, want the confirmation", out.String())
+	}
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none", attached)
+	}
+}
+
+// TS-09-04: open-existing, deliverable=false -> tmux attach fallback.
+func TestOpenExistingNotDeliverableFallsBackAttach(t *testing.T) {
+	at := time.Now()
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
+		openDeliverable: false,
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(attached) != 1 || attached[0] != "claude" {
+		t.Errorf("attached = %v, want [claude] (no subscriber -> fall back to attach)", attached)
+	}
+}
+
+// TS-09-05: the picker, Exit/Esc chosen -> does nothing (no attach, no emit, return 0).
+func TestPickerExitDoesNothing(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions(), openDeliverable: true}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto, "esc")
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(attached) != 0 || client.startCalls != 0 || len(client.openCalls) != 0 {
+		t.Errorf("attached=%v startCalls=%d openCalls=%v, want all empty on Esc", attached, client.startCalls, client.openCalls)
+	}
+}
+
+// --- TS-10: transport overrides (--attach / --no-attach) ---
+
+// TS-10-01: --attach with a subscriber present forces an in-place attach AND suppresses the emit
+// (create posts suppressEmit=true; open-existing skips the signal entirely); no confirmation.
+func TestAttachForcesInPlaceSuppressesEmit(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
+		var attached []string
+		d, out, _ := smartDeps(client, &attached, TransportAttach)
+		if code := StartSession(d); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if len(client.startSuppress) != 1 || !client.startSuppress[0] {
+			t.Errorf("startSuppress = %v, want [true] (--attach create must suppress the emit)", client.startSuppress)
+		}
+		if len(attached) != 1 || attached[0] != "claude-2" {
+			t.Errorf("attached = %v, want [claude-2] (in-place attach)", attached)
+		}
+		if strings.Contains(out.String(), "Opening session") {
+			t.Errorf("stdout = %q, want NO confirmation under --attach", out.String())
+		}
+	})
+	t.Run("open-existing", func(t *testing.T) {
+		at := time.Now()
+		client := &fakeClient{
+			listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
+			openDeliverable: true,
+		}
+		var attached []string
+		d, out, _ := smartDeps(client, &attached, TransportAttach)
+		if code := SmartSession(d); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if len(client.openCalls) != 0 {
+			t.Errorf("OpenExisting calls = %v, want none (--attach skips the signal entirely)", client.openCalls)
+		}
+		if len(attached) != 1 || attached[0] != "claude" {
+			t.Errorf("attached = %v, want [claude] (in-place attach)", attached)
+		}
+		if strings.Contains(out.String(), "Opening session") {
+			t.Errorf("stdout = %q, want NO confirmation under --attach", out.String())
+		}
+	})
+}
+
+// TS-10-02: --no-attach with a subscriber present (deliverable) emits, confirms, returns 0, never
+// attaches.
+func TestNoAttachDeliverableConfirmsNoFallback(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
+	var attached []string
+	d, out, _ := smartDeps(client, &attached, TransportNoAttach)
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startSuppress) != 1 || client.startSuppress[0] {
+		t.Errorf("startSuppress = %v, want [false] (--no-attach still emits)", client.startSuppress)
+	}
+	if !strings.Contains(out.String(), "Opening session \"claude-2\" in VS Code") {
+		t.Errorf("stdout = %q, want the confirmation", out.String())
+	}
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none (--no-attach never attaches)", attached)
+	}
+}
+
+// TS-10-03 (Q2): --no-attach with NO subscriber emits, does NOT attach, prints a DISTINCT honest
+// line (NOT the "Opening…" line, NOT silent), returns 0.
+func TestNoAttachNoSubscriberHonestLineNoFallback(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: false}
+	var attached []string
+	d, out, _ := smartDeps(client, &attached, TransportNoAttach)
+	if code := StartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none (--no-attach never falls back to attach)", attached)
+	}
+	printed := out.String()
+	if printed == "" {
+		t.Fatal("stdout is empty; want a distinct honest line (Q2 — never silent)")
+	}
+	if strings.Contains(printed, "Opening session") {
+		t.Errorf("stdout = %q, must NOT be the false `Opening…` line (Q2)", printed)
+	}
+	if !strings.Contains(printed, "no VS Code window is listening") || !strings.Contains(printed, "Re-run") {
+		t.Errorf("stdout = %q, want the distinct honest line telling the operator to re-run", printed)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 )
@@ -43,6 +44,30 @@ type Notifier interface {
 	SubscriberCount() int
 }
 
+// OpenSignaler is the OPEN-SESSION hub surface (D103): the seam shared by the session manager
+// (producer, via Forward) and the localhost GET /local/sessions/events SSE handler (the subscriber
+// registry, via Subscribe/Unsubscribe). It is DELIBERATELY DISTINCT from Notifier (WK-05) — a
+// separate typed hub so an open-session signal never reaches a /notifications subscriber and a
+// controller forward never reaches an open-session subscriber. Forward is best-effort (drops with no
+// subscriber, never blocks); SubscriberCount reports deliverability at emit time (a non-atomic read,
+// the accepted caveat). Exposed as an interface so the HTTP layer stays decoupled from the concrete
+// hub and tests inject a fake.
+type OpenSignaler interface {
+	Forward(s opensession.Signal)
+	Subscribe() chan opensession.Signal
+	Unsubscribe(ch chan opensession.Signal)
+	SubscriberCount() int
+}
+
+// StartOutcome is the worker-internal result of a session create (Sessions.Start): the wire
+// SessionOpResult the surface-③ POST /sessions returns verbatim, PLUS whether the open-session
+// signal was deliverable (a subscriber connected at emit time) so the localhost create handler can
+// report it to the CLI. Deliverable never reaches the controller — surface ③ writes only Result.
+type StartOutcome struct {
+	Result      contracts.SessionOpResult
+	Deliverable bool
+}
+
 // Sessions is the registry-backed session-manager surface: the single reusable seam the
 // server, the status writer, the launch-claude setup step, the monitor, and the SIGTERM
 // handler all reach through (so tests inject a fake). Start/Clear return the affected
@@ -59,9 +84,18 @@ type Sessions interface {
 	List() contracts.SessionListResponse
 	ListLocal() contracts.SessionListResponse
 	Get(name string) (contracts.SessionView, error)
-	Start(cwd string) (contracts.SessionOpResult, error)
+	// Start creates a fresh session in cwd. It emits ONE open-session signal on success (unless
+	// suppressEmit is set, the --attach path) carrying the assigned name + the recorded entry cwd,
+	// and returns the wire result PLUS whether that signal was deliverable (D103). A non-surviving
+	// launch returns a plain error (surface ③ / localhost map it to 500) with no emit.
+	Start(cwd string, suppressEmit bool) (StartOutcome, error)
 	Stop(name string) error
 	Clear(name string) (contracts.SessionOpResult, error)
+	// OpenExisting requests the extension open an EXISTING session by name (signal-only — creates no
+	// session): it emits one open-session signal carrying the name + the registry's recorded cwd and
+	// returns whether the signal was deliverable. An unknown name returns the unknown-session
+	// sentinel (session.IsUnknownSession) which the server maps to 404, and emits NO signal.
+	OpenExisting(name string) (deliverable bool, err error)
 	RestoreAll() error
 	FlipRunningToWasRunning() error
 	RunMonitor(ctx context.Context)
@@ -76,6 +110,7 @@ type Runtime struct {
 	CodeTunnel  CodeTunnel
 	Sessions    Sessions
 	Notifier    Notifier
+	OpenSession OpenSignaler
 	SetupState  *setupstate.SetupState
 	SetupStatus *setupstatus.Holder
 }
@@ -83,13 +118,14 @@ type Runtime struct {
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
 // entrypoint once the step list is known; SetupStatus is initialised to an empty holder
 // (Snapshot returns nil until the background setup goroutine publishes).
-func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier) *Runtime {
+func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier, openSession OpenSignaler) *Runtime {
 	return &Runtime{
 		Config:      cfg,
 		ClaudeCode:  claudeCode,
 		CodeTunnel:  codeTunnel,
 		Sessions:    sessions,
 		Notifier:    notifier,
+		OpenSession: openSession,
 		SetupStatus: setupstatus.New(),
 	}
 }

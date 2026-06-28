@@ -31,15 +31,30 @@ const (
 	exitLabel     = "Exit"
 )
 
+// Transport is where a selected session opens (WK-16): Auto signals the extension and falls back to
+// an in-place attach when no extension is listening; Attach forces an in-place attach AND suppresses
+// the open-session emit (no double-open); NoAttach emits but never falls back to an in-place attach.
+// The cobra --attach/--no-attach flags resolve to these (the zero value is TransportAuto).
+type Transport int
+
+const (
+	TransportAuto     Transport = iota // default: signal if deliverable, else in-place attach
+	TransportAttach                    // --attach: in-place attach, suppress the emit, no confirmation
+	TransportNoAttach                  // --no-attach: emit, never attach in place
+)
+
 // Deps are the injectable seams the modes depend on. Production wires real seams (NewDeps);
 // tests inject fakes.
 type Deps struct {
 	// Pwd is the process working directory the mode was invoked in (os.Getwd in NewDeps), used
 	// VERBATIM both as the picker's cwd filter and as the cwd a new session starts in. Empty when
-	// os.Getwd failed; both modes treat an empty Pwd as a fatal precondition (D082).
+	// os.Getwd failed; the modes treat an empty Pwd as a fatal precondition (D082).
 	Pwd string
 	// Client is the localhost sub-path client.
 	Client localclient.Client
+	// Transport is where a selected session opens (auto/attach/no-attach), resolved from the cobra
+	// --attach/--no-attach flags. The zero value is TransportAuto (the default behaviour).
+	Transport Transport
 	// RunPicker runs the Bubble Tea program to completion and returns the final model (so the
 	// caller reads model.chosen/model.quit). Production wires tea.NewProgram(...).Run(); tests
 	// drive the model headlessly (Update/View) and rarely call this.
@@ -86,31 +101,13 @@ const (
 	actionExit                   // close doing nothing
 )
 
-// StartSession is the direct "Start a new session" mode: POST start in the process pwd on the
-// localhost sub-path, read back the assigned name, exec tmux attach to it. Returns a process exit
-// code. It fails loudly on an empty pwd (os.Getwd failed) — it is NOT protected by Reconnect's
-// guard, and a cwd-less start would silently default to env.cwd (V-TUI).
-func StartSession(d Deps) int {
-	if d.Pwd == "" {
-		fmt.Fprintln(d.Err, "cannot determine working directory")
-		return 1
-	}
-	op, err := d.Client.Start(d.Pwd)
-	if err != nil {
-		fmt.Fprintln(d.Err, "failed to start session:", err)
-		return 1
-	}
-	if err := d.Attach(op.Name); err != nil {
-		fmt.Fprintln(d.Err, "failed to attach:", err)
-		return 1
-	}
-	return 0
-}
-
-// Reconnect is the unified interactive picker, scoped to the process pwd. Returns a process exit
-// code. It fails loudly on an empty pwd (os.Getwd failed) — an empty pwd would match no recorded
-// (absolute) session and would start a new session in the wrong place (V-TUI).
-func Reconnect(d Deps) int {
+// SmartSession is the bare `worker session` smart default (WK-13): it counts the RUNNING sessions
+// in the calling cwd and routes — 0 -> create a fresh session; exactly 1 -> open that one (no
+// one-item picker); >=2 -> the reconnect picker. A lone STOPPED in-cwd session counts as 0 (never
+// auto-open a dead session, Q1). It fails loudly on an empty pwd (a new entrypoint must carry the
+// same precondition as StartSession/Reconnect, so it never mis-scopes the count). The chosen branch
+// applies d.Transport.
+func SmartSession(d Deps) int {
 	if d.Pwd == "" {
 		fmt.Fprintln(d.Err, "cannot determine working directory")
 		return 1
@@ -122,10 +119,67 @@ func Reconnect(d Deps) int {
 		return 1
 	}
 
+	running := runningInCwd(resp, d.Pwd)
+	switch len(running) {
+	case 0:
+		return createSession(d)
+	case 1:
+		return openExisting(d, running[0].Name)
+	default:
+		return reconnectPicker(d, resp)
+	}
+}
+
+// StartSession is the `session create` mode: always create a fresh session in the process pwd and
+// apply the transport (signal-not-attach by default). Returns a process exit code. It fails loudly
+// on an empty pwd (os.Getwd failed) — a cwd-less start would silently default to env.cwd (V-TUI).
+func StartSession(d Deps) int {
+	if d.Pwd == "" {
+		fmt.Fprintln(d.Err, "cannot determine working directory")
+		return 1
+	}
+	return createSession(d)
+}
+
+// Reconnect is the `session reconnect` mode: always show the interactive picker, scoped to the
+// process pwd. Returns a process exit code. It fails loudly on an empty pwd (os.Getwd failed) — an
+// empty pwd would match no recorded (absolute) session and would start a new session in the wrong
+// place (V-TUI).
+func Reconnect(d Deps) int {
+	if d.Pwd == "" {
+		fmt.Fprintln(d.Err, "cannot determine working directory")
+		return 1
+	}
+
+	resp, err := d.Client.List()
+	if err != nil {
+		fmt.Fprintln(d.Err, "failed to list sessions:", err)
+		return 1
+	}
+	return reconnectPicker(d, resp)
+}
+
+// runningInCwd returns the RUNNING sessions recorded in pwd (a verbatim absolute-string compare on
+// cwd + a state==running filter). It drives the smart-default 0/1/>=2 decision ONLY — the picker's
+// buildEntries lists ALL states (D082); only the automatic decision keys on running (Q1/WK-13).
+func runningInCwd(resp contracts.SessionListResponse, pwd string) []contracts.SessionView {
+	var out []contracts.SessionView
+	for _, v := range resp.Sessions {
+		if v.Cwd == pwd && v.State == contracts.SessionStateRunning {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// reconnectPicker runs the cwd-scoped picker over an already-fetched list and routes the chosen
+// entry through the transport. Ctrl+A in the picker toggles to the all-folders view (WK-14). With no
+// TTY it keeps today's print-list-exit-1 fallback (the ≥2/picker branch, Q5).
+func reconnectPicker(d Deps, resp contracts.SessionListResponse) int {
 	entries := buildEntries(resp, d.Pwd)
 
-	// No TTY: print the list (name + hint) without attaching and exit non-zero so the caller can
-	// tmux attach by name itself. Bubble Tea is NEVER constructed without a terminal.
+	// No TTY: print the cwd-scoped list (name + hint) without attaching and exit non-zero so the
+	// caller can tmux attach by name itself. Bubble Tea is NEVER constructed without a terminal.
 	if !d.IsTTY() {
 		for _, e := range entries {
 			if hint := noTTYHint(e); hint != "" {
@@ -137,7 +191,7 @@ func Reconnect(d Deps) int {
 		return 1
 	}
 
-	final, err := d.RunPicker(newPickerModel(entries))
+	final, err := d.RunPicker(newPickerModel(resp, d.Pwd))
 	if err != nil {
 		fmt.Fprintln(d.Err, "picker error:", err)
 		return 1
@@ -159,11 +213,11 @@ func noTTYHint(e entry) string {
 	return fmt.Sprintf("%s  %s", displayCwd(e.cwd), humanize(e.lastActivityAt, time.Now()))
 }
 
-// buildEntries builds the selectable list scoped to pwd: the tracked sessions whose recorded Cwd
-// EQUALS pwd (a verbatim absolute-string compare, no normalisation — the client-side cwd filter,
-// WK-07/RE-01), re-sorted most-recently-active first so the picker order never depends on the
-// caller, then "Start new session" ALWAYS last. With NO surviving sessions the list is exactly
-// ["Exit", "Start new session"] (Exit first so a reflexive Enter closes doing nothing).
+// buildEntries builds the cwd-scoped selectable list: the tracked sessions whose recorded Cwd EQUALS
+// pwd (a verbatim absolute-string compare, no normalisation — the client-side cwd filter, WK-07/
+// RE-01, listing ALL states per D082), re-sorted most-recently-active first so the picker order never
+// depends on the caller, then "Start new session" ALWAYS last. With NO surviving sessions the list
+// is exactly ["Exit", "Start new session"] (Exit first so a reflexive Enter closes doing nothing).
 func buildEntries(resp contracts.SessionListResponse, pwd string) []entry {
 	views := make([]contracts.SessionView, 0, len(resp.Sessions))
 	for _, v := range resp.Sessions {
@@ -171,6 +225,26 @@ func buildEntries(resp contracts.SessionListResponse, pwd string) []entry {
 			views = append(views, v)
 		}
 	}
+	return entriesFromViews(views)
+}
+
+// buildAllFolderEntries builds the all-folders selectable list (the Ctrl+A toggle, WK-14): the
+// tracked sessions across EVERY folder, restricted to RUNNING sessions (a cross-folder reconnect
+// only makes sense for a live session), most-recently-active first, then "Start new session" last.
+func buildAllFolderEntries(resp contracts.SessionListResponse) []entry {
+	views := make([]contracts.SessionView, 0, len(resp.Sessions))
+	for _, v := range resp.Sessions {
+		if v.State == contracts.SessionStateRunning {
+			views = append(views, v)
+		}
+	}
+	return entriesFromViews(views)
+}
+
+// entriesFromViews sorts the views most-recently-active first and renders them as picker rows, then
+// appends the synthetic Start-new row (or the empty-list ["Exit","Start new"] pair). Shared by the
+// cwd-scoped and all-folders builders so both produce an identically-shaped list.
+func entriesFromViews(views []contracts.SessionView) []entry {
 	sort.SliceStable(views, func(i, j int) bool {
 		return views[i].LastActivityAt.After(views[j].LastActivityAt)
 	})
@@ -201,27 +275,80 @@ func buildEntries(resp contracts.SessionListResponse, pwd string) []entry {
 	return entries
 }
 
-// activate performs the selected entry's action and returns the process exit code.
+// activate performs the selected entry's action and returns the process exit code, routing through
+// the transport: Start-new -> createSession; a session row -> openExisting (so a cross-folder pick
+// opens in the session's own cwd via the registry, WK-14).
 func activate(d Deps, e entry) int {
 	switch e.action {
 	case actionExit:
 		return 0 // close doing nothing
 	case actionStartnew:
-		op, err := d.Client.Start(d.Pwd)
+		return createSession(d)
+	default: // actionAttach
+		return openExisting(d, e.target)
+	}
+}
+
+// createSession creates a fresh session in the pwd and applies the transport (WK-08/10/16):
+//   - --attach: create WITHOUT emitting (no double-open) and attach in place, no confirmation;
+//   - auto/--no-attach: create emitting; if deliverable -> confirm + exit; else auto falls back to
+//     an in-place attach, no-attach prints the distinct honest line and exits.
+func createSession(d Deps) int {
+	if d.Transport == TransportAttach {
+		op, _, err := d.Client.Start(d.Pwd, true) // suppress emit (no double-open)
 		if err != nil {
 			fmt.Fprintln(d.Err, "failed to start session:", err)
 			return 1
 		}
-		if err := d.Attach(op.Name); err != nil {
-			fmt.Fprintln(d.Err, "failed to attach:", err)
-			return 1
-		}
-		return 0
-	default: // actionAttach
-		if err := d.Attach(e.target); err != nil {
-			fmt.Fprintln(d.Err, "failed to attach:", err)
-			return 1
-		}
+		return attachInPlace(d, op.Name)
+	}
+	op, deliverable, err := d.Client.Start(d.Pwd, false)
+	if err != nil {
+		fmt.Fprintln(d.Err, "failed to start session:", err)
+		return 1
+	}
+	return finishSignalPath(d, op.Name, deliverable)
+}
+
+// openExisting opens an EXISTING session by name and applies the transport (WK-09/10/16):
+//   - --attach: skip the signal entirely and attach in place (no emit, no confirmation);
+//   - auto/--no-attach: hit the open-existing route; if deliverable -> confirm + exit; else auto
+//     falls back to an in-place attach (cwd-agnostic via tmux), no-attach prints the honest line.
+func openExisting(d Deps, name string) int {
+	if d.Transport == TransportAttach {
+		return attachInPlace(d, name)
+	}
+	deliverable, err := d.Client.OpenExisting(name)
+	if err != nil {
+		fmt.Fprintln(d.Err, "failed to open session:", err)
+		return 1
+	}
+	return finishSignalPath(d, name, deliverable)
+}
+
+// finishSignalPath is the shared transport tail for the emitting create / open-existing paths:
+//   - deliverable -> print the VS Code confirmation and exit 0 (no in-place attach), WK-08/09/15;
+//   - not deliverable + auto -> fall back to an in-place tmux attach, no message, WK-10;
+//   - not deliverable + no-attach -> print the distinct honest line and exit 0 (never the
+//     "Opening…" line, never silent), Q2/WK-16.
+func finishSignalPath(d Deps, name string, deliverable bool) int {
+	if deliverable {
+		fmt.Fprintf(d.Out, "Opening session %q in VS Code…\n", name)
 		return 0
 	}
+	if d.Transport == TransportNoAttach {
+		fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening. Re-run `worker session` to open it.\n", name)
+		return 0
+	}
+	return attachInPlace(d, name)
+}
+
+// attachInPlace execs `tmux attach` for the named session in the calling terminal (the no-subscriber
+// fallback / --attach path). It prints no confirmation — the session is right there.
+func attachInPlace(d Deps, name string) int {
+	if err := d.Attach(name); err != nil {
+		fmt.Fprintln(d.Err, "failed to attach:", err)
+		return 1
+	}
+	return 0
 }
