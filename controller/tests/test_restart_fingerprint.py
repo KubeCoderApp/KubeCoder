@@ -392,34 +392,32 @@ def test_tool_resources_canonicalisation_equivalent_yields_no_delta() -> None:
     assert _deltas(running, candidate) == []
 
 
-def _default_tool_requests_from_limits(pod: dict[str, Any], tool_name: str) -> None:
-    """Mutate ``pod`` in place to model the kube-apiserver defaulting ``requests`` from
-    ``limits`` per-key for the named tool's init container (the shape the *running* pod carries
-    that a limits-only composed candidate does not)."""
+def _set_tool_requests(pod: dict[str, Any], tool_name: str, requests: dict[str, str]) -> None:
+    """Mutate ``pod`` in place to give the named tool's init container an explicit ``requests``
+    block (the shape the *running* pod carries that a limits-only composed candidate does not)."""
     for init in pod["spec"]["initContainers"]:
         if init.get("name") != tool_name:
             continue
-        resources = init["resources"]
-        limits = resources.get("limits") or {}
-        resources["requests"] = {**limits, **(resources.get("requests") or {})}
+        init["resources"]["requests"] = requests
 
 
-def test_tool_with_apiserver_defaulted_requests_yields_no_delta() -> None:
-    # MAJOR-1 / TS-06-01: a tool declares ONLY limits (the model permits omitting requests). The
-    # composed candidate carries no requests; the RUNNING pod read from the live V1Pod carries a
-    # requests block the apiserver defaulted from limits (memory + cpu). The normalizer must
-    # default candidate-requests from limits the same way, so an UNCHANGED tool yields NO `tools`
-    # delta — otherwise every safe/partial sync reports a perpetual needs-restart (CT-10).
+def test_tool_requests_ignored_entirely_yields_no_delta() -> None:
+    # MAJOR-1 / CT-03 / CT-10 (#88): a tool declares ONLY limits (the model permits omitting
+    # requests). The composed candidate carries no requests; the RUNNING pod carries
+    # ``requests.memory: 0`` for the same limits — the actual LimitRange-zeroed shape. Requests do
+    # not participate in the tool-resources fingerprint at all, so an UNCHANGED tool (same limits)
+    # yields NO `tools` delta — otherwise every safe/partial sync reports a perpetual
+    # needs-restart. A genuinely different LIMIT must still report a delta.
     candidate = _compose(
         {"tools": [_tool(resources={"limits": {"memory": "512Mi", "cpu": "500m"}})]}
     )
     running_pod = copy.deepcopy(candidate.pod)
-    _default_tool_requests_from_limits(running_pod, "buildtool")
-    # sanity: the running pod really carries the defaulted requests the candidate lacks
+    _set_tool_requests(running_pod, "buildtool", {"memory": "0"})
+    # sanity: the running pod really carries the LimitRange-zeroed request the candidate lacks
     tool_init = next(
         i for i in running_pod["spec"]["initContainers"] if i["name"] == "buildtool"
     )
-    assert tool_init["resources"]["requests"] == {"memory": "512Mi", "cpu": "500m"}
+    assert tool_init["resources"]["requests"] == {"memory": "0"}
     assert "requests" not in candidate.pod["spec"]["initContainers"][0]["resources"]
 
     running_fp = fingerprint(
@@ -427,10 +425,18 @@ def test_tool_with_apiserver_defaulted_requests_yields_no_delta() -> None:
     )
     assert compute_restart_deltas(running_fp, _candidate_fp(candidate)) == []
 
+    # ...but a genuinely different LIMIT against that same LimitRange-zeroed running pod still
+    # reports a `tools` delta (limits are what is compared).
+    bigger = _compose(
+        {"tools": [_tool(resources={"limits": {"memory": "1Gi", "cpu": "500m"}})]}
+    )
+    assert compute_restart_deltas(running_fp, _candidate_fp(bigger)) == [RestartDeltaField.tools]
 
-def test_tool_with_explicit_different_requests_reports_tools() -> None:
-    # MAJOR-1 (the inverse): an operator who sets requests to a value DIFFERENT from limits is a
-    # real content change — requests override the per-key default, so a `tools` delta IS reported.
+
+def test_tool_explicit_different_requests_yields_no_delta() -> None:
+    # MAJOR-1 flipped (#88): requests no longer participate in the tool-resources fingerprint, so
+    # an operator-set requests value that DIFFERS from limits is NOT a content change — same limits
+    # → NO `tools` delta. (Kept as a positive regression guard for the limits-only contract.)
     running = _compose(
         {"tools": [_tool(resources={"limits": {"memory": "512Mi"}})]}
     )
@@ -443,7 +449,7 @@ def test_tool_with_explicit_different_requests_reports_tools() -> None:
             ]
         }
     )
-    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+    assert _deltas(running, candidate) == []
 
 
 def test_added_tool_reports_tools_not_services() -> None:

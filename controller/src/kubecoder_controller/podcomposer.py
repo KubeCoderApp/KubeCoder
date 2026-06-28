@@ -497,6 +497,12 @@ class PodComposer:
             "metadata": meta,
             "spec": {
                 "restartPolicy": "Always",
+                # Stop the kubelet from injecting Docker-link-style env vars
+                # (``<SVCNAME>_SERVICE_HOST`` / ``_PORT`` …) for in-namespace Services: nothing in
+                # KubeCoder reads them (the parts talk over REST via DNS), and they collide
+                # visually with the real ``KUBECODER_*`` config. Pod-level, so the one setting
+                # covers the dev container and every service/tool sidecar (#30).
+                "enableServiceLinks": False,
                 "serviceAccountName": naming.env_sa_name(env_id),
                 "securityContext": {"runAsUser": uid, "runAsGroup": uid, "fsGroup": uid},
                 "affinity": self._affinity(),
@@ -564,7 +570,7 @@ class PodComposer:
             # The env's own pod name (downward API), so the dev container's ``cexec`` knows which
             # pod to exec into (D077/D079).
             {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
-            {"name": "KUBE_CODER_ENVIRONMENT_ID", "value": env_id},
+            {"name": "KUBECODER_ENVIRONMENT_ID", "value": env_id},
             {"name": "KUBECODER_ENV_JSON", "value": "/etc/kubecoder/env.json"},
             {"name": "KUBECODER_CONTROL_PORT", "value": str(CONTROL_PORT)},
             {"name": "KUBECODER_WORK_ROOT", "value": "/work"},

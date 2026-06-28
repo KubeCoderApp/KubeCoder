@@ -253,32 +253,19 @@ def _normalize_resource_value(key: str, raw: Any) -> int | str:
 def _normalized_tool_resources(
     container: Any,
 ) -> tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]:
-    """A tool sidecar's ``resources`` value-normalized + sorted, mirroring
-    :func:`_normalized_resources` but **including** ``memory`` (a tool has no separate memory
-    member): cpu → millicores, every other quantity → parsed bytes, an unparseable extended
-    key kept by raw value.
+    """A tool sidecar's ``resources`` value-normalized + sorted — **limits only**, including
+    ``memory`` (a tool has no separate memory member): cpu → millicores, every other quantity →
+    parsed bytes, an unparseable extended key kept by raw value.
 
-    The kube-apiserver defaults ``requests`` from ``limits`` per-key for any container that
-    omits ``requests`` (core PodSpec resource defaulting), so the *running* pod read from the
-    live ``V1Pod`` always carries a ``requests`` block while the freshly-composed candidate may
-    not (the ``ManifestTool`` model requires only ``limits.memory``). Apply the same per-key
-    defaulting here — effective ``requests[key]`` = ``requests[key]`` if present else
-    ``limits[key]`` — so a tool that omits ``requests`` normalizes identically on both sides
-    (no perpetual ``tools`` delta, CT-10), while an operator who sets a *different* ``requests``
-    value still produces a delta (slice 023)."""
+    Requests do not participate in the tool-resources fingerprint at all: capacity is governed by
+    the env count cap and a namespace LimitRange (``defaultRequest.memory: 0``), so KubeCoder
+    composes limits-only sidecars and the running pod carries ``requests.memory: 0`` for them.
+    Comparing limits only means a limits-only candidate produces no ``tools`` delta against that
+    LimitRange-zeroed running pod, while a genuinely different *limit* still does (#88)."""
     resources = _get(container, "resources") or {}
     limits = _get(resources, "limits") or {}
-    requests = _get(resources, "requests") or {}
-    # Effective requests = the apiserver-defaulted shape: each limits key absent from requests
-    # is mirrored in from limits.
-    effective_requests = {**limits, **requests}
-    out: list[tuple[str, tuple[tuple[str, int | str], ...]]] = []
-    for section, block in (("limits", limits), ("requests", effective_requests)):
-        normalized = [
-            (key, _normalize_resource_value(key, block[key])) for key in sorted(block)
-        ]
-        out.append((section, tuple(normalized)))
-    return tuple(out)
+    normalized = [(key, _normalize_resource_value(key, limits[key])) for key in sorted(limits)]
+    return (("limits", tuple(normalized)),)
 
 
 def _tool_content(container: Any) -> _ToolContent:

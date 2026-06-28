@@ -238,6 +238,9 @@ def test_pod_placement_and_security() -> None:
     pod = _compose().pod
     spec = pod["spec"]
     assert spec["securityContext"]["runAsUser"] == 1000
+    # CT-01 (#30): the env pod disables kubelet service-link env injection (pod-level, covering the
+    # dev container and every service/tool sidecar) so no Docker-link-style vars leak in.
+    assert spec["enableServiceLinks"] is False
     terms = spec["affinity"]["nodeAffinity"][
         "requiredDuringSchedulingIgnoredDuringExecution"
     ]["nodeSelectorTerms"][0]["matchExpressions"]
@@ -358,8 +361,10 @@ def test_dev_container_env_and_mounts() -> None:
     assert env["PATH"]["value"].startswith("/opt/kubecoder-worker:")
     # the env's own pod name from the downward API, for cexec (D077/D079)
     assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
-    # TS-02-01: the env-id is exported as a plain env var (value, not a ref).
-    assert env["KUBE_CODER_ENVIRONMENT_ID"]["value"] == ENV_ID
+    # TS-02-01 / CT-02 (#31): the env-id is exported as a plain env var (value, not a ref) under
+    # the single-prefix name; the old underscore-split name must not remain.
+    assert env["KUBECODER_ENVIRONMENT_ID"]["value"] == ENV_ID
+    assert "KUBE_CODER_ENVIRONMENT_ID" not in env
     # TS-01-05: no KUBECONFIG env var — each kubeconfig is a standalone file, never merged.
     assert "KUBECONFIG" not in env
     # the two auth env vars went away with the shared-home model (D061)
