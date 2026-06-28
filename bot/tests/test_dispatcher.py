@@ -850,6 +850,43 @@ def test_pick_folder_starts_with_cwd_then_relists(controller) -> None:  # BT-02
     drive(controller, body)
 
 
+def test_pick_folder_controller_refusal_renders_inline(controller) -> None:  # slice 049 (refusal)
+    # A controller refusal on the picker→tap start path surfaces inline via _refuse, like every
+    # other controller-call refusal: the picker renders with its candidate rows, then a folder tap
+    # raises on start_session → the refusal renders inline and the Sessions list is NOT re-rendered
+    # as a success.
+    from kubecoder_bot.controller_client import ControllerError
+    from kubecoder_contracts import Problem
+
+    controller.cwds = ["DesignAssistant", "DesignAssistant/docs", "Other"]
+    controller.raise_on["start_session"] = ControllerError(
+        502, Problem(type="worker-unreachable", title="worker unreachable", status=502)
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)  # render the picker + stash
+        # the picker rendered with one row per candidate; nothing started yet
+        assert "Launch folder" in d.rec.last_text()
+        folder_taps = [
+            c for c in d.rec.last_callback_data() if c.startswith(render.CB_SESSION_CWD + ":")
+        ]
+        assert folder_taps == [
+            cb2(render.CB_SESSION_CWD, "e-1", "0"),
+            cb2(render.CB_SESSION_CWD, "e-1", "1"),
+            cb2(render.CB_SESSION_CWD, "e-1", "2"),
+        ]
+        assert not any(c[0] == "start_session" for c in controller.calls)
+
+        await d.tap(cb2(render.CB_SESSION_CWD, "e-1", "1"), message_id=80)  # pick index 1
+        # the start was attempted with the exact chosen cwd, then refused inline
+        assert ("start_session", "e-1", "DesignAssistant/docs") in controller.calls
+        assert "worker unreachable" in d.rec.last_text()  # the inline refusal (_refuse)
+        # the refusal short-circuits before any success re-render of the Sessions list
+        assert not any(c[0] == "list_sessions" for c in controller.calls)
+
+    drive(controller, body)
+
+
 def test_pick_folder_stale_stash_re_renders_picker(controller) -> None:  # BT-01 stale recovery
     # A folder tap with the stash absent (fresh chat, no prior Start-new) re-fetches + re-renders
     # the picker rather than crashing or starting blind. controller.cwds makes the re-fetch return
