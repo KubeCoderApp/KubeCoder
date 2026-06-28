@@ -56,6 +56,7 @@ from .manifest_reader import (
     manifest_path,
     read_manifest,
     repo_checkout_dir,
+    repo_dir_name,
 )
 from .podcomposer import PodComposer
 from .restart_fingerprint import (
@@ -203,7 +204,7 @@ class SyncService:
                 detail=str(exc),
             ) from exc
         if manifest.cwd is None:
-            manifest = manifest.model_copy(update={"cwd": repo.split("/")[-1]})
+            manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
         return manifest
 
     def _sync_repos(

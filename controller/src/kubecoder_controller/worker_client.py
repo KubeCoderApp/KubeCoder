@@ -17,6 +17,7 @@ from urllib.parse import quote
 import httpx
 
 from kubecoder_contracts import (
+    SessionCwdsResponse,
     SessionListResponse,
     SessionOpResult,
     TunnelStatus,
@@ -42,10 +43,22 @@ class WorkerClient:
     def _headers(token: str) -> dict[str, str]:
         return {"Authorization": f"Bearer {token}"}
 
-    async def _request(self, method: str, pod_ip: str, path: str, token: str) -> httpx.Response:
+    async def _request(
+        self,
+        method: str,
+        pod_ip: str,
+        path: str,
+        token: str,
+        json_body: dict | None = None,
+    ) -> httpx.Response:
+        # A JSON body is sent only when one is given; bodyless calls stay byte-for-byte today's
+        # wire (no Content-Type, no payload) so the worker's no-body paths are untouched.
+        kwargs: dict[str, object] = {"headers": self._headers(token)}
+        if json_body is not None:
+            kwargs["json"] = json_body
         try:
             resp = await self._client.request(
-                method, f"{self._base_url(pod_ip)}{path}", headers=self._headers(token)
+                method, f"{self._base_url(pod_ip)}{path}", **kwargs
             )
         except httpx.HTTPError as exc:  # connect/timeout/protocol — the worker isn't answering
             raise WorkerUnreachable(str(exc)) from exc
@@ -71,8 +84,17 @@ class WorkerClient:
         resp = await self._request("GET", pod_ip, "/sessions", token)
         return SessionListResponse.model_validate(resp.json())
 
-    async def start_session(self, pod_ip: str, token: str) -> SessionOpResult:
-        resp = await self._request("POST", pod_ip, "/sessions", token)
+    async def list_cwds(self, pod_ip: str, token: str) -> SessionCwdsResponse:
+        resp = await self._request("GET", pod_ip, "/sessions/cwds", token)
+        return SessionCwdsResponse.model_validate(resp.json())
+
+    async def start_session(
+        self, pod_ip: str, token: str, cwd: str | None = None
+    ) -> SessionOpResult:
+        # Pure passthrough (D091): a chosen launch cwd rides as ``{"cwd": value}``; with none
+        # chosen the call carries no body, leaving cwd resolution to the worker's single rule.
+        body = {"cwd": cwd} if cwd is not None else None
+        resp = await self._request("POST", pod_ip, "/sessions", token, json_body=body)
         return SessionOpResult.model_validate(resp.json())
 
     async def stop_session(self, pod_ip: str, token: str, name: str) -> None:

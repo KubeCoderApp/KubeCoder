@@ -16,6 +16,14 @@ token is read back from the env Secret since the controller keeps no copy), then
 `httpx` call. The tunnel `url` the worker returns is rewritten to the https redirect link before it
 leaves the controller (D089 — see [api-boundary.md](../architecture/api-boundary.md)).
 
+The sessions proxy mirrors the worker's surface-③ session ops one-for-one, including the launch-cwd
+candidate list (`GET /sessions/cwds`) and session-start. Session-start carries the operator's chosen
+launch `cwd` as a pure passthrough (D104): when a cwd is chosen it rides as a `{"cwd": …}` JSON body,
+otherwise the call sends **no body** — byte-for-byte the cwd-less wire. The controller does no cwd
+validation or normalisation; resolution is the worker's single rule (D091). The shared request helper
+sends a JSON body only when one is given, so every other proxied call (tunnel/status/list/stop/clear)
+stays bodyless.
+
 ## Error mapping
 
 A transport failure (connect refused, timeout, DNS) becomes `WorkerUnreachable`, which the API layer

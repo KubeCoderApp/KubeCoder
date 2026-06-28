@@ -14,9 +14,23 @@ from kubecoder_controller.manifest_reader import (
     manifest_path,
     read_manifest,
     repo_checkout_dir,
+    repo_dir_name,
 )
 
 from .conftest import SAMPLE_MANIFEST
+
+
+def test_repo_dir_name_is_last_segment() -> None:
+    assert repo_dir_name("pvginkel/DesignAssistant") == "DesignAssistant"
+
+
+def test_repo_checkout_dir_uses_repo_dir_name() -> None:
+    # The checkout dir is the work root joined with the shared dir-name helper — the single
+    # source the composed repoDirs primary entry also derives from, so they cannot drift.
+    work = Path("/zfs/env-1/work")
+    assert repo_checkout_dir(work, "pvginkel/DesignAssistant") == (
+        work / repo_dir_name("pvginkel/DesignAssistant")
+    )
 
 
 def test_repo_checkout_and_manifest_path() -> None:

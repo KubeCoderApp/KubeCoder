@@ -42,10 +42,17 @@ def manifest_path(repo_root: Path) -> Path:
     return repo_root / MANIFEST_RELPATH
 
 
+def repo_dir_name(repo: str) -> str:
+    """The ``/work``-relative directory name the controller clones a repo into: the last
+    segment of ``owner/Name``. The single source for this split, so the repo's checkout dir,
+    the default ``cwd``, and the composed ``repo_dirs`` primary entry can never drift."""
+    return repo.split("/")[-1]
+
+
 def repo_checkout_dir(work_root: Path, repo: str) -> Path:
     """Where the primary repo is cloned: ``<work>/<RepoName>`` (the worker test pod's
     convention — the repo name is the last segment of ``owner/Name``)."""
-    return work_root / repo.split("/")[-1]
+    return work_root / repo_dir_name(repo)
 
 
 def read_manifest(path: Path) -> Manifest:

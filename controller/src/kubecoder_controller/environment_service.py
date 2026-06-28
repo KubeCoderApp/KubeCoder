@@ -52,6 +52,7 @@ from .manifest_reader import (
     ensure_manifest,
     manifest_path,
     repo_checkout_dir,
+    repo_dir_name,
 )
 from .metadata import EnvOp, MetadataStore, new_metadata
 from .podcomposer import PodComposer, persistent_overlay_dirs, validate_home_overlays
@@ -250,7 +251,7 @@ class EnvironmentService:
             # cwd is optional in the manifest (a redirection file omits it); default it to the
             # repo's own directory name — where Claude launches in the common case (D041).
             if manifest.cwd is None:
-                manifest = manifest.model_copy(update={"cwd": repo.split("/")[-1]})
+                manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
 
             # Validate home_overlays (and resolve toolchain selectors) BEFORE provisioning so a
             # rejected entry — or an unknown toolchain ``use`` — raises ManifestInvalid (→

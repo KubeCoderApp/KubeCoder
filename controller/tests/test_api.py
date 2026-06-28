@@ -418,6 +418,7 @@ def test_session_routes_are_wired(
     client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
     for resp in (
         client.get("/environments/pvginkel-da-abc/sessions", headers=AUTH),
+        client.get("/environments/pvginkel-da-abc/sessions/cwds", headers=AUTH),
         client.post("/environments/pvginkel-da-abc/sessions", headers=AUTH),
         client.delete("/environments/pvginkel-da-abc/sessions/claude", headers=AUTH),
         client.post("/environments/pvginkel-da-abc/sessions/claude/clear", headers=AUTH),
@@ -426,11 +427,40 @@ def test_session_routes_are_wired(
         assert resp.json()["type"] == "conflict"
 
 
+def test_start_session_body_is_optional(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-02 / Q2: a body-less POST and a POST carrying a cwd both pass validation (reaching the
+    # service → 409 here since the env is not running), never a 422. A junk field is rejected by
+    # the model's extra="forbid". The /sessions/cwds GET route is not shadowed by /sessions/{name}.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
+
+    no_body = client.post("/environments/pvginkel-da-abc/sessions", headers=AUTH)
+    assert no_body.status_code == 409
+
+    with_cwd = client.post(
+        "/environments/pvginkel-da-abc/sessions", headers=AUTH, json={"cwd": "DA/packages"}
+    )
+    assert with_cwd.status_code == 409
+
+    junk = client.post(
+        "/environments/pvginkel-da-abc/sessions", headers=AUTH, json={"bogus": "x"}
+    )
+    assert junk.status_code == 422
+
+    cwds = client.get("/environments/pvginkel-da-abc/sessions/cwds", headers=AUTH)
+    assert cwds.status_code == 409 and cwds.json()["type"] == "conflict"
+
+
 def test_session_routes_require_auth(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     client, _ = _client_ctx(config, settings, metadata_store)
     assert client.get("/environments/pvginkel-da-abc/sessions").status_code == 401
+    assert client.get("/environments/pvginkel-da-abc/sessions/cwds").status_code == 401
 
 
 # --- sync (POST /environments/{envId}/sync) --------------------------------------------

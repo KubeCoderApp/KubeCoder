@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from kubecoder_contracts import (
+    SessionCwdsResponse,
     SessionListResponse,
     SessionOpResult,
     SessionState,
@@ -45,6 +46,7 @@ class FakeWorker:
         self.unreachable = unreachable
         self.http_status = http_status
         self.calls: list[tuple[str, str, str, str | None]] = []
+        self.start_cwds: list[str | None] = []
 
     async def list_sessions(self, pod_ip: str, token: str) -> SessionListResponse:
         self._do("list", pod_ip, token, None)
@@ -59,7 +61,14 @@ class FakeWorker:
             ]
         )
 
-    async def start_session(self, pod_ip: str, token: str) -> SessionOpResult:
+    async def list_cwds(self, pod_ip: str, token: str) -> SessionCwdsResponse:
+        self._do("cwds", pod_ip, token, None)
+        return SessionCwdsResponse(cwds=["DA", "DA/packages", "Other"])
+
+    async def start_session(
+        self, pod_ip: str, token: str, cwd: str | None = None
+    ) -> SessionOpResult:
+        self.start_cwds.append(cwd)
         self._do("start", pod_ip, token, None)
         return SessionOpResult(name="claude-2", state=SessionState.running, session_id="8c1f")
 
@@ -125,6 +134,42 @@ def test_start_proxies_to_worker(
     assert worker.calls == [("start", "10.0.0.7", TOKEN, None)]
 
 
+def test_list_cwds_proxies_to_worker(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    result = asyncio.run(svc.list_cwds(ENV_ID))
+
+    assert result.cwds == ["DA", "DA/packages", "Other"]
+    assert worker.calls == [("cwds", "10.0.0.7", TOKEN, None)]
+
+
+def test_start_forwards_chosen_cwd(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    asyncio.run(svc.start(ENV_ID, "DA/packages"))
+
+    assert worker.start_cwds == ["DA/packages"]
+    assert worker.calls == [("start", "10.0.0.7", TOKEN, None)]
+
+
+def test_start_without_cwd_carries_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    asyncio.run(svc.start(ENV_ID))
+
+    assert worker.start_cwds == [None]
+    assert worker.calls == [("start", "10.0.0.7", TOKEN, None)]
+
+
 def test_stop_and_clear_proxy_with_name(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -174,6 +219,34 @@ def test_sessions_502_when_worker_unreachable(
     svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
     with pytest.raises(ProblemException) as exc:
         asyncio.run(svc.start(ENV_ID))
+    assert exc.value.problem.status == 502
+    assert exc.value.problem.type == "worker-unreachable"
+
+
+def test_cwds_404_when_unknown_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker())
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list_cwds("does-not-exist-000000"))
+    assert exc.value.problem.status == 404
+
+
+def test_cwds_409_when_not_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list_cwds(ENV_ID))
+    assert exc.value.problem.status == 409
+
+
+def test_cwds_502_when_worker_unreachable(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list_cwds(ENV_ID))
     assert exc.value.problem.status == 502
     assert exc.value.problem.type == "worker-unreachable"
 

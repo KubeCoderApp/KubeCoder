@@ -9,10 +9,13 @@ RBAC trio ([exec-rbac.md](exec-rbac.md)). Secrets and kubeconfig projection are 
 
 ## The env ConfigMap is the worker input contract
 
-The ConfigMap holds the worker's mounted `env.json` (`WorkerEnvConfig`, D003) — env-id, cwd, github
-level, the code-tunnel config, preamble facts, packages, the setup commands, the effective
-kube-write grants, and the control port. This is the declarative half of the controller→worker
-contract; the HTTP control API is the other half.
+The ConfigMap holds the worker's mounted `env.json` (`WorkerEnvConfig`, D003) — env-id, cwd, the
+repo directories (`repoDirs` — the primary repo's dir name then each extra's path, in clone order;
+the worker's launch-cwd candidate source), github level, the code-tunnel config, preamble facts,
+packages, the setup commands, the effective kube-write grants, and the control port. The primary
+`repoDirs` entry derives from the same single source the controller actually clones into
+(`repo_dir_name`), so it can never drift from the on-disk checkout. This is the declarative half of
+the controller→worker contract; the HTTP control API is the other half.
 
 ## The Pod
 

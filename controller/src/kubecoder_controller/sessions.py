@@ -27,6 +27,7 @@ import httpx
 from kubecoder_contracts import (
     EnvStatus,
     ProblemType,
+    SessionCwdsResponse,
     SessionListResponse,
     SessionOpResult,
 )
@@ -59,8 +60,13 @@ class SessionService:
     async def list(self, env_id: str) -> SessionListResponse:
         return await self._proxy(env_id, self._worker.list_sessions)
 
-    async def start(self, env_id: str) -> SessionOpResult:
-        return await self._proxy(env_id, self._worker.start_session)
+    async def list_cwds(self, env_id: str) -> SessionCwdsResponse:
+        return await self._proxy(env_id, self._worker.list_cwds)
+
+    async def start(self, env_id: str, cwd: str | None = None) -> SessionOpResult:
+        return await self._proxy(
+            env_id, lambda pod_ip, token: self._worker.start_session(pod_ip, token, cwd)
+        )
 
     async def stop(self, env_id: str, name: str) -> None:
         await self._proxy(

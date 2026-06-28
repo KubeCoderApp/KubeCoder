@@ -98,6 +98,26 @@ def test_env_config_map_claude_auto_start_default_false() -> None:
     assert env["claudeCode"]["autoStart"] is False
 
 
+def test_env_config_map_repo_dirs_primary_only() -> None:
+    # CT-03: with no extra repos, repoDirs is just the primary repo's dir name (the last segment
+    # of owner/Name — the single source the controller actually clones into).
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["repoDirs"] == ["DesignAssistant"]
+
+
+def test_env_config_map_repo_dirs_with_extras_in_order() -> None:
+    # CT-03: extras follow the primary, each path verbatim, in the manifest's list order.
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "repos": [
+            {"url": "https://github.com/pvginkel/Other.git", "path": "libs/other"},
+            {"url": "https://github.com/netide/Thing.git", "path": "thing"},
+        ],
+    }
+    env = json.loads(_compose_manifest(manifest_dict).config_map["data"]["env.json"])
+    assert env["repoDirs"] == ["DesignAssistant", "libs/other", "thing"]
+
+
 def test_env_config_map_carries_packages() -> None:
     # A manifest declaring apt packages must carry them through to the worker's env.json,
     # so the worker has the names to install (slice 005 LV-01).

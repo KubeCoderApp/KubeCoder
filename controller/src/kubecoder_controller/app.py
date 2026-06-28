@@ -30,8 +30,10 @@ from kubecoder_contracts import (
     ProblemType,
     ProfileItem,
     RepoSort,
+    SessionCwdsResponse,
     SessionListResponse,
     SessionOpResult,
+    SessionStartRequest,
     SyncRequest,
     SyncResult,
     TunnelStatus,
@@ -247,13 +249,26 @@ def create_app(context: ControllerContext) -> FastAPI:
     async def list_sessions(env_id: str) -> SessionListResponse:
         return await context.session_service.list(env_id)
 
+    @app.get(
+        "/environments/{env_id}/sessions/cwds",
+        response_model=SessionCwdsResponse,
+        dependencies=operator_only,
+    )
+    async def list_session_cwds(env_id: str) -> SessionCwdsResponse:
+        return await context.session_service.list_cwds(env_id)
+
     @app.post(
         "/environments/{env_id}/sessions",
         response_model=SessionOpResult,
         dependencies=operator_only,
     )
-    async def start_session(env_id: str) -> SessionOpResult:
-        return await context.session_service.start(env_id)
+    async def start_session(
+        env_id: str, body: SessionStartRequest | None = None
+    ) -> SessionOpResult:
+        # The body is fully optional (a body-less POST must not 422 — today's callers + the
+        # bot's empty-set fallback rely on it). The chosen launch cwd, when sent, forwards
+        # verbatim; the controller does no cwd validation (the worker owns that rule, D091).
+        return await context.session_service.start(env_id, body.cwd if body else None)
 
     @app.delete(
         "/environments/{env_id}/sessions/{name}", status_code=204, dependencies=operator_only

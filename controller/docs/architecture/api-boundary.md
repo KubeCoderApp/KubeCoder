@@ -19,8 +19,10 @@ The surface:
   `POST .../reset`, `POST .../sync`.
 - **code-tunnel** — `POST/GET/DELETE .../tunnel` proxy to the worker, plus the unauthenticated
   `GET .../tunnel/open` redirect (below).
-- **sessions** — `GET/POST .../sessions`, `DELETE .../sessions/{name}`, `POST .../sessions/{name}/clear`
-  (proxied to the worker; see [worker-client.md](../surfaces/worker-client.md)).
+- **sessions** — `GET/POST .../sessions`, `GET .../sessions/cwds` (launch-cwd candidates),
+  `DELETE .../sessions/{name}`, `POST .../sessions/{name}/clear`
+  (proxied to the worker; see [worker-client.md](../surfaces/worker-client.md)). The `POST` takes
+  an optional body carrying the operator's chosen launch `cwd` (D104).
 - **repos** — `GET /repos` (+ `?q=` search), `GET /repos/recent` (see
   [repo-discovery.md](../config/repo-discovery.md)).
 - **profiles & capacity** — `GET /profiles`, `GET /capacity`.

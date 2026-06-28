@@ -75,7 +75,7 @@ from kubecoder_contracts import (
 from . import naming
 from .config import ControllerConfig, ProfileConfig, ToolchainConfig
 from .constants import env_labels, front_service_labels
-from .manifest_reader import ManifestInvalid
+from .manifest_reader import ManifestInvalid, repo_dir_name
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
 # with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
@@ -315,7 +315,7 @@ class PodComposer:
     ) -> ComposedEnv:
         profile = self._config.profile(manifest.profile)
         return ComposedEnv(
-            config_map=self._env_config_map(env_id, manifest, profile),
+            config_map=self._env_config_map(env_id, repo, manifest, profile),
             secret=self._control_secret(env_id, control_token, self_action_token),
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
@@ -328,7 +328,7 @@ class PodComposer:
     # --- env.json ConfigMap (the worker input contract) -------------------------------
 
     def _worker_env(
-        self, env_id: str, manifest: Manifest, profile: ProfileConfig
+        self, env_id: str, repo: str, manifest: Manifest, profile: ProfileConfig
     ) -> WorkerEnvConfig:
         tunnel = None
         if "code-tunnel" in profile.capabilities:
@@ -341,9 +341,15 @@ class PodComposer:
         # Present-flags carry exactly the effective grants used to gate the write-file
         # projection, so the worker never lists a kubeconfig the pod did not mount (D085).
         effective_dev, effective_prd = self._effective_grants(manifest)
+        # The env's repo directories in clone order: the primary repo's dir name (from the
+        # single source the controller actually checks out into — never re-split here, so it
+        # can't drift) then each extra's path verbatim. The worker uses these for launch-cwd
+        # candidate discovery; it still never clones (D045).
+        repo_dirs = [repo_dir_name(repo)] + [extra.path for extra in manifest.repos]
         return WorkerEnvConfig(
             env_id=env_id,
             cwd=manifest.cwd,
+            repo_dirs=repo_dirs,
             github=WorkerGithub(level=manifest.capabilities.github),
             code_tunnel=tunnel,
             # Profile-only (never per-manifest), set explicitly so a profile's `true` reaches the
@@ -358,9 +364,11 @@ class PodComposer:
         )
 
     def _env_config_map(
-        self, env_id: str, manifest: Manifest, profile: ProfileConfig
+        self, env_id: str, repo: str, manifest: Manifest, profile: ProfileConfig
     ) -> dict[str, Any]:
-        env_json = self._worker_env(env_id, manifest, profile).model_dump_json(by_alias=True)
+        env_json = self._worker_env(env_id, repo, manifest, profile).model_dump_json(
+            by_alias=True
+        )
         return {
             "apiVersion": "v1",
             "kind": "ConfigMap",

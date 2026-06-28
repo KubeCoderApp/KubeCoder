@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -98,13 +99,33 @@ def test_list_sessions_targets_pod_ip_with_bearer() -> None:
     assert [s.state for s in result.sessions] == ["running", "stopped"]
 
 
-def test_start_session_posts_and_parses_op_result() -> None:
+def test_list_cwds_targets_pod_ip_with_bearer() -> None:
     seen: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
         seen["method"] = request.method
         seen["auth"] = request.headers.get("authorization", "")
+        return httpx.Response(200, json={"cwds": ["DA", "DA/packages", "Other"]})
+
+    result = asyncio.run(_client(handler).list_cwds("10.2.0.9", "env-token"))
+
+    assert seen["url"] == "http://10.2.0.9:44555/sessions/cwds"
+    assert seen["method"] == "GET"
+    assert seen["auth"] == "Bearer env-token"
+    assert result.cwds == ["DA", "DA/packages", "Other"]
+
+
+def test_start_session_posts_no_body_when_no_cwd() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["auth"] = request.headers.get("authorization", "")
+        # Byte-for-byte today's wire: no JSON body, no Content-Type.
+        seen["body"] = request.content
+        seen["content_type"] = request.headers.get("content-type", "")
         return httpx.Response(
             200, json={"name": "claude-2", "state": "running", "sessionId": "8c1f"}
         )
@@ -114,9 +135,30 @@ def test_start_session_posts_and_parses_op_result() -> None:
     assert seen["url"] == "http://10.2.0.9:44555/sessions"
     assert seen["method"] == "POST"
     assert seen["auth"] == "Bearer env-token"
+    assert seen["body"] == b""
+    assert seen["content_type"] == ""
     assert result.name == "claude-2"
     assert result.state == "running"
     assert result.session_id == "8c1f"
+
+
+def test_start_session_sends_cwd_body_when_given() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(
+            200, json={"name": "claude-2", "state": "running", "sessionId": "8c1f"}
+        )
+
+    result = asyncio.run(_client(handler).start_session("10.2.0.9", "env-token", "DA/packages"))
+
+    assert seen["url"] == "http://10.2.0.9:44555/sessions"
+    assert seen["method"] == "POST"
+    assert seen["json"] == {"cwd": "DA/packages"}
+    assert result.name == "claude-2"
 
 
 def test_stop_session_deletes_by_name_and_accepts_204() -> None:
