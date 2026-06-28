@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -36,7 +37,13 @@ const aptBin = "/usr/bin/apt-get"
 // the notification hub (D097) so the controller re-projects and re-renders the env after re-reading
 // the just-published status. The poke is fire-and-forget and best-effort (D002): with no controller
 // subscribed the hub drops it, and it never blocks, fails, or alters the setup sequence.
-func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, notifier runtime.Notifier) {
+//
+// Each executed step's combined stdout/stderr is also relayed in full and untruncated to relaySink
+// (os.Stdout at the production call site — the env pod's dev-container log), framed with a
+// self-attributable header/footer (slice 041, R7). This is purely additive to the 4 KiB status tail
+// (which stays unchanged) and never gates readiness or alters the sequence; the non-subprocess
+// paths (skipped apt-install, missing-cwd recordFailed) have no command output and are not relayed.
+func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, notifier runtime.Notifier, relaySink io.Writer) {
 	slog.Info("running advisory setup", "packages", len(cfg.Env.Packages), "setupCommands", len(cfg.Env.Setup))
 
 	var steps []contracts.SetupStep
@@ -69,6 +76,7 @@ func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runn
 		} else {
 			steps[i].Status = contracts.SetupStepStatusSucceeded
 		}
+		relayStepOutput(relaySink, name, command, out, steps[i].Status)
 		publish()
 	}
 
@@ -146,6 +154,21 @@ func computeOverall(steps []contracts.SetupStep) contracts.SetupStepStatus {
 		}
 	}
 	return contracts.SetupStepStatusSucceeded
+}
+
+// relayStepOutput writes an executed step's combined stdout/stderr in full and untruncated to
+// sink (the dev-container log at the production call site), framed with a self-attributable
+// header (name + command) and footer (name + outcome) so a block stands on its own regardless of
+// how stdout and stderr interleave in the merged container log (slice 041, R7). It frames every
+// executed step, including empty-output ones, so the operator sees each step ran. This is a pure
+// side-write: it does not affect the status tail, the publish/forward sequence, or readiness.
+func relayStepOutput(sink io.Writer, name, command, out string, status contracts.SetupStepStatus) {
+	fmt.Fprintf(sink, "===== setup step: %s (%s) — output begins =====\n", name, command)
+	io.WriteString(sink, out)
+	if !strings.HasSuffix(out, "\n") {
+		io.WriteString(sink, "\n")
+	}
+	fmt.Fprintf(sink, "===== setup step: %s — output end (status: %s) =====\n", name, status)
 }
 
 // tail4k keeps the last outputTailLimit bytes of out for human display (omitempty drops an
