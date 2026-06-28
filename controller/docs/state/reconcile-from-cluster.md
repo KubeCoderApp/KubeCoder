@@ -17,8 +17,13 @@ controller mechanics.
    on the next read.
 3. the live **pod/service** from the watch cache (`live.py`) → phase/ready/node, LB IP/DNS (see
    [watch.md](watch.md)).
-4. the worker's **status file** on ZFS (best-effort) → Claude session + tunnel + setup state. The
-   controller **never** fetches this from the worker (D002).
+4. the worker's **`GET /status`** (surface ③), held in an in-memory cache (`live.py`) keyed by env-id
+   → Claude session + tunnel + setup state. The controller no longer reads a worker status file off
+   ZFS; it **pulls** `/status` into the cache (populated on the SSE path — see
+   [notifications.md](../surfaces/notifications.md)) and reads it synchronously here, exactly like the
+   pod/service cache. The worker still never dials out (D002); this detail is projected from
+   cache-entry **presence**, so a stopped/unreachable env (no entry) carries none of it (see
+   [status-derivation.md](status-derivation.md)).
 
 `EnvironmentBuilder.build` is a pure function of these inputs; the store just gathers them. `status`
 itself is a pure derivation (see [status-derivation.md](status-derivation.md)), so a restart or a

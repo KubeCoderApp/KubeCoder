@@ -35,7 +35,10 @@ boundaries simple:
 
 - **The worker *server* never originates a call.** It is a pure server. The controller learns env
   and pod state from its **Kubernetes watch** (pods labelled `env-id`) and by *calling* the worker
-  over ③; "setup complete" is just pod Readiness, not a callback (D002). The controller *subscribes*
+  over ③: it pulls the worker's `GET /status` into an in-memory cache for a running env's live detail
+  (advisory setup, session, tunnel) — it no longer reads any worker status file off the share, so a
+  running env with a cache entry projects that detail and a stopped/unreachable env (no entry) shows
+  none (D002). "setup complete" is just pod Readiness, not a callback. The controller *subscribes*
   to a worker SSE notification channel (D074/D097), but even there the controller is the client that
   dials — so the rule is "the worker *server* never dials out," not "no controller↔worker traffic."
 - **The worker's in-pod CLI may call surface ① — but only for its own env (D101).** The non-serve,
@@ -45,6 +48,12 @@ boundaries simple:
   [controller auth.md](../../controller/docs/architecture/auth.md)). This refines — does not break —
   the rule above: the long-lived server is still pull-only, and the action still goes through the one
   orchestration boundary (D043) rather than mutating cluster state directly.
+- **The worker daemon's on-disk state is private (D099).** Its runtime/durable state (the session
+  registry `runtime-state.json`) lives in a per-env directory `<env-id>/state`, mounted into the env
+  pod at `/var/lib/kubecoder-worker`, owned solely by the daemon — no other component reads or writes
+  its contents; cross-component access goes through the worker's documented endpoints (③ + the SSE
+  stream). The controller owns the directory's *lifecycle* (provision + chown at create, preserve on
+  restart, wipe on reset, remove on delete) but never its *contents*.
 - **The bot never touches Kubernetes, OpenBao, or the worker.** Surfaces ① and ② are its whole
   world; it is a thin adapter over the controller (D040). Operator → bot auth is a Telegram user-id
   allowlist.

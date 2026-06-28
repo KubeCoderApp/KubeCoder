@@ -38,6 +38,11 @@ by an init container) and D095 (the VS Code session-restore extension is an imag
 read-only, not Go-embedded). Nothing is staged or written at runtime — there is no `worker`-staging
 init container.
 
+The dev container also hostPath-mounts the env's **worker-private state** dir `<env-id>/state` at
+`/var/lib/kubecoder-worker` (D099, writable, no `subPath`) — the worker resolves its durable state
+(the session registry `runtime-state.json`) there; the controller provisions and chowns the dir but
+never reads its contents (see [storage-and-metadata.md](../state/storage-and-metadata.md)).
+
 The init containers run in order: the catalog **service sidecars** (D029, native `restartPolicy:
 Always`), the manifest **tool sidecars** (D078 — both inline tools and selected catalog toolchains,
 see below), and a **home-seed** init.

@@ -33,11 +33,20 @@ When the env detail is projected (`store.py`), a curated `status_reason` is atta
 - otherwise, **only** for a still-coming-up env (the derived pending statuses — not `pod.ready`, so a
   Failed-phase pod gets no misleading rider), the live pod's raw `waiting` reason + image is curated
   into a friendly phrase (`Downloading <image>`, `Image pull failed: <image>`, else `Starting pod`).
-  The raw Kubernetes token is never surfaced.
+  The raw Kubernetes token is never surfaced. The curated phrase now advances **live** during a long
+  image pull, because the reconcile re-render gate also fires on a `status_reason`-only change (the
+  k8s watch drives it as the pod's waiting condition changes) — see
+  [events.md](../surfaces/events.md).
 
-## Setup suppression (D092)
+## Worker-derived detail is presence-based (D092/D099)
 
-The env's `setup` blob (the worker's advisory-setup progress) is **suppressed** while the env is
-`stopping`/`starting`/`stopped`, so a restarting env never shows a stale "Setup succeeded" line from a
-prior run; a running env keeps its setup line. The setup-status change is also what drives a re-render
-event — see [events.md](../surfaces/events.md) and [notifications.md](../surfaces/notifications.md).
+The worker's live detail — advisory-setup progress (`setup`), session state, and tunnel state —
+comes from the controller's in-memory worker-status cache, which holds the last `WorkerStatus` pulled
+from a running env's `GET /status` (see [notifications.md](../surfaces/notifications.md)); the
+controller no longer reads a worker status file off the share. The projection attaches that detail
+purely from **cache-entry presence**: a running, reachable env has an entry and projects its detail;
+a stopped or unreachable env has **no** entry and projects none. There is no suppression step — a
+restarting/stopped env structurally cannot show a stale "Setup succeeded" line, because the data
+simply isn't there (the entry is evicted when the env leaves running-and-reachable). The setup-status
+change is also what drives a re-render event — see [events.md](../surfaces/events.md) and
+[notifications.md](../surfaces/notifications.md).

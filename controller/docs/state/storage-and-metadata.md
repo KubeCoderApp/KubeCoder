@@ -15,13 +15,16 @@ The controller mounts the share at `storage.zfsMountPath` (e.g. `/zfs`) and owns
 <zfs>/<env-id>/work/...            # the repo checkouts (the manifest lives in the primary repo)
 <zfs>/<env-id>/home/<dir>/...      # one dir per per-env persistent home overlay (D096)
 <zfs>/<env-id>/sidecars/<subfolder>/...   # each catalog service's persistent data (D096)
+<zfs>/<env-id>/state/...           # the worker daemon's private per-env state (D099)
 <zfs>/system/home                 # the one shared home, mounted on every env pod
 <zfs>/system/recents.json         # the repo MRU
 ```
 
-`<env-id>/state/` is a **sibling** of these (worker-private per-env state, D099 / slice 044) — owned
-by that work, not created here. Everything system-wide lives under `<zfs>/system/` so the pool root
-holds only env folders (D061).
+`<env-id>/state/` is the worker daemon's **private** per-env state (D099): the controller provisions,
+chowns, and lifecycle-manages it and hostPath-mounts it into the dev container at
+`/var/lib/kubecoder-worker`, but **never reads or writes its contents** — the worker is the sole
+reader/writer (its session registry `runtime-state.json` lives there). Everything system-wide lives
+under `<zfs>/system/` so the pool root holds only env folders (D061).
 
 The env folder carries the durable counterparts of the three home tiers
 ([shared-home](../../../docs/platform/shared-home.md)): the **per-env persistent** overlays back
@@ -32,14 +35,17 @@ and the **per-pod ephemeral** tier (`.npm-global`, `.vscode-cli-data`) is an `em
 backing.
 
 `StorageManager.ensure_env(env_id, persistent_overlay_dirs, service_subfolders)` creates the env tree
-(idempotent, never touching an existing checkout): `work/`, one `home/<dir>` per persistent overlay, and
-one `sidecars/<subfolder>` per service. It **chowns only a freshly-created** overlay/sidecar dir to the
-home uid (an already-present dir — and its content/ownership — is left untouched, so a service that
-re-owned its data dir survives a restart and a persistent overlay's contents persist, CT-07). It also
-chowns the work tree to the home uid after the root-running controller clones into it (`chown_env_work`
-— see [provisioning.md](../lifecycle/provisioning.md)), wipes **only** `work/` on a reset (`reset_work`
-— `metadata.json`, `home/`, and `sidecars/` all survive, D090/D096), and `rm -rf`s the whole env folder
-on delete (`remove_env`) — the shared home is never touched.
+(idempotent, never touching an existing checkout): `work/`, one `home/<dir>` per persistent overlay,
+one `sidecars/<subfolder>` per service, and `state/` (the worker-private dir, chowned to the home uid
+once at create so it survives a restart, D099). It **chowns only a freshly-created** overlay/sidecar
+dir to the home uid (an already-present dir — and its content/ownership — is left untouched, so a
+service that re-owned its data dir survives a restart and a persistent overlay's contents persist,
+CT-07). It also chowns the work tree to the home uid after the root-running controller clones into it
+(`chown_env_work` — see [provisioning.md](../lifecycle/provisioning.md)). On a **reset** it wipes
+`work/` **and** `state/` (`reset_work` + `reset_state` — a fresh start has no sessions to restore;
+`metadata.json`, `home/`, and `sidecars/` all survive, D090/D096); a **restart** (stop→start)
+preserves `state/` so the worker can restore its sessions (D069); and a **delete** `rm -rf`s the whole
+env folder (`remove_env`) — the shared home is never touched.
 
 ## metadata.json
 
