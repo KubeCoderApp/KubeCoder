@@ -73,12 +73,19 @@ class CodeTunnelProfile(ConfigModel):
     auto_start: bool = True  # always-on by default (D057)
 
 
+class ClaudeCodeProfile(ConfigModel):
+    # Suppressed by default: an env does not auto-start a default `claude` session unless a
+    # profile opts in (deployment-wide; never a per-manifest override).
+    auto_start: bool = False
+
+
 class ProfileConfig(ConfigModel):
     # Raw k8s container spec for the dev container (D030); the controller fills in
     # volumeMounts/env when it composes the pod. Memory limit is validated at startup.
     main_container: dict[str, Any]
     capabilities: list[str] = Field(default_factory=list)
     code_tunnel: CodeTunnelProfile = Field(default_factory=CodeTunnelProfile)
+    claude_code: ClaudeCodeProfile = Field(default_factory=ClaudeCodeProfile)
 
 
 class ServicePort(ConfigModel):

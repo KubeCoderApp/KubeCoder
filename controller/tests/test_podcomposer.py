@@ -77,6 +77,26 @@ def test_env_config_map_is_worker_contract() -> None:
     assert env["controlPort"] == 44555
 
 
+def test_env_config_map_claude_auto_start_from_profile() -> None:
+    # A profile that opts claudeCode.autoStart on threads `true` through to the worker env
+    # (profile-only; there is no manifest override for it).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["claudeCode"] = {"autoStart": True}
+    config = ControllerConfig.model_validate(config_dict)
+    manifest = Manifest.model_validate(SAMPLE_MANIFEST)
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composed = composer.compose(ENV_ID, "pvginkel/DesignAssistant", manifest, "tok")
+    env = json.loads(composed.config_map["data"]["env.json"])
+    assert env["claudeCode"]["autoStart"] is True
+
+
+def test_env_config_map_claude_auto_start_default_false() -> None:
+    # The stock profile carries no claudeCode block, so suppression (false) must reach the
+    # worker — assert it explicitly rather than letting the default ride.
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["claudeCode"]["autoStart"] is False
+
+
 def test_env_config_map_carries_packages() -> None:
     # A manifest declaring apt packages must carry them through to the worker's env.json,
     # so the worker has the names to install (slice 005 LV-01).

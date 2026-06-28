@@ -59,6 +59,7 @@ from kubecoder_contracts import (
     PortType,
     ServiceSelector,
     ToolchainSelector,
+    WorkerClaudeCode,
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
@@ -326,6 +327,9 @@ class PodComposer:
             cwd=manifest.cwd,
             github=WorkerGithub(level=manifest.capabilities.github),
             code_tunnel=tunnel,
+            # Profile-only (never per-manifest), set explicitly so a profile's `true` reaches the
+            # worker rather than riding the contract's always-`false` default.
+            claude_code=WorkerClaudeCode(auto_start=profile.claude_code.auto_start),
             preamble=WorkerPreamble(facts=manifest.preamble.facts),
             packages=manifest.packages,
             setup=manifest.setup,
