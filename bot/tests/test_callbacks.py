@@ -16,6 +16,7 @@ from kubecoder_contracts import EnvStatus, EventType
 
 from .conftest import (
     CHAT_ID,
+    RecordingRequest,
     drive,
     event,
     make_sink_context,
@@ -112,3 +113,34 @@ def test_restarted_event_edits_tracked_message_in_place(controller) -> None:  # 
         assert "(exit" not in text  # exit code omitted cleanly when absent
 
     drive(controller, body)
+
+
+# --- BT-03/BT-05: startup chrome + no slash-command menu --------------------------------
+
+
+def test_startup_sets_descriptions_and_no_command_menu(controller) -> None:  # TS-03-01
+    from kubecoder_bot.app import _BOT_DESCRIPTION, _BOT_SHORT_DESCRIPTION
+
+    context, rec = make_sink_context(controller)
+    with TestClient(create_app(context)):
+        pass  # the lifespan runs the startup chrome on enter
+    # the native slash-command menu is NOT registered
+    assert "setMyCommands" not in rec.endpoints
+    # both description endpoints are called with the confirmed copy
+    assert _BOT_DESCRIPTION in [p.get("description") for p in rec.of("setMyDescription")]
+    assert _BOT_SHORT_DESCRIPTION in [
+        p.get("short_description") for p in rec.of("setMyShortDescription")
+    ]
+
+
+def test_startup_chrome_failure_is_non_fatal(controller) -> None:  # TS-03-02
+    # The chrome calls fail at the transport — startup must still complete (non-fatal), matching
+    # the prior set_my_commands treatment.
+    rec = RecordingRequest(fail_endpoints=frozenset({"setMyDescription"}))
+    context, rec = make_sink_context(controller, rec=rec)
+    with TestClient(create_app(context)) as client:
+        resp = client.get("/healthz")
+        ready = client.get("/readyz")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
+    assert ready.status_code == 200  # readyz still serves (polling disabled in the sink context)

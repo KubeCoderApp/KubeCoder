@@ -66,6 +66,9 @@ from kubecoder_contracts import (
     SessionOpResult,
     SessionState,
     SessionView,
+    SetupStatus,
+    SetupStep,
+    SetupStepStatus,
     Storage,
     SyncMode,
     SyncResult,
@@ -100,8 +103,12 @@ class RecordingRequest(BaseRequest):
     call is ``(endpoint, payload)`` where payload is the decoded request parameters — so
     ``reply_markup`` is already a nested dict of ``{text, callback_data}``."""
 
-    def __init__(self) -> None:
+    def __init__(self, fail_endpoints: frozenset[str] = frozenset()) -> None:
         self.calls: list[tuple[str, dict]] = []
+        # Endpoints that should raise instead of answering (e.g. to prove a non-fatal startup
+        # path) — the only thing stubbed is the network, so a transport raise is the faithful
+        # way to simulate a Bot API call failing.
+        self.fail_endpoints = fail_endpoints
 
     @property
     def read_timeout(self) -> float | None:
@@ -119,6 +126,8 @@ class RecordingRequest(BaseRequest):
         endpoint = url.rsplit("/", 1)[-1]
         payload = dict(request_data.parameters) if request_data else {}
         self.calls.append((endpoint, payload))
+        if endpoint in self.fail_endpoints:
+            raise RuntimeError(f"simulated {endpoint} failure")
         body = {"ok": True, "result": self._canned(endpoint, payload)}
         return 200, json.dumps(body).encode()
 
@@ -166,6 +175,17 @@ class RecordingRequest(BaseRequest):
     def last_button_text(self) -> list[str]:
         rows = self._markup(self.sends[-1])
         return [b["text"] for row in rows for b in row]
+
+    @staticmethod
+    def reply_keyboard(payload: dict) -> dict | None:
+        """The payload's reply_markup if it is a *reply* keyboard (serialized with a ``keyboard``
+        key + the persistence flags), else ``None``. A ReplyKeyboardMarkup and an
+        InlineKeyboardMarkup are distinguished by ``keyboard`` vs ``inline_keyboard``."""
+        markup = payload.get("reply_markup") or {}
+        return markup if "keyboard" in markup else None
+
+    def last_reply_keyboard(self) -> dict | None:
+        return self.reply_keyboard(self.sends[-1])
 
 
 # --- in-process driver ------------------------------------------------------------------
@@ -326,6 +346,29 @@ def restarted_env(
                 phase="Running",
                 ready=True,
                 restart=PodRestart(reason=reason, exit_code=exit_code),
+            )
+        }
+    )
+
+
+def failed_setup_env(
+    env_id: str = "e-1", *, status: EnvStatus = EnvStatus.running
+) -> Environment:
+    """An env whose advisory setup overall FAILED (one failed step), for the Headlamp-link tests.
+    ``status`` is independent of the failed setup — a running env can carry a failed setup (an
+    advisory-setup failure does not kill the pod), which is exactly the status-independent case."""
+    return make_env(env_id, status=status).model_copy(
+        update={
+            "setup": SetupStatus(
+                overall=SetupStepStatus.failed,
+                steps=[
+                    SetupStep(
+                        name="setup-1",
+                        command="pip install thing",
+                        status=SetupStepStatus.failed,
+                        output_tail="ERR: no thing",
+                    )
+                ],
             )
         }
     )
@@ -564,13 +607,17 @@ class FakeController:
 
 
 def make_sink_context(
-    controller: FakeController, *, settings: Settings | None = None
+    controller: FakeController,
+    *,
+    settings: Settings | None = None,
+    rec: RecordingRequest | None = None,
 ) -> tuple[BotContext, RecordingRequest]:
     """A :class:`BotContext` wired with an Application that records its Telegram calls, for
     the ``/callbacks`` sink tests under ``TestClient``. ``enable_polling=False`` so the
-    lifespan initialises the bot (so events can render) but never starts long-polling."""
+    lifespan initialises the bot (so events can render) but never starts long-polling. Pass a
+    pre-built ``rec`` (e.g. one with ``fail_endpoints``) to drive a transport-failure path."""
     settings = settings or make_settings()
-    rec = RecordingRequest()
+    rec = rec or RecordingRequest()
     state = BotState()
     app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
     events = EventRenderer(app.bot, state, settings)

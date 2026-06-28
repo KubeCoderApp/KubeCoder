@@ -27,11 +27,13 @@ from kubecoder_contracts import (
 from .conftest import (
     CHAT_ID,
     OTHER_CHAT_ID,
+    RecordingRequest,
     admission_error,
     agent_notification_event,
     deleted_event,
     drive,
     event,
+    failed_setup_env,
     make_env,
     make_session,
     make_settings,
@@ -43,14 +45,25 @@ from .conftest import (
     synced_repo,
 )
 
+# The serialized action-bar reply keyboard a fresh intro send carries (BT-01).
+_ACTION_BAR_ROW = [{"text": "Create"}, {"text": "Envs"}, {"text": "Capacity"}]
+
+
 # --- AC6: authorisation -----------------------------------------------------------------
 
 
-def test_idle_message_dumps_intro(controller) -> None:
+def test_idle_message_dumps_intro(controller) -> None:  # TS-01-05
     async def body(d) -> None:
         await d.message("hello")
         assert "KubeCoder" in d.rec.last_text()
-        assert cb(render.CB_MENU, "create") in d.rec.last_callback_data()
+        # the fresh intro send carries the persistent reply-keyboard action bar (the intro no
+        # longer has any inline keyboard, so there is no m:create callback to assert)
+        kb = d.rec.last_reply_keyboard()
+        assert kb is not None
+        assert kb["keyboard"] == [_ACTION_BAR_ROW]
+        assert kb["is_persistent"] is True
+        assert kb["resize_keyboard"] is True
+        assert d.rec.last_callback_data() == []  # no inline action buttons on the intro
 
     drive(controller, body)
 
@@ -83,22 +96,28 @@ def test_callback_from_unauthorised_chat_ignored(controller) -> None:
 # --- AC1: menu UX -----------------------------------------------------------------------
 
 
-def test_start_and_help_render_equivalent_intro(controller) -> None:  # BT-01
-    def _intro(payload: dict) -> tuple[str, list[str], list[str]]:
+def test_start_and_help_render_equivalent_intro(controller) -> None:  # TS-01-04 / BT-01
+    def _intro(payload: dict) -> tuple[str, list[list[dict]], dict | None]:
         text = payload["text"]
-        rows = (payload.get("reply_markup") or {}).get("inline_keyboard", [])
-        labels = [b["text"] for row in rows for b in row]
-        data = [b["callback_data"] for row in rows for b in row]
-        return text, labels, data
+        inline = (payload.get("reply_markup") or {}).get("inline_keyboard", [])
+        reply_kb = RecordingRequest.reply_keyboard(payload)
+        return text, inline, reply_kb
 
     async def body(d) -> None:
         await d.message("/start")
         start_intro = _intro(d.rec.sends[-1])
         await d.message("/help")
         help_intro = _intro(d.rec.sends[-1])
-        # same intro text, same menu button labels, same menu callbacks
+        # /start and /help render the identical intro
         assert start_intro == help_intro
-        assert "KubeCoder" in start_intro[0]
+        text, inline, reply_kb = start_intro
+        assert "KubeCoder" in text
+        # the intro's inline keyboard is now empty; the reply keyboard rides BOTH fresh sends
+        assert inline == []
+        assert reply_kb is not None
+        assert reply_kb["keyboard"] == [_ACTION_BAR_ROW]
+        assert reply_kb["is_persistent"] is True
+        assert reply_kb["resize_keyboard"] is True
 
     drive(controller, body)
 
@@ -110,6 +129,7 @@ def test_help_drops_create_workflow_and_shows_intro(controller) -> None:  # BT-0
         await d.message("/create")  # enter the workflow
         await d.message("/help")  # exit it (parity with /start)
         assert "KubeCoder" in d.rec.last_text()
+        assert d.rec.last_reply_keyboard() is not None  # the action bar rides the fresh intro
         await d.message("desinassist")  # a typed name now dumps the intro, not a search
         assert not any(c[0] == "search_repos" for c in controller.calls)
         assert "KubeCoder" in d.rec.last_text()
@@ -124,6 +144,7 @@ def test_start_drops_create_workflow_and_shows_intro(controller) -> None:
         await d.message("/create")  # enter the workflow
         await d.message("/start")  # exit it
         assert "KubeCoder" in d.rec.last_text()
+        assert d.rec.last_reply_keyboard() is not None  # the action bar rides the fresh intro
         # workflow really ended: a typed name now dumps the intro, not a fuzzy search
         await d.message("desinassist")
         assert not any(c[0] == "search_repos" for c in controller.calls)
@@ -220,6 +241,116 @@ def test_typed_text_when_idle_does_not_search(controller) -> None:
         await d.message("random text")
         assert not any(c[0] == "search_repos" for c in controller.calls)
         assert "KubeCoder" in d.rec.last_text()  # idle dump
+
+    drive(controller, body)
+
+
+# --- BT-02: reply-keyboard action-bar tap routing ---------------------------------------
+
+
+def _capacity_view():
+    from kubecoder_contracts import CapacityView
+
+    return CapacityView(
+        node="srvk8s4",
+        allocatable_memory="64Gi",
+        running_total_memory="8Gi",
+        available_memory="56Gi",
+        environments=[],
+    )
+
+
+def test_action_bar_create_when_idle_enters_create(controller) -> None:  # TS-02-01
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.message("Create")  # the reply-keyboard Create tap arrives as plain text
+        assert ("recent_repos",) in controller.calls  # entered the create flow (= /create)
+        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()  # repo picker shown
+
+    drive(controller, body)
+
+
+def test_action_bar_envs_when_idle_lists_envs(controller) -> None:  # TS-02-02
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.message("Envs")
+        assert ("list_environments",) in controller.calls  # the env list (= /ls)
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()
+        assert not any(c[0] == "search_repos" for c in controller.calls)  # not fuzzy-searched
+
+    drive(controller, body)
+
+
+def test_action_bar_capacity_when_idle_shows_capacity(controller) -> None:  # TS-02-03
+    controller.capacity_view = _capacity_view()
+
+    async def body(d) -> None:
+        await d.message("Capacity")
+        assert ("capacity",) in controller.calls  # the capacity view (= /capacity)
+        assert "Capacity" in d.rec.last_text()
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_action_bar_envs_mid_create_abandons_and_lists(controller) -> None:  # TS-02-04
+    controller.recents = [repo_item("a/b")]
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        await d.message("/create")  # enter the workflow
+        await d.message("Envs")  # action-bar tap mid-create
+        assert ("list_environments",) in controller.calls  # the hub action ran
+        assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()
+        # the create really ended: a later typed name no longer fuzzy-searches
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_action_bar_capacity_mid_create_abandons_and_shows_capacity(controller) -> None:  # TS-02-05
+    controller.recents = [repo_item("a/b")]
+    controller.capacity_view = _capacity_view()
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("Capacity")
+        assert ("capacity",) in controller.calls
+        assert "Capacity" in d.rec.last_text()
+        await d.message("desinassist")
+        assert not any(c[0] == "search_repos" for c in controller.calls)  # create abandoned
+
+    drive(controller, body)
+
+
+def test_action_bar_create_mid_create_reenters(controller) -> None:  # TS-02-06
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.message("/create")  # in /create, awaiting a repo
+        first_recents = sum(1 for c in controller.calls if c == ("recent_repos",))
+        assert first_recents == 1
+        await d.message("Create")  # re-enter mid-create
+        # recent_repos called AGAIN (re-entered) and the label is NOT a fuzzy query
+        assert sum(1 for c in controller.calls if c == ("recent_repos",)) == 2
+        assert not any(c[0] == "search_repos" for c in controller.calls)
+        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()  # picker shown again
+
+    drive(controller, body)
+
+
+def test_action_bar_label_exclusion_does_not_break_normal_mid_create_search(controller) -> None:
+    # TS-02-07 — a normal repo name still fuzzy-searches mid-create (the label exclusion is exact)
+    controller.recents = [repo_item("a/b")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 2)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desinassist")  # an ordinary name, not a label
+        assert ("search_repos", "desinassist") in controller.calls
 
     drive(controller, body)
 
@@ -1149,3 +1280,201 @@ def test_agent_notification_broadcasts_fresh_untracked_html(controller) -> None:
         assert d.state.messages_for("e-1") == []
 
     drive(controller, body, settings=settings)
+
+
+# --- BT-06: Open button on agent.notification navigates to the env detail ----------------
+
+
+def test_agent_notification_open_button_navigates_to_detail(controller) -> None:  # TS-04-02
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.event(agent_notification_event("e-1", "Build <b>done</b>"))
+        # each broadcast carries the single Open inline button routing to the env detail
+        for p in d.rec.of("sendMessage"):
+            rows = (p.get("reply_markup") or {}).get("inline_keyboard", [])
+            data = [b["callback_data"] for row in rows for b in row if "callback_data" in b]
+            assert data == [cb(render.CB_ENV, "e-1")]
+        # tapping the Open button navigates to that env's detail (= CB_ENV → _show_env)
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=60)
+        assert ("get_environment", "e-1") in controller.calls
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 60
+
+    drive(controller, body)
+
+
+# --- BT-07/BT-08: silent/loud fresh-send hygiene ----------------------------------------
+
+# Every lifecycle event type + the env status it carries; all but error broadcast SILENT.
+_SILENT_LIFECYCLE = [
+    (EventType.provisioning, EnvStatus.provisioning),
+    (EventType.stopping, EnvStatus.stopping),
+    (EventType.starting, EnvStatus.starting),
+    (EventType.deleting, EnvStatus.deleting),
+    (EventType.ready, EnvStatus.running),
+    (EventType.started, EnvStatus.running),
+    (EventType.stopped, EnvStatus.stopped),
+    (EventType.restarted, EnvStatus.running),
+]
+
+
+@pytest.mark.parametrize(("event_type", "status"), _SILENT_LIFECYCLE)
+def test_lifecycle_broadcast_is_silent(controller, event_type, status) -> None:  # TS-05-01
+    async def body(d) -> None:
+        await d.event(event(event_type, make_env("e-1", status=status)))
+        for p in d.rec.of("sendMessage"):
+            # exact True — a routine lifecycle broadcast disables notifications
+            assert p["disable_notification"] is True
+
+    drive(controller, body)
+
+
+def test_error_lifecycle_broadcast_is_loud(controller) -> None:  # TS-05-02
+    from datetime import UTC, datetime
+
+    from kubecoder_contracts import ErrorInfo
+
+    async def body(d) -> None:
+        env = make_env("e-1", status=EnvStatus.error).model_copy(
+            update={
+                "last_error": ErrorInfo(
+                    type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
+                )
+            }
+        )
+        await d.event(event(EventType.error, env))
+        sends = d.rec.of("sendMessage")
+        assert sends  # it broadcast (untracked env)
+        for p in sends:
+            # LOUD: falsy-or-absent (PTB omits the key when unset, emits False when passed False)
+            assert not p.get("disable_notification")
+
+    drive(controller, body)
+
+
+def test_agent_notification_broadcast_is_loud(controller) -> None:  # TS-05-03
+    async def body(d) -> None:
+        await d.event(agent_notification_event("e-1", "Build done"))
+        sends = d.rec.of("sendMessage")
+        assert sends
+        for p in sends:
+            assert not p.get("disable_notification")  # LOUD: falsy-or-absent
+
+    drive(controller, body)
+
+
+def test_lifecycle_edit_path_stays_silent_no_flag(controller) -> None:  # TS-05-04
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        # edited in place (no broadcast); the edit path never carries disable_notification
+        edits = d.rec.of("editMessageText")
+        assert edits and edits[-1]["message_id"] == 55
+        for p in edits:
+            assert "disable_notification" not in p
+        assert d.rec.of("sendMessage") == []
+
+    drive(controller, body)
+
+
+def test_handler_driven_fresh_sends_stay_loud(controller) -> None:  # TS-05-05
+    # The tunnel-login one-off and a refusal are handler-driven fresh sends — they must stay loud
+    # (the default-loud send_or_edit path), unaffected by the broadcast silent flag.
+    controller.tunnel = TunnelStatus(
+        state=TunnelState.login_required,
+        verification_uri="https://github.com/login/device",
+        user_code="ABCD-1234",
+    )
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_TUNNEL, "e-1"), message_id=80)
+        login = d.rec.of("sendMessage")
+        assert len(login) == 1  # the device-login one-off
+        assert not login[-1].get("disable_notification")  # LOUD: falsy-or-absent
+
+    drive(controller, body)
+
+
+def test_refusal_fresh_send_stays_loud(controller) -> None:  # TS-05-05 (refusal path)
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+    controller.raise_on["create_environment"] = admission_error()
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        refusal = d.rec.of("sendMessage")[-1]
+        assert "5/5" in refusal["text"]  # the refusal text
+        assert not refusal.get("disable_notification")  # _refuse stays loud
+
+    drive(controller, body)
+
+
+def test_send_or_edit_reply_markup_selection(controller) -> None:  # TS-05-06
+    # (a) the intro fresh send carries a ReplyKeyboardMarkup and NO inline keyboard; (b) an
+    # inline-keyboard fresh send (an untracked lifecycle broadcast) is an InlineKeyboardMarkup,
+    # not a reply keyboard; (c) the edit path never carries a reply keyboard.
+    async def body(d) -> None:
+        # (a) intro fresh send
+        await d.message("hello")
+        intro_send = d.rec.sends[-1]
+        markup = intro_send.get("reply_markup") or {}
+        assert "keyboard" in markup  # a ReplyKeyboardMarkup
+        assert "inline_keyboard" not in markup  # never both at once
+
+        # (b) inline-keyboard fresh send: an untracked-env lifecycle broadcast
+        await d.event(event(EventType.stopped, make_env("e-2", status=EnvStatus.stopped)))
+        bcast = d.rec.of("sendMessage")[-1]
+        bcast_markup = bcast.get("reply_markup") or {}
+        assert "inline_keyboard" in bcast_markup  # an InlineKeyboardMarkup
+        assert "keyboard" not in bcast_markup  # NOT a reply keyboard
+
+        # (c) the edit path: a tracked-env event edit never carries a reply keyboard
+        d.state.track_message("e-3", CHAT_ID, 55)
+        await d.event(event(EventType.stopped, make_env("e-3", status=EnvStatus.stopped)))
+        edit = d.rec.of("editMessageText")[-1]
+        edit_markup = edit.get("reply_markup") or {}
+        assert "keyboard" not in edit_markup  # never a reply keyboard on editMessageText
+
+    drive(controller, body)
+
+
+# --- BT-09..BT-11: Headlamp link threaded through the call sites -------------------------
+
+_HEADLAMP_URL = "https://headlamp.home/c/main/pods/dev/{env_id}/logs?container=dev"
+
+
+def test_headlamp_link_threaded_through_show_env_handler(controller) -> None:  # TS-07-01
+    settings = make_settings(headlamp_logs_url=_HEADLAMP_URL)
+    controller.by_id = {"e-1": failed_setup_env("e-1")}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # open the detail from the list
+        edit = d.rec.of("editMessageText")[-1]
+        expected = _HEADLAMP_URL.replace("{env_id}", "e-1")
+        assert f'<a href="{expected}">Open in Headlamp</a>' in edit["text"]
+
+    drive(controller, body, settings=settings)
+
+
+def test_headlamp_link_threaded_through_events(controller) -> None:  # TS-07-02
+    settings = make_settings(headlamp_logs_url=_HEADLAMP_URL)
+
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 70)
+        await d.event(event(EventType.error, failed_setup_env("e-1", status=EnvStatus.error)))
+        edit = d.rec.of("editMessageText")[-1]
+        expected = _HEADLAMP_URL.replace("{env_id}", "e-1")
+        assert f'<a href="{expected}">Open in Headlamp</a>' in edit["text"]
+
+    drive(controller, body, settings=settings)
+
+
+def test_headlamp_link_absent_when_unconfigured_through_handler(controller) -> None:  # TS-07
+    controller.by_id = {"e-1": failed_setup_env("e-1")}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # default settings: no headlamp url
+        assert "Headlamp" not in d.rec.of("editMessageText")[-1]["text"]
+
+    drive(controller, body)

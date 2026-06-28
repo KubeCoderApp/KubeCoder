@@ -68,15 +68,53 @@ def test_callback_verb_slugs_are_unique() -> None:  # slice 030 — verb-uniquen
     assert len(set(verbs.values())) == len(verbs)
 
 
-def test_intro_lists_commands_as_buttons() -> None:
+def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-04
+    # The intro no longer carries inline action buttons — it is guidance text carried by the
+    # persistent reply-keyboard action bar (the action bar is now the primary navigation).
     msg = render.intro()
     assert "KubeCoder" in msg.text
-    assert set(_flat_data(msg)) == {
-        cb(render.CB_MENU, "create"),
-        cb(render.CB_MENU, "ls"),
-        cb(render.CB_MENU, "cap"),
-        cb(render.CB_MENU, "help"),
-    }
+    assert msg.buttons == []  # no inline action buttons
+    assert msg.reply_keyboard is render_action_keyboard_shape(msg)
+    # the body states the action bar is primary while the typed slash commands still work
+    assert "action bar" in msg.text
+    assert "/create" in msg.text and "/ls" in msg.text and "/capacity" in msg.text
+
+
+def render_action_keyboard_shape(msg: render.RenderedMessage):
+    """Assert the intro's reply keyboard IS the action keyboard and return it for identity use."""
+    kb = msg.reply_keyboard
+    assert kb is not None
+    assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Capacity"]]
+    assert kb.is_persistent is True
+    assert kb.resize_keyboard is True
+    return kb
+
+
+def test_action_keyboard_shape_persistence_no_emoji_no_help() -> None:  # TS-01-01 / BT-01
+    kb = render.action_keyboard()
+    from telegram import ReplyKeyboardMarkup
+
+    assert isinstance(kb, ReplyKeyboardMarkup)
+    labels = [[b.text for b in row] for row in kb.keyboard]
+    assert labels == [["Create", "Envs", "Capacity"]]  # exact order, single row
+    assert kb.is_persistent is True
+    assert kb.resize_keyboard is True
+    assert "Help" not in [b.text for row in kb.keyboard for b in row]  # no Help button (#35)
+
+
+def test_action_keyboard_labels_carry_no_emoji() -> None:  # TS-01-03 / BT-01
+    # The minimal-emoji invariant extends to the reply-keyboard labels: only the status-icon +
+    # « back-control glyphs are ever allowed on a button, and these labels carry none.
+    allowed = set(render._STATUS_EMOJI.values()) | {"«"}
+
+    def _glyphs(text: str) -> set[str]:
+        return {ch for ch in text if ord(ch) > 0x2000 and ch not in {"·", "—", "“", "”", "…"}}
+
+    kb = render.action_keyboard()
+    labels = [b.text for row in kb.keyboard for b in row]
+    assert labels == ["Create", "Envs", "Capacity"]
+    for label in labels:
+        assert _glyphs(label) <= allowed, label
 
 
 def test_repo_picker_indexes_candidates() -> None:
@@ -888,6 +926,102 @@ def test_env_detail_setup_advancing_then_terminal_failed() -> None:  # BT-01 / B
     assert "apt-get update" not in failed.text  # the succeeded earlier step is not listed
 
 
+# --- Open in Headlamp link on the setup-failed block (BT-09..BT-11) ---------------------
+
+_HEADLAMP_URL = "https://headlamp.home/c/main/pods/dev/{env_id}/logs?container=dev"
+
+
+def test_headlamp_link_present_when_configured_on_failed_block() -> None:  # TS-06-01 / BT-09
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
+    )
+    msg = render.env_detail(env, headlamp_logs_url=_HEADLAMP_URL)
+    expected = _HEADLAMP_URL.replace("{env_id}", "e-1")
+    assert f'<a href="{expected}">Open in Headlamp</a>' in msg.text
+    assert "Setup failed" in msg.text  # the link sits inside the failed block
+    assert "{env_id}" not in msg.text  # the token is substituted, not rendered literally
+
+
+def test_headlamp_link_absent_when_url_unset() -> None:  # TS-06-02 / BT-10
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
+    )
+    msg = render.env_detail(env)  # headlamp_logs_url defaults to None
+    assert "Headlamp" not in msg.text  # no link, no error
+    assert "Setup failed" in msg.text  # the failed block still renders
+
+
+def test_headlamp_link_only_on_failed_branch_not_running_or_succeeded() -> None:  # TS-06-03 / BT-11
+    running = render.env_detail(
+        _with_setup(
+            "e-1",
+            SetupStepStatus.running,
+            [_step("s", "pip install thing", SetupStepStatus.running)],
+        ),
+        headlamp_logs_url=_HEADLAMP_URL,
+    )
+    succeeded = render.env_detail(
+        _with_setup(
+            "e-1",
+            SetupStepStatus.succeeded,
+            [_step("s", "pip install thing", SetupStepStatus.succeeded)],
+        ),
+        headlamp_logs_url=_HEADLAMP_URL,
+    )
+    assert "Headlamp" not in running.text  # the in-flight setup line carries no link
+    assert "Headlamp" not in succeeded.text  # nor the succeeded line
+
+
+def test_headlamp_link_status_independent_running_env_with_failed_setup() -> None:  # TS-06-04/BT-11
+    # A RUNNING-status env whose advisory setup nevertheless FAILED still gets the link — the
+    # gate is the failed setup branch, independent of env.status (a failed advisory setup does
+    # not kill the pod).
+    env = _with_setup(  # _with_setup builds a running-status env
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
+    )
+    assert env.status == EnvStatus.running
+    msg = render.env_detail(env, headlamp_logs_url=_HEADLAMP_URL)
+    assert "Open in Headlamp" in msg.text
+
+
+def test_headlamp_link_keeps_message_under_4096() -> None:  # TS-06-05
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
+    )
+    msg = render.env_detail(env, headlamp_logs_url=_HEADLAMP_URL)
+    assert len(msg.text) < 4096
+
+
+def test_headlamp_link_url_escaped() -> None:  # TS-06 — HTML safety, mirrors tunnel_login_message
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
+    )
+    msg = render.env_detail(env, headlamp_logs_url="https://h.home/?a=1&b=2#{env_id}")
+    assert "&amp;" in msg.text  # the & in the query string is HTML-escaped
+
+
+# --- Open button on agent.notification (BT-06) ------------------------------------------
+
+
+def test_agent_notification_carries_open_button_and_verbatim_body() -> None:  # TS-04-01 / BT-06
+    msg = render.agent_notification("e-1", "Build <b>done</b>")
+    assert msg.buttons == [[render.button("Open", cb(render.CB_ENV, "e-1"))]]
+    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]
+    assert _flat_text(msg) == ["Open"]
+    assert "<b>e-1</b>" in msg.text  # env-scoping label
+    assert "Build <b>done</b>" in msg.text  # agent markup passed through verbatim
+
+
 def test_status_icon_map_covers_all_seven_statuses() -> None:  # BT-04
     for status in EnvStatus:
         assert status in render._STATUS_EMOJI
@@ -982,8 +1116,13 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
     def _glyphs(text: str) -> set[str]:
         return {ch for ch in text if ord(ch) > 0x2000 and ch not in {"·", "—", "“", "”", "…"}}
 
+    # The intro no longer carries an inline keyboard; its action-bar labels live on the reply
+    # keyboard, scanned separately below so the no-emoji rule still pins them.
+    action_bar_labels = [b.text for row in render.action_keyboard().keyboard for b in row]
+    for label in action_bar_labels:
+        assert _glyphs(label) <= allowed, label
+
     keyboards = [
-        render.intro(),
         render.env_list([make_env("e-1", status=EnvStatus.running)]),
         render.env_detail(ready_env("e-1")),
         render.env_detail(make_env("e-1", status=EnvStatus.stopped)),
@@ -1007,9 +1146,11 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
             assert _glyphs(label) <= allowed, label
 
 
-def test_intro_buttons_are_plain_text() -> None:  # BT-06
-    labels = _flat_text(render.intro())
-    assert labels == ["Create", "List envs", "Capacity", "Help"]
+def test_intro_reply_keyboard_labels_are_plain_text() -> None:  # TS-01-03 / BT-06
+    # The intro's labels are now the reply-keyboard's, and they are plain text (no emoji).
+    kb = render.intro().reply_keyboard
+    assert kb is not None
+    assert [b.text for row in kb.keyboard for b in row] == ["Create", "Envs", "Capacity"]
 
 
 def test_delete_confirm_yes_and_cancel() -> None:
