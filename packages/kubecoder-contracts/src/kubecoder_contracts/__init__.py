@@ -52,6 +52,7 @@ from .manifest import (
     ManifestToolEnv,
     Preamble,
     ServiceSelector,
+    ToolchainSelector,
 )
 from .mcp import (
     CLEAR_TOOL_NAME,
@@ -139,6 +140,7 @@ __all__ = [
     "ManifestToolEnv",
     "Preamble",
     "ServiceSelector",
+    "ToolchainSelector",
     # mcp
     "CLEAR_TOOL_NAME",
     "NOTIFICATION_TOOL_NAME",

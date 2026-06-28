@@ -53,6 +53,7 @@ from kubecoder_contracts import (
     SyncMode,
     SyncRequest,
     SyncResult,
+    ToolchainSelector,
     TunnelState,
     TunnelStatus,
     WorkerEnvConfig,
@@ -504,6 +505,117 @@ def test_manifest_tools_default_empty() -> None:
     assert manifest.tools == []
 
 
+# --- toolchain selector form (slice 054) -------------------------------------------------
+
+
+def test_manifest_parses_mixed_tool_forms() -> None:
+    # Task 1/Task 3: a `tools` list mixing an inline ManifestTool and a {use, expose}
+    # ToolchainSelector round-trips camelCase JSON <-> snake_case fields (cf. the services union).
+    raw = {
+        "tools": [
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "resources": {"limits": {"memory": "2Gi"}},
+            },
+            {"use": "rust", "expose": [8080]},
+        ]
+    }
+    manifest = Manifest.model_validate(raw)
+    assert isinstance(manifest.tools[0], ManifestTool)
+    assert manifest.tools[0].name == "esp-idf"
+    assert isinstance(manifest.tools[1], ToolchainSelector)
+    assert manifest.tools[1].use == "rust"
+    assert manifest.tools[1].expose == [8080]
+    # round-trip: re-validate the by-alias dump back to an equal model
+    wire = manifest.model_dump(by_alias=True)
+    assert Manifest.model_validate(wire) == manifest
+
+
+def test_manifest_toolchain_selector_expose_default_empty() -> None:
+    # Task 3: a {use: ...} selector with no `expose` defaults to an empty list.
+    manifest = Manifest.model_validate({"tools": [{"use": "rust"}]})
+    selector = manifest.tools[0]
+    assert isinstance(selector, ToolchainSelector)
+    assert selector.use == "rust"
+    assert selector.expose == []
+
+
+def test_manifest_toolchain_selector_dict_parses_as_selector() -> None:
+    # Task 1/Task 3: discrimination is decisive — a {use, expose} dict parses as a
+    # ToolchainSelector, never as a ManifestTool.
+    manifest = Manifest.model_validate({"tools": [{"use": "rust", "expose": [8080]}]})
+    assert isinstance(manifest.tools[0], ToolchainSelector)
+    assert not isinstance(manifest.tools[0], ManifestTool)
+
+
+def test_manifest_inline_dict_parses_as_tool() -> None:
+    # Task 1/Task 3: discrimination is decisive — an inline {name, image, resources} dict parses
+    # as a ManifestTool, never as a ToolchainSelector.
+    raw = {
+        "tools": [{"name": "esp-idf", "image": "a", "resources": {"limits": {"memory": "1Gi"}}}]
+    }
+    manifest = Manifest.model_validate(raw)
+    assert isinstance(manifest.tools[0], ManifestTool)
+    assert not isinstance(manifest.tools[0], ToolchainSelector)
+
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
+        # mixes both shapes: `use` is forbidden on ManifestTool, `image` forbidden on selector
+        {"use": "rust", "image": "a"},
+        {},  # neither shape: no `use`, no `name`/`image`/`resources`
+    ],
+)
+def test_manifest_tools_rejects_ambiguous_entry(bad_entry: dict[str, object]) -> None:
+    # Task 1/Task 3: extra="forbid" + each model's required fields keep the union unambiguous —
+    # an entry that is neither a valid ManifestTool nor a valid ToolchainSelector is rejected.
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"tools": [bad_entry]})
+
+
+def test_manifest_rejects_duplicate_selector_use() -> None:
+    # Task 2/Task 3: a duplicate effective name across two selectors is rejected.
+    raw = {"tools": [{"use": "rust"}, {"use": "rust", "expose": [8080]}]}
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "duplicate tool name" in str(exc.value)
+    assert "rust" in str(exc.value)
+
+
+def test_manifest_rejects_selector_use_duplicating_inline_tool() -> None:
+    # Task 2/Task 3: a selector `use` duplicating an inline tool `name` is rejected.
+    raw = {
+        "tools": [
+            {"name": "rust", "image": "a", "resources": {"limits": {"memory": "1Gi"}}},
+            {"use": "rust"},
+        ]
+    }
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "duplicate tool name" in str(exc.value)
+    assert "rust" in str(exc.value)
+
+
+def test_manifest_rejects_selector_use_colliding_with_bare_service() -> None:
+    # Task 2/Task 3: a selector `use` colliding with a bare-string service name is rejected.
+    raw = {"services": ["postgres"], "tools": [{"use": "postgres"}]}
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "collides with a declared service name" in str(exc.value)
+    assert "postgres" in str(exc.value)
+
+
+def test_manifest_rejects_selector_use_colliding_with_selector_service() -> None:
+    # Task 2/Task 3: a selector `use` colliding with a ServiceSelector.use is rejected.
+    raw = {"services": [{"use": "minio", "expose": [9000]}], "tools": [{"use": "minio"}]}
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(raw)
+    assert "collides with a declared service name" in str(exc.value)
+    assert "minio" in str(exc.value)
+
+
 # --- ports: sslOffload + name validation (slice 026, D086) -------------------------------
 
 
@@ -603,17 +715,21 @@ def test_manifest_rejects_duplicate_port_name() -> None:
 
 def test_manifest_port_name_may_collide_with_tool_or_service() -> None:
     # Task 2 / C3: port names share a namespace ONLY with each other — a port name equal to a
-    # tool or service name is NOT a collision (they are separate namespaces).
+    # tool (inline or selector) or service name is NOT a collision (they are separate namespaces).
     raw = {
         "services": ["postgres"],
-        "tools": [{"name": "esp-idf", "image": "a", "resources": {"limits": {"memory": "1Gi"}}}],
+        "tools": [
+            {"name": "esp-idf", "image": "a", "resources": {"limits": {"memory": "1Gi"}}},
+            {"use": "rust", "expose": [8080]},
+        ],
         "ports": [
             {"name": "postgres", "port": 5432, "type": "tcp"},
             {"name": "esp-idf", "port": 5000, "type": "http"},
+            {"name": "rust", "port": 8080, "type": "http"},
         ],
     }
     manifest = Manifest.model_validate(raw)
-    assert [p.name for p in manifest.ports] == ["postgres", "esp-idf"]
+    assert [p.name for p in manifest.ports] == ["postgres", "esp-idf", "rust"]
 
 
 # --- home overlays (slice 046, D096) -----------------------------------------------------

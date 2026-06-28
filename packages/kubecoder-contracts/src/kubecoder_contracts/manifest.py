@@ -37,6 +37,21 @@ class ServiceSelector(ManifestBase):
     expose: list[int] = Field(default_factory=list)  # ports opted into the LB Service
 
 
+class ToolchainSelector(ManifestBase):
+    """Selects a curated catalog toolchain by name, mirroring `ServiceSelector` (slice 054).
+
+    A `tools` entry may be this selector instead of an inline `ManifestTool`. Like the service
+    selector it carries only `use` + `expose`; the catalog (the toolchain's container/overlays)
+    is the controller's config. The effective container name is `use` (it becomes a pod container
+    name like an inline tool's `name`). `use` is a bare `str` with NO DNS-1123/format validation —
+    mirroring `ServiceSelector`, an unknown/invalid `use` is the controller's catalog-resolution
+    concern, so a DNS check here would be redundant and diverge from the selector it mirrors.
+    """
+
+    use: str  # catalog toolchain name; effective container name
+    expose: list[int] = Field(default_factory=list)  # ports opted into the LB Service
+
+
 class ManifestCapabilities(ManifestBase):
     github: GithubLevel = GithubLevel.none
     # Tri-state per-cluster write opt-ins (D085): None = absent = inherit the controller
@@ -144,7 +159,13 @@ class Manifest(ManifestBase):
     cwd: str | None = None
     capabilities: ManifestCapabilities = Field(default_factory=ManifestCapabilities)
     services: list[str | ServiceSelector] = Field(default_factory=list)
-    tools: list[ManifestTool] = Field(default_factory=list)  # inline tool sidecars (D078)
+    # Each entry is either an inline tool sidecar (D078) or a `{use, expose}` selector naming a
+    # catalog toolchain (slice 054). The two object forms discriminate structurally — ManifestBase
+    # is `extra="forbid"` and their required fields are mutually exclusive (a `{use, expose}` dict
+    # fails ManifestTool on missing `image`/`resources`; an inline dict fails ToolchainSelector on
+    # forbidden `name`/`image`/`resources`), so the smart union needs no tag field. No bare-string
+    # shorthand (unlike `services`): the inline form is a full object, so a string would be unclear.
+    tools: list[ManifestTool | ToolchainSelector] = Field(default_factory=list)
     secrets: dict[str, str] = Field(default_factory=dict)  # ENV_VAR_NAME -> catalog name
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)  # hooks run after clone, in cwd
@@ -180,21 +201,26 @@ class Manifest(ManifestBase):
     @model_validator(mode="after")
     def _validate_tool_names(self) -> Manifest:
         # Both tools and services become container names in the same pod (D078), so tool names
-        # must be unique among tools AND must not collide with any declared service name.
+        # must be unique among tools AND must not collide with any declared service name. A
+        # `tools` entry's effective name is `tool.name` for an inline ManifestTool and
+        # `selector.use` for a ToolchainSelector (slice 054) — both forms share this namespace.
+        def effective_name(entry: ManifestTool | ToolchainSelector) -> str:
+            return entry.use if isinstance(entry, ToolchainSelector) else entry.name
+
         seen: set[str] = set()
-        for tool in self.tools:
-            if tool.name in seen:
-                raise ValueError(f"duplicate tool name {tool.name!r}")
-            seen.add(tool.name)
+        for entry in self.tools:
+            name = effective_name(entry)
+            if name in seen:
+                raise ValueError(f"duplicate tool name {name!r}")
+            seen.add(name)
         service_names = {
             service.use if isinstance(service, ServiceSelector) else service
             for service in self.services
         }
-        for tool in self.tools:
-            if tool.name in service_names:
-                raise ValueError(
-                    f"tool name {tool.name!r} collides with a declared service name"
-                )
+        for entry in self.tools:
+            name = effective_name(entry)
+            if name in service_names:
+                raise ValueError(f"tool name {name!r} collides with a declared service name")
         return self
 
     @model_validator(mode="after")
