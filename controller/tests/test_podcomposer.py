@@ -89,7 +89,9 @@ def test_env_config_map_claude_auto_start_from_profile() -> None:
     config = ControllerConfig.model_validate(config_dict)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
-    composed = composer.compose(ENV_ID, "pvginkel/DesignAssistant", manifest, "tok")
+    composed = composer.compose(
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok"
+    )
     env = json.loads(composed.config_map["data"]["env.json"])
     assert env["claudeCode"]["autoStart"] is True
 
