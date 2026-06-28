@@ -58,11 +58,6 @@ def _compose_manifest(manifest_dict, *, config_dict=None):
     )
 
 
-def _worker_app_command(pod) -> str:
-    inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
-    return " ".join(inits["worker-app"]["command"])
-
-
 def test_short_tunnel_name() -> None:
     name = short_tunnel_name(ENV_ID)
     assert name == "kubecoder-abc123"
@@ -251,34 +246,33 @@ def test_pod_placement_and_security() -> None:
 
 
 def test_pod_init_containers() -> None:
+    # TS-03-01 (CT-02): service sidecars are native (restartPolicy: Always); the worker is now a
+    # read-only ImageVolume (D121), so there is no worker-staging init and the init list ends at
+    # home-seed.
     pod = _compose().pod
     inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
-    # service sidecars are native (restartPolicy: Always); worker-app copies the binary in
     assert inits["minio"]["restartPolicy"] == "Always"
     assert inits["postgres"]["restartPolicy"] == "Always"
-    assert inits["worker-app"]["securityContext"]["runAsUser"] == 0
-    worker_cmd = inits["worker-app"]["command"][-1]
-    assert "cp -a /opt/kubecoder-worker/worker /dst/worker" in worker_cmd
-    # the cexec symlink is staged beside the binary in the writable worker-app area (D079)
-    assert "ln -s worker /dst/cexec" in worker_cmd
+    # the retired worker-staging init no longer exists; home-seed is the last fixed init
+    assert "worker-app" not in inits
+    assert pod["spec"]["initContainers"][-1]["name"] == "home-seed"
 
 
 def test_no_opt_kc_path_survives_composition() -> None:
-    # Net invariant (D068): the old /opt/kc bundle delivery is gone — the single static binary
-    # is copied into and exec'd from /opt/kubecoder-worker. Scan all three delivery surfaces so
-    # this can't pass vacuously: the worker-app init command, the dev-container args, and the
-    # dev-container worker-app mountPath.
+    # TS-03-03 (CT-02): the old /opt/kc bundle delivery is gone — the worker is launched from the
+    # read-only /opt/kubecoder ImageVolume (D121). Scan the surviving worker-delivery surfaces (the
+    # dev args + the worker mountPath); strengthen against a vacuous pass by ALSO asserting the
+    # legacy /opt/kubecoder-worker path is absent, so a regression to the old path fails here (m-3).
     pod = _compose().pod
-    inits = {c["name"]: c for c in pod["spec"]["initContainers"]}
     dev = pod["spec"]["containers"][0]
     dev_mounts = {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
 
-    init_command = " ".join(inits["worker-app"]["command"])
     dev_args = " ".join(dev["args"])
-    worker_app_mount = dev_mounts["worker-app"]
+    worker_mount = dev_mounts["worker"]
 
-    for surface in (init_command, dev_args, worker_app_mount):
+    for surface in (dev_args, worker_mount):
         assert "/opt/kc" not in surface, f"/opt/kc survived composition in: {surface!r}"
+        assert "/opt/kubecoder-worker" not in surface, f"legacy path survived in: {surface!r}"
 
 
 def test_service_data_under_sidecars() -> None:
@@ -335,7 +329,7 @@ def test_home_seed_is_three_dotfiles_seed_once_if_absent() -> None:
 def test_dev_container_env_and_mounts() -> None:
     pod = _compose().pod
     dev = pod["spec"]["containers"][0]
-    assert dev["args"] == ["/opt/kubecoder-worker/worker", "serve"]
+    assert dev["args"] == ["/opt/kubecoder/bin/worker", "serve"]
     env = {e["name"]: e for e in dev["env"]}
 
     # control token from the per-env Secret; GH_TOKEN + OPENAI_API_KEY by reference (D031)
@@ -357,8 +351,11 @@ def test_dev_container_env_and_mounts() -> None:
     # ...and exactly once (the name-keyed dict above would otherwise mask a duplicate entry).
     assert sum(1 for e in dev["env"] if e["name"] == "TZ") == 1
     assert env["VSCODE_CLI_DATA_DIR"]["value"] == "/home/ubuntu/.vscode-cli-data"
-    # cexec on PATH: /opt/kubecoder-worker is prepended (D079)
-    assert env["PATH"]["value"].startswith("/opt/kubecoder-worker:")
+    # TS-02-03: worker + cexec on PATH from the ImageVolume bin dir (D121); ~/.local/bin (claude)
+    # is retained and the legacy /opt/kubecoder-worker path is gone.
+    assert env["PATH"]["value"].startswith("/opt/kubecoder/bin:")
+    assert "/home/ubuntu/.local/bin" in env["PATH"]["value"]
+    assert "/opt/kubecoder-worker" not in env["PATH"]["value"]
     # the env's own pod name from the downward API, for cexec (D077/D079)
     assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
     # TS-02-01 / CT-02 (#31): the env-id is exported as a plain env var (value, not a ref) under
@@ -373,7 +370,12 @@ def test_dev_container_env_and_mounts() -> None:
 
     mounts = {m["name"]: m["mountPath"] for m in dev["volumeMounts"]}
     assert mounts["work"] == "/work"
-    assert mounts["worker-app"] == "/opt/kubecoder-worker"
+    # the worker ImageVolume mounted read-only at /opt/kubecoder (D121); no legacy worker-app mount
+    worker_mount = next(m for m in dev["volumeMounts"] if m["name"] == "worker")
+    assert worker_mount["mountPath"] == "/opt/kubecoder"
+    assert worker_mount["readOnly"] is True
+    assert "subPath" not in worker_mount
+    assert "worker-app" not in mounts
     # the single shared home + the three overlay tiers on top of it (all at $HOME/<dir>)
     assert mounts["home"] == "/home/ubuntu"
     assert mounts["home-local"] == "/home/ubuntu/.local"  # ImageVolume
@@ -413,7 +415,7 @@ def test_dev_container_serves_via_serve_subcommand() -> None:
     # env pod starts the worker service (bare ``worker`` now prints help, not serves).
     pod = _compose().pod
     dev = pod["spec"]["containers"][0]
-    assert dev["args"] == ["/opt/kubecoder-worker/worker", "serve"]
+    assert dev["args"] == ["/opt/kubecoder/bin/worker", "serve"]
 
 
 def test_dev_container_tz_honors_configured_timezone() -> None:
@@ -432,11 +434,11 @@ def test_tz_projected_into_dev_container_only() -> None:
     # CT-02 (dev-container-only scope): TZ is projected into the dev container and into NO other
     # composed container. Compose a pod carrying the SAMPLE_MANIFEST services (minio + postgres
     # sidecars) plus a tool sidecar, so every non-dev container — the service sidecars, the tool
-    # sidecar, the home-seed init, and the worker-app init — is exercised.
+    # sidecar, and the home-seed init — is exercised.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     dev = pod["spec"]["containers"][0]
     assert "TZ" in {e["name"] for e in dev["env"]}
-    # Every init container (service sidecars, the tool sidecar, home-seed, worker-app) is TZ-free.
+    # Every init container (service sidecars, the tool sidecar, home-seed) is TZ-free.
     for init in pod["spec"]["initContainers"]:
         assert "TZ" not in {e["name"] for e in init.get("env", [])}, init["name"]
 
@@ -457,12 +459,45 @@ def test_pod_volumes_hostpaths() -> None:
     assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.npm-global"
     assert "emptyDir" not in vols["home-npm-global"]
     assert vols["home-vscode-cli-data"]["emptyDir"] == {}
-    assert vols["worker-app"]["emptyDir"] == {}
+    # the worker is now a k8s ImageVolume (reference == images.worker), not a worker-app emptyDir
+    assert vols["worker"]["image"]["reference"] == "registry:5000/kubecoder-worker:latest"
+    assert "emptyDir" not in vols["worker"]
+    assert "worker-app" not in vols
     assert vols["env-config"]["configMap"]["name"] == f"{ENV_ID}-env"
     # the removed per-env claude + _shared hostPaths are gone
     assert "claude" not in vols
     assert "tunnel-shared" not in vols
     assert "claude-shared" not in vols
+
+
+def test_worker_imagevolume_shape_and_mount() -> None:
+    # TS-01-01/TS-01-02 (CT-01): the worker volume is a reference-only ImageVolume mirroring the
+    # local-home ImageVolume shape (no pullPolicy/subPath on the volume); its dev mount lands it
+    # read-only at /opt/kubecoder with no subPath. The deliberate divergence from the local-home
+    # mount: the worker mount carries readOnly: True, the local-home mount carries none.
+    composed = _compose()
+    vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+    dev = composed.pod["spec"]["containers"][0]
+
+    worker_vol = vols["worker"]
+    assert worker_vol["image"] == {"reference": "registry:5000/kubecoder-worker:latest"}
+    assert "pullPolicy" not in worker_vol["image"]
+    assert "subPath" not in worker_vol
+    # same reference-only shape as the local-home ImageVolume (only the reference differs)
+    local_vol = vols["home-local"]
+    assert set(worker_vol) == set(local_vol)  # both {name, image}
+    assert set(worker_vol["image"]) == set(local_vol["image"])  # both {reference}
+
+    worker_mount = next(m for m in dev["volumeMounts"] if m["name"] == "worker")
+    assert worker_mount == {
+        "name": "worker",
+        "mountPath": "/opt/kubecoder",
+        "readOnly": True,
+    }
+    # the local-home mount is unchanged and carries NO readOnly key (the binding divergence)
+    local_mount = next(m for m in dev["volumeMounts"] if m["name"] == "home-local")
+    assert "readOnly" not in local_mount
+    assert "subPath" not in local_mount
 
 
 # --- per-env persistent home-overlay tier (D096; TS-01) --------------------------------
@@ -816,7 +851,8 @@ def test_tool_sidecar_mounts_work_and_home() -> None:
 
 
 def test_tool_sidecar_no_home_overlays() -> None:
-    # CT-03: the tool mounts none of the dev-container home overlays, env-config, or worker-app.
+    # CT-03/TS-03-05: the tool mounts none of the dev-container home overlays, env-config, or the
+    # worker ImageVolume.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     mount_names = {m["name"] for m in sidecar["volumeMounts"]}
@@ -827,7 +863,7 @@ def test_tool_sidecar_no_home_overlays() -> None:
         "home-npm-global",
         "home-vscode-cli-data",
         "env-config",
-        "worker-app",
+        "worker",
     }
     assert mount_names.isdisjoint(forbidden)
 
@@ -1075,13 +1111,25 @@ def test_service_port_names_no_false_positive_on_clean_manifest() -> None:
     assert len(names) == len(set(names))  # all unique → no false positive
 
 
-@pytest.mark.parametrize("reserved", ["dev", "home-seed", "worker-app"])
+@pytest.mark.parametrize("reserved", ["dev", "home-seed"])
 def test_tool_name_collision_rejected(reserved: str) -> None:
-    # CT-04: a tool named after a controller-emitted container (the dev container name 'dev' or
-    # an init name) is rejected as a manifest validation error from compose().
+    # CT-05/TS-04-01: a tool named after a controller-emitted container (the dev container name
+    # 'dev' or the home-seed init) is rejected as a manifest validation error from compose().
+    # 'worker-app' is no longer reserved (the worker-staging init is gone — D121).
     tool = {**_TOOL, "name": reserved}
     with pytest.raises(ManifestInvalid):
         _compose_manifest({**SAMPLE_MANIFEST, "tools": [tool]})
+
+
+def test_worker_app_tool_name_now_accepted() -> None:
+    # CT-05/TS-04-02: a tool literally named 'worker-app' composes cleanly now that the
+    # worker-staging init is retired (D121) — it collides with no emitted container — and yields a
+    # sidecar named 'worker-app'.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "worker-app"}]}
+    )
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "worker-app" in init_names
 
 
 def test_tool_name_collision_nameless_profile_does_not_crash() -> None:
@@ -1168,29 +1216,14 @@ def test_dev_container_pod_name_downward_api() -> None:
     assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
 
 
-def test_cexec_symlink_and_path() -> None:
-    # CT-09: the worker-app init stages cexec as a relative symlink beside the binary (still
-    # copies the binary), the dev PATH leads with /opt/kubecoder-worker, and cexec is NOT under
-    # ~/.local/bin.
-    pod = _compose().pod
-    worker_cmd = _worker_app_command(pod)
-    assert "cp -a /opt/kubecoder-worker/worker /dst/worker" in worker_cmd
-    assert "ln -s worker /dst/cexec" in worker_cmd
-    dev = pod["spec"]["containers"][0]
-    path = {e["name"]: e for e in dev["env"]}["PATH"]["value"]
-    assert path.startswith("/opt/kubecoder-worker:")
-    assert ".local/bin/cexec" not in worker_cmd
-    assert ".local/bin/cexec" not in path
-
-
 def test_no_tools_still_gets_rbac_and_no_extra_containers() -> None:
-    # RE-01: an env with no tools composes its dev container + the per-env SA/Role/RoleBinding,
-    # POD_NAME, and the cexec symlink, and adds no tool containers beyond the service sidecars /
-    # home-seed / worker-app.
+    # RE-01/TS-03-02: an env with no tools composes its dev container + the per-env SA/Role/
+    # RoleBinding and POD_NAME, and adds no tool containers beyond the service sidecars / home-seed
+    # (the worker-staging init is gone — D121).
     composed = _compose()  # SAMPLE_MANIFEST declares no tools
     pod = composed.pod
     init_names = {c["name"] for c in pod["spec"]["initContainers"]}
-    assert init_names == {"minio", "postgres", "home-seed", "worker-app"}
+    assert init_names == {"minio", "postgres", "home-seed"}
 
     assert composed.service_account["metadata"]["name"] == f"kc-env-{ENV_ID}"
     assert composed.role["metadata"]["name"] == f"kc-env-{ENV_ID}"
@@ -1199,7 +1232,6 @@ def test_no_tools_still_gets_rbac_and_no_extra_containers() -> None:
     dev = pod["spec"]["containers"][0]
     env = {e["name"]: e for e in dev["env"]}
     assert env["POD_NAME"]["valueFrom"]["fieldRef"]["fieldPath"] == "metadata.name"
-    assert "ln -s worker /dst/cexec" in _worker_app_command(pod)
 
 
 # --- slice 012: kubeconfig file-projection + two-level grant resolution (D085) ----------

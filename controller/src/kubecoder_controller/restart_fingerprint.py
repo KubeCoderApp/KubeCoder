@@ -45,8 +45,11 @@ from .podcomposer import CONTROL_PORT, TOOL_SIDECARS_ANNOTATION, ComposedEnv
 CONTROL_PORT_NAME = "control"
 CONTROL_TOKEN_ENV_VAR = "KUBECODER_CONTROL_TOKEN"
 GH_TOKEN_ENV_VAR = "GH_TOKEN"
-# The two fixed infra init containers PodComposer always appends; not catalog services.
-_FIXED_INITS = {"home-seed", "worker-app"}
+# The fixed infra init container PodComposer always appends; not a catalog service. (The worker is
+# now a read-only ImageVolume, not a staging init container — D121; a legacy pre-slice pod still
+# carrying that retired staging init therefore leaks it into ``services`` on its first sync, a
+# one-time intended migration onto the ImageVolume model.)
+_FIXED_INITS = {"home-seed"}
 
 # A tool sidecar's value-normalized content tuple type (image/command/args/tty/workingDir/env/
 # resources), paired with its name in the sorted ``tools`` member.

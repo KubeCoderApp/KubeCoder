@@ -17,6 +17,7 @@ from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.podcomposer import ComposedEnv, PodComposer
 from kubecoder_controller.restart_fingerprint import (
+    _FIXED_INITS,
     compute_restart_deltas,
     fingerprint,
     fingerprint_from_composed,
@@ -551,3 +552,57 @@ def test_composed_pod_stamps_tool_annotation() -> None:
     tool_svc_ports = {p["name"] for p in with_tools.service["spec"]["ports"]}
     notool_svc_ports = {p["name"] for p in no_tools.service["spec"]["ports"]}
     assert tool_svc_ports == notool_svc_ports
+
+
+# --- _FIXED_INITS shrink + the worker-ImageVolume migration (slice 057, D121) -----------
+
+
+def test_fixed_inits_is_home_seed_only() -> None:
+    # TS-05-01 (CT-06): the worker is now a read-only ImageVolume, not a staging init container
+    # (D121), so the only fixed infra init the composer always appends is home-seed.
+    assert _FIXED_INITS == {"home-seed"}
+
+
+def test_service_classification_excludes_only_home_seed() -> None:
+    # TS-05-02 (RE-01): for a FRESH compose (no worker-staging init), the services fingerprint
+    # member lists the catalog service sidecars and never a home-seed (or worker-app) entry — the
+    # fixed-init exclusion still holds with the shrunk set, neutral for any pod the new composer
+    # builds.
+    composed = _compose({"services": ["postgres"]})
+    fp = _candidate_fp(composed)
+    service_names = {name for name, _ports in fp.services}
+    assert "postgres" in service_names
+    assert "home-seed" not in service_names
+    assert "worker-app" not in service_names
+
+
+def test_legacy_worker_app_pod_triggers_one_time_services_delta() -> None:
+    # TS-05-03 (RE-01, M-1): a pre-slice env's LIVE pod still carries a worker-app staging init.
+    # sync() fingerprints that live pod (get_pod), not a fresh compose. With worker-app no longer in
+    # _FIXED_INITS it is no longer excluded by _services, so it leaks into the running services
+    # member as ("worker-app", ()). Against the fresh candidate (no such init), compute_restart_
+    # deltas reports a one-time services delta — the intended migration onto the ImageVolume model.
+    candidate = _compose()
+    candidate_fp = _candidate_fp(candidate)
+
+    # The running side: a freshly composed pod mutated to mimic a pre-slice pod by injecting a
+    # worker-app staging init container into spec.initContainers (what the live cluster returns).
+    running_pod = copy.deepcopy(candidate.pod)
+    running_pod["spec"]["initContainers"].append(
+        {
+            "name": "worker-app",
+            "image": "registry:5000/kubecoder-worker:latest",
+            "securityContext": {"runAsUser": 0},
+            "command": ["sh", "-c", "cp -a /opt/kubecoder-worker/worker /dst/worker"],
+            "volumeMounts": [{"name": "worker-app", "mountPath": "/dst"}],
+        }
+    )
+
+    running_fp = fingerprint(
+        running_pod, candidate.service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
+    )
+    # the injected worker-app init now leaks into the running services member (no longer excluded)
+    assert ("worker-app", ()) in running_fp.services
+    assert ("worker-app", ()) not in candidate_fp.services
+    # → a one-time services restart delta vs the fresh candidate
+    assert compute_restart_deltas(running_fp, candidate_fp) == [RestartDeltaField.services]

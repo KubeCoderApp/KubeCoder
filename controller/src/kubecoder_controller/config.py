@@ -178,7 +178,9 @@ class GithubConfig(ConfigModel):
 
 
 class ImagesConfig(ConfigModel):
-    worker: str  # the worker-app image mapped into each env pod (D055)
+    # The worker ship image, mounted read-only as a k8s ImageVolume at /opt/kubecoder in each env
+    # pod (D055/D121); the dev container launches the worker from /opt/kubecoder/bin/worker.
+    worker: str
     # The local-home image whose root is `~/.local`'s contents; mounted as a k8s ImageVolume
     # at `$HOME/.local` so the kubelet distributes it instead of the home-seed init (D061).
     local_home: str

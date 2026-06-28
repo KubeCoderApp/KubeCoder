@@ -15,6 +15,12 @@ for the controller model:
 
 - **no ``seed-repo`` init container** — the controller clones the repos onto ZFS itself
   (D045); the worker no longer clones.
+- **the worker binary is delivered as a read-only ImageVolume** mounting the worker ship image's
+  root at ``/opt/kubecoder`` (D121, mirroring the local-home ``.local`` ImageVolume below) — no
+  init container stages it. The image carries ``bin/worker`` (the daemon the dev container launches
+  via ``serve``), ``bin/cexec`` (D079 — the symlink is baked into the image now, not staged by an
+  init), and ``share/extension.vsix`` (D095 — the extension is an image file referenced read-only,
+  not Go-embedded). The dev container's PATH leads with ``/opt/kubecoder/bin`` so both resolve.
 - **hostPath**, not a PVC — env pods mount subdirs of ``<zfsHostPath>/<env-id>`` directly
   (D050/R9), so they are not auto-pinned by a PVC; placement is stamped explicitly.
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
@@ -73,7 +79,16 @@ from .manifest_reader import ManifestInvalid
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
 # with a catalog service (e.g. MinIO's 9000) or an app port in the shared pod network namespace.
-WORKER_ENTRYPOINT = "/opt/kubecoder-worker/worker"
+# The worker is delivered as a read-only k8s ImageVolume mounting the worker ship image's root at
+# WORKER_MOUNT_ROOT (D121, mirroring the local-home ImageVolume). The image lays out ``bin/worker``,
+# ``bin/cexec`` (D079 — the symlink is baked into the image now, not init-staged) and
+# ``share/extension.vsix`` (D095 — the extension is an image file referenced read-only, not
+# Go-embedded). args[0], the PATH lead, and the mount root all derive from WORKER_MOUNT_ROOT so they
+# cannot drift.
+WORKER_VOLUME_NAME = "worker"
+WORKER_MOUNT_ROOT = "/opt/kubecoder"
+WORKER_BIN_DIR = f"{WORKER_MOUNT_ROOT}/bin"
+WORKER_BINARY = f"{WORKER_BIN_DIR}/worker"
 GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
 
 # Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116):
@@ -113,10 +128,9 @@ HOME_DOTFILES = (".bash_logout", ".bashrc", ".profile")
 # Where the home-seed init container sees the shared home (mounted aside, not over /home/<user>).
 _SHARED_HOME_STAGE = "/shared-home"
 
-# The init-container names the composer emits, factored so the reserved-name collision check
-# (a tool name must not shadow one of these) and the emitting code share one source.
+# The init-container name the composer emits, factored so the reserved-name collision check
+# (a tool name must not shadow it) and the emitting code share one source.
 HOME_SEED_NAME = "home-seed"
-WORKER_APP_NAME = "worker-app"
 
 # Controller-internal pod annotation (NOT a wire contract): the comma-joined names of the
 # manifest tool sidecars composed into this pod (slice 023, D6). The restart fingerprint reads
@@ -480,7 +494,6 @@ class PodComposer:
             else:
                 init_containers.append(self._tool_sidecar(entry))
         init_containers.append(self._home_seed_init(profile))
-        init_containers.append(_worker_app_init(self._config.images.worker))
         meta = self._meta(naming.pod_name(env_id), env_id)
         if manifest.tools:
             # Self-identify the tool sidecars so the restart fingerprint can tell them apart
@@ -519,12 +532,12 @@ class PodComposer:
         The reserved set is *derived* from the names the composer actually emits: the profile's
         dev container name (read via ``.get("name")`` — ``main_container`` is an unvalidated dict
         per ``config.py``, and ``_dev_container`` never sets a name itself, so a name-less profile
-        simply contributes no dev-name entry rather than raising ``KeyError``) plus the two init
-        names. Tool-vs-tool / tool-vs-service collisions are already rejected at the slice-016
+        simply contributes no dev-name entry rather than raising ``KeyError``) plus the home-seed
+        init name. Tool-vs-tool / tool-vs-service collisions are already rejected at the slice-016
         contract layer, so service-sidecar names are deliberately NOT in this set."""
         reserved = {
             name
-            for name in (profile.main_container.get("name"), HOME_SEED_NAME, WORKER_APP_NAME)
+            for name in (profile.main_container.get("name"), HOME_SEED_NAME)
             if name
         }
         for name, _expose, _is_selector in _normalized_tools(manifest):
@@ -537,7 +550,7 @@ class PodComposer:
         self, env_id: str, manifest: Manifest, profile: ProfileConfig
     ) -> dict[str, Any]:
         container = dict(profile.main_container)  # the profile's k8s container spec (D030)
-        container["args"] = [WORKER_ENTRYPOINT, "serve"]
+        container["args"] = [WORKER_BINARY, "serve"]
         container["env"] = self._dev_env(env_id, manifest)
         container["ports"] = [{"containerPort": CONTROL_PORT, "name": "control"}] + [
             {"containerPort": p.port, "name": p.name} for p in manifest.ports
@@ -559,11 +572,11 @@ class PodComposer:
             # one so the env pod keeps correct local time (verbatim pass-through).
             {"name": "TZ", "value": self._config.timezone},
             {
-                # ``/opt/kubecoder-worker`` is prepended so ``cexec`` (a symlink to the worker
-                # binary staged there by the worker-app init) resolves on PATH (D079).
+                # ``/opt/kubecoder/bin`` is prepended so both ``worker`` and ``cexec`` (its baked-in
+                # symlink — D079) resolve on PATH from the read-only worker ImageVolume (D121).
                 "name": "PATH",
                 "value": (
-                    f"/opt/kubecoder-worker:{home}/.local/bin:/usr/local/sbin:/usr/local/bin"
+                    f"{WORKER_BIN_DIR}:{home}/.local/bin:/usr/local/sbin:/usr/local/bin"
                     ":/usr/sbin:/usr/bin:/sbin:/bin"
                 ),
             },
@@ -603,7 +616,9 @@ class PodComposer:
     def _dev_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
         home = self._config.storage.home_path
         mounts = [
-            {"name": "worker-app", "mountPath": "/opt/kubecoder-worker"},
+            # The worker ship image, mounted read-only at /opt/kubecoder (D121). Explicit
+            # ``readOnly`` — the worker tree is never written at runtime.
+            {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_MOUNT_ROOT, "readOnly": True},
             {"name": "env-config", "mountPath": "/etc/kubecoder"},
             {"name": "work", "mountPath": "/work"},
             {"name": "home", "mountPath": home},
@@ -636,7 +651,13 @@ class PodComposer:
         host = self._config.storage.zfs_host_path
         env_root = f"{host}/{env_id}"
         volumes = [
-            {"name": "worker-app", "emptyDir": {}},
+            # The worker ship image as a k8s ImageVolume (the kubelet distributes its root; D121),
+            # mounted read-only at /opt/kubecoder. Only ``reference`` is set, mirroring the
+            # local-home ImageVolume below — the kubelet's default pull policy applies.
+            {
+                "name": WORKER_VOLUME_NAME,
+                "image": {"reference": self._config.images.worker},
+            },
             {"name": "env-config", "configMap": {"name": naming.env_config_map_name(env_id)}},
             _host_path("work", f"{env_root}/work"),
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
@@ -750,7 +771,7 @@ class PodComposer:
         """A manifest-declared inline tool as a native sidecar (D078): an init container with
         ``restartPolicy: Always`` whose name is the tool name. It mounts only the shared
         ``work`` (/work) + ``home`` (home path) volumes (via ``_work_home_mounts``) — *none* of the
-        dev container's home overlays, and not ``env-config``/``worker-app`` — and inherits the env
+        dev container's home overlays, and not ``env-config`` — and inherits the env
         uid/gid/fsGroup from the pod-level securityContext (no per-container ``runAsUser``). The
         keep-alive defaults (``command=["cat"]``, ``tty=True``) and the required
         ``resources.limits.memory`` were already applied/enforced by the slice-016 contract model,
@@ -1021,21 +1042,3 @@ def _svc_volume(name: str) -> str:
 
 def _host_path(name: str, path: str) -> dict[str, Any]:
     return {"name": name, "hostPath": {"path": path, "type": "DirectoryOrCreate"}}
-
-
-def _worker_app_init(worker_image: str) -> dict[str, Any]:
-    # Copy the single static worker binary into the shared emptyDir (D068) and stage a relative
-    # ``cexec`` symlink beside it (D079) so the dev container resolves ``cexec`` -> ``worker`` on
-    # PATH (argv[0]-basename dispatch is slice 018's concern). Runs as root so cp -a preserves the
-    # binary's 0755 exec bit; the main container then execs /opt/kubecoder-worker/worker.
-    return {
-        "name": WORKER_APP_NAME,
-        "image": worker_image,
-        "securityContext": {"runAsUser": 0},
-        "command": [
-            "sh",
-            "-c",
-            "cp -a /opt/kubecoder-worker/worker /dst/worker && ln -s worker /dst/cexec",
-        ],
-        "volumeMounts": [{"name": "worker-app", "mountPath": "/dst"}],
-    }
