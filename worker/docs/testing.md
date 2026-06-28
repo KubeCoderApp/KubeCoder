@@ -70,7 +70,9 @@ external effect is faked through an injectable seam:
 - **byte-fidelity goldens** — `render_test.go` asserts the rendered `CLAUDE.md` (from the single
   embedded Go `text/template`, D054) is byte-equal to the committed `testdata/*.golden`;
   `claude_test.go` asserts the `SessionStart` hook script is byte-equal to its golden. Edit the
-  template, then refresh the golden — never hand-edit a golden.
+  template, then refresh the golden — never hand-edit a golden. Refresh the `render_test.go`
+  goldens with `go test ./internal/claudemd -run TestGoldenByteEqual -update`, which rewrites
+  `testdata/*.golden` from the current render.
 
 When a step reads/writes config (`~/.claude/CLAUDE.md`, `settings.json`, `.claude.json`,
 session record), point `Home` at `t.TempDir()` and assert on the file the step produced.

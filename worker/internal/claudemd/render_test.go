@@ -1,11 +1,16 @@
 package claudemd
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// update, when set via `go test -update`, rewrites the golden files from the current
+// render instead of comparing against them. Never hand-edit a golden — regenerate it.
+var update = flag.Bool("update", false, "rewrite golden files instead of comparing")
 
 func render(t *testing.T, ctx Context) string {
 	t.Helper()
@@ -115,11 +120,17 @@ func TestGoldenByteEqual(t *testing.T) {
 					factsS = "facts"
 				}
 				name := "claude_md_" + gh + "_" + autoS + "_" + factsS + ".golden"
+				got := render(t, ctx)
+				if *update {
+					if err := os.WriteFile(filepath.Join("testdata", name), []byte(got), 0o644); err != nil {
+						t.Fatalf("write golden %s: %v", name, err)
+					}
+					continue
+				}
 				want, err := os.ReadFile(filepath.Join("testdata", name))
 				if err != nil {
 					t.Fatalf("read golden %s: %v", name, err)
 				}
-				got := render(t, ctx)
 				if got != string(want) {
 					t.Errorf("%s not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", name, got, string(want))
 				}
@@ -212,13 +223,13 @@ func TestKubeconfigWriteFlags(t *testing.T) {
 	}
 }
 
-// TestEnvIdEnvVarDocumented asserts the render documents the KUBE_CODER_ENVIRONMENT_ID env
+// TestEnvIdEnvVarDocumented asserts the render documents the KUBECODER_ENVIRONMENT_ID env
 // var (#53) carrying this environment's id, on the kubeconfig discovery surface.
 func TestEnvIdEnvVarDocumented(t *testing.T) {
 	out := render(t, baseCtx())
-	idx := strings.Index(out, "KUBE_CODER_ENVIRONMENT_ID")
+	idx := strings.Index(out, "KUBECODER_ENVIRONMENT_ID")
 	if idx < 0 {
-		t.Fatalf("KUBE_CODER_ENVIRONMENT_ID env var not documented")
+		t.Fatalf("KUBECODER_ENVIRONMENT_ID env var not documented")
 	}
 	if !strings.Contains(out[idx:], "pvginkel-designassistant-a3efb1") {
 		t.Errorf("env id value missing from env-var documentation")

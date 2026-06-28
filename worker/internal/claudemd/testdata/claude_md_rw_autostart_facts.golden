@@ -17,7 +17,7 @@ through it and attaches to your tmux session.
 
 ## Kubernetes access
 
-The pod env var **`KUBE_CODER_ENVIRONMENT_ID`** holds this environment's id
+The pod env var **`KUBECODER_ENVIRONMENT_ID`** holds this environment's id
 (`pvginkel-designassistant-a3efb1`); read it to introspect which environment you are running in.
 
 Kubeconfig files are mounted under `~/.kube`:
