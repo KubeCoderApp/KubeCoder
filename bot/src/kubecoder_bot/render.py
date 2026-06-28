@@ -16,7 +16,7 @@ import html
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from telegram import InlineKeyboardButton
+from telegram import InlineKeyboardButton, ReplyKeyboardMarkup
 
 from kubecoder_contracts import (
     CapacityView,
@@ -96,6 +96,10 @@ def url_button(text: str, url: str) -> InlineKeyboardButton:
 class RenderedMessage:
     text: str
     buttons: list[list[InlineKeyboardButton]] = field(default_factory=list)
+    # The persistent reply-keyboard action bar (BT-01). Set ONLY by :func:`intro` — every other
+    # producer leaves it ``None``. The fresh-send path attaches it (mutually exclusive with the
+    # inline ``buttons``); an edit never carries a reply keyboard. See ``messaging.send_or_edit``.
+    reply_keyboard: ReplyKeyboardMarkup | None = None
 
 
 def esc(value: object) -> str:
@@ -144,20 +148,30 @@ def _status_word(status: EnvStatus) -> str:
 # --- intro / menu -----------------------------------------------------------------------
 
 
+def action_keyboard() -> ReplyKeyboardMarkup:
+    """The persistent reply-keyboard action bar (BT-01): one row of three plain-text buttons —
+    ``Create``, ``Envs``, ``Capacity`` — in that order, no emoji and no Help (the minimal-emoji
+    rule applies to reply-keyboard labels too; ``/start`` / ``/help`` stay typed commands).
+    ``is_persistent`` keeps it shown across messages; ``resize_keyboard`` sizes it to one row."""
+    return ReplyKeyboardMarkup(
+        [["Create", "Envs", "Capacity"]], is_persistent=True, resize_keyboard=True
+    )
+
+
 def intro() -> RenderedMessage:
+    """The intro / help view: guidance text carried by the persistent reply-keyboard action bar
+    (BT-04). It has **no** inline action buttons — the action bar is the primary navigation —
+    while the typed slash commands still work. It is the sole carrier of the reply keyboard, so
+    the keyboard first appears on its first fresh send (``/start`` / ``/help`` / idle text) and
+    persists for the chat."""
     text = (
         "<b>KubeCoder</b>\n"
-        "Per-project dev environments. Tap a command:\n\n"
-        "• /create — new environment\n"
-        "• /ls — list environments\n"
-        "• /capacity — node capacity\n"
-        "• /help — show this menu"
+        "Per-project dev environments running in Kubernetes.\n\n"
+        "Use the action bar below — <b>Create</b> a new environment, <b>Envs</b> to list the "
+        "ones you have, <b>Capacity</b> to check node headroom. It is the primary way to act.\n\n"
+        "The typed commands still work: /create, /ls, /capacity, /start, /help."
     )
-    buttons = [
-        [button("Create", cb(CB_MENU, "create")), button("List envs", cb(CB_MENU, "ls"))],
-        [button("Capacity", cb(CB_MENU, "cap")), button("Help", cb(CB_MENU, "help"))],
-    ]
-    return RenderedMessage(text, buttons)
+    return RenderedMessage(text, reply_keyboard=action_keyboard())
 
 
 # --- repo pickers (the /create workflow) ------------------------------------------------
@@ -314,7 +328,9 @@ def _tail_pre(tail: str, budget: int) -> str:
     return f"<pre>{_clamp_escaped(tail, budget, keep_end=True)}</pre>"
 
 
-def _setup_section(setup: SetupStatus) -> list[str]:
+def _setup_section(
+    setup: SetupStatus, env_id: str, *, headlamp_logs_url: str | None = None
+) -> list[str]:
     """Render the advisory setup status as body-text lines (D040 — pure presentation).
 
     In-progress vs. terminal keys off **per-step ``running``**, not ``overall`` (V14): the
@@ -322,6 +338,11 @@ def _setup_section(setup: SetupStatus) -> list[str]:
     fails while later steps keep running. So while any step is ``running`` we show the
     in-flight command; only once nothing is running do we show the succeeded line or the
     failed steps.
+
+    On the **failed** branch only — and independent of ``env.status`` — when
+    ``headlamp_logs_url`` is configured, one ``<a href>`` body line deep-links to the env pod's
+    container logs in Headlamp (the configured opaque template with its ``{env_id}`` token
+    substituted; the URL is HTML-escaped, mirroring ``tunnel_login_message``). Unset ⇒ no line.
     """
     running = next((s for s in setup.steps if s.status == SetupStepStatus.running), None)
     if running is not None:
@@ -331,7 +352,7 @@ def _setup_section(setup: SetupStatus) -> list[str]:
         return ["Setup succeeded"]
     failed = [s for s in setup.steps if s.status == SetupStepStatus.failed]
     if not failed:
-        return ["Setup failed"]
+        return ["Setup failed", *_headlamp_link(env_id, headlamp_logs_url)]
     lines = ["Setup failed:"]
     # Budget-driven cap, not a fixed step count: render full detail for as many of the FIRST
     # failed steps as fit under the section ceiling, accumulating each step's rendered cost.
@@ -354,7 +375,20 @@ def _setup_section(setup: SetupStatus) -> list[str]:
     remaining = len(failed) - shown
     if remaining > 0:
         lines.append(f"… and {remaining} more failed")
+    lines.extend(_headlamp_link(env_id, headlamp_logs_url))
     return lines
+
+
+def _headlamp_link(env_id: str, headlamp_logs_url: str | None) -> list[str]:
+    """The one-line ``Open in Headlamp`` deep link for the setup-failed block, or no line when
+    unconfigured (BT-09/BT-10). The opaque configured template's ``{env_id}`` token is
+    substituted with the env id; the resulting URL is HTML-escaped (matching
+    ``tunnel_login_message``). The link is one short line on an already budget-clamped block,
+    so the message stays under Telegram's ~4096-char limit."""
+    if headlamp_logs_url is None:
+        return []
+    link = headlamp_logs_url.replace("{env_id}", env_id)
+    return [f'<a href="{esc(link)}">Open in Headlamp</a>']
 
 
 def _tunnel_control(env: Environment) -> InlineKeyboardButton:
@@ -416,13 +450,20 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     ]
 
 
-def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedMessage:
+def env_detail(
+    env: Environment, *, header_word: str | None = None, headlamp_logs_url: str | None = None
+) -> RenderedMessage:
     """Render the env-detail block (Option A): a single status header line ``{icon} {Word}``
     (the icon always from :data:`_STATUS_EMOJI`, the word from ``header_word`` when an event
     drives the edit, else synthesized from the env's status), the de-iconed bold env id, the
     ``repo · ref · profile`` meta line, the error detail (in error), and the port links (on
     ready). The status is the header line only — there is no separate status line, so the
-    icon and word each appear once."""
+    icon and word each appear once.
+
+    ``headlamp_logs_url`` (keyword-only, defaulting to ``None``) is the opaque deep-link
+    template threaded down to the setup section, where it produces the ``Open in Headlamp``
+    line on the failed branch only. The default keeps ``render.py`` pure (callers that hold
+    :class:`Settings` pass it in) and leaves URL-agnostic call sites unchanged."""
     word = header_word if header_word is not None else _status_word(env.status)
     header = f"{_status_emoji(env.status)} <b>{esc(word)}</b>"
     if env.status_reason:
@@ -443,7 +484,9 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
         detail = env.last_error.detail or env.last_error.title
         parts.append(_clamp_escaped(detail, _ERROR_BUDGET, keep_end=False))
     if env.setup is not None:
-        parts.extend(_setup_section(env.setup))
+        parts.extend(
+            _setup_section(env.setup, env.env_id, headlamp_logs_url=headlamp_logs_url)
+        )
     links = _port_links(env)
     if links:
         parts.append("\n".join(links))
@@ -523,8 +566,13 @@ def agent_notification(env_id: str, message: str) -> RenderedMessage:
     """An `agent.notification` broadcast: a minimal ``<b>{envId}</b>`` scoping label (the env
     id is escaped) followed by the agent's ``message`` passed through **verbatim** so its own
     Telegram HTML markup renders. The message body is deliberately *not* escaped — malformed
-    HTML from the agent is the agent's problem. No buttons, no decorative emoji."""
-    return RenderedMessage(f"<b>{esc(env_id)}</b>\n{message}")
+    HTML from the agent is the agent's problem. One inline ``Open`` button (BT-06) routes to
+    that env's detail (``CB_ENV``, reusing the existing env-detail callback), no decorative
+    emoji."""
+    return RenderedMessage(
+        f"<b>{esc(env_id)}</b>\n{message}",
+        [[button("Open", cb(CB_ENV, env_id))]],
+    )
 
 
 # --- code-tunnel ------------------------------------------------------------------------

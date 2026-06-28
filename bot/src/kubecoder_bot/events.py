@@ -67,12 +67,27 @@ class EventRenderer:
             )
             return
         env = envelope.data  # full Environment snapshot for every non-deleted event
-        rendered = render.env_detail(env, header_word=_EVENT_HEADER_WORD.get(envelope.type))
-        await self._render_event(envelope.env_id, rendered, broadcast=True)
+        rendered = render.env_detail(
+            env,
+            header_word=_EVENT_HEADER_WORD.get(envelope.type),
+            headlamp_logs_url=self.settings.headlamp_logs_url,
+        )
+        await self._render_event(
+            envelope.env_id,
+            rendered,
+            broadcast=True,
+            silent=envelope.type != EventType.error,
+        )
 
     async def _render_event(
-        self, env_id: str, rendered: RenderedMessage, *, broadcast: bool
+        self, env_id: str, rendered: RenderedMessage, *, broadcast: bool, silent: bool = False
     ) -> None:
+        """Edit the env's tracked message(s) in place, or — when ``broadcast`` and nothing is
+        tracked — post a fresh broadcast to every allow-listed chat. ``silent`` applies only to
+        the fresh broadcast (BT-07): a routine lifecycle broadcast is silent, an
+        ``environment.error`` is loud. Edits inherently never notify, so ``silent`` is ignored on
+        the edit path. ``silent`` stays an opaque bool here — the EventType→loudness decision is
+        made in :meth:`handle_event`, keeping this method ignorant of event types."""
         targets = self.state.messages_for(env_id)
         if targets:
             for chat_id, message_id in targets:
@@ -82,7 +97,9 @@ class EventRenderer:
             # the message for future edits.
             for chat_id in self.settings.allowed_chat_ids:
                 try:
-                    message_id = await send_or_edit(self.bot, chat_id, rendered)
+                    message_id = await send_or_edit(
+                        self.bot, chat_id, rendered, disable_notification=silent
+                    )
                     self.state.track_message(env_id, chat_id, message_id)
                 except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                     logger.warning("failed to post event to chat %s", chat_id, exc_info=True)

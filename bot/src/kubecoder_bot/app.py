@@ -3,10 +3,11 @@
 The bot's only inbound HTTP surface is the surface-② callback sink (``POST /callbacks``);
 Telegram is reached *outbound* via PTB long-polling, driven from this lifespan. Health
 probes are unauthenticated. On startup, when a bot token is configured, the lifespan
-initialises the PTB Application, registers the command menu, reconciles from the controller
-(D024), and starts polling; on shutdown it stops the updater, the application, and the
-clients in order. A token-less boot skips all of that so tests and a no-token deploy start
-fully offline.
+initialises the PTB Application, sets the bot's profile description + short description
+(identity chrome), reconciles from the controller (D024), and starts polling; on shutdown it
+stops the updater, the application, and the clients in order. The native slash-command menu is
+deliberately not registered — the persistent reply-keyboard action bar is the entry surface. A
+token-less boot skips all of that so tests and a no-token deploy start fully offline.
 """
 
 from __future__ import annotations
@@ -18,14 +19,25 @@ from contextlib import asynccontextmanager
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 from pydantic import ValidationError
-from telegram import BotCommand
 
 from kubecoder_contracts import EventEnvelope
 
 from .context import BotContext, reconcile
-from .handlers import BOT_COMMANDS
 
 logger = logging.getLogger(__name__)
+
+# The bot's profile identity chrome, set at startup (BT-05). The description is the "What can
+# this bot do?" empty-chat blurb; the short description is the profile "About" line. Both are
+# cosmetic — a failure setting them is non-fatal.
+_BOT_DESCRIPTION = (
+    "KubeCoder runs a dedicated development environment in Kubernetes for each of your "
+    "projects. Use this bot to create new environments, open and manage the ones you have, "
+    "and check cluster capacity — straight from the action bar. Tap Create to start one, "
+    "Envs to see yours, or Capacity to check headroom."
+)
+_BOT_SHORT_DESCRIPTION = (
+    "Control surface for KubeCoder — your per-project dev environments running in Kubernetes."
+)
 
 
 def _valid_secret(authorization: str | None, expected: str | None) -> bool:
@@ -49,11 +61,10 @@ def create_app(context: BotContext) -> FastAPI:
         if application is not None:
             await application.initialize()
             try:
-                await application.bot.set_my_commands(
-                    [BotCommand(cmd, desc) for cmd, desc in BOT_COMMANDS]
-                )
+                await application.bot.set_my_description(_BOT_DESCRIPTION)
+                await application.bot.set_my_short_description(_BOT_SHORT_DESCRIPTION)
             except Exception:  # noqa: BLE001 — cosmetic; don't block startup on it
-                logger.warning("setMyCommands failed", exc_info=True)
+                logger.warning("setting bot description chrome failed", exc_info=True)
             if context.enable_polling:
                 await reconcile(context.controller)
                 await application.start()

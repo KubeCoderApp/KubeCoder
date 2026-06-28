@@ -44,23 +44,24 @@ from telegram.ext import (
 from kubecoder_contracts import ProblemType, ScoredRepoItem, SyncMode, TunnelState
 
 from . import render
+from .config import Settings
 from .controller_client import ControllerClient, ControllerError
 from .messaging import _NO_PREVIEW, send_or_edit
 from .state import BotState
 
 logger = logging.getLogger(__name__)
 
-# The native "/" command menu (the blue menu button); registered on startup.
-BOT_COMMANDS = [
-    ("create", "New environment"),
-    ("ls", "List environments"),
-    ("capacity", "Node capacity"),
-    ("help", "Show the menu"),
-    ("start", "Show the menu"),
-]
-
 # The one conversation state: in /create, awaiting a repo (typed name or a tap).
 AWAITING_REPO = 1
+
+# The persistent reply-keyboard action-bar labels (BT-01/BT-02). They are matched verbatim by
+# the label-routing handlers and excluded from the in-/create fuzzy-search filter so a tap is
+# never swallowed as a query. Kept in sync with render.action_keyboard().
+ACTION_CREATE = "Create"
+ACTION_ENVS = "Envs"
+ACTION_CAPACITY = "Capacity"
+_ACTION_LABELS_RE = f"^({ACTION_CREATE}|{ACTION_ENVS}|{ACTION_CAPACITY})$"
+_HUB_LABELS_RE = f"^({ACTION_ENVS}|{ACTION_CAPACITY})$"
 
 # bot_data keys for the shared services.
 _CONTROLLER = "controller"
@@ -77,6 +78,10 @@ def _controller(context: ContextTypes.DEFAULT_TYPE) -> ControllerClient:
 
 def _state(context: ContextTypes.DEFAULT_TYPE) -> BotState:
     return context.bot_data[_STATE]
+
+
+def _settings(context: ContextTypes.DEFAULT_TYPE) -> Settings:
+    return context.bot_data[_SETTINGS]
 
 
 # --- auth gate (group -1) ---------------------------------------------------------------
@@ -245,7 +250,14 @@ async def _do_create(
         return AWAITING_REPO
     _state(context).track_message(env.env_id, chat_id, message_id)
     await send_or_edit(
-        context.bot, chat_id, render.env_detail(env, header_word="Creating…"), message_id
+        context.bot,
+        chat_id,
+        render.env_detail(
+            env,
+            header_word="Creating…",
+            headlamp_logs_url=_settings(context).headlamp_logs_url,
+        ),
+        message_id,
     )
     context.chat_data.pop(_CANDIDATES, None)
     context.chat_data.pop(_QUERY, None)
@@ -275,6 +287,31 @@ async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def cmd_capacity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _show_capacity(context, update.effective_chat.id)
+
+
+# --- action-bar (reply-keyboard) routing (BT-02) ----------------------------------------
+
+
+async def action_hub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Route a top-level (idle) ``Envs`` / ``Capacity`` action-bar tap to its hub action — the
+    same view as ``/ls`` / ``/capacity``. ``Create`` is not routed here: it is a conversation
+    entry_point (``create_entry``) so a tap enters the ``/create`` flow."""
+    chat_id = update.effective_chat.id
+    if (update.message.text or "").strip() == ACTION_CAPACITY:
+        await _show_capacity(context, chat_id)
+    else:
+        await _show_env_list(context, chat_id)
+
+
+async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """An ``Envs`` / ``Capacity`` action-bar tap **mid-``/create``** (BT-02): abandon the
+    half-finished create (drop its candidate state) and run the hub action, then end the
+    conversation — no "are you sure". ``Create`` mid-create re-enters instead via the
+    entry_point + ``allow_reentry``."""
+    context.chat_data.pop(_CANDIDATES, None)
+    context.chat_data.pop(_QUERY, None)
+    await action_hub(update, context)
+    return ConversationHandler.END
 
 
 # --- env actions (callback buttons) -----------------------------------------------------
@@ -376,7 +413,12 @@ async def _show_env(
 ) -> None:
     env = await _controller(context).get_environment(env_id)
     _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+    await send_or_edit(
+        context.bot,
+        chat_id,
+        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        message_id,
+    )
 
 
 async def _lifecycle(
@@ -384,7 +426,12 @@ async def _lifecycle(
 ) -> None:
     env = await action(env_id)
     _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+    await send_or_edit(
+        context.bot,
+        chat_id,
+        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        message_id,
+    )
 
 
 async def _delete(
@@ -401,7 +448,12 @@ async def _delete(
         await send_or_edit(context.bot, chat_id, rendered, message_id)
         return
     _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+    await send_or_edit(
+        context.bot,
+        chat_id,
+        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        message_id,
+    )
 
 
 # --- code-tunnel ------------------------------------------------------------------------
@@ -419,7 +471,12 @@ async def _tunnel(
     status = await controller.start_tunnel(env_id)
     env = await controller.get_environment(env_id)
     _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+    await send_or_edit(
+        context.bot,
+        chat_id,
+        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        message_id,
+    )
     if status.state == TunnelState.login_required:
         await send_or_edit(context.bot, chat_id, render.tunnel_login_message(status))
 
@@ -502,7 +559,12 @@ async def _sync_restart(
     result = await controller.sync_environment(env_id, SyncMode.full_sync)
     env = await controller.get_environment(env_id)
     _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(context.bot, chat_id, render.env_detail(env), message_id)
+    await send_or_edit(
+        context.bot,
+        chat_id,
+        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        message_id,
+    )
     await send_or_edit(context.bot, chat_id, render.sync_outcomes_report(env_id, result))
 
 
@@ -543,10 +605,19 @@ def register_handlers(application) -> None:
             entry_points=[
                 CommandHandler("create", create_entry),
                 CallbackQueryHandler(create_entry, pattern="^m:create$"),
+                # The action-bar Create tap is an entry_point so it enters /create from idle and,
+                # under allow_reentry, re-enters it mid-create (BT-02).
+                MessageHandler(filters.Regex(f"^{ACTION_CREATE}$"), create_entry),
             ],
             states={
                 AWAITING_REPO: [
-                    MessageHandler(filters.TEXT & ~filters.COMMAND, search_repos),
+                    # The action-bar labels arrive as ordinary text; exclude them from the fuzzy
+                    # search so a tap is never swallowed as a query (Envs/Capacity hit the
+                    # fallback, Create re-enters via the entry_point).
+                    MessageHandler(
+                        filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
+                        search_repos,
+                    ),
                     CallbackQueryHandler(confirm_create, pattern="^rok:"),
                     CallbackQueryHandler(confirm_back, pattern="^rbk$"),
                     CallbackQueryHandler(pick_repo, pattern="^r:"),
@@ -555,6 +626,8 @@ def register_handlers(application) -> None:
             fallbacks=[
                 CommandHandler(["start", "help"], create_cancel),
                 CallbackQueryHandler(create_cancel, pattern="^m:help$"),
+                # Envs/Capacity mid-create abandon the create and run the hub action (BT-02).
+                MessageHandler(filters.Regex(_HUB_LABELS_RE), action_hub_abandon),
             ],
             allow_reentry=True,
             per_message=False,
@@ -564,6 +637,10 @@ def register_handlers(application) -> None:
     application.add_handler(CommandHandler(["start", "help"], show_intro))
     application.add_handler(CommandHandler("ls", cmd_ls))
     application.add_handler(CommandHandler("capacity", cmd_capacity))
+    # The idle action-bar hub taps (Envs/Capacity) — registered before the idle-text catch-all so
+    # the labels route to their hub action rather than re-dumping the intro. Create from idle is
+    # handled by the conversation entry_point above.
+    application.add_handler(MessageHandler(filters.Regex(_HUB_LABELS_RE), action_hub))
     application.add_handler(CallbackQueryHandler(on_callback))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, idle_text))
     # Any unmatched command (incl. a bare "/") re-shows the intro (R1) — the specific
