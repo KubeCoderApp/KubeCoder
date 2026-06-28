@@ -21,6 +21,8 @@ doc. Read the entry for the area you're working in.
 
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes, no
   backwards-compat, no API versioning, no tombstones; deployed as one set.
+- [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars use a
+  single `KUBECODER_` prefix; required upstream names (`GH_TOKEN`, `TZ`, `HOME`, …) are exempt.
 - [conventions/no-database.md](conventions/no-database.md) — no database: env state lives in k8s
   objects labelled `env-id`; the controller reconciles from the cluster, the bot from the controller.
 - [conventions/secrets.md](conventions/secrets.md) — secrets are ESO-backed and projected as named

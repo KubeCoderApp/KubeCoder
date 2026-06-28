@@ -18,6 +18,16 @@ doesn't double-count; a `reset` applies the gate because it ends in a running po
 not count, so this gates the genuine new slot, not a backdoor). A node with no configured cap admits
 with a warning.
 
+## The scheduler must agree: requests are zeroed
+
+The count cap only bounds admission; the **kube-scheduler** independently fits pods by summed
+resource **requests**. If composed pods carried memory requests, the scheduler would fill the node on
+requests first and reject envs well under the count cap (srvk8s4 hit `FailedScheduling: Insufficient
+memory` at 96% requests with only 3 envs, 2026-06-27). So KubeCoder pods declare memory **limits**
+only, and a namespace `LimitRange` (`defaultRequest.memory: "0"`) forces every omitted request to 0
+rather than to the limit (D124) — see [pod-composition.md](../kubernetes/pod-composition.md). With
+requests at 0, scheduling is bounded only by the count cap, end-to-end; limits stay to cap usage.
+
 ## /capacity is informational
 
 `GET /capacity` still reports the node's allocatable memory, the running total, and the per-env memory

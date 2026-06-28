@@ -30,6 +30,29 @@ Always`), the manifest **tool sidecars** (D078 — both inline tools and selecte
 see below), a **home-seed** init, and the **worker-app** init that copies the single static worker
 binary into a shared `emptyDir` and stages a `cexec` symlink beside it.
 
+## Pod-level hygiene: service links off, requests policy-zeroed
+
+The env Pod sets `enableServiceLinks: false` (D105) so the kubelet does **not** auto-inject
+Docker-link-style env vars (`<SVCNAME>_SERVICE_HOST`, `<SVCNAME>_PORT`, `<SVCNAME>_PORT_8080_TCP*`)
+for in-namespace Services. Nothing in KubeCoder reads those — the parts talk over REST via DNS — so
+they are pure clutter that also collides visually with the real `KUBECODER_*` config. The flag is
+**pod-level**, so the one setting covers the dev container and every service/tool sidecar. The same
+flag is set on the chart-deployed controller and bot pods (in the chart templates), so it holds for
+every KubeCoder pod.
+
+Per-node capacity is governed **solely** by the environment **count** cap
+([admission.md](../lifecycle/admission.md), D023/D066), so composed pods must not let memory
+**requests** gate scheduling. The composer (and the chart) therefore declare memory **limits** only and
+no requests; a namespace `LimitRange` (`type: Container`, `defaultRequest.memory: "0"`) forces every
+container that omits a request to a 0 request, instead of the Kubernetes default of mirroring the limit
+into the request (D124). Limits are retained, so per-container usage stays capped; only the
+scheduler-facing request is zeroed. The `LimitRange` lives in the chart and is namespace-wide, so it
+also zeroes the controller/bot pods' default requests — deliberate under the count-cap-only intent. A
+consequence the restart fingerprint must respect: the running pod then carries `requests.memory: 0`
+while a freshly composed candidate omits requests, so the tool-sidecar fingerprint compares **limits
+only** and never defaults a request from a limit — otherwise the zeroed running requests would churn a
+perpetual false restart-needed delta.
+
 ## The shared home and its overlays
 
 The env home is the single shared ZFS home mounted at `/home/<user>` on every env pod
