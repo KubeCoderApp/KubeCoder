@@ -222,7 +222,7 @@ class SyncService:
         for path, url, ref in targets:
             if self._git.sync_repo(url, work_root / path, ref):
                 results.append(
-                    RepoSyncResult(path=path, outcome=RepoSyncOutcome.cloned, reason=None)
+                    RepoSyncResult(path=path, outcome=RepoSyncOutcome.cloned)
                 )
         # A sync-cloned extra is root-owned (the controller runs as root); hand the work tree
         # to the env uid so the pod can write it, the same way `_bring_up` does. Gate on a

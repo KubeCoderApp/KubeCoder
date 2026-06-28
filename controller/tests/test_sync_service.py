@@ -325,7 +325,6 @@ def test_absent_extra_repo_is_cloned(
 
     assert [r.path for r in result.repos] == ["Lib"]  # only the cloned extra is reported
     assert result.repos[0].outcome == RepoSyncOutcome.cloned
-    assert result.repos[0].reason is None
     # the sync-cloned extra is handed to the env uid (the work tree is chowned), as bring-up does
     assert chowned == [ENV_ID]
 
