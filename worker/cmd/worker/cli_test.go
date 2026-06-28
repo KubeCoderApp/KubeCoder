@@ -469,8 +469,8 @@ func TestIsCexecSymlink(t *testing.T) {
 		want  bool
 	}{
 		{"cexec", true},
-		{"/opt/kubecoder-worker/cexec", true},
-		{"/opt/kubecoder-worker/worker", false},
+		{"/opt/kubecoder/bin/cexec", true},
+		{"/opt/kubecoder/bin/worker", false},
 		{"worker", false},
 	}
 	for _, c := range cases {
@@ -489,7 +489,7 @@ func TestSymlinkShortCircuitArgOffset(t *testing.T) {
 		want []string
 	}{
 		{"full form", []string{"cexec", "toolbox", "echo", "hi"}, []string{"toolbox", "echo", "hi"}},
-		{"full path", []string{"/opt/kubecoder-worker/cexec", "esp-idf", "build"}, []string{"esp-idf", "build"}},
+		{"full path", []string{"/opt/kubecoder/bin/cexec", "esp-idf", "build"}, []string{"esp-idf", "build"}},
 		{"bare symlink", []string{"cexec"}, []string{}},
 	}
 	for _, c := range cases {

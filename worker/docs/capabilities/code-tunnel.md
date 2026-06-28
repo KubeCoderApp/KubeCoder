@@ -8,8 +8,8 @@ model, though autoStart is a manifest flag and an inactive tunnel can be started
 ## Spawn, parse, state
 
 `Start` is the single funnel (reached by both the autoStart setup step and the API). It seeds auth,
-materialises the extension vsix, spawns `code tunnel`, and watches the merged stdout for ~4s for an
-immediate outcome. State is driven by parsing the CLI's output lines:
+resolves the image-shipped extension vsix, spawns `code tunnel`, and watches the merged stdout for
+~4s for an immediate outcome. State is driven by parsing the CLI's output lines:
 
 - the v1.125.1 banner `➜ Tunnel: <name>` means **active** — the worker then builds its own deep-link
   URL (below) and never scrapes the web `vscode.dev` URL;
@@ -49,8 +49,10 @@ still find the redirect in place.
 
 ## Extension install gating
 
-`Start` materialises the embedded session-restore vsix (see [../vscode-extension.md](../vscode-extension.md))
-and appends `--install-extension <path>` to the `code tunnel` argv **only when the vsix was actually
-written** this call — never on a compile-time presence check — so the flag can't point at a missing
-file. `fsutil.CopyFile` (used for the auth seed/writeback) copies contents + the exec bit but no
-directory metadata, since the shared-store root is foreign-owned.
+`Start` resolves the image-shipped session-restore vsix relative to the worker executable (the
+sibling `../share/extension.vsix`; see [../vscode-extension.md](../vscode-extension.md)) and appends
+`--install-extension <path>` to the `code tunnel` argv **only when that read-only file exists** —
+never on a compile-time presence check — so the flag can't point at a missing file. There is no
+runtime write; a dev build with no vsix omits the flag (a loud `slog.Warn`). `fsutil.CopyFile` (used
+for the auth seed/writeback) copies contents + the exec bit but no directory metadata, since the
+shared-store root is foreign-owned.

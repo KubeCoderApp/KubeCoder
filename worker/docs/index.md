@@ -19,8 +19,8 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [status-file.md](status-file.md) — the per-env status file the controller reads (never a callback).
 - [cexec.md](cexec.md) — exec into a sibling tool container via the k8s API; the grammar, cwd mirror,
   and the curated env allowlist (the security boundary).
-- [vscode-extension.md](vscode-extension.md) — embedding, materialising, and `--install-extension`-ing
-  the session-restore extension that reopens session panels.
+- [vscode-extension.md](vscode-extension.md) — shipping the session-restore extension as an image
+  file, resolving it relative to the executable, and `--install-extension`-ing it to reopen session panels.
 
 ## HTTP surfaces (`api/`)
 

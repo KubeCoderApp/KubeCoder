@@ -72,10 +72,14 @@ grammar remains the sole parser (see [cexec.md](cexec.md)).
 
 ## Packaging
 
-The worker ships as a **single static Go binary** (`CGO_ENABLED=0`, D068) — there is no `/opt/kc`
-bundle or interpreter to distribute. The controller copies it into the env pod's shared volume at
-`/opt/kubecoder-worker/worker`; the image ENTRYPOINT invokes `serve` explicitly. The embedded VS
-Code extension materialises beside the binary at `/opt/kubecoder-worker/extension.vsix` (see
+The worker ships as a **single static Go binary** (`CGO_ENABLED=0`, D068) inside a self-contained
+`scratch` image laid out `bin/worker` + `bin/cexec` (a baked relative symlink) +
+`share/extension.vsix` — there is no `/opt/kc` bundle or interpreter to distribute. The image is
+mounted into the env pod as a read-only ImageVolume at `/opt/kubecoder` (D121, never run as a
+container, so no ENTRYPOINT); the controller launches `/opt/kubecoder/bin/worker` from the
+kube-coder-dev main container with `/opt/kubecoder/bin` on PATH. The session-restore extension
+ships as the image file `share/extension.vsix`, which the worker locates relative to its own
+executable (the sibling `../share/extension.vsix`) and installs read-only — no runtime write (see
 [vscode-extension.md](vscode-extension.md)). The dev container *image* it runs inside is built
 separately (in the DockerImages repo); the worker only relies on `git`, `tmux`, `jq`, and the VS
 Code `code` CLI being present.

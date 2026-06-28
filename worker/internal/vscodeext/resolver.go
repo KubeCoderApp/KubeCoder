@@ -1,0 +1,38 @@
+// Package vscodeext resolves the packaged VS Code session-restore extension (slice 034) that the
+// worker installs into the per-pod VS Code server via `code tunnel --install-extension`. The `.vsix`
+// is shipped as a plain file in the worker's read-only ImageVolume (D121): the image is laid out
+// `bin/worker` + `share/extension.vsix`, mounted at /opt/kubecoder, so the running daemon (started
+// from bin/worker) finds the extension as the sibling ../share/extension.vsix of its own executable —
+// nothing hardcodes the mount path.
+//
+// VsixPath computes that sibling from os.Executable() (behind an overridable seam) and reports whether
+// the file is actually present. The caller gates the install argv on that presence: a real image
+// carries the vsix; a dev `go build` does not, so present is false and the install flag is omitted.
+// There is no runtime write — the vsix is read directly from the read-only image.
+package vscodeext
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// executable is the os.Executable seam (overridable in tests) used to locate the worker binary, off
+// which the sibling ../share/extension.vsix is resolved. It is the only seam in this package.
+var executable = os.Executable
+
+// VsixPath resolves the packaged extension vsix as the ../share/extension.vsix sibling of the worker
+// executable and reports whether it is present as a regular file. The path is computed via
+// filepath.Join (so the `..` is cleaned/canonical) from filepath.Dir(executable()). On an
+// os.Executable() error it returns ("", false) — skip, never crash. present is true only when the
+// computed path exists as a regular (non-directory) file; otherwise the caller omits the
+// --install-extension flag.
+func VsixPath() (path string, present bool) {
+	exe, err := executable()
+	if err != nil {
+		return "", false
+	}
+	path = filepath.Join(filepath.Dir(exe), "..", "share", "extension.vsix")
+	info, err := os.Stat(path)
+	present = err == nil && info.Mode().IsRegular()
+	return path, present
+}

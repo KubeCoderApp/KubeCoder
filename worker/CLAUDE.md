@@ -7,8 +7,9 @@ launches/resumes Claude in tmux, and runs the VS Code code-tunnel on request. It
 consumer of the controller, never the leader — there is **no** worker→controller surface;
 all env config arrives declaratively via a mounted `env.json` plus pod env vars.
 
-It is a **native static Go binary** (`CGO_ENABLED=0`), shipped as a single-binary image and
-copied into the env pod's shared volume at `/opt/kubecoder-worker/worker`.
+It is a **native static Go binary** (`CGO_ENABLED=0`), shipped in a self-contained `scratch`
+image mounted into the env pod as a read-only ImageVolume at `/opt/kubecoder`; the controller
+launches `/opt/kubecoder/bin/worker` (D121).
 
 ## Sandbox environment
 
@@ -65,15 +66,19 @@ times over.
   state machine runs under `-race`.
 - See `docs/testing.md` for fixtures, patterns, and infrastructure.
 
-## Packaging the VS Code session-restore extension (slice 034)
+## Packaging the VS Code session-restore extension (slice 034 / D121)
 
-The worker Go-embeds the packaged VS Code session-restore extension and installs it into the
-per-pod VS Code server via `code tunnel --install-extension`. The `.vsix` is a **build-time
-artifact**, produced by `scripts/package-extension.sh` and dropped at the **embed path**
-`internal/vscodeext/embed/extension.vsix` (gitignored; a committed `embed/.gitkeep` sentinel keeps
-the `//go:embed` directive matching on a fresh checkout). **This script is the single source CI
-invokes**, and it **must run before `go build` / `go test`** so a real vsix is embedded — a
-sentinel-only build still compiles but omits the extension (a loud `slog.Warn`).
+The worker ships the packaged VS Code session-restore extension as a plain image file at
+`share/extension.vsix` (NOT Go-embedded) and installs it into the per-pod VS Code server via
+`code tunnel --install-extension`. At runtime the worker locates it relative to its own executable
+— the binary is at `bin/worker`, so the vsix is the sibling `../share/extension.vsix` — and gates
+the install flag on that file existing (present → install; absent → omit). The `.vsix` is a
+**build-time artifact**, produced by `scripts/package-extension.sh` and staged at the gitignored
+`build/extension.vsix`, which the scratch `Dockerfile` `COPY`s into the image at
+`share/extension.vsix`. **This script is the single source CI invokes**, and it **must run before
+the image build** (a build with no prior packaging run hard-fails at the `COPY`). A dev `go build`
+/ `go test` needs no vsix — the resolver simply reports it absent and the tunnel omits the flag (a
+loud `slog.Warn`).
 
 ```bash
 # From worker/ (the script resolves paths from its own location, so any cwd works):
@@ -83,7 +88,7 @@ scripts/package-extension.sh 0.0.${BUILD_NUMBER}   # CI → packages at the buil
 
 No arg packages the committed `0.0.1` and leaves `package.json` clean; CI passes
 `0.0.${BUILD_NUMBER}` (the version-only `--no-update-package-json` / `--no-git-tag-version` flags
-are applied only on that branch). The generated `extension.vsix` is gitignored and must never be
+are applied only on that branch). The staged `build/extension.vsix` is gitignored and must never be
 committed.
 
 ## Code quality

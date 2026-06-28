@@ -56,20 +56,20 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             sh 'git diff --cached --exit-code -- worker/internal/contracts'
         }
 
-        // Package the VS Code session-restore extension (slice 034, BLD-01) into the worker's
-        // Go-embedded asset BEFORE both the Go build/test stage and the kaniko worker-image build —
-        // both compile the `//go:embed all:embed` directive, which the committed .gitkeep sentinel
-        // satisfies on its own (so the module always builds) but WITHOUT the real extension; the
-        // worker then warns and omits --install-extension. worker/scripts/package-extension.sh is the
-        // single source (the same command run locally); CI stamps the version from the build number
-        // so every image carries a distinct, upgrade-triggering VSIX, while a fixed version per image
-        // keeps repeat installs a no-op (WK-06). The vsix is gitignored but rides into the kaniko
-        // context (working tree, not git archive; not excluded by .dockerignore). Hard-fail if no
-        // non-empty vsix is produced, so a sentinel-only image never ships.
+        // Package the VS Code session-restore extension (slice 034 / D121, BLD-01) BEFORE the kaniko
+        // worker-image build — the scratch worker Dockerfile COPYs worker/build/extension.vsix into
+        // the image at share/extension.vsix (it is shipped as a plain image file, NOT Go-embedded; the
+        // worker locates it at runtime relative to its own executable and gates --install-extension on
+        // its existence). worker/scripts/package-extension.sh is the single source (the same command
+        // run locally); CI stamps the version from the build number so every image carries a distinct,
+        // upgrade-triggering VSIX, while a fixed version per image keeps repeat installs a no-op
+        // (WK-06). The staged vsix is gitignored but rides into the kaniko context (working tree, not
+        // git archive; not excluded by .dockerignore). Hard-fail if no non-empty vsix is produced, so
+        // the image COPY never ships an empty extension.
         stage('Package vscode-extension') {
             container('node') {
                 sh "worker/scripts/package-extension.sh 0.0.${currentBuild.number}"
-                sh 'test -s worker/internal/vscodeext/embed/extension.vsix'
+                sh 'test -s worker/build/extension.vsix'
             }
         }
 

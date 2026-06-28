@@ -1,16 +1,26 @@
-# The worker-app image (D036). The worker is NOT baked into kube-coder-dev; it ships as
-# this small image and is mapped into the env pod at runtime: an init container copies the
-# binary into a shared emptyDir, and the kube-coder-dev main container runs it from there.
+# The worker image (D121). The worker is NOT baked into kube-coder-dev; it ships as this small,
+# self-contained `scratch` image and is distributed to the env pod as a read-only Kubernetes
+# ImageVolume mounted at /opt/kubecoder. The image is never run as a container — the controller
+# mounts it and launches /opt/kubecoder/bin/worker from the kube-coder-dev main container, with
+# /opt/kubecoder/bin on PATH.
 #
-# The worker is a single static Go binary (CGO_ENABLED=0), so the image carries exactly one
-# executable staged at /opt/kubecoder-worker/worker — no managed Python, no venv, no /opt/kc
-# bundle. The shared volume mounts at /opt/kubecoder-worker; the main container execs
-# /opt/kubecoder-worker/worker.
+# Image layout (at the root, landing under /opt/kubecoder when mounted):
+#   bin/worker            — the single static Go binary (CGO_ENABLED=0).
+#   bin/cexec             — a RELATIVE symlink → worker, baked in at build time (basename dispatch
+#                           routes it to cexec mode; the controller no longer creates it at runtime).
+#   share/extension.vsix  — the packaged VS Code session-restore extension. The worker locates it
+#                           relative to its own executable (the sibling ../share/extension.vsix) and
+#                           installs it read-only via `code tunnel --install-extension` — no Go-embed,
+#                           no runtime write.
 #
-# Build context is the workspace ROOT (kaniko builds with context "."), so COPY paths are
-# relative to the repo root and the Go module lives under worker/.
+# Because it is mounted, never executed, it needs no OS userland, no ENTRYPOINT, and no EXPOSE.
+#
+# Build context is the workspace ROOT (kaniko builds with context "."), so COPY paths are relative
+# to the repo root and the Go module lives under worker/. The packaged vsix is staged at
+# worker/build/extension.vsix by scripts/package-extension.sh before the build (CI asserts it is
+# non-empty); a build with no prior packaging run hard-fails at the COPY below.
 
-# ---- build: the static worker binary --------------------------------------------------
+# ---- build: the static worker binary + the scratch image layout -----------------------
 FROM golang:1.24-bookworm AS build
 
 WORKDIR /src/worker
@@ -21,12 +31,17 @@ RUN go mod download
 COPY worker/ ./
 
 RUN CGO_ENABLED=0 GOOS=linux GOFLAGS="-trimpath" \
-    go build -ldflags="-s -w" -o /out/worker ./cmd/worker
+    go build -ldflags="-s -w" -o /out/bin/worker ./cmd/worker
 
-# ---- ship: holds the binary; copied out by an init container ---------------------------
-FROM registry:5000/debian
+# Bake the relative cexec symlink into the staged bin/ dir. The target is the bare relative name
+# `worker` (not an absolute path), so the link is mount-path-agnostic and a tree COPY into the
+# scratch stage preserves it (mirroring kube-coder-dev-local-home/Dockerfile).
+RUN cd /out/bin && ln -s worker cexec
 
-COPY --from=build /out/worker /opt/kubecoder-worker/worker
+# ---- ship: a self-contained scratch ImageVolume ---------------------------------------
+FROM scratch
 
-EXPOSE 44555
-ENTRYPOINT ["/opt/kubecoder-worker/worker", "serve"]
+# A tree COPY of the staged bin/ preserves the relative cexec symlink.
+COPY --from=build /out/bin /bin
+# The packaged extension rides from the kaniko build context (repo root) into the image.
+COPY worker/build/extension.vsix /share/extension.vsix

@@ -83,13 +83,14 @@ type CodeTunnel struct {
 	status contracts.TunnelStatus
 	proc   tunnelProc
 
-	// vsixReady is true only when the embedded extension vsix was ACTUALLY written to
-	// vscodeext.VsixPath by the current Start() (the materialise WRITE result, not the
-	// compile-time embed presence), so osSpawn never hands `code tunnel` an --install-extension
-	// path for a file that does not exist. It is written by Start() right before t.spawn and read
-	// by osSpawn synchronously on the SAME goroutine within that same Start() call, so it needs no
+	// vsixPath/vsixPresent are the resolved image-shipped extension vsix (../share/extension.vsix,
+	// sibling of the worker executable) and whether that read-only file actually exists. They are
+	// resolved by the current Start() so osSpawn never hands `code tunnel` an --install-extension
+	// path for a file that does not exist. They are written by Start() right before t.spawn and read
+	// by osSpawn synchronously on the SAME goroutine within that same Start() call, so they need no
 	// mutex — do NOT add one.
-	vsixReady bool
+	vsixPath    string
+	vsixPresent bool
 
 	// seams (overridable in tests)
 	spawn    spawner
@@ -215,36 +216,10 @@ func (t *CodeTunnel) RetainServer() error {
 	return nil
 }
 
-// materialize is the vsix write seam (tests override it to force a write failure and assert the
-// argv then OMITS --install-extension). Production wires vscodeext.Materialize.
-var materialize = vscodeext.Materialize
-
-// materializeExtension writes the embedded session-restore vsix to its on-disk path so the
-// `--install-extension` argv (built by tunnelArgs from the same vscodeext.VsixPath) finds it. It
-// runs inside Start() — the single funnel both tunnel-spawn entry points reach (the autoStart
-// setup step and the API path) — before t.spawn, so every path that builds the install argv has
-// just written the same file. Idempotent across Start() re-entries: the re-entry guard
-// short-circuits a live tunnel, and a dead-and-restart simply rewrites identical bytes.
-//
-// It returns ok=true ONLY when the vsix was actually WRITTEN to disk this call — that result, not
-// the compile-time embed presence, gates the argv (Start stores it in t.vsixReady). When no real
-// vsix is embedded it logs a loud warning; a genuine write failure is logged and swallowed so the
-// tunnel still starts (degraded: no extension). Both non-write cases return false so osSpawn omits
-// the flag rather than pointing --install-extension at a file that was never written.
-func (t *CodeTunnel) materializeExtension() bool {
-	ok, err := materialize()
-	switch {
-	case err != nil:
-		slog.Error("failed to materialize extension vsix", "error", err, "path", vscodeext.VsixPath)
-		return false
-	case !ok:
-		slog.Warn("no extension vsix embedded; skipping --install-extension — run scripts/package-extension.sh")
-		return false
-	default:
-		slog.Info("materialized extension vsix", "path", vscodeext.VsixPath)
-		return true
-	}
-}
+// resolveVsix is the vsix resolver seam (tests override it to force the present/absent branch and
+// assert the argv then includes/OMITS --install-extension). Production wires vscodeext.VsixPath,
+// which locates the image-shipped vsix relative to the worker executable and reports its presence.
+var resolveVsix = vscodeext.VsixPath
 
 // -- process management --
 
@@ -287,9 +262,15 @@ func (t *CodeTunnel) Start() contracts.TunnelStatus {
 	}
 
 	t.seedFromShared()
-	// Capture the WRITE result and gate the argv on it (read synchronously by osSpawn on this same
-	// goroutine within this Start() call — no mutex; see the vsixReady field comment).
-	t.vsixReady = t.materializeExtension()
+	// Resolve the image-shipped extension vsix and gate the argv on its presence (read synchronously
+	// by osSpawn on this same goroutine within this Start() call — no mutex; see the vsixPath/
+	// vsixPresent field comment). No runtime write — the vsix rides read-only in the image.
+	t.vsixPath, t.vsixPresent = resolveVsix()
+	if t.vsixPresent {
+		slog.Info("found extension vsix", "path", t.vsixPath)
+	} else {
+		slog.Warn("no extension vsix found; skipping --install-extension — run scripts/package-extension.sh")
+	}
 	name := t.TunnelName()
 	slog.Info("starting tunnel", "name", name)
 	proc, err := t.spawn(name, t.tunnelEnv())
@@ -440,23 +421,23 @@ func (p *osProc) Wait(timeout time.Duration) bool {
 	}
 }
 
-// tunnelArgs builds the `code tunnel` argv. It appends `--install-extension <vsixPath>` IFF ok
-// (a real vsix was materialised to vsixPath); when ok is false it omits the flag so `code tunnel`
-// is never handed a missing/empty path. Pure so the install-flag behaviour is unit-tested
-// directly — the spawner seam's func(name, env) signature never receives the argv, so this is the
-// only place the LOCKED `--install-extension` assertion is testable.
-func tunnelArgs(name, vsixPath string, ok bool) []string {
+// tunnelArgs builds the `code tunnel` argv. It appends `--install-extension <vsixPath>` IFF present
+// (the resolved image-shipped vsix file exists at vsixPath); when present is false it omits the flag
+// so `code tunnel` is never handed a missing/empty path. Pure so the install-flag behaviour is
+// unit-tested directly — the spawner seam's func(name, env) signature never receives the argv, so
+// this is the only place the LOCKED `--install-extension` assertion is testable.
+func tunnelArgs(name, vsixPath string, present bool) []string {
 	args := []string{"tunnel", "--name", name, "--accept-server-license-terms"}
-	if ok {
+	if present {
 		args = append(args, "--install-extension", vsixPath)
 	}
 	return args
 }
 
 func (t *CodeTunnel) osSpawn(name string, env []string) (tunnelProc, error) {
-	// Gate --install-extension on the actual materialise WRITE (t.vsixReady), not the compile-time
-	// embed presence, so the flag never points at a path the write failed to produce.
-	cmd := exec.Command("code", tunnelArgs(name, vscodeext.VsixPath, t.vsixReady)...)
+	// Gate --install-extension on the resolved file's existence (t.vsixPresent), so the flag never
+	// points at a path the read-only image does not actually carry.
+	cmd := exec.Command("code", tunnelArgs(name, t.vsixPath, t.vsixPresent)...)
 	cmd.Env = env
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
