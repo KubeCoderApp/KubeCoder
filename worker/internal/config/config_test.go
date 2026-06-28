@@ -30,11 +30,13 @@ func writeEnvJSON(t *testing.T, body string) string {
 func TestLoadsContractAndPodEnv(t *testing.T) {
 	path := writeEnvJSON(t, envJSON)
 	cfg, err := Load(map[string]string{
-		"KUBECODER_ENV_JSON":      path,
-		"KUBECODER_CONTROL_TOKEN": "tok",
-		"KUBECODER_CONTROL_PORT":  "9100", // pod env wins over the contract default
-		"HOME":                    "/zfs/env/claude",
-		"GH_TOKEN":                "ghp_x",
+		"KUBECODER_ENV_JSON":       path,
+		"KUBECODER_CONTROL_TOKEN":  "tok",
+		"KUBECODER_CONTROL_PORT":   "9100", // pod env wins over the contract default
+		"HOME":                     "/zfs/env/claude",
+		"GH_TOKEN":                 "ghp_x",
+		"KUBECODER_ENV_TOKEN":      "pvginkel-designassistant-a3efb1.secret",
+		"KUBECODER_CONTROLLER_URL": "http://kubecoder-controller.kubecoder-prd.svc:8080",
 	})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -44,6 +46,13 @@ func TestLoadsContractAndPodEnv(t *testing.T) {
 	}
 	if cfg.ControlToken != "tok" {
 		t.Errorf("control token = %q", cfg.ControlToken)
+	}
+	// TS-04-01: the two self-action pod-env fields are populated from the injected environ.
+	if cfg.SelfActionToken != "pvginkel-designassistant-a3efb1.secret" {
+		t.Errorf("self-action token = %q", cfg.SelfActionToken)
+	}
+	if cfg.ControllerURL != "http://kubecoder-controller.kubecoder-prd.svc:8080" {
+		t.Errorf("controller url = %q", cfg.ControllerURL)
 	}
 	if cfg.ControlPort != 9100 {
 		t.Errorf("control port = %d, want 9100 (env var wins)", cfg.ControlPort)
@@ -73,6 +82,13 @@ func TestPortFallsBackToContract(t *testing.T) {
 	}
 	if cfg.ControlToken != "" {
 		t.Errorf("control token = %q, want empty", cfg.ControlToken)
+	}
+	// TS-04-02: the two self-action fields default to empty when their env vars are unset.
+	if cfg.SelfActionToken != "" {
+		t.Errorf("self-action token = %q, want empty (unset default)", cfg.SelfActionToken)
+	}
+	if cfg.ControllerURL != "" {
+		t.Errorf("controller url = %q, want empty (unset default)", cfg.ControllerURL)
 	}
 }
 

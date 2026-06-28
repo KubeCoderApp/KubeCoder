@@ -44,6 +44,14 @@ type Config struct {
 	Home         string
 	WorkRoot     string
 	GhToken      string
+	// SelfActionToken is the per-env self-action bearer the in-pod `env sync` CLI presents to
+	// surface ① (KUBECODER_ENV_TOKEN). It is DISTINCT from ControlToken and is never used by the
+	// worker server; empty string means "unset" (a broken/old-worker pod — the CLI maps that to a
+	// fatal precondition).
+	SelfActionToken string
+	// ControllerURL is the controller's in-cluster base URL (KUBECODER_CONTROLLER_URL) the in-pod
+	// `env sync` CLI dials. Empty string means "unset" (same precondition).
+	ControllerURL string
 	// VscodeDataDir is the per-pod writable CLI data dir; empty when unset (D042/D061).
 	VscodeDataDir string
 	// StatusFile is the per-env status file the controller reads for archival reconcile (D034).
@@ -150,14 +158,16 @@ func Load(environ map[string]string) (*Config, error) {
 	}
 
 	return &Config{
-		Env:           env,
-		ControlToken:  environ["KUBECODER_CONTROL_TOKEN"],
-		ControlPort:   controlPort,
-		Home:          home,
-		WorkRoot:      workRoot,
-		GhToken:       environ["GH_TOKEN"],
-		VscodeDataDir: environ["VSCODE_CLI_DATA_DIR"],
-		StatusFile:    statusFile,
+		Env:             env,
+		ControlToken:    environ["KUBECODER_CONTROL_TOKEN"],
+		ControlPort:     controlPort,
+		Home:            home,
+		WorkRoot:        workRoot,
+		GhToken:         environ["GH_TOKEN"],
+		SelfActionToken: environ["KUBECODER_ENV_TOKEN"],
+		ControllerURL:   environ["KUBECODER_CONTROLLER_URL"],
+		VscodeDataDir:   environ["VSCODE_CLI_DATA_DIR"],
+		StatusFile:      statusFile,
 	}, nil
 }
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // runCLI drives a freshly-built root command with the given args, capturing stdout/stderr and the
@@ -95,11 +96,16 @@ func TestSessionSubcommands(t *testing.T) {
 	}
 }
 
-// TS-01-03: env is a memberless category with a non-empty one-line summary, visible in root help.
-func TestEnvCategoryMemberless(t *testing.T) {
+// TS-03-04 (was the memberless TS-01-03): env is now a non-memberless category that lists `sync` as
+// a member, still with a non-empty one-line summary, visible in root help.
+func TestEnvCategoryHasSyncMember(t *testing.T) {
 	env := findCmd(t, newRootCmd(), "env")
-	if len(env.Commands()) != 0 {
-		t.Errorf("env subcommands = %v, want ZERO (memberless category parent)", names(env.Commands()))
+	got := map[string]bool{}
+	for _, c := range env.Commands() {
+		got[c.Name()] = true
+	}
+	if !got["sync"] {
+		t.Errorf("env subcommands = %v, want to include `sync`", names(env.Commands()))
 	}
 	if strings.TrimSpace(env.Short) == "" {
 		t.Error("env category must have a non-empty one-line summary")
@@ -203,14 +209,19 @@ func TestBadFlagExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-02-06: bare env prints its memberless help, exit 0.
-func TestBareEnvPrintsHelp(t *testing.T) {
-	code, stdout, _ := runCLI(t, []string{"env"})
-	if code != 0 {
-		t.Fatalf("bare env exit = %d, want 0", code)
-	}
-	if !strings.Contains(stdout, "env") {
-		t.Errorf("bare env did not print help; got:\n%s", stdout)
+// TS-03-05 / TS-03-06 (was TS-02-06): with `sync` present but env still a plain parent (no
+// RunE/Args), bare `worker env` AND `worker env bogus` both render the env help (listing `sync`) to
+// stdout and exit 0 — the REAL cobra v1.9.1 behaviour for a plain parent with subcommands but no
+// RunE/Args; neither exits 2.
+func TestEnvPlainParentRendersHelp(t *testing.T) {
+	for _, args := range [][]string{{"env"}, {"env", "bogus"}} {
+		code, stdout, _ := runCLI(t, args)
+		if code != 0 {
+			t.Fatalf("%v exit = %d, want 0 (plain parent renders help, never exit 2)", args, code)
+		}
+		if !strings.Contains(stdout, "sync") {
+			t.Errorf("%v did not render the env help listing `sync`; got:\n%s", args, stdout)
+		}
 	}
 }
 
@@ -272,7 +283,69 @@ func TestBareSessionReconnects(t *testing.T) {
 	}
 }
 
-// --- TS-03: cexec symlink precedence (pre-cobra short-circuit) ---
+// --- TS-03: env sync command wiring ---
+
+// TS-03-01: bare `env sync` calls the envSync seam once with the default mode "safe-sync" and
+// surfaces its returned code verbatim through exit.
+func TestEnvSyncDefaultMode(t *testing.T) {
+	origEnvSync := envSync
+	t.Cleanup(func() { envSync = origEnvSync })
+
+	var calls int
+	var gotMode string
+	envSync = func(_ synccli.Deps, mode string) int { calls++; gotMode = mode; return 4 }
+
+	code, _, _ := runCLI(t, []string{"env", "sync"})
+	if code != 4 {
+		t.Fatalf("env sync exit = %d, want 4 (the seam's code)", code)
+	}
+	if calls != 1 {
+		t.Errorf("envSync called %d times, want 1", calls)
+	}
+	if gotMode != "safe-sync" {
+		t.Errorf("envSync mode = %q, want safe-sync (the default)", gotMode)
+	}
+}
+
+// TS-03-02: `env sync --mode full-sync` calls the seam with the explicit mode and surfaces its code.
+func TestEnvSyncExplicitMode(t *testing.T) {
+	origEnvSync := envSync
+	t.Cleanup(func() { envSync = origEnvSync })
+
+	var gotMode string
+	envSync = func(_ synccli.Deps, mode string) int { gotMode = mode; return 0 }
+
+	code, _, _ := runCLI(t, []string{"env", "sync", "--mode", "full-sync"})
+	if code != 0 {
+		t.Fatalf("env sync --mode full-sync exit = %d, want 0", code)
+	}
+	if gotMode != "full-sync" {
+		t.Errorf("envSync mode = %q, want full-sync", gotMode)
+	}
+}
+
+// TS-03-03: an invalid --mode is a usage error (exit 2) raised in the cli layer BEFORE the seam — the
+// seam is never called, and a clear message is written to stderr.
+func TestEnvSyncInvalidModeExitsTwo(t *testing.T) {
+	origEnvSync := envSync
+	t.Cleanup(func() { envSync = origEnvSync })
+
+	var calls int
+	envSync = func(synccli.Deps, string) int { calls++; return 0 }
+
+	code, _, stderr := runCLI(t, []string{"env", "sync", "--mode", "bogus"})
+	if code != 2 {
+		t.Fatalf("env sync --mode bogus exit = %d, want 2 (usage error)", code)
+	}
+	if calls != 0 {
+		t.Error("env sync --mode bogus called the seam — validation must reject it first")
+	}
+	if !strings.Contains(stderr, "invalid --mode") || !strings.Contains(stderr, "bogus") {
+		t.Errorf("invalid --mode must print a clear stderr message; got:\n%s", stderr)
+	}
+}
+
+// --- cexec symlink precedence (pre-cobra short-circuit) ---
 
 // TS-03-01 / TS-03-02: isCexecSymlink recognises the symlink basename and rejects the worker name.
 func TestIsCexecSymlink(t *testing.T) {

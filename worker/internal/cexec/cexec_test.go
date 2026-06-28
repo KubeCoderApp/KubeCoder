@@ -305,6 +305,7 @@ func TestForwardEnvAllowlist(t *testing.T) {
 		"LC_ALL":                  "en_US.UTF-8",
 		"LC_CTYPE":                "UTF-8",
 		"KUBECODER_CONTROL_TOKEN": "secret",
+		"KUBECODER_ENV_TOKEN":     "env-abc.s3cret",
 		"GH_TOKEN":                "ghp_x",
 		"PATH":                    "/bin",
 		"FOO":                     "bar",
@@ -328,6 +329,11 @@ func TestForwardEnvAllowlist(t *testing.T) {
 	// TS-04-02 / TS-04-03: the secrets are ABSENT (asserted explicitly — falsifiable).
 	if keys["KUBECODER_CONTROL_TOKEN"] {
 		t.Error("KUBECODER_CONTROL_TOKEN crossed the boundary — the control token must NEVER forward")
+	}
+	// TS-05-01 (WK-06): the self-action token (KUBECODER_ENV_TOKEN) must NEVER forward into an
+	// author-supplied tool image — it stays off the curated allowlist by default.
+	if keys["KUBECODER_ENV_TOKEN"] {
+		t.Error("KUBECODER_ENV_TOKEN crossed the boundary — the self-action token must NEVER forward")
 	}
 	if keys["GH_TOKEN"] {
 		t.Error("GH_TOKEN crossed the boundary — the projected GitHub secret must NEVER forward")

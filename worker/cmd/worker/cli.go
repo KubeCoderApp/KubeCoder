@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
 // exit is the single exit-code seam used at every exit site (the two main() arms, the cexec
@@ -29,6 +31,7 @@ var (
 	attachSession = sessioncli.Attach
 	cexecRun      = cexec.Run
 	cexecDeps     = cexec.NewDeps
+	envSync       = synccli.Sync
 )
 
 // isCexecSymlink reports whether the binary was invoked through the slice-017 `cexec` symlink
@@ -42,9 +45,8 @@ func isCexecSymlink(argv0 string) bool {
 // newRootCmd builds the worker command tree. It is a PURE constructor — it wires RunE to the
 // package-level seams and touches no real bind/tmux/k8s, so the registration, resolution, help
 // rendering, and exit-code mapping are all unit-testable. The taxonomy: action verbs that need
-// arguments or compose live under a category (`session`); a category parent with no members yet
-// (`env`) is registered visible for future growth; `serve` and `cexec` are vetted top-level verbs;
-// help is cobra's built-in.
+// arguments or compose live under a category (`session`, `env`); `serve` and `cexec` are vetted
+// top-level verbs; help is cobra's built-in.
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "worker",
@@ -149,19 +151,51 @@ func newSessionCmd() *cobra.Command {
 	return session
 }
 
-// newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, but
-// memberless for now (slices 039/052 add `env sync`/`env rename` as one-row registrations). With no
-// RunE and no subcommands it is a non-runnable parent, so bare `worker env` — and any `worker env
-// <token>` while it stays memberless — renders its help and exits 0 (cobra renders help BEFORE an
-// Args validator would run, so a validator here would be dead code; no AC governs a stray token
-// under the empty category, and the memberless help is the intended landing). Once a member lands,
-// `worker env <unknown>` resolves to cobra's unknown-subcommand error (exit 2) for free.
+// newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, with the
+// `sync` self-action as its first member (slice 052 adds `rename`). It STAYS a plain parent (no
+// RunE, no Args validator), so bare `worker env` and any `worker env <unknown>` render the env help
+// (now listing `sync`) and exit 0 — a plain parent with subcommands but no RunE/Args does not error
+// on a stray token (verified against cobra v1.9.1; exit-2-on-stray requires the session parent's
+// Args:NoArgs+RunE, which env deliberately does not add).
 func newEnvCmd() *cobra.Command {
-	return &cobra.Command{
+	env := &cobra.Command{
 		Use:   "env",
-		Short: "Per-env operations (sync, rename — added in later slices)",
-		Long:  "env groups per-environment operations. It has no subcommands yet; later slices add them.",
+		Short: "Per-env operations (sync — rename added in a later slice)",
+		Long:  "env groups per-environment operations. `sync` reconciles this pod's own env via the controller.",
 	}
+	env.AddCommand(newEnvSyncCmd())
+	return env
+}
+
+// newEnvSyncCmd builds `worker env sync`: the in-pod self-action that reconciles this pod's OWN env
+// by calling surface ① with the per-env self-action token (D101). It validates `--mode` itself —
+// an invalid value is a usage error (exit 2) raised BEFORE any config load or network call, so the
+// usage-2 path stays entirely in the cli/exit layer — then surfaces synccli.Sync's own integer code
+// (0/1/3/4/5) verbatim through the `exit` seam, like the session subcommands.
+func newEnvSyncCmd() *cobra.Command {
+	var mode string
+	cmd := &cobra.Command{
+		Use:           "sync",
+		Short:         "Reconcile this env to its current manifest via the controller",
+		Long:          "sync reconciles this pod's own environment to its on-disk manifest by calling the controller's sync API with this env's self-action token. --mode selects the sync mode (safe-sync default).",
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch mode {
+			case synccli.ModeSafe, synccli.ModePartial, synccli.ModeFull:
+			default:
+				fmt.Fprintf(cmd.ErrOrStderr(), "invalid --mode %q: want one of %s|%s|%s\n",
+					mode, synccli.ModeSafe, synccli.ModePartial, synccli.ModeFull)
+				exit(2)
+				return nil
+			}
+			exit(envSync(synccli.NewDeps(), mode))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&mode, "mode", synccli.ModeSafe, "sync mode: safe-sync | partial-sync | full-sync")
+	return cmd
 }
 
 // newCexecCmd builds the `cexec` command with DisableFlagParsing=true so pflag NEVER touches the

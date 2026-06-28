@@ -18,7 +18,8 @@ Commands follow a simple rule: an action verb that takes arguments or composes l
 | `worker session reconnect` (and bare `worker session`) | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `worker session create` | start a fresh session and attach ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `worker session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
-| `worker env` | per-env operations — a memberless category parent today; later slices add `env sync` / `env rename` |
+| `worker env` | per-env operations — a category parent; `env sync` is its first member (a later slice adds `env rename`) |
+| `worker env sync [--mode <m>]` | reconcile this pod's own env via the controller's sync API (the in-pod self-action; D101) |
 | `worker cexec <container> <cmd…>` | exec into a sibling container ([cexec.md](cexec.md)) |
 | `worker help` / `worker <cmd> --help` | cobra's built-in help |
 
@@ -47,7 +48,12 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
   directly from the command's `RunE`, never collapsed into the usage path).
 - The connect/exec commands surface their **own** integer codes directly from `RunE`:
   `session attach` → 3 (never live) / 2 (wrong positional count) / 1 (attach failure);
-  `cexec` → 125 (transport) / 255 (setup or usage) / the remote exit code verbatim.
+  `cexec` → 125 (transport) / 255 (setup or usage) / the remote exit code verbatim;
+  `env sync` → 0 (success) / 3 (a `409` controller refusal — both env-not-running and a safe-sync
+  restart-required) / 4 (a `403` authorization refusal) / 5 (controller unreachable / transport
+  failure) / 2 (a bad flag or an invalid `--mode` value, raised in the cli layer before any call) /
+  1 (any other controller status — `401`/`404`/`422`/`500` — or the missing-precondition case where
+  `KUBECODER_ENV_TOKEN` / `KUBECODER_CONTROLLER_URL` is unset).
 
 Because each action command exits its own code from inside `RunE`, only cobra's usage/resolution
 errors reach `main`'s exit-2 path, and only a help render reaches its exit-0 path — a serve failure
