@@ -16,6 +16,7 @@ from kubecoder_controller.constants import (
 )
 from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import (
+    TOOL_SIDECARS_ANNOTATION,
     PodComposer,
     persistent_overlay_dirs,
     short_tunnel_name,
@@ -33,6 +34,10 @@ _TOOL = {
     "image": "registry:5000/esp-idf:latest",
     "resources": {"limits": {"memory": "1Gi"}},
 }
+
+# An inline tool with a name that does NOT collide with the 'esp-idf' catalog toolchain, so a
+# manifest can carry both an inline tool and a {use: esp-idf} selector at once (slice 054).
+_TOOL_RENAMED = {**_TOOL, "name": "esp-idf-tool"}
 
 
 def _compose():
@@ -258,29 +263,33 @@ def test_service_data_under_sidecars() -> None:
     assert "volumeMounts" not in inits["minio"]
 
 
-def test_home_seed_seeds_only_npm_global() -> None:
-    # TS-01-05: the home-seed init seeds only the remaining per-pod overlay (.npm-global) +
-    # the dotfiles. .cache/.npm moved to the per-env persistent tier (start empty, never seeded);
-    # .local is a k8s ImageVolume (see test_pod_volumes_hostpaths) — none appear in the loop.
+def test_home_seed_is_three_dotfiles_seed_once_if_absent() -> None:
+    # TS-POD-15 (F7, CT-08): the home-seed init collapses to a 3-file seed-once-if-absent dotfile
+    # copy. It seeds exactly .bash_logout/.bashrc/.profile, each guarded by '[ ! -f /shared-home/$f
+    # ]' (copy-only-if-absent, never clobber a user edit), drops .npmrc, runs no overlay-copy loop,
+    # and mounts only home->/shared-home (no _SEED_STAGE mounts). .npm-global is now persistent.
     pod = _compose().pod
     seed = {c["name"]: c for c in pod["spec"]["initContainers"]}["home-seed"]
     assert seed["image"] == "registry:5000/kube-coder-dev:latest"
-    assert seed["securityContext"]["runAsUser"] == 0  # cp -a needs root to preserve onto emptyDirs
+    assert seed["securityContext"]["runAsUser"] == 0  # cp -a needs root onto the shared-home mount
     script = seed["command"][-1]
-    # the script loops over .npm-global only now (no .cache/.npm/.local)
-    assert "for d in .npm-global;" in script
-    assert ".cache" not in script
-    assert ".npm-global" in script and "for d in .npm;" not in script
-    assert ".local" not in script
-    assert 'cp -a "/home/ubuntu/$d/." "/seed/$d/"' in script
-    assert "for f in .bash_logout .bashrc .npmrc .profile;" in script
+    # exactly the three dotfiles, no .npmrc
+    assert "for f in .bash_logout .bashrc .profile;" in script
+    assert ".npmrc" not in script
+    # copy-only-if-absent guard (never clobber a user-edited dotfile)
+    assert '[ -f "/home/ubuntu/$f" ] && [ ! -f "/shared-home/$f" ]' in script
     assert 'cp -a "/home/ubuntu/$f" "/shared-home/$f"' in script
+    # NO overlay-copy loop and no .npm-global seeding any more
+    assert "for d in" not in script
+    assert ".npm-global" not in script
+    assert "/seed/" not in script
+    assert ".cache" not in script and ".local" not in script
     seed_mounts = {m["name"]: m["mountPath"] for m in seed["volumeMounts"]}
     # the shared home is mounted ASIDE (not over /home/ubuntu) so the image originals show
-    assert seed_mounts["home"] == "/shared-home"
-    assert "home-local" not in seed_mounts  # .local is not seeded any more
-    assert "home-cache" not in seed_mounts and "home-npm" not in seed_mounts  # moved to persistent
-    assert seed_mounts["home-npm-global"] == "/seed/.npm-global"
+    assert seed_mounts == {"home": "/shared-home"}
+    # no overlay (_SEED_STAGE) seed mounts survive
+    assert "home-npm-global" not in seed_mounts
+    assert "home-local" not in seed_mounts
     # it must NOT mount the shared home over /home/ubuntu, or the image's home is shadowed
     assert "/home/ubuntu" not in set(seed_mounts.values())
 
@@ -328,7 +337,7 @@ def test_dev_container_env_and_mounts() -> None:
     # the single shared home + the three overlay tiers on top of it (all at $HOME/<dir>)
     assert mounts["home"] == "/home/ubuntu"
     assert mounts["home-local"] == "/home/ubuntu/.local"  # ImageVolume
-    assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"  # per-pod emptyDir
+    assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"  # per-env persistent (D116)
     assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"  # per-pod emptyDir
     # .cache/.npm are now per-env persistent overlays (still mounted at $HOME/<dir>)
     assert mounts["home-cache"] == "/home/ubuntu/.cache"
@@ -381,8 +390,10 @@ def test_pod_volumes_hostpaths() -> None:
         vols["home-local"]["image"]["reference"]
         == "registry:5000/kube-coder-dev-local-home:latest"
     )
-    # .npm-global + .vscode-cli-data stay per-pod emptyDirs, not hostPaths
-    assert vols["home-npm-global"]["emptyDir"] == {}
+    # .npm-global is now a per-env persistent hostPath (D116); .vscode-cli-data stays a per-pod
+    # emptyDir.
+    assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.npm-global"
+    assert "emptyDir" not in vols["home-npm-global"]
     assert vols["home-vscode-cli-data"]["emptyDir"] == {}
     assert vols["worker-app"]["emptyDir"] == {}
     assert vols["env-config"]["configMap"]["name"] == f"{ENV_ID}-env"
@@ -410,6 +421,7 @@ _SYSTEM_OVERLAYS = (
     ".vscode-cli-servers",
     ".vscode-server",
     ".vscode-remote-containers",
+    ".npm-global",  # re-tiered to per-env persistent (D116)
 )
 
 
@@ -450,23 +462,27 @@ def test_persistent_overlays_union_manifest() -> None:
         "home-vscode-cli-servers",
         "home-vscode-server",
         "home-vscode-remote-containers",
+        "home-npm-global",
         "home-gradle",
         "home-nuget",
     ]
 
 
 def test_persistent_overlay_dirs_helper_dedups_and_orders() -> None:
-    # The single-source-of-truth helper: system list first, then manifest entries not already
-    # present, deduplicated across the system list AND repeats within the manifest, order-preserved.
+    # The single-source-of-truth helper: system list first (now incl. .npm-global), then manifest
+    # entries not already present, deduplicated across the system list AND repeats within the
+    # manifest, order-preserved. (Signature widened to (manifest, config) — slice 054.)
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(
         {**SAMPLE_MANIFEST, "homeOverlays": [".cache", ".gradle", ".gradle", ".nuget"]}
     )
-    assert persistent_overlay_dirs(manifest) == [
+    assert persistent_overlay_dirs(manifest, config) == [
         ".cache",
         ".npm",
         ".vscode-cli-servers",
         ".vscode-server",
         ".vscode-remote-containers",
+        ".npm-global",
         ".gradle",
         ".nuget",
     ]
@@ -483,13 +499,15 @@ def test_persistent_overlays_dedup_system_entry() -> None:
     assert len(cache_mounts) == 1
 
 
-def test_ephemeral_overlays_are_npm_global_and_vscode_data() -> None:
-    # TS-01-04: .npm-global + .vscode-cli-data are per-pod emptyDir volumes; .cache/.npm are NOT
-    # emptyDirs (they are hostPath persistent now); .local is the ImageVolume.
+def test_ephemeral_overlay_is_vscode_data_only() -> None:
+    # TS-POD-13 (F6, MINOR-3): .vscode-cli-data is the SOLE per-pod emptyDir now; .npm-global is a
+    # per-env persistent hostPath (D116); .cache/.npm are hostPath persistent; .local is the
+    # ImageVolume.
     composed = _compose()
     vols = _vols(composed)
-    assert vols["home-npm-global"]["emptyDir"] == {}
     assert vols["home-vscode-cli-data"]["emptyDir"] == {}
+    assert "emptyDir" not in vols["home-npm-global"]
+    assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.npm-global"
     assert "emptyDir" not in vols["home-cache"] and "hostPath" in vols["home-cache"]
     assert "emptyDir" not in vols["home-npm"] and "hostPath" in vols["home-npm"]
     assert "image" in vols["home-local"]
@@ -535,17 +553,23 @@ def test_vscode_cli_servers_persistent_and_writable() -> None:
 # --- home_overlays admission guards (D096; TS-02) --------------------------------------
 
 
-def test_reject_home_overlay_cross_tier_ephemeral() -> None:
-    # TS-02-01 (GUARD-Q1): a home_overlays entry naming a per-pod ephemeral dir (.npm-global) is
-    # rejected — it would emit a second volume/mount at the same $HOME path.
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".npm-global"]})
-    assert ".npm-global" in str(exc.value)
+def test_accept_npm_global_home_overlay_dedup() -> None:
+    # TS-POD-14 (F1, flip of TS-02-01 / GUARD-Q1): .npm-global is now a verbatim system-list member
+    # (D116), so a manifest homeOverlays: ['.npm-global'] is a legitimate dedup — accepted, exactly
+    # one home-npm-global volume + one mount, no ManifestInvalid.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".npm-global"]})
+    npm_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-npm-global"]
+    assert len(npm_vols) == 1
+    assert npm_vols[0]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.npm-global"
+    dev = composed.pod["spec"]["containers"][0]
+    npm_mounts = [m for m in dev["volumeMounts"] if m["name"] == "home-npm-global"]
+    assert len(npm_mounts) == 1
 
 
 @pytest.mark.parametrize("entry", [".vscode-cli-data", ".local"])
 def test_reject_home_overlay_cross_tier_vscode_data_and_local(entry: str) -> None:
-    # TS-02-02 (GUARD-Q1): .vscode-cli-data (ephemeral) and .local (ImageVolume) are both rejected.
+    # TS-02-02 (GUARD-Q1): .vscode-cli-data (per-pod emptyDir) and .local (ImageVolume) are both
+    # rejected — neither is a verbatim system-list dir, so each collides with a built-in tier.
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
     assert entry in str(exc.value)
@@ -578,17 +602,20 @@ def test_accept_ordinary_home_overlays() -> None:
 
 
 def test_validate_home_overlays_pure() -> None:
-    # TS-02-06 (Major #1): validate_home_overlays is callable directly (no composer instance) —
-    # raises for a cross-tier and a DNS-unsafe entry, returns None for a clean manifest, so it can
-    # run in _bring_up before ensure_env.
-    bad_cross = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [".npm-global"]})
+    # TS-POD-16 (F2): validate_home_overlays is callable directly (no composer instance) — raises
+    # for a cross-tier and a DNS-unsafe entry, returns None for a clean manifest, so it can run in
+    # _bring_up before ensure_env. The reserved example is a STILL-reserved dir (.vscode-cli-data —
+    # NOT .npm-global, which is now an accepted verbatim-system dedup, F1). Signature is
+    # (manifest, config) — slice 054.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    bad_cross = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [".vscode-cli-data"]})
     bad_dns = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": ["..."]})
     clean = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [".gradle"]})
     with pytest.raises(ManifestInvalid):
-        validate_home_overlays(bad_cross)
+        validate_home_overlays(bad_cross, config)
     with pytest.raises(ManifestInvalid):
-        validate_home_overlays(bad_dns)
-    assert validate_home_overlays(clean) is None
+        validate_home_overlays(bad_dns, config)
+    assert validate_home_overlays(clean, config) is None
 
 
 # --- M1: derived-volume-name collision closes the alternate-dotting bypass (TS-02-07) ---
@@ -597,7 +624,7 @@ def test_validate_home_overlays_pure() -> None:
 @pytest.mark.parametrize(
     "entry",
     [
-        "npm-global",  # home-npm-global collides with the .npm-global ephemeral volume
+        "npm-global",  # home-npm-global collides with the system-list .npm-global volume
         "cache",  # home-cache collides with the system-list .cache volume
         "local",  # home-local collides with the .local ImageVolume
         "..npm-global",  # lstrips to home-npm-global — same collision via different dotting
@@ -607,9 +634,10 @@ def test_reject_home_overlay_alternate_dotting_collision_pure(entry: str) -> Non
     # M1 (GUARD-Q1): a contract-valid entry whose DERIVED volume name collides with a built-in
     # tier — even though the AUTHORED string differs from the built-in's authored dir — is rejected
     # by the pure validator (it would otherwise emit a pod with duplicate volume names).
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
     with pytest.raises(ManifestInvalid) as exc:
-        validate_home_overlays(manifest)
+        validate_home_overlays(manifest, config)
     msg = str(exc.value)
     assert entry in msg
     assert f"home-{entry.lstrip('.')}" in msg  # the derived volume name is named
@@ -624,12 +652,23 @@ def test_reject_home_overlay_alternate_dotting_collision_compose(entry: str) -> 
 
 
 def test_reject_home_overlay_manifest_internal_derived_dup() -> None:
-    # M1: two manifest entries that derive the SAME volume name (.gradle + gradle → home-gradle)
-    # cannot coexist — rejected, naming both entries' shared derived volume.
+    # M1: two manifest entries that derive the SAME volume name via DIFFERENT dotting (.gradle +
+    # gradle → home-gradle) cannot coexist — rejected, naming both entries' shared derived volume.
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".gradle", "gradle"]})
     msg = str(exc.value)
     assert "home-gradle" in msg
+
+
+def test_accept_home_overlay_manifest_internal_exact_repeat() -> None:
+    # TS-POD-18 (the 5.3 relaxation): an EXACT-dirname repeat within the manifest ([.gradle,
+    # .gradle]) is a dedup, NOT a collision — coherent with persistent_overlay_dirs which already
+    # dedups it. Composes to exactly one home-gradle volume/mount.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".gradle", ".gradle"]})
+    gradle_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-gradle"]
+    assert len(gradle_vols) == 1
+    dev = composed.pod["spec"]["containers"][0]
+    assert len([m for m in dev["volumeMounts"] if m["name"] == "home-gradle"]) == 1
 
 
 def test_verbatim_system_overlay_dedups_not_rejected() -> None:
@@ -729,6 +768,193 @@ def test_tool_sidecar_no_home_overlays() -> None:
         "worker-app",
     }
     assert mount_names.isdisjoint(forbidden)
+
+
+# --- toolchain selectors (slice 054, D115) ---------------------------------------------
+
+
+def _toolchain_inits(composed) -> dict[str, dict]:
+    return {c["name"]: c for c in composed.pod["spec"]["initContainers"]}
+
+
+def test_toolchain_sidecar_native_and_named() -> None:
+    # TS-POD-01 (CT-03): a {use: esp-idf} selector composes a native sidecar named by the CATALOG
+    # name, with image/command/resources from the raw container dict, restartPolicy Always, and
+    # work+home mounts — and NO injected cat command or tty default (the raw dict carries them).
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
+    inits = _toolchain_inits(composed)
+    assert "esp-idf" in inits
+    sidecar = inits["esp-idf"]
+    assert sidecar["restartPolicy"] == "Always"
+    assert sidecar["image"] == "registry:5000/esp-idf:latest"
+    assert sidecar["command"] == ["sleep", "infinity"]  # explicit catalog command, NOT injected cat
+    assert "tty" not in sidecar  # no tty default injected (the raw dict carries none)
+    assert sidecar["resources"] == {"limits": {"memory": "2Gi"}}
+    mounts = {m["name"]: m["mountPath"] for m in sidecar["volumeMounts"]}
+    assert mounts == {"work": "/work", "home": "/home/ubuntu"}
+    assert "securityContext" not in sidecar  # inherits the pod-level uid
+
+
+def test_toolchain_sidecar_uses_shared_work_home_mounts() -> None:
+    # TS-POD-17 (CT-03/RE-01): the inline-tool sidecar and the toolchain sidecar converge on the
+    # SAME work+home mount set (the shared _work_home_mounts helper).
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    inits = _toolchain_inits(composed)
+    inline = {m["name"]: m["mountPath"] for m in inits["esp-idf-tool"]["volumeMounts"]}
+    toolchain = {m["name"]: m["mountPath"] for m in inits["esp-idf"]["volumeMounts"]}
+    assert inline == toolchain == {"work": "/work", "home": "/home/ubuntu"}
+
+
+def test_toolchain_home_overlays_join_persistent_tier() -> None:
+    # TS-POD-02 (CT-05): a selected toolchain's home_overlays (.espressif) becomes one hostPath
+    # volume home-espressif at <env-id>/home/.espressif mounted at $HOME/.espressif, after the
+    # system + manifest overlays, with no duplicate.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
+    vols = _vols(composed)
+    mounts = _dev_mounts(composed)
+    assert vols["home-espressif"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.espressif"
+    assert mounts["home-espressif"] == "/home/ubuntu/.espressif"
+    # ordering: the toolchain overlay lands AFTER the system list + any manifest overlays
+    persistent = [
+        v["name"]
+        for v in composed.pod["spec"]["volumes"]
+        if v["name"].startswith("home-") and "hostPath" in v
+    ]
+    assert persistent[-1] == "home-espressif"
+    assert persistent.count("home-espressif") == 1
+
+
+def test_toolchain_overlay_dedups_with_manifest_and_system() -> None:
+    # TS-POD-03: an EXACT-dirname repeat across sources (a toolchain overlay also named by the
+    # manifest, and a manifest overlay duplicating a system dir) dedups to exactly one volume each.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["homeOverlays"] = [".cache", ".gradle"]
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}], "homeOverlays": [".gradle"]},
+        config_dict=config_dict,
+    )
+    vols = [v["name"] for v in composed.pod["spec"]["volumes"]]
+    assert vols.count("home-cache") == 1  # toolchain .cache dedups the system-list .cache
+    assert vols.count("home-gradle") == 1  # toolchain .gradle dedups the manifest .gradle
+
+
+def test_toolchain_exposed_ports_on_service() -> None:
+    # TS-POD-04 (CT-06): a {use, expose} selector exposes <toolchain>-<port> on the env Service,
+    # the port type read from the catalog (esp-idf:8080 is tcp).
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf", "expose": [8080]}]}
+    )
+    ports = {p["name"]: p for p in composed.service["spec"]["ports"]}
+    assert ports["esp-idf-8080"]["port"] == 8080
+    assert ports["esp-idf-8080"]["protocol"] == "TCP"
+
+
+def test_toolchain_exposing_nothing_adds_no_service_ports() -> None:
+    # TS-POD-04: a toolchain selected without expose adds nothing to the Service.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
+    names = {p["name"] for p in composed.service["spec"]["ports"]}
+    assert not any(n.startswith("esp-idf-") for n in names)
+
+
+def test_toolchain_exposed_port_collision_rejected() -> None:
+    # TS-POD-05: a toolchain-exposed port whose emitted name collides with an app port name is
+    # rejected via _reject_colliding_service_ports.
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "tools": [{"use": "esp-idf", "expose": [8080]}],
+        "ports": [{"name": "esp-idf-8080", "port": 5000, "type": "http"}],
+    }
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(manifest_dict)
+    assert "esp-idf-8080" in str(exc.value)
+
+
+def test_unknown_toolchain_use_is_manifest_invalid() -> None:
+    # TS-POD-07 (CT-04): a {use: <name>} selector naming a toolchain absent from the catalog is a
+    # CLEAN ManifestInvalid (NOT a raw KeyError/AttributeError/500) with an 'absent from the
+    # catalog' message — the resolution chokepoint runs before any config.toolchains[...] deref.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "ghost"}]})
+    assert "ghost" in str(exc.value)
+    assert "absent from the catalog" in str(exc.value)
+
+
+def test_toolchain_reserved_name_collision_rejected() -> None:
+    # TS-POD-08 (CT-04): a selector whose effective name (use) equals a reserved controller-emitted
+    # container name is rejected via _reject_reserved_tool_names (walking effective names). Add a
+    # 'home-seed' toolchain to the catalog so the selector resolves but the name collides.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["home-seed"] = {
+        "container": {
+            "image": "registry:5000/x:latest",
+            "command": ["sleep", "infinity"],
+            "resources": {"limits": {"memory": "1Gi"}},
+        }
+    }
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "tools": [{"use": "home-seed"}]}, config_dict=config_dict
+        )
+    assert "home-seed" in str(exc.value)
+
+
+def test_manifest_vs_toolchain_derived_name_collision_rejected() -> None:
+    # TS-POD-09 (CT-05): a manifest overlay 'gradle' and a toolchain overlay '.gradle' both derive
+    # home-gradle — rejected at the admission seam, naming both sources.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["homeOverlays"] = [".gradle"]
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}], "homeOverlays": ["gradle"]},
+            config_dict=config_dict,
+        )
+    msg = str(exc.value)
+    assert "home-gradle" in msg
+    assert "manifest" in msg and "toolchain" in msg  # both sources named
+
+
+def test_toolchain_dns1123_unsafe_overlay_rejected() -> None:
+    # TS-POD-10: a selected toolchain declaring a DNS-1123-unsafe overlay is rejected (unrealizable
+    # derived volume name), naming the toolchain source.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["homeOverlays"] = [".Foo"]
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+        )
+    assert "home-Foo" in str(exc.value)
+
+
+def test_toolchain_annotation_uses_effective_name() -> None:
+    # TS-POD-11 (CT-04): the composed pod's TOOL_SIDECARS_ANNOTATION lists the toolchain's effective
+    # name (use) alongside any inline tool names, so the restart fingerprint classifies it.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}, _TOOL_RENAMED]}
+    )
+    annotations = composed.pod["metadata"]["annotations"]
+    assert set(annotations[TOOL_SIDECARS_ANNOTATION].split(",")) == {"esp-idf", "esp-idf-tool"}
+
+
+def test_no_toolchains_composes_unchanged_persistent_set() -> None:
+    # TS-POD-06 (RE-01): a manifest with NO toolchains and NO overlays → the persistent set is
+    # exactly the system list (now incl. .npm-global), no toolchain sidecars, no annotation.
+    composed = _compose()  # SAMPLE_MANIFEST declares no tools
+    persistent = {
+        v["name"]
+        for v in composed.pod["spec"]["volumes"]
+        if v["name"].startswith("home-") and "hostPath" in v
+    }
+    assert persistent == {
+        "home-cache",
+        "home-npm",
+        "home-vscode-cli-servers",
+        "home-vscode-server",
+        "home-vscode-remote-containers",
+        "home-npm-global",
+    }
+    assert TOOL_SIDECARS_ANNOTATION not in (composed.pod["metadata"].get("annotations") or {})
 
 
 def test_service_port_name_collides_with_service_split_rejected() -> None:

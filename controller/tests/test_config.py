@@ -12,6 +12,7 @@ from kubecoder_controller.config import (
     ConfigError,
     ControllerConfig,
     ServicePort,
+    ToolchainConfig,
     load_config,
     profile_memory_limit,
 )
@@ -45,6 +46,67 @@ def test_missing_service_memory_limit_refuses_start(tmp_path: Path) -> None:
     data["services"]["postgres"]["container"]["resources"] = {}
     with pytest.raises(ConfigError, match="service 'postgres'"):
         load_config(_write(tmp_path, data))
+
+
+# --- slice 054: toolchain catalog + startup guards (CT-01/CT-02) -----------------------
+
+
+def test_missing_toolchain_memory_limit_refuses_start(tmp_path: Path) -> None:
+    # TS-CFG-01: a toolchain whose container omits resources.limits.memory refuses startup,
+    # naming the toolchain — reusing the same container_memory_limit extractor as services.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["toolchains"]["esp-idf"]["container"]["resources"] = {}
+    with pytest.raises(ConfigError, match="toolchain 'esp-idf'"):
+        load_config(_write(tmp_path, data))
+
+
+def test_missing_toolchain_command_refuses_start(tmp_path: Path) -> None:
+    # TS-CFG-02: a toolchain whose container omits an explicit command refuses startup — toolchains
+    # never default command (unlike inline tools, which default to cat).
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    del data["toolchains"]["esp-idf"]["container"]["command"]
+    with pytest.raises(ConfigError, match="explicit command") as exc:
+        load_config(_write(tmp_path, data))
+    assert "esp-idf" in str(exc.value)
+
+
+def test_empty_toolchain_command_refuses_start(tmp_path: Path) -> None:
+    # TS-CFG-02: an explicit-but-empty command is rejected the same as an absent one.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["toolchains"]["esp-idf"]["container"]["command"] = []
+    with pytest.raises(ConfigError, match="explicit command"):
+        load_config(_write(tmp_path, data))
+
+
+def test_valid_toolchain_parses(tmp_path: Path) -> None:
+    # TS-CFG-03: a valid toolchains entry parses — raw container (with command + memory), camelCase
+    # homeOverlays -> snake_case, ports as ServicePort, and NO subfolder/data_path field.
+    config = load_config(_write(tmp_path, SAMPLE_CONFIG))
+    tc = config.toolchains["esp-idf"]
+    assert isinstance(tc, ToolchainConfig)
+    assert tc.container["command"] == ["sleep", "infinity"]
+    assert tc.container["resources"]["limits"]["memory"] == "2Gi"
+    assert tc.home_overlays == [".espressif"]
+    assert tc.ports == [ServicePort(port=8080, type=PortType.tcp)]
+    assert not hasattr(tc, "subfolder")
+    assert not hasattr(tc, "data_path")
+
+
+def test_toolchains_default_empty_when_absent() -> None:
+    # RE-01: a config with no toolchains block parses with an empty toolchains dict (registered like
+    # services — optional, default-empty).
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    del data["toolchains"]
+    config = ControllerConfig.model_validate(data)
+    assert config.toolchains == {}
+
+
+def test_toolchain_rejects_unknown_key() -> None:
+    # extra=forbid still rejects an unknown sibling key inside a toolchain entry (no subfolder).
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["toolchains"]["esp-idf"]["subfolder"] = "esp-idf"
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
 
 
 def test_unknown_default_profile_refuses_start(tmp_path: Path) -> None:

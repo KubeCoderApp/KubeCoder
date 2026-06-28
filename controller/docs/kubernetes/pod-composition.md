@@ -26,9 +26,9 @@ container's `env` includes `HOME`, the projected `TZ`, a `PATH` that prepends th
 id and control-port/work-root pointers, and the VS Code tunnel data-dir vars.
 
 The init containers run in order: the catalog **service sidecars** (D029, native `restartPolicy:
-Always`), the manifest **tool sidecars** (D078 — see below), a **home-seed** init, and the
-**worker-app** init that copies the single static worker binary into a shared `emptyDir` and stages a
-`cexec` symlink beside it.
+Always`), the manifest **tool sidecars** (D078 — both inline tools and selected catalog toolchains,
+see below), a **home-seed** init, and the **worker-app** init that copies the single static worker
+binary into a shared `emptyDir` and stages a `cexec` symlink beside it.
 
 ## The shared home and its overlays
 
@@ -37,21 +37,28 @@ The env home is the single shared ZFS home mounted at `/home/<user>` on every en
 layers as overlays (D096):
 
 - **Shared** — the ZFS home itself; anything not overlaid resolves here (`~/.claude`, `~/.claude.json`,
-  `.vscode-cli-shared`, the git identity/credentials — kept shared by intent). The shell dotfiles are
-  copied from the image into the shared home at start (Kubernetes can't mount-overlay a single file).
-- **Per-pod ephemeral** (`emptyDir`) — `.npm-global` (the one image-seeded overlay the home-seed init
-  still copies) and `.vscode-cli-data` (the tunnel's per-pod working copy — it can't tolerate
-  concurrent writers). `.local` is a Kubernetes **ImageVolume** mounting the local-home image's root at
-  `$HOME/.local` (the kubelet distributes it, where `.local/bin/claude` lives — D075), not seeded.
+  `.vscode-cli-shared`, the git identity/credentials — kept shared by intent). The three shell dotfiles
+  (`.bashrc`/`.profile`/`.bash_logout`) are seeded from the image into the shared home at start, **once
+  if absent** — the home-seed init copies each only when the shared home does not already have it, so a
+  user-edited dotfile is never clobbered (D116; Kubernetes can't mount-overlay a single file). `.npmrc`
+  is not seeded (the dev image bakes none).
+- **Per-pod ephemeral** (`emptyDir`) — `.vscode-cli-data` (the tunnel's per-pod working copy — it can't
+  tolerate concurrent writers) is the sole per-pod overlay now. `.local` is a Kubernetes **ImageVolume**
+  mounting the local-home image's root at `$HOME/.local` (the kubelet distributes it, where
+  `.local/bin/claude` lives — D075), not seeded. The home-seed init no longer copies any overlay.
 - **Per-env persistent** (`hostPath`) — the system list `.cache`/`.npm`/`.vscode-cli-servers`/
-  `.vscode-server`/`.vscode-remote-containers` unioned-and-deduplicated with the manifest's
-  `homeOverlays` (`persistent_overlay_dirs`), each backed by a durable per-env dir at
-  `<env-id>/home/<dir>`, mounted at `$HOME/<dir>`, starting empty and surviving a restart. The same
-  list drives both the pod volumes/mounts and the host-side mkdir+chown (`storage.ensure_env`), so they
-  can't drift. `.cache`/`.npm` live here now — the home-seed init no longer seeds them. A `homeOverlays`
-  entry is rejected (`ManifestInvalid` → sync `422` / create `environment.error`) if it collides with a
-  non-persistent tier (`.npm-global`/`.vscode-cli-data`/`.local`) or derives an invalid DNS-1123 volume
-  name (`home-<dir>`).
+  `.vscode-server`/`.vscode-remote-containers`/`.npm-global` unioned-and-deduplicated with the
+  manifest's `homeOverlays` **and every selected toolchain's `home_overlays`** (D115), each backed by a
+  durable per-env dir at `<env-id>/home/<dir>`, mounted at `$HOME/<dir>`, starting empty and surviving a
+  restart. The dedup is by exact dirname, in order system → manifest → toolchain. The same list
+  (`persistent_overlay_dirs`) drives both the pod volumes/mounts and the host-side mkdir+chown
+  (`storage.ensure_env`), so they can't drift. `.cache`/`.npm` live here, and `.npm-global` is now
+  per-env durable too (D116 — it was a per-pod emptyDir, now a hostPath under `<env-id>/home/.npm-global`
+  that survives restart/stop→start). An overlay entry (manifest or toolchain) is rejected
+  (`ManifestInvalid` → sync `422` / create `environment.error`) if a different-dotting entry derives the
+  same `home-<dir>` volume (a manifest-vs-toolchain collision names both sources), if it collides with a
+  non-persistent tier (`.vscode-cli-data`/`.local`), or if it derives an invalid DNS-1123 volume name; an
+  exact-dirname repeat across sources is a silent dedup (one volume each).
 
 ## Sidecars
 
@@ -65,3 +72,15 @@ dev container's overlays), inheriting the pod-level uid; their keep-alive defaul
 limit are enforced at the contract layer and pass through verbatim. The composer rejects a tool name
 that collides with a controller-emitted container name, and rejects colliding emitted Service port
 names (the `tcp/udp` split and `<service>-<port>` names the manifest schema can't see).
+
+A `tools` entry may also be a `{use: <name>}` **toolchain selector** (D115) instead of an inline tool.
+A selected catalog toolchain composes like a service sidecar — copy the catalog's raw `container` dict,
+overwrite `name` with the catalog name, set `restartPolicy: Always`, append the shared `work` + `home`
+mounts — but it injects no `cat`/`tty` default (the raw dict carries the explicit keep-alive command).
+Both the inline-tool and toolchain sidecar paths append the **same** `work`+`home` mount set (one shared
+helper), so they converge. Everything that iterates `tools` by name — the reserved-name check, the
+`tool-sidecars` annotation the restart fingerprint reads, the sidecar emission — operates over the
+**effective** name (a selector's `use`), mirroring how the service paths treat a selector. A selector
+naming a toolchain absent from the catalog is a clean `ManifestInvalid` (resolved before any catalog
+dereference, so it is never a raw lookup failure); a toolchain's `expose` ports reach the env Service as
+`<toolchain>-<port>` exactly as a service's do (same collision check).

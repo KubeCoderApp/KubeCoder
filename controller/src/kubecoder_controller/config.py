@@ -96,6 +96,26 @@ class ServiceConfig(ConfigModel):
     ports: list[ServicePort] = Field(default_factory=list)
 
 
+class ToolchainConfig(ConfigModel):
+    """An operator-curated catalog toolchain (D115), parallel to :class:`ServiceConfig`.
+
+    Selected from a repo manifest's ``tools`` list by a ``{use: <name>}`` selector exactly as a
+    service is. One raw k8s ``container`` spec (D029) carries the image / resources / env and the
+    **explicit** keep-alive ``command``/``args`` — a toolchain never defaults ``command`` (unlike an
+    inline ``ManifestTool``, which defaults to ``cat``), and the controller refuses to start if a
+    toolchain omits its ``command`` or its ``resources.limits.memory`` (see
+    :func:`assert_memory_limits`). The structured siblings mirror ``ServiceConfig`` minus the
+    service-data fields: a toolchain has **no** ``subfolder``/``data_path`` (no service data
+    folder).
+    ``home_overlays`` are env-wide persistent overlays (unioned into the per-env persistent home
+    tier); ``ports`` reuse :class:`ServicePort` for the rare toolchain that listens.
+    """
+
+    container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit + command validated
+    home_overlays: list[str] = Field(default_factory=list)  # env-wide persistent overlays (D115)
+    ports: list[ServicePort] = Field(default_factory=list)
+
+
 class PlacementAffinity(ConfigModel):
     key: str
     value: str
@@ -198,6 +218,9 @@ class ControllerConfig(ConfigModel):
     timezone: str = "Europe/Amsterdam"
     profiles: dict[str, ProfileConfig]
     services: dict[str, ServiceConfig] = Field(default_factory=dict)
+    # The operator-curated toolchain catalog (D115), registered the same way as ``services``:
+    # optional, default-empty, so an existing config without a ``toolchains`` block parses as-is.
+    toolchains: dict[str, ToolchainConfig] = Field(default_factory=dict)
     secret_catalog: list[str] = Field(default_factory=list)  # catalog key names (ESO)
     whitelist: list[WhitelistNamespace] = Field(default_factory=list)
     placement: PlacementConfig = Field(default_factory=PlacementConfig)
@@ -267,20 +290,36 @@ def profile_memory_limit(profile: ProfileConfig) -> str:
 
 
 def assert_memory_limits(config: ControllerConfig) -> None:
-    """Acceptance #3: every profile/service container YAML must set
-    ``resources.limits.memory``; otherwise the controller refuses to start."""
-    missing: list[str] = []
+    """Startup guards: every profile/service/toolchain container YAML must set
+    ``resources.limits.memory``, AND every toolchain container must declare an explicit
+    ``command`` (toolchains never default ``command``, unlike inline tools — D115). A violation of
+    either refuses startup with a single :class:`ConfigError`."""
+    missing_memory: list[str] = []
+    missing_command: list[str] = []
     for name, profile in config.profiles.items():
         if container_memory_limit(profile.main_container) is None:
-            missing.append(f"profile {name!r} mainContainer")
+            missing_memory.append(f"profile {name!r} mainContainer")
     for name, service in config.services.items():
         if container_memory_limit(service.container) is None:
-            missing.append(f"service {name!r} container")
-    if missing:
-        raise ConfigError(
+            missing_memory.append(f"service {name!r} container")
+    for name, toolchain in config.toolchains.items():
+        if container_memory_limit(toolchain.container) is None:
+            missing_memory.append(f"toolchain {name!r} container")
+        if not toolchain.container.get("command"):  # absent, None, or empty list
+            missing_command.append(f"toolchain {name!r} container")
+    problems: list[str] = []
+    if missing_memory:
+        problems.append(
             "container memory limits are mandatory (resources.limits.memory); missing on: "
-            + ", ".join(missing)
+            + ", ".join(missing_memory)
         )
+    if missing_command:
+        problems.append(
+            "toolchain containers must declare an explicit command (toolchains never default it, "
+            "unlike inline tools); missing on: " + ", ".join(missing_command)
+        )
+    if problems:
+        raise ConfigError("; ".join(problems))
 
 
 def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:

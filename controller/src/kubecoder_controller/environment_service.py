@@ -247,11 +247,14 @@ class EnvironmentService:
             if manifest.cwd is None:
                 manifest = manifest.model_copy(update={"cwd": repo.split("/")[-1]})
 
-            # Validate home_overlays BEFORE provisioning so a rejected entry raises ManifestInvalid
-            # (→ environment.error) without ever mkdir'ing a stray home/<bad> dir on disk (D096).
-            validate_home_overlays(manifest)
+            # Validate home_overlays (and resolve toolchain selectors) BEFORE provisioning so a
+            # rejected entry — or an unknown toolchain ``use`` — raises ManifestInvalid (→
+            # environment.error) without ever mkdir'ing a stray home/<bad> dir on disk (D096/D115).
+            validate_home_overlays(manifest, self._config)
             self._storage.ensure_env(
-                env_id, persistent_overlay_dirs(manifest), self._service_subfolders(manifest)
+                env_id,
+                persistent_overlay_dirs(manifest, self._config),
+                self._service_subfolders(manifest),
             )
 
             for extra in manifest.repos:

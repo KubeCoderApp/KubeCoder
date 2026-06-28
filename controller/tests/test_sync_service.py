@@ -466,18 +466,91 @@ def test_sync_colliding_service_ports_is_422(
 def test_sync_invalid_home_overlay_is_422(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-02-05 (D096): the running side composes from a clean manifest, but the on-disk manifest
-    # now declares a cross-tier home overlay ('.npm-global'). compose() on the candidate raises
-    # ManifestInvalid (validate_home_overlays in _pod), which the sync wrapper maps to a clean 422
-    # validation_error — the sync path surfaces the guard with no ensure_env call.
+    # TS-SYN-04 (F4, D096): the running side composes from a clean manifest, but the on-disk
+    # manifest now declares a STILL-rejected cross-tier home overlay ('npm-global' — the
+    # alternate-dotting bypass; '.npm-global' itself is now a valid dedup, so the invalid example
+    # switched off it). compose() on the candidate raises ManifestInvalid (validate_home_overlays in
+    # _pod), which the sync wrapper maps to a clean 422 — the guard surfaces, no ensure_env call.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
-    on_disk["homeOverlays"] = [".npm-global"]
+    on_disk["homeOverlays"] = ["npm-global"]
     context, _ = _make_running(
         config,
         settings,
         metadata_store,
         on_disk=on_disk,
         running_manifest=SAMPLE_MANIFEST,  # clean, so the running pod composes at fixture setup
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == "validation-error"
+
+
+def test_sync_toolchain_selector_composes_candidate(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-SYN-01 (slice 054): a sync of a manifest selecting a valid toolchain composes a candidate
+    # carrying the toolchain sidecar (compose->_pod, no provisioning). A toolchain-overlay edit is a
+    # restart-needed delta vs the clean running side, so safe-sync returns 409 restart-required —
+    # which proves the candidate composed cleanly (no 422, no 500) with the toolchain in it.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["tools"] = [{"use": "esp-idf"}]
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,  # clean (no toolchain) running side → a real delta
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+
+
+def test_sync_unknown_toolchain_use_is_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-SYN-02 (CT-04): a sync whose selector names an unknown toolchain surfaces a clean 422 (not
+    # an unhandled exception) — the compose chokepoint raises ManifestInvalid.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["tools"] = [{"use": "ghost"}]
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == "validation-error"
+
+
+def test_sync_manifest_vs_toolchain_overlay_collision_is_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-SYN-03 (CT-05): a manifest-vs-toolchain derived-name collision on sync (manifest 'gradle' +
+    # the toolchain's '.gradle' both derive home-gradle) is a clean 422 at the admission seam.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["homeOverlays"] = [".gradle"]
+    collided_config = ControllerConfig.model_validate(config_dict)
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["tools"] = [{"use": "esp-idf"}]
+    on_disk["homeOverlays"] = ["gradle"]
+    context, _ = _make_running(
+        collided_config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,
     )
 
     with pytest.raises(ProblemException) as exc:

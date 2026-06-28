@@ -31,18 +31,19 @@ The env home is split into **three storage tiers** mounted over a single shared 
   stay shared across envs by deliberate operator choice), and ``.vscode-cli-shared``. Anything
   not overlaid by one of the other two tiers resolves here. The four shell dotfiles are copied
   from the image into the shared home at start (k8s can't mount-overlay a single file).
-- **Per-pod ephemeral** (``emptyDir``) — ``.npm-global`` (image-seeded by the home-seed init so
-  an image bump takes effect, not shadowed by the shared home) and ``.vscode-cli-data`` (the VS
-  Code tunnel's working copy — a fresh-per-pod overlay because the tunnel doesn't tolerate
-  concurrent writers). ``.local`` is a Kubernetes **ImageVolume** mounting the local-home
-  image's root directly at ``$HOME/.local`` (no ``subPath``) — the kubelet distributes
-  ``.local`` (where ``.local/bin/claude`` lives) instead of the home-seed init.
+- **Per-pod ephemeral** (``emptyDir``) — ``.vscode-cli-data`` (the VS Code tunnel's working copy —
+  a fresh-per-pod overlay because the tunnel doesn't tolerate concurrent writers). ``.local`` is a
+  Kubernetes **ImageVolume** mounting the local-home image's root directly at ``$HOME/.local`` (no
+  ``subPath``) — the kubelet distributes ``.local`` (where ``.local/bin/claude`` lives) instead of
+  the home-seed init.
 - **Per-env persistent** (``hostPath`` under ``<env-id>/home/<dir>``) — a controller system list
-  (``.cache``/``.npm``/``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``)
-  unioned-and-deduplicated with the manifest's ``home_overlays`` (see ``persistent_overlay_dirs``).
-  Each is backed by durable per-env host storage (like ``work/`` and the sidecar subfolders),
-  mounted at ``$HOME/<dir>``, **starts empty** (never image-seeded — slice 036 already un-baked
-  ``.cache``/``.npm`` from the dev image), and survives a pod restart / stop→start.
+  (``.cache``/``.npm``/``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``/
+  ``.npm-global``) unioned-and-deduplicated with the manifest's ``home_overlays`` AND every selected
+  toolchain's ``home_overlays`` (see ``persistent_overlay_dirs``). Each is backed by durable per-env
+  host storage (like ``work/`` and the sidecar subfolders), mounted at ``$HOME/<dir>``, **starts
+  empty** (never image-seeded — slice 036 already un-baked ``.cache``/``.npm`` from the dev image),
+  and survives a pod restart / stop→start. ``.npm-global`` lives here now (D116): it is per-env
+  durable, not a per-pod emptyDir.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ from kubecoder_contracts import (
     ManifestTool,
     PortType,
     ServiceSelector,
+    ToolchainSelector,
     WorkerCodeTunnel,
     WorkerEnvConfig,
     WorkerGithub,
@@ -64,7 +66,7 @@ from kubecoder_contracts import (
 )
 
 from . import naming
-from .config import ControllerConfig, ProfileConfig
+from .config import ControllerConfig, ProfileConfig, ToolchainConfig
 from .constants import env_labels, front_service_labels
 from .manifest_reader import ManifestInvalid
 
@@ -73,24 +75,26 @@ CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it nev
 WORKER_ENTRYPOINT = "/opt/kubecoder-worker/worker"
 GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
 
-# Per-pod emptyDir overlays seeded from the image's home at start, so an image/Claude bump
-# actually takes effect instead of being shadowed by the shared home (D061). ``.local`` is
-# NOT here — it's a Kubernetes ImageVolume mounting the local-home image's root (see
-# LOCAL_OVERLAY_DIRNAME / _volumes), not an emptyDir, and is not seeded. ``.cache``/``.npm``
-# moved to the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS, D096), so only the
-# image-owned ``.npm-global`` remains a seeded per-pod emptyDir here.
-HOME_OVERLAY_DIRS = (".npm-global",)
+# Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116):
+# ``.npm-global`` moved to the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS), so no
+# overlay is image-seeded into a per-pod emptyDir any more. ``.vscode-cli-data`` is the one
+# remaining per-pod emptyDir (VSCODE_DATA_DIRNAME), but it is not image-seeded so it is not here.
+# ``.local`` is a Kubernetes ImageVolume (see LOCAL_OVERLAY_DIRNAME / _volumes), never seeded.
+HOME_OVERLAY_DIRS: tuple[str, ...] = ()
 # The controller's built-in per-env persistent overlay dirs (D096): each is hostPath-backed
 # under ``<env-id>/home/<dir>`` (not an emptyDir, not the shared home), starts empty, and
-# survives a pod restart. Unioned-and-deduplicated with the manifest's ``home_overlays`` by
-# ``persistent_overlay_dirs``. ``.cache``/``.npm`` live here (their caches are worth keeping
-# per env); the VS Code server trees keep a tunnel/remote session's installed servers per env.
+# survives a pod restart. Unioned-and-deduplicated with the manifest's ``home_overlays`` AND
+# every selected toolchain's ``home_overlays`` by ``persistent_overlay_dirs``. ``.cache``/``.npm``
+# live here (their caches are worth keeping per env); the VS Code server trees keep a
+# tunnel/remote session's installed servers per env; ``.npm-global`` is now per-env durable too
+# (D116), appended last so the existing entries' order stays stable.
 SYSTEM_PERSISTENT_OVERLAY_DIRS = (
     ".cache",
     ".npm",
     ".vscode-cli-servers",
     ".vscode-server",
     ".vscode-remote-containers",
+    ".npm-global",
 )
 # The per-env folder level under which each catalog service's persistent data subfolder lives
 # (``<env-id>/sidecars/<subfolder>``); applied identically by the composer hostPath and storage.
@@ -101,11 +105,11 @@ LOCAL_OVERLAY_DIRNAME = ".local"
 # The VS Code tunnel's working copy — a per-pod overlay (it can't share writers); seeded from
 # the shared home's tunnel login by the worker.
 VSCODE_DATA_DIRNAME = ".vscode-cli-data"
-# Single dotfiles the image owns; copied into the shared home at start (a dir overlay can't
-# project an individual file).
-HOME_DOTFILES = (".bash_logout", ".bashrc", ".npmrc", ".profile")
-# Where the home-seed init container stages the image's overlay dirs / sees the shared home.
-_SEED_STAGE = "/seed"
+# Single dotfiles the image owns; seeded once-if-absent into the shared home at start (a dir
+# overlay can't project an individual file). ``.npmrc`` dropped (D116): the dev image bakes none
+# and the ``.npm-global`` prefix is wired via /etc/profile.d, so its seed copy was a no-op.
+HOME_DOTFILES = (".bash_logout", ".bashrc", ".profile")
+# Where the home-seed init container sees the shared home (mounted aside, not over /home/<user>).
 _SHARED_HOME_STAGE = "/shared-home"
 
 # The init-container names the composer emits, factored so the reserved-name collision check
@@ -175,27 +179,36 @@ def short_tunnel_name(env_id: str) -> str:
 _DNS1123_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
 
-def persistent_overlay_dirs(manifest: Manifest) -> list[str]:
-    """The env's per-env persistent overlay dirs (D096): the controller system list followed by
-    each ``manifest.home_overlays`` entry not already present — deduplicated across the system
-    list AND repeats within the manifest, preserving order (system first, then new manifest
-    entries in declaration order). This single helper is the source of truth for BOTH the pod
-    volumes/mounts (``_volumes`` / ``_dev_mounts``) AND the host ``home/<dir>`` mkdir+chown
-    (``storage.ensure_env``), so the dirs the pod mounts always equal the dirs storage provisions.
-    """
+def persistent_overlay_dirs(manifest: Manifest, config: ControllerConfig) -> list[str]:
+    """The env's per-env persistent overlay dirs (D096/D115): the controller system list, then each
+    ``manifest.home_overlays`` entry, then every selected toolchain's ``home_overlays`` (in
+    selector-declaration order) — each appended only if not already present, deduplicated by EXACT
+    dirname across all three sources, preserving order (system → manifest → toolchain). This single
+    helper is the source of truth for BOTH the pod volumes/mounts (``_volumes`` / ``_dev_mounts``)
+    AND the host ``home/<dir>`` mkdir+chown (``storage.ensure_env``), so the dirs the pod mounts
+    always equal the dirs storage provisions. Raises :class:`ManifestInvalid` (via
+    ``_selected_toolchains``) on an unknown toolchain ``use``, so on the create path a bad selector
+    fires before ``ensure_env`` provisions anything."""
     dirs = list(SYSTEM_PERSISTENT_OVERLAY_DIRS)
     seen = set(dirs)
     for overlay in manifest.home_overlays:
         if overlay not in seen:
             dirs.append(overlay)
             seen.add(overlay)
+    for _name, toolchain in _selected_toolchains(manifest, config):
+        for overlay in toolchain.home_overlays:
+            if overlay not in seen:
+                dirs.append(overlay)
+                seen.add(overlay)
     return dirs
 
 
-# Every controller built-in home-overlay dir whose derived volume name a manifest entry may not
-# collide with: the local-home ImageVolume, the per-pod ephemeral emptyDirs, AND the system
-# persistent list. A duplicate volume name is an invalid pod — EXCEPT a verbatim system-list
-# entry, which is a legitimate dedup (handled in validate_home_overlays).
+# Every controller built-in home-overlay dir whose derived volume name a manifest/toolchain entry
+# may not collide with: the local-home ImageVolume, the per-pod ephemeral emptyDirs
+# (``HOME_OVERLAY_DIRS`` is empty now — D116), the ``.vscode-cli-data`` per-pod overlay, AND the
+# system persistent list (which now includes ``.npm-global``). A duplicate volume name is an
+# invalid pod — EXCEPT a verbatim system-list entry, which is a legitimate dedup (handled in
+# validate_home_overlays).
 _RESERVED_OVERLAY_DIRS = (
     LOCAL_OVERLAY_DIRNAME,
     *HOME_OVERLAY_DIRS,
@@ -204,62 +217,71 @@ _RESERVED_OVERLAY_DIRS = (
 )
 
 
-def validate_home_overlays(manifest: Manifest) -> None:
-    """Reject a contract-valid ``home_overlays`` entry the controller can't realize (D096).
+def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None:
+    """Reject a home-overlay set the controller can't realize, over the FULL effective set (D096/
+    D115): ``manifest.home_overlays`` followed by every selected toolchain's ``home_overlays``.
 
     A pure, free-standing validator (not a composer method) so it can run both inside ``_pod``
     (the sync path composes a candidate but never provisions) AND from ``_bring_up`` *before*
     ``storage.ensure_env`` mkdir's anything (the create path, so a rejected create leaves no
     stray ``home/<bad>`` dir on disk). Calling it twice on the create path is harmless. Raises
     :class:`ManifestInvalid`, surfacing as sync ``422`` / create ``environment.error`` like the
-    other admission guards. The contract layer already rejected blank/``/``/``.``/``..``/absolute
-    entries, so each entry here is a single non-empty component.
+    other admission guards. (Resolving the toolchain selectors also re-fires the unknown-``use``
+    rejection here, so it covers both the create and sync seams.) The contract layer already
+    rejected blank/``/``/``.``/``..``/absolute manifest entries; a toolchain overlay is
+    operator-authored config but the same derived-name + DNS-1123 checks apply so a typo surfaces
+    cleanly rather than as an invalid pod.
 
     The collision checks are all on the **derived** volume name ``_overlay_volume(entry)`` (=
     ``home-<entry.lstrip('.')>``), because that — not the authored string — is what becomes a
-    k8s volume name and what a duplicate makes an invalid pod. Two entries with different dotting
-    (e.g. ``cache`` vs ``.cache``, or ``npm-global`` vs ``.npm-global``) derive the SAME volume
-    name and so cannot coexist. Three rejections, each naming the offending entry + derived name:
+    k8s volume name and what a duplicate makes an invalid pod. The ONE unified rule (D115):
 
-    - **(Q2) DNS-1123-unsafe derived name** — ``vol`` is not a valid DNS-1123 label. The ``≤63``
-      bound is on the **derived** ``vol`` (the ``home-`` prefix adds 5 chars), not the raw entry.
-      Reachable rejects (each passes the contract, fails here): ``.Foo`` (uppercase), ``...``
-      (all-dots → ``home-`` ends in ``-``), ``.foo_bar`` (underscore), ``x-`` (trailing dash),
-      and an over-length name.
-    - **(Q1) built-in-tier collision** — ``vol`` is a name a controller built-in already occupies
-      (the ImageVolume ``.local``, a per-pod ephemeral, or a system persistent-list dir). The lone
-      exception: an entry that is **verbatim** a system-list member is a legitimate dedup (CT-01),
-      allowed and deduplicated by :func:`persistent_overlay_dirs`. So ``.cache`` is fine but
-      ``cache``/``.npm-global``/``local`` are rejected.
-    - **manifest-internal duplicate** — ``vol`` was already produced by an earlier manifest entry
-      (e.g. ``.gradle`` + ``gradle`` both derive ``home-gradle``).
+    1. **Dedup by EXACT dirname first** — an entry whose exact dirname was already accepted (a
+       system-list member, or an earlier manifest/toolchain entry, even a repeat within one source)
+       is a dedup → ``continue``, never a collision. This matches :func:`persistent_overlay_dirs`,
+       which already silently dedups identical dirnames.
+    2. **Built-in-tier collision** — a NON-verbatim dir whose derived ``vol`` is a reserved built-in
+       name (the ImageVolume ``.local`` or a per-pod ephemeral). So ``.npm-global`` (now a verbatim
+       system-list member) is an allowed dedup, but ``npm-global``/``local`` are rejected.
+    3. **Different-dotting collision** — two DIFFERENT dirnames deriving the same ``vol`` (e.g.
+       manifest ``gradle`` + toolchain ``.gradle`` → both ``home-gradle``) cannot coexist; named
+       with both sources.
+    4. **DNS-1123/length** — ``vol`` is not a valid DNS-1123 label (≤63 chars on the derived name).
 
     Ordinary names (``.gradle``/``.m2``/``.cargo``/``.nuget``) pass.
     """
+    candidates: list[tuple[str, str]] = [
+        (overlay, "manifest") for overlay in manifest.home_overlays
+    ]
+    for name, toolchain in _selected_toolchains(manifest, config):
+        candidates += [(overlay, f"toolchain {name!r}") for overlay in toolchain.home_overlays]
+
     system_verbatim = frozenset(SYSTEM_PERSISTENT_OVERLAY_DIRS)
     reserved_volumes = frozenset(_overlay_volume(d) for d in _RESERVED_OVERLAY_DIRS)
-    seen: dict[str, str] = {}  # derived vol -> the earlier manifest entry that produced it
-    for overlay in manifest.home_overlays:
+    seen_dirname: set[str] = set()  # exact dirnames already accepted (rule 1 dedup)
+    seen_vol: dict[str, str] = {}  # derived vol -> the source/entry that first produced it
+    for overlay, source in candidates:
         vol = _overlay_volume(overlay)
         if not (len(vol) <= 63 and _DNS1123_LABEL.match(vol)):
             raise ManifestInvalid(
-                f"home overlay {overlay!r} derives an invalid Kubernetes volume name {vol!r} "
-                "(must be a DNS-1123 label: lowercase alphanumerics and '-', ≤63 chars)"
+                f"{source} home overlay {overlay!r} derives an invalid Kubernetes volume name "
+                f"{vol!r} (must be a DNS-1123 label: lowercase alphanumerics and '-', ≤63 chars)"
             )
-        if overlay in system_verbatim:
-            continue  # a legitimate dedup of a built-in persistent dir (CT-01)
+        if overlay in seen_dirname or overlay in system_verbatim:
+            continue  # EXACT-dirname dedup (rule 1) — incl. a verbatim built-in persistent dir
         if vol in reserved_volumes:
             raise ManifestInvalid(
-                f"home overlay {overlay!r} derives the volume name {vol!r}, which collides with a "
-                "built-in home tier (a per-pod ephemeral, the local-home ImageVolume, or a system "
-                "persistent overlay) — not per-env persistent"
+                f"{source} home overlay {overlay!r} derives the volume name {vol!r}, which "
+                "collides with a built-in home tier (a per-pod ephemeral or the local-home "
+                "ImageVolume) — not per-env persistent"
             )
-        if vol in seen:
+        if vol in seen_vol:
             raise ManifestInvalid(
-                f"home overlay {overlay!r} derives the volume name {vol!r}, already derived by "
-                f"home overlay {seen[vol]!r} — two entries cannot map to one volume"
+                f"{source} home overlay {overlay!r} derives the volume name {vol!r}, already "
+                f"derived by {seen_vol[vol]} — two entries cannot map to one volume"
             )
-        seen[vol] = overlay
+        seen_dirname.add(overlay)
+        seen_vol[vol] = f"{source} home overlay {overlay!r}"
 
 
 class PodComposer:
@@ -346,6 +368,17 @@ class PodComposer:
             for port in expose:
                 port_type = port_types.get(port, PortType.tcp)
                 ports.extend(_service_port_entries(f"{name}-{port}", port, port_type))
+        # Toolchain exposed ports mirror the services branch (slice 054): <toolchain>-<port> naming,
+        # the type read from the toolchain catalog's ``ports`` (default tcp). A toolchain exposing
+        # nothing adds nothing. Resolution raises ManifestInvalid on an unknown ``use``.
+        selected = dict(_selected_toolchains(manifest, self._config))
+        for name, expose, is_selector in _normalized_tools(manifest):
+            if not is_selector:
+                continue
+            port_types = {sp.port: sp.type for sp in selected[name].ports}
+            for port in expose:
+                port_type = port_types.get(port, PortType.tcp)
+                ports.extend(_service_port_entries(f"{name}-{port}", port, port_type))
         _reject_colliding_service_ports(ports)
         if not ports:
             return None  # nothing to expose → no Service (a port-less LoadBalancer is invalid)
@@ -413,24 +446,34 @@ class PodComposer:
     def _pod(self, env_id: str, manifest: Manifest, profile: ProfileConfig) -> dict[str, Any]:
         uid = self._config.storage.home_uid
         self._reject_reserved_tool_names(manifest, profile)
-        # Reject an unrealizable home_overlays entry at the compose seam so the SYNC path (which
-        # composes a candidate but never calls ensure_env) surfaces it as a 422 (D096). The CREATE
-        # path also calls this earlier in _bring_up, before provisioning — calling the pure
-        # validator twice is harmless.
-        validate_home_overlays(manifest)
+        # Reject an unrealizable home_overlays entry (and an unknown toolchain ``use``) at the
+        # compose seam so the SYNC path (which composes a candidate but never calls ensure_env)
+        # surfaces it as a 422 (D096/D115). The CREATE path also calls this earlier in _bring_up,
+        # before provisioning — calling the pure validator twice is harmless.
+        validate_home_overlays(manifest, self._config)
+        # Resolve the toolchain selectors ONCE (raising ManifestInvalid on an unknown ``use``)
+        # before any config.toolchains[...] dereference in the emission loop, so a bad selector is
+        # a clean ManifestInvalid, never a KeyError/500 (D115).
+        selected = dict(_selected_toolchains(manifest, self._config))
         init_containers = [
             self._service_sidecar(name) for name, _ in _normalized_services(manifest)
         ]
-        init_containers += [self._tool_sidecar(tool) for tool in manifest.tools]
+        for entry in manifest.tools:
+            if isinstance(entry, ToolchainSelector):
+                init_containers.append(self._toolchain_sidecar(entry.use, selected[entry.use]))
+            else:
+                init_containers.append(self._tool_sidecar(entry))
         init_containers.append(self._home_seed_init(profile))
         init_containers.append(_worker_app_init(self._config.images.worker))
         meta = self._meta(naming.pod_name(env_id), env_id)
         if manifest.tools:
             # Self-identify the tool sidecars so the restart fingerprint can tell them apart
-            # from catalog-service sidecars (both are non-fixed init containers — D6). Omitted
-            # entirely when there are no tools (never an empty string).
+            # from catalog-service sidecars (both are non-fixed init containers — D6). Built from
+            # EFFECTIVE names (a selector's ``use``); omitted entirely when there are no tools.
             meta["annotations"] = {
-                TOOL_SIDECARS_ANNOTATION: ",".join(tool.name for tool in manifest.tools)
+                TOOL_SIDECARS_ANNOTATION: ",".join(
+                    name for name, _, _ in _normalized_tools(manifest)
+                )
             }
         return {
             "apiVersion": "v1",
@@ -462,10 +505,10 @@ class PodComposer:
             for name in (profile.main_container.get("name"), HOME_SEED_NAME, WORKER_APP_NAME)
             if name
         }
-        for tool in manifest.tools:
-            if tool.name in reserved:
+        for name, _expose, _is_selector in _normalized_tools(manifest):
+            if name in reserved:
                 raise ManifestInvalid(
-                    f"tool name {tool.name!r} collides with a reserved container name"
+                    f"tool name {name!r} collides with a reserved container name"
                 )
 
     def _dev_container(
@@ -537,13 +580,14 @@ class PodComposer:
             {"name": "home", "mountPath": home},
         ]
         # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
-        # (see _volumes); the rest are emptyDirs (``.npm-global`` seeded from the image by the
-        # init, ``.vscode-cli-data`` not). None take a subPath.
+        # (see _volumes); ``.vscode-cli-data`` is the one per-pod emptyDir (not image-seeded).
+        # ``HOME_OVERLAY_DIRS`` is empty now (D116 — ``.npm-global`` moved to the persistent tier),
+        # so this loop emits just ``.local`` + ``.vscode-cli-data``. None take a subPath.
         for dirname in (LOCAL_OVERLAY_DIRNAME, *HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         # Per-env persistent overlays (hostPath, see _volumes), mounted at $HOME/<dir> over the
-        # shared home. The volume name matches _volumes (single source of truth, D096).
-        for dirname in persistent_overlay_dirs(manifest):
+        # shared home. The volume name matches _volumes (single source of truth, D096/D115).
+        for dirname in persistent_overlay_dirs(manifest, self._config):
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         # Each kubeconfig is a read-only subPath mount landing its single Secret item as a file
         # at the exact ``~/.kube`` path (overlaying per-pod over the shared home, never persisted
@@ -596,7 +640,7 @@ class PodComposer:
         # Per-env persistent overlays: a durable hostPath under ``<env-id>/home/<dir>`` (not an
         # emptyDir, not the shared home), so caches/server trees survive a pod restart (D096).
         # Same list ``storage.ensure_env`` provisions + chowns, so the dirs match (single source).
-        for dirname in persistent_overlay_dirs(manifest):
+        for dirname in persistent_overlay_dirs(manifest, self._config):
             volumes.append(
                 _host_path(_overlay_volume(dirname), f"{env_root}/home/{dirname}")
             )
@@ -616,42 +660,37 @@ class PodComposer:
         return volumes
 
     def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
-        """Seed the per-pod home overlays + the shell dotfiles from the **image's** home.
+        """Seed the three shell dotfiles from the **image's** home into the shared home, once
+        (D116).
 
-        Runs the dev image (so it sees the baked-in ``.npm-global``) but does **not** mount the
-        shared home over ``/home/<user>`` — the shared home is mounted aside at ``/shared-home``
-        — so the image's originals aren't shadowed. Copies each per-pod overlay dir
-        (``HOME_OVERLAY_DIRS`` = ``.npm-global``) into its emptyDir and each dotfile into the
-        shared home (D061). ``.cache``/``.npm`` are NOT seeded here — they moved to the per-env
-        persistent tier, which starts empty (D096). ``.local`` is not seeded either: it's a k8s
-        ImageVolume the kubelet mounts directly (see _volumes). Runs as root so the copies land
-        on the root-owned emptyDir mountpoints (the copied files keep the image's uid)."""
+        Runs the dev image but does **not** mount the shared home over ``/home/<user>`` — it is
+        mounted aside at ``/shared-home`` — so the image's originals aren't shadowed. Copies each of
+        ``.bashrc``/``.profile``/``.bash_logout`` into the shared home **only when the shared home
+        does not already have that file**, so a user-edited dotfile is never clobbered (the old
+        ``cp -a`` overwrote every start; that is what makes slice 052's prompt snippet durable). No
+        overlay-copy step any more — the per-pod image-seeded overlay set is empty (``.npm-global``
+        moved to the per-env persistent tier, which starts empty). Runs as root so ``cp -a`` can
+        preserve times/ownership onto the shared-home mountpoint; the copied files keep the image's
+        ownership (uid 1000)."""
         home = self._config.storage.home_path
-        overlays = " ".join(HOME_OVERLAY_DIRS)
         dotfiles = " ".join(HOME_DOTFILES)
         script = (
             "set -eu\n"
-            f"for d in {overlays}; do\n"
-            f'  if [ -d "{home}/$d" ]; then cp -a "{home}/$d/." "{_SEED_STAGE}/$d/"; fi\n'
-            "done\n"
             f"for f in {dotfiles}; do\n"
-            f'  if [ -f "{home}/$f" ]; then cp -a "{home}/$f" "{_SHARED_HOME_STAGE}/$f"; fi\n'
+            f'  if [ -f "{home}/$f" ] && [ ! -f "{_SHARED_HOME_STAGE}/$f" ]; then\n'
+            f'    cp -a "{home}/$f" "{_SHARED_HOME_STAGE}/$f"\n'
+            "  fi\n"
             "done\n"
         )
-        mounts = [
-            {"name": _overlay_volume(d), "mountPath": f"{_SEED_STAGE}/{d}"}
-            for d in HOME_OVERLAY_DIRS
-        ]
-        mounts.append({"name": "home", "mountPath": _SHARED_HOME_STAGE})
         return {
             "name": HOME_SEED_NAME,
             "image": profile.main_container["image"],
-            # Run as root so `cp -a` can preserve times/ownership onto the root-owned emptyDir
-            # mountpoints (uid 1000 can't utime them → "Operation not permitted"). The copied
-            # files keep the image's ownership (uid 1000), so the main container still owns them.
+            # Run as root so `cp -a` can preserve times/ownership onto the shared-home mountpoint
+            # (uid 1000 can't utime it → "Operation not permitted"). The copied files keep the
+            # image's ownership (uid 1000), so the main container still owns them.
             "securityContext": {"runAsUser": 0},
             "command": ["sh", "-c", script],
-            "volumeMounts": mounts,
+            "volumeMounts": [{"name": "home", "mountPath": _SHARED_HOME_STAGE}],
         }
 
     def _service_sidecar(self, name: str) -> dict[str, Any]:
@@ -667,16 +706,26 @@ class PodComposer:
             container["volumeMounts"] = mounts
         return container
 
+    def _work_home_mounts(self) -> list[dict[str, Any]]:
+        """The shared ``work`` (/work) + ``home`` (home path) volumeMounts that BOTH the inline-tool
+        sidecar (``_tool_sidecar``) and the toolchain sidecar (``_toolchain_sidecar``) append, so
+        the two sidecar paths converge on the identical mount set and D-S3's later parity uplift
+        covers both uniformly. No parity mounts (``.local``/HOME/persistent overlays/``/tmp``/
+        ``/run/user/1000``) — those are D-S3, out of this slice's scope."""
+        return [
+            {"name": "work", "mountPath": "/work"},
+            {"name": "home", "mountPath": self._config.storage.home_path},
+        ]
+
     def _tool_sidecar(self, tool: ManifestTool) -> dict[str, Any]:
-        """A manifest-declared tool as a native sidecar (D078): an init container with
+        """A manifest-declared inline tool as a native sidecar (D078): an init container with
         ``restartPolicy: Always`` whose name is the tool name. It mounts only the shared
-        ``work`` (/work) + ``home`` (home path) volumes — *none* of the dev container's home
-        overlays, and not ``env-config``/``worker-app`` — and inherits the env uid/gid/fsGroup
-        from the pod-level securityContext (no per-container ``runAsUser``). The keep-alive
-        defaults (``command=["cat"]``, ``tty=True``) and the required ``resources.limits.memory``
-        were already applied/enforced by the slice-016 contract model, so they pass through
-        verbatim. ``workingDir``/``env`` are emitted only when present (omit-when-empty)."""
-        home = self._config.storage.home_path
+        ``work`` (/work) + ``home`` (home path) volumes (via ``_work_home_mounts``) — *none* of the
+        dev container's home overlays, and not ``env-config``/``worker-app`` — and inherits the env
+        uid/gid/fsGroup from the pod-level securityContext (no per-container ``runAsUser``). The
+        keep-alive defaults (``command=["cat"]``, ``tty=True``) and the required
+        ``resources.limits.memory`` were already applied/enforced by the slice-016 contract model,
+        so they pass through verbatim. ``workingDir``/``env`` are emitted only when present."""
         container: dict[str, Any] = {
             "name": tool.name,
             "image": tool.image,
@@ -685,15 +734,28 @@ class PodComposer:
             "tty": tool.tty,
             "resources": tool.resources,
             "restartPolicy": "Always",  # native sidecar
-            "volumeMounts": [
-                {"name": "work", "mountPath": "/work"},
-                {"name": "home", "mountPath": home},
-            ],
+            "volumeMounts": self._work_home_mounts(),
         }
         if tool.working_dir is not None:
             container["workingDir"] = tool.working_dir
         if tool.env:
             container["env"] = [{"name": e.name, "value": e.value} for e in tool.env]
+        return container
+
+    def _toolchain_sidecar(self, name: str, toolchain: ToolchainConfig) -> dict[str, Any]:
+        """A selected catalog toolchain as a native sidecar (D115), composed like
+        ``_service_sidecar`` (NOT routed through the typed ``_tool_sidecar``): copy the raw
+        ``container`` dict → overwrite ``name`` with the catalog name → set ``restartPolicy:
+        Always`` → append the SAME shared work+home mounts an inline tool gets. The raw dict carries
+        ``image``/``command``/``args``/``env``/``resources``/``tty`` verbatim (the explicit
+        keep-alive ``command`` is startup-guaranteed present — config.assert_memory_limits); the
+        composer injects NO ``cat``/``tty`` default. Inherits the pod-level uid (no per-container
+        ``runAsUser``)."""
+        container = dict(toolchain.container)
+        container["name"] = name  # overwrite — the raw dict may omit/differ
+        container["restartPolicy"] = "Always"  # native sidecar
+        mounts = list(container.get("volumeMounts", [])) + self._work_home_mounts()
+        container["volumeMounts"] = mounts
         return container
 
     # --- per-env exec RBAC (D077) ------------------------------------------------------
@@ -871,6 +933,51 @@ def _normalized_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
         else:
             result.append((entry, []))
     return result
+
+
+def _normalized_tools(
+    manifest: Manifest,
+) -> list[tuple[str, list[int], bool]]:
+    """Fold every ``tools`` entry to ``(effective_name, expose, is_selector)`` — the toolchain
+    counterpart of :func:`_normalized_services` (slice 054).
+
+    A ``ToolchainSelector``'s effective name is its ``use`` (its expose is the selector's; it IS a
+    selector); an inline ``ManifestTool``'s effective name is its ``name`` (no expose; NOT a
+    selector). Callers that need only the catalog selectors filter on the ``is_selector`` flag;
+    callers that need every effective pod-container name (the reserved-name check, the annotation)
+    walk the whole list. This is the ONE place ``tools`` entries are read by attribute, so a
+    bare-selector entry (no ``.name``/``.image``) never reaches a ManifestTool-shaped read."""
+    result: list[tuple[str, list[int], bool]] = []
+    for entry in manifest.tools:
+        if isinstance(entry, ToolchainSelector):
+            result.append((entry.use, list(entry.expose), True))
+        else:
+            result.append((entry.name, [], False))
+    return result
+
+
+def _selected_toolchains(
+    manifest: Manifest, config: ControllerConfig
+) -> list[tuple[str, ToolchainConfig]]:
+    """Resolve the manifest's toolchain selectors against the catalog (slice 054) — the single
+    chokepoint for the unknown-``use`` rejection. Returns ``(use, ToolchainConfig)`` in selector
+    declaration order. Raises :class:`ManifestInvalid` (surfacing as sync ``422`` / create
+    ``environment.error``) when a selector names a toolchain absent from ``config.toolchains``, so
+    a bad selector never reaches a ``config.toolchains[...]`` KeyError or an invalid pod. Both
+    ``persistent_overlay_dirs`` and ``validate_home_overlays`` route through here, so the rejection
+    fires on the sync path (inside ``_pod``) AND on the create path (before
+    ``storage.ensure_env``)."""
+    selected: list[tuple[str, ToolchainConfig]] = []
+    for name, _expose, is_selector in _normalized_tools(manifest):
+        if not is_selector:
+            continue
+        toolchain = config.toolchains.get(name)
+        if toolchain is None:
+            raise ManifestInvalid(
+                f"tool selector use={name!r} names a toolchain absent from the catalog"
+            )
+        selected.append((name, toolchain))
+    return selected
 
 
 def _overlay_volume(dirname: str) -> str:

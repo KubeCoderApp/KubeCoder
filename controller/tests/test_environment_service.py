@@ -235,9 +235,74 @@ def test_create_provisions_home_overlays_and_sidecars(tmp_path: Path) -> None:
     assert (env_dir / "sidecars" / "postgres").is_dir()
 
 
-# includes 'npm-global' (alternate-dotting bypass: derived home-npm-global collides on the
-# DERIVED name even though the authored string differs from .npm-global — M1).
-@pytest.mark.parametrize("bad_overlay", [".npm-global", "...", "npm-global"])
+def test_create_provisions_npm_global_overlay(tmp_path: Path) -> None:
+    # TS-ENV-04 (F1 create-side mirror): a manifest homeOverlays ['.npm-global'] now SUCCEEDS (a
+    # verbatim-system dedup) — exactly one <env-id>/home/.npm-global dir, no recorded error, a pod.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "homeOverlays": [".npm-global"],
+        "ports": [{"name": "web", "port": 5000, "type": "http"}],
+    }
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_dir = h.meta.env_dir(env.env_id)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None
+    assert refreshed.last_error is None  # no recorded error
+    assert (env_dir / "home" / ".npm-global").is_dir()
+    assert env.env_id in h.core.pods_named  # a pod was applied
+
+
+def test_create_provisions_toolchain_overlays(tmp_path: Path) -> None:
+    # TS-ENV-01 (CT-05): a create selecting a toolchain with home_overlays provisions the toolchain
+    # overlay dir under <env-id>/home/<dir> (the widened overlay set reaches ensure_env).
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "tools": [{"use": "esp-idf"}],
+    }
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_dir = h.meta.env_dir(env.env_id)
+
+    assert (env_dir / "home" / ".espressif").is_dir()  # the toolchain's home overlay
+    assert (env_dir / "home" / ".cache").is_dir()  # system-list overlay still provisioned
+
+
+def test_create_unknown_toolchain_use_records_error_no_stray_dir(tmp_path: Path) -> None:
+    # TS-ENV-02 (CT-04): a create whose selector names an unknown toolchain records a clean
+    # validation_error (ManifestInvalid, NOT a 500) BEFORE ensure_env — no stray home/ dir, no pod.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "tools": [{"use": "ghost"}],
+    }
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_dir = h.meta.env_dir(env.env_id)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None
+    assert refreshed.status == EnvStatus.error
+    assert refreshed.last_error is not None
+    assert refreshed.last_error.type == ProblemType.validation_error
+    assert EventType.error in h.types()
+    assert not (env_dir / "home").exists()  # validate-before-provision left no stray dir
+    assert env.env_id not in h.core.pods_named  # no pod applied
+
+
+# 'npm-global' is the alternate-dotting bypass (derived home-npm-global collides on the DERIVED
+# name even though the authored string differs from .npm-global — M1); '.local' is the ImageVolume
+# tier. '.npm-global' is NO LONGER here — now a legitimate verbatim-system dedup (F3/slice 054).
+@pytest.mark.parametrize("bad_overlay", ["...", "npm-global", ".local"])
 def test_create_invalid_overlay_records_error_and_leaves_no_stray_dir(
     tmp_path: Path, bad_overlay: str
 ) -> None:

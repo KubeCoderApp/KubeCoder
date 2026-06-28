@@ -63,6 +63,21 @@ SAMPLE_CONFIG: dict[str, Any] = {
             "ports": [{"port": 9000, "type": "http"}],
         },
     },
+    # The operator-curated toolchain catalog (slice 054). Additive — a toolchain is composed only
+    # by a test that opts a {use:} entry into the manifest's tools list, so existing tests are
+    # unaffected. The raw container carries an explicit keep-alive command (toolchains never default
+    # it) + a mandatory memory limit; homeOverlays + ports exercise the structured siblings.
+    "toolchains": {
+        "esp-idf": {
+            "container": {
+                "image": "registry:5000/esp-idf:latest",
+                "command": ["sleep", "infinity"],
+                "resources": {"limits": {"memory": "2Gi"}},
+            },
+            "homeOverlays": [".espressif"],
+            "ports": [{"port": 8080, "type": "tcp"}],
+        },
+    },
     "secretCatalog": [
         "openai-api-key",
         "github-rw",
