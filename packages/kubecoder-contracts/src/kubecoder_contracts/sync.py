@@ -52,14 +52,10 @@ class RestartDeltaField(StrEnum):
 class RepoSyncOutcome(StrEnum):
     """What sync did to one repo checkout.
 
-    The light-touch controller (D045/D090) only ever emits ``cloned`` — a present checkout is
-    omitted from the result, not reported as ``pulled`` / ``up-to-date`` / ``skipped``. The
-    other values are retained as wire-shape surface, not narrowed away."""
+    The light-touch controller (D045/D090) emits ``cloned`` for a newly-cloned missing extra; a
+    present checkout is omitted from the result rather than reported."""
 
-    pulled = "pulled"
     cloned = "cloned"
-    up_to_date = "up-to-date"
-    skipped = "skipped"
 
 
 class RepoSyncResult(CamelModel):
@@ -67,9 +63,6 @@ class RepoSyncResult(CamelModel):
 
     path: str  # primary = the repo's own dir name; extra = its manifest path
     outcome: RepoSyncOutcome
-    # `reason` carries the `skipped` explanation; the light-touch controller (D045/D090) never
-    # emits `skipped`, so it leaves `reason` null in practice.
-    reason: str | None = None
 
 
 class SyncRequest(CamelModel):

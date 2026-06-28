@@ -1476,10 +1476,7 @@ def test_sync_result_serialises_camel_case() -> None:
     result = SyncResult(
         mode=SyncMode.full_sync,
         repos=[
-            RepoSyncResult(path="DesignAssistant", outcome=RepoSyncOutcome.pulled),
-            RepoSyncResult(
-                path="Lib", outcome=RepoSyncOutcome.skipped, reason="uncommitted changes"
-            ),
+            RepoSyncResult(path="Lib", outcome=RepoSyncOutcome.cloned),
         ],
         restart_needed=[
             RestartDeltaField.ports,
@@ -1492,12 +1489,7 @@ def test_sync_result_serialises_camel_case() -> None:
     assert wire["mode"] == "full-sync"
     assert wire["restartNeeded"] == ["ports", "services", "tools"]
     assert wire["restartPerformed"] is True
-    assert wire["repos"][0] == {
-        "path": "DesignAssistant",
-        "outcome": "pulled",
-        "reason": None,
-    }
-    assert wire["repos"][1]["outcome"] == "skipped"
+    assert wire["repos"][0] == {"path": "Lib", "outcome": "cloned"}
 
 
 def test_restart_delta_field_has_tools_value() -> None:
@@ -1524,9 +1516,11 @@ def test_sync_request_defaults_to_safe_sync() -> None:
     assert SyncRequest.model_validate({"mode": "full-sync"}).mode == SyncMode.full_sync
 
 
-def test_repo_sync_outcome_up_to_date_member_identifier() -> None:
-    # the hyphenated wire value lives behind an identifier-clean member name.
-    assert RepoSyncOutcome.up_to_date.value == "up-to-date"
+def test_repo_sync_result_rejects_removed_outcome_value() -> None:
+    # the pruned enum carries only `cloned`; a removed member (e.g. `pulled`) now fails
+    # validation, proving the clean break — the member was removed, not merely unemitted.
+    with pytest.raises(ValidationError):
+        RepoSyncResult.model_validate({"path": "Lib", "outcome": "pulled"})
 
 
 def test_problem_type_has_restart_required_slug() -> None:
