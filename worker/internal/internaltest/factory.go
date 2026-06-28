@@ -307,6 +307,16 @@ func (f *FakeOpenSignaler) ForwardsSnapshot() []opensession.Signal {
 	return out
 }
 
+// FakeCwds is a scripted runtime.CwdLister: Cwds returns the (non-nil) Report verbatim. Set Report
+// per test for custom candidate lists. The factory defaults a FakeCwds so the existing MakeRuntime*
+// call sites keep compiling untouched; the few server/localhost tests that need custom candidates
+// set rt.Cwds = &internaltest.FakeCwds{...} after construction (Runtime.Cwds is a public field).
+type FakeCwds struct {
+	Report contracts.SessionCwdsResponse
+}
+
+func (f *FakeCwds) Cwds() contracts.SessionCwdsResponse { return f.Report }
+
 // MakeRuntime builds a Runtime from opts with fake capabilities matching the tunnel flag.
 func MakeRuntime(opts SettingsOpts) *runtime.Runtime {
 	return MakeRuntimeWith(opts, &FakeSessions{})
@@ -335,7 +345,7 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 		IsEnabled: opts.Tunnel,
 		Report:    contracts.TunnelStatus{State: contracts.TunnelStateInactive},
 	}
-	return runtime.New(cfg, claude, tunnel, sessions, notifier, openSession)
+	return runtime.New(cfg, claude, tunnel, sessions, notifier, openSession, &FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}}})
 }
 
 // SeedRegistry writes a RuntimeState to runtime-state.json under workRoot (the worker-equivalent

@@ -29,6 +29,13 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, http.StatusOK, rt.Sessions.ListLocal())
 	})
 
+	// GET /local/sessions/cwds -> the SAME launch-cwd candidate list as surface-③ GET /sessions/cwds
+	// (D104), unauthenticated (the bind is the boundary, D071). Mounted ONLY here, so a request
+	// against the surface-③ pod-IP mux is 404. Its in-pod client (the picker) lands in slice 050.
+	mux.HandleFunc("GET /local/sessions/cwds", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, rt.Cwds.Cwds())
+	})
+
 	// POST /local/sessions -> start a fresh session (lowest-free name) in the request body's cwd
 	// (the TUI's pwd) and return its identity PLUS deliverability; a non-surviving launch is 500
 	// internal (mirrors surface ③ POST /sessions). The body is decoded forgivingly: an

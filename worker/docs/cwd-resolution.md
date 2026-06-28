@@ -24,6 +24,11 @@ It has no special-case for the empty string — each seam decides what it *feeds
   feeds **both** the seeded registry cwd and the tmux launch target, so seed-form, match-form, and
   launch-target are identical (a TUI's absolute pwd is recorded exactly as it will be matched).
 
+Both create paths feed this per-session seam a caller-chosen cwd: the localhost `POST /local/sessions`
+carries the TUI's pwd, and surface-③ `POST /sessions` now carries an **optional** chosen launch cwd
+(D104 — no longer always cwd-less; an absent cwd still defaults to `env.cwd`). The candidates the
+operator picks from come from the [launch-cwd discovery routine](sessions/launch-cwd-discovery.md).
+
 ## Launch-time existence fallback
 
 The resolved directory may be stale or deleted (a renamed manifest cwd, a removed project). Rather

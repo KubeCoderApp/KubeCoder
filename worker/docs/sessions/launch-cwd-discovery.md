@@ -1,0 +1,73 @@
+# Launch-cwd discovery
+
+The worker daemon discovers the env's **launch-cwd candidates** — the folders carrying a tracked
+`CLAUDE.md` across the configured repos — and serves them on two endpoints so the in-pod picker
+(slice 050) and the controller can offer the operator a directory to launch a Claude session in
+(D104). It is a pure read: it persists nothing and never touches the cluster.
+
+## What a candidate is
+
+`internal/cwds` (`Discoverer`) scans the env's **configured repo dirs**, taken from
+`cfg.Env.RepoDirs` (the controller populates this — the worker only reads it), in the configured
+order (primary repo first, then the extra repos). It does **not** walk `/work` blindly; a nil/empty
+`RepoDirs` yields an empty candidate list with no `git` invoked.
+
+Each repo dir is turned into an absolute root through the **single** launch-cwd rule
+(`config.ResolveLaunchCwd`, the same rule the rest of the worker uses) — not a second join helper.
+Within a root, a candidate is a folder containing a **tracked** `CLAUDE.md`, found via
+`git ls-files`. Detection is by **exact basename** (`path.Base(f) == "CLAUDE.md"`, case-sensitive)
+at any depth — `claude.md`, `CLAUDE.md.bak`, `MYCLAUDE.md` do **not** match, and a tracked-only scan
+means an untracked `CLAUDE.md` is never a candidate (the operator accepted this). Detection is
+basename matching, **not** a general path parser, so an exotic quoted path simply fails to match and
+is skipped — never an error.
+
+The candidate is the **containing folder** (`path.Dir(f)`; a root-level `CLAUDE.md` ⇒ the repo root
+itself), rendered **`/work`-relative** via [`internal/workpath`](../cwd-resolution.md) (the shared
+D087 display rule, e.g. `/work/DesignAssistant/docs/CLAUDE.md` → `DesignAssistant/docs`). The result
+is ordered: each root's candidates in turn (repo-dir order), and within a root in `git ls-files`
+order.
+
+A root that is **missing, not a git checkout, has no `HEAD`, or has no tracked `CLAUDE.md`**
+contributes nothing and MUST NOT error the whole scan — an env where nothing matches yields an empty
+list.
+
+## The per-folder HEAD-keyed cache
+
+The scan is cached **per repo folder**, keyed by that folder's `git rev-parse HEAD`:
+
+- on each discovery, the cheap `HeadRev` (`rev-parse HEAD`) is read for every root;
+- an **unchanged** `HEAD` reuses the cached candidate list for that folder **without** re-running
+  the more expensive `git ls-files`;
+- a **moved** `HEAD` (e.g. a Sync pulled the repo) re-scans that folder and refreshes its entry.
+
+Folders cache **independently** — one folder's moved `HEAD` never forces another to re-scan — and a
+missing/non-git/HEAD-less root is **not** cached (re-checked cheaply each call). This keeps the
+candidates correct across Sync **without coupling** discovery to the sync path: discovery observes a
+moved `HEAD` lazily on the next call. The cache is daemon-private in-memory state discarded on
+process exit. Because both endpoints share one discoverer and the two HTTP listeners serve
+concurrently, the whole scan runs under a `sync.Mutex` (a coarse lock — the per-call git work is
+small and the cache-hit path is cheap).
+
+The git surface is a narrow two-method seam (`HeadRev` / `ListTracked`) backed by `exec.Runner`, so
+tests can count `ls-files` invocations independently of the HEAD reads (the cache call-count
+assertions) and never touch the real `/work` or `git`.
+
+## The two endpoints
+
+Both return the **same** `contracts.SessionCwdsResponse{Cwds}` from the same discoverer. The empty
+list serialises with the key omitted (`omitempty`); the controller defaults `cwds` to `[]`.
+
+- **Surface-③ `GET /sessions/cwds`** — token-protected, on the `0.0.0.0` control mux
+  (`server.New`), alongside the other session routes. The controller proxies it on surface ①.
+- **Localhost `GET /local/sessions/cwds`** — unauthenticated, on the `127.0.0.1:44556` listener
+  (`server.NewLocal`); the bind is the boundary (D071). It is mounted **only** here, so a request
+  for it against the surface-③ pod-IP mux is a 404.
+
+The in-pod client (the picker) that consumes the localhost endpoint lands in slice 050; only the
+server side is here.
+
+## cwd-on-create
+
+Surface-③ `POST /sessions` accepts an **optional** chosen launch cwd (the picker's selection feeds
+it back through the controller) — see [../cwd-resolution.md](../cwd-resolution.md) and
+[../api/surface-3.md](../api/surface-3.md).

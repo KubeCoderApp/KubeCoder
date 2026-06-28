@@ -43,6 +43,12 @@ no second registry/tmux implementation.
   route (the bind is the boundary), so a request against the surface-③ pod-IP mux is 404. The stream
   is **best-effort with no replay** (parity with `/notifications`); on a no-flusher writer it is 500,
   and a client disconnect (request ctx done) makes the handler return and unsubscribe.
+- `GET /local/sessions/cwds` — the **launch-cwd candidate list** (the folders carrying a tracked
+  `CLAUDE.md` across the configured repos), the **same** list as surface-③ `GET /sessions/cwds` from
+  the same discoverer (D104). Unauthenticated like every `/local/*` route (the bind is the boundary),
+  so a request against the surface-③ pod-IP mux is 404. The discovery routine + its per-folder
+  HEAD-keyed cache are in [../sessions/launch-cwd-discovery.md](../sessions/launch-cwd-discovery.md);
+  the in-pod client (the picker) that consumes this lands in slice 050.
 - `GET /local/sessions/{name}` — connect-info for one session (summary-enriched); an unknown name is
   404 `not-found`.
 

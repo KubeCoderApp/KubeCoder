@@ -15,6 +15,7 @@ serialises the result. The contract is `api/worker-api.md`.
 | `GET /capabilities/claude-code` | bearer | the read-only claude-code status |
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
 | `GET\|POST /sessions`, `DELETE /sessions/{name}`, `POST /sessions/{name}/clear` | bearer | the session primitives |
+| `GET /sessions/cwds` | bearer | the launch-cwd candidate list (proxied by the controller on surface ①) |
 | `GET /notifications` | bearer | the SSE notification stream |
 
 `/healthz` and `/readyz` are unauthenticated (Kubernetes probes); `/readyz` reports per-step setup
@@ -29,6 +30,9 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
 - **Idempotent mutations.** `DELETE /sessions/{name}` returns 204 even for an unknown/already-stopped
   name, and tunnel `stop` is a no-op when inactive — mirroring the controller's idempotent-lifecycle
   contract.
-- **Surface-③ start is cwd-less.** `POST /sessions` starts in the env's default cwd; the per-session
-  cwd only arrives on the localhost sub-path (see [localhost-subpath.md](localhost-subpath.md)).
+- **Surface-③ start carries an optional cwd.** `POST /sessions` decodes the generated
+  `SessionStartRequest{Cwd}` **forgivingly** — a present `cwd` launches (and records, D081) the
+  session in that directory through the single rule (D091); an absent/empty/malformed/extra-field
+  body defaults to the env's cwd and never 4xxs (D104). The candidate cwds come from the
+  [launch-cwd discovery routine](../sessions/launch-cwd-discovery.md).
 - **Errors** are RFC 9457 problem+json (see [problem-json.md](problem-json.md)).

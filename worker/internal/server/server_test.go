@@ -65,6 +65,19 @@ func decode(t *testing.T, rec *httptest.ResponseRecorder, v any) {
 	}
 }
 
+// doBodyToken sends a request with a JSON body string AND a bearer token (the surface-③ POST
+// /sessions cwd-passthrough tests — the unauthenticated doBody helper carries no token).
+func doBodyToken(t *testing.T, h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
 func TestHealthz(t *testing.T) {
 	h := server.New(readyRuntime(defaultOpts()))
 	rec := do(t, h, "GET", "/healthz", "")
@@ -355,7 +368,7 @@ func TestListSessionsEmpty(t *testing.T) { // TS-05-02
 	}
 }
 
-func TestStartSession(t *testing.T) { // TS-05-03 + TS-06-01 (RE-04: surface-③ start is cwd-less)
+func TestStartSession(t *testing.T) { // TS-05-02 (WK-06): a no-body start defaults to cwd ""
 	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{
 		Name: "claude", SessionId: "new-id", State: contracts.SessionStateRunning,
 	}}
@@ -369,9 +382,60 @@ func TestStartSession(t *testing.T) { // TS-05-03 + TS-06-01 (RE-04: surface-③
 	if op.Name != "claude" || op.SessionId != "new-id" || op.State != contracts.SessionStateRunning {
 		t.Errorf("op = %+v, want claude/new-id/running", op)
 	}
-	// The surface-③ start forwards a cwd-less default ("") — it never carries a per-session cwd.
+	// A no-body (today's cwd-less) start forwards the empty-cwd default and false suppressEmit.
 	if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "" {
-		t.Errorf("Start cwds = %v, want one empty-cwd default (RE-04)", fake.StartCwds)
+		t.Errorf("Start cwds = %v, want one empty-cwd default", fake.StartCwds)
+	}
+	if len(fake.StartSuppress) != 1 || fake.StartSuppress[0] {
+		t.Errorf("Start suppress = %v, want one false (surface-③ never suppresses)", fake.StartSuppress)
+	}
+}
+
+// TS-05-01 (WK-06): a {"cwd":value} body forwards that cwd verbatim to Start(value,false).
+func TestPostSessions_WithCwd_ForwardsToStart(t *testing.T) {
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning}}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := doBodyToken(t, h, "POST", "/sessions", authToken, `{"cwd":"/work/Repo/docs"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "/work/Repo/docs" {
+		t.Errorf("Start cwds = %v, want [/work/Repo/docs]", fake.StartCwds)
+	}
+	if len(fake.StartSuppress) != 1 || fake.StartSuppress[0] {
+		t.Errorf("Start suppress = %v, want one false", fake.StartSuppress)
+	}
+}
+
+// TS-05-03 (WK-06): a malformed body AND an extra-field body BOTH 200 (no 4xx) and start with cwd
+// "" (cwd absent / not parseable). DisallowUnknownFields is deliberately NOT used.
+func TestPostSessions_MalformedOrExtraFields_StartsEmptyCwd_No4xx(t *testing.T) {
+	for _, body := range []string{
+		`not json at all`,               // malformed -> decode error ignored -> cwd ""
+		`{"suppressEmit":true,"foo":1}`, // extra fields, no cwd key -> cwd ""
+	} {
+		fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning}}
+		h := server.New(readyRuntimeWith(defaultOpts(), fake))
+		rec := doBodyToken(t, h, "POST", "/sessions", authToken, body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("body %q status = %d, want 200 (no 4xx)", body, rec.Code)
+		}
+		if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "" {
+			t.Errorf("body %q Start cwds = %v, want [\"\"]", body, fake.StartCwds)
+		}
+	}
+}
+
+// TS-05-04 (WK-06): an explicit {"cwd":null} body -> nil *Cwd -> Start("",false).
+func TestPostSessions_ExplicitNullCwd_StartsEmpty(t *testing.T) {
+	fake := &internaltest.FakeSessions{OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning}}
+	h := server.New(readyRuntimeWith(defaultOpts(), fake))
+	rec := doBodyToken(t, h, "POST", "/sessions", authToken, `{"cwd":null}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if len(fake.StartCwds) != 1 || fake.StartCwds[0] != "" {
+		t.Errorf("Start cwds = %v, want [\"\"]", fake.StartCwds)
 	}
 }
 
@@ -467,6 +531,7 @@ func TestSessionsRequireToken(t *testing.T) { // TS-05-10
 	h := server.New(readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{}))
 	for _, tc := range []struct{ method, path string }{
 		{"GET", "/sessions"},
+		{"GET", "/sessions/cwds"},
 		{"POST", "/sessions"},
 		{"DELETE", "/sessions/claude"},
 		{"POST", "/sessions/claude/clear"},
@@ -484,5 +549,67 @@ func TestSessionsRequireToken(t *testing.T) { // TS-05-10
 		if prob.Type != "unauthenticated" {
 			t.Errorf("%s %s problem type = %q, want unauthenticated", tc.method, tc.path, prob.Type)
 		}
+	}
+}
+
+// TS-03-01 (WK-04): GET /sessions/cwds returns the discoverer's candidate list (asserted on the
+// decoded struct, not raw bytes).
+func TestSessionsCwds_ReturnsCandidates(t *testing.T) {
+	rt := readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{})
+	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{"Repo", "Repo/docs"}}}
+	h := server.New(rt)
+	rec := do(t, h, "GET", "/sessions/cwds", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp contracts.SessionCwdsResponse
+	decode(t, rec, &resp)
+	want := []string{"Repo", "Repo/docs"}
+	if len(resp.Cwds) != 2 || resp.Cwds[0] != want[0] || resp.Cwds[1] != want[1] {
+		t.Errorf("Cwds = %v, want %v", resp.Cwds, want)
+	}
+}
+
+// TS-03-02 (WK-04): GET /sessions/cwds is bearer-protected like the other /sessions routes.
+func TestSessionsCwds_RequiresToken(t *testing.T) {
+	h := server.New(readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{}))
+	rec := do(t, h, "GET", "/sessions/cwds", "") // no token
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("content-type = %q, want problem+json", ct)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != "unauthenticated" {
+		t.Errorf("problem type = %q, want unauthenticated", prob.Type)
+	}
+}
+
+// TS-03-03 (WK-04): an empty (non-nil) candidate list decodes to zero entries (mirrors the
+// Manager.List empty-slice convention; the controller defaults cwds to []).
+func TestSessionsCwds_EmptyList(t *testing.T) {
+	rt := readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{})
+	rt.Cwds = &internaltest.FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}}}
+	h := server.New(rt)
+	rec := do(t, h, "GET", "/sessions/cwds", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp contracts.SessionCwdsResponse
+	decode(t, rec, &resp)
+	if len(resp.Cwds) != 0 {
+		t.Errorf("Cwds = %v, want empty", resp.Cwds)
+	}
+}
+
+// TS-04-02 (WK-05): GET /local/sessions/cwds against the surface-③ pod-IP mux is 404 even with a
+// valid token — the localhost route is mounted ONLY on server.NewLocal (the bind is the boundary).
+func TestLocalSessionsCwds_NotOnSurface3Mux_Is404(t *testing.T) {
+	h := server.New(readyRuntimeWith(defaultOpts(), &internaltest.FakeSessions{}))
+	rec := do(t, h, "GET", "/local/sessions/cwds", authToken)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404 (localhost route not on the surface-③ mux)", rec.Code)
 	}
 }

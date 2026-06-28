@@ -59,6 +59,16 @@ type OpenSignaler interface {
 	SubscriberCount() int
 }
 
+// CwdLister is the launch-cwd discovery surface (D104): the seam both candidate endpoints
+// (surface-③ GET /sessions/cwds and localhost GET /local/sessions/cwds) read through. Cwds returns
+// the env's launch-cwd candidates — the folders carrying a tracked CLAUDE.md across the configured
+// repo dirs, rendered /work-relative — from the discoverer's per-folder HEAD-keyed cache. Exposed
+// as an interface so the HTTP layer stays decoupled from the concrete discoverer and tests inject a
+// fake.
+type CwdLister interface {
+	Cwds() contracts.SessionCwdsResponse
+}
+
 // StartOutcome is the worker-internal result of a session create (Sessions.Start): the wire
 // SessionOpResult the surface-③ POST /sessions returns verbatim, PLUS whether the open-session
 // signal was deliverable (a subscriber connected at emit time) so the localhost create handler can
@@ -111,6 +121,7 @@ type Runtime struct {
 	Sessions    Sessions
 	Notifier    Notifier
 	OpenSession OpenSignaler
+	Cwds        CwdLister
 	SetupState  *setupstate.SetupState
 	SetupStatus *setupstatus.Holder
 }
@@ -118,7 +129,7 @@ type Runtime struct {
 // New builds a Runtime from its config + capabilities. SetupState is set later by the
 // entrypoint once the step list is known; SetupStatus is initialised to an empty holder
 // (Snapshot returns nil until the background setup goroutine publishes).
-func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier, openSession OpenSignaler) *Runtime {
+func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessions Sessions, notifier Notifier, openSession OpenSignaler, cwds CwdLister) *Runtime {
 	return &Runtime{
 		Config:      cfg,
 		ClaudeCode:  claudeCode,
@@ -126,6 +137,7 @@ func New(cfg *config.Config, claudeCode ClaudeCode, codeTunnel CodeTunnel, sessi
 		Sessions:    sessions,
 		Notifier:    notifier,
 		OpenSession: openSession,
+		Cwds:        cwds,
 		SetupStatus: setupstatus.New(),
 	}
 }

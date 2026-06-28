@@ -73,13 +73,29 @@ func New(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, http.StatusOK, rt.Sessions.List())
 	}))
 
-	mux.HandleFunc("POST /sessions", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
-		// Surface-③ start is cwd-less: it defaults to env.cwd (RE-04). The per-session cwd only
-		// arrives on the localhost sub-path (the TUI's pwd). The create still emits an open-session
-		// signal (the emit lives in Manager.Start, so the Telegram path opens a terminal with no
-		// controller change), but the controller does NOT need deliverability: surface ③ writes a
-		// PURE contracts.SessionOpResult and never exposes the StartOutcome.Deliverable flag.
-		outcome, err := rt.Sessions.Start("", false)
+	// The launch-cwd candidate list (D104): the folders carrying a tracked CLAUDE.md across the
+	// configured repo dirs, rendered /work-relative. The same list the localhost
+	// GET /local/sessions/cwds returns; the controller proxies this one on surface ①.
+	mux.HandleFunc("GET /sessions/cwds", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, rt.Cwds.Cwds())
+	}))
+
+	mux.HandleFunc("POST /sessions", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
+		// Surface-③ start accepts an OPTIONAL launch cwd (D104 amends D4): the body is the generated
+		// SessionStartRequest, decoded FORGIVINGLY — a nil/absent/empty/malformed/extra-field body
+		// leaves cwd "" (today's cwd-less default to env.cwd) and never 4xxs; a present `cwd` launches
+		// the session in — and records it at (D081) — that directory via the single rule (D091). The
+		// create still emits an open-session signal (the emit lives in Manager.Start, so the Telegram
+		// path opens a terminal with no controller change), but the controller does NOT need
+		// deliverability: surface ③ writes a PURE contracts.SessionOpResult and never exposes the
+		// StartOutcome.Deliverable flag.
+		var req contracts.SessionStartRequest
+		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves cwd ""
+		cwd := ""
+		if req.Cwd != nil {
+			cwd = *req.Cwd
+		}
+		outcome, err := rt.Sessions.Start(cwd, false)
 		if err != nil {
 			writeInternal(w, "failed to start session")
 			return

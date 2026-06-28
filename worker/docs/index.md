@@ -57,6 +57,9 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
   (Bubble Tea), cwd scoping, and relative-cwd display.
 - [sessions/attach.md](sessions/attach.md) — the non-interactive `worker session attach <name>` mode the
   extension runs (poll-then-attach, never creates).
+- [sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md) — discovering tracked-`CLAUDE.md`
+  launch-cwd candidates across the configured repos, the per-folder HEAD-keyed cache, and the two
+  candidate endpoints.
 
 ## Capabilities (`capabilities/`)
 

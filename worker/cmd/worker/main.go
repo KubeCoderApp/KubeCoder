@@ -2,7 +2,9 @@
 // cobra command tree (newRootCmd, cli.go). `serve` runs the env server: it loads the per-env
 // input, kicks off setup in the background, serves the control API on the private control port
 // (surface ③) plus the unauthenticated localhost sub-path (127.0.0.1:44556) plus the loopback MCP
-// server, and holds the pod open until SIGTERM/SIGINT.
+// server, and holds the pod open until SIGTERM/SIGINT. Both the surface-③ and the localhost
+// sub-path expose the launch-cwd candidate list (the folders carrying a tracked CLAUDE.md across
+// the configured repo dirs) from a shared HEAD-keyed discoverer (D104).
 //
 // The non-serve commands are short-lived foreground CLIs that exit their own code: the `session`
 // category (`create` starts a fresh session, `reconnect` — and bare `worker session` — opens the
@@ -29,6 +31,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/capability"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/cwds"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
@@ -87,7 +90,11 @@ func run() error {
 	// setter (NewManager's signature stays stable).
 	openHub := opensession.New()
 	sessions.SetOpenSignaler(openHub)
-	rt := runtime.New(cfg, capability.NewClaudeCode(cfg), capability.NewCodeTunnel(cfg), sessions, hub, openHub)
+	// The launch-cwd discoverer (D104): scans the configured repo dirs for tracked-CLAUDE.md
+	// candidates over the same git runner, caching per folder by HEAD; served by both candidate
+	// endpoints (surface-③ GET /sessions/cwds + localhost GET /local/sessions/cwds).
+	cwdLister := cwds.New(cfg, runner)
+	rt := runtime.New(cfg, capability.NewClaudeCode(cfg), capability.NewCodeTunnel(cfg), sessions, hub, openHub, cwdLister)
 
 	steps := setup.BuildSteps(rt, runner)
 	names := make([]string, len(steps))
