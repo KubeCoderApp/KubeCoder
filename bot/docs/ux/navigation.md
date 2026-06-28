@@ -61,6 +61,7 @@ same `« Back` label but point at a different target. Where the back control goe
 | Repo-create confirm               | the matches list (`rbk`)  |
 | Delete / reset confirm            | that env's detail         |
 | Sessions list + session confirms  | that env's detail         |
+| Launch-folder picker              | the Sessions list         |
 | Sync dialog / sync result         | that env's detail         |
 
 The back control is always the **last** button in a keyboard, and rides the bottom row beside another

@@ -42,6 +42,16 @@ from the **recents** list is an explicit selection, not a guess, so it still cre
 gate is a thin UI guard in front of a heavyweight action that was reached through a guess; it does not
 slow down a deliberate pick. (Acceptance BT-01..03, slice 010.)
 
+### The launch-folder picker on Start-new
+
+Start-new is **not** gated by a confirm (starting a session is a non-destructive append), but it now
+presents a **selection** step before it acts (D104, #34): tapping `Start new` fetches the env's
+launch-folder candidates and, when there is **≥1**, renders `launch_cwd_picker` — one tappable row
+per candidate `/work`-relative folder, plus `« Back` → the Sessions list — and starts the session in
+the tapped folder. With **no** candidates it skips the picker and starts directly cwd-less, exactly as
+before (no empty-picker dead-end). The picker is a choice, not a gate, so it carries no `Yes, …`
+affirmative.
+
 ### The needs-restart sync dialog
 
 `sync_restart_dialog` (`render.py`) is the one dialog with **three** choices, not two: it states that

@@ -23,8 +23,10 @@ from kubecoder_contracts import (
     Problem,
     RepoItem,
     ScoredRepoItem,
+    SessionCwdsResponse,
     SessionListResponse,
     SessionOpResult,
+    SessionStartRequest,
     SessionView,
     SyncMode,
     SyncRequest,
@@ -147,8 +149,19 @@ class ControllerClient:
         resp = await self._request("GET", f"/environments/{env_id}/sessions")
         return SessionListResponse.model_validate(resp.json()).sessions
 
-    async def start_session(self, env_id: str) -> SessionOpResult:
-        resp = await self._request("POST", f"/environments/{env_id}/sessions")
+    async def list_session_cwds(self, env_id: str) -> list[str]:
+        """The env's launch-cwd candidates — ordered ``/work``-relative path strings (primary
+        repo first), proxied from the worker on surface ①. Unwraps the response envelope to a
+        plain list (mirrors :meth:`list_sessions`)."""
+        resp = await self._request("GET", f"/environments/{env_id}/sessions/cwds")
+        return SessionCwdsResponse.model_validate(resp.json()).cwds
+
+    async def start_session(self, env_id: str, cwd: str | None = None) -> SessionOpResult:
+        """Start a new session. ``cwd=None`` sends no body (launch in the env's configured cwd,
+        byte-for-byte today's cwd-less behaviour); a chosen ``cwd`` is sent as the
+        :class:`SessionStartRequest` body so the worker launches the session there (D104)."""
+        body = SessionStartRequest(cwd=cwd).model_dump(by_alias=True) if cwd is not None else None
+        resp = await self._request("POST", f"/environments/{env_id}/sessions", json=body)
         return SessionOpResult.model_validate(resp.json())
 
     async def stop_session(self, env_id: str, name: str) -> None:

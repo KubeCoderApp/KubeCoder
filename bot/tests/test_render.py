@@ -1407,6 +1407,34 @@ def test_session_clear_confirm_yes_and_cancel() -> None:  # TR-06
     assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list
 
 
+def test_launch_cwd_picker_renders_candidates_in_order() -> None:  # BT-01
+    cwds = ["DesignAssistant", "DesignAssistant/docs", "Other"]
+    msg = render.launch_cwd_picker("e-1", cwds)
+    # title + prompt; no candidate paths in the body (they live only on button labels)
+    assert "<b>Launch folder</b>" in msg.text
+    assert "Tap a folder to launch in:" in msg.text
+    # one index-addressed tap per candidate, in discovery order; no synthetic entry
+    data = _flat_data(msg)
+    assert [d for d in data if d.startswith(render.CB_SESSION_CWD + ":")] == [
+        cb2(render.CB_SESSION_CWD, "e-1", "0"),
+        cb2(render.CB_SESSION_CWD, "e-1", "1"),
+        cb2(render.CB_SESSION_CWD, "e-1", "2"),
+    ]
+    # button labels are the verbatim /work-relative paths (plain text), in order
+    assert _flat_text(msg)[:3] == cwds
+    # « Back → the Sessions list (matching the session stop/clear confirms)
+    assert cb(render.CB_SESSIONS, "e-1") in data
+    # every callback_data stays under Telegram's limit
+    for d in data:
+        assert len(d.encode()) <= render.CALLBACK_DATA_MAX
+
+
+def test_launch_cwd_picker_single_candidate_is_a_one_row_picker() -> None:  # BT-01 (1-candidate)
+    msg = render.launch_cwd_picker("e-1", ["DesignAssistant"])
+    data = _flat_data(msg)
+    assert data == [cb2(render.CB_SESSION_CWD, "e-1", "0"), cb(render.CB_SESSIONS, "e-1")]
+
+
 # --- sync -------------------------------------------------------------------------------
 
 

@@ -56,6 +56,10 @@ Refresh would be redundant chrome.
   trailing `[Create]` row.
 - **Sessions view** (`sessions_view`): one `[Stop {name}, Clear {name}]` row per live session, then
   `[Start new, Refresh]`, then `[« Back]`.
+- **Launch-folder picker** (`launch_cwd_picker`): shown when Start-new has candidate folders — one
+  single-button row per candidate (labelled with the candidate's `/work`-relative path, addressed by
+  its index), then `[« Back]` (→ the Sessions list). Like the sync dialog it is not an env-detail
+  keyboard, so the single-button-row invariant does not apply.
 - **The action bar** (`action_keyboard`) is a **`ReplyKeyboardMarkup`**, not an inline keyboard — a
   single row `[Create] [Envs] [Capacity]` shown in the compose area, persistent across messages
   (`is_persistent` + `resize_keyboard`). Being a reply keyboard, it is **exempt from the inline

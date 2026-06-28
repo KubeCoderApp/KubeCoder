@@ -760,15 +760,135 @@ def test_open_sessions_lists(controller) -> None:  # TD-01
     drive(controller, body)
 
 
-def test_start_new_is_direct_then_relists(controller) -> None:  # TD-02
+def test_start_new_no_candidates_is_direct_then_relists(controller) -> None:  # TD-02 / BT-03
+    # Empty candidate set → no picker; the session starts directly cwd-less and the list re-renders
+    # (today's behaviour, no empty-picker dead-end).
     controller.session_op = _op()
+    controller.cwds = []
     controller.sessions = [make_session("claude")]
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
-        # start runs immediately (no confirm) then re-lists
-        verbs = [c for c in controller.calls if c[0] in ("start_session", "list_sessions")]
-        assert verbs == [("start_session", "e-1"), ("list_sessions", "e-1")]
+        # candidates are fetched first; the empty set starts immediately (cwd-less) then re-lists
+        verbs = [
+            c
+            for c in controller.calls
+            if c[0] in ("list_session_cwds", "start_session", "list_sessions")
+        ]
+        assert verbs == [
+            ("list_session_cwds", "e-1"),
+            ("start_session", "e-1", None),  # cwd-less
+            ("list_sessions", "e-1"),
+        ]
+        # no picker was rendered — the re-rendered view is the Sessions list (Start-new present)
+        assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
+        assert not any(
+            data.startswith(render.CB_SESSION_CWD + ":") for data in d.rec.last_callback_data()
+        )
+
+    drive(controller, body)
+
+
+def test_start_new_with_candidates_renders_picker(controller) -> None:  # BT-01
+    # ≥1 candidate → tapping Start-new renders the launch-folder picker (no session started yet):
+    # the folder rows show the candidates in discovery order with NO synthetic entry, and « Back
+    # routes to the Sessions list.
+    controller.cwds = ["DesignAssistant", "DesignAssistant/docs", "Other"]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
+        # candidates fetched; nothing started yet
+        assert ("list_session_cwds", "e-1") in controller.calls
+        assert not any(c[0] == "start_session" for c in controller.calls)
+        # the picker is edited in place
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        text = d.rec.last_text()
+        assert "Launch folder" in text
+        assert "Tap a folder to launch in:" in text
+        # one row per candidate, addressed by index, in discovery order; no synthetic entry
+        data = d.rec.last_callback_data()
+        folder_taps = [c for c in data if c.startswith(render.CB_SESSION_CWD + ":")]
+        assert folder_taps == [
+            cb2(render.CB_SESSION_CWD, "e-1", "0"),
+            cb2(render.CB_SESSION_CWD, "e-1", "1"),
+            cb2(render.CB_SESSION_CWD, "e-1", "2"),
+        ]
+        # the verbatim /work-relative paths are the button labels (discovery order)
+        labels = d.rec.last_button_text()
+        assert labels[:3] == ["DesignAssistant", "DesignAssistant/docs", "Other"]
+        # « Back routes to the Sessions list
+        assert cb(render.CB_SESSIONS, "e-1") in data
+
+    drive(controller, body)
+
+
+def test_pick_folder_starts_with_cwd_then_relists(controller) -> None:  # BT-02
+    # A folder tap starts a session with that EXACT cwd, then the Sessions list re-renders with the
+    # new session present.
+    controller.cwds = ["DesignAssistant", "DesignAssistant/docs", "Other"]
+    controller.session_op = _op("claude-2")
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)  # render the picker + stash
+        controller.sessions = [make_session("claude"), make_session("claude-2")]
+        await d.tap(cb2(render.CB_SESSION_CWD, "e-1", "1"), message_id=80)  # pick index 1
+        # started with the exact chosen cwd, then re-listed
+        assert ("start_session", "e-1", "DesignAssistant/docs") in controller.calls
+        relevant = [
+            c for c in controller.calls if c[0] in ("start_session", "list_sessions")
+        ]
+        assert relevant[-2:] == [
+            ("start_session", "e-1", "DesignAssistant/docs"),
+            ("list_sessions", "e-1"),
+        ]
+        # the final send is the Sessions list with the new session present
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        text = d.rec.last_text()
+        assert "claude-2" in text
+        assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_pick_folder_stale_stash_re_renders_picker(controller) -> None:  # BT-01 stale recovery
+    # A folder tap with the stash absent (fresh chat, no prior Start-new) re-fetches + re-renders
+    # the picker rather than crashing or starting blind. controller.cwds makes the re-fetch return
+    # candidates so the picker re-renders.
+    controller.cwds = ["DesignAssistant", "Other"]
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_SESSION_CWD, "e-1", "0"), message_id=80)
+        # the miss re-fetched the candidates and rendered the picker; no session was started
+        assert ("list_session_cwds", "e-1") in controller.calls
+        assert not any(c[0] == "start_session" for c in controller.calls)
+        text = d.rec.last_text()
+        assert "Launch folder" in text
+        data = d.rec.last_callback_data()
+        assert cb2(render.CB_SESSION_CWD, "e-1", "0") in data
+        assert cb(render.CB_SESSIONS, "e-1") in data
+
+    drive(controller, body)
+
+
+def test_pick_folder_foreign_env_stash_re_renders_picker(controller) -> None:  # BT-01 env mismatch
+    # A folder tap whose stashed env_id differs from the tap's env_id must NOT resolve against the
+    # other env's candidate list — it re-fetches + re-renders the picker for the tapped env.
+    controller.cwds = ["DesignAssistant", "Other"]
+
+    async def body(d) -> None:
+        # stash the picker for env "e-1"
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
+        start_calls_before = [c for c in controller.calls if c[0] == "start_session"]
+        # tap a folder addressed at a DIFFERENT env "e-2" — the stash is for "e-1", so it's a miss
+        await d.tap(cb2(render.CB_SESSION_CWD, "e-2", "0"), message_id=80)
+        # no session was started (the foreign stash never resolved); the picker re-rendered for e-2
+        assert [c for c in controller.calls if c[0] == "start_session"] == start_calls_before
+        assert ("list_session_cwds", "e-2") in controller.calls
+        text = d.rec.last_text()
+        assert "Launch folder" in text
+        data = d.rec.last_callback_data()
+        assert cb2(render.CB_SESSION_CWD, "e-2", "0") in data
+        assert cb(render.CB_SESSIONS, "e-2") in data
 
     drive(controller, body)
 

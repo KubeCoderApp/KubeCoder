@@ -53,7 +53,8 @@ CB_RESET = "rst"  # rst:<envId> — ask to confirm a reset
 CB_RESET_OK = "rstok"  # rstok:<envId> — confirmed reset (wipe /work + rebuild)
 CB_TUNNEL = "tnl"  # tnl:<envId> — start the tunnel (then re-render the env detail)
 CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list
-CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (direct)
+CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (open the launch-folder picker)
+CB_SESSION_CWD = "sescw"  # sescw:<envId>:<index> — pick a launch folder by index
 CB_SESSION_STOP = "sess"  # sess:<envId>:<name> — ask to confirm stop
 CB_SESSION_STOP_OK = "sessok"  # sessok:<envId>:<name> — confirmed stop
 CB_SESSION_CLEAR = "sesc"  # sesc:<envId>:<name> — ask to confirm clear
@@ -675,6 +676,24 @@ def sessions_view(
     rows.append([start_new, refresh])
     rows.append([back])
     return RenderedMessage("\n".join(lines), rows)
+
+
+def launch_cwd_picker(env_id: str, cwds: list[str]) -> RenderedMessage:
+    """The launch-folder picker shown when Start-new has candidate folders (BT-01/BT-02). One
+    tappable row per candidate, addressed by its **index** into ``cwds`` (the handler stashes the
+    list in ``chat_data`` and resolves the index on tap), then a ``« Back`` → the Sessions list
+    (``cb(CB_SESSIONS, env_id)``, matching the session stop/clear confirms).
+
+    The candidates arrive **already** ``/work``-relative (D087 display form), so each row's button
+    label is the candidate path **verbatim** — not passed through ``_display_cwd`` (that helper is
+    for the absolute recorded cwds on the session-list lines). Button labels are plain text
+    (Telegram button text is not parse_mode=HTML), so the raw path is the label. Candidates render
+    in the order given (primary first); there is no synthetic ``/work`` / default entry. The body
+    text carries no candidate paths (only the title + prompt), so it needs no per-path escaping."""
+    text = "\n".join(["<b>Launch folder</b>", "Tap a folder to launch in:"])
+    rows = [[button(cwd, cb2(CB_SESSION_CWD, env_id, str(i)))] for i, cwd in enumerate(cwds)]
+    rows.append([button("« Back", cb(CB_SESSIONS, env_id))])
+    return RenderedMessage(text, rows)
 
 
 def session_stop_confirm(env_id: str, name: str) -> RenderedMessage:

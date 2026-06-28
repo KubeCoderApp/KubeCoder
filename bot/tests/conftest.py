@@ -491,6 +491,7 @@ class FakeController:
         self.create_result: Environment | None = None
         self.tunnel: TunnelStatus | None = None
         self.sessions: list[SessionView] = []
+        self.cwds: list[str] = []
         self.session_op: SessionOpResult | None = None
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
@@ -575,8 +576,14 @@ class FakeController:
             raise self.raise_on["list_sessions"]
         return list(self.sessions)
 
-    async def start_session(self, env_id: str) -> SessionOpResult:
-        self.calls.append(("start_session", env_id))
+    async def list_session_cwds(self, env_id: str) -> list[str]:
+        self.calls.append(("list_session_cwds", env_id))
+        if "list_session_cwds" in self.raise_on:
+            raise self.raise_on["list_session_cwds"]
+        return list(self.cwds)
+
+    async def start_session(self, env_id: str, cwd: str | None = None) -> SessionOpResult:
+        self.calls.append(("start_session", env_id, cwd))
         if "start_session" in self.raise_on:
             raise self.raise_on["start_session"]
         assert self.session_op is not None

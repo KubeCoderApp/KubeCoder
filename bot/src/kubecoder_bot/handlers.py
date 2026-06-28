@@ -70,6 +70,9 @@ _SETTINGS = "settings"
 
 _CANDIDATES = "candidates"  # chat_data key: the repo list the index-addressed buttons hit
 _QUERY = "query"  # chat_data key: the last fuzzy-search query (reproduces the matches title)
+# chat_data key: the launch-folder picker's (env_id, cwds) — keyed to its env_id so a stale tap
+# from another env's picker can't resolve against the wrong candidate list.
+_CWD_CANDIDATES = "cwd_candidates"
 
 
 def _controller(context: ContextTypes.DEFAULT_TYPE) -> ControllerClient:
@@ -364,6 +367,9 @@ async def _dispatch_callback(
         await _sessions(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSION_START:
         await _session_start(context, chat_id, message_id, arg)
+    elif verb == render.CB_SESSION_CWD:
+        env_id, _, idx_str = arg.partition(":")
+        await _session_start_cwd(context, chat_id, message_id, env_id, idx_str)
     elif verb == render.CB_SESSION_STOP:  # confirm only — no controller call (the CB_DELETE shape)
         env_id, _, name = arg.partition(":")
         confirm = render.session_stop_confirm(env_id, name)
@@ -497,9 +503,54 @@ async def _sessions(
 async def _session_start(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
-    """Start a new session directly (no confirm — a non-destructive append), then re-fetch +
-    re-render the list so the new session appears (the op result alone can't render it)."""
-    await _controller(context).start_session(env_id)
+    """Tap Start-new → ask which folder to launch in (D104/#34). Fetch the env's launch-cwd
+    candidates: with **≥1** candidate, stash them (keyed to ``env_id``) and render the
+    launch-folder picker in place; with **none**, start directly cwd-less and re-render the list
+    (today's behaviour — no empty-picker dead-end). A new session can't render from the op result
+    alone, so the cwd-less path re-fetches + re-renders the list."""
+    cwds = await _controller(context).list_session_cwds(env_id)
+    if not cwds:
+        await _controller(context).start_session(env_id)
+        await _sessions(context, chat_id, message_id, env_id)
+        return
+    context.chat_data[_CWD_CANDIDATES] = (env_id, cwds)
+    await send_or_edit(
+        context.bot, chat_id, render.launch_cwd_picker(env_id, cwds), message_id
+    )
+
+
+def _cwd_candidate(
+    context: ContextTypes.DEFAULT_TYPE, env_id: str, idx_str: str
+) -> str | None:
+    """Resolve the launch-cwd the index-addressed picker button points at, or ``None`` if the
+    stash was lost (e.g. bot restart), keyed to a different env, or the index is out of range —
+    callers re-fetch + re-render the picker rather than crash."""
+    stashed = context.chat_data.get(_CWD_CANDIDATES)
+    if not stashed or stashed[0] != env_id:
+        return None
+    cwds = stashed[1]
+    try:
+        return cwds[int(idx_str)]
+    except (ValueError, IndexError):
+        return None
+
+
+async def _session_start_cwd(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    env_id: str,
+    idx_str: str,
+) -> None:
+    """Tap a launch folder → start a new session **with that cwd**, then re-render the list so it
+    appears. A lost/foreign/out-of-range stash (the ``None`` miss) re-fetches + re-renders the
+    picker via ``_session_start``, which self-corrects to a direct cwd-less start if discovery now
+    returns nothing."""
+    chosen = _cwd_candidate(context, env_id, idx_str)
+    if chosen is None:
+        await _session_start(context, chat_id, message_id, env_id)
+        return
+    await _controller(context).start_session(env_id, cwd=chosen)
     await _sessions(context, chat_id, message_id, env_id)
 
 

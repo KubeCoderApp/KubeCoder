@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 
@@ -222,7 +223,26 @@ def test_list_sessions_gets_and_unwraps_envelope() -> None:  # TC-01
     assert sessions[0].cwd == "DesignAssistant"
 
 
-def test_start_session_posts_no_body_and_parses_result() -> None:  # TC-02
+def test_list_session_cwds_gets_and_unwraps_envelope() -> None:  # TC-02a (BT-01)
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(
+            200, json={"cwds": ["DesignAssistant", "DesignAssistant/docs"]}
+        )
+
+    cwds = asyncio.run(_client(handler).list_session_cwds("e-1"))
+    assert seen["method"] == "GET"
+    assert seen["url"] == "http://controller:8080/environments/e-1/sessions/cwds"
+    assert seen["auth"] == "Bearer api-token"
+    # the envelope is unwrapped to a plain ordered list of path strings
+    assert cwds == ["DesignAssistant", "DesignAssistant/docs"]
+
+
+def test_start_session_no_cwd_posts_no_body_and_parses_result() -> None:  # TC-02 (BT-03)
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -238,9 +258,27 @@ def test_start_session_posts_no_body_and_parses_result() -> None:  # TC-02
     assert seen["method"] == "POST"
     assert seen["url"] == "http://controller:8080/environments/e-1/sessions"
     assert seen["auth"] == "Bearer api-token"
-    assert seen["body"] == b""  # no request body
+    assert seen["body"] == b""  # cwd=None → no request body (byte-for-byte today's behaviour)
     assert result.name == "claude-2"
     assert result.session_id == "8c1f"
+
+
+def test_start_session_with_cwd_posts_cwd_body() -> None:  # TC-02b (BT-02)
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(
+            200, json={"name": "claude-2", "state": "running", "sessionId": "8c1f"}
+        )
+
+    result = asyncio.run(_client(handler).start_session("e-1", cwd="DesignAssistant/docs"))
+    assert seen["method"] == "POST"
+    assert seen["url"] == "http://controller:8080/environments/e-1/sessions"
+    assert seen["body"] == {"cwd": "DesignAssistant/docs"}  # the chosen cwd is the JSON body
+    assert result.name == "claude-2"
 
 
 def test_stop_session_deletes_named_path_returns_none() -> None:  # TC-03
