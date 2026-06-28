@@ -16,7 +16,6 @@ from kubecoder_contracts import (
     Port,
     PortType,
     Problem,
-    RepoSyncOutcome,
     RestartDeltaField,
     SessionState,
     SetupStatus,
@@ -1136,7 +1135,7 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.sync_result_view(
             "e-1",
             make_sync_result(
-                repos=[synced_repo("LibC", RepoSyncOutcome.skipped, reason="diverged")],
+                repos=[synced_repo("LibC")],
                 restart_needed=[RestartDeltaField.secrets],
             ),
         ),
@@ -1495,24 +1494,20 @@ def test_sync_restart_dialog_accepts_raw_string_slugs() -> None:  # TS-01-04 / M
     assert "future-thing" in msg.text  # unknown/future slug renders as itself
 
 
-def test_sync_result_view_lists_every_outcome_and_skip_reason() -> None:  # TS-01-05 / BT-04
+def test_sync_result_view_lists_every_cloned_repo() -> None:  # TS-01-05 / BT-04
     result = make_sync_result(
         repos=[
-            synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
-            synced_repo("LibA", RepoSyncOutcome.cloned),
-            synced_repo("LibB", RepoSyncOutcome.up_to_date),
-            synced_repo("LibC", RepoSyncOutcome.skipped, reason="uncommitted changes"),
+            synced_repo("DesignAssistant"),
+            synced_repo("LibA"),
+            synced_repo("LibB"),
+            synced_repo("LibC"),
         ],
         restart_needed=[],
     )
     msg = render.sync_result_view("e-1", result)
     for path in ("DesignAssistant", "LibA", "LibB", "LibC"):
         assert path in msg.text
-    assert "pulled" in msg.text
-    assert "cloned" in msg.text
-    assert "up-to-date" in msg.text
-    assert "skipped" in msg.text
-    assert "uncommitted changes" in msg.text  # the no-clobber skip reason
+    assert msg.text.count("cloned") == 4  # every listed repo is a cloned checkout
     assert "Left unapplied" not in msg.text  # restart_needed empty → no unapplied line
     assert cb(render.CB_ENV, "e-1") in _flat_data(msg)  # « back control
 
@@ -1520,7 +1515,7 @@ def test_sync_result_view_lists_every_outcome_and_skip_reason() -> None:  # TS-0
 def test_sync_result_view_partial_shows_left_unapplied_line() -> None:  # TS-01-06 / BT-06
     result = make_sync_result(
         mode=SyncMode.partial_sync,
-        repos=[synced_repo("DesignAssistant", RepoSyncOutcome.pulled)],
+        repos=[synced_repo("DesignAssistant")],
         restart_needed=[RestartDeltaField.secrets, RestartDeltaField.memory],
     )
     msg = render.sync_result_view("e-1", result)
@@ -1532,26 +1527,26 @@ def test_sync_result_view_partial_shows_left_unapplied_line() -> None:  # TS-01-
 
 
 def test_sync_result_view_empty_repos_renders_fallback() -> None:  # edge case (BT-04)
-    # An empty repos list renders a short fallback line rather than an empty body.
+    # An empty repos list renders a short "nothing needed cloning" fallback line rather than an
+    # empty body — sync is clone-only, so an empty result means every checkout was already present.
     msg = render.sync_result_view("e-1", make_sync_result(repos=[], restart_needed=[]))
     assert msg.text.strip() != ""
-    assert "no repos" in msg.text.lower()
+    assert "Nothing to clone" in msg.text
     assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
 
 
-def test_sync_outcomes_report_is_button_less_and_lists_skips() -> None:  # BT-05
+def test_sync_outcomes_report_is_button_less_and_lists_cloned_repos() -> None:  # BT-05
     result = make_sync_result(
         mode=SyncMode.full_sync,
         repos=[
-            synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
-            synced_repo("LibC", RepoSyncOutcome.skipped, reason="uncommitted changes"),
+            synced_repo("DesignAssistant"),
+            synced_repo("LibC"),
         ],
     )
     msg = render.sync_outcomes_report("e-1", result)
     assert "DesignAssistant" in msg.text
     assert "LibC" in msg.text
-    assert "skipped" in msg.text
-    assert "uncommitted changes" in msg.text  # the no-clobber skip reason is visible
+    assert msg.text.count("cloned") == 2  # each listed repo is a cloned checkout
     assert msg.buttons == []  # button-less pure report (no « nav control)
 
 
@@ -1559,10 +1554,10 @@ def test_sync_outcomes_report_shares_per_repo_lines_with_result_view() -> None: 
     # The per-repo outcome lines must be IDENTICAL between the partial-sync result view and the
     # full-sync follow-up report — one rendering of the data, no drift.
     repos = [
-        synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
-        synced_repo("LibA", RepoSyncOutcome.cloned),
-        synced_repo("LibB", RepoSyncOutcome.up_to_date),
-        synced_repo("LibC", RepoSyncOutcome.skipped, reason="diverged remote"),
+        synced_repo("DesignAssistant"),
+        synced_repo("LibA"),
+        synced_repo("LibB"),
+        synced_repo("LibC"),
     ]
     partial = render.sync_result_view(
         "e-1", make_sync_result(mode=SyncMode.partial_sync, repos=repos)
@@ -1581,7 +1576,7 @@ def test_tool_restart_delta_humanizes_to_tool_sidecars() -> None:  # BT-03
     assert "tool sidecars" in dialog.text
     result = make_sync_result(
         mode=SyncMode.partial_sync,
-        repos=[synced_repo("DesignAssistant", RepoSyncOutcome.pulled)],
+        repos=[synced_repo("DesignAssistant")],
         restart_needed=[RestartDeltaField.tools],
     )
     view = render.sync_result_view("e-1", result)
@@ -1590,14 +1585,11 @@ def test_tool_restart_delta_humanizes_to_tool_sidecars() -> None:  # BT-03
 
 
 def test_sync_views_bounded_and_capped_under_telegram_limit() -> None:  # BT-04
-    # A pathological SyncResult — 30 skipped repos, each with a multi-thousand-char reason, plus
+    # A pathological SyncResult — 30 cloned repos, each with a multi-thousand-char path, plus
     # every restart-delta unapplied — renders under Telegram's 4096-char limit for BOTH the
     # partial-sync view and the full-sync follow-up, shows "… and N more", and the two views
     # render byte-identical per-repo bodies.
-    repos = [
-        synced_repo(f"repo-{i}/" + "p" * 5000, RepoSyncOutcome.skipped, reason="r" * 5000)
-        for i in range(30)
-    ]
+    repos = [synced_repo(f"repo-{i}/" + "p" * 5000) for i in range(30)]
     restart_needed = list(RestartDeltaField)
     partial = render.sync_result_view(
         "e-1",

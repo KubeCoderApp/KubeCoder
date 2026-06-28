@@ -15,7 +15,6 @@ from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     EnvStatus,
     EventType,
-    RepoSyncOutcome,
     RestartDeltaField,
     SessionOpResult,
     SessionState,
@@ -1144,7 +1143,7 @@ def test_sync_restart_no_skip_still_surfaces_outcomes(controller) -> None:  # BT
     # outcomes as a fresh, button-less follow-up message.
     controller.sync_result = make_sync_result(
         mode=SyncMode.full_sync,
-        repos=[synced_repo("DesignAssistant", RepoSyncOutcome.pulled)],
+        repos=[synced_repo("DesignAssistant")],
         restart_performed=True,
     )
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
@@ -1157,18 +1156,18 @@ def test_sync_restart_no_skip_still_surfaces_outcomes(controller) -> None:  # BT
         report = d.rec.of("sendMessage")
         assert len(report) == 1
         assert "DesignAssistant" in report[-1]["text"]
-        assert "pulled" in report[-1]["text"]
+        assert "cloned" in report[-1]["text"]
         assert "reply_markup" not in report[-1]  # button-less pure report (no « nav control)
 
     drive(controller, body)
 
 
-def test_sync_restart_skip_is_visible_after_restart(controller) -> None:  # BT-05
+def test_sync_restart_cloned_repos_visible_after_restart(controller) -> None:  # BT-05
     controller.sync_result = make_sync_result(
         mode=SyncMode.full_sync,
         repos=[
-            synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
-            synced_repo("LibC", RepoSyncOutcome.skipped, reason="uncommitted changes"),
+            synced_repo("DesignAssistant"),
+            synced_repo("LibC"),
         ],
         restart_performed=True,
     )
@@ -1178,11 +1177,10 @@ def test_sync_restart_skip_is_visible_after_restart(controller) -> None:  # BT-0
         await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
         # the detail re-render edits the tracked message in place
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        # the skip (path + reason) is visible in the fresh follow-up report
+        # the cloned checkouts (path + cloned) are visible in the fresh follow-up report
         report = d.rec.of("sendMessage")[-1]["text"]
         assert "LibC" in report
-        assert "skipped" in report
-        assert "uncommitted changes" in report  # the no-clobber skip reason
+        assert report.count("cloned") == 2
 
     drive(controller, body)
 
@@ -1209,7 +1207,7 @@ def test_sync_restart_lifecycle_event_lands_it(controller) -> None:  # TS-02-05 
 def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # TS-02-06 / BT-06
     controller.sync_result = make_sync_result(
         mode=SyncMode.partial_sync,
-        repos=[synced_repo("LibC", RepoSyncOutcome.skipped, reason="uncommitted changes")],
+        repos=[synced_repo("LibC")],
         restart_needed=[RestartDeltaField.secrets],
     )
 
@@ -1220,7 +1218,8 @@ def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # T
         text = d.rec.last_text()
         assert "Left unapplied" in text
         assert "secret mappings" in text
-        assert "uncommitted changes" in text  # the skip reason
+        assert "LibC" in text  # the cloned checkout's path
+        assert "cloned" in text
 
     drive(controller, body)
 
@@ -1228,8 +1227,8 @@ def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # T
 def test_sync_no_delta_completes_silently_in_place(controller) -> None:  # TS-02-07 / BT-04
     controller.sync_result = make_sync_result(
         repos=[
-            synced_repo("DesignAssistant", RepoSyncOutcome.pulled),
-            synced_repo("LibC", RepoSyncOutcome.skipped, reason="diverged remote"),
+            synced_repo("DesignAssistant"),
+            synced_repo("LibC"),
         ],
         restart_needed=[],
     )
@@ -1242,7 +1241,8 @@ def test_sync_no_delta_completes_silently_in_place(controller) -> None:  # TS-02
         assert d.rec.of("sendMessage") == []
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80
         text = d.rec.last_text()
-        assert "diverged remote" in text  # the no-clobber skip reason
+        assert "LibC" in text  # the cloned checkout's path
+        assert text.count("cloned") == 2
         assert cb(render.CB_SYNC_RESTART, "e-1") not in d.rec.last_callback_data()  # no dialog
 
     drive(controller, body)

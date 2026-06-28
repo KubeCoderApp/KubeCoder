@@ -71,8 +71,9 @@ separator.
 Every free-string contributor to a message body is clamped to a per-field budget with a visible `…`
 marker (`_clamp_escaped`, `render.py`) so the whole message stays under Telegram's ~4096-char limit
 (acceptance BT-03/BT-04, slice 020; the same bound is reused for sync output in slice 023). The
-status_reason rider above is one such field; the meta line, error detail, setup steps, and sync
-outcomes each have their own budget.
+status_reason rider above is one such field; the meta line, error detail, and setup steps each have
+their own budget. Sync output is clone-only (slice 042), so it has a single per-path budget — there
+is no per-outcome or per-reason budget — plus a cap on the number of repos listed.
 
 ## Other display formatting
 

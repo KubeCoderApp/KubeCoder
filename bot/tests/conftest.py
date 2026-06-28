@@ -446,12 +446,8 @@ def make_sync_result(
     )
 
 
-def synced_repo(
-    path: str = "DesignAssistant",
-    outcome: RepoSyncOutcome = RepoSyncOutcome.pulled,
-    reason: str | None = None,
-) -> RepoSyncResult:
-    return RepoSyncResult(path=path, outcome=outcome, reason=reason)
+def synced_repo(path: str = "DesignAssistant") -> RepoSyncResult:
+    return RepoSyncResult(path=path, outcome=RepoSyncOutcome.cloned)
 
 
 def restart_required_error(deltas: list[RestartDeltaField]) -> ControllerError:

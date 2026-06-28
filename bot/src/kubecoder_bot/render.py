@@ -24,7 +24,6 @@ from kubecoder_contracts import (
     EnvStatus,
     Problem,
     RepoItem,
-    RepoSyncOutcome,
     SessionView,
     SetupStatus,
     SetupStepStatus,
@@ -270,31 +269,31 @@ _ERROR_BUDGET = 600  # the error detail/title line (in error)
 _RESTART_REASON_BUDGET = 200  # the involuntary-restart reason
 _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta line
 
-# Per-field caps + a visible repo cap for the shared sync per-repo report (BT-04). The contract
-# bounds neither a repo's `path` nor a skip `reason`, and the repo count is unbounded, so a
-# pathological SyncResult could blow past Telegram's ~4096 limit. We clamp each free string with
-# the same _clamp_escaped helper (keep-start, visible "…") and cap the listed repos at
-# _SYNC_REPO_CAP, summarizing the rest as "… and N more". Both the clamp and the cap live in the
-# shared _repo_outcome_lines helper so the partial-sync and full-sync views stay byte-identical.
+# A per-path cap + a visible repo cap for the shared sync per-repo report (BT-04). Sync is
+# clone-only, so every listed repo is a `cloned` checkout; the contract bounds neither a repo's
+# `path` nor the repo count, so a pathological SyncResult could blow past Telegram's ~4096 limit.
+# We clamp the path with the same _clamp_escaped helper (keep-start, visible "…") and cap the
+# listed repos at _SYNC_REPO_CAP, summarizing the rest as "… and N more". Both the clamp and the
+# cap live in the shared _repo_outcome_lines helper so the partial-sync and full-sync views stay
+# byte-identical.
 #
-# Worst-case arithmetic — 15 `skipped` repos, each with a max-length path AND reason, plus the
+# Worst-case arithmetic — 15 `cloned` repos, each with a max-length path, plus the
 # "Synced {env_id}" header and the "Left unapplied …" line — must sum to < 4096 rendered chars.
 # The lines are `"\n".join(...)`-ed, so the joins add (#lines − 1) newline chars on top of the
 # per-line bodies; with exactly _SYNC_REPO_CAP shown there is no "… and N more" tail (that line
-# only appears beyond the cap, and is shorter than the full skip line it would stand in for, so
+# only appears beyond the cap, and is shorter than the full cloned line it would stand in for, so
 # all-15-listed is the conservative case):
-#   per skip line  = "• <b>" (5) + path (≤80) + "</b> — " (7) + "skipped" (7) + " (" (2)
-#                    + reason (≤120) + ")" (1)               = 222 chars   (no trailing "\n")
-#   15 skip lines  = 15 × 222                                = 3330
-#   header         = "<b>Synced</b> " (14) + env_id          = 77
-#                    env_ids are controller-minted Kubernetes resource names, so RFC 1123 bounds
-#                    them at ≤ 63 chars; 14 + 63 = 77.
+#   per cloned line = "• <b>" (5) + path (≤80) + "</b> — " (7) + "cloned" (6)
+#                                                              = 98 chars   (no trailing "\n")
+#   15 cloned lines = 15 × 98                                  = 1470
+#   header          = "<b>Synced</b> " (14) + env_id           = 77
+#                     env_ids are controller-minted Kubernetes resource names, so RFC 1123 bounds
+#                     them at ≤ 63 chars; 14 + 63 = 77.
 #   "Left unapplied — needs restart: " (32) + every humanized delta (all seven join to 98) = 130
-#   "\n" joins      = 17 lines − 1                            = 16
-#   total          = 3330 + 77 + 130 + 16 = 3553 < 4096  ✓
-#   (the full-sync report omits the "Left unapplied" line and one join: 3330 + 77 + 15 = 3422.)
+#   "\n" joins      = 17 lines − 1                             = 16
+#   total           = 1470 + 77 + 130 + 16 = 1693 < 4096  ✓
+#   (the full-sync report omits the "Left unapplied" line and one join: 1470 + 77 + 15 = 1562.)
 _SYNC_PATH_BUDGET = 80  # each repo's clamped path
-_SYNC_REASON_BUDGET = 120  # each skip reason's clamped body
 _SYNC_REPO_CAP = 15  # max repos listed before the "… and N more" tail
 
 
@@ -771,36 +770,24 @@ def sync_restart_dialog(env_id: str, restart_needed: list) -> RenderedMessage:
     return RenderedMessage(text, buttons)
 
 
-_OUTCOME_WORD = {
-    RepoSyncOutcome.pulled: "pulled",
-    RepoSyncOutcome.cloned: "cloned",
-    RepoSyncOutcome.up_to_date: "up-to-date",
-    RepoSyncOutcome.skipped: "skipped",
-}
-
-
 def _repo_outcome_lines(result: SyncResult) -> list[str]:
     """The per-repo outcome body lines shared by every sync presentation: one line per repo
-    (``path`` + the humanized outcome word, with the ``(reason)`` on a skip), or a single
-    'No repos to sync.' fallback when the result carries no repos. The SINGLE rendering of this
-    data — both the in-place sync-result sub-view and the post-restart follow-up emit it, so the
-    operator sees identical lines from a partial-sync and a full-sync (no second presentation).
+    (``path`` + ``cloned``, the only outcome — sync is clone-only, a present checkout is omitted
+    from the result), or a single 'nothing needed cloning' fallback when the result carries no
+    repos. The SINGLE rendering of this data — both the in-place sync-result sub-view and the
+    post-restart follow-up emit it, so the operator sees identical lines from a partial-sync and a
+    full-sync (no second presentation).
 
-    Bounded (BT-04): each ``path`` and skip ``reason`` is clamped, and the listed repos are
-    capped at ``_SYNC_REPO_CAP`` with a '… and N more' tail beyond that — both clamp and cap live
-    here so the two callers stay byte-identical."""
+    Bounded (BT-04): each ``path`` is clamped, and the listed repos are capped at
+    ``_SYNC_REPO_CAP`` with a '… and N more' tail beyond that — both clamp and cap live here so
+    the two callers stay byte-identical."""
     if not result.repos:
-        return ["No repos to sync."]
+        return ["Nothing to clone — all repos already present."]
     lines = []
     shown = result.repos[:_SYNC_REPO_CAP]
     for repo in shown:
-        word = _OUTCOME_WORD.get(repo.outcome, repo.outcome.value)
         path = _clamp_escaped(repo.path, _SYNC_PATH_BUDGET, keep_end=False)
-        line = f"• <b>{path}</b> — {esc(word)}"
-        if repo.outcome == RepoSyncOutcome.skipped and repo.reason:
-            reason = _clamp_escaped(repo.reason, _SYNC_REASON_BUDGET, keep_end=False)
-            line += f" ({reason})"
-        lines.append(line)
+        lines.append(f"• <b>{path}</b> — {esc(repo.outcome.value)}")
     remaining = len(result.repos) - len(shown)
     if remaining > 0:
         lines.append(f"… and {remaining} more")
@@ -808,11 +795,11 @@ def _repo_outcome_lines(result: SyncResult) -> list[str]:
 
 
 def sync_result_view(env_id: str, result: SyncResult) -> RenderedMessage:
-    """The in-place sync-result sub-view (BT-04, BT-06). One line per repo outcome (pulled /
-    cloned / up-to-date / skipped, with the skip reason for each ``skipped`` repo) and, when
-    ``restart_needed`` is non-empty (a partial-sync), a 'left unapplied — needs restart: …'
-    line listing the humanized field classes. Carries a ``« Back → cb(CB_ENV, env_id)`` back
-    control — edited in place off the detail message, mirroring ``sessions_view``."""
+    """The in-place sync-result sub-view (BT-04, BT-06). One line per cloned repo (its ``path``
+    + ``cloned``) and, when ``restart_needed`` is non-empty (a partial-sync), a 'left unapplied —
+    needs restart: …' line listing the humanized field classes. Carries a
+    ``« Back → cb(CB_ENV, env_id)`` back control — edited in place off the detail message,
+    mirroring ``sessions_view``."""
     lines = [f"<b>Synced</b> {esc(env_id)}", *_repo_outcome_lines(result)]
     if result.restart_needed:
         lines.append(

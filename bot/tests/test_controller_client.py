@@ -383,7 +383,7 @@ def test_sync_safe_posts_mode_and_parses_result() -> None:  # TS-03-01
             200,
             json={
                 "mode": "safe-sync",
-                "repos": [{"path": "DesignAssistant", "outcome": "pulled"}],
+                "repos": [{"path": "DesignAssistant", "outcome": "cloned"}],
                 "restartNeeded": [],
                 "restartPerformed": False,
             },
