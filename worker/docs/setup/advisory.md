@@ -17,6 +17,19 @@ tail; the overall is `failed` if any step failed, `succeeded` if all succeeded/s
 (an intermediate snapshot). If the launch cwd is missing, each `setup:` command is recorded failed
 (without spawning) rather than bricking the phase.
 
+## Step output to the container log (D108)
+
+In addition to the 4 KiB status tail, each executed step's **full, untruncated** combined
+stdout/stderr is relayed to the worker's **own stdout** — the env pod's `dev` (main) container log,
+so it is findable in `kubectl logs` / Headlamp. The relay goes to an injected `io.Writer` sink
+(`os.Stdout` in production), distinct from the slog stream on stderr, and each block is wrapped in a
+self-describing `===== setup step: <name> (<command>) — output begins/end (status: …) =====` framing
+so it stays attributable regardless of stream interleaving. This is **purely additive**: the 4 KiB
+tail is unchanged, and the relay is a side-effect-only write that does not alter the
+continue-through-failure sequence and never gates readiness. The two no-subprocess paths (the skipped
+`apt-get install` and the missing-cwd record-failed) have no output to relay. The bot deep-links the
+env-detail "Setup failed" block to this log (see the bot's status-formatting doc).
+
 ## Publishing + the poke
 
 Every transition publishes the per-step status to the `setupstatus.Holder` (so `/status` and the
