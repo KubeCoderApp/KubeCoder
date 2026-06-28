@@ -893,6 +893,36 @@ def test_pick_folder_foreign_env_stash_re_renders_picker(controller) -> None:  #
     drive(controller, body)
 
 
+def test_pick_folder_stale_stash_empty_refetch_starts_directly(controller) -> None:  # BT-01+BT-03
+    # The compound stale path: a folder tap with the stash absent (fresh chat) where the re-fetch
+    # now returns NO candidates → the miss self-corrects to a direct cwd-less start, not an empty
+    # picker.
+    controller.session_op = _op()
+    controller.cwds = []  # the re-fetch finds nothing
+    controller.sessions = [make_session("claude")]
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_SESSION_CWD, "e-1", "0"), message_id=80)
+        # the miss re-fetched, found nothing, and started directly cwd-less then re-listed
+        verbs = [
+            c
+            for c in controller.calls
+            if c[0] in ("list_session_cwds", "start_session", "list_sessions")
+        ]
+        assert verbs == [
+            ("list_session_cwds", "e-1"),
+            ("start_session", "e-1", None),  # cwd-less
+            ("list_sessions", "e-1"),
+        ]
+        # no picker was rendered — the final send is the Sessions list (Start-new present)
+        assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
+        assert not any(
+            data.startswith(render.CB_SESSION_CWD + ":") for data in d.rec.last_callback_data()
+        )
+
+    drive(controller, body)
+
+
 def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD-04
     controller.sessions = [make_session("claude")]
 

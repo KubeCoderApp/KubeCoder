@@ -551,6 +551,10 @@ async def _session_start_cwd(
         await _session_start(context, chat_id, message_id, env_id)
         return
     await _controller(context).start_session(env_id, cwd=chosen)
+    # The picker has done its job — drop the stash so it doesn't linger in chat_data (the parallel
+    # with /create, which pops its candidate stash at conversation END). Only on the success path:
+    # the miss above delegates to _session_start, which re-stashes, so we must not pop before it.
+    context.chat_data.pop(_CWD_CANDIDATES, None)
     await _sessions(context, chat_id, message_id, env_id)
 
 

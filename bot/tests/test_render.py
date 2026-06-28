@@ -1435,6 +1435,14 @@ def test_launch_cwd_picker_single_candidate_is_a_one_row_picker() -> None:  # BT
     assert data == [cb2(render.CB_SESSION_CWD, "e-1", "0"), cb(render.CB_SESSIONS, "e-1")]
 
 
+def test_launch_cwd_picker_label_is_verbatim_unescaped() -> None:  # BT-01 (verbatim-label contract)
+    # A candidate path with HTML metacharacters renders VERBATIM as a button label (plain text, NOT
+    # HTML-escaped): Telegram button text is not parse_mode=HTML, so the raw path is the label.
+    cwds = ["a<b>/c", "a&b"]
+    msg = render.launch_cwd_picker("e-1", cwds)
+    assert _flat_text(msg)[:2] == cwds  # the metacharacters are NOT escaped to &lt; / &amp;
+
+
 # --- sync -------------------------------------------------------------------------------
 
 
