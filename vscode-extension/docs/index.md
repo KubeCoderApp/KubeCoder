@@ -4,11 +4,13 @@ Topic-area docs for the KubeCoder session-restore VS Code extension. Each link b
 at one focused area.
 
 - [conventions.md](conventions.md) — what the extension is and does (reopen panels, never
-  recreate sessions; D095), the four-module `vscode`-free testability split, and the
+  recreate sessions; D095), the `vscode`-free testability split, and the
   workspace-extension kind.
 - [restore-flow.md](restore-flow.md) — activation (onStartupFinished, never-throw), the two
-  idempotency guards, the `planRestore` scoping/ordering/dedupe pipeline, and the
-  transient-terminal + `exec worker session attach` panel model.
+  idempotency guards, the `planRestore` scoping/ordering/dedupe pipeline, the shared
+  `openPanel` create path, the transient-terminal + `exec worker session attach` panel model,
+  and the live open-session SSE consumer (`lib/events.js` + `planOpen`, no-focus/no-folder-scope,
+  reconnect resilience, teardown).
 - [packaging.md](packaging.md) — `npm run package` → `.vsix`, the zero-runtime-dep / devDep-pin
   rules, and the worker-owned embed → `--install-extension` → `exec worker session attach` contract this
   artifact plugs into.

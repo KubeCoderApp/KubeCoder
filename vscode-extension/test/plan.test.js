@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { planRestore, folderOwns } = require('../lib/plan');
+const { planRestore, planOpen, folderOwns } = require('../lib/plan');
 
 function session(overrides) {
   return Object.assign(
@@ -160,4 +160,61 @@ test('collapses two running sessions with the same name into one panel', () => {
   assert.deepStrictEqual(panels.map((p) => p.name), ['claude', 'other']);
   // The first occurrence in numeric-sorted order is kept (cwd '/work/a').
   assert.strictEqual(panels[0].cwd, '/work/a');
+});
+
+// planOpen — the live SSE open-on-event decision (slice 047).
+
+// TS-01-11 — well-formed signal -> descriptor with the attach command and, per C1,
+// takeFocus: false.
+test('planOpen returns a no-focus descriptor for a well-formed signal', () => {
+  const panel = planOpen({ name: 'claude', cwd: '/work/proj' }, []);
+  assert.deepStrictEqual(panel, {
+    name: 'claude',
+    cwd: '/work/proj',
+    command: 'exec worker session attach claude',
+    takeFocus: false,
+  });
+});
+
+// TS-01-12 — missing/empty name or cwd -> null (well-formed check), no throw.
+test('planOpen returns null for a malformed signal', () => {
+  assert.strictEqual(planOpen({ name: '', cwd: '/work/x' }, []), null);
+  assert.strictEqual(planOpen({ name: 'x', cwd: '' }, []), null);
+  assert.strictEqual(planOpen({ cwd: '/work/x' }, []), null);
+  assert.strictEqual(planOpen({ name: 'x' }, []), null);
+  assert.strictEqual(planOpen({ name: undefined, cwd: '/work/x' }, []), null);
+  assert.strictEqual(planOpen(null, []), null);
+  assert.strictEqual(planOpen(undefined, []), null);
+});
+
+// TS-01-13 — name already open -> null (the same name-keyed dedup as restore).
+test('planOpen returns null when the name is already an open terminal', () => {
+  assert.strictEqual(
+    planOpen({ name: 'claude', cwd: '/work/proj' }, ['claude']),
+    null
+  );
+  // A different open name does not block it.
+  const panel = planOpen({ name: 'claude', cwd: '/work/proj' }, ['other']);
+  assert.strictEqual(panel.name, 'claude');
+});
+
+// TS-01-14 — NO folder scoping (C4): planOpen takes only (signal, openNames), so a
+// cwd outside any window folder still yields a descriptor — proving the
+// folder-scoping step is not applied on this path.
+test('planOpen does not apply workspace-folder scoping', () => {
+  // A cwd that planRestore would drop as unowned (no folder argument exists here).
+  const panel = planOpen({ name: 'cross', cwd: '/elsewhere/outside' }, []);
+  assert.deepStrictEqual(panel, {
+    name: 'cross',
+    cwd: '/elsewhere/outside',
+    command: 'exec worker session attach cross',
+    takeFocus: false,
+  });
+});
+
+// TS-01-15 — takeFocus is false even for the first/only signal (no index-0
+// exception on the SSE path, unlike restore).
+test('planOpen never takes focus, even for the first/only signal', () => {
+  const first = planOpen({ name: 'first', cwd: '/work/first' }, []);
+  assert.strictEqual(first.takeFocus, false);
 });

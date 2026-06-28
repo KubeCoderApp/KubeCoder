@@ -110,8 +110,39 @@ function planRestore(sessions, workspaceFolders, openTerminalNames) {
   }));
 }
 
+// planOpen() is the pure decision for the live SSE open-on-event path (slice 047).
+// It takes one open-session signal ({name, cwd}, the worker's Signal — no `state`
+// field, since it is emitted only on a genuine create/open) and the names of
+// terminals already open, and returns a single panel descriptor or null to skip.
+//
+// It reuses the well-formed check, the name-keyed dedup, and the descriptor shape
+// from the restore flow, but deliberately differs from planRestore on two points
+// (the slice 047 clarifications):
+//   - C1: takeFocus is ALWAYS false — an async Telegram/CLI-created session must
+//     never yank focus from whatever the operator is doing; revealing the panel
+//     still makes it appear immediately. No index-0 exception on this path.
+//   - C4: NO workspace-folder scoping (planRestore step 2). Applying it would
+//     silently drop a cross-folder Ctrl+A reconnect, whose cwd may be outside any
+//     window folder; open in the carried cwd regardless.
+function planOpen(signal, openTerminalNames) {
+  if (!signal || !isWellFormed(signal)) {
+    return null;
+  }
+  const openNames = Array.isArray(openTerminalNames) ? openTerminalNames : [];
+  if (openNames.includes(signal.name)) {
+    return null;
+  }
+  return {
+    name: signal.name,
+    cwd: signal.cwd,
+    command: 'exec worker session attach ' + signal.name,
+    takeFocus: false,
+  };
+}
+
 module.exports = {
   planRestore,
+  planOpen,
   isRunning,
   isWellFormed,
   folderOwns,

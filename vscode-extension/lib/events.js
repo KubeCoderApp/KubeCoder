@@ -1,0 +1,231 @@
+'use strict';
+
+// vscode-free, long-lived consumer of the worker's unauthenticated localhost
+// open-session SSE channel GET http://127.0.0.1:44556/local/sessions/events
+// (D071, D103, slice 047). It uses Node's built-in http module only (no global
+// fetch assumption, no SSE dependency), parses the byte stream into {name,cwd}
+// signal objects, and invokes a per-signal callback for each well-formed `data:`
+// JSON frame.
+//
+// The worker writes the 200 + text/event-stream headers and flushes IMMEDIATELY
+// on connect, before any data — so a successful 200 response counts as "connected"
+// and resets the backoff. The stream then sends `: keepalive\n\n` comment lines
+// every 20s; the parser ignores `:`-prefixed comment lines and a keepalive-only
+// idle stream (no `data:` frames for a long time) is a healthy state, NOT a drop.
+//
+// Resilience (EX-03): the consumer NEVER throws to the caller. If the worker is
+// not yet serving (ECONNREFUSED) at start, or the stream ends/errors later, it
+// reconnects indefinitely with capped exponential backoff (floor on every
+// successful 200). "Bounded" is the interval cap, not a give-up — it keeps trying
+// for the life of the window.
+//
+// Cancellable (C3): startOpenSessionConsumer returns a disposable with stop(); it
+// clears the reconnect timer, marks the consumer stopped, and aborts/destroys the
+// in-flight request + socket so nothing leaks and `node --test` exits cleanly. A
+// single-stop guard means no late callback fires after stop().
+
+const http = require('node:http');
+
+// Backoff: start small, exponential, capped — reset to the floor on a 200.
+const BACKOFF_FLOOR_MS = 500;
+const BACKOFF_CAP_MS = 5000;
+
+// startOpenSessionConsumer dials the SSE channel and calls onSignal({name,cwd})
+// for each well-formed `data:` frame. It returns a disposable { stop } the caller
+// pushes into context.subscriptions (C3). The localhost surface carries NO bearer
+// token by design — the 127.0.0.1 bind is the security boundary (D071).
+function startOpenSessionConsumer(options) {
+  const host = (options && options.host) || '127.0.0.1';
+  const port = (options && options.port) || 44556;
+  const path = (options && options.path) || '/local/sessions/events';
+  const onSignal = options && options.onSignal;
+  const floorMs =
+    options && typeof options.backoffFloorMs === 'number'
+      ? options.backoffFloorMs
+      : BACKOFF_FLOOR_MS;
+  const capMs =
+    options && typeof options.backoffCapMs === 'number'
+      ? options.backoffCapMs
+      : BACKOFF_CAP_MS;
+
+  let stopped = false;
+  let backoffMs = floorMs;
+  let timer = null;
+  let req = null;
+
+  // Schedule the next connect attempt after the current backoff, unless stopped.
+  // Each reconnect doubles the backoff up to the cap; a successful 200 resets it
+  // to the floor (in onResponse).
+  function scheduleReconnect() {
+    if (stopped) {
+      return;
+    }
+    timer = setTimeout(connect, backoffMs);
+    backoffMs = Math.min(backoffMs * 2, capMs);
+  }
+
+  function connect() {
+    if (stopped) {
+      return;
+    }
+    timer = null;
+
+    // Per-connection SSE line buffer. A `data:` frame can split across TCP chunks,
+    // so accumulate the remainder between chunks and only dispatch on a blank line.
+    let buffer = '';
+    // Accumulates the payload of `data:` lines for the current event until the
+    // dispatching blank line. SSE allows multiple data lines per event; we join
+    // them with newlines per the SSE spec, though the worker emits one per frame.
+    let dataLines = [];
+    // The response stream, captured in onResponse so teardown can detach its
+    // data/end/error listeners symmetrically with the request listeners.
+    let res = null;
+
+    req = http.request({ host, port, path, method: 'GET' });
+
+    function dispatchEvent() {
+      if (dataLines.length === 0) {
+        return;
+      }
+      const payload = dataLines.join('\n');
+      dataLines = [];
+      let parsed;
+      try {
+        parsed = JSON.parse(payload);
+      } catch (err) {
+        console.warn('[kubecoder-session-restore] open-session frame dropped: invalid JSON');
+        return;
+      }
+      if (
+        !parsed ||
+        typeof parsed.name !== 'string' ||
+        parsed.name.length === 0 ||
+        typeof parsed.cwd !== 'string' ||
+        parsed.cwd.length === 0
+      ) {
+        console.warn('[kubecoder-session-restore] open-session frame dropped: missing name or cwd');
+        return;
+      }
+      if (onSignal) {
+        onSignal({ name: parsed.name, cwd: parsed.cwd });
+      }
+    }
+
+    // Parse a single completed line (newline already stripped). Blank line ->
+    // dispatch the accumulated event; `:`-comment line (keepalive) -> ignore; a
+    // `data:` line -> accumulate its value (one optional leading space stripped).
+    function handleLine(line) {
+      // Strip a trailing CR so CRLF-framed streams parse identically to LF.
+      if (line.endsWith('\r')) {
+        line = line.slice(0, -1);
+      }
+      if (line.length === 0) {
+        dispatchEvent();
+        return;
+      }
+      if (line.startsWith(':')) {
+        // Comment line (e.g. `: keepalive`) — ignore, the stream is healthy.
+        return;
+      }
+      if (line.startsWith('data:')) {
+        let value = line.slice('data:'.length);
+        if (value.startsWith(' ')) {
+          value = value.slice(1);
+        }
+        dataLines.push(value);
+      }
+      // Any other field (id:, event:, retry:) is ignored — the worker emits only
+      // bare `data:` frames and `:` comments.
+    }
+
+    function onResponse(response) {
+      res = response;
+      if (res.statusCode !== 200) {
+        // Not a usable stream — drain and reconnect with backoff.
+        res.resume();
+        console.warn('[kubecoder-session-restore] open-session stream non-200 status ' + res.statusCode);
+        teardownAndReconnect();
+        return;
+      }
+      // A 200 means connected (the worker flushed headers before any data) — reset
+      // the backoff to the floor so the NEXT drop retries fast.
+      backoffMs = floorMs;
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        buffer += chunk;
+        let index;
+        while ((index = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, index);
+          buffer = buffer.slice(index + 1);
+          handleLine(line);
+        }
+      });
+      res.on('end', () => {
+        teardownAndReconnect();
+      });
+      res.on('error', () => {
+        teardownAndReconnect();
+      });
+    }
+
+    function onError() {
+      // ECONNREFUSED (worker not yet serving) and mid-stream transport errors all
+      // land here — reconnect with backoff, never throw.
+      teardownAndReconnect();
+    }
+
+    // Tear down the current request + response and schedule a reconnect — guarded
+    // so the two terminal events (end + a late error from destroy) only reconnect
+    // once. It detaches the response data/end/error listeners as well as the
+    // request response/error listeners before destroying the request socket.
+    let torndown = false;
+    function teardownAndReconnect() {
+      if (torndown) {
+        return;
+      }
+      torndown = true;
+      if (res) {
+        res.removeAllListeners();
+        res = null;
+      }
+      if (req) {
+        req.removeListener('response', onResponse);
+        req.removeListener('error', onError);
+        req.destroy();
+        req = null;
+      }
+      scheduleReconnect();
+    }
+
+    req.on('response', onResponse);
+    // The 'error' listener stays attached deliberately: destroying the request can
+    // emit a late 'error', and an http.ClientRequest with no 'error' listener
+    // throws it as an unhandled exception. The torndown guard makes it a no-op.
+    req.on('error', onError);
+    req.end();
+  }
+
+  // Kick off the first attempt immediately (no initial delay).
+  connect();
+
+  return {
+    // stop() halts the reconnect loop and aborts the in-flight request + socket so
+    // nothing leaks and no late callback fires after disposal (C3). Idempotent.
+    stop() {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (req) {
+        req.destroy();
+        req = null;
+      }
+    },
+  };
+}
+
+module.exports = { startOpenSessionConsumer };

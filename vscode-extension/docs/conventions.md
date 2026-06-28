@@ -26,14 +26,18 @@ The central constraint: decision logic must be unit-testable with **no live VS C
 (`node --test`). So only `extension.js` may import `vscode`; everything in `lib/` is
 `vscode`-free. There are two flavours of `vscode`-free:
 
-- **Pure — imports nothing, no I/O:** `lib/plan.js` (`planRestore`, the ordering/scoping/dedupe
-  logic) and `lib/terminal.js` (`buildTerminalOptions`, the `createTerminal` options object).
-  Fully unit-assertable.
+- **Pure — imports nothing, no I/O:** `lib/plan.js` (`planRestore`, the boot-restore
+  ordering/scoping/dedupe logic; and `planOpen`, the live open-on-event decision — well-formed +
+  name-dedup + descriptor, no folder scoping, never takes focus) and `lib/terminal.js`
+  (`buildTerminalOptions`, the `createTerminal` options object). Fully unit-assertable.
 - **`vscode`-free but does Node I/O:** `lib/sessions.js` (`fetchSessions`, the quiet-failure
-  HTTP read over `node:http`, never assuming a global `fetch`).
+  one-shot HTTP read over `node:http`, never assuming a global `fetch`) and `lib/events.js`
+  (`startOpenSessionConsumer`, the long-lived open-session SSE consumer over `node:http` — same
+  loopback surface, no token, never throws, reconnects with capped backoff, cancellable).
 
 `extension.js` holds only the host glue that cannot run under `node --test`: `activate` /
-`deactivate`, the command registration, the output channel, and the create/send/show loop.
+`deactivate`, the command registration, the output channel, the shared `openPanel` create path,
+and the SSE-consumer wiring.
 
 The seam discipline for `vscode` *values*: the sparkle `ThemeIcon` is constructed in
 `extension.js` and passed **into** the pure `buildTerminalOptions` as `iconPath`, so the

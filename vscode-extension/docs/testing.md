@@ -12,8 +12,9 @@ built-in test runner — no test-framework dependency:
 npm test     # node --test  (runs test/*.test.js)
 ```
 
-- `test/plan.test.js` — covers the pure `lib/plan.js` planner.
-- `test/sessions.test.js` — covers the quiet-failure `lib/sessions.js` read layer.
+- `test/plan.test.js` — covers the pure `lib/plan.js` planner (`planRestore` and `planOpen`).
+- `test/sessions.test.js` — covers the quiet-failure `lib/sessions.js` one-shot read layer.
+- `test/events.test.js` — covers the long-lived `lib/events.js` open-session SSE consumer.
 - `test/terminal.test.js` — covers the pure `lib/terminal.js` options builder (the
   `isTransient` opt-out, no injected `env` block, the exact returned shape).
 
@@ -33,6 +34,12 @@ object literals and assert on the returned list: no `vscode`, no `http`, no I/O.
 - already-open dedupe; the `takeFocus` index-0 flag and the `exec worker session attach <name>`
   command string; and the empty-result case.
 
+`planOpen` (the live SSE decision) is covered in the same file: a well-formed signal yields a
+descriptor with the right command and `takeFocus: false`; a missing/empty `name` or `cwd`
+yields `null`; an already-open name yields `null` (name-keyed dedup); a cwd outside any folder
+still yields a descriptor (proving **no** folder scoping, C4); and `takeFocus` is false even for
+the first/only signal (no index-0 exception, C1).
+
 `lib/terminal.js` follows the same pattern: `buildTerminalOptions(panel, iconPath)` takes
 plain inputs and returns the plain options object, asserted for `isTransient: true`, the
 passed-through `iconPath`, no injected `env` block (EX-10), and the exact shape.
@@ -48,6 +55,17 @@ in a `finally` so the process exits cleanly. Coverage — all resolve to `[]` wi
 - connection refused (bind then close to get a dead port, no listener);
 - timeout (slow handler past `timeoutMs`) — asserts the promise resolves to `[]` and
   **exactly once**, so the timeout-driven socket destroy's late event is a no-op.
+
+`test/events.test.js` drives the SSE consumer against the same `http.createServer().listen(0)`
+fixture, with the handler writing the `text/event-stream` 200 + flushing headers, then scripting
+`data:`/`: keepalive` frames. Coverage: a happy `data:` frame delivers `{name,cwd}`; a `:`
+keepalive comment is ignored and the stream keeps consuming; a frame split across two chunks is
+reassembled; a malformed/non-JSON or missing-cwd frame is dropped without throwing and a later
+good frame still delivers; the consumer reconnects after the server drops the stream (a
+connection counter in the handler proves a second connect); connection-refused at start does not
+throw and a later successful connect still delivers; and `stop()` halts the reconnect loop and
+tears down cleanly (no reconnect after stop, idempotent, process exits). Backoff overrides keep
+the timings small.
 
 ## What "covered" means
 
