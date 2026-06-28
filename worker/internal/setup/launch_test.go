@@ -119,6 +119,9 @@ func TestLaunchClaudeStepDegradesOnMissingCwd(t *testing.T) {
 	// Env.Cwd is a subdir NOT created under the temp WorkRoot, so LaunchCwd() (= the empty-registry
 	// boot resolveCwd("")) points at a genuinely missing dir on the temp FS.
 	cfg.Env.Cwd = "no-such-project"
+	// Opt into the autoStart gate so the empty-registry branch seeds the default claude (and so this
+	// missing-cwd fallback path runs at all).
+	cfg.Env.ClaudeCode = &contracts.WorkerClaudeCode{AutoStart: true}
 	missing := filepath.Join(workRoot, "no-such-project")
 
 	buf := &bytes.Buffer{}

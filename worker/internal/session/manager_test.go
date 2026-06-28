@@ -484,9 +484,11 @@ func TestStopRemovesAndIsIdempotent(t *testing.T) {
 
 // --- restore-all (TS-03-01..06) ---
 
-func TestRestoreEmptyStartsOneFreshClaude(t *testing.T) { // TS-03-05 + TS-01-06 (RE-03)
+func TestRestoreEmptyStartsOneFreshClaude(t *testing.T) { // TS-03-05 + TS-01-06 (RE-03) + WK-02
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
+	// Opt into the autoStart gate so the empty-registry branch seeds the default claude (WK-02).
+	cfg.Env.ClaudeCode = &contracts.WorkerClaudeCode{AutoStart: true}
 
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
@@ -508,6 +510,58 @@ func TestRestoreEmptyStartsOneFreshClaude(t *testing.T) { // TS-03-05 + TS-01-06
 	// TUI's absolute pwd in that directory matches the seeded row.
 	if state.Sessions[0].Cwd != wantCwd {
 		t.Errorf("seeded cwd = %q, want the absolute default %q (RE-03)", state.Sessions[0].Cwd, wantCwd)
+	}
+}
+
+// WK-01: an empty registry with autoStart false (here nil ClaudeCode, the suppressed default)
+// seeds NOTHING. RestoreAll still returns nil (so the always-enabled launch-claude step completes
+// and /readyz reaches ready), no launcher call is made, and the registry stays empty.
+func TestRestoreEmptyAutoStartFalseSeedsNothing(t *testing.T) {
+	l := newFakeLauncher()
+	m, cfg, _ := newManager(t, l)
+	// The default fixture leaves cfg.Env.ClaudeCode nil, which the gate resolves to suppressed.
+
+	if err := m.RestoreAll(); err != nil {
+		t.Fatalf("RestoreAll: %v", err)
+	}
+	if calls := l.calls(); len(calls) != 0 {
+		t.Errorf("calls = %+v, want none (autoStart false suppresses the seed, WK-01)", calls)
+	}
+	if state := ReadRegistry(cfg.WorkRoot); len(state.Sessions) != 0 {
+		t.Errorf("registry = %+v, want empty (autoStart false seeds nothing, WK-01)", state.Sessions)
+	}
+}
+
+// WK-03: a NON-empty registry is always fully restored regardless of autoStart — the gate is
+// strictly inside the empty-registry branch, so leaving ClaudeCode nil (suppressed) does not
+// suppress restoring already-tracked sessions.
+func TestRestoreNonEmptyAutoStartFalseRestoresAll(t *testing.T) {
+	l := newFakeLauncher()
+	m, cfg, _ := newManager(t, l)
+	// ClaudeCode left nil (autoStart false); the two tracked sessions must still be restored.
+	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-1", Cwd: "/home/me", Status: contracts.SessionRegistryStatusWasRunning},
+		{Name: "claude2", SessionId: "sess-2", Cwd: "/home/me/two", Status: contracts.SessionRegistryStatusWasRunning},
+	}})
+
+	if err := m.RestoreAll(); err != nil {
+		t.Fatalf("RestoreAll: %v", err)
+	}
+	calls := l.calls()
+	if len(calls) != 2 {
+		t.Fatalf("calls = %+v, want both tracked sessions restored (WK-03)", calls)
+	}
+	if calls[0].sessionID != "sess-1" || calls[1].sessionID != "sess-2" {
+		t.Errorf("restored ids = %q,%q, want sess-1,sess-2 (WK-03)", calls[0].sessionID, calls[1].sessionID)
+	}
+	state := ReadRegistry(cfg.WorkRoot)
+	if len(state.Sessions) != 2 {
+		t.Fatalf("registry = %+v, want both sessions retained (WK-03)", state.Sessions)
+	}
+	for _, s := range state.Sessions {
+		if s.Status != contracts.SessionRegistryStatusRunning {
+			t.Errorf("session %q status = %q, want running (forced on restore, WK-03)", s.Name, s.Status)
+		}
 	}
 }
 
@@ -640,7 +694,9 @@ func TestRestoreDeadIdFreshFallbackKeepsSlot(t *testing.T) { // TS-03-02
 func TestRestoreFreshFailureRaises(t *testing.T) { // TS-03-06
 	l := newFakeLauncher()
 	l.launchErr["claude"] = fmt.Errorf("did not survive")
-	m, _, _ := newManager(t, l)
+	m, cfg, _ := newManager(t, l)
+	// Opt into the autoStart gate so the empty-registry branch attempts the fresh seed.
+	cfg.Env.ClaudeCode = &contracts.WorkerClaudeCode{AutoStart: true}
 	if err := m.RestoreAll(); err == nil {
 		t.Errorf("RestoreAll should raise when a fresh launch fails (setup loud failure)")
 	}

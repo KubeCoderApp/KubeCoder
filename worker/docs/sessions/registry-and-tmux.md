@@ -34,8 +34,10 @@ surface ③ and the MCP `clear` tool:
   leaving exactly one fresh session in the slot.
 - **Stop** kills the tmux session and removes the entry; idempotent (an unknown name is a no-op → 204).
 - **RestoreAll** restores every entry on boot (the `launch-claude` step): skip-if-alive, resume→
-  fresh-fallback keeping the slot, force `running`. An empty registry starts exactly one fresh
-  `claude`.
+  fresh-fallback keeping the slot, force `running`. An empty registry seeds exactly one fresh
+  `claude` **only when `claudeCode.autoStart`** is set; otherwise it seeds nothing and the step still
+  completes (the env stays Ready with no sessions). Restoring an existing registry is unaffected by
+  the gate.
 
 ## Exact-match tmux targeting
 

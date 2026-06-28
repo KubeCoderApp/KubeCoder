@@ -11,8 +11,9 @@ steps are enabled:
 
 1. `github-auth` — wire git identity + credentials ([github-auth.md](github-auth.md))
 2. `render-claude-md` — render config + install the hook ([claude-launch.md](claude-launch.md))
-3. `launch-claude` — `Sessions.RestoreAll()`, restoring the whole registry (an empty registry starts
-   one fresh `claude`; see [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md))
+3. `launch-claude` — `Sessions.RestoreAll()`, restoring the whole registry (an empty registry seeds
+   one fresh `claude` **only when `claudeCode.autoStart`**; otherwise the step completes with no
+   session; see [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md))
 4. `retain-vscode-server` *(tunnel only)* — redirect the VS Code server tree onto the persistent
    shared home; **always enabled when the tunnel capability is present**, independent of autoStart,
    because an API-triggered start later must still find the redirect in place (D088)

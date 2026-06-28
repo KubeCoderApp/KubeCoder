@@ -229,15 +229,23 @@ func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.Sessio
 
 // RestoreAll restores every tracked session sequentially (staggered), forcing status running,
 // and is the body of the launch-claude setup step. An empty registry starts exactly one fresh
-// session named claude. A session already alive in tmux is left as-is; a dead/un-resumable id
-// falls back to fresh KEEPING the slot. Only a genuinely failing fresh launch raises (which
-// fails setup -> /readyz not ready, the correct loud failure).
+// session named claude ONLY when claudeCode.autoStart is set; otherwise it seeds nothing and the
+// step still completes (the env stays Ready with no sessions). A session already alive in tmux is
+// left as-is; a dead/un-resumable id falls back to fresh KEEPING the slot. Only a genuinely
+// failing fresh launch raises (which fails setup -> /readyz not ready, the correct loud failure).
 func (m *Manager) RestoreAll() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state := m.read()
 	if len(state.Sessions) == 0 {
+		// Gate the empty-registry default seed on claudeCode.autoStart, mirroring the tunnel-gate
+		// idiom (steps.go) inline. nil ClaudeCode resolves to suppressed (the deployment-wide
+		// default is false).
+		if !(m.cfg.Env.ClaudeCode != nil && m.cfg.Env.ClaudeCode.AutoStart) {
+			slog.Info("empty registry; default-session autostart disabled, seeding nothing", "mode", "empty-registry")
+			return nil
+		}
 		slog.Info("restoring sessions", "count", 1, "mode", "empty-registry")
 		// Seed the boot session with the resolved DEFAULT absolute cwd (/work/<env.cwd>) so a
 		// default-seeded row records its absolute path and matches the TUI's absolute pwd in that
