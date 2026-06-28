@@ -27,7 +27,7 @@ func (f *fakeSummarizer) Summarize(name, sessionId, cwd string) *string {
 // both running, and returns the manager wired with the fake summarizer + both names alive.
 func seedTwo(t *testing.T, l *fakeLauncher, sum *fakeSummarizer) *Manager {
 	t.Helper()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 	m.summarizer = sum
 	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
@@ -35,7 +35,7 @@ func seedTwo(t *testing.T, l *fakeLauncher, sum *fakeSummarizer) *Manager {
 		{Name: "claude", SessionId: "sess-a", Cwd: "/work/proj", LastActivityAt: older, Status: contracts.SessionRegistryStatusRunning},
 		{Name: "claude-2", SessionId: "sess-b", Cwd: "/work/proj", LastActivityAt: newer, Status: contracts.SessionRegistryStatusWasRunning},
 	}}
-	if err := WriteRegistry(cfg.WorkRoot, state); err != nil {
+	if err := WriteRegistry(state); err != nil {
 		t.Fatal(err)
 	}
 	l.setAlive("claude", true)

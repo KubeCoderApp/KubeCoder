@@ -25,15 +25,18 @@ go test -race ./internal/setupstate/...   # the state machine runs clean under -
 - **`internaltest.MakeConfig(opts)`** → a `*config.Config` with sane defaults
   (`ControlToken="env-token"` when `HasToken`, tunnel enabled, `GithubLevel="rw"`,
   `EnvId="ns-proj-abc123"`, `Cwd="proj"`). Override per test via the `SettingsOpts` fields
-  (`Home`, `WorkRoot`, `Tunnel`, `TunnelName`, `GithubLevel`, `VscodeData`, `StatusFile`,
+  (`Home`, `WorkRoot`, `Tunnel`, `TunnelName`, `GithubLevel`, `VscodeData`,
   `AutoStart`, …).
 - **`internaltest.MakeRuntime(opts)`** → a full `*runtime.Runtime` with `FakeClaudeCode` +
   `FakeCodeTunnel` matching the tunnel flag, used by anything needing the wired-together
-  capabilities (server, status, BuildSteps tests).
+  capabilities (server, BuildSteps tests).
 
 Prefer extending these factories over hand-constructing `WorkerEnvConfig` / `Config` inline.
-Pass real `t.TempDir()` dirs for `Home` / `WorkRoot` / `StatusFile` whenever a test touches the
-filesystem.
+Pass real `t.TempDir()` dirs for `Home` / `WorkRoot` whenever a test touches the filesystem. The
+worker's private state dir (where `runtime-state.json` lives) is a fixed path; point it at a
+`t.TempDir()` via `internaltest.UseStateDir(t, dir)` (or `SeedRegistry`, which calls it) so a test
+never touches the real `/var/lib/kubecoder-worker`. The SessionStart-hook report fold is staged via
+`internaltest.StageReport(holder, name, report)` (the in-memory holder replaces the old marker file).
 
 ## API tests — `httptest`
 

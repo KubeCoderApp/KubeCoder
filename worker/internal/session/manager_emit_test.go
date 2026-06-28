@@ -46,7 +46,7 @@ func (f *fakeOpenSignaler) snapshot() []opensession.Signal {
 // RECORDED entry cwd, and the StartOutcome's deliverable reflects SubscriberCount at emit time.
 func TestManagerStartEmitsOneResolvedSignal(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 	sig := &fakeOpenSignaler{subs: 1} // a subscriber is connected -> deliverable
 	m.openSignaler = sig
 
@@ -64,7 +64,7 @@ func TestManagerStartEmitsOneResolvedSignal(t *testing.T) {
 	}
 	// The emitted cwd is the RECORDED entry cwd (here /work/DesignAssistant, verbatim) — the same
 	// value the registry holds (so a later open-existing carries an identical cwd, WK-02).
-	recorded := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd
+	recorded := ReadRegistry().Sessions[0].Cwd
 	if forwards[0].Cwd != recorded {
 		t.Errorf("signal cwd = %q, want the recorded entry cwd %q", forwards[0].Cwd, recorded)
 	}
@@ -116,13 +116,13 @@ func TestManagerStartSuppressEmitsNoSignal(t *testing.T) {
 // TS-07-02 (WK-04): Clear emits ZERO signals (it is a relaunch-in-place, not a new session).
 func TestManagerClearEmitsNoSignal(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 	sig := &fakeOpenSignaler{subs: 1}
 	m.openSignaler = sig
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "old-id", Cwd: "/work/proj", Status: contracts.SessionRegistryStatusRunning},
 	}})
-	l.markerOnLaunch["claude"] = Marker{SessionId: "new-id"}
+	l.reportOnLaunch["claude"] = Report{SessionId: "new-id"}
 
 	if _, err := m.Clear("claude"); err != nil {
 		t.Fatalf("Clear: %v", err)
@@ -151,10 +151,10 @@ func TestManagerRestoreAllEmitsNoSignal(t *testing.T) {
 
 	t.Run("seeded entries restore without emitting", func(t *testing.T) {
 		l := newFakeLauncher()
-		m, cfg, _ := newManager(t, l)
+		m, _, _ := newManager(t, l)
 		sig := &fakeOpenSignaler{subs: 1}
 		m.openSignaler = sig
-		seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 			{Name: "claude", SessionId: "a", Status: contracts.SessionRegistryStatusWasRunning},
 			{Name: "claude-2", SessionId: "b", Status: contracts.SessionRegistryStatusWasRunning},
 		}})
@@ -190,10 +190,10 @@ func TestManagerStartFailureEmitsNoSignal(t *testing.T) {
 // unknown name.
 func TestManagerOpenExisting(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 	sig := &fakeOpenSignaler{subs: 1}
 	m.openSignaler = sig
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude-2", SessionId: "id", Cwd: "/work/other", Status: contracts.SessionRegistryStatusRunning},
 	}})
 

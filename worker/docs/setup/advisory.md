@@ -32,8 +32,8 @@ env-detail "Setup failed" block to this log (see the bot's status-formatting doc
 
 ## Publishing + the poke
 
-Every transition publishes the per-step status to the `setupstatus.Holder` (so `/status` and the
-status writer observe in-progress and final states) and then forwards a payload-less **`env-changed`
+Every transition publishes the per-step status to the `setupstatus.Holder` (so `GET /status` observes
+in-progress and final states) and then forwards a payload-less **`env-changed`
 poke** on the notification hub (D097). The order is **publish-then-poke**, so the controller's
 reconcile always re-reads the just-published status. The poke is fire-and-forget and best-effort: with
 no controller subscribed the hub drops it, and it never blocks or alters the sequence (see

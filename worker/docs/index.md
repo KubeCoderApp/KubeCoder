@@ -16,7 +16,6 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
   seams, and the missing-dir launch fallback.
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
   the worker's own in-process structs.
-- [status-file.md](status-file.md) — the per-env status file the controller reads (never a callback).
 - [cexec.md](cexec.md) — exec into a sibling tool container via the k8s API; the grammar, cwd mirror,
   and the curated env allowlist (the security boundary).
 - [vscode-extension.md](vscode-extension.md) — shipping the session-restore extension as an image
@@ -31,7 +30,7 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [api/problem-json.md](api/problem-json.md) — RFC 9457 errors and the four worker slugs
   (401/404/409/500).
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556` session
-  sub-path (the bind is the boundary) and the cwd-carrying start.
+  sub-path (the bind is the boundary), the cwd-carrying start, and the SessionStart-hook report route.
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
   best-effort hub, and the `env-changed` poke.
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server, its two forward-only tools, and the
@@ -42,15 +41,15 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [setup/state-machine.md](setup/state-machine.md) — the ordered gating steps that drive `/readyz`.
 - [setup/advisory.md](setup/advisory.md) — the advisory apt + `setup:` phase that never gates readiness.
 - [setup/github-auth.md](setup/github-auth.md) — git identity + the token-gated credential store.
-- [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook,
-  and the resume→survival→fresh launch dance.
+- [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook
+  that POSTs a started-session report, and the resume→survival→fresh launch dance.
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded CLAUDE.md template
   and its byte-stable goldens.
 
 ## Sessions (`sessions/`)
 
-- [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md) — the runtime-state registry, the
-  hook markers, naming, the manager primitives, and exact-match tmux targeting.
+- [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md) — the runtime-state registry under the
+  private state dir, the hook-report fold, naming, the manager primitives, and exact-match tmux targeting.
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
   SIGTERM flip and the reaper's in-lock re-check.
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the `session reconnect`/`session create` TUI

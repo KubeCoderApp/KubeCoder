@@ -46,9 +46,10 @@ code matches it.
   `setupstate.RunSetup`, which stops the run — so "fail loudly" is correct for a setup step.
   The subprocess wrapper (`internal/exec`) returns an error including captured output on a
   non-zero exit.
-- Swallow errors **only** where a failure must not crash a background loop (the status writer
-  logs and continues) or reading optional on-disk state (a missing/parse-failed session record
-  decodes to a zero value). Do not swallow elsewhere — no empty `if err != nil {}`.
+- Swallow errors **only** where a failure must not crash a background loop (the session reaper
+  logs and continues) or reading optional on-disk state (a missing/parse-failed registry decodes to a
+  zero value; a malformed localhost report body folds nothing). Do not swallow elsewhere — no empty
+  `if err != nil {}`.
 
 ## Logging
 

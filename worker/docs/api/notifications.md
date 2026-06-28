@@ -26,9 +26,9 @@ acts.
 - **`env-changed` pokes** — a payload-less `AgentNotificationForward{Kind: env-changed}` emitted on
   **every advisory-setup transition** (D097, see [../setup/advisory.md](../setup/advisory.md)). During
   a stable-pod setup window nothing else drives the controller's reconcile (the k8s watch sees no pod
-  event for a status-file write, only the slow periodic resync), so the poke makes per-step re-render
-  prompt. It is payload-less so the actual `SetupStatus` keeps flowing on its one channel (the status
-  file); the poke just says "re-read."
+  event, only the slow periodic resync), so the poke makes per-step re-render prompt. It is
+  payload-less; the controller re-reads the live `SetupStatus` off `GET /status` when poked — the poke
+  just says "re-read."
 - **Agent notifications and clears** — forwarded by the MCP tool handlers (see
   [mcp-server.md](mcp-server.md)) for the controller to turn into a Telegram notification or a session
   clear.

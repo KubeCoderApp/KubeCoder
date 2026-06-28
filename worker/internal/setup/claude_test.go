@@ -240,18 +240,58 @@ func TestSeedLauncherConfigMCPHeaderKeyIsSharedConstant(t *testing.T) {
 	}
 }
 
-func TestHookScriptByteEquivalent(t *testing.T) { // TS-07-04
+func TestHookScriptByteEquivalent(t *testing.T) { // TS-08-01
 	want, err := os.ReadFile(filepath.Join("testdata", "record_session.sh.golden"))
 	if err != nil {
 		t.Fatalf("read hook golden: %v", err)
 	}
-	got := hookScript("/work/.kubecoder/sessions")
+	got := hookScript(session.ReportURL)
 	if got != string(want) {
 		t.Errorf("hook script not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", got, string(want))
 	}
-	// The marker is keyed by the worker-injected session name.
+	// The report is keyed by the worker-injected session name.
 	if !strings.Contains(got, session.EnvVarSessionName) {
-		t.Errorf("hook script must key the marker by %s", session.EnvVarSessionName)
+		t.Errorf("hook script must key the report by %s", session.EnvVarSessionName)
+	}
+}
+
+// TS-08-01: the hook reads SessionStart JSON from stdin and curl-POSTs a report to the fixed
+// localhost report URL (no marker file / no jq-mv to a markerDir).
+func TestHookScriptPostsReportToLocalhostURL(t *testing.T) {
+	got := hookScript(session.ReportURL)
+	if !strings.Contains(got, `input="$(cat)"`) {
+		t.Errorf("hook must read SessionStart JSON from stdin: %q", got)
+	}
+	if !strings.Contains(got, "curl -fsS -X POST") {
+		t.Errorf("hook must curl-POST the report: %q", got)
+	}
+	if !strings.Contains(got, session.ReportURL) {
+		t.Errorf("hook must POST to the report URL %q: %q", session.ReportURL, got)
+	}
+	// No marker machinery survives (no jq-mv to a marker dir / no .json record file).
+	for _, banned := range []string{"MARKER_DIR", ".json", "mv "} {
+		if strings.Contains(got, banned) {
+			t.Errorf("hook must not retain marker machinery (%q): %q", banned, got)
+		}
+	}
+}
+
+// TS-08-02: the hook bounds its retry (a few attempts + a short sleep, ~5s total) around the POST
+// and continues without exiting non-zero on exhaustion (it must not block SessionStart).
+func TestHookScriptBoundedRetryNeverBlocks(t *testing.T) {
+	got := hookScript(session.ReportURL)
+	for _, want := range []string{`while [ "$i" -lt 5 ]`, "sleep 1", "exit 0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("hook missing the bounded-retry form %q: %q", want, got)
+		}
+	}
+	// On a successful POST the loop exits 0; on exhaustion it logs to stderr and exits 0 — never a
+	// non-zero exit that would block Claude's SessionStart.
+	if !strings.Contains(got, `echo "could not report session to worker" >&2`) {
+		t.Errorf("hook must log to stderr on retry exhaustion: %q", got)
+	}
+	if strings.Contains(got, "exit 1") {
+		t.Errorf("hook must never exit non-zero (it would block SessionStart): %q", got)
 	}
 }
 

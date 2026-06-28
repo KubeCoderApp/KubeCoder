@@ -1,6 +1,6 @@
 // Package runtime is the wired-together worker runtime: config, the setup state machine,
-// and the capability handlers. Built once at startup and shared by the server, the setup
-// goroutine, and the status writer.
+// and the capability handlers. Built once at startup and shared by the server and the setup
+// goroutine.
 //
 // Capabilities are consumed through interfaces so the HTTP/status layers stay decoupled
 // from their concrete (subprocess-touching) implementations and tests can inject fakes.
@@ -78,12 +78,25 @@ type StartOutcome struct {
 	Deliverable bool
 }
 
+// SessionReport is the runtime-local value the localhost report handler builds from the decoded
+// started-session report body and passes to Sessions.ReportStarted. It is declared in package
+// runtime (NOT package session) because the Sessions interface lives here and session imports
+// runtime — so the interface parameter cannot be session.Report without a cycle. The Manager
+// translates this into its session-local session.Report for the holder/fold.
+type SessionReport struct {
+	Name           string
+	SessionId      string
+	Cwd            string
+	Source         string
+	ResumedFrom    string
+	LastActivityAt string
+}
+
 // Sessions is the registry-backed session-manager surface: the single reusable seam the
-// server, the status writer, the launch-claude setup step, the monitor, and the SIGTERM
-// handler all reach through (so tests inject a fake). Start/Clear return the affected
-// session's identity; Clear on an unknown name returns the unknown-session sentinel
-// (session.IsUnknownSession) which the server maps to 404; a non-surviving launch returns a
-// plain error the server maps to 500.
+// server, the launch-claude setup step, the monitor, and the SIGTERM handler all reach through
+// (so tests inject a fake). Start/Clear return the affected session's identity; Clear on an
+// unknown name returns the unknown-session sentinel (session.IsUnknownSession) which the server
+// maps to 404; a non-surviving launch returns a plain error the server maps to 500.
 //
 // ListLocal + Get are the summary-enriched read paths the localhost sub-path (server.NewLocal)
 // reaches. They are a DELIBERATE single-interface widening (split 2): rather than a second
@@ -106,6 +119,12 @@ type Sessions interface {
 	// returns whether the signal was deliverable. An unknown name returns the unknown-session
 	// sentinel (session.IsUnknownSession) which the server maps to 404, and emits NO signal.
 	OpenExisting(name string) (deliverable bool, err error)
+	// ReportStarted folds a started-session report (the SessionStart hook's loopback POST) into the
+	// registry / report holder under the manager mutex, arrival-order-independently: it stores the
+	// report (incl. resumedFrom for the status derivation) and, if the named registry entry already
+	// exists, folds the authoritative sessionId/cwd/lastActivityAt into it immediately. A report for
+	// a name with no entry yet is held until the launch/restore step folds it post-survival.
+	ReportStarted(report SessionReport)
 	RestoreAll() error
 	FlipRunningToWasRunning() error
 	RunMonitor(ctx context.Context)
@@ -113,7 +132,7 @@ type Sessions interface {
 
 // Runtime holds the resolved config and the capability handlers, plus the setup state
 // (assigned once the step list is known) and the advisory setup-status holder (written by the
-// background setup goroutine, read by the server + status writer).
+// background setup goroutine, read by the server for GET /status).
 type Runtime struct {
 	Config      *config.Config
 	ClaudeCode  ClaudeCode
@@ -152,7 +171,7 @@ func (r *Runtime) SetupReport() contracts.ReadyzReport {
 }
 
 // SetupSnapshot returns a deep copy of the advisory setup status, or nil until the background
-// setup goroutine has published one. Read by the server (/status) and the status writer.
+// setup goroutine has published one. Read by the server for GET /status.
 func (r *Runtime) SetupSnapshot() *contracts.SetupStatus {
 	if r.SetupStatus == nil {
 		return nil

@@ -42,7 +42,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 	"github.com/pvginkel/KubeCoder/worker/internal/setup"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstate"
-	"github.com/pvginkel/KubeCoder/worker/internal/status"
 )
 
 // shutdownTimeout bounds the graceful http.Server.Shutdown; the kubelet default 30s grace is
@@ -82,7 +81,14 @@ func run() error {
 	}
 
 	runner := wexec.OSRunner{}
-	sessions := session.NewManager(cfg, setup.NewLauncher(cfg, runner))
+	// The standalone in-memory session-report holder (slice 044): the SessionStart hook POSTs a
+	// started-session report to the localhost surface, the manager folds it into the registry, and
+	// the claudeCode status derivation reads resumedFrom from it. It is constructed ONCE here and the
+	// SAME instance is threaded into both the manager (the folds) and the claude-code capability (the
+	// resumedFrom read) — it is not a private manager field. The registry is the sole durable occupant
+	// of the private state dir.
+	reportHolder := session.NewReportHolder()
+	sessions := session.NewManager(cfg, setup.NewLauncher(cfg, runner), reportHolder)
 	hub := notify.New()
 	// The SECOND hub: the open-session push channel (D103), DISTINCT from the controller's
 	// /notifications hub (WK-05). server.NewLocal's SSE route + open-existing route reach it via
@@ -94,7 +100,7 @@ func run() error {
 	// candidates over the same git runner, caching per folder by HEAD; served by both candidate
 	// endpoints (surface-③ GET /sessions/cwds + localhost GET /local/sessions/cwds).
 	cwdLister := cwds.New(cfg, runner)
-	rt := runtime.New(cfg, capability.NewClaudeCode(cfg), capability.NewCodeTunnel(cfg), sessions, hub, openHub, cwdLister)
+	rt := runtime.New(cfg, capability.NewClaudeCode(cfg, reportHolder), capability.NewCodeTunnel(cfg), sessions, hub, openHub, cwdLister)
 
 	steps := setup.BuildSteps(rt, runner)
 	names := make([]string, len(steps))
@@ -116,9 +122,6 @@ func run() error {
 	// from readiness (slice 005): the env reaches Ready independent of it, and a setup failure
 	// is recorded in the status block but never gates /readyz. It honours bgCtx for shutdown.
 	go setup.RunAdvisorySetup(bgCtx, cfg, runner, rt.SetupStatus, rt.Notifier, os.Stdout)
-
-	// Keep the ZFS status file current for the controller's archival reconcile (D034).
-	status.NewWriter(rt).Start(bgCtx)
 
 	// The monitor reaps sessions that have ended (remove if still running, keep if was-running).
 	go sessions.RunMonitor(bgCtx)
@@ -183,8 +186,8 @@ func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() erro
 	case <-sig:
 	}
 
-	// Graceful shutdown ordering (M2): stop the monitor (and writer) FIRST so no monitor tick
-	// overlaps the flip, then flip running->was-running + persist BEFORE teardown, then shut
+	// Graceful shutdown ordering (M2): stop the monitor FIRST so no monitor tick overlaps the
+	// flip, then flip running->was-running + persist BEFORE teardown, then shut
 	// ALL three servers down gracefully, then return cleanly.
 	stopBG()
 	if err := flip(); err != nil {

@@ -1,14 +1,22 @@
 #!/bin/sh
 set -eu
-MARKER_DIR="/work/.kubecoder/sessions"
-RECORD="$MARKER_DIR/$KUBECODER_SESSION_NAME.json"
-mkdir -p "$MARKER_DIR"
 input="$(cat)"
 ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-printf '%s' "$input" | jq --arg ts "$ts" '{
+report="$(printf '%s' "$input" | jq -c --arg name "$KUBECODER_SESSION_NAME" --arg ts "$ts" '{
+  name: $name,
   sessionId: .session_id,
   resumedFrom: (if .source == "resume" then .session_id else null end),
   cwd: .cwd,
   source: .source,
   lastActivityAt: $ts
-}' > "$RECORD.tmp" && mv "$RECORD.tmp" "$RECORD"
+}')"
+i=0
+while [ "$i" -lt 5 ]; do
+  if curl -fsS -X POST -H 'content-type: application/json' --data "$report" "http://127.0.0.1:44556/local/sessions/started"; then
+    exit 0
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "could not report session to worker" >&2
+exit 0

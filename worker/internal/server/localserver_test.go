@@ -213,6 +213,53 @@ func TestLocalRoutesUnauthenticated(t *testing.T) {
 	}
 }
 
+// --- TS-06: the started-session report endpoint (POST /local/sessions/started). ---
+
+// TS-06-01: a valid report body reaches Sessions.ReportStarted with the decoded fields, and the
+// handler answers 204 (no token).
+func TestLocalReportStartedDecodesAndForwards(t *testing.T) {
+	fake := &internaltest.FakeSessions{}
+	body := `{"name":"claude","sessionId":"sess-9","cwd":"/work/proj/sub","source":"resume","resumedFrom":"sess-8","lastActivityAt":"2026-06-19T12:00:00Z"}`
+	rec := doBody(t, localHandler(fake), "POST", "/local/sessions/started", body)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", rec.Code)
+	}
+	if len(fake.ReportStartedCalls) != 1 {
+		t.Fatalf("ReportStarted calls = %d, want 1", len(fake.ReportStartedCalls))
+	}
+	got := fake.ReportStartedCalls[0]
+	if got.Name != "claude" || got.SessionId != "sess-9" || got.Cwd != "/work/proj/sub" ||
+		got.Source != "resume" || got.ResumedFrom != "sess-8" || got.LastActivityAt != "2026-06-19T12:00:00Z" {
+		t.Errorf("ReportStarted got = %+v, want all fields decoded from the body", got)
+	}
+}
+
+// TS-06-02: a malformed/empty body is decoded forgivingly — the handler still answers 204 and
+// forwards a zero-valued report (no 4xx; the localhost surface is the trusted in-pod client).
+func TestLocalReportStartedForgivesMalformedBody(t *testing.T) {
+	for _, body := range []string{``, `{not json`} {
+		fake := &internaltest.FakeSessions{}
+		rec := doBody(t, localHandler(fake), "POST", "/local/sessions/started", body)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("body %q: status = %d, want 204 (forgiving decode, no 4xx)", body, rec.Code)
+		}
+		if len(fake.ReportStartedCalls) != 1 || fake.ReportStartedCalls[0].Name != "" {
+			t.Errorf("body %q: ReportStarted = %+v, want one zero-valued call", body, fake.ReportStartedCalls)
+		}
+	}
+}
+
+// TS-06-03: the report route is mounted ONLY on the localhost mux — a request for it against the
+// surface-③ pod-IP mux (server.New) is 404 (the bind is the boundary; the route is never added).
+func TestLocalReportRouteNotMountedOnSurface3(t *testing.T) {
+	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{ControlToken: authToken, HasToken: true}, &internaltest.FakeSessions{})
+	rt = readyWith(rt)
+	rec := doBody(t, server.New(rt), "POST", "/local/sessions/started", `{"name":"claude"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("/local/sessions/started on surface-③ mux = %d, want 404 (not mounted)", rec.Code)
+	}
+}
+
 // --- TS-02: the bind boundary (BND-02) — the routing/handler split the bind enforces. ---
 
 // TS-02-01: /local/sessions against the 0.0.0.0 surface-③ mux (server.New) is 404 — the

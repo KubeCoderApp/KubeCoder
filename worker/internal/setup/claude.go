@@ -40,28 +40,41 @@ func mergeMCPServer(data map[string]any) {
 	}
 }
 
-// hookScript is the SessionStart hook: on every startup/resume it records the current session
-// id to the per-session-name marker keyed by $KUBECODER_SESSION_NAME (the name the worker
-// injects at launch), so the worker can fold the authoritative id + timestamp into the
-// registry and --resume it after a pod restart (D041). resumedFrom is set only when Claude
-// actually resumed. The worker is the SOLE writer of runtime-state.json — the hook only ever
-// writes a marker under markerDir. This script is reproduced byte-for-byte (D-C).
-func hookScript(markerDir string) string {
+// hookScript is the SessionStart hook: on every startup/resume it builds a started-session report
+// (its name from $KUBECODER_SESSION_NAME — the name the worker injects at launch — plus the
+// sessionId/cwd/source/resumedFrom Claude assigns and a timestamp) and POSTs it over loopback HTTP
+// to the worker's localhost report endpoint (reportURL), so the daemon folds the authoritative id +
+// cwd + timestamp into the registry and --resumes it after a pod restart (D041). resumedFrom is set
+// only when Claude actually resumed. The POST is best-effort with a bounded ~5s total retry (to
+// absorb a not-yet-bound listener or a transient blip): on exhaustion it logs to stderr and exits 0
+// so Claude's SessionStart is never blocked. curl carries NO tight per-attempt --max-time — the
+// handler can block on the manager mutex for up to the ~3s survival window during a launch, so a
+// sub-3s timeout would abort mid-block and pile up redundant handler goroutines; only the TOTAL
+// retry is bounded. This script is reproduced byte-for-byte (D-C).
+func hookScript(reportURL string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
-MARKER_DIR="%s"
-RECORD="$MARKER_DIR/$KUBECODER_SESSION_NAME.json"
-mkdir -p "$MARKER_DIR"
 input="$(cat)"
 ts="$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"
-printf '%%s' "$input" | jq --arg ts "$ts" '{
+report="$(printf '%%s' "$input" | jq -c --arg name "$KUBECODER_SESSION_NAME" --arg ts "$ts" '{
+  name: $name,
   sessionId: .session_id,
   resumedFrom: (if .source == "resume" then .session_id else null end),
   cwd: .cwd,
   source: .source,
   lastActivityAt: $ts
-}' > "$RECORD.tmp" && mv "$RECORD.tmp" "$RECORD"
-`, markerDir)
+}')"
+i=0
+while [ "$i" -lt 5 ]; do
+  if curl -fsS -X POST -H 'content-type: application/json' --data "$report" "%s"; then
+    exit 0
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+echo "could not report session to worker" >&2
+exit 0
+`, reportURL)
 }
 
 func claudeMdContext(cfg *config.Config) claudemd.Context {
@@ -208,7 +221,7 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 	}
 
 	hookPath := filepath.Join(claudeDir, "kubecoder", "record_session.sh")
-	if err := os.WriteFile(hookPath, []byte(hookScript(session.MarkerDir(cfg.WorkRoot))), 0o755); err != nil {
+	if err := os.WriteFile(hookPath, []byte(hookScript(session.ReportURL)), 0o755); err != nil {
 		return err
 	}
 	if err := os.Chmod(hookPath, 0o755); err != nil {
@@ -226,7 +239,7 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 // session in the resolved absolute cwd. The cwd is the launch cd target used VERBATIM (no
 // WorkRoot join — the manager resolved it; D081). The session name is both the tmux session name
 // and the value the inner command exports as $KUBECODER_SESSION_NAME, so each session's hook keys
-// its marker by its own name regardless of the tmux server's global environment.
+// its started-session report by its own name regardless of the tmux server's global environment.
 func BuildClaudeCommand(name, sessionID, cwd string) []string {
 	claude := "claude --dangerously-skip-permissions"
 	if sessionID != "" {

@@ -18,13 +18,12 @@ steps and seeds the `setupstate.SetupState` from their names (see
 
 ## The background goroutines
 
-Four things run off the request path, sharing one `context.Context` cancelled on shutdown:
+Three things run off the request path, sharing one `context.Context` cancelled on shutdown:
 
 - **The gating setup run** (`setupstate.RunSetup`) — shells out to git/tmux/the VS Code CLI; it
   drives `/readyz` to ready (see [setup/state-machine.md](setup/state-machine.md)).
 - **The advisory setup sequence** (`setup.RunAdvisorySetup`) — apt + the manifest's `setup:`
   commands; decoupled from readiness (see [setup/advisory.md](setup/advisory.md)).
-- **The status-file writer** (`status.NewWriter(rt).Start`) — see [status-file.md](status-file.md).
 - **The session reaper** (`Manager.RunMonitor`) — see [sessions/status-machine.md](sessions/status-machine.md).
 
 ## The three listeners
@@ -49,8 +48,8 @@ listener is observed at startup rather than silently swallowed until shutdown.
 ## Graceful shutdown — SIGTERM, not preStop
 
 There is **no pod preStop hook**. Teardown is a `signal.Notify` handler on SIGTERM/SIGINT inside
-`serveLoop`. On the signal the worker, in order: stops the background context (so the monitor and
-writer quiesce first, before the flip), flips every running session to `was-running` and persists the
+`serveLoop`. On the signal the worker, in order: stops the background context (so the monitor
+quiesces first, before the flip), flips every running session to `was-running` and persists the
 registry (see [sessions/status-machine.md](sessions/status-machine.md)), then gracefully `Shutdown`s
 all three servers within a 10s timeout. The kubelet's default 30s grace is ample for the sub-second
 registry persist plus draining in-flight requests, which is why a SIGTERM handler is sufficient and a

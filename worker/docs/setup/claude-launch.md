@@ -16,12 +16,20 @@ skip-dangerous-permissions flag.
 
 ## The SessionStart hook (D041)
 
-The hook script (`hookScript`, reproduced byte-for-byte) records, on every startup/resume, the
-current session id to a **per-session-name marker** keyed by `$KUBECODER_SESSION_NAME` — the name the
-worker injects at launch. The worker is the **sole writer** of the registry; the hook only ever writes
-a marker, which the worker folds into the registry (see
-[../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md)). This is what makes a session
-resumable after a pod restart.
+The hook script (`hookScript`, reproduced byte-for-byte) **POSTs a started-session report** — the
+session name (`$KUBECODER_SESSION_NAME`, the name the worker injects at launch), the session id, cwd,
+source, and resumedFrom — to the worker's **localhost report endpoint** on every startup/resume. There
+are no marker files: the worker is the **sole writer** of the registry, and it folds the report's
+authoritative id + cwd + last-activity into the registry (and holds resumedFrom in memory for
+`/status`) regardless of report arrival order (see
+[../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md) and
+[../api/localhost-subpath.md](../api/localhost-subpath.md)). This is what makes a session resumable
+after a pod restart.
+
+The POST is **best-effort with a bounded ~5s retry** (a few attempts + a short sleep) so a
+not-yet-bound listener or a transient blip is absorbed; on exhaustion the hook logs to stderr and
+exits 0, so Claude's `SessionStart` is never materially blocked. The hook posts over loopback `curl`
+(the dev image ships `curl` + `jq`), not a `worker` CLI subcommand.
 
 ## The launch + survival dance (D049)
 

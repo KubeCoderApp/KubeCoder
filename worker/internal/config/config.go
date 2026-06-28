@@ -54,8 +54,6 @@ type Config struct {
 	ControllerURL string
 	// VscodeDataDir is the per-pod writable CLI data dir; empty when unset (D042/D061).
 	VscodeDataDir string
-	// StatusFile is the per-env status file the controller reads for archival reconcile (D034).
-	StatusFile string
 }
 
 // ResolveLaunchCwd is the SINGLE cwd-normalization rule applied at BOTH resolution seams
@@ -152,10 +150,6 @@ func Load(environ map[string]string) (*Config, error) {
 	if workRoot == "" {
 		workRoot = DefaultWorkRoot
 	}
-	statusFile := environ["KUBECODER_STATUS_FILE"]
-	if statusFile == "" {
-		statusFile = filepath.Join(workRoot, ".kubecoder", "worker-status.json")
-	}
 
 	return &Config{
 		Env:             env,
@@ -167,7 +161,6 @@ func Load(environ map[string]string) (*Config, error) {
 		SelfActionToken: environ["KUBECODER_ENV_TOKEN"],
 		ControllerURL:   environ["KUBECODER_CONTROLLER_URL"],
 		VscodeDataDir:   environ["VSCODE_CLI_DATA_DIR"],
-		StatusFile:      statusFile,
 	}, nil
 }
 

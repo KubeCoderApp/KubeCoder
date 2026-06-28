@@ -58,6 +58,27 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 		})
 	})
 
+	// POST /local/sessions/started -> the Claude SessionStart hook's started-session report (WK-04).
+	// The body is the worker-internal report shape (NOT a kubecoder-contracts wire type, like
+	// StartRequest), decoded FORGIVINGLY: an empty/absent/malformed body folds nothing/zero — the
+	// localhost surface is the trusted in-pod client, so a bad body is never a 4xx. The daemon folds
+	// the report into the registry under the manager mutex (Sessions.ReportStarted). It is mounted
+	// ONLY here, so a pod-IP request for this path against the surface-③ mux is 404 (the bind is the
+	// boundary). It is a literal segment distinct from GET /local/sessions/{name}; the methods differ.
+	mux.HandleFunc("POST "+session.ReportRoutePath, func(w http.ResponseWriter, r *http.Request) {
+		var body startedReport
+		_ = json.NewDecoder(r.Body).Decode(&body) // forgiving: a decode error folds nothing
+		rt.Sessions.ReportStarted(runtime.SessionReport{
+			Name:           body.Name,
+			SessionId:      body.SessionId,
+			Cwd:            body.Cwd,
+			Source:         body.Source,
+			ResumedFrom:    body.ResumedFrom,
+			LastActivityAt: body.LastActivityAt,
+		})
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	// POST /local/sessions/{name}/open -> ask the extension to open an EXISTING session by name
 	// (signal-only — creates no session, WK-06). An unknown name is 404 not-found problem+json
 	// (mirrors GET /local/sessions/{name}'s IsUnknownSession mapping) and emits NO signal; a known
@@ -105,4 +126,17 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 	})
 
 	return mux
+}
+
+// startedReport is the JSON body the Claude SessionStart hook POSTs to POST /local/sessions/started.
+// It is a handler-local, worker-internal shape (NOT a kubecoder-contracts wire type) decoded into a
+// runtime.SessionReport for the fold. `name` correlates to the registry slot
+// ($KUBECODER_SESSION_NAME); the rest fold into the entry / report holder.
+type startedReport struct {
+	Name           string `json:"name"`
+	SessionId      string `json:"sessionId"`
+	Cwd            string `json:"cwd"`
+	Source         string `json:"source"`
+	ResumedFrom    string `json:"resumedFrom"`
+	LastActivityAt string `json:"lastActivityAt"`
 }

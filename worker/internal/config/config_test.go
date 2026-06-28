@@ -90,6 +90,27 @@ func TestPortFallsBackToContract(t *testing.T) {
 	if cfg.ControllerURL != "" {
 		t.Errorf("controller url = %q, want empty (unset default)", cfg.ControllerURL)
 	}
+	// TS-02-01: with no KUBECODER_WORK_ROOT in the environ, WorkRoot still defaults to /work (the
+	// status-file field/env var are gone, but WorkRoot resolution is unchanged).
+	if cfg.WorkRoot != DefaultWorkRoot {
+		t.Errorf("work root = %q, want %q (default)", cfg.WorkRoot, DefaultWorkRoot)
+	}
+}
+
+// TS-02-01: KUBECODER_WORK_ROOT still overrides the WorkRoot default; the removed
+// KUBECODER_STATUS_FILE is no longer read (Config has no StatusFile field).
+func TestWorkRootOverride(t *testing.T) {
+	path := writeEnvJSON(t, envJSON)
+	cfg, err := Load(map[string]string{
+		"KUBECODER_ENV_JSON":  path,
+		"KUBECODER_WORK_ROOT": "/custom/root",
+	})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.WorkRoot != "/custom/root" {
+		t.Errorf("work root = %q, want /custom/root (env override)", cfg.WorkRoot)
+	}
 }
 
 func TestPortDefaultsTo44555(t *testing.T) {
@@ -160,20 +181,6 @@ func TestVscodeServerDirDerivation(t *testing.T) {
 	cfg := &Config{Home: "/zfs/env/claude", VscodeDataDir: "/data"}
 	if got, want := cfg.VscodeServerDir(), "/zfs/env/claude/.vscode-cli-servers"; got != want {
 		t.Errorf("vscode server dir = %q, want %q", got, want)
-	}
-}
-
-func TestStatusFileDefaults(t *testing.T) {
-	path := writeEnvJSON(t, envJSON)
-	cfg, err := Load(map[string]string{
-		"KUBECODER_ENV_JSON":  path,
-		"KUBECODER_WORK_ROOT": "/work",
-	})
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if got, want := cfg.StatusFile, "/work/.kubecoder/worker-status.json"; got != want {
-		t.Errorf("status file = %q, want %q", got, want)
 	}
 }
 

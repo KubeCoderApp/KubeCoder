@@ -15,6 +15,8 @@ projection of the Python `kubecoder-contracts` package (D067) — the executable
   before adding a field or enum value the worker consumes.
 
 The worker's **own** structs — `config.Config`, `runtime.Runtime`, `claudemd.Context`,
-`setupstate.Step`, the `session.Marker`, the `localclient.StartRequest` — are *in-process* state, not
+`setupstate.Step`, the `session.Report` (the SessionStart-hook started-session report) and its
+`runtime.SessionReport` interface form, the `localclient.StartRequest` — are *in-process* state, not
 wire types, and stay local. Some are deliberately non-wire shapes precisely so they need no contract
-change (e.g. the localhost `StartRequest`, D082). Never redefine a wire shape or hand-roll its JSON.
+change (e.g. the localhost `StartRequest` and the started-session report, D082). Never redefine a wire
+shape or hand-roll its JSON.

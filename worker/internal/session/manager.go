@@ -15,9 +15,8 @@ import (
 )
 
 // MonitorInterval is the cadence at which the reaper samples tracked tmux sessions for
-// liveness. It is the reaper's OWN constant, deliberately decoupled from the status writer's
-// 15s cadence — a reaper that lags a few seconds behind a graceful quit is fine, and a change
-// to the status cadence must not silently slow the reaper.
+// liveness. It is the reaper's OWN constant: a reaper that lags a few seconds behind a graceful
+// quit is fine, so it is deliberately decoupled from any other cadence in the worker.
 const MonitorInterval = 3 * time.Second
 
 // launcher is the per-named-session launch primitive the manager drives for start / clear /
@@ -71,14 +70,20 @@ type Manager struct {
 	// defaults it to a no-op so the signature stays stable; production wires the real
 	// opensession.Hub via SetOpenSignaler; in-package tests set it directly (like m.kill).
 	openSignaler runtime.OpenSignaler
+	// holder is the standalone in-memory started-session report holder (replacing the on-disk
+	// marker). It is constructed ONCE in main.go and the SAME instance is threaded into both this
+	// Manager (the folds) and the claude-code capability (the resumedFrom read) — it is a shared
+	// reference, not a privately-allocated field. Every holder read-modify-write on the manager's
+	// side runs under m.mu.
+	holder *ReportHolder
 
 	mu sync.Mutex
 }
 
-// NewManager builds a Manager wired to the launch primitive and production seams. The open-session
-// signaler defaults to a no-op (field-injection keeps the signature stable); main.go wires the real
-// opensession.Hub via SetOpenSignaler.
-func NewManager(cfg *config.Config, l launcher) *Manager {
+// NewManager builds a Manager wired to the launch primitive, the shared report holder, and the
+// production seams. The open-session signaler defaults to a no-op (field-injection keeps the
+// signature stable); main.go wires the real opensession.Hub via SetOpenSignaler.
+func NewManager(cfg *config.Config, l launcher, holder *ReportHolder) *Manager {
 	return &Manager{
 		cfg:          cfg,
 		launcher:     l,
@@ -86,6 +91,7 @@ func NewManager(cfg *config.Config, l launcher) *Manager {
 		now:          time.Now,
 		summarizer:   newTranscriptSummarizer(cfg),
 		openSignaler: noopSignaler{},
+		holder:       holder,
 	}
 }
 
@@ -99,11 +105,11 @@ func (m *Manager) SetOpenSignaler(s runtime.OpenSignaler) {
 // --- registry IO under the lock ---
 
 func (m *Manager) read() contracts.RuntimeState {
-	return ReadRegistry(m.cfg.WorkRoot)
+	return ReadRegistry()
 }
 
 func (m *Manager) write(state contracts.RuntimeState) error {
-	return WriteRegistry(m.cfg.WorkRoot, state)
+	return WriteRegistry(state)
 }
 
 // findIndex returns the index of the named entry, or -1.
@@ -149,13 +155,13 @@ func (m *Manager) resolveCwd(requested string) string {
 // Start auto-assigns the lowest-free name, launches a fresh Claude in the resolved cwd (an empty
 // cwd defaults to the env's configured launch cwd, so the surface-③ / bot path is unchanged; a
 // non-empty cwd is the TUI's absolute pwd used verbatim), persists the entry (status running)
-// ONLY after the survival poll passes, then re-reads the per-name marker and folds it before
+// ONLY after the survival poll passes, then folds any waiting hook report from the holder before
 // building the result. A launch that does not survive returns an error (surface-③ maps it to 500)
 // with no transient entry persisted AND no open-session signal (the emit is strictly after launch
 // success).
 //
 // On success it emits ONE open-session signal (WK-03) carrying the assigned name + the RECORDED
-// entry cwd (what launchAndRecord persisted, after any FoldMarker overwrite — NOT a recomputed
+// entry cwd (what launchAndRecord persisted, after any FoldReport overwrite — NOT a recomputed
 // resolveCwd(cwd), so the emitted cwd can never diverge from the registry cwd a later open-existing
 // carries, WK-02), and reports whether it was deliverable (a subscriber connected at emit time).
 // suppressEmit (the --attach path) skips the Forward and leaves deliverable=false. The emit runs
@@ -193,6 +199,42 @@ func (m *Manager) OpenExisting(name string) (bool, error) {
 	return m.emitOpenSignal(name, state.Sessions[idx].Cwd), nil
 }
 
+// ReportStarted folds a started-session report (the SessionStart hook's loopback POST) into the
+// registry / report holder arrival-order-independently (PATH 1b). Under the manager mutex it: (a)
+// translates the runtime-local report into the session-local Report and stores it in the holder
+// (so the resumedFrom read for /status sees it too); (b) if the named registry entry ALREADY
+// exists, folds the authoritative sessionId/cwd/lastActivityAt into it and persists. A report for a
+// name with no entry yet (no launch in flight) is left in the holder for the post-survival fold
+// (PATH 2c) of launchAndRecord/restoreOne. A report that arrives DURING a locked launch is blocked
+// here on m.mu until the launch releases it, so the launch's PATH-2c fold sees an empty holder and
+// convergence happens through this method once the entry exists.
+func (m *Manager) ReportStarted(report runtime.SessionReport) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	r := Report{
+		SessionId:      report.SessionId,
+		Cwd:            report.Cwd,
+		Source:         report.Source,
+		ResumedFrom:    report.ResumedFrom,
+		LastActivityAt: report.LastActivityAt,
+	}
+	m.holder.Put(report.Name, r)
+
+	state := m.read()
+	idx := findIndex(state, report.Name)
+	if idx < 0 {
+		return // no entry yet; the launch/restore step folds it post-survival
+	}
+	FoldReport(&state.Sessions[idx], r)
+	entry := state.Sessions[idx]
+	if err := m.write(state); err != nil {
+		slog.Error("failed to persist folded session report", "name", report.Name, "error", err)
+		return
+	}
+	slog.Info("folded session report", "name", report.Name, "sessionId", entry.SessionId)
+}
+
 // emitOpenSignal reads the open-session hub's subscriber count (deliverability at emit time, a
 // non-atomic read — the accepted caveat, D103) then Forwards exactly one Signal. Caller holds the
 // lock; Forward is non-blocking.
@@ -205,9 +247,9 @@ func (m *Manager) emitOpenSignal(name, cwd string) bool {
 
 // Clear is the single reusable primitive (REQ-23): kill the named tmux session, relaunch
 // Claude fresh under the SAME name in the SAME cwd with a new id, force status running, and
-// re-read+fold the marker before building the result — leaving exactly one fresh session in
+// fold any waiting hook report before building the result — leaving exactly one fresh session in
 // the slot. "The SAME cwd" means the cleared row's RECORDED per-session cwd (which may reflect a
-// mid-session cd folded from the marker — the drift is intended), NOT a reset to env.cwd (V22).
+// mid-session cd folded from a report — the drift is intended), NOT a reset to env.cwd (V22).
 // An unknown name returns errUnknownSession (surface-③ maps it to 404); a relaunch that does not
 // survive returns an error (mapped to 500).
 func (m *Manager) Clear(name string) (contracts.SessionOpResult, error) {
@@ -251,35 +293,34 @@ func (m *Manager) Stop(name string) error {
 	if err := m.write(state); err != nil {
 		return err
 	}
-	if err := RemoveMarker(m.cfg.WorkRoot, name); err != nil {
-		return err
-	}
+	m.holder.Clear(name)
 	slog.Info("session stopped", "name", name)
 	return nil
 }
 
 // launchAndRecord launches the named session fresh (empty id => fresh, otherwise resume) in the
 // resolved absolute cwd, persists a running entry ONLY after survival (seeded with that same cwd),
-// re-reads+folds the marker, and returns the op result PLUS the RECORDED entry cwd (the seeded cwd
-// after any FoldMarker overwrite) so Start can emit the open-session signal carrying the exact cwd
-// the registry holds. It NEVER emits a signal itself — the emit lives in Start (so Clear/restore,
-// which also call launchAndRecord, never emit, WK-04). Caller must hold the mutex.
+// folds any waiting hook report from the holder, and returns the op result PLUS the RECORDED entry
+// cwd (the seeded cwd after any FoldReport overwrite) so Start can emit the open-session signal
+// carrying the exact cwd the registry holds. It NEVER emits a signal itself — the emit lives in
+// Start (so Clear/restore, which also call launchAndRecord, never emit, WK-04). Caller must hold the
+// mutex.
 func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.SessionOpResult, string, error) {
-	// A fresh launch (Start or Clear) reuses a name whose per-name marker may still hold a
-	// PRIOR session's id. Remove it before relaunch so the post-survival fold reads either the
-	// NEW hook's marker (new id) or nothing (defined empty id) — never the stale prior id.
+	// A fresh launch (Start or Clear) reuses a name whose holder may still hold a PRIOR session's
+	// report. Clear it before relaunch so the post-survival fold reads either the NEW hook's report
+	// (new id) or nothing (defined empty id) — never the stale prior id. The lock is held
+	// continuously from here through the post-survival fold, so no ReportStarted for the prior
+	// session can interleave to re-seed the holder.
 	if sessionID == "" {
-		if err := RemoveMarker(m.cfg.WorkRoot, name); err != nil {
-			return contracts.SessionOpResult{}, "", err
-		}
+		m.holder.Clear(name)
 	}
 	if err := m.launcher.LaunchSession(name, sessionID, cwd); err != nil {
 		return contracts.SessionOpResult{}, "", err
 	}
 
 	// Survival proven by LaunchSession; now persist the entry seeded with the launch cwd and fold
-	// the marker the hook wrote (defined empty id when the marker has not landed yet; a present
-	// marker also folds its real absolute cwd over the seed).
+	// any report the hook left in the holder (defined empty id when no report has landed yet; a
+	// present report also folds its real absolute cwd over the seed, PATH 2c).
 	state := m.read()
 	idx := findIndex(state, name)
 	if idx < 0 {
@@ -288,7 +329,9 @@ func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.Sessio
 	} else {
 		state.Sessions[idx] = m.freshEntry(name, cwd)
 	}
-	FoldMarker(&state.Sessions[idx], ReadMarker(m.cfg.WorkRoot, name))
+	if report, ok := m.holder.Read(name); ok {
+		FoldReport(&state.Sessions[idx], report)
+	}
 	entry := state.Sessions[idx]
 	if err := m.write(state); err != nil {
 		return contracts.SessionOpResult{}, "", err
@@ -341,8 +384,8 @@ func (m *Manager) RestoreAll() error {
 }
 
 // restoreOne restores a single entry into state (skip-if-alive, resume->fresh-fallback keeping
-// the slot, force running, fold the marker), persisting after each so a crash mid-restore
-// leaves a consistent file. Caller must hold the mutex.
+// the slot, force running, fold any waiting hook report), persisting after each so a crash
+// mid-restore leaves a consistent file. Caller must hold the mutex.
 func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.SessionEntry) (contracts.SessionEntry, error) {
 	name := entry.Name
 
@@ -360,19 +403,21 @@ func (m *Manager) restoreOne(state *contracts.RuntimeState, entry contracts.Sess
 	// Launch in the row's recorded absolute cwd, routed through resolveCwd: an absolute recorded
 	// cwd is returned verbatim (the normal path), while an (unexpected) empty recorded cwd falls
 	// back to the env.cwd default rather than launching in "" — mirroring Clear's guard and keeping
-	// resolveCwd the single resolution point. The row keeps entry.Cwd as recorded; a later marker
+	// resolveCwd the single resolution point. The row keeps entry.Cwd as recorded; a later report
 	// fold may update it to a mid-session cd (WK-02).
 	if err := m.launcher.LaunchSession(name, entry.SessionId, m.resolveCwd(entry.Cwd)); err != nil {
 		return contracts.SessionEntry{}, err
 	}
 
 	// Survived (LaunchSession already did the resume->fresh-fallback). Keep the slot, force
-	// running, fold whatever marker the hook wrote.
+	// running, fold any report the hook left in the holder (PATH 2c).
 	entry.Status = contracts.SessionRegistryStatusRunning
 	if entry.LastActivityAt.IsZero() {
 		entry.LastActivityAt = m.now().UTC()
 	}
-	FoldMarker(&entry, ReadMarker(m.cfg.WorkRoot, name))
+	if report, ok := m.holder.Read(name); ok {
+		FoldReport(&entry, report)
+	}
 	return m.upsert(state, entry)
 }
 
@@ -515,9 +560,7 @@ func (m *Manager) reapDead(name string) error {
 	if err := m.write(state); err != nil {
 		return err
 	}
-	if err := RemoveMarker(m.cfg.WorkRoot, name); err != nil {
-		return err
-	}
+	m.holder.Clear(name)
 	slog.Info("session ended; removed from registry", "name", name)
 	return nil
 }
@@ -548,8 +591,8 @@ func (m *Manager) monitorTick() {
 }
 
 // RunMonitor runs the reaper on MonitorInterval until ctx is cancelled. It is started from
-// main.go alongside the status writer and stopped FIRST in the SIGTERM path so no tick overlaps
-// the flip (belt-and-braces; the in-lock re-check is the real guard).
+// main.go and stopped FIRST in the SIGTERM path so no tick overlaps the flip (belt-and-braces;
+// the in-lock re-check is the real guard).
 func (m *Manager) RunMonitor(ctx context.Context) {
 	ticker := time.NewTicker(MonitorInterval)
 	defer ticker.Stop()

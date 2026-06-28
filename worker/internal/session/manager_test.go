@@ -19,13 +19,17 @@ type fakeLauncher struct {
 	launches  []launchCall
 	launchErr map[string]error // by name: an error => LaunchSession returns it (non-survival)
 	alive     map[string]bool
-	// workRoot + markerOnLaunch model the SessionStart hook firing DURING the launch: a
-	// successful LaunchSession writes the scripted marker for the name (so the manager's
-	// post-survival fold sees the NEW session's marker, just as it would in production after
-	// the worker removed any stale prior marker before relaunch).
-	t              *testing.T
-	workRoot       string
-	markerOnLaunch map[string]Marker
+	// holder + reportOnLaunch model a started-session report ALREADY waiting in the holder by the
+	// time the launch's post-survival fold runs (ordering ii, PATH 2c): a successful LaunchSession
+	// Puts the scripted report for the name into the shared holder, so the manager's post-survival
+	// holder.Read sees the report, just as it would in production after a resumed session's boot
+	// hook completed its ReportStarted before this name's launch reached survival.
+	holder         *ReportHolder
+	reportOnLaunch map[string]Report
+	// beforeLaunch, when set for a name, runs (under no manager lock from the launcher's view, but
+	// WHILE the manager holds m.mu) at the START of LaunchSession — used by the during-launch
+	// ordering test to fire a concurrent ReportStarted and prove it blocks on m.mu.
+	beforeLaunch map[string]func()
 }
 
 type launchCall struct {
@@ -35,10 +39,22 @@ type launchCall struct {
 }
 
 func newFakeLauncher() *fakeLauncher {
-	return &fakeLauncher{launchErr: map[string]error{}, alive: map[string]bool{}, markerOnLaunch: map[string]Marker{}}
+	return &fakeLauncher{
+		launchErr:      map[string]error{},
+		alive:          map[string]bool{},
+		reportOnLaunch: map[string]Report{},
+		beforeLaunch:   map[string]func(){},
+	}
 }
 
 func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string) error {
+	f.mu.Lock()
+	hook := f.beforeLaunch[name]
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.launches = append(f.launches, launchCall{name, sessionID, cwd})
@@ -46,8 +62,8 @@ func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string) error {
 		return err
 	}
 	f.alive[name] = true
-	if m, ok := f.markerOnLaunch[name]; ok {
-		stageMarker(f.t, f.workRoot, name, m)
+	if r, ok := f.reportOnLaunch[name]; ok && f.holder != nil {
+		f.holder.Put(name, r)
 	}
 	return nil
 }
@@ -88,17 +104,19 @@ func (f *fakeLauncher) calls() []launchCall {
 	return out
 }
 
-// newManager wires a Manager over a t.TempDir() WorkRoot with a fake launcher, a fixed now,
-// and a recording kill seam.
+// newManager wires a Manager over a t.TempDir() private state dir with a fake launcher, a shared
+// report holder, a fixed now, and a recording kill seam. cfg.WorkRoot is still a TempDir (used by
+// cwd resolution); the registry resolves under the state-dir seam, NOT under WorkRoot.
 func newManager(t *testing.T, l *fakeLauncher) (*Manager, *config.Config, *[]string) {
 	t.Helper()
+	useStateDir(t, t.TempDir())
 	cfg := &config.Config{WorkRoot: t.TempDir()}
 	cfg.Env.Cwd = "proj"
-	l.t = t
-	l.workRoot = cfg.WorkRoot
+	holder := NewReportHolder()
+	l.holder = holder
 	fixedNow := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	var kills []string
-	m := NewManager(cfg, l)
+	m := NewManager(cfg, l, holder)
 	m.now = func() time.Time { return fixedNow }
 	m.kill = func(name string) error { kills = append(kills, name); l.setAlive(name, false); return nil }
 	return m, cfg, &kills
@@ -121,7 +139,7 @@ func TestStartLowestFreeAndRunning(t *testing.T) { // TS-01-01 (WK-01/WK-05/RE-0
 	if res.State != contracts.SessionStateRunning {
 		t.Errorf("state = %q, want running", res.State)
 	}
-	state := ReadRegistry(cfg.WorkRoot)
+	state := ReadRegistry()
 	if len(state.Sessions) != 1 || state.Sessions[0].Status != contracts.SessionRegistryStatusRunning {
 		t.Fatalf("registry = %+v, want one running entry", state.Sessions)
 	}
@@ -144,7 +162,7 @@ func TestStartLowestFreeAndRunning(t *testing.T) { // TS-01-01 (WK-01/WK-05/RE-0
 // TS-01-02 (WK-04/WK-03): Start(absolute) launches in and records that cwd VERBATIM (no join).
 func TestStartChosenCwdVerbatim(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 
 	out, err := m.Start("/work/DesignAssistant", false)
 	if err != nil {
@@ -154,7 +172,7 @@ func TestStartChosenCwdVerbatim(t *testing.T) {
 	if res.Name != "claude" {
 		t.Errorf("name = %q, want claude", res.Name)
 	}
-	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/work/DesignAssistant" {
+	if got := ReadRegistry().Sessions[0].Cwd; got != "/work/DesignAssistant" {
 		t.Errorf("recorded cwd = %q, want /work/DesignAssistant (verbatim)", got)
 	}
 	calls := l.calls()
@@ -166,12 +184,12 @@ func TestStartChosenCwdVerbatim(t *testing.T) {
 // TS-01-03 (RE-06/WK-06): a cwd OUTSIDE /work is recorded + launched verbatim, never re-rooted.
 func TestStartCwdOutsideWorkNotReRooted(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 
 	if _, err := m.Start("/home/me", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/home/me" {
+	if got := ReadRegistry().Sessions[0].Cwd; got != "/home/me" {
 		t.Errorf("recorded cwd = %q, want /home/me (NOT re-rooted to /work/home/me)", got)
 	}
 	calls := l.calls()
@@ -183,12 +201,12 @@ func TestStartCwdOutsideWorkNotReRooted(t *testing.T) {
 // TS-01-04 (RE-02): /work itself is a valid cwd — recorded + launched as /work.
 func TestStartCwdIsWorkRoot(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 
 	if _, err := m.Start("/work", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/work" {
+	if got := ReadRegistry().Sessions[0].Cwd; got != "/work" {
 		t.Errorf("recorded cwd = %q, want /work", got)
 	}
 	calls := l.calls()
@@ -197,13 +215,16 @@ func TestStartCwdIsWorkRoot(t *testing.T) {
 	}
 }
 
-func TestStartFoldsMarkerWhenPresent(t *testing.T) { // TS-06-04
+// TS-04-02 (ORDERING ii): a started-session report waiting in the holder at survival folds into the
+// freshly-persisted entry (PATH 2c — the only case 2c folds a non-empty report).
+func TestStartFoldsReportWaitingInHolder(t *testing.T) { // TS-06-04
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 
-	// The SessionStart hook writes the marker DURING the launch (modeled by the launcher), so
-	// the manager's post-survival fold reads the new session's id back.
-	l.markerOnLaunch["claude"] = Marker{SessionId: "folded-id", LastActivityAt: "2026-06-19T13:00:00Z"}
+	// The report is already waiting in the holder by the time the launch reaches survival (modeled
+	// by the launcher Putting it during LaunchSession), so the manager's post-survival fold reads
+	// the new session's id back via PATH 2c.
+	l.reportOnLaunch["claude"] = Report{SessionId: "folded-id", LastActivityAt: "2026-06-19T13:00:00Z"}
 
 	out, err := m.Start("", false)
 	if err != nil {
@@ -211,14 +232,16 @@ func TestStartFoldsMarkerWhenPresent(t *testing.T) { // TS-06-04
 	}
 	res := out.Result
 	if res.SessionId != "folded-id" {
-		t.Errorf("result sessionId = %q, want folded-id (marker fold)", res.SessionId)
+		t.Errorf("result sessionId = %q, want folded-id (report fold)", res.SessionId)
 	}
-	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].SessionId; got != "folded-id" {
+	if got := ReadRegistry().Sessions[0].SessionId; got != "folded-id" {
 		t.Errorf("registry sessionId = %q, want folded-id", got)
 	}
 }
 
-func TestStartNoMarkerYieldsDefinedEmptyId(t *testing.T) { // TS-06-05
+// TS-04-04 (absent-report no-op): no report has arrived for the freshly launched name and the holder
+// has no entry, so the entry keeps its seeded values (empty sessionId).
+func TestStartNoReportYieldsDefinedEmptyId(t *testing.T) { // TS-06-05
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 
@@ -227,19 +250,19 @@ func TestStartNoMarkerYieldsDefinedEmptyId(t *testing.T) { // TS-06-05
 		t.Fatalf("Start: %v", err)
 	}
 	if out.Result.SessionId != "" {
-		t.Errorf("result sessionId = %q, want \"\" (defined no-marker-yet result)", out.Result.SessionId)
+		t.Errorf("result sessionId = %q, want \"\" (defined no-report-yet result)", out.Result.SessionId)
 	}
 }
 
 func TestStartNonSurvivalPersistsNothing(t *testing.T) { // m2: persist only after survival
 	l := newFakeLauncher()
 	l.launchErr["claude"] = fmt.Errorf("did not survive")
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 
 	if _, err := m.Start("", false); err == nil {
 		t.Fatalf("expected Start to error on non-survival")
 	}
-	if got := ReadRegistry(cfg.WorkRoot).Sessions; len(got) != 0 {
+	if got := ReadRegistry().Sessions; len(got) != 0 {
 		t.Errorf("registry = %+v, want empty (no transient entry persisted)", got)
 	}
 }
@@ -248,18 +271,18 @@ func TestStartNonSurvivalPersistsNothing(t *testing.T) { // m2: persist only aft
 
 func TestClearKillsAndRelaunchesFreshSameSlot(t *testing.T) { // TS-01-05 (V22) + TS-06-01/02
 	l := newFakeLauncher()
-	m, cfg, kills := newManager(t, l)
+	m, _, kills := newManager(t, l)
 	// The row is recorded with a NON-DEFAULT absolute cwd (e.g. a folded mid-session cd). Clear
 	// must relaunch in that SAME recorded cwd, NOT reset to env.cwd (V22).
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "old-id", Cwd: "/work/DesignAssistant", Status: contracts.SessionRegistryStatusRunning},
 	}})
-	// A STALE prior-session marker is on disk; the relaunch's new SessionStart hook writes a
-	// DISTINCT new-id (modeled by the launcher) carrying no cwd, so the seeded recorded cwd
-	// survives the fold. The fold must yield new-id, proving the worker removed the stale marker
+	// A STALE prior-session report sits in the holder; the relaunch's new SessionStart hook reports
+	// a DISTINCT new-id (modeled by the launcher) carrying no cwd, so the seeded recorded cwd
+	// survives the fold. The fold must yield new-id, proving the worker cleared the stale report
 	// before relaunch and folded only the new session's id.
-	stageMarker(t, cfg.WorkRoot, "claude", Marker{SessionId: "old-id", LastActivityAt: "2026-06-19T13:00:00Z"})
-	l.markerOnLaunch["claude"] = Marker{SessionId: "new-id", LastActivityAt: "2026-06-19T14:00:00Z"}
+	l.holder.Put("claude", Report{SessionId: "old-id", LastActivityAt: "2026-06-19T13:00:00Z"})
+	l.reportOnLaunch["claude"] = Report{SessionId: "new-id", LastActivityAt: "2026-06-19T14:00:00Z"}
 
 	res, err := m.Clear("claude")
 	if err != nil {
@@ -272,7 +295,7 @@ func TestClearKillsAndRelaunchesFreshSameSlot(t *testing.T) { // TS-01-05 (V22) 
 		t.Errorf("result = %+v, want name claude / running", res)
 	}
 	if res.SessionId != "new-id" {
-		t.Errorf("result sessionId = %q, want new-id (relaunch + folded marker)", res.SessionId)
+		t.Errorf("result sessionId = %q, want new-id (relaunch + folded report)", res.SessionId)
 	}
 	// Relaunch was fresh (no prior id passed) and targeted the RECORDED cwd (V22 — the launch cd
 	// target equals the recorded cwd, not env.cwd).
@@ -283,31 +306,34 @@ func TestClearKillsAndRelaunchesFreshSameSlot(t *testing.T) { // TS-01-05 (V22) 
 	if calls[0].cwd != "/work/DesignAssistant" {
 		t.Errorf("launch cwd = %q, want /work/DesignAssistant (Clear reuses the recorded cwd, V22)", calls[0].cwd)
 	}
-	state := ReadRegistry(cfg.WorkRoot)
+	state := ReadRegistry()
 	if len(state.Sessions) != 1 || state.Sessions[0].SessionId != "new-id" || state.Sessions[0].Cwd != "/work/DesignAssistant" {
 		t.Errorf("registry = %+v, want one fresh entry keeping the recorded cwd in the same slot (V22)", state.Sessions)
 	}
 }
 
-func TestClearNoMarkerYetYieldsDefinedEmptyId(t *testing.T) { // TS-06-05 (clear/reuse)
+// TS-04-04b (stale-prior-report guard, DISTINCT from the absent-report case): the holder still
+// carries a PRIOR session's report when the name is relaunched fresh; Clear's holder.Clear before
+// relaunch must drop it so the post-survival fold reads nothing — never the stale "old-id".
+func TestClearStalePriorReportClearedBeforeRelaunch(t *testing.T) { // TS-06-05 (clear/reuse)
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
 	}})
-	// Stage a STALE prior-session marker but DO NOT stage a new one: the new hook has not fired
-	// within the survival poll, so the fold must read the (now-removed) stale marker as absent
-	// and yield the defined empty id — never the stale "old-id".
-	stageMarker(t, cfg.WorkRoot, "claude", Marker{SessionId: "old-id", LastActivityAt: "2026-06-19T14:00:00Z"})
+	// Stage a STALE prior-session report but DO NOT script a new one: the new hook has not reported
+	// within the survival poll, so the fold must read the (now-cleared) stale report as absent and
+	// yield the defined empty id — never the stale "old-id".
+	l.holder.Put("claude", Report{SessionId: "old-id", LastActivityAt: "2026-06-19T14:00:00Z"})
 
 	res, err := m.Clear("claude")
 	if err != nil {
 		t.Fatalf("Clear: %v", err)
 	}
 	if res.SessionId != "" {
-		t.Errorf("result sessionId = %q, want \"\" (stale marker removed before relaunch)", res.SessionId)
+		t.Errorf("result sessionId = %q, want \"\" (stale report cleared before relaunch)", res.SessionId)
 	}
-	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].SessionId; got != "" {
+	if got := ReadRegistry().Sessions[0].SessionId; got != "" {
 		t.Errorf("registry sessionId = %q, want \"\" (no stale id persisted for next-boot --resume)", got)
 	}
 }
@@ -320,12 +346,13 @@ func TestClearNoMarkerYetYieldsDefinedEmptyId(t *testing.T) { // TS-06-05 (clear
 // name, so the post-kill skip-if-alive read sees the kill's mutation coherently.
 func newManagerRealKill(t *testing.T, l *fakeLauncher) (*Manager, *config.Config) {
 	t.Helper()
+	useStateDir(t, t.TempDir())
 	cfg := &config.Config{WorkRoot: t.TempDir()}
 	cfg.Env.Cwd = "proj"
-	l.t = t
-	l.workRoot = cfg.WorkRoot
+	holder := NewReportHolder()
+	l.holder = holder
 	fixedNow := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
-	m := NewManager(cfg, l)
+	m := NewManager(cfg, l, holder)
 	m.now = func() time.Time { return fixedNow }
 	// kill is left as the production killTmuxSession (NewManager's default).
 
@@ -352,13 +379,13 @@ func newManagerRealKill(t *testing.T, l *fakeLauncher) (*Manager, *config.Config
 // new id in the same slot).
 func TestClearLiveSessionKillsThenRelaunchesNewId(t *testing.T) { // WK-02
 	l := newFakeLauncher()
-	m, cfg := newManagerRealKill(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _ := newManagerRealKill(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	l.setAlive("claude", true) // a LIVE boot session
-	stageMarker(t, cfg.WorkRoot, "claude", Marker{SessionId: "old-id", LastActivityAt: "2026-06-19T13:00:00Z"})
-	l.markerOnLaunch["claude"] = Marker{SessionId: "new-id", LastActivityAt: "2026-06-19T14:00:00Z"}
+	l.holder.Put("claude", Report{SessionId: "old-id", LastActivityAt: "2026-06-19T13:00:00Z"})
+	l.reportOnLaunch["claude"] = Report{SessionId: "new-id", LastActivityAt: "2026-06-19T14:00:00Z"}
 
 	res, err := m.Clear("claude")
 	if err != nil {
@@ -371,9 +398,9 @@ func TestClearLiveSessionKillsThenRelaunchesNewId(t *testing.T) { // WK-02
 		t.Fatalf("launch calls = %+v, want one fresh launch under claude (relaunch must NOT be skipped)", calls)
 	}
 	if res.SessionId != "new-id" {
-		t.Errorf("result sessionId = %q, want new-id (fresh relaunch + folded marker)", res.SessionId)
+		t.Errorf("result sessionId = %q, want new-id (fresh relaunch + folded report)", res.SessionId)
 	}
-	state := ReadRegistry(cfg.WorkRoot)
+	state := ReadRegistry()
 	if len(state.Sessions) != 1 || state.Sessions[0].SessionId != "new-id" {
 		t.Errorf("registry = %+v, want one fresh entry with the new id in the same slot", state.Sessions)
 	}
@@ -383,14 +410,14 @@ func TestClearLiveSessionKillsThenRelaunchesNewId(t *testing.T) { // WK-02
 // claude-2 stays alive and is never killed or relaunched (no cross-match through Clear).
 func TestClearDoesNotCrossMatchLiveSibling(t *testing.T) { // WK-02 (direction 1)
 	l := newFakeLauncher()
-	m, cfg := newManagerRealKill(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _ := newManagerRealKill(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
 		{Name: "claude-2", SessionId: "sib-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	l.setAlive("claude", true)
 	l.setAlive("claude-2", true)
-	l.markerOnLaunch["claude"] = Marker{SessionId: "new-id"}
+	l.reportOnLaunch["claude"] = Report{SessionId: "new-id"}
 
 	if _, err := m.Clear("claude"); err != nil {
 		t.Fatalf("Clear: %v", err)
@@ -410,14 +437,14 @@ func TestClearDoesNotCrossMatchLiveSibling(t *testing.T) { // WK-02 (direction 1
 // fires). Proves the absent-target kill does not match claude-2.
 func TestClearAbsentTargetNoOpKillStillRelaunches(t *testing.T) { // WK-02 (direction 2)
 	l := newFakeLauncher()
-	m, cfg := newManagerRealKill(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _ := newManagerRealKill(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "old-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
 		{Name: "claude-2", SessionId: "sib-id", Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	// claude is registered but NOT alive in tmux; claude-2 is alive.
 	l.setAlive("claude-2", true)
-	l.markerOnLaunch["claude"] = Marker{SessionId: "new-id"}
+	l.reportOnLaunch["claude"] = Report{SessionId: "new-id"}
 
 	res, err := m.Clear("claude")
 	if err != nil {
@@ -447,8 +474,8 @@ func TestClearUnknownNameIsUnknownSession(t *testing.T) { // TS-05-08 backing
 
 func TestClearNonSurvivalErrors(t *testing.T) { // TS-05-09 backing
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	l.launchErr["claude"] = fmt.Errorf("did not survive")
@@ -461,8 +488,8 @@ func TestClearNonSurvivalErrors(t *testing.T) { // TS-05-09 backing
 
 func TestStopRemovesAndIsIdempotent(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, kills := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, kills := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	l.setAlive("claude", true)
@@ -470,7 +497,7 @@ func TestStopRemovesAndIsIdempotent(t *testing.T) {
 	if err := m.Stop("claude"); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if len(ReadRegistry(cfg.WorkRoot).Sessions) != 0 {
+	if len(ReadRegistry().Sessions) != 0 {
 		t.Errorf("entry not removed")
 	}
 	if len(*kills) != 1 {
@@ -504,7 +531,7 @@ func TestRestoreEmptyStartsOneFreshClaude(t *testing.T) { // TS-03-05 + TS-01-06
 	if calls[0].cwd != wantCwd {
 		t.Errorf("launch cwd = %q, want the absolute default %q", calls[0].cwd, wantCwd)
 	}
-	state := ReadRegistry(cfg.WorkRoot)
+	state := ReadRegistry()
 	if len(state.Sessions) != 1 || state.Sessions[0].Name != "claude" ||
 		state.Sessions[0].Status != contracts.SessionRegistryStatusRunning {
 		t.Errorf("registry = %+v, want one running claude", state.Sessions)
@@ -521,7 +548,7 @@ func TestRestoreEmptyStartsOneFreshClaude(t *testing.T) { // TS-03-05 + TS-01-06
 // and /readyz reaches ready), no launcher call is made, and the registry stays empty.
 func TestRestoreEmptyAutoStartFalseSeedsNothing(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 	// The default fixture leaves cfg.Env.ClaudeCode nil, which the gate resolves to suppressed.
 
 	if err := m.RestoreAll(); err != nil {
@@ -530,7 +557,7 @@ func TestRestoreEmptyAutoStartFalseSeedsNothing(t *testing.T) {
 	if calls := l.calls(); len(calls) != 0 {
 		t.Errorf("calls = %+v, want none (autoStart false suppresses the seed, WK-01)", calls)
 	}
-	if state := ReadRegistry(cfg.WorkRoot); len(state.Sessions) != 0 {
+	if state := ReadRegistry(); len(state.Sessions) != 0 {
 		t.Errorf("registry = %+v, want empty (autoStart false seeds nothing, WK-01)", state.Sessions)
 	}
 }
@@ -540,9 +567,9 @@ func TestRestoreEmptyAutoStartFalseSeedsNothing(t *testing.T) {
 // suppress restoring already-tracked sessions.
 func TestRestoreNonEmptyAutoStartFalseRestoresAll(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
+	m, _, _ := newManager(t, l)
 	// ClaudeCode left nil (autoStart false); the two tracked sessions must still be restored.
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "sess-1", Cwd: "/home/me", Status: contracts.SessionRegistryStatusWasRunning},
 		{Name: "claude2", SessionId: "sess-2", Cwd: "/home/me/two", Status: contracts.SessionRegistryStatusWasRunning},
 	}})
@@ -557,7 +584,7 @@ func TestRestoreNonEmptyAutoStartFalseRestoresAll(t *testing.T) {
 	if calls[0].sessionID != "sess-1" || calls[1].sessionID != "sess-2" {
 		t.Errorf("restored ids = %q,%q, want sess-1,sess-2 (WK-03)", calls[0].sessionID, calls[1].sessionID)
 	}
-	state := ReadRegistry(cfg.WorkRoot)
+	state := ReadRegistry()
 	if len(state.Sessions) != 2 {
 		t.Fatalf("registry = %+v, want both sessions retained (WK-03)", state.Sessions)
 	}
@@ -568,16 +595,16 @@ func TestRestoreNonEmptyAutoStartFalseRestoresAll(t *testing.T) {
 	}
 }
 
-// TS-01-07 (WK-02/RE-06): a restored row launches in its recorded absolute cwd, and the marker the
-// hook writes on launch (a mid-session cd) is folded over the seed so the row self-heals.
-func TestRestoreFoldsMarkerCwdSelfHeal(t *testing.T) {
+// TS-04-05 (WK-02/RE-06): a restored row launches in its recorded absolute cwd, and a report waiting
+// in the holder (a mid-session cd) is folded over the seed so the row self-heals (a 2c instance).
+func TestRestoreFoldsReportCwdSelfHeal(t *testing.T) {
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "sess-1", Cwd: "/home/me", Status: contracts.SessionRegistryStatusWasRunning},
 	}})
-	// On launch the SessionStart hook records a DEEPER cwd (a mid-session cd), folded verbatim.
-	l.markerOnLaunch["claude"] = Marker{SessionId: "sess-1", Cwd: "/home/me/sub", LastActivityAt: "2026-06-19T14:00:00Z"}
+	// The boot hook reports a DEEPER cwd (a mid-session cd) into the holder by survival, folded verbatim.
+	l.reportOnLaunch["claude"] = Report{SessionId: "sess-1", Cwd: "/home/me/sub", LastActivityAt: "2026-06-19T14:00:00Z"}
 
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
@@ -587,16 +614,16 @@ func TestRestoreFoldsMarkerCwdSelfHeal(t *testing.T) {
 	if len(calls) != 1 || calls[0].cwd != "/home/me" {
 		t.Fatalf("launch cwd = %+v, want /home/me (recorded value, RE-06)", calls)
 	}
-	// The row self-heals to the marker's mid-session cd.
-	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Cwd; got != "/home/me/sub" {
-		t.Errorf("recorded cwd = %q, want /home/me/sub (folded marker cwd, WK-02)", got)
+	// The row self-heals to the report's mid-session cd.
+	if got := ReadRegistry().Sessions[0].Cwd; got != "/home/me/sub" {
+		t.Errorf("recorded cwd = %q, want /home/me/sub (folded report cwd, WK-02)", got)
 	}
 }
 
 func TestRestoreResumesWithId(t *testing.T) { // TS-03-01
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "sess-1", Cwd: "proj", Status: contracts.SessionRegistryStatusWasRunning},
 	}})
 
@@ -614,7 +641,7 @@ func TestRestoreResumesWithId(t *testing.T) { // TS-03-01
 		t.Errorf("launch cwd = %q, want %q (relative recorded cwd /work-joined, WK-03/WK-07)", calls[0].cwd, wantCwd)
 	}
 	// was-running flipped to running on restore.
-	if got := ReadRegistry(cfg.WorkRoot).Sessions[0].Status; got != contracts.SessionRegistryStatusRunning {
+	if got := ReadRegistry().Sessions[0].Status; got != contracts.SessionRegistryStatusRunning {
 		t.Errorf("status = %q, want running (forced on restore)", got)
 	}
 }
@@ -639,8 +666,8 @@ func TestResolveCwdNormalizesAtSeam(t *testing.T) {
 
 func TestRestoreSkipsAliveSession(t *testing.T) { // TS-03-03
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "sess-1", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	l.setAlive("claude", true)
@@ -655,8 +682,8 @@ func TestRestoreSkipsAliveSession(t *testing.T) { // TS-03-03
 
 func TestRestoreSequentialOrder(t *testing.T) { // TS-03-04
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "a", Status: contracts.SessionRegistryStatusWasRunning},
 		{Name: "claude-2", SessionId: "b", Status: contracts.SessionRegistryStatusWasRunning},
 		{Name: "claude-3", SessionId: "c", Status: contracts.SessionRegistryStatusWasRunning},
@@ -679,8 +706,8 @@ func TestRestoreSequentialOrder(t *testing.T) { // TS-03-04
 
 func TestRestoreDeadIdFreshFallbackKeepsSlot(t *testing.T) { // TS-03-02
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude-2", SessionId: "dead", Cwd: "proj", Status: contracts.SessionRegistryStatusWasRunning},
 	}})
 	// LaunchSession (the production fallback) is a single call from the manager's view; the
@@ -688,7 +715,7 @@ func TestRestoreDeadIdFreshFallbackKeepsSlot(t *testing.T) { // TS-03-02
 	if err := m.RestoreAll(); err != nil {
 		t.Fatalf("RestoreAll: %v", err)
 	}
-	state := ReadRegistry(cfg.WorkRoot)
+	state := ReadRegistry()
 	if len(state.Sessions) != 1 || state.Sessions[0].Name != "claude-2" || state.Sessions[0].Cwd != "proj" {
 		t.Errorf("registry = %+v, want claude-2 slot kept", state.Sessions)
 	}
@@ -709,8 +736,8 @@ func TestRestoreFreshFailureRaises(t *testing.T) { // TS-03-06
 
 func TestFlipRunningToWasRunningPersists(t *testing.T) { // TS-04-02 (in isolation)
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
 		{Name: "claude-2", Status: contracts.SessionRegistryStatusRunning},
 	}})
@@ -718,7 +745,7 @@ func TestFlipRunningToWasRunningPersists(t *testing.T) { // TS-04-02 (in isolati
 	if err := m.FlipRunningToWasRunning(); err != nil {
 		t.Fatalf("FlipRunningToWasRunning: %v", err)
 	}
-	for _, s := range ReadRegistry(cfg.WorkRoot).Sessions {
+	for _, s := range ReadRegistry().Sessions {
 		if s.Status != contracts.SessionRegistryStatusWasRunning {
 			t.Errorf("entry %q status = %q, want was-running", s.Name, s.Status)
 		}
@@ -727,36 +754,36 @@ func TestFlipRunningToWasRunningPersists(t *testing.T) { // TS-04-02 (in isolati
 
 func TestMonitorRemovesEndedRunningEntry(t *testing.T) { // TS-04-03
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	l.setAlive("claude", false) // ended in tmux
 
 	m.monitorTick()
-	if len(ReadRegistry(cfg.WorkRoot).Sessions) != 0 {
+	if len(ReadRegistry().Sessions) != 0 {
 		t.Errorf("ended running entry should be removed")
 	}
 }
 
 func TestMonitorKeepsEndedWasRunningEntry(t *testing.T) { // TS-04-04
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", Status: contracts.SessionRegistryStatusWasRunning},
 	}})
 	l.setAlive("claude", false) // ended in tmux
 
 	m.monitorTick()
-	if len(ReadRegistry(cfg.WorkRoot).Sessions) != 1 {
+	if len(ReadRegistry().Sessions) != 1 {
 		t.Errorf("ended was-running entry must be KEPT for next-boot restore")
 	}
 }
 
 func TestMonitorInLockReCheckGuardsWasRunning(t *testing.T) { // TS-04-05
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
 	}})
 	l.setAlive("claude", false)
@@ -772,15 +799,15 @@ func TestMonitorInLockReCheckGuardsWasRunning(t *testing.T) { // TS-04-05
 	if err := m.reapDead("claude"); err != nil {
 		t.Fatalf("reapDead: %v", err)
 	}
-	if len(ReadRegistry(cfg.WorkRoot).Sessions) != 1 {
+	if len(ReadRegistry().Sessions) != 1 {
 		t.Errorf("a was-running entry must NEVER be reaped (in-lock re-check is the guard)")
 	}
 }
 
 func TestStateMachineRaceFree(t *testing.T) { // TS-04-06 (run under -race)
 	l := newFakeLauncher()
-	m, cfg, _ := newManager(t, l)
-	seedRegistry(t, cfg.WorkRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
 		{Name: "claude-2", Status: contracts.SessionRegistryStatusRunning},
 	}})

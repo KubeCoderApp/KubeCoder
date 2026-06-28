@@ -27,8 +27,8 @@ const aptBin = "/usr/bin/apt-get"
 // a shell in the launch cwd. It is decoupled from the readiness machine (slice 005, D068):
 // every step is recorded and the sequence continues through failures (decision 2); a non-zero
 // exit is advisory and never gates /readyz. The per-step status (Name/Command/OutputTail/Status)
-// and the computed overall are published to the holder on every transition so /status and the
-// status writer observe the in-progress and completed states. It never returns an error.
+// and the computed overall are published to the holder on every transition so GET /status observes
+// the in-progress and completed states. It never returns an error.
 //
 // Cancellation: between steps it checks ctx; on cancellation it stops without launching further
 // subprocesses (the holder mutex makes any teardown-time overlap safe regardless).

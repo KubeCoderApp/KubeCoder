@@ -10,12 +10,12 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
 
-// ReadRegistry reads the runtime-state.json registry, swallowing not-found / parse errors
-// into an empty registry (forgiving, mirroring the marker read). The worker is the sole
-// writer, so a malformed file is treated as "no sessions yet" rather than an error.
-func ReadRegistry(workRoot string) contracts.RuntimeState {
+// ReadRegistry reads the runtime-state.json registry from the private state dir, swallowing
+// not-found / parse errors into an empty registry (forgiving). The worker is the sole writer,
+// so a malformed file is treated as "no sessions yet" rather than an error.
+func ReadRegistry() contracts.RuntimeState {
 	var state contracts.RuntimeState
-	data, err := os.ReadFile(RegistryPath(workRoot))
+	data, err := os.ReadFile(RegistryPath())
 	if err != nil {
 		return contracts.RuntimeState{}
 	}
@@ -25,11 +25,11 @@ func ReadRegistry(workRoot string) contracts.RuntimeState {
 	return state
 }
 
-// WriteRegistry persists the registry atomically (write temp file + os.Rename), mirroring the
-// ZFS status writer, so a reader/monitor never sees a partial file. The worker is the sole
-// writer of runtime-state.json.
-func WriteRegistry(workRoot string, state contracts.RuntimeState) error {
-	path := RegistryPath(workRoot)
+// WriteRegistry persists the registry atomically (write temp file + os.Rename) to the private
+// state dir, so a reader/monitor never sees a partial file. The worker is the sole writer of
+// runtime-state.json.
+func WriteRegistry(state contracts.RuntimeState) error {
+	path := RegistryPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -63,30 +63,31 @@ func LowestFreeName(state contracts.RuntimeState) string {
 	}
 }
 
-// FoldMarker overwrites the entry's sessionId + lastActivityAt + cwd from the per-session-name
-// marker when the marker is present (a non-empty sessionId). The marker carries the SessionStart
+// FoldReport overwrites the entry's sessionId + cwd + lastActivityAt from a started-session
+// report when the report is present (a non-empty sessionId). The report carries the SessionStart
 // hook's authoritative ABSOLUTE cwd, so folding it lets the row track a mid-session cd and
-// self-heal on a registry rebuild (WK-02); the cwd is folded verbatim, never WorkRoot-joined. The
-// marker's resumedFrom is not folded — SessionEntry has no resumedFrom field. A missing/zero
-// marker is a no-op, leaving the entry's seeded values intact.
-func FoldMarker(entry *contracts.SessionEntry, marker Marker) {
-	if marker.SessionId == "" {
+// self-heal on a registry rebuild; the cwd is folded verbatim, never WorkRoot-joined. The report's
+// resumedFrom is not folded — SessionEntry has no resumedFrom field (it is held in the report
+// holder for the status derivation). An empty/zero report is a no-op, leaving the entry's seeded
+// values intact.
+func FoldReport(entry *contracts.SessionEntry, report Report) {
+	if report.SessionId == "" {
 		return
 	}
-	entry.SessionId = marker.SessionId
-	// Fold the marker's cwd only when non-empty: a marker may legitimately carry an empty cwd,
+	entry.SessionId = report.SessionId
+	// Fold the report's cwd only when non-empty: a report may legitimately carry an empty cwd,
 	// and overwriting a good seeded cwd with "" would lose the recorded launch directory.
-	if marker.Cwd != "" {
-		entry.Cwd = marker.Cwd
+	if report.Cwd != "" {
+		entry.Cwd = report.Cwd
 	}
-	if ts, ok := parseMarkerTime(marker.LastActivityAt); ok {
+	if ts, ok := parseReportTime(report.LastActivityAt); ok {
 		entry.LastActivityAt = ts
 	}
 }
 
-// parseMarkerTime parses the marker's RFC3339 lastActivityAt; an empty/unparsable value
-// reports ok=false so the entry's existing timestamp is kept.
-func parseMarkerTime(s string) (t time.Time, ok bool) {
+// parseReportTime parses the report's RFC3339 lastActivityAt; an empty/unparsable value reports
+// ok=false so the entry's existing timestamp is kept.
+func parseReportTime(s string) (t time.Time, ok bool) {
 	if s == "" {
 		return time.Time{}, false
 	}

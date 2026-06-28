@@ -26,10 +26,10 @@ func bootRegistry(id string, ts time.Time) contracts.RuntimeState {
 }
 
 func TestStatusStoppedWhenNoBootEntry(t *testing.T) { // TS-07-02 (no entry)
-	workRoot := t.TempDir()
+	internaltest.UseStateDir(t, t.TempDir())
 	withTmuxAlive(t, false)
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
-	st := NewClaudeCode(cfg).Status()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	st := NewClaudeCode(cfg, session.NewReportHolder()).Status()
 
 	if !st.Enabled {
 		t.Errorf("enabled = false, want true (hardcoded)")
@@ -46,11 +46,10 @@ func TestStatusStoppedWhenNoBootEntry(t *testing.T) { // TS-07-02 (no entry)
 }
 
 func TestStatusStoppedWhenBootEntryButTmuxDead(t *testing.T) { // TS-07-02
-	workRoot := t.TempDir()
 	withTmuxAlive(t, false)
-	internaltest.SeedRegistry(t, workRoot, bootRegistry("sess-1", time.Now().UTC()))
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
-	st := NewClaudeCode(cfg).Status()
+	internaltest.SeedRegistry(t, t.TempDir(), bootRegistry("sess-1", time.Now().UTC()))
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	st := NewClaudeCode(cfg, session.NewReportHolder()).Status()
 
 	if st.SessionState != "stopped" {
 		t.Errorf("sessionState = %q, want stopped (derived from live tmux)", st.SessionState)
@@ -65,12 +64,11 @@ func TestStatusStoppedWhenBootEntryButTmuxDead(t *testing.T) { // TS-07-02
 }
 
 func TestStatusRunningFromBootEntry(t *testing.T) { // TS-07-01
-	workRoot := t.TempDir()
 	withTmuxAlive(t, true)
 	ts := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
-	internaltest.SeedRegistry(t, workRoot, bootRegistry("sess-1", ts))
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
-	st := NewClaudeCode(cfg).Status()
+	internaltest.SeedRegistry(t, t.TempDir(), bootRegistry("sess-1", ts))
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	st := NewClaudeCode(cfg, session.NewReportHolder()).Status()
 
 	if !st.Enabled {
 		t.Errorf("enabled = false, want true")
@@ -89,32 +87,31 @@ func TestStatusRunningFromBootEntry(t *testing.T) { // TS-07-01
 	}
 }
 
-func TestStatusResumedFromMarker(t *testing.T) { // TS-07-06
-	workRoot := t.TempDir()
+func TestStatusResumedFromHolder(t *testing.T) { // TS-07-01 (resumedFrom)
 	withTmuxAlive(t, true)
-	internaltest.SeedRegistry(t, workRoot, bootRegistry("sess-1", time.Now().UTC()))
-	internaltest.StageMarker(t, workRoot, session.TmuxSession, session.Marker{
+	internaltest.SeedRegistry(t, t.TempDir(), bootRegistry("sess-1", time.Now().UTC()))
+	holder := session.NewReportHolder()
+	internaltest.StageReport(holder, session.TmuxSession, session.Report{
 		SessionId:   "sess-1",
 		ResumedFrom: "sess-0",
 		Source:      "resume",
 	})
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
-	st := NewClaudeCode(cfg).Status()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	st := NewClaudeCode(cfg, holder).Status()
 
 	if st.ResumedFrom == nil || *st.ResumedFrom != "sess-0" {
-		t.Errorf("resumedFrom = %v, want sess-0 (from the boot session's marker)", st.ResumedFrom)
+		t.Errorf("resumedFrom = %v, want sess-0 (from the boot session's report holder)", st.ResumedFrom)
 	}
 }
 
-func TestStatusZeroValueGuardOmitsFields(t *testing.T) { // TS-07-05
-	workRoot := t.TempDir()
+func TestStatusZeroValueGuardOmitsFields(t *testing.T) { // TS-07-02 (zero-value guard)
 	withTmuxAlive(t, true)
-	// A hand-built boot entry with a ZERO lastActivityAt + EMPTY sessionId and NO marker.
-	internaltest.SeedRegistry(t, workRoot, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+	// A hand-built boot entry with a ZERO lastActivityAt + EMPTY sessionId and NO report.
+	internaltest.SeedRegistry(t, t.TempDir(), contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: session.TmuxSession, Cwd: "proj", Status: contracts.SessionRegistryStatusRunning},
 	}})
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot})
-	st := NewClaudeCode(cfg).Status()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	st := NewClaudeCode(cfg, session.NewReportHolder()).Status()
 
 	if st.LastActivityAt != nil {
 		t.Errorf("lastActivityAt = %v, want nil (zero instant must not surface)", st.LastActivityAt)

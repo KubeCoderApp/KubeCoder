@@ -3,22 +3,29 @@
 The worker tracks multiple Claude sessions per env and restores them all on restart (D069). The
 registry is the durable record; tmux is where the sessions actually run.
 
-## Where state lives — and why under /work
+## Where state lives — the private state dir
 
-Both files live under the per-env `/work/.kubecoder`, **not** under `~/.claude`, because the home is
-shared across all env pods (D061/D056) — two envs would otherwise clobber each other's resume ids:
+The registry is the **sole durable occupant** of the worker's private state directory, a **fixed
+literal path** `/var/lib/kubecoder-worker` (`session.RegistryPath`) — **not** under the shared `/work`
+workspace and **not** read from any env var. The controller provisions, chowns, and mounts the per-env
+`<env-id>/state` directory there; the worker treats the path as a fixed cross-half contract. Keeping
+the state daemon-private means it is reachable by other components only through the worker's documented
+endpoints (`GET /status`), never by an off-disk read.
 
-- **`runtime-state.json`** (`session.RegistryPath`) — the registry of `SessionEntry`s (name, session
-  id, cwd, last-activity, status). Renamed from the older `session.json` to a generic name so it can
-  carry future non-Claude runtime state (D070). The **worker is the sole writer**, persisting it
-  atomically (temp + rename) so a reader or the monitor never sees a partial file; a missing/malformed
-  file reads as "no sessions yet."
-- **Per-session markers** (`session.MarkerDir`) — one small JSON file per session name, written by
-  Claude's `SessionStart` hook (see [../setup/claude-launch.md](../setup/claude-launch.md)), keyed by
-  `$KUBECODER_SESSION_NAME`. The hook writes a marker; the worker **folds** the marker's authoritative
-  session id + last-activity + cwd into the registry under its own write (`FoldMarker`). Folding the
-  marker's absolute cwd lets a row track a mid-session `cd` and self-heal on a registry rebuild (the
-  cwd is folded verbatim, never re-joined).
+- **`runtime-state.json`** — the registry of `SessionEntry`s (name, session id, cwd, last-activity,
+  status). The **worker is the sole reader/writer**, persisting it atomically (temp + rename) so a
+  reader or the monitor never sees a partial file; a missing/malformed file reads as "no sessions yet."
+
+There are **no marker files**. Instead, Claude's `SessionStart` hook POSTs a started-session **report**
+to the worker's localhost endpoint (see [../setup/claude-launch.md](../setup/claude-launch.md) and
+[../api/localhost-subpath.md](../api/localhost-subpath.md)). The daemon holds the report in memory (a
+`session.ReportHolder` keyed by `$KUBECODER_SESSION_NAME`) and **folds** its authoritative session id +
+last-activity + cwd into the registry under its own write (`FoldReport`), **regardless of report
+arrival order** (before or after the manager's own launch/restore bookkeeping). Folding the report's
+absolute cwd lets a row track a mid-session `cd` and self-heal on a registry rebuild (the cwd is folded
+verbatim, never re-joined). The report's `resumedFrom` stays in the holder (the registry has no
+`resumedFrom` field) and feeds the `/status` claudeCode projection; it is intentionally not persisted
+across restarts (it self-heals when the resumed session's hook re-fires).
 
 ## Naming & the manager
 

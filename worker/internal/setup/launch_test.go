@@ -129,11 +129,12 @@ func TestLaunchClaudeStepDegradesOnMissingCwd(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	t.Cleanup(func() { slog.SetDefault(orig) })
 
+	internaltest.UseStateDir(t, t.TempDir()) // the registry resolves under the private state dir, not WorkRoot
 	run := &captureRunner{}
 	launcher := NewLauncher(cfg, run)
 	launcher.tmuxAlive = func(string) bool { return false } // not already alive
 	launcher.surviveOverride = func() bool { return true }  // force survival so the step lands done
-	mgr := session.NewManager(cfg, launcher)
+	mgr := session.NewManager(cfg, launcher, session.NewReportHolder())
 
 	state := setupstate.New([]string{"launch-claude"})
 	setupstate.RunSetup([]setupstate.Step{

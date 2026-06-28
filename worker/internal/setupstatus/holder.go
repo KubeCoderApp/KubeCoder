@@ -1,6 +1,6 @@
 // Package setupstatus holds the advisory setup status (slice 005): a mutex-guarded snapshot
 // of the apt+setup-command background sequence, written by the single background setup
-// goroutine and read by the HTTP server (/status) and the ZFS status writer.
+// goroutine and read by the HTTP server (GET /status).
 //
 // Unlike setupstate (the readiness gating machine), the advisory setup status never gates
 // /readyz — it is purely observational. The holder is the one place the mutex discipline
@@ -14,7 +14,7 @@ import (
 )
 
 // Holder is a thread-safe cell holding the latest advisory SetupStatus. The background setup
-// goroutine is the sole writer (via Replace); the server and the status writer read it (via
+// goroutine is the sole writer (via Replace); the server reads it for GET /status (via
 // Snapshot). Snapshot returns a deep copy so a reader never observes a later in-place mutation.
 type Holder struct {
 	mu     sync.Mutex

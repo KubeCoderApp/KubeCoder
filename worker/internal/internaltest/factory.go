@@ -5,9 +5,6 @@ package internaltest
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 
@@ -37,7 +34,6 @@ type SettingsOpts struct {
 	Home         string
 	WorkRoot     string
 	VscodeData   string
-	StatusFile   string
 	AutoStart    bool
 	Packages     []string // declared apt packages for the advisory setup sequence (slice 005)
 	Setup        []string // manifest setup: commands for the advisory setup sequence (slice 005)
@@ -75,11 +71,6 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		env.CodeTunnel = &contracts.WorkerCodeTunnel{AutoStart: opts.AutoStart, TunnelName: opts.TunnelName}
 	}
 
-	statusFile := opts.StatusFile
-	if statusFile == "" {
-		statusFile = opts.WorkRoot + "/.kubecoder/worker-status.json"
-	}
-
 	return &config.Config{
 		Env:           env,
 		ControlToken:  token,
@@ -88,7 +79,6 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		WorkRoot:      opts.WorkRoot,
 		GhToken:       "gh-token",
 		VscodeDataDir: opts.VscodeData,
-		StatusFile:    statusFile,
 	}
 }
 
@@ -141,6 +131,9 @@ type FakeSessions struct {
 	OpenDeliverable bool
 	OpenErr         error
 	OpenCalls       []string
+	// ReportStartedCalls records every started-session report ReportStarted received (so the
+	// localhost report-endpoint test asserts the decoded fields reached the manager seam).
+	ReportStartedCalls []runtime.SessionReport
 }
 
 func (f *FakeSessions) List() contracts.SessionListResponse      { return f.ListReport }
@@ -180,6 +173,10 @@ func (f *FakeSessions) Clear(name string) (contracts.SessionOpResult, error) {
 		return contracts.SessionOpResult{}, f.ClearErr
 	}
 	return f.OpResult, nil
+}
+
+func (f *FakeSessions) ReportStarted(report runtime.SessionReport) {
+	f.ReportStartedCalls = append(f.ReportStartedCalls, report)
 }
 
 func (f *FakeSessions) RestoreAll() error              { return nil }
@@ -348,25 +345,27 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	return runtime.New(cfg, claude, tunnel, sessions, notifier, openSession, &FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}}})
 }
 
-// SeedRegistry writes a RuntimeState to runtime-state.json under workRoot (the worker-equivalent
-// of staging a registry file for a test).
-func SeedRegistry(t *testing.T, workRoot string, state contracts.RuntimeState) {
+// UseStateDir points the worker's private state dir (where runtime-state.json lives) at dir for the
+// duration of the test, restoring the prior value on cleanup. Tests use it so the registry is read
+// and written under a t.TempDir() and never touch the real /var/lib/kubecoder-worker.
+func UseStateDir(t *testing.T, dir string) {
 	t.Helper()
-	if err := session.WriteRegistry(workRoot, state); err != nil {
+	prev := session.SetStateDir(dir)
+	t.Cleanup(func() { session.SetStateDir(prev) })
+}
+
+// SeedRegistry points the private state dir at dir (restored on cleanup) and writes a RuntimeState
+// to runtime-state.json there (the worker-equivalent of staging a registry file for a test).
+func SeedRegistry(t *testing.T, dir string, state contracts.RuntimeState) {
+	t.Helper()
+	UseStateDir(t, dir)
+	if err := session.WriteRegistry(state); err != nil {
 		t.Fatalf("SeedRegistry: %v", err)
 	}
 }
 
-// StageMarker writes a per-session-name marker under workRoot the way the SessionStart hook
-// would (so a test can drive the marker fold / WK-09 resumedFrom derivation).
-func StageMarker(t *testing.T, workRoot, name string, m session.Marker) {
-	t.Helper()
-	p := session.MarkerPath(workRoot, name)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := json.Marshal(m)
-	if err := os.WriteFile(p, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+// StageReport stores a started-session report in the shared report holder the way the SessionStart
+// hook's loopback POST would (so a test can drive the report fold / resumedFrom derivation).
+func StageReport(holder *session.ReportHolder, name string, report session.Report) {
+	holder.Put(name, report)
 }
