@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from kubecoder_contracts import WorkerStatus
+
 
 @dataclass(frozen=True)
 class LivePod:
@@ -231,3 +233,32 @@ class LiveCache:
         """Env-ids that currently have a pod (used by the admission gate's running set)."""
         with self._lock:
             return set(self._pods)
+
+
+class WorkerStatusCache:
+    """Thread-safe map of env-id → the last :class:`WorkerStatus` the SSE subscriber pulled
+    from the env's worker ``GET /status`` (slice 044).
+
+    A parallel cache to :class:`LiveCache`, mirroring its concurrency model exactly (one
+    ``RLock``, ``set``/``get``/``pop``), but fed by a different writer on a different channel:
+    the SSE subscriber's ``refresh`` (on connect + on each ``env-changed`` poke) ``set``s the
+    pulled status; eviction ``pop``s it on every exit from running-and-reachable (a stopped /
+    unreachable env, a failed pull, or a dropped stream). The projection reads it synchronously
+    in ``EnvironmentStore.build`` — worker-derived detail (setup/session/tunnel) is present iff
+    the entry is present, so a stopped env structurally projects none."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._statuses: dict[str, WorkerStatus] = {}
+
+    def set(self, env_id: str, status: WorkerStatus) -> None:
+        with self._lock:
+            self._statuses[env_id] = status
+
+    def get(self, env_id: str) -> WorkerStatus | None:
+        with self._lock:
+            return self._statuses.get(env_id)
+
+    def pop(self, env_id: str) -> None:
+        with self._lock:
+            self._statuses.pop(env_id, None)

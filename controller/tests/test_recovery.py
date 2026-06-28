@@ -18,7 +18,7 @@ from kubecoder_contracts import EnvStatus, EventType
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
 from kubecoder_controller.events import EventReconciler
-from kubecoder_controller.live import LiveCache, LivePod
+from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.recovery import GRACE, RecoveryLoop, RecoveryService
 from kubecoder_controller.store import EnvironmentStore
@@ -60,7 +60,7 @@ def _build(
     """A RecoveryService over real metadata store + cache + reconciler with a capturing
     emitter and an injected datetime clock (defaults to BASE)."""
     cache = LiveCache()
-    store = EnvironmentStore(config, settings, metadata_store, cache)
+    store = EnvironmentStore(config, settings, metadata_store, cache, WorkerStatusCache())
     emitter = CaptureEmitter()
     reconciler = EventReconciler(store, metadata_store, emitter)
     clock = FakeClock()

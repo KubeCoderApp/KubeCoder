@@ -8,8 +8,13 @@ Sources, per env:
   capabilities, ref) — read fresh every time (D045), so an ad-hoc edit takes effect on the
   next read.
 - the live pod/service (from the watch cache) → pod phase/ready/node, the LB IP/DNS.
-- the worker status file on ZFS (best-effort) → Claude session state + tunnel state, which
-  the controller never fetches from the worker (D002).
+- the in-memory :class:`~kubecoder_controller.live.WorkerStatusCache`, holding the last
+  ``WorkerStatus`` the SSE subscriber pulled from the env's worker ``GET /status`` (surface
+  ③) → Claude session state + tunnel state + advisory setup. Worker-derived detail is
+  derived from cache-entry *presence*: a stopped/unreachable env has no entry and projects
+  none. Pulling ``/status`` (controller → worker, on the SSE channel) is consistent with
+  D002 — D002 only forbids a *worker → controller* surface, not the controller reading the
+  worker.
 
 ``status`` itself is the pure :func:`~kubecoder_controller.status.derive_status` of the op
 + live pod. Building is a pure function of these inputs (:class:`EnvironmentBuilder`); the
@@ -18,13 +23,8 @@ store just gathers them.
 
 from __future__ import annotations
 
-import json
 import logging
-from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
-
-from pydantic import ValidationError
 
 from kubecoder_contracts import (
     Capabilities,
@@ -43,13 +43,13 @@ from kubecoder_contracts import (
     PortType,
     ServiceSelector,
     ServiceStatus,
-    SetupStatus,
     Storage,
+    WorkerStatus,
 )
 
 from . import naming
 from .config import ControllerConfig, Settings, profile_memory_limit
-from .live import LiveCache, LivePod, LiveService
+from .live import LiveCache, LivePod, LiveService, WorkerStatusCache
 from .manifest_reader import (
     ManifestInvalid,
     ManifestNotFound,
@@ -62,12 +62,8 @@ from .status import derive_status
 
 logger = logging.getLogger(__name__)
 
-WORKER_STATUS_RELPATH = Path("work/.kubecoder/worker-status.json")
 DEFAULT_MEMORY_LIMIT = "8Gi"
 
-# The derived statuses for which a stale prior-run setup blob is suppressed (Concern B, #78):
-# a restarting/stopped env must not show a leftover "Setup succeeded" line.
-_SETUP_SUPPRESSED_STATUSES = {EnvStatus.stopping, EnvStatus.starting, EnvStatus.stopped}
 # The derived statuses for which a live-pod bring-up phrase is surfaced as status_reason
 # (Concern C, #78). Gated on the derived PENDING status — NOT pod.ready — so a Failed-phase
 # pod (derived `error`) gets no misleading "Starting pod" rider.
@@ -76,26 +72,6 @@ _SETUP_PENDING_STATUSES = {EnvStatus.provisioning, EnvStatus.starting}
 _PULLING_REASON = "Pulling"
 _PULL_FAILED_REASONS = {"ErrImagePull", "ImagePullBackOff"}
 _STARTING_POD_PHRASE = "Starting pod"
-
-
-@dataclass(frozen=True)
-class WorkerStatusSnapshot:
-    """The subset of the worker's ZFS status file the projection needs."""
-
-    session_state: str | None = None
-    tunnel_state: str | None = None
-    tunnel_url: str | None = None
-    updated_at: datetime | None = None
-    setup: SetupStatus | None = None
-
-
-def _parse_dt(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return datetime.fromisoformat(value)
-    except ValueError:
-        return None
 
 
 def _max_dt(*values: datetime | None) -> datetime | None:
@@ -171,7 +147,7 @@ class EnvironmentBuilder:
         manifest: Manifest | None,
         pod: LivePod | None,
         service: LiveService | None,
-        worker_status: WorkerStatusSnapshot | None,
+        worker_status: WorkerStatus | None,
     ) -> Environment:
         status = derive_status(meta.op, pod, errored=meta.last_error is not None)
         profile_name = (manifest.profile if manifest else None) or self._config.default_profile
@@ -181,7 +157,7 @@ class EnvironmentBuilder:
         svc_dns = service.dns_name if service else None
         dns_name = svc_dns or f"{meta.env_id}.home"
         lb_ip = service.load_balancer_ip if service else None
-        ws = worker_status or WorkerStatusSnapshot()
+        ws = worker_status
 
         auto_start = True
         if manifest and manifest.code_tunnel is not None:
@@ -191,19 +167,26 @@ class EnvironmentBuilder:
 
         github_level = manifest.capabilities.github if manifest else GithubLevel.none
 
+        # Worker-derived detail is gated on cache-entry *presence* (no status gate): a stopped /
+        # unreachable env has no entry (``ws is None``) and projects no session/tunnel/setup; a
+        # present entry projects them straight from the pulled ``WorkerStatus`` (slice 044).
         capabilities = Capabilities(
             claude_code=ClaudeCodeCapability(
                 enabled="claude-code" in caps,
-                session_state=ws.session_state,
+                session_state=ws.claude_code.session_state if ws else None,
             ),
             code_tunnel=CodeTunnelCapability(
                 enabled="code-tunnel" in caps,
                 auto_start=auto_start,
-                state=ws.tunnel_state or "inactive",
+                state=str(ws.code_tunnel.state) if ws else "inactive",
                 # Surface the https link the controller 307-redirects to the raw vscode:// deep
-                # link (D089); the raw ``ws.tunnel_url`` is consumed only as the presence signal.
+                # link (D089); the raw ``code_tunnel.url`` is consumed only as the presence signal.
                 # This seam also covers surface-② events (they serialize the full Environment).
-                url=self._config.tunnel_open_url(meta.env_id) if ws.tunnel_url else None,
+                url=(
+                    self._config.tunnel_open_url(meta.env_id)
+                    if (ws and ws.code_tunnel.url is not None)
+                    else None
+                ),
             ),
             github=GithubCapability(level=github_level),
         )
@@ -235,8 +218,7 @@ class EnvironmentBuilder:
         )
 
         updated_at = (
-            _max_dt(meta.created_at, pod.started_at if pod else None, ws.updated_at)
-            or meta.created_at
+            _max_dt(meta.created_at, pod.started_at if pod else None) or meta.created_at
         )
 
         return Environment(
@@ -256,9 +238,10 @@ class EnvironmentBuilder:
             updated_at=updated_at,
             status_reason=_curated_status_reason(meta, pod, status),
             last_error=meta.last_error,
-            # Suppress a stale prior-run setup blob while the env is restarting/stopped
-            # (Concern B, #78); a running env keeps its setup line.
-            setup=None if status in _SETUP_SUPPRESSED_STATUSES else ws.setup,
+            # Setup is presence-derived (slice 044): a cache entry → its setup blob, no entry →
+            # None. A stopped/unreachable env (entry evicted) can no longer show a stale
+            # "Setup succeeded" line — absence is structural, not a status-keyed suppression.
+            setup=ws.setup if ws else None,
         )
 
     def _build_services(
@@ -315,10 +298,12 @@ class EnvironmentStore:
         settings: Settings,
         metadata_store: MetadataStore,
         cache: LiveCache,
+        worker_status_cache: WorkerStatusCache,
     ) -> None:
         self._builder = EnvironmentBuilder(config, settings)
         self._meta = metadata_store
         self._cache = cache
+        self._worker_status_cache = worker_status_cache
 
     def _load_manifest(self, env_id: str, meta: EnvMetadata) -> Manifest | None:
         work_root = self._meta.env_dir(env_id) / "work"
@@ -331,38 +316,6 @@ class EnvironmentStore:
             logger.warning("env %s has an invalid on-disk manifest; projecting degraded", env_id)
             return None
 
-    def _load_worker_status(self, env_id: str) -> WorkerStatusSnapshot | None:
-        path = self._meta.env_dir(env_id) / WORKER_STATUS_RELPATH
-        if not path.is_file():
-            return None
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return None
-        if not isinstance(data, dict):
-            return None
-        tunnel = data.get("tunnel") if isinstance(data.get("tunnel"), dict) else {}
-        return WorkerStatusSnapshot(
-            session_state=data.get("sessionState"),
-            tunnel_state=tunnel.get("state"),
-            tunnel_url=tunnel.get("url"),
-            updated_at=_parse_dt(data.get("updatedAt")),
-            setup=self._load_setup(env_id, data.get("setup")),
-        )
-
-    def _load_setup(self, env_id: str, raw: object) -> SetupStatus | None:
-        # Absent / missing is the normal case (stopped env, or before the worker has
-        # published) — silently project None. A present-but-malformed blob is genuinely
-        # unexpected (the worker always writes a valid SetupStatus), so degrade to None and
-        # never raise, but log it so real corruption isn't swallowed invisibly.
-        if raw is None:
-            return None
-        try:
-            return SetupStatus.model_validate(raw)
-        except ValidationError:
-            logger.warning("env %s has an invalid on-disk setup status; projecting None", env_id)
-            return None
-
     def get(self, env_id: str) -> Environment | None:
         meta = self._meta.read(env_id)
         if meta is None:
@@ -373,7 +326,7 @@ class EnvironmentStore:
             manifest,
             self._cache.get_pod(env_id),
             self._cache.get_service(env_id),
-            self._load_worker_status(env_id),
+            self._worker_status_cache.get(env_id),
         )
 
     def list(

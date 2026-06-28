@@ -7,10 +7,14 @@ env's folder tree there::
     <zfs>/<env-id>/work/...             # the cloned checkout (mounted at /work)
     <zfs>/<env-id>/home/<dir>/...       # one dir per per-env persistent home overlay (D096)
     <zfs>/<env-id>/sidecars/<subfolder> # each catalog service's persistent data (D096)
+    <zfs>/<env-id>/state                # worker-private state (D099 / slice 044)
 
-(``state/`` is a sibling owned by the worker-private-state work, D099 / slice 044 — not
-created here.) Env pods hostPath-mount the *node* paths ``<zfsHostPath>/<env-id>/{work, home/*,
-sidecars/*}`` — D050. On delete, the whole env folder is removed.
+``state/`` is the worker's private state directory (D099 / slice 044): the controller owns its
+*lifecycle* — created + chowned (uid 1000) at create via the create-once primitive (so a restart
+preserves it), wiped on reset (:meth:`reset_state`), removed on delete with the env folder — but
+never reads or writes its *contents*. Env pods hostPath-mount the *node* paths
+``<zfsHostPath>/<env-id>/{work, home/*, sidecars/*, state}`` — D050; the dev container mounts
+``state`` at ``/var/lib/kubecoder-worker``. On delete, the whole env folder is removed.
 
 There is **no per-env ``claude/`` dir and no ``_shared`` dirs** any more (D061): the
 claude.ai identity, ``~/.claude``, and ``~/.claude.json`` all live in the single shared ZFS
@@ -36,6 +40,10 @@ WORK_DIRNAME = "work"
 # (``<env-id>/home/<dir>``). NOT ``config.HOME_SUBDIR``, which names the *shared system* home
 # at ``<zfs>/system/home`` — a different concept (D096).
 ENV_HOME_SUBDIR = "home"
+# The worker's private state dir (``<env-id>/state``), hostPath-mounted at
+# ``/var/lib/kubecoder-worker`` on the dev container (D099 / slice 044). The controller owns its
+# lifecycle but never reads/writes its contents.
+STATE_DIRNAME = "state"
 
 
 class StorageManager:
@@ -63,15 +71,19 @@ class StorageManager:
     ) -> None:
         """Create the env's folder tree (idempotent). Never touches an existing checkout.
 
-        Provisions ``work/``, one ``home/<dir>`` per persistent home overlay (D096), and one
-        ``sidecars/<subfolder>`` per catalog service. A *freshly* created overlay/sidecar dir is
-        chowned to the home uid so the env (or a sidecar that runs as that uid, e.g.
-        opensearch/minio) can write it; an already-present dir is left untouched so a service
-        that re-owns its data dir as a different uid (e.g. postgres' root entrypoint dropping to
-        the postgres user) isn't disturbed on a restart, and a persistent overlay's contents
-        survive (CT-07)."""
+        Provisions ``work/``, the worker-private ``state/`` (D099 / slice 044), one
+        ``home/<dir>`` per persistent home overlay (D096), and one ``sidecars/<subfolder>`` per
+        catalog service. A *freshly* created overlay/sidecar/state dir is chowned to the home uid
+        so the env (or a sidecar that runs as that uid, e.g. opensearch/minio) can write it; an
+        already-present dir is left untouched so a service that re-owns its data dir as a
+        different uid (e.g. postgres' root entrypoint dropping to the postgres user) isn't
+        disturbed on a restart, and a persistent overlay's / the worker state's contents survive
+        (CT-07/CT-08)."""
         base = self.env_dir(env_id)
         (base / WORK_DIRNAME).mkdir(parents=True, exist_ok=True)
+        # The worker-private state dir is unconditional (not tied to overlay/sidecar lists);
+        # create-once + chown so a restart bring-up preserves it (D099 / slice 044, CT-08).
+        self._ensure_chowned_dir(base / STATE_DIRNAME)
         for dirname in persistent_overlay_dirs:
             self._ensure_chowned_dir(base / ENV_HOME_SUBDIR / dirname)
         for sub in service_subfolders:
@@ -123,6 +135,17 @@ class StorageManager:
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True, exist_ok=True)
         logger.info("wiped work tree for env %s", env_id)
+
+    def reset_state(self, env_id: str) -> None:
+        """Wipe-and-recreate ONLY ``<zfs>/<env-id>/state`` — the worker's private state dir (D099
+        / slice 044). A reset rebuilds the env under the same env-id, so the worker's private
+        state starts fresh; the subsequent ``ensure_env`` re-chowns the recreated dir. Sibling of
+        :meth:`reset_work` (which keeps its 'ONLY work/' contract). The controller never reads or
+        writes the dir's contents."""
+        state = self.env_dir(env_id) / STATE_DIRNAME
+        shutil.rmtree(state, ignore_errors=True)
+        state.mkdir(parents=True, exist_ok=True)
+        logger.info("wiped state dir for env %s", env_id)
 
     def remove_env(self, env_id: str) -> None:
         """``rm -rf`` the env folder (the shared home is untouched — it is durable ZFS)."""

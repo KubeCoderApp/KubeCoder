@@ -8,7 +8,7 @@ from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
-from kubecoder_controller.live import LiveCache, LivePod
+from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore
 
@@ -17,7 +17,7 @@ from .conftest import SAMPLE_MANIFEST, FakeCoreV1, write_env
 
 def _service(config, settings, metadata_store, *, running: int) -> CapacityService:
     cache = LiveCache()
-    store = EnvironmentStore(config, settings, metadata_store, cache)
+    store = EnvironmentStore(config, settings, metadata_store, cache, WorkerStatusCache())
     for i in range(running):
         write_env(metadata_store, f"e-run{i}", "pvginkel/A", manifest=SAMPLE_MANIFEST)
         cache.set_pod(f"e-run{i}", LivePod(phase="Running", ready=True, node_name="srvk8s4"))
@@ -80,7 +80,12 @@ def test_target_node_unmatched_raises(
     bare = SimpleNamespace(metadata=SimpleNamespace(name="other", labels={}), status=None)
     k8s = K8sClient(settings.namespace, FakeCoreV1(nodes=[bare]), None)
     service = CapacityService(
-        config, settings, EnvironmentStore(config, settings, metadata_store, LiveCache()), k8s
+        config,
+        settings,
+        EnvironmentStore(
+            config, settings, metadata_store, LiveCache(), WorkerStatusCache()
+        ),
+        k8s,
     )
     with pytest.raises(ProblemException) as exc:
         service.check_admission()

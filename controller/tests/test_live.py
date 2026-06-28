@@ -9,7 +9,17 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from kubecoder_controller.live import live_pod_from_obj
+from kubecoder_contracts import ClaudeCodeStatus, TunnelState, TunnelStatus, WorkerStatus
+from kubecoder_controller.live import WorkerStatusCache, live_pod_from_obj
+
+
+def _status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
+    return WorkerStatus(
+        env_id=env_id,
+        phase="ready",
+        claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
+        code_tunnel=TunnelStatus(state=TunnelState.inactive),
+    )
 
 
 def _pod(
@@ -337,3 +347,36 @@ def test_ready_pod_carries_no_waiting_reason() -> None:
     live = live_pod_from_obj(_pod())
     assert live.waiting_reason is None
     assert live.waiting_image is None
+
+
+# --- slice 044: WorkerStatusCache (TS-01) ----------------------------------------------
+
+
+def test_worker_status_cache_set_get_roundtrip() -> None:
+    # TS-01-01: set then get returns the exact WorkerStatus.
+    cache = WorkerStatusCache()
+    status = _status("e-1")
+    cache.set("e-1", status)
+    assert cache.get("e-1") is status
+
+
+def test_worker_status_cache_pop_removes_entry() -> None:
+    # TS-01-02: pop then get returns None.
+    cache = WorkerStatusCache()
+    cache.set("e-1", _status("e-1"))
+    cache.pop("e-1")
+    assert cache.get("e-1") is None
+
+
+def test_worker_status_cache_pop_missing_is_noop_and_isolated() -> None:
+    # TS-01-03: pop of a missing key is a no-op and never disturbs another env's entry.
+    cache = WorkerStatusCache()
+    a = _status("env-a")
+    b = _status("env-b")
+    cache.set("env-a", a)
+    cache.set("env-b", b)
+    cache.pop("env-missing")  # no error
+    cache.pop("env-a")
+    assert cache.get("env-a") is None
+    assert cache.get("env-b") is b  # untouched
+    assert cache.get("env-missing") is None

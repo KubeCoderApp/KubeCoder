@@ -1,20 +1,25 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from kubecoder_contracts import EnvStatus, GithubLevel, PortType, SetupStatus, SetupStepStatus
 from kubecoder_controller import naming
+from kubecoder_controller import store as store_module
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.live import LiveCache, LivePod, LiveService
+from kubecoder_controller.live import LiveCache, LivePod, LiveService, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore, _port_url
 
-from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, write_env
+from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, seed_worker_status, write_env
 
 
-def _store(config, settings, metadata_store) -> tuple[EnvironmentStore, LiveCache]:
+def _store(
+    config, settings, metadata_store
+) -> tuple[EnvironmentStore, LiveCache, WorkerStatusCache]:
     cache = LiveCache()
-    return EnvironmentStore(config, settings, metadata_store, cache), cache
+    worker_status_cache = WorkerStatusCache()
+    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache)
+    return store, cache, worker_status_cache
 
 
 def test_reconstructs_running_environment(
@@ -26,13 +31,15 @@ def test_reconstructs_running_environment(
         env_id,
         "pvginkel/DesignAssistant",
         manifest=SAMPLE_MANIFEST,
-        worker_status={
-            "sessionState": "running",
-            "tunnel": {"state": "active", "url": "vscode://vscode-remote/tunnel+abc/work"},
-            "updatedAt": "2026-06-18T10:00:00+00:00",
-        },
     )
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(
+        wsc,
+        env_id,
+        session_state="running",
+        tunnel_state="active",
+        tunnel_url="vscode://vscode-remote/tunnel+abc/work",
+    )
     cache.set_pod(
         env_id,
         LivePod(phase="Running", ready=True, node_name="srvk8s4", restart_count=0),
@@ -73,7 +80,7 @@ def test_reconstructs_running_environment(
     assert env.endpoints.dns_name == f"{env_id}.home"
     assert env.endpoints.load_balancer_ip == "10.2.1.37"
 
-    assert env.setup is None  # worker_status carried no setup blob
+    assert env.setup is None  # the seeded cache entry carried no setup blob
 
 
 def test_stopped_environment_has_no_pod(
@@ -81,7 +88,7 @@ def test_stopped_environment_has_no_pod(
 ) -> None:
     env_id = "e-stopped"
     write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_service(env_id, LiveService(load_balancer_ip="10.2.1.40"))
     env = store.get(env_id)
     assert env is not None
@@ -94,7 +101,7 @@ def test_provisioning_before_pod_appears(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     write_env(metadata_store, "e-prov", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, _ = _store(config, settings, metadata_store)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
     env = store.get("e-prov")
     assert env is not None and env.status == EnvStatus.provisioning
     assert env.endpoints.dns_name == "e-prov.home"  # computed when no Service yet
@@ -104,7 +111,7 @@ def test_degraded_without_manifest(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     write_env(metadata_store, "e-bare", "pvginkel/DA")  # no manifest on disk
-    store, _ = _store(config, settings, metadata_store)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
     env = store.get("e-bare")
     assert env is not None
     assert env.profile == "claude-dev"  # default profile
@@ -115,7 +122,7 @@ def test_degraded_without_manifest(
 def test_get_unknown_returns_none(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    store, _ = _store(config, settings, metadata_store)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
     assert store.get("ghost") is None
 
 
@@ -137,7 +144,7 @@ def test_list_filters_and_sorts(
         manifest=SAMPLE_MANIFEST,
         created_at=datetime(2026, 6, 1, tzinfo=UTC),
     )
-    store, _ = _store(config, settings, metadata_store)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
 
     all_envs = store.list()
     assert [e.env_id for e in all_envs] == ["e-old", "e-new"]  # sorted by created_at
@@ -157,7 +164,7 @@ def test_running_pod_with_reason_projects_restart(
 ) -> None:
     env_id = "e-oom"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
         LivePod(
@@ -182,7 +189,7 @@ def test_clean_pod_projects_no_restart(
 ) -> None:
     env_id = "e-clean"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(env_id, LivePod(phase="Running", ready=True, restart_count=0))
     env = store.get(env_id)
     assert env is not None and env.pod is not None
@@ -194,7 +201,7 @@ def test_crashloop_pod_surfaces_reason_despite_non_running_status(
 ) -> None:
     env_id = "e-crash"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
         LivePod(
@@ -211,38 +218,67 @@ def test_crashloop_pod_surfaces_reason_despite_non_running_status(
     assert env.pod.restart.reason == "CrashLoopBackOff"
 
 
-def test_setup_status_projected_when_present(
+# --- slice 044: projection from worker-status cache presence (TS-02) --------------------
+
+_SETUP_BLOB = {
+    "overall": "succeeded",
+    "steps": [
+        {
+            "name": "apt-install",
+            "command": "apt-get install -y build-essential",
+            "status": "succeeded",
+            "outputTail": "Setting up build-essential ... done",
+        }
+    ],
+}
+
+_SETUP_RUNNING_BLOB = {
+    "overall": "running",
+    "steps": [
+        {
+            "name": "apt-update",
+            "command": "apt-get update",
+            "status": "succeeded",
+            "outputTail": "Reading package lists... Done",
+        },
+        {
+            "name": "apt-install",
+            "command": "apt-get install -y build-essential",
+            "status": "running",
+        },
+    ],
+}
+
+
+def test_projection_uses_cache_entry_for_session_tunnel_setup(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
+    # TS-02-01 (CT-02): a running env with a worker-status cache entry projects session
+    # (running), tunnel (active + the https redirect link), and the setup blob — all from the
+    # in-memory cache, with no network/disk read for worker detail.
     env_id = "e-setup-ok"
-    write_env(
-        metadata_store,
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(
+        wsc,
         env_id,
-        "pvginkel/DA",
-        manifest=SAMPLE_MANIFEST,
-        worker_status={
-            "sessionState": "running",
-            "setup": {
-                "overall": "running",
-                "steps": [
-                    {
-                        "name": "apt-update",
-                        "command": "apt-get update",
-                        "status": "succeeded",
-                        "outputTail": "Reading package lists... Done",
-                    },
-                    {
-                        "name": "apt-install",
-                        "command": "apt-get install -y build-essential",
-                        "status": "running",
-                    },
-                ],
-            },
-        },
+        session_state="running",
+        tunnel_state="active",
+        tunnel_url="vscode://vscode-remote/tunnel+abc/work",
+        setup=_SETUP_RUNNING_BLOB,
     )
-    store, _ = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(phase="Running", ready=True, node_name="srvk8s4", restart_count=0),
+    )
     env = store.get(env_id)
     assert env is not None
+    assert env.capabilities.claude_code.session_state == "running"
+    assert env.capabilities.code_tunnel.state == "active"
+    assert (
+        env.capabilities.code_tunnel.url
+        == f"https://kubecoder.home/environments/{env_id}/tunnel/open"
+    )
     assert isinstance(env.setup, SetupStatus)
     assert env.setup.overall == SetupStepStatus.running
     assert [s.name for s in env.setup.steps] == ["apt-update", "apt-install"]
@@ -252,30 +288,29 @@ def test_setup_status_projected_when_present(
     assert env.setup.steps[1].output_tail == ""  # default when producer omits it
 
 
-def test_setup_status_failed_carries_command_and_output_tail(
+def test_setup_failed_carries_command_and_output_tail(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
+    # A failed setup blob projects through the cache; an advisory failure never flips the env to
+    # error — a ready pod stays running (BND-01).
     env_id = "e-setup-failed"
-    write_env(
-        metadata_store,
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(
+        wsc,
         env_id,
-        "pvginkel/DA",
-        manifest=SAMPLE_MANIFEST,
-        worker_status={
-            "setup": {
-                "overall": "failed",
-                "steps": [
-                    {
-                        "name": "pip-install",
-                        "command": "pip install -r requirements.txt",
-                        "status": "failed",
-                        "outputTail": "ERROR: Could not find a version that satisfies foo",
-                    },
-                ],
-            },
+        setup={
+            "overall": "failed",
+            "steps": [
+                {
+                    "name": "pip-install",
+                    "command": "pip install -r requirements.txt",
+                    "status": "failed",
+                    "outputTail": "ERROR: Could not find a version that satisfies foo",
+                },
+            ],
         },
     )
-    store, cache = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
         LivePod(phase="Running", ready=True, node_name="srvk8s4", restart_count=0),
@@ -284,7 +319,6 @@ def test_setup_status_failed_carries_command_and_output_tail(
     assert env is not None
     assert env.setup is not None
     assert env.setup.overall == SetupStepStatus.failed
-    # BND-01: an advisory setup failure does not flip the env to error — a ready pod stays running.
     assert env.status == EnvStatus.running
     failed = env.setup.steps[0]
     assert failed.status == SetupStepStatus.failed
@@ -292,62 +326,90 @@ def test_setup_status_failed_carries_command_and_output_tail(
     assert failed.output_tail == "ERROR: Could not find a version that satisfies foo"
 
 
-def test_setup_absent_projects_none(
+def test_setup_absent_from_entry_projects_none(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
+    # A cache entry whose WorkerStatus carries no setup blob → setup projects None.
     env_id = "e-setup-absent"
-    write_env(
-        metadata_store,
-        env_id,
-        "pvginkel/DA",
-        manifest=SAMPLE_MANIFEST,
-        worker_status={"sessionState": "running"},  # no setup key
-    )
-    store, _ = _store(config, settings, metadata_store)
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, _cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, session_state="running")
     env = store.get(env_id)
     assert env is not None
     assert env.setup is None
 
 
-def test_setup_malformed_degrades_to_none(
+def test_projection_absent_cache_entry_yields_no_worker_detail(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    env_id = "e-setup-bad"
-    write_env(
-        metadata_store,
-        env_id,
-        "pvginkel/DA",
-        manifest=SAMPLE_MANIFEST,
-        worker_status={
-            "sessionState": "running",
-            # not a dict + an unknown key + a non-list steps would all fail validation;
-            # use a non-dict scalar to exercise the most degenerate case.
-            "setup": "totally-not-a-setup-status",
-        },
-    )
-    store, _ = _store(config, settings, metadata_store)
-    env = store.get(env_id)  # must not raise
+    # TS-02-02 (CT-05): a stopped env with NO worker-status cache entry projects no worker
+    # detail at all — session None, tunnel state the 'inactive' default, tunnel url None, setup
+    # None. The stray "Setup succeeded" on a stopped env is now structurally impossible.
+    env_id = "e-no-entry"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    env = store.get(env_id)
     assert env is not None
+    assert env.status == EnvStatus.stopped
+    assert env.capabilities.claude_code.session_state is None
+    assert env.capabilities.code_tunnel.state == "inactive"
+    assert env.capabilities.code_tunnel.url is None
     assert env.setup is None
 
 
-def test_setup_malformed_dict_degrades_to_none(
+def test_setup_not_suppressed_by_status_when_entry_present(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    env_id = "e-setup-bad-dict"
+    # TS-02-06 (CT-06): an env whose derived status is stopping (op=stop with the pod still
+    # present) but which STILL holds a cache entry projects the setup from the entry — there is
+    # no _SETUP_SUPPRESSED_STATUSES gate any more. Absence is presence-driven only.
+    env_id = "e-stopping-entry"
     write_env(
-        metadata_store,
-        env_id,
-        "pvginkel/DA",
-        manifest=SAMPLE_MANIFEST,
-        worker_status={
-            "setup": {"overall": "running", "steps": "not-a-list", "bogus": 1},
-        },
+        metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST
     )
-    store, _ = _store(config, settings, metadata_store)
-    env = store.get(env_id)  # must not raise
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, setup=_SETUP_BLOB)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    env = store.get(env_id)
     assert env is not None
-    assert env.setup is None
+    assert env.status == EnvStatus.stopping
+    assert env.setup is not None  # presence-derived: the live entry projects, status ignored
+    assert env.setup.overall == SetupStepStatus.succeeded
+
+
+def test_updated_at_is_max_created_and_started_no_worker_term(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-04 (CT-01): updated_at == max(created_at, pod.started_at); the worker has no
+    # updatedAt term any more, so a cache entry never influences updated_at.
+    env_id = "e-updated"
+    created = datetime(2026, 6, 18, 9, 0, tzinfo=UTC)
+    started = created + timedelta(hours=1)
+    write_env(
+        metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST, created_at=created
+    )
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, env_id, session_state="running")
+    cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", started_at=started)
+    )
+    env = store.get(env_id)
+    assert env is not None
+    assert env.updated_at == started  # the later of created_at / started_at, no worker term
+
+
+def test_no_disk_worker_status_read_path_remains() -> None:
+    # TS-02-05 (CT-01): the off-disk read path is fully deleted — no constant, dataclass, or
+    # loader symbols survive on the store module.
+    for symbol in (
+        "WORKER_STATUS_RELPATH",
+        "WorkerStatusSnapshot",
+        "_parse_dt",
+        "_SETUP_SUPPRESSED_STATUSES",
+    ):
+        assert not hasattr(store_module, symbol), f"{symbol} survived the slice-044 cleanup"
+    assert not hasattr(EnvironmentStore, "_load_worker_status")
+    assert not hasattr(EnvironmentStore, "_load_setup")
 
 
 # --- slice 012: URL derivation across the new PortType set (TS-04) ----------------------
@@ -370,7 +432,7 @@ def test_application_port_url_matrix(
         "services": [],
     }
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
 
     env = store.get(env_id)
@@ -423,7 +485,7 @@ def test_service_exposed_port_url_matrix(
         "ports": [],
     }
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
-    store, cache = _store(cfg, settings, metadata_store)
+    store, cache, _wsc = _store(cfg, settings, metadata_store)
     cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
 
     env = store.get(env_id)
@@ -458,7 +520,7 @@ def test_offloaded_http_port_url_is_https_edge_host(
         "services": [],
     }
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
 
     env = store.get(env_id)
@@ -479,7 +541,7 @@ def test_offloaded_url_matches_front_service_server_name(
         "services": [],
     }
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=manifest)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
 
     env = store.get(env_id)
@@ -502,7 +564,7 @@ def test_catalog_exposed_port_url_unchanged_by_offload_param(
     # never offloadable), so its URL stays http://<dns>:<port>.
     env_id = "e-catalog"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_service(env_id, LiveService(dns_name=f"{env_id}.home"))
 
     env = store.get(env_id)
@@ -519,17 +581,15 @@ def test_code_tunnel_url_is_https_link_when_worker_has_raw_url(
     # TS-03-01: an active worker tunnel (raw vscode:// url) projects the https redirect link, NOT
     # the raw vscode:// value (CT-04 snapshot half + CT-05 projection half — no loop).
     env_id = "e-tunnel-active"
-    write_env(
-        metadata_store,
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(
+        wsc,
         env_id,
-        "pvginkel/DA",
-        manifest=SAMPLE_MANIFEST,
-        worker_status={
-            "sessionState": "running",
-            "tunnel": {"state": "active", "url": "vscode://vscode-remote/tunnel+abc/work"},
-        },
+        session_state="running",
+        tunnel_state="active",
+        tunnel_url="vscode://vscode-remote/tunnel+abc/work",
     )
-    store, cache = _store(config, settings, metadata_store)
     cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
     env = store.get(env_id)
     assert env is not None
@@ -541,136 +601,39 @@ def test_code_tunnel_url_is_https_link_when_worker_has_raw_url(
     assert not env.capabilities.code_tunnel.url.startswith("vscode://")
 
 
-def test_code_tunnel_url_is_null_when_worker_has_no_url(
+def test_tunnel_url_present_only_when_cache_entry_has_raw_url(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-03-02: no raw tunnel url (and no worker-status file at all) → url stays null; no link is
-    # minted without a raw presence signal (CT-04 null half).
+    # TS-02-03: url is None when the cache entry's raw code_tunnel.url is absent; it is the https
+    # redirect link (not the raw vscode://) when the entry carries one; and an env with NO cache
+    # entry at all also projects url None.
     inactive_id = "e-tunnel-inactive"
-    write_env(
-        metadata_store,
-        inactive_id,
-        "pvginkel/DA",
-        manifest=SAMPLE_MANIFEST,
-        worker_status={"sessionState": "running", "tunnel": {"state": "inactive"}},
-    )
-    no_status_id = "e-tunnel-no-status"
-    write_env(metadata_store, no_status_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    write_env(metadata_store, inactive_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    active_id = "e-tunnel-active2"
+    write_env(metadata_store, active_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    no_entry_id = "e-tunnel-no-entry"
+    write_env(metadata_store, no_entry_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
 
-    store, _ = _store(config, settings, metadata_store)
+    store, _cache, wsc = _store(config, settings, metadata_store)
+    seed_worker_status(wsc, inactive_id, session_state="running", tunnel_state="inactive")
+    seed_worker_status(
+        wsc,
+        active_id,
+        session_state="running",
+        tunnel_state="active",
+        tunnel_url="vscode://vscode-remote/tunnel+abc/work",
+    )
+
     inactive = store.get(inactive_id)
-    no_status = store.get(no_status_id)
+    active = store.get(active_id)
+    no_entry = store.get(no_entry_id)
     assert inactive is not None and inactive.capabilities.code_tunnel.url is None
-    assert no_status is not None and no_status.capabilities.code_tunnel.url is None
-
-
-# --- slice 031: setup suppression on restart statuses (Concern B, TS-03) ----------------
-
-_SETUP_BLOB = {
-    "overall": "succeeded",
-    "steps": [
-        {
-            "name": "apt-install",
-            "command": "apt-get install -y build-essential",
-            "status": "succeeded",
-            "outputTail": "Setting up build-essential ... done",
-        }
-    ],
-}
-
-_SETUP_RUNNING_BLOB = {
-    "overall": "running",
-    "steps": [
-        {
-            "name": "uv-sync",
-            "command": "uv sync",
-            "status": "running",
-        }
-    ],
-}
-
-
-def test_setup_suppressed_while_stopping(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-03-01: op=stop with the pod still present → stopping, persisted setup blob suppressed.
-    env_id = "e-stopping"
-    write_env(
-        metadata_store,
-        env_id,
-        "pvginkel/DA",
-        op=EnvOp.stop,
-        manifest=SAMPLE_MANIFEST,
-        worker_status={"setup": _SETUP_BLOB},
+    assert active is not None
+    assert (
+        active.capabilities.code_tunnel.url
+        == f"https://kubecoder.home/environments/{active_id}/tunnel/open"
     )
-    store, cache = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
-    env = store.get(env_id)
-    assert env is not None
-    assert env.status == EnvStatus.stopping
-    assert env.setup is None
-
-
-def test_setup_suppressed_while_stopped(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-03-02: op=stop with the pod gone → stopped, persisted setup blob suppressed.
-    env_id = "e-stopped-setup"
-    write_env(
-        metadata_store,
-        env_id,
-        "pvginkel/DA",
-        op=EnvOp.stop,
-        manifest=SAMPLE_MANIFEST,
-        worker_status={"setup": _SETUP_BLOB},
-    )
-    store, _ = _store(config, settings, metadata_store)
-    env = store.get(env_id)
-    assert env is not None
-    assert env.status == EnvStatus.stopped
-    assert env.setup is None
-
-
-def test_setup_suppressed_while_starting(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-03-03: op=start with the pod gone → starting, mid-flight setup blob suppressed.
-    env_id = "e-starting-setup"
-    write_env(
-        metadata_store,
-        env_id,
-        "pvginkel/DA",
-        op=EnvOp.start,
-        manifest=SAMPLE_MANIFEST,
-        worker_status={"setup": _SETUP_RUNNING_BLOB},
-    )
-    store, _ = _store(config, settings, metadata_store)
-    env = store.get(env_id)
-    assert env is not None
-    assert env.status == EnvStatus.starting
-    assert env.setup is None
-
-
-def test_setup_kept_while_running(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-03-04: op=create with a Ready pod → running; the suppression is scoped to the restart
-    # statuses, so a running env keeps its setup line.
-    env_id = "e-running-setup"
-    write_env(
-        metadata_store,
-        env_id,
-        "pvginkel/DA",
-        manifest=SAMPLE_MANIFEST,
-        worker_status={"setup": _SETUP_BLOB},
-    )
-    store, cache = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
-    env = store.get(env_id)
-    assert env is not None
-    assert env.status == EnvStatus.running
-    assert env.setup is not None
-    assert env.setup.overall == SetupStepStatus.succeeded
+    assert no_entry is not None and no_entry.capabilities.code_tunnel.url is None
 
 
 # --- slice 031: curated status_reason projection (Concern C, TS-05/TS-06) ---------------
@@ -689,7 +652,7 @@ def test_curated_status_reason_downloading(
     # not the bare "Pulling" token); the derived status stays the existing pending one.
     env_id = "e-pull"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(env_id, _pulling_pod())
     env = store.get(env_id)
     assert env is not None
@@ -704,7 +667,7 @@ def test_curated_status_reason_pull_failed(
     for token in ("ImagePullBackOff", "ErrImagePull"):
         env_id = f"e-pullfail-{token.lower()}"
         write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-        store, cache = _store(config, settings, metadata_store)
+        store, cache, _wsc = _store(config, settings, metadata_store)
         cache.set_pod(
             env_id,
             LivePod(
@@ -736,7 +699,7 @@ def test_curated_status_reason_starting_pod(
     for index, pod in enumerate(pods):
         env_id = f"e-starting-{index}"
         write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-        store, cache = _store(config, settings, metadata_store)
+        store, cache, _wsc = _store(config, settings, metadata_store)
         cache.set_pod(env_id, pod)
         env = store.get(env_id)
         assert env is not None
@@ -750,7 +713,7 @@ def test_curated_status_reason_none_for_ready_env(
     # TS-05-04: a ready/running env (no recorded error) carries no live-pod rider.
     env_id = "e-ready-norider"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
     env = store.get(env_id)
     assert env is not None
@@ -765,7 +728,7 @@ def test_curated_status_reason_none_for_failed_pod(
     # gets NO "Starting pod" rider — the gate is the derived pending status, not pod.ready.
     env_id = "e-failed-norider"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
         LivePod(phase="Failed", ready=False, waiting_reason="ContainerCreating"),
@@ -790,7 +753,7 @@ def test_curated_status_reason_recorded_error_wins(
             type="internal", title="boom", detail="bring-up exploded", time=datetime.now(UTC)
         ),
     )
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(env_id, _pulling_pod())
     env = store.get(env_id)
     assert env is not None
@@ -805,7 +768,7 @@ def test_curated_status_reason_init_container_pull(
     # projects "Downloading <image>".
     env_id = "e-init-pull"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod(
         env_id,
         LivePod(
@@ -830,7 +793,7 @@ def test_pull_waiting_pod_still_derives_pending_status(
     write_env(
         metadata_store, "e-pull-start", "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST
     )
-    store, cache = _store(config, settings, metadata_store)
+    store, cache, _wsc = _store(config, settings, metadata_store)
     cache.set_pod("e-pull-create", _pulling_pod())
     cache.set_pod("e-pull-start", _pulling_pod())
     create_env = store.get("e-pull-create")

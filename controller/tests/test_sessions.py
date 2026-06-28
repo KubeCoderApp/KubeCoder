@@ -18,7 +18,7 @@ from kubecoder_contracts import (
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
-from kubecoder_controller.live import LiveCache, LivePod
+from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.sessions import SessionService
 from kubecoder_controller.store import EnvironmentStore
@@ -106,7 +106,7 @@ def _service(
         core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(
             data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
         )
-    store = EnvironmentStore(config, settings, meta, cache)
+    store = EnvironmentStore(config, settings, meta, cache, WorkerStatusCache())
     return SessionService(store, cache, K8sClient("kubecoder-prd", core, None), worker)
 
 

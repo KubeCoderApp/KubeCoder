@@ -31,7 +31,7 @@ There is **no** type-checker step (no mypy/pyright in the pipeline) and **no** r
   Pydantic models for raw k8s specs — profile/service container specs are deliberately kept as
   `dict[str, Any]` (`config.py`).
 - Use `@dataclass(frozen=True)` for small internal value objects (`live.py`'s snapshots,
-  `podcomposer.ComposedEnv`, `store.WorkerStatusSnapshot`). Wire/config models are Pydantic
+  `podcomposer.ComposedEnv`). Wire/config models are Pydantic
   (`kubecoder_contracts.CamelModel` for the wire; `config.ConfigModel` for the config file).
 
 ## Error handling

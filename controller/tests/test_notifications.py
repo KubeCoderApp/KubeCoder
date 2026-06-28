@@ -23,8 +23,15 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
-from kubecoder_contracts import ProblemType
+from kubecoder_contracts import (
+    ClaudeCodeStatus,
+    ProblemType,
+    TunnelState,
+    TunnelStatus,
+    WorkerStatus,
+)
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
@@ -34,8 +41,18 @@ from kubecoder_controller.notifications import (
     NotificationSubscriber,
     NotificationSubscriptionManager,
 )
+from kubecoder_controller.worker_client import WorkerUnreachable
 
 from .conftest import FakeCoreV1, make_context, write_env
+
+
+def _worker_status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
+    return WorkerStatus(
+        env_id=env_id,
+        phase="ready",
+        claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
+        code_tunnel=TunnelStatus(state=TunnelState.inactive),
+    )
 
 # --- fakes -----------------------------------------------------------------------------
 
@@ -124,6 +141,44 @@ class RecordingReconcile:
         self.calls.append(env_id)
 
 
+class RecordingRefresh:
+    """An injectable async ``refresh`` sink: records every env-id it was asked to refresh (the
+    subscriber calls it on connect + on each env-changed poke)."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def __call__(self, env_id: str) -> None:
+        self.calls.append(env_id)
+
+
+class RecordingEvict:
+    """An injectable sync ``evict`` sink: records every env-id whose cache entry was dropped on
+    a stream-down (chokepoint B)."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __call__(self, env_id: str) -> None:
+        self.calls.append(env_id)
+
+
+class FakeWorkerClient:
+    """A worker-client double for the manager's refresh sink: returns a scripted WorkerStatus or
+    raises a scripted exception from ``get_status``. Records each (pod_ip, token) pull."""
+
+    def __init__(self, *, status: Any = None, raises: BaseException | None = None) -> None:
+        self._status = status
+        self._raises = raises
+        self.calls: list[tuple[str, str]] = []
+
+    async def get_status(self, pod_ip: str, token: str) -> Any:
+        self.calls.append((pod_ip, token))
+        if self._raises is not None:
+            raise self._raises
+        return self._status
+
+
 async def _instant_sleep(_delay: float) -> None:
     return None
 
@@ -136,25 +191,30 @@ def _subscriber(
     stream: FakeStream,
     emit: RecordingEmit | None = None,
     clear: RecordingClear | None = None,
-    reconcile: RecordingReconcile | None = None,
+    refresh: RecordingRefresh | None = None,
+    evict: RecordingEvict | None = None,
     *,
     backoff: Backoff | None = None,
     sleep: Any = _instant_sleep,
-) -> tuple[NotificationSubscriber, RecordingEmit, RecordingClear, RecordingReconcile]:
+) -> tuple[
+    NotificationSubscriber, RecordingEmit, RecordingClear, RecordingRefresh, RecordingEvict
+]:
     emit = emit or RecordingEmit()
     clear = clear or RecordingClear()
-    reconcile = reconcile or RecordingReconcile()
+    refresh = refresh or RecordingRefresh()
+    evict = evict or RecordingEvict()
     sub = NotificationSubscriber(
         "e-1",
         open_stream=stream,
         resolve=lambda _env_id: ("10.0.0.1", "tok"),
         emit=emit,
         clear=clear,
-        reconcile=reconcile,
+        refresh=refresh,
+        evict=evict,
         sleep=sleep,
         backoff=backoff,
     )
-    return sub, emit, clear, reconcile
+    return sub, emit, clear, refresh, evict
 
 
 async def _wait_for(predicate: Callable[[], bool], *, timeout: float = 5.0) -> None:
@@ -177,7 +237,7 @@ def test_notification_forward_emits_exactly_once_verbatim() -> None:
         stream = FakeStream(
             [[_frame('{"envId":"e-1","kind":"notification","message":"build green"}'), ""]]
         )
-        sub, emit, clear, _reconcile = _subscriber(stream)
+        sub, emit, clear, _refresh, _evict = _subscriber(stream)
         # consume the single frame, then let the next dial hang on instant-sleep loop: cancel.
         task = asyncio.create_task(sub.run())
         await asyncio.sleep(0)
@@ -199,7 +259,7 @@ def test_clear_forward_drives_exactly_one_clear_for_session() -> None:
         stream = FakeStream(
             [[_frame('{"envId":"e-1","kind":"clear","sessionName":"claude"}'), ""]]
         )
-        sub, emit, clear, _reconcile = _subscriber(stream)
+        sub, emit, clear, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(clear.calls))
         task.cancel()
@@ -231,7 +291,7 @@ def test_clear_failure_is_logged_and_dropped_without_crash() -> None:
         clear = RecordingClear(
             exc=ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
         )
-        sub, _emit, _clear, _reconcile = _subscriber(stream, emit=emit, clear=clear)
+        sub, _emit, _clear, _refresh, _evict = _subscriber(stream, emit=emit, clear=clear)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(emit.calls))
         task.cancel()
@@ -261,7 +321,7 @@ def test_keepalive_and_invalid_frame_are_skipped_without_dropping_stream() -> No
                 ]
             ]
         )
-        sub, emit, _clear, _reconcile = _subscriber(stream)
+        sub, emit, _clear, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(emit.calls))
         task.cancel()
@@ -287,7 +347,7 @@ def test_none_fields_warn_and_produce_no_action() -> None:
                 ]
             ]
         )
-        sub, emit, clear, _reconcile = _subscriber(stream)
+        sub, emit, clear, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         # both no-op frames are processed once the subscriber drains the first dial and re-dials.
         await _wait_for(lambda: len(stream.opened) >= 2)
@@ -305,20 +365,22 @@ def test_none_fields_warn_and_produce_no_action() -> None:
 # --- TS-01: env-changed dispatch (CT-07) -----------------------------------------------
 
 
-def test_env_changed_forward_reconciles_without_emit_or_clear() -> None:
+def test_env_changed_forward_refreshes_without_emit_or_clear() -> None:
     async def scenario() -> None:
         # A payload-less env-changed poke (no message / no sessionName — the normal shape) must
-        # drive exactly one reconcile and neither emit nor clear.
+        # drive a refresh (invalidate + re-pull + reconcile) and neither emit nor clear. The
+        # subscriber also refreshes once on connect (seed-on-connect), so two refresh calls land:
+        # the connect seed, then the poke.
         stream = FakeStream([[_frame('{"envId":"e-1","kind":"env-changed"}'), ""]])
-        sub, emit, clear, reconcile = _subscriber(stream)
+        sub, emit, clear, refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        await _wait_for(lambda: bool(reconcile.calls))
+        await _wait_for(lambda: len(refresh.calls) >= 2)
         task.cancel()
         try:
             await task
         except asyncio.CancelledError:
             pass
-        assert reconcile.calls == ["e-1"]
+        assert refresh.calls == ["e-1", "e-1"]  # connect seed, then the poke
         assert emit.calls == []
         assert clear.calls == []
 
@@ -330,16 +392,16 @@ def test_env_changed_forward_logs_no_validation_warning(
 ) -> None:
     async def scenario() -> None:
         stream = FakeStream([[_frame('{"envId":"e-1","kind":"env-changed"}'), ""]])
-        sub, _emit, _clear, reconcile = _subscriber(stream)
+        sub, _emit, _clear, refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
-        await _wait_for(lambda: bool(reconcile.calls))
+        await _wait_for(lambda: len(refresh.calls) >= 2)
         task.cancel()
         try:
             await task
         except asyncio.CancelledError:
             pass
         # The payload-less poke is normal: no missing-field / validation warning is logged.
-        assert reconcile.calls == ["e-1"]
+        assert refresh.calls == ["e-1", "e-1"]  # connect seed, then the poke
         assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
     with caplog.at_level(logging.WARNING):
@@ -349,7 +411,8 @@ def test_env_changed_forward_logs_no_validation_warning(
 def test_interleaved_kinds_each_fire_only_their_own_sink() -> None:
     async def scenario() -> None:
         # A notification, a clear and an env-changed frame on one stream: each sink fires for
-        # exactly its own kind, no cross-talk.
+        # exactly its own kind, no cross-talk. refresh fires on connect (seed) AND on the
+        # env-changed poke → two refresh calls; emit/clear fire once each for their own kind.
         stream = FakeStream(
             [
                 [
@@ -362,10 +425,10 @@ def test_interleaved_kinds_each_fire_only_their_own_sink() -> None:
                 ]
             ]
         )
-        sub, emit, clear, reconcile = _subscriber(stream)
+        sub, emit, clear, refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(
-            lambda: bool(emit.calls) and bool(clear.calls) and bool(reconcile.calls)
+            lambda: bool(emit.calls) and bool(clear.calls) and len(refresh.calls) >= 2
         )
         task.cancel()
         try:
@@ -374,7 +437,7 @@ def test_interleaved_kinds_each_fire_only_their_own_sink() -> None:
             pass
         assert emit.calls == [("e-1", "hi")]
         assert clear.calls == [("e-1", "claude")]
-        assert reconcile.calls == ["e-1"]
+        assert refresh.calls == ["e-1", "e-1"]  # connect seed, then the poke
 
     asyncio.run(scenario())
 
@@ -391,7 +454,7 @@ def test_clean_drop_eof_reconnects_and_processes_next_frame() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"second"}'), ""],
             ]
         )
-        sub, emit, _clear, _reconcile = _subscriber(stream)
+        sub, emit, _clear, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: len(emit.calls) >= 2)
         task.cancel()
@@ -416,7 +479,7 @@ def test_stalled_half_open_read_timeout_reconnects() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"recovered"}'), ""],
             ]
         )
-        sub, emit, _clear, _reconcile = _subscriber(stream)
+        sub, emit, _clear, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: bool(emit.calls))
         task.cancel()
@@ -446,7 +509,7 @@ def test_backoff_is_bounded_and_resets_on_successful_connect() -> None:
                 [_frame('{"envId":"e-1","kind":"notification","message":"up"}'), ""],
             ]
         )
-        sub, emit, _clear, _reconcile = _subscriber(
+        sub, emit, _clear, _refresh, _evict = _subscriber(
             stream, backoff=Backoff(base=0.5, cap=2.0), sleep=record_sleep
         )
         task = asyncio.create_task(sub.run())
@@ -469,7 +532,7 @@ def test_cancellation_is_clean() -> None:
     async def scenario() -> None:
         # a stream that yields nothing and hangs in the backoff loop forever until cancelled.
         stream = FakeStream([httpx.ConnectError("refused")])
-        sub, _emit, _clear, _reconcile = _subscriber(stream)
+        sub, _emit, _clear, _refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await asyncio.sleep(0)
         task.cancel()
@@ -551,11 +614,15 @@ def test_startup_dials_every_already_running_env(
 def test_env_leaving_running_tears_down_its_task(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
+    # TS-04-01 (CT-05): an env that leaves running (pod gone via the watch) has its subscriber
+    # task dropped AND its worker-status cache entry popped (chokepoint A) — the single chokepoint
+    # that covers stop/kill/delete/reset-stop/crash-pod-gone.
     async def scenario() -> None:
         stream = FakeStream([httpx.ConnectError("hold")] * 10)
         ctx = make_context(config, settings, metadata_store, notifications_stream=stream)
         manager = ctx.notifications
         _seed_running(metadata_store, manager, "e-c")
+        ctx.worker_status_cache.set("e-c", _worker_status("e-c"))  # a live cache entry
         await manager.start()
         await _settle(manager)
         assert "e-c" in manager._tasks
@@ -565,6 +632,32 @@ def test_env_leaving_running_tears_down_its_task(
         manager.on_env_changed("e-c")
         await _settle(manager)
         assert "e-c" not in manager._tasks
+        assert ctx.worker_status_cache.get("e-c") is None  # evicted by _drop (chokepoint A)
+        await manager.stop()
+
+    asyncio.run(scenario())
+
+
+def test_drop_evicts_even_when_no_task_present(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-02 (CT-05): an env with a cache entry that never had an established subscriber task
+    # is still evicted when the watch reports it not-running — the pop in _drop is unconditional.
+    async def scenario() -> None:
+        stream = FakeStream([httpx.ConnectError("hold")] * 10)
+        ctx = make_context(config, settings, metadata_store, notifications_stream=stream)
+        manager = ctx.notifications
+        await manager.start()
+        await _settle(manager)
+        # A cache entry exists but no task and no running pod (the env is not running).
+        write_env(metadata_store, "e-notask", "pvginkel/e-notask", op=EnvOp.stop)
+        ctx.worker_status_cache.set("e-notask", _worker_status("e-notask"))
+        assert "e-notask" not in manager._tasks
+
+        manager.on_env_changed("e-notask")  # watch reports it (not running)
+        await _settle(manager)
+        assert "e-notask" not in manager._tasks
+        assert ctx.worker_status_cache.get("e-notask") is None  # evicted regardless of a task
         await manager.stop()
 
     asyncio.run(scenario())
@@ -740,5 +833,210 @@ def test_stop_join_timeout_is_logged_and_returns_within_bound(
         assert manager._tasks == {}
         # The stubborn task accepted the post-timeout cancel, so it is fully torn down.
         assert stubborn.cancelled()
+
+    asyncio.run(scenario())
+
+
+# --- TS-04: SSE stream-down eviction (chokepoint B) ------------------------------------
+
+
+def test_sse_stream_down_evicts_cache_entry() -> None:
+    # TS-04-03 (CT-05): when the SSE stream drops (clean EOF / ReadTimeout / HTTP error) the
+    # subscriber evicts the env's worker-status entry before its backoff sleep (chokepoint B),
+    # even though the pod may still exist; a successful reconnect re-seeds via the connect hook.
+    for drop in ([_EOF], [httpx.ReadTimeout("stalled")], [httpx.ConnectError("refused")]):
+        async def scenario(drop=drop) -> None:
+            # dial 1 establishes then drops per `drop`; dial 2 hangs so the test can observe the
+            # eviction recorded by dial 1's failure path.
+            stream = FakeStream([drop, httpx.ConnectError("hold")])
+            evict = RecordingEvict()
+            sub, _emit, _clear, _refresh, _evict = _subscriber(stream, evict=evict)
+            task = asyncio.create_task(sub.run())
+            await _wait_for(lambda: bool(evict.calls))
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            assert "e-1" in evict.calls  # the dropped stream evicted the entry
+
+        asyncio.run(scenario())
+
+
+# --- TS-03: the refresh sink (resolve → pull → set/pop → reconcile) ---------------------
+
+
+def _manager_for_refresh(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    worker_client: Any,
+) -> tuple[NotificationSubscriptionManager, RecordingReconcile]:
+    """A manager wired for direct `_refresh` testing: the real resolve/cache plumbing from
+    make_context, but with an injected worker_client double and a recording reconcile."""
+    ctx = make_context(config, settings, metadata_store)
+    manager = ctx.notifications
+    reconcile = RecordingReconcile()
+    manager._worker_client = worker_client
+    manager._reconcile = reconcile
+    return manager, reconcile
+
+
+def test_env_changed_poke_invalidates_pulls_and_reconciles(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-01 (CT-03): refresh resolves the target, pulls /status exactly once, sets the cache to
+    # the pulled status, and reconciles once for the env.
+    async def scenario() -> None:
+        status = _worker_status("e-r")
+        worker_client = FakeWorkerClient(status=status)
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-r")
+
+        await manager._refresh("e-r")
+
+        assert len(worker_client.calls) == 1  # exactly one /status pull
+        assert manager._worker_status_cache.get("e-r") is status  # cache set to the pulled status
+        assert reconcile.calls == ["e-r"]  # reconciled once
+
+    asyncio.run(scenario())
+
+
+def test_seed_on_connect_pulls_and_reconciles(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-02 (CT-04): the connect hook calls refresh, which pulls /status (seeding the cache)
+    # and reconciles — before any env-changed frame. Driven through a real subscriber whose
+    # stream establishes (one comment line, no frames) then hangs on the second dial.
+    async def scenario() -> None:
+        status = _worker_status("e-1")
+        worker_client = FakeWorkerClient(status=status)
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-1")
+
+        stream = FakeStream([[": keepalive"], httpx.ConnectError("hold")])
+        sub = NotificationSubscriber(
+            "e-1",
+            open_stream=stream,
+            resolve=manager._resolve,
+            emit=RecordingEmit(),
+            clear=RecordingClear(),
+            refresh=manager._refresh,
+            evict=manager._worker_status_cache.pop,
+            sleep=_instant_sleep,
+        )
+        task = asyncio.create_task(sub.run())
+        await _wait_for(lambda: bool(reconcile.calls))
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert worker_client.calls  # the connect seed pulled /status
+        assert manager._worker_status_cache.get("e-1") is status
+        assert reconcile.calls[0] == "e-1"  # reconciled on connect, before any frame
+
+    asyncio.run(scenario())
+
+
+def _worker_status_validation_error() -> ValidationError:
+    # A real pydantic ValidationError: a well-formed-but-wrong-shape /status body (an empty
+    # object is missing every required WorkerStatus field) fails model_validate. Distinct from a
+    # non-JSON body (json.JSONDecodeError); both subclass ValueError, both in the refresh catch set.
+    try:
+        WorkerStatus.model_validate({})
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("expected WorkerStatus.model_validate({}) to raise")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        WorkerUnreachable("connect refused"),  # transport
+        httpx.ConnectError("refused"),  # httpx transport
+        # a non-JSON 2xx body → json.JSONDecodeError, which subclasses ValueError
+        ValueError("Expecting value: line 1 column 1 (char 0)"),
+        # a well-formed-but-wrong-shape 2xx body → a real pydantic ValidationError
+        _worker_status_validation_error(),
+    ],
+)
+def test_pull_failure_evicts_for_transport_and_malformed_body(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    failure: BaseException,
+) -> None:
+    # TS-03-03 (CT-03): a failed /status pull — transport (WorkerUnreachable/httpx), a non-JSON
+    # 2xx body (json.JSONDecodeError ⊂ ValueError from resp.json()), AND a well-formed-but-wrong-
+    # shape body (a real pydantic ValidationError from model_validate) — pops the seeded entry (no
+    # stale data survives), raises nothing, and the subscriber keeps running (the next frame is
+    # still processed). Each member of the refresh catch set (WorkerUnreachable, httpx.HTTPError,
+    # ValidationError, ValueError) is exercised here, not just transport.
+    async def scenario() -> None:
+        worker_client = FakeWorkerClient(raises=failure)
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        _seed_running(metadata_store, manager, "e-1")
+        manager._worker_status_cache.set("e-1", _worker_status("e-1"))  # a stale prior entry
+
+        await manager._refresh("e-1")  # must not raise
+
+        assert worker_client.calls  # a pull was attempted
+        assert manager._worker_status_cache.get("e-1") is None  # evicted — no stale data survives
+        assert reconcile.calls == []  # a failed pull does not reconcile
+
+        # The subscriber keeps running: a fresh frame after the failure is still processed.
+        stream = FakeStream(
+            [[_frame('{"envId":"e-1","kind":"notification","message":"after"}'), ""]]
+        )
+        emit = RecordingEmit()
+        sub = NotificationSubscriber(
+            "e-1",
+            open_stream=stream,
+            resolve=lambda _e: ("10.0.0.1", "tok"),
+            emit=emit,
+            clear=RecordingClear(),
+            refresh=manager._refresh,  # the same failing refresh on connect
+            evict=manager._worker_status_cache.pop,
+            sleep=_instant_sleep,
+        )
+        task = asyncio.create_task(sub.run())
+        await _wait_for(lambda: bool(emit.calls))
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert emit.calls == [("e-1", "after")]  # subscriber survived the failed pull
+
+    asyncio.run(scenario())
+
+
+def test_resolve_none_evicts_without_pull(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-03-04 (CT-03): when resolve returns None (pod IP / token not yet available) refresh pops
+    # the entry, attempts no /status pull, and does not raise.
+    async def scenario() -> None:
+        worker_client = FakeWorkerClient(status=_worker_status("e-1"))
+        manager, reconcile = _manager_for_refresh(
+            config, settings, metadata_store, worker_client=worker_client
+        )
+        # No running pod / Secret seeded → _resolve returns None.
+        write_env(metadata_store, "e-1", "pvginkel/e-1", op=EnvOp.create)
+        manager._worker_status_cache.set("e-1", _worker_status("e-1"))  # a stale entry to evict
+
+        await manager._refresh("e-1")  # must not raise
+
+        assert worker_client.calls == []  # no pull attempted
+        assert manager._worker_status_cache.get("e-1") is None  # evicted
+        assert reconcile.calls == []
 
     asyncio.run(scenario())

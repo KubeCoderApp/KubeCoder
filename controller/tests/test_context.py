@@ -14,7 +14,7 @@ from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.watch import STALENESS_DEADLINE_SECONDS
 
-from .conftest import FakeCoreV1, make_context
+from .conftest import FakeCoreV1, FakeRbacV1, make_context
 
 
 class _Clock:
@@ -81,3 +81,20 @@ def test_readiness_not_ready_when_watch_stale(
         assert checks["watchAlive"] is False
     finally:
         context.watch.stop()
+
+
+def test_worker_status_cache_is_single_shared_instance(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-01 (CT-02, slice 044): one WorkerStatusCache is constructed and injected into BOTH the
+    # store (the projection reader) and the notification manager (the SSE /status-pull writer), so
+    # what the projection reads is exactly what the refresh path writes — driven through the REAL
+    # build_context composition root, not make_context.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1())
+    context = build_context(settings, config, k8s)
+    shared = context.worker_status_cache
+    assert context.store._worker_status_cache is shared
+    assert context.notifications._worker_status_cache is shared

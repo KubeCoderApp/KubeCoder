@@ -2,12 +2,19 @@
 running env's worker ``GET /notifications`` stream (slice 004).
 
 The controller dials in as the SSE *client* (D002 holds — no worker→controller call is
-introduced) and acts on the two forwards the worker pushes:
+introduced) and acts on the forwards the worker pushes:
 
 - a ``notification`` forward → re-emit the message verbatim as the surface-② ``agent.notification``
   event through the existing :class:`~kubecoder_controller.events.EventReconciler` chokepoint;
 - a ``clear`` forward → drive slice-003's surface-③ Clear (``SessionService.clear``) for the
-  forward's ``sessionName``.
+  forward's ``sessionName``;
+- an ``env-changed`` poke → invalidate + re-pull the worker's ``GET /status`` into the in-memory
+  :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044).
+  The poke is payload-less and is never the data source — the data is the ``/status`` pull. The
+  same pull seeds the cache on subscriber connect; the entry is evicted on every exit from
+  running-and-reachable (a failed pull, a dropped stream, or the env leaving running). Pulling
+  ``/status`` (controller → worker) is still consistent with D002, which only forbids a
+  *worker → controller* surface.
 
 Two collaborators:
 
@@ -46,9 +53,9 @@ from kubecoder_contracts import (
 from . import naming
 from .errors import ProblemException
 from .k8s import K8sClient
-from .live import LiveCache
+from .live import LiveCache, WorkerStatusCache
 from .store import EnvironmentStore
-from .worker_client import CONTROL_PORT
+from .worker_client import CONTROL_PORT, WorkerClient, WorkerUnreachable
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +80,14 @@ ClearSink = Callable[[str, str], Awaitable[object]]
 # disk-reading EventReconciler.reconcile (run off-thread). Named distinctly from the manager's
 # watch-driven on_env_changed/_reconcile_env task-lifecycle plumbing (slice 031, D097).
 ReconcileSink = Callable[[str], None]
+# A ``refresh`` invalidates + re-pulls the env's worker ``GET /status`` into the worker-status
+# cache, then reconciles — run by the subscriber on connect + on each env-changed poke (slice
+# 044). Async: the pull runs on the loop; resolve + reconcile hop off-thread inside it. A failed
+# pull / unresolvable env evicts the entry (no stale data survives), never raising.
+RefreshSink = Callable[[str], Awaitable[None]]
+# An ``evict`` synchronously drops the env's worker-status cache entry — called on the
+# subscriber's stream-down path (chokepoint B) so a dropped SSE stream never leaves stale detail.
+EvictSink = Callable[[str], None]
 
 
 class Backoff:
@@ -106,7 +121,8 @@ class NotificationSubscriber:
         resolve: Callable[[str], ResolveResult | None],
         emit: EmitSink,
         clear: ClearSink,
-        reconcile: ReconcileSink,
+        refresh: RefreshSink,
+        evict: EvictSink,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         backoff: Backoff | None = None,
     ) -> None:
@@ -115,7 +131,10 @@ class NotificationSubscriber:
         self._resolve = resolve
         self._emit = emit
         self._clear = clear
-        self._reconcile = reconcile
+        # ``refresh``: invalidate + re-pull /status into the cache, then reconcile (on connect +
+        # on each env-changed poke). ``evict``: drop the cache entry on a stream-down (slice 044).
+        self._refresh = refresh
+        self._evict = evict
         self._sleep = sleep
         self._backoff = backoff or Backoff()
 
@@ -162,6 +181,13 @@ class NotificationSubscriber:
             )
         except Exception:  # noqa: BLE001 — never let a subscriber task die while the env runs
             logger.exception("notification subscriber env=%s raised; reconnecting", self._env_id)
+        # Chokepoint B (slice 044): the stream is down (clean EOF or any of the caught failures
+        # above) — the cached worker status is now stale and must not be projected as fresh. Evict
+        # before the backoff sleep; a successful reconnect re-seeds via the connect hook. (The
+        # ``target is None`` early-return above does NOT reach here — there is nothing to evict for
+        # an env that never established a stream; the refresh sink owns resolve-None eviction.)
+        logger.debug("cleared worker status env=%s (stream down)", self._env_id)
+        self._evict(self._env_id)
         await self._sleep(self._backoff.next())
 
     async def _consume(self, pod_ip: str, token: str) -> None:
@@ -169,6 +195,11 @@ class NotificationSubscriber:
         async with self._open_stream(pod_ip, token) as lines:
             logger.info("notification subscription established env=%s", self._env_id)
             self._backoff.reset()
+            # Seed-on-connect (slice 044, CT-04): pull /status into the cache + reconcile right
+            # after the stream establishes, so a setup that finished before the subscriber
+            # attached still projects fresh detail. Same pull+reconcile path as the env-changed
+            # poke, so the change-gate dedups a spurious re-render when the baseline matches.
+            await self._refresh(self._env_id)
             buffer: list[str] = []
             async for line in lines:
                 if line == "":
@@ -206,9 +237,11 @@ class NotificationSubscriber:
             self._emit(forward.env_id, forward.message)
             return
         if forward.kind == NotificationKind.env_changed:
-            # A payload-less poke (no message/sessionName is the normal shape): re-derive +
-            # re-render the env detail. reconcile reads disk, so hop it off the loop thread.
-            await anyio.to_thread.run_sync(self._reconcile, forward.env_id)
+            # A payload-less poke (no message/sessionName is the normal shape): invalidate +
+            # re-pull /status into the cache, then reconcile + re-render (slice 044, CT-03). The
+            # poke is never the data source — the data is the /status pull. ``refresh`` itself
+            # hops resolve + reconcile off-thread.
+            await self._refresh(forward.env_id)
             return
         if forward.kind == NotificationKind.clear:
             if forward.session_name is None:
@@ -273,8 +306,10 @@ class NotificationSubscriptionManager:
         self,
         store: EnvironmentStore,
         cache: LiveCache,
+        worker_status_cache: WorkerStatusCache,
         k8s: K8sClient,
         client: httpx.AsyncClient,
+        worker_client: WorkerClient,
         emit: EmitSink,
         clear: ClearSink,
         reconcile: ReconcileSink,
@@ -283,7 +318,9 @@ class NotificationSubscriptionManager:
     ) -> None:
         self._store = store
         self._cache = cache
+        self._worker_status_cache = worker_status_cache
         self._k8s = k8s
+        self._worker_client = worker_client
         self._emit = emit
         self._clear = clear
         self._reconcile = reconcile
@@ -357,14 +394,46 @@ class NotificationSubscriptionManager:
             resolve=self._resolve,
             emit=self._emit,
             clear=self._clear,
-            reconcile=self._reconcile,
+            refresh=self._refresh,
+            evict=self._worker_status_cache.pop,
         )
         self._tasks[env_id] = asyncio.create_task(subscriber.run())
 
     def _drop(self, env_id: str) -> None:
+        # Chokepoint A (slice 044): an env that left running-and-reachable (stop/kill/delete/
+        # reset-stop/crash-pod-gone, all observed via the watch) drops its worker-status entry —
+        # UNCONDITIONALLY, even when no subscriber task exists (an env that went unreachable
+        # before ever establishing a stream), so a stale entry never lingers.
+        self._worker_status_cache.pop(env_id)
         task = self._tasks.pop(env_id, None)
         if task is not None:
             task.cancel()
+
+    async def _refresh(self, env_id: str) -> None:
+        """Invalidate + re-pull the env's worker ``GET /status`` into the cache, then reconcile
+        (slice 044). The async pull runs on the loop; resolve + reconcile hop off-thread.
+
+        Resolve-None (pod IP / Secret not yet available) or any pull failure — transport
+        (``WorkerUnreachable``/``httpx.HTTPError``), a wrong-shape body (``ValidationError``),
+        or a non-JSON 2xx body (``json.JSONDecodeError`` ⊂ ``ValueError`` from ``resp.json()``) —
+        evicts the entry, so no stale data survives a failed pull. Never raises (the subscriber
+        must keep running)."""
+        target = await anyio.to_thread.run_sync(self._resolve, env_id)
+        if target is None:
+            self._worker_status_cache.pop(env_id)
+            return
+        pod_ip, token = target
+        try:
+            status = await self._worker_client.get_status(pod_ip, token)
+        except (WorkerUnreachable, httpx.HTTPError, ValidationError, ValueError) as exc:
+            logger.warning(
+                "worker /status pull failed env=%s: %s; clearing worker status", env_id, exc
+            )
+            self._worker_status_cache.pop(env_id)
+            return
+        self._worker_status_cache.set(env_id, status)
+        logger.debug("seeded worker status env=%s", env_id)
+        await anyio.to_thread.run_sync(self._reconcile, env_id)
 
     # --- blocking resolution (always run off-thread; touches k8s/disk) -----------------
 

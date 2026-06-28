@@ -595,7 +595,6 @@ class PodComposer:
             {"name": "KUBECODER_ENV_JSON", "value": "/etc/kubecoder/env.json"},
             {"name": "KUBECODER_CONTROL_PORT", "value": str(CONTROL_PORT)},
             {"name": "KUBECODER_WORK_ROOT", "value": "/work"},
-            {"name": "KUBECODER_STATUS_FILE", "value": "/work/.kubecoder/worker-status.json"},
             # The tunnel's per-pod working copy; it seeds from / writes back to the shared
             # home itself, so there is no separate KUBECODER_TUNNEL_AUTH_DIR any more (D061).
             {"name": "VSCODE_CLI_DATA_DIR", "value": f"{home}/{VSCODE_DATA_DIRNAME}"},
@@ -629,6 +628,10 @@ class PodComposer:
             {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_MOUNT_ROOT, "readOnly": True},
             {"name": "env-config", "mountPath": "/etc/kubecoder"},
             {"name": "work", "mountPath": "/work"},
+            # The worker's private state dir at a FIXED literal (D099 / slice 044); writable, no
+            # subPath. The dev container is the only container that gets it. The hostPath carrying
+            # the env-specific path is the ``state`` volume in _volumes.
+            {"name": "state", "mountPath": "/var/lib/kubecoder-worker"},
             {"name": "home", "mountPath": home},
         ]
         # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
@@ -668,6 +671,8 @@ class PodComposer:
             },
             {"name": "env-config", "configMap": {"name": naming.env_config_map_name(env_id)}},
             _host_path("work", f"{env_root}/work"),
+            # The worker's private state dir, hostPath under <env-id>/state (D099 / slice 044).
+            _host_path("state", f"{env_root}/state"),
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
             _host_path("home", self._config.storage.home_host_path),
         ]

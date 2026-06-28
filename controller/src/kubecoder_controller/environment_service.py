@@ -228,6 +228,9 @@ class EnvironmentService:
         try:
             if reset:
                 self._storage.reset_work(env_id)
+                # Wipe the worker-private state dir too (D099 / slice 044) — BEFORE any ensure_env
+                # below recreates + chowns it fresh, so a reset starts the worker's state clean.
+                self._storage.reset_state(env_id)
             self._storage.ensure_system_home()
             # Pre-clone: provision only work/ (the clone needs a landing dir); the manifest isn't
             # read yet, so home/ + sidecars/ are provisioned post-manifest below.

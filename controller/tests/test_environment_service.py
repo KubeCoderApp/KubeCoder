@@ -16,7 +16,7 @@ from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.k8s import K8sClient
-from kubecoder_controller.live import LiveCache, LivePod
+from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.podcomposer import PodComposer
 from kubecoder_controller.storage import StorageManager
@@ -104,8 +104,11 @@ class Harness:
         self.rbac = FakeRbacV1()
         self.k8s = K8sClient("kubecoder-prd", core, self.rbac)
         self.cache = LiveCache()
+        self.worker_status_cache = WorkerStatusCache()
         self.meta = MetadataStore(tmp_path)
-        self.store = EnvironmentStore(config, settings, self.meta, self.cache)
+        self.store = EnvironmentStore(
+            config, settings, self.meta, self.cache, self.worker_status_cache
+        )
         self.emitter = FakeEmitter()
         self.reconciler = EventReconciler(self.store, self.meta, self.emitter)
         self.service = EnvironmentService(
@@ -683,6 +686,40 @@ def test_reset_preserves_home_and_metadata(tmp_path: Path) -> None:
     assert meta_after.env_id == env_id and meta_after.repo == meta_before.repo
     assert h.meta.metadata_path(env_id).is_file()  # the sibling metadata.json survived the wipe
     assert home_file.read_text(encoding="utf-8") == "creds"  # the shared home is untouched
+
+
+def test_reset_bringup_wipes_state_dir(tmp_path: Path) -> None:
+    # TS-08-02 (CT-08): reset() -> _bring_up(reset=True) calls reset_state BEFORE the recreating
+    # ensure_env, so a prior file under <env-id>/state is gone and the dir is recreated fresh
+    # (the REAL StorageManager runs on disk — not mocked).
+    h, env_id = _stopped_env(tmp_path)
+    state = h.meta.env_dir(env_id) / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "worker.db").write_text("priv", encoding="utf-8")
+
+    h.service.reset(env_id)
+
+    assert state.is_dir()  # recreated by the post-wipe ensure_env
+    assert not (state / "worker.db").exists()  # the reset wiped the prior contents
+
+
+def test_create_and_restart_preserve_state_dir(tmp_path: Path) -> None:
+    # TS-08-03 (CT-08): a create provisions <env-id>/state, and a non-reset (start) bring-up
+    # preserves it and its contents (create-once never wipes a present dir).
+    h = _harness(tmp_path, git=WritingGit({"cwd": "DesignAssistant"}))
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    state = h.meta.env_dir(env_id) / "state"
+    assert state.is_dir()  # create provisioned it
+    (state / "worker.db").write_text("priv", encoding="utf-8")
+
+    # A start (non-reset) bring-up re-runs ensure_env, which must preserve the existing state dir.
+    h.meta.set_op(env_id, EnvOp.stop)  # stop so a start is legal
+    h.core.pods_named.pop(env_id, None)
+    h.service.start(env_id)
+
+    assert state.is_dir()
+    assert (state / "worker.db").read_text(encoding="utf-8") == "priv"  # preserved across restart
 
 
 @pytest.mark.parametrize(

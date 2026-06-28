@@ -17,7 +17,7 @@ from .environment_service import EnvironmentService
 from .events import EventEmitter, EventReconciler
 from .gitclient import GitClient
 from .k8s import K8sClient
-from .live import LiveCache
+from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .podcomposer import PodComposer
@@ -43,6 +43,7 @@ class ControllerContext:
     k8s: K8sClient
     metadata_store: MetadataStore
     cache: LiveCache
+    worker_status_cache: WorkerStatusCache
     store: EnvironmentStore
     repo_service: RepoService
     capacity: CapacityService
@@ -81,8 +82,12 @@ def build_context(
     settings: Settings, config: ControllerConfig, k8s: K8sClient
 ) -> ControllerContext:
     cache = LiveCache()
+    # The single in-memory worker-status cache: written by the SSE subscriber's /status pull
+    # (wired into the notification manager below) and read by the store's projection. ONE
+    # instance shared by both so the projection reads exactly what the SSE path writes (D044).
+    worker_status_cache = WorkerStatusCache()
     metadata_store = MetadataStore(Path(config.storage.zfs_mount_path))
-    store = EnvironmentStore(config, settings, metadata_store, cache)
+    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache)
 
     http_client = httpx.AsyncClient(
         base_url=config.github.api_base_url, timeout=GITHUB_TIMEOUT_SECONDS
@@ -141,8 +146,10 @@ def build_context(
     notifications = NotificationSubscriptionManager(
         store,
         cache,
+        worker_status_cache,
         k8s,
         notifications_http_client,
+        worker_client,
         emit=reconciler.emit_agent_notification,
         clear=session_service.clear,
         reconcile=reconciler.reconcile,
@@ -167,6 +174,7 @@ def build_context(
         k8s=k8s,
         metadata_store=metadata_store,
         cache=cache,
+        worker_status_cache=worker_status_cache,
         store=store,
         repo_service=repo_service,
         capacity=capacity,

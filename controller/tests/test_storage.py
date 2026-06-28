@@ -165,3 +165,95 @@ def test_reset_work_preserves_home_and_sidecars(tmp_path: Path) -> None:
     assert (base / "home" / ".cache" / "blob").read_text(encoding="utf-8") == "c"
     assert (base / "sidecars" / "postgres" / "data").read_text(encoding="utf-8") == "pg"
     assert home_file.read_text(encoding="utf-8") == "{}"  # the shared home is untouched
+
+
+# --- slice 044: worker-private state dir lifecycle (TS-06) ------------------------------
+
+
+def test_state_dir_created_and_chowned_at_create(tmp_path: Path, monkeypatch) -> None:
+    # TS-06-01 (CT-07): ensure_env provisions <env-id>/state and chowns it via the create-once
+    # primitive (a logged no-op without root, so it never raises).
+    mgr = _manager(tmp_path)
+    chowned: list[Path] = []
+    monkeypatch.setattr(mgr, "_chown_to_home_uid", lambda path: chowned.append(path))
+    mgr.ensure_env("env-1", [], [])
+    base = tmp_path / "env-1"
+    assert (base / "state").is_dir()
+    assert base / "state" in chowned  # freshly created → chowned once
+
+
+def test_state_dir_preserved_across_restart(tmp_path: Path, monkeypatch) -> None:
+    # TS-06-02 (CT-08): a re-bring-up (restart) leaves the state dir and its contents untouched —
+    # create-once never re-chowns or wipes a present dir.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    base = tmp_path / "env-1"
+    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
+
+    chowned: list[Path] = []
+    monkeypatch.setattr(mgr, "_chown_to_home_uid", lambda path: chowned.append(path))
+    mgr.ensure_env("env-1", [], [])  # restart bring-up
+
+    assert (base / "state" / "worker.db").read_text(encoding="utf-8") == "priv"  # preserved
+    assert base / "state" not in chowned  # already present → not re-chowned
+
+
+def test_reset_state_wipes_and_recreates(tmp_path: Path) -> None:
+    # TS-06-03 (CT-08): reset_state empties + recreates the state dir (the file is gone).
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    base = tmp_path / "env-1"
+    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
+
+    mgr.reset_state("env-1")
+
+    assert (base / "state").is_dir()  # recreated
+    assert not (base / "state" / "worker.db").exists()  # contents wiped
+    assert list((base / "state").iterdir()) == []
+
+
+def test_reset_state_leaves_work_and_overlays(tmp_path: Path) -> None:
+    # reset_state is single-responsibility: it touches ONLY state/, leaving work/, home/ and
+    # sidecars/ intact (the parallel to reset_work's 'ONLY work/' contract).
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [".cache"], ["postgres"])
+    base = tmp_path / "env-1"
+    (base / "work" / "checkout").mkdir(parents=True)
+    (base / "home" / ".cache" / "blob").write_text("c", encoding="utf-8")
+    (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
+    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
+
+    mgr.reset_state("env-1")
+
+    assert not (base / "state" / "worker.db").exists()  # state wiped
+    assert (base / "work" / "checkout").is_dir()  # work untouched
+    assert (base / "home" / ".cache" / "blob").read_text(encoding="utf-8") == "c"
+    assert (base / "sidecars" / "postgres" / "data").read_text(encoding="utf-8") == "pg"
+
+
+def test_remove_env_removes_state_dir(tmp_path: Path) -> None:
+    # TS-06-04 (CT-08): remove_env rm -rf's the whole env folder, incl. state/ (no storage code
+    # change — confirms the existing rm -rf already covers it).
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    base = tmp_path / "env-1"
+    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
+    assert (base / "state").is_dir()
+    mgr.remove_env("env-1")
+    assert not (base / "state").exists()
+    assert not base.exists()
+
+
+def test_reset_work_preserves_state_dir(tmp_path: Path) -> None:
+    # reset_work touches ONLY work/, so the worker-private state survives a work-only wipe (it is
+    # reset_state that clears it).
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    base = tmp_path / "env-1"
+    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
+    (base / "work" / "checkout").mkdir(parents=True)
+
+    mgr.reset_work("env-1")
+
+    assert not (base / "work" / "checkout").exists()  # work wiped
+    assert (base / "state" / "worker.db").read_text(encoding="utf-8") == "priv"  # state survives

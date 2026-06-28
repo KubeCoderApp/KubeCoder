@@ -8,7 +8,6 @@ network.
 from __future__ import annotations
 
 import base64
-import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,11 +17,18 @@ import httpx
 import pytest
 import yaml
 
-from kubecoder_contracts import RepoItem
+from kubecoder_contracts import (
+    ClaudeCodeStatus,
+    RepoItem,
+    SetupStatus,
+    TunnelState,
+    TunnelStatus,
+    WorkerStatus,
+)
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.k8s import K8sClient
-from kubecoder_controller.live import LiveCache
+from kubecoder_controller.live import LiveCache, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.repos import RepoService
 from kubecoder_controller.store import EnvironmentStore
@@ -160,12 +166,14 @@ def write_env(
     *,
     op: EnvOp = EnvOp.create,
     manifest: dict[str, Any] | None = None,
-    worker_status: dict[str, Any] | None = None,
     created_at: datetime | None = None,
     op_set_at: datetime | None = None,
 ) -> None:
     """Materialise a full env folder on the share: metadata.json + the on-disk manifest in
-    the primary repo checkout + (optionally) the worker status file."""
+    the primary repo checkout.
+
+    Worker-derived detail (session/tunnel/setup) is no longer read off disk (slice 044) — a
+    test that needs it seeds the in-memory cache directly via :func:`seed_worker_status`."""
     meta = new_metadata(env_id, repo, op)
     updates: dict[str, Any] = {}
     if created_at is not None:
@@ -180,10 +188,29 @@ def write_env(
         manifest_path = store.env_dir(env_id) / "work" / repo_name / ".kubecoder" / "config.yaml"
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
-    if worker_status is not None:
-        ws_path = store.env_dir(env_id) / "work" / ".kubecoder" / "worker-status.json"
-        ws_path.parent.mkdir(parents=True, exist_ok=True)
-        ws_path.write_text(json.dumps(worker_status), encoding="utf-8")
+
+
+def seed_worker_status(
+    cache: WorkerStatusCache,
+    env_id: str,
+    *,
+    session_state: str = "running",
+    tunnel_state: str = "inactive",
+    tunnel_url: str | None = None,
+    setup: dict[str, Any] | None = None,
+) -> WorkerStatus:
+    """Seed the in-memory worker-status cache with a hand-built ``WorkerStatus`` for ``env_id``
+    (slice 044): the projection reads session/tunnel/setup from cache-entry presence, so this
+    is how a test asserts on worker-derived detail. Returns the seeded status."""
+    status = WorkerStatus(
+        env_id=env_id,
+        phase="ready",
+        claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
+        code_tunnel=TunnelStatus(state=TunnelState(tunnel_state), url=tunnel_url),
+        setup=SetupStatus.model_validate(setup) if setup is not None else None,
+    )
+    cache.set(env_id, status)
+    return status
 
 
 def _api_exception(status: int, *, body: str | None = None) -> Exception:
@@ -539,7 +566,8 @@ def make_context(
     # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
     k8s = K8sClient(settings.namespace, core, rbac, sleep=lambda _seconds: None)
     cache = LiveCache()
-    store = EnvironmentStore(config, settings, metadata_store, cache)
+    worker_status_cache = WorkerStatusCache()
+    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache)
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)
 
@@ -588,8 +616,10 @@ def make_context(
     notifications = NotificationSubscriptionManager(
         store,
         cache,
+        worker_status_cache,
         k8s,
         httpx.AsyncClient(),
+        worker_client,
         emit=reconciler.emit_agent_notification,
         clear=session_service.clear,
         reconcile=reconciler.reconcile,
@@ -624,6 +654,7 @@ def make_context(
         k8s=k8s,
         metadata_store=metadata_store,
         cache=cache,
+        worker_status_cache=worker_status_cache,
         store=store,
         repo_service=repo_service,
         capacity=capacity,

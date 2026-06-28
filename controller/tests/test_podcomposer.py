@@ -408,6 +408,61 @@ def test_dev_container_env_and_mounts() -> None:
     assert "claude" not in mounts  # no per-env ~/.claude mount any more
 
 
+# --- slice 044: worker-private state dir volume + mount + env-var removal (TS-07) -------
+
+
+def test_state_volume_is_hostpath_under_env_root() -> None:
+    # TS-07-01 (CT-07): a volume named 'state' is a hostPath at <zfsHostPath>/<env-id>/state with
+    # type DirectoryOrCreate.
+    pod = _compose().pod
+    vols = {v["name"]: v for v in pod["spec"]["volumes"]}
+    assert vols["state"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/state"
+    assert vols["state"]["hostPath"]["type"] == "DirectoryOrCreate"
+
+
+def test_state_mounted_on_dev_container_at_fixed_path() -> None:
+    # TS-07-02 (CT-07): the dev container mounts 'state' at the fixed literal
+    # /var/lib/kubecoder-worker — writable (no readOnly), no subPath.
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    state_mount = next(m for m in dev["volumeMounts"] if m["name"] == "state")
+    assert state_mount == {"name": "state", "mountPath": "/var/lib/kubecoder-worker"}
+    assert "readOnly" not in state_mount  # writable
+    assert "subPath" not in state_mount
+
+
+def test_state_mounted_only_on_dev_container() -> None:
+    # The state dir is the dev container's only — no init/sidecar container mounts it.
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    assert any(m["name"] == "state" for m in dev["volumeMounts"])
+    for container in pod["spec"].get("initContainers", []):
+        assert all(m["name"] != "state" for m in container.get("volumeMounts", []))
+    for container in pod["spec"]["containers"][1:]:
+        assert all(m["name"] != "state" for m in container.get("volumeMounts", []))
+
+
+def test_kubecoder_status_file_env_var_removed() -> None:
+    # TS-07-03 (CT-07): KUBECODER_STATUS_FILE is gone — no state-dir env var is delivered (the
+    # worker hard-codes /var/lib/kubecoder-worker; the halves stay decoupled).
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    env = {e["name"]: e for e in dev["env"]}
+    assert "KUBECODER_STATUS_FILE" not in env
+    # No env var carries the state mount path either.
+    assert not any(
+        e.get("value") == "/var/lib/kubecoder-worker" for e in dev["env"]
+    )
+
+
+def test_kubecoder_work_root_env_var_retained() -> None:
+    # TS-07-04 (CT-07): KUBECODER_WORK_ROOT='/work' is still present (only STATUS_FILE was removed).
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    env = {e["name"]: e for e in dev["env"]}
+    assert env["KUBECODER_WORK_ROOT"]["value"] == "/work"
+
+
 def test_dev_env_has_self_action_token_and_controller_url() -> None:
     # TS-02-02 (CT-02): the dev container gets the self-action token as a secretKeyRef env var
     # (KUBECODER_ENV_TOKEN -> the new selfActionToken key) and the controller's in-cluster base URL
