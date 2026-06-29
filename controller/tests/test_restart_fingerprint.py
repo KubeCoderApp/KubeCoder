@@ -158,6 +158,29 @@ def test_non_composition_edits_report_no_delta() -> None:
     assert _deltas(running, candidate) == []
 
 
+def test_run_kubecoder_mount_reports_no_delta() -> None:
+    # Slice 052: the unconditional /run/kubecoder emptyDir volume + dev-container mount are not
+    # fingerprint members (volumes/volumeMounts never participate). Prove neutrality by synthesizing
+    # the with/without-mount pair: take a composed pod, derive a copy with the run-kubecoder mount +
+    # volume stripped, and confirm the two fingerprints are equal (an empty restart delta).
+    composed = _compose()
+    assert any(v["name"] == "run-kubecoder" for v in composed.pod["spec"]["volumes"])
+    dev = composed.pod["spec"]["containers"][0]
+    assert any(m["name"] == "run-kubecoder" for m in dev["volumeMounts"])
+
+    without = copy.deepcopy(composed)
+    without.pod["spec"]["volumes"] = [
+        v for v in without.pod["spec"]["volumes"] if v["name"] != "run-kubecoder"
+    ]
+    without_dev = without.pod["spec"]["containers"][0]
+    without_dev["volumeMounts"] = [
+        m for m in without_dev["volumeMounts"] if m["name"] != "run-kubecoder"
+    ]
+
+    assert _running_fp(composed) == _running_fp(without)
+    assert _deltas(composed, without) == []
+
+
 def test_self_action_token_diff_reports_no_delta() -> None:
     # M-2 (slice 039): the sync candidate compose threads a FRESH throwaway self-action token (a
     # different body than the running pod's), so the running pod and the candidate carry DIFFERENT

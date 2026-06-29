@@ -93,6 +93,15 @@ WORKER_BIN_DIR = f"{WORKER_MOUNT_ROOT}/bin"
 WORKER_BINARY = f"{WORKER_BIN_DIR}/worker"
 GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
 
+# A per-pod writable emptyDir mounted at /run/kubecoder on the dev container so the worker can
+# create /run/kubecoder/env-name there (slice 052): /run is root-owned 0755 and the dev container
+# runs as a non-root uid, so it cannot write to /run directly, and provisioning the directory in
+# the dev image is out of scope. It is NOT a home overlay (the path is outside $HOME), so it is a
+# standalone emptyDir + fixed-literal mount mirroring the ``state`` volume, not routed through
+# _overlay_volume / HOME_OVERLAY_DIRS.
+RUN_KUBECODER_VOLUME_NAME = "run-kubecoder"
+RUN_KUBECODER_MOUNT_PATH = "/run/kubecoder"
+
 # Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116):
 # ``.npm-global`` moved to the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS), so no
 # overlay is image-seeded into a per-pod emptyDir any more. ``.vscode-cli-data`` is the one
@@ -648,6 +657,10 @@ class PodComposer:
             # subPath. The dev container is the only container that gets it. The hostPath carrying
             # the env-specific path is the ``state`` volume in _volumes.
             {"name": "state", "mountPath": "/var/lib/kubecoder-worker"},
+            # A per-pod writable emptyDir at /run/kubecoder (slice 052), so the worker can create
+            # /run/kubecoder/env-name (the dev container is non-root and /run is root-owned).
+            # Dev-container-only, writable, no subPath — like ``state``. The volume is in _volumes.
+            {"name": RUN_KUBECODER_VOLUME_NAME, "mountPath": RUN_KUBECODER_MOUNT_PATH},
             {"name": "home", "mountPath": home},
         ]
         # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
@@ -689,6 +702,9 @@ class PodComposer:
             _host_path("work", f"{env_root}/work"),
             # The worker's private state dir, hostPath under <env-id>/state (D099 / slice 044).
             _host_path("state", f"{env_root}/state"),
+            # A per-pod writable emptyDir for the worker's /run/kubecoder/env-name (slice 052),
+            # mounted at RUN_KUBECODER_MOUNT_PATH on the dev container only (see _dev_mounts).
+            {"name": RUN_KUBECODER_VOLUME_NAME, "emptyDir": {}},
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
             _host_path("home", self._config.storage.home_host_path),
         ]

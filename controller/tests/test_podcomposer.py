@@ -446,6 +446,40 @@ def test_state_mounted_only_on_dev_container() -> None:
         assert all(m["name"] != "state" for m in container.get("volumeMounts", []))
 
 
+# --- slice 052: per-pod writable /run/kubecoder emptyDir + dev-container mount --------------
+
+
+def test_run_kubecoder_volume_is_emptydir() -> None:
+    # A volume named 'run-kubecoder' is a per-pod emptyDir (so the worker can create
+    # /run/kubecoder/env-name despite the dev container being non-root).
+    pod = _compose().pod
+    vols = {v["name"]: v for v in pod["spec"]["volumes"]}
+    assert vols["run-kubecoder"]["emptyDir"] == {}
+    assert "hostPath" not in vols["run-kubecoder"]
+
+
+def test_run_kubecoder_mounted_on_dev_container_at_fixed_path() -> None:
+    # The dev container mounts 'run-kubecoder' at the fixed literal /run/kubecoder — writable
+    # (no readOnly), no subPath.
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    run_mount = next(m for m in dev["volumeMounts"] if m["name"] == "run-kubecoder")
+    assert run_mount == {"name": "run-kubecoder", "mountPath": "/run/kubecoder"}
+    assert "readOnly" not in run_mount  # writable
+    assert "subPath" not in run_mount
+
+
+def test_run_kubecoder_mounted_only_on_dev_container() -> None:
+    # /run/kubecoder is the dev container's only — no init/sidecar container mounts it.
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    assert any(m["name"] == "run-kubecoder" for m in dev["volumeMounts"])
+    for container in pod["spec"].get("initContainers", []):
+        assert all(m["name"] != "run-kubecoder" for m in container.get("volumeMounts", []))
+    for container in pod["spec"]["containers"][1:]:
+        assert all(m["name"] != "run-kubecoder" for m in container.get("volumeMounts", []))
+
+
 def test_kubecoder_status_file_env_var_removed() -> None:
     # TS-07-03 (CT-07): KUBECODER_STATUS_FILE is gone — no state-dir env var is delivered (the
     # worker hard-codes /var/lib/kubecoder-worker; the halves stay decoupled).
