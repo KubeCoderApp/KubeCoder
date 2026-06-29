@@ -845,6 +845,20 @@ def test_delete_tears_down_everything_and_emits_deleted(tmp_path: Path) -> None:
     assert not env_dir.exists()  # rm -rf'd the env folder
     deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
     assert deleted_events and deleted_events[0].data.repo == REPO
+    assert deleted_events[0].data.name is None  # slice 052: None when no display name was set
+
+
+def test_delete_threads_display_name_to_deleted_event(tmp_path: Path) -> None:
+    # slice 052: the env's display name is captured at delete-request time and threaded through
+    # teardown, so the deleted event carries it even though teardown rm -rf's metadata.json first.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    h.meta.set_name(env.env_id, "My Env")
+
+    h.service.delete(env.env_id)
+
+    deleted_events = [e for e in h.emitter.events if e.type == EventType.deleted]
+    assert deleted_events and deleted_events[0].data.name == "My Env"
 
 
 def test_delete_emits_deleting_before_deleted(tmp_path: Path) -> None:

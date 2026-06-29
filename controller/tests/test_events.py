@@ -165,10 +165,29 @@ def test_emit_deleted_carries_envid_and_repo(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     rec, _cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
-    rec.emit_deleted("e-7", "pvginkel/DA")
+    rec.emit_deleted("e-7", "pvginkel/DA", None)
     assert emitter.events[0].type == EventType.deleted
     assert emitter.events[0].data.env_id == "e-7"
     assert emitter.events[0].data.repo == "pvginkel/DA"
+
+
+def test_emit_deleted_carries_threaded_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 052: the display name is threaded in (captured before teardown wiped metadata.json),
+    # so emit_deleted carries it verbatim on the payload.
+    rec, _cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    rec.emit_deleted("e-7", "pvginkel/DA", "My Env")
+    assert emitter.events[0].data.name == "My Env"
+
+
+def test_emit_deleted_name_none_when_unset(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 052: an env with no display name threads None — never the empty string.
+    rec, _cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    rec.emit_deleted("e-7", "pvginkel/DA", None)
+    assert emitter.events[0].data.name is None
 
 
 # --- environment.restarted trigger (slice 007, CT-09/CT-10, V19, NEW-1) ----------------
@@ -380,6 +399,34 @@ def test_emit_agent_notification_emits_one_verbatim_envelope(
     assert event.time.tzinfo is not None  # UTC-aware
     assert event.data.env_id == "e-8"
     assert event.data.message == "hello <b>world</b>"  # verbatim, markup preserved
+    assert event.data.name is None  # slice 052: None when the env has no display name
+
+
+def test_emit_agent_notification_carries_display_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 052: the display name is resolved from the durable record at notification time (the
+    # env still exists) and carried on the payload.
+    rec, cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    write_env(metadata_store, "e-named", "pvginkel/DA", op=EnvOp.create)
+    metadata_store.set_name("e-named", "My Env")
+    cache.set_pod("e-named", _ready_pod())
+    rec.baseline()
+
+    rec.emit_agent_notification("e-named", "ping")
+
+    assert emitter.events[0].data.name == "My Env"
+
+
+def test_emit_agent_notification_name_none_when_record_absent(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # slice 052: when the durable record can't be read (no metadata.json), the name resolves to
+    # None — the notification still emits.
+    rec, _cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
+    rec.emit_agent_notification("e-missing", "ping")
+    assert emitter.events[0].data.name is None
+    assert emitter.events[0].data.message == "ping"
 
 
 def test_emit_agent_notification_does_not_perturb_last(
@@ -720,7 +767,7 @@ def test_status_reason_dict_cleared_on_delete_and_env_none(
     rec.reconcile("sr-7")
     assert "sr-7" in rec._last_status_reason
 
-    rec.emit_deleted("sr-7", "pvginkel/DA")
+    rec.emit_deleted("sr-7", "pvginkel/DA", None)
     assert "sr-7" not in rec._last_status_reason
 
     # env-None cleanup path drops it too.

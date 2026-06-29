@@ -292,7 +292,10 @@ class EventReconciler:
         if status_reason_event is not None:
             self._emitter.emit(status_reason_event)
 
-    def emit_deleted(self, env_id: str, repo: str) -> None:
+    def emit_deleted(self, env_id: str, repo: str, name: str | None) -> None:
+        # ``name`` is captured at delete-request time and threaded through teardown: by the time
+        # this runs the env folder (and its metadata.json) has been rm -rf'd, so it cannot be
+        # re-read here (slice 052). ``None`` when the env had no display name set.
         with self._lock:
             self._last.pop(env_id, None)
             self._last_restart.pop(env_id, None)
@@ -304,21 +307,27 @@ class EventReconciler:
                 type=EventType.deleted,
                 time=datetime.now(UTC),
                 env_id=env_id,
-                data=EnvironmentDeletedData(env_id=env_id, repo=repo),
+                data=EnvironmentDeletedData(env_id=env_id, name=name, repo=repo),
             )
         )
 
     def emit_agent_notification(self, env_id: str, message: str) -> None:
         """Re-emit a worker ``notification`` forward as the surface-② ``agent.notification``
         event. A notification is *not* a status transition, so this holds no lock and never
-        reads or writes ``_last`` (unlike ``reconcile``/``emit_deleted``)."""
+        reads or writes ``_last`` (unlike ``reconcile``/``emit_deleted``).
+
+        The env still exists at notification time, so the display name is resolved here from the
+        durable record (``None`` when unset or when the record can't be read; slice 052)."""
+        meta = self._meta.read(env_id)
         self._emitter.emit(
             EventEnvelope(
                 id=str(uuid4()),
                 type=EventType.agent_notification,
                 time=datetime.now(UTC),
                 env_id=env_id,
-                data=AgentNotificationData(env_id=env_id, message=message),
+                data=AgentNotificationData(
+                    env_id=env_id, name=meta.name if meta else None, message=message
+                ),
             )
         )
 

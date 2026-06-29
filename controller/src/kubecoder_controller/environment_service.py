@@ -211,7 +211,9 @@ class EnvironmentService:
         self._meta.set_op(env_id, EnvOp.delete)
         self._events.reconcile(env_id)
         deleting = self._require_env(env_id)  # snapshot before the async teardown removes it
-        self._executor.submit(self._teardown, env_id, meta.repo)
+        # Capture the display name now: teardown rm -rf's metadata.json before emit_deleted runs,
+        # so the name must be threaded through (alongside repo), not re-read later (slice 052).
+        self._executor.submit(self._teardown, env_id, meta.repo, meta.name)
         return deleting
 
     # --- async execution ---------------------------------------------------------------
@@ -323,8 +325,11 @@ class EnvironmentService:
                 env_id, ProblemType.internal, "environment bring-up failed", str(exc)
             )
 
-    def _teardown(self, env_id: str, repo: str) -> None:
-        """Delete every per-env object + the ZFS folder, then emit ``environment.deleted``."""
+    def _teardown(self, env_id: str, repo: str, name: str | None) -> None:
+        """Delete every per-env object + the ZFS folder, then emit ``environment.deleted``.
+
+        ``name`` is the display name captured at delete-request time and carried through here
+        (the env folder — and its metadata.json — is gone by ``emit_deleted`` time; slice 052)."""
         try:
             self._k8s.delete_pod(naming.pod_name(env_id))
             self._k8s.delete_service(naming.service_name(env_id))  # releases LB IP + DNS
@@ -339,7 +344,7 @@ class EnvironmentService:
             self._k8s.delete_role(naming.env_role_name(env_id))
             self._k8s.delete_service_account(naming.env_sa_name(env_id))
             self._storage.remove_env(env_id)  # rm -rf; the shared home is untouched (D061)
-            self._events.emit_deleted(env_id, repo)
+            self._events.emit_deleted(env_id, repo, name)
             logger.info("env %s deleted", env_id)
         except Exception as exc:  # noqa: BLE001 — a teardown failure is recorded, not raised
             logger.exception("env %s teardown failed", env_id)
