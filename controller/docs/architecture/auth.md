@@ -30,7 +30,7 @@ rests on the full-token match. Any read-back failure fails **closed** to `401`.
 
 **The self-action guard (default-deny).** Authorization is expressed as **data**: a route declares
 its self-action (or `None` = operator-only), and `WHITELIST_SELF_ACTIONS` holds the whitelisted set
-(this slice: `sync` only — adding `rename` in slice 052 is one entry, not a guard rewrite). A
+(`sync` and `rename` — each a single data entry, not a guard rewrite). A
 recognized env principal is authorized **only** on a whitelisted self-action **and only** when the
 route's `{env_id}` is the principal's own env. Everything else is refused without performing the
 action: a non-whitelisted route (incl. the env's own `reset`/`stop`/`start`/`delete` and the

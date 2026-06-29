@@ -30,6 +30,35 @@ the terminal event.
 The bring-up and teardown internals (clone, manifest, compose, apply order; the reverse teardown) are
 in [provisioning.md](provisioning.md).
 
+## Rename — the display name (D112/D113)
+
+An environment has an **optional display name**, separate from its immutable `env_id` (the
+Kubernetes object name). It is metadata only, so it lives in `RenameService` (not the lifecycle
+`EnvironmentService`) and `POST /environments/{envId}/rename` is **synchronous** — there is no
+bring-up. When unset the name **falls back to `env_id`** everywhere it is shown; clearing reverts to
+`env_id`.
+
+- **Set / clear.** The request name is **trimmed** and the trimmed value stored (`" foo "` → `foo`);
+  a blank / whitespace-only result **clears** it (it is never stored as the name). Returns `200` with
+  the updated `Environment` (its `name` is the set value, or null when cleared).
+- **Validation.** Refused `422` when the trimmed name exceeds **64 characters** or is not
+  `str.isprintable()` (rejects newline / tab / control chars while allowing interior spaces).
+- **Uniqueness.** The display label must be unique across environments: a trimmed name that
+  case-insensitively matches **another** env's label (its name if set, else its `env_id`) is refused
+  `409` with a **distinct `name-conflict` problem type** (a deliberate controller-local slug, kept
+  out of the `ProblemType` enum so it stays off the worker Go-codegen closure; a future Go-regen can
+  canonicalize it). A self-rename to the env's own current name is a no-op; a clear is always allowed.
+- **Guards.** Refused `409 conflict` (the generic slug) while the env is `deleting`, `404` for an
+  unknown env; otherwise permitted in **any** state (it is metadata only).
+- **Persistence + delivery.** The name persists on `metadata.json` (survives stop / start / reset /
+  pod restart) and is delivered into the pod at bring-up as the `KUBECODER_ENVIRONMENT_NAME` pod env
+  var (**omitted** when unset). The worker writes it to `/run/kubecoder/env-name` — an `emptyDir` the
+  controller mounts on the env dev container — so the in-pod shell prompt can show it, falling back to
+  the pod hostname when the file is absent (D113).
+- **Live push.** Renaming a **running** env best-effort pushes the change to that env's worker (a
+  surface-③ call) so the running pod's prompt updates without a restart. The push is **non-fatal** —
+  the name is durable in metadata regardless — and is skipped when the env is not running.
+
 ## Failures are recorded, not raised
 
 `create`/`start`/`reset` all share one `_bring_up`, and `delete` runs `_teardown`; both catch
