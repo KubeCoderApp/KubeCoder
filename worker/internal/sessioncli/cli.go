@@ -108,7 +108,7 @@ const (
 	actionExit                   // close doing nothing
 )
 
-// SmartSession is the bare `worker session` smart default (WK-13): it counts the RUNNING sessions
+// SmartSession is the bare `kc session` smart default (WK-13): it counts the RUNNING sessions
 // in the calling cwd and routes — 0 -> create a fresh session; exactly 1 -> open that one (no
 // one-item picker); >=2 -> the reconnect picker. A lone STOPPED in-cwd session counts as 0 (never
 // auto-open a dead session, Q1). It fails loudly on an empty pwd (a new entrypoint must carry the
@@ -389,7 +389,7 @@ func finishSignalPath(d Deps, name string, deliverable bool) int {
 		return 0
 	}
 	if d.Transport == TransportNoAttach {
-		fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening. Re-run `worker session` to open it.\n", name)
+		fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening. Re-run `kc session` to open it.\n", name)
 		return 0
 	}
 	return attachInPlace(d, name)

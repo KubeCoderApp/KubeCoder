@@ -6,13 +6,13 @@ import (
 )
 
 // usageText is the SINGLE source for cexec's usage/help string. It is rendered by both the cobra
-// `cexec` command's Long/usage (so `worker help cexec` and the leading-help short-circuit print the
+// `cexec` command's Long/usage (so `kc help cexec` and the leading-help short-circuit print the
 // same text) and the Q2 leading-`-h`/`--help` path in Run. Keep it the only place this text lives.
 const usageText = `cexec execs into a sibling tool container in the same env pod, ssh-style.
 
 Usage:
   cexec [-t|-T] <container> [-s | <command> [args…]]
-  worker cexec [-t|-T] <container> [-s | <command> [args…]]
+  kc cexec [-t|-T] <container> [-s | <command> [args…]]
 
 Flags:
   -t  force a PTY on (interactive TUIs); the local terminal goes raw and is restored on exit.

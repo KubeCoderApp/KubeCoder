@@ -27,7 +27,7 @@ laid out `bin/worker` + `share/extension.vsix`, mounted at `/opt/kubecoder`) —
 ## Reopening sessions
 
 The extension reopens one terminal per live session by running the worker's non-interactive
-`worker session attach <name>` mode (see [sessions/attach.md](sessions/attach.md)); it reopens panels, it does
+`kc session attach <name>` mode (see [sessions/attach.md](sessions/attach.md)); it reopens panels, it does
 not recreate sessions (the worker's restore-all does that). Installing a programmatic extension into
 KubeCoder-owned server infrastructure is consistent with the no-tasks-file rule (D073), not a reversal
 of it — it touches no operator tree.

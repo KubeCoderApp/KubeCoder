@@ -76,7 +76,7 @@ subscriber. The type difference makes cross-delivery impossible to even compile.
 
 `deliverable` is the open-session hub's `SubscriberCount() > 0` read **at emit time**. The read and
 the actual fan-out are **not atomic** — a subscriber connecting in the gap can cause a rare
-double-open (the extension's name-keyed dedup catches it) or a rare no-open (re-run `worker session`).
+double-open (the extension's name-keyed dedup catches it) or a rare no-open (re-run `kc session`).
 This is an accepted caveat, not a defect to engineer away.
 
 The CLI side that drives these is the connect picker ([../sessions/connect-cli.md](../sessions/connect-cli.md)),

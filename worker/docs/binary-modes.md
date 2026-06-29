@@ -1,52 +1,69 @@
 # Binary modes
 
-The worker is a single binary with a **cobra** command tree built by `newRootCmd` (`cmd/worker/cli.go`);
-`main` (`cmd/worker/main.go`) executes it and maps the result to a process exit code. Bare `worker`
-prints help — it does **not** serve. Every non-serve command is a short-lived **foreground CLI**
-process that exits its own code: none is part of the worker server's lifecycle, and none adds a
-worker→controller surface (they dial the localhost sub-path or the Kubernetes API server, never the
-controller; D002).
+The worker is a **single static Go binary** that selects its mode from its own **argv[0] basename**
+(D125), not from a subcommand:
+
+- invoked as **`worker`** → it runs the env daemon directly (the job the old `serve` subcommand did):
+  it binds the three listeners and holds the pod open until SIGTERM. It does **not** build the cobra
+  tree, parse subcommands, or print help; trailing args are ignored.
+- invoked as **`cexec`** → the pre-cobra cexec short-circuit (unchanged; see below).
+- invoked under **any other name** — canonically **`kc`** — → it is the user-facing connect/exec
+  CLI, a **cobra** command tree built by `newRootCmd` (`cmd/worker/cli.go`). Bare `kc` prints help —
+  it does **not** serve. Every CLI command is a short-lived **foreground CLI** process that exits its
+  own code: none is part of the worker daemon's lifecycle, and none adds a worker→controller surface
+  (they dial the localhost sub-path or the Kubernetes API server, never the controller; D002).
+
+`dispatch` (`cmd/worker/main.go`) owns this selection — `main` is `slog.SetDefault(...)` +
+`dispatch(os.Args)`. The basename match is an **exact `==`** on `worker`, so an unknown basename can
+never fall through to the daemon (the footgun-safe reading of D125): only the literal `worker`
+invocation name ever serves. The `kc` symlink and the `worker` binary are the **same image file**;
+the mode is purely argv[0]-driven (see Packaging).
 
 ## The command taxonomy
 
-Commands follow a simple rule: an action verb that takes arguments or composes lives under a
-**category**; a small, vetted set of verbs sits at the top level. The tree:
+Under the `kc` CLI, commands follow a simple rule: an action verb that takes arguments or composes
+lives under a **category**; a small, vetted set of verbs sits at the top level. The daemon is **not**
+a CLI command — it is reached only via the `worker` invocation name. The tree:
 
-| Command | What it does |
+| Invocation | What it does |
 | --- | --- |
-| `worker serve` | the worker server (see [startup-and-lifecycle.md](startup-and-lifecycle.md)) |
-| `worker session` (bare) | the smart default — create / open / picker, scoped to the cwd ([sessions/connect-cli.md](sessions/connect-cli.md)) |
-| `worker session reconnect` | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
-| `worker session create` | start a fresh session ([sessions/connect-cli.md](sessions/connect-cli.md)) |
-| `worker session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
-| `worker env` | per-env operations — a category parent; `env sync` is its first member (a later slice adds `env rename`) |
-| `worker env sync [--mode <m>]` | reconcile this pod's own env via the controller's sync API (the in-pod self-action; D101) |
-| `worker cexec <container> <cmd…>` | exec into a sibling container ([cexec.md](cexec.md)) |
-| `worker help` / `worker <cmd> --help` | cobra's built-in help |
+| basename `worker` (any args) | the env daemon — binds the three listeners, serves until SIGTERM (see [startup-and-lifecycle.md](startup-and-lifecycle.md)); reached only by this invocation name, never a CLI subcommand |
+| `kc session` (bare) | the smart default — create / open / picker, scoped to the cwd ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `kc session reconnect` | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `kc session create` | start a fresh session ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `kc session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
+| `kc env` | per-env operations — a category parent; `env sync` is its first member (a later slice adds `env rename`) |
+| `kc env sync [--mode <m>]` | reconcile this pod's own env via the controller's sync API (the in-pod self-action; D101) |
+| `kc cexec <container> <cmd…>` | exec into a sibling container ([cexec.md](cexec.md)) |
+| `kc help` / `kc <cmd> --help` | cobra's built-in help |
 
-`serve` and `cexec` are the two vetted top-level verbs; `session` and `env` are categories. New
-per-env or per-session verbs are added as one-row registrations under their category, not as fresh
-top-level names.
+`cexec` is the one vetted top-level verb on `kc`; `session` and `env` are categories. New per-env or
+per-session verbs are added as one-row registrations under their category, not as fresh top-level
+names. The cobra root is constructed with `Use: "kc"` (a hardcoded literal, not derived from
+argv[0]), so help always reads `kc` regardless of how the CLI was invoked.
 
 ## Help model
 
-- Bare `worker`, `worker help`, `worker --help`, and `worker -h` print the help page (the full
-  top-level command listing) to **stdout** and exit **0**. Bare `worker` never serves.
-- `worker <command> --help` prints that command's usage to stdout and exits 0 — including
-  `worker session --help` (which lists `create`/`reconnect`/`attach`) and the bare-category
-  `worker env`.
-- An unrecognised command (`worker bogus`, or a stray `worker session bogus`) prints an error to
-  **stderr** and exits with the usage code **2** — it never silently starts the service.
+- Bare `kc`, `kc help`, `kc --help`, and `kc -h` print the help page (the full top-level command
+  listing) to **stdout** and exit **0**. Bare `kc` never serves — this footgun-guard carries over
+  verbatim from the old bare-`worker`; the daemon is reached only via the `worker` invocation name.
+- `kc <command> --help` prints that command's usage to stdout and exits 0 — including
+  `kc session --help` (which lists `create`/`reconnect`/`attach`) and the bare-category `kc env`.
+- An unrecognised command (`kc bogus`, or a stray `kc session bogus`) prints an error to **stderr**
+  and exits with the usage code **2** — it never silently starts the service.
+- The `worker` invocation name has **no help**: it does not parse subcommands, so a bare `worker` (or
+  `worker anything`) serves rather than printing help.
 
 ## Exit-code convention
 
 A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every exit:
 
-- **0** — success, including bare `worker` and any help render.
-- **2** — a usage error: an unknown command, a bad flag, or an `Args`-validator failure. These are
-  the only paths that reach `main` through cobra's `Execute()` error.
-- **1** — a generic runtime failure. A `serve` runtime failure stays at **1** (it is surfaced
-  directly from the command's `RunE`, never collapsed into the usage path).
+- **0** — success, including bare `kc` and any help render, and a clean daemon return.
+- **2** — a usage error on the `kc` CLI: an unknown command, a bad flag, or an `Args`-validator
+  failure. These are the only paths that reach `dispatch` through cobra's `Execute()` error.
+- **1** — a generic runtime failure. The **daemon** run() failure maps to **1**: `dispatch`'s
+  `worker`-name arm logs `slog.Error("worker failed", …)` and exits 1 directly (bypassing cobra), so
+  a daemon failure never collapses into the usage→2 path.
 - The connect/exec commands surface their **own** integer codes directly from `RunE`:
   `session attach` → 3 (never live) / 2 (wrong positional count) / 1 (attach failure);
   `cexec` → 125 (transport) / 255 (setup or usage) / the remote exit code verbatim;
@@ -57,32 +74,54 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
   `KUBECODER_ENV_TOKEN` / `KUBECODER_CONTROLLER_URL` is unset).
 
 Because each action command exits its own code from inside `RunE`, only cobra's usage/resolution
-errors reach `main`'s exit-2 path, and only a help render reaches its exit-0 path — a serve failure
-or a command-specific code can never collapse into the generic usage code.
+errors reach `dispatch`'s exit-2 path, and only a help render reaches its exit-0 path — a daemon
+failure or a command-specific code can never collapse into the generic usage code.
 
 ## The cexec symlink form
 
-`cexec` is also reached without the `worker` prefix: `main` checks `filepath.Base(os.Args[0])`
-(`isCexecSymlink`) **before** building or executing cobra, so when the binary is invoked through a
+`cexec` is also reached without the `kc` prefix: `dispatch` checks `filepath.Base(os.Args[0])`
+(`isCexecSymlink`) **before** the basename switch and cobra, so when the binary is invoked through a
 `cexec` symlink (on the dev container's PATH) the container is the first arg after `argv[0]`
 (`os.Args[1:]`, passed verbatim to `cexec.Run`). This is how the operator runs `cexec esp-idf idf.py
-build` ergonomically; the `worker cexec …` subcommand form is the same code. The `cexec` command
-sets `DisableFlagParsing`, so pflag never reinterprets the post-container argv — `internal/cexec`'s
+build` ergonomically; the `kc cexec …` subcommand form is the same code. The `cexec` command sets
+`DisableFlagParsing`, so pflag never reinterprets the post-container argv — `internal/cexec`'s
 grammar remains the sole parser (see [cexec.md](cexec.md)).
 
 ## Packaging
 
 The worker ships as a **single static Go binary** (`CGO_ENABLED=0`, D068) inside a self-contained
-`scratch` image laid out `bin/worker` + `bin/cexec` (a baked relative symlink) +
-`share/extension.vsix` — there is no `/opt/kc` bundle or interpreter to distribute. The image is
-mounted into the env pod as a read-only ImageVolume at `/opt/kubecoder` (D121, never run as a
-container, so no ENTRYPOINT); the controller launches `/opt/kubecoder/bin/worker` from the
-kube-coder-dev main container with `/opt/kubecoder/bin` on PATH. The session-restore extension
-ships as the image file `share/extension.vsix`, which the worker locates relative to its own
-executable (the sibling `../share/extension.vsix`) and installs read-only — no runtime write (see
-[vscode-extension.md](vscode-extension.md)). The dev container *image* it runs inside is built
-separately (in the DockerImages repo); the worker only relies on `git`, `tmux`, `jq`, and the VS
-Code `code` CLI being present.
+`scratch` image laid out `bin/worker` + `bin/cexec` + `bin/kc` (two baked **relative** symlinks to
+`worker`) + `share/extension.vsix` — there is no `/opt/kc` bundle or interpreter to distribute. The
+`cexec` and `kc` symlinks are baked at **build time** alongside the binary (`ln -s worker cexec` and
+`ln -s worker kc`); they are never created at pod runtime, and a tree COPY into the scratch stage
+preserves them. The image is mounted into the env pod as a read-only ImageVolume at `/opt/kubecoder`
+(D121, never run as a container, so no ENTRYPOINT); the controller launches `/opt/kubecoder/bin/worker`
+(the daemon, by that invocation name) from the kube-coder-dev main container with `/opt/kubecoder/bin`
+on PATH, which is where the operator's `kc …` and `cexec …` invocations resolve the symlinks. The
+session-restore extension ships as the image file `share/extension.vsix`, which the worker locates
+relative to its own executable (the sibling `../share/extension.vsix`) and installs read-only — no
+runtime write (see [vscode-extension.md](vscode-extension.md)). The dev container *image* it runs
+inside is built separately (in the DockerImages repo); the worker only relies on `git`, `tmux`, `jq`,
+and the VS Code `code` CLI being present.
+
+## Why argv[0] selects the mode (D125)
+
+The worker is one image file that has to be three things: the long-lived env **daemon** the
+controller launches, the **cexec** transport into sibling tool containers, and the operator's
+**connect/exec CLI**. argv[0]-basename selection keeps that one binary while giving each role its own
+ergonomic name on PATH: the controller launches `/opt/kubecoder/bin/worker` (the daemon), the
+operator types `kc session` / `kc env sync` / `kc cexec` (the CLI), and `cexec esp-idf …` is the
+short-circuit symlink — all the same binary, no second artifact, no flag to remember. The CLI is
+named **`kc`** (not `worker`) so the user-facing surface reads as a tool of its own, with the daemon
+kept off the CLI entirely.
+
+The mode selector is deliberately an **exact `==` on `worker`**, not a prefix or a default-to-serve:
+the bare-invocation **footgun-guard** — "print help, never serve" — carries over verbatim to `kc`,
+and an unknown basename routes to the CLI (help), never the daemon. Only the literal `worker`
+invocation name serves. The daemon's `run()`-error → **exit 1** contract is enforced directly in
+`dispatch`'s `worker`-name arm (a `slog.Error` + `exit(1)`, bypassing cobra), so a daemon failure can
+never collapse into the CLI's generic usage→2 path. There is **no `serve` subcommand** — it is
+retired entirely; the daemon is reachable only via the `worker` invocation name.
 
 ## No VS Code tasks
 

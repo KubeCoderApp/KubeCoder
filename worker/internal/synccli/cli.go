@@ -1,4 +1,4 @@
-// Package synccli is the testable decision/output/exit-mapping logic for the in-pod `worker env
+// Package synccli is the testable decision/output/exit-mapping logic for the in-pod `kc env
 // sync` command — the operator-invoked CLI that reconciles the pod's OWN env by calling surface ①
 // with the per-env self-action token (D101). It is a short-lived foreground CLI process, entirely
 // off the worker server's serve path, and a THIN client: the controller owns the sync action

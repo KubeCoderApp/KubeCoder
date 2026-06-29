@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 
@@ -46,12 +47,13 @@ func runCLI(t *testing.T, args []string) (code int, stdout, stderr string) {
 	return code, out.String(), errb.String()
 }
 
-// --- TS-01: cobra command tree (registration + resolution) ---
+// --- TS-02: cobra command tree (registration + resolution) under the `kc` root ---
 
-// TS-01-01: the top-level command set is exactly serve/session/env/cexec plus cobra's built-in
-// help — no start-session/reconnect/attach top-level names exist. cobra registers the built-in
-// `help` command lazily at Execute() time, so the test materialises it explicitly to inspect the
-// full top-level set.
+// TS-02-01: the top-level command set is exactly session/env/cexec plus cobra's built-in help — and
+// `serve` is NOT present (the daemon is reached only via the `worker` invocation name, not a cobra
+// subcommand). No start-session/reconnect/attach top-level names exist either. cobra registers the
+// built-in `help` command lazily at Execute() time, so the test materialises it explicitly to
+// inspect the full top-level set.
 func TestTopLevelCommandSet(t *testing.T) {
 	root := newRootCmd()
 	root.InitDefaultHelpCmd() // surface cobra's built-in `help` (added lazily during Execute).
@@ -59,19 +61,19 @@ func TestTopLevelCommandSet(t *testing.T) {
 	for _, c := range root.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"serve", "session", "env", "cexec", "help"} {
+	for _, want := range []string{"session", "env", "cexec", "help"} {
 		if !got[want] {
 			t.Errorf("top-level command %q missing; have %v", want, names(root.Commands()))
 		}
 	}
-	for _, gone := range []string{"start-session", "reconnect", "attach"} {
+	for _, gone := range []string{"serve", "start-session", "reconnect", "attach"} {
 		if got[gone] {
-			t.Errorf("top-level command %q must NOT exist after the session rename", gone)
+			t.Errorf("top-level command %q must NOT exist (serve is retired; the daemon runs under the `worker` name)", gone)
 		}
 	}
-	// our four commands plus cobra's built-in help; nothing else at the top level.
-	if len(root.Commands()) != 5 {
-		t.Errorf("top-level command count = %d (%v), want exactly 5 (serve/session/env/cexec/help)",
+	// our three commands plus cobra's built-in help; nothing else at the top level (no serve).
+	if len(root.Commands()) != 4 {
+		t.Errorf("top-level command count = %d (%v), want exactly 4 (session/env/cexec/help)",
 			len(root.Commands()), names(root.Commands()))
 	}
 }
@@ -137,17 +139,27 @@ func TestEnvCategoryHasSyncMember(t *testing.T) {
 	}
 }
 
-// TS-01-04: the root help lists every top-level command (serve/session/env/cexec/help), each with a
-// one-line summary.
+// TS-02-02: the root help lists every top-level command (session/env/cexec/help), names the tool
+// `kc`, carries NO `serve` row, and has no stale `worker <verb>` CLI string.
 func TestRootHelpListsAllCommands(t *testing.T) {
 	code, stdout, _ := runCLI(t, []string{"--help"})
 	if code != 0 {
 		t.Fatalf("--help exit = %d, want 0", code)
 	}
-	for _, want := range []string{"serve", "session", "env", "cexec", "help"} {
+	for _, want := range []string{"session", "env", "cexec", "help"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("root help missing command %q; got:\n%s", want, stdout)
 		}
+	}
+	// The help names the tool `kc` (the cobra Use), not `worker`.
+	if !strings.Contains(stdout, "kc") {
+		t.Errorf("root help does not name the tool `kc`; got:\n%s", stdout)
+	}
+	// `serve` is retired: it must not appear as a command row, and the daemon is reached only via the
+	// `worker` invocation name. (cobra renders the Use as `kc [command]`, so the bare word `kc` is
+	// present; we assert the absence of a `serve` command listing.)
+	if strings.Contains(stdout, "serve") {
+		t.Errorf("root help lists `serve` — it must be retired entirely; got:\n%s", stdout)
 	}
 	// the help renders each command's one-line summary, not just the bare names (falsifiable check
 	// that the listing carries the category summaries).
@@ -161,8 +173,9 @@ func TestRootHelpListsAllCommands(t *testing.T) {
 
 // --- TS-02: exit-code conventions + help model (root) ---
 
-// TS-02-01: bare worker prints help to stdout, exits 0, and does NOT invoke serve.
-func TestBareWorkerPrintsHelpNoServe(t *testing.T) {
+// TS-02-03: bare `kc` (via the cobra tree) prints help to stdout, exits 0, and does NOT invoke serve
+// — the footgun-guard. (dispatch([]string{"kc"}) is exercised end-to-end by TestDispatchModes.)
+func TestBareKcPrintsHelpNoServe(t *testing.T) {
 	origRun := runServe
 	t.Cleanup(func() { runServe = origRun })
 	served := false
@@ -170,25 +183,31 @@ func TestBareWorkerPrintsHelpNoServe(t *testing.T) {
 
 	code, stdout, _ := runCLI(t, []string{})
 	if code != 0 {
-		t.Fatalf("bare worker exit = %d, want 0", code)
+		t.Fatalf("bare kc exit = %d, want 0", code)
 	}
 	if served {
-		t.Error("bare worker invoked serve — it must NEVER start the service")
+		t.Error("bare kc invoked serve — it must NEVER start the service")
 	}
-	if !strings.Contains(stdout, "Usage:") && !strings.Contains(stdout, "serve") {
-		t.Errorf("bare worker did not print help to stdout; got:\n%s", stdout)
+	if !strings.Contains(stdout, "Usage:") {
+		t.Errorf("bare kc did not print help to stdout; got:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "serve") {
+		t.Errorf("bare kc help lists `serve` — it must be retired; got:\n%s", stdout)
 	}
 }
 
-// TS-02-02: help / --help / -h all print to stdout, exit 0.
+// TS-02-02: help / --help / -h all print help to stdout naming `kc`, exit 0, with no `serve` row.
 func TestHelpVariantsExitZero(t *testing.T) {
 	for _, args := range [][]string{{"help"}, {"--help"}, {"-h"}} {
 		code, stdout, _ := runCLI(t, args)
 		if code != 0 {
 			t.Errorf("%v exit = %d, want 0", args, code)
 		}
-		if !strings.Contains(stdout, "serve") {
+		if !strings.Contains(stdout, "Usage:") {
 			t.Errorf("%v did not print help to stdout; got:\n%s", args, stdout)
+		}
+		if strings.Contains(stdout, "serve") {
+			t.Errorf("%v help lists `serve` — it must be retired; got:\n%s", args, stdout)
 		}
 	}
 }
@@ -226,16 +245,17 @@ func TestUnknownCommandExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-02-05: a bad flag on a parsed command is a usage error (exit 2).
+// TS-02-05: a bad flag on a parsed command is a usage error (exit 2). `serve` is gone, so this
+// targets a still-parsed command (`session create`); the assertion is unchanged.
 func TestBadFlagExitsTwo(t *testing.T) {
-	code, _, _ := runCLI(t, []string{"serve", "--nope"})
+	code, _, _ := runCLI(t, []string{"session", "create", "--nope"})
 	if code != 2 {
-		t.Fatalf("serve --nope exit = %d, want 2 (usage error)", code)
+		t.Fatalf("session create --nope exit = %d, want 2 (usage error)", code)
 	}
 }
 
 // TS-03-05 / TS-03-06 (was TS-02-06): with `sync` present but env still a plain parent (no
-// RunE/Args), bare `worker env` AND `worker env bogus` both render the env help (listing `sync`) to
+// RunE/Args), bare `kc env` AND `kc env bogus` both render the env help (listing `sync`) to
 // stdout and exit 0 — the REAL cobra v1.9.1 behaviour for a plain parent with subcommands but no
 // RunE/Args; neither exits 2.
 func TestEnvPlainParentRendersHelp(t *testing.T) {
@@ -271,7 +291,7 @@ func TestSessionAttachHelpExitsZero(t *testing.T) {
 }
 
 // TS-02-08: `session bogus` trips the session parent's Args: cobra.NoArgs → usage error to stderr,
-// exit 2 (consistent with `worker bogus`); the smart default must NOT run for a stray token.
+// exit 2 (consistent with `kc bogus`); the smart default must NOT run for a stray token.
 func TestSessionBogusExitsTwo(t *testing.T) {
 	origSmart := smartSession
 	t.Cleanup(func() { smartSession = origSmart })
@@ -286,13 +306,13 @@ func TestSessionBogusExitsTwo(t *testing.T) {
 		t.Error("session bogus ran the smart default — the stray token must be rejected instead")
 	}
 	// cobra reports the stray token as a usage error on stderr (an "unknown command" line naming
-	// the bad token), consistent with the root-level `worker bogus` behaviour.
+	// the bad token), consistent with the root-level `kc bogus` behaviour.
 	if !strings.Contains(stderr, "unknown command") || !strings.Contains(stderr, "bogus") {
 		t.Errorf("session bogus must print an error naming the stray token to stderr; got:\n%s", stderr)
 	}
 }
 
-// TS-12-01: bare `worker session` (zero args) routes to the smartSession seam (NOT reconnect), exit
+// TS-12-01: bare `kc session` (zero args) routes to the smartSession seam (NOT reconnect), exit
 // code surfaced verbatim.
 func TestBareSessionRoutesSmartDefault(t *testing.T) {
 	origSmart, origReconnect := smartSession, reconnect
@@ -313,7 +333,7 @@ func TestBareSessionRoutesSmartDefault(t *testing.T) {
 	}
 }
 
-// TS-12-03: `worker session --attach --no-attach` (and on create/reconnect) is a usage error → exit
+// TS-12-03: `kc session --attach --no-attach` (and on create/reconnect) is a usage error → exit
 // 2, and the action seam is NOT invoked.
 func TestSessionBothTransportFlagsExitsTwo(t *testing.T) {
 	for _, argv := range [][]string{
@@ -340,7 +360,7 @@ func TestSessionBothTransportFlagsExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-12-04: `worker session attach <name>` still routes to attachSession unchanged, and no transport
+// TS-12-04: `kc session attach <name>` still routes to attachSession unchanged, and no transport
 // flag is parsed (it carries none).
 func TestSessionAttachUnchanged(t *testing.T) {
 	origAttach := attachSession
@@ -660,17 +680,155 @@ func TestSessionAttachWiring(t *testing.T) {
 	}
 }
 
-// --- TS-07: serve exit mapping ---
+// --- TS-01: mode selection by argv[0] basename (the dispatch function) ---
 
-// TS-07-01: serve's RunE maps a run() error to exit 1 — distinct from the usage-2 path.
-func TestServeErrorMapsToOne(t *testing.T) {
+// runDispatch drives the extracted dispatch() with the given argv, capturing the exit code routed
+// through the package-level `exit` seam (the only exit mechanism) and restoring it after. dispatch
+// takes argv explicitly, so no os.Args mutation is needed. The cobra arm writes its help to the
+// process stdout/stderr; runDispatch redirects both to a pipe-backed discard for the call so the
+// help render does not pollute `go test` output (these tests assert the routed seam + exit code +
+// never-serves, not the help-text content — the runCLI harness covers that under the same `kc`
+// tree). The redirect swaps the process-global os.Stdout/os.Stderr, so its callers must NOT be run
+// with t.Parallel() — they share that global within the package's serial run (guaranteed today; the
+// -race build is clean).
+func runDispatch(t *testing.T, argv []string) (code int, exited bool) {
+	t.Helper()
+	origExit := exit
+	t.Cleanup(func() { exit = origExit })
+	exit = func(c int) { exited = true; code = c }
+
+	origStdout, origStderr := os.Stdout, os.Stderr
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	os.Stdout, os.Stderr = devNull, devNull
+	defer func() {
+		os.Stdout, os.Stderr = origStdout, origStderr
+		_ = devNull.Close()
+	}()
+
+	dispatch(argv)
+	return code, exited
+}
+
+// TS-01-01 / TS-01-02: invoked as `worker`, dispatch routes straight to the runServe seam (no cobra,
+// no help) and maps its result — nil → exit 0, error → exit 1 (NEVER the cobra usage→2 path).
+func TestDispatchWorkerNameServes(t *testing.T) {
+	cases := []struct {
+		name     string
+		argv0    string
+		runErr   error
+		wantCode int
+	}{
+		{"bare worker, clean return", "worker", nil, 0},
+		{"full path worker, clean return", "/opt/kubecoder/bin/worker", nil, 0},
+		{"worker, run() error → exit 1", "worker", errTest, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origRun := runServe
+			t.Cleanup(func() { runServe = origRun })
+			var served int
+			runServe = func() error { served++; return c.runErr }
+
+			code, exited := runDispatch(t, []string{c.argv0})
+			if !exited {
+				t.Fatalf("dispatch(%q) did not call exit; want exit %d", c.argv0, c.wantCode)
+			}
+			if served != 1 {
+				t.Errorf("dispatch(%q) called runServe %d times, want exactly 1", c.argv0, served)
+			}
+			if code != c.wantCode {
+				t.Errorf("dispatch(%q) exit = %d, want %d", c.argv0, code, c.wantCode)
+			}
+			if c.runErr != nil && code == 2 {
+				t.Errorf("dispatch(%q) run() error collapsed into the usage→2 path; want exit 1", c.argv0)
+			}
+		})
+	}
+}
+
+// TS-01-03 / TS-01-04: invoked as `kc` (or ANY other non-`worker`, non-`cexec` basename), dispatch
+// builds the cobra CLI, prints help, and exits 0 — it NEVER serves. Only the exact name `worker`
+// serves, so an unknown basename must not fall through to the daemon (footgun-guard).
+func TestDispatchNonWorkerNameRoutesToCLI(t *testing.T) {
+	for _, argv0 := range []string{"kc", "/opt/kubecoder/bin/kc", "someothername"} {
+		t.Run(argv0, func(t *testing.T) {
+			origRun := runServe
+			t.Cleanup(func() { runServe = origRun })
+			served := false
+			runServe = func() error { served = true; return nil }
+
+			code, exited := runDispatch(t, []string{argv0})
+			if !exited {
+				t.Fatalf("dispatch(%q) did not call exit", argv0)
+			}
+			if served {
+				t.Errorf("dispatch(%q) invoked serve — only the `worker` name may serve", argv0)
+			}
+			if code != 0 {
+				t.Errorf("dispatch(%q) (bare, no subcommand) exit = %d, want 0 (help render)", argv0, code)
+			}
+		})
+	}
+}
+
+// TS-01-05: the cexec short-circuit fires FIRST (before the worker/kc branch) and passes argv[1:]
+// verbatim to the cexecRun seam, returning its code; cobra is never built.
+func TestDispatchCexecShortCircuit(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+		want []string
+	}{
+		{"full form", []string{"cexec", "toolbox", "echo", "hi"}, []string{"toolbox", "echo", "hi"}},
+		{"full path", []string{"/opt/kubecoder/bin/cexec", "esp-idf", "build"}, []string{"esp-idf", "build"}},
+		{"bare symlink", []string{"cexec"}, []string{}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origCexec, origRun := cexecRun, runServe
+			t.Cleanup(func() { cexecRun, runServe = origCexec, origRun })
+			var gotArgv []string
+			cexecRun = func(_ cexec.Deps, argv []string) int { gotArgv = argv; return 42 }
+			served := false
+			runServe = func() error { served = true; return nil }
+
+			code, exited := runDispatch(t, c.argv)
+			if !exited {
+				t.Fatalf("dispatch(%v) did not call exit", c.argv)
+			}
+			if served {
+				t.Errorf("dispatch(%v) invoked serve — the cexec short-circuit must take precedence", c.argv)
+			}
+			if !equalSlice(gotArgv, c.want) {
+				t.Errorf("dispatch(%v) passed cexecRun %#v, want %#v (verbatim argv[1:])", c.argv, gotArgv, c.want)
+			}
+			if code != 42 {
+				t.Errorf("dispatch(%v) exit = %d, want 42 (cexecRun's code surfaced verbatim)", c.argv, code)
+			}
+		})
+	}
+}
+
+// TS-01: an empty argv (only reachable from a test) must NOT panic — it routes to the CLI arm and
+// never serves.
+func TestDispatchEmptyArgvRoutesToCLI(t *testing.T) {
 	origRun := runServe
 	t.Cleanup(func() { runServe = origRun })
-	runServe = func() error { return errTest }
+	served := false
+	runServe = func() error { served = true; return nil }
 
-	code, _, _ := runCLI(t, []string{"serve"})
-	if code != 1 {
-		t.Fatalf("serve runtime failure exit = %d, want 1 (never 2)", code)
+	code, exited := runDispatch(t, []string{})
+	if !exited {
+		t.Fatal("dispatch([]) did not call exit (it must route to the CLI, not panic)")
+	}
+	if served {
+		t.Error("dispatch([]) invoked serve — an empty argv must never serve")
+	}
+	if code != 0 {
+		t.Errorf("dispatch([]) exit = %d, want 0 (CLI help render)", code)
 	}
 }
 

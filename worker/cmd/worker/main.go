@@ -1,20 +1,25 @@
-// Command worker is the in-pod KubeCoder worker entrypoint and its connect/exec CLIs, built on a
-// cobra command tree (newRootCmd, cli.go). `serve` runs the env server: it loads the per-env
-// input, kicks off setup in the background, serves the control API on the private control port
-// (surface ③) plus the unauthenticated localhost sub-path (127.0.0.1:44556) plus the loopback MCP
-// server, and holds the pod open until SIGTERM/SIGINT. Both the surface-③ and the localhost
-// sub-path expose the launch-cwd candidate list (the folders carrying a tracked CLAUDE.md across
-// the configured repo dirs) from a shared HEAD-keyed discoverer (D104).
+// Command worker is the single static Go binary that selects its mode from its argv[0] basename
+// (D125): invoked as `worker` it runs the env server (the daemon); invoked as `cexec` it is the
+// cexec short-circuit; invoked under any other name (canonically `kc`) it is the user-facing
+// connect/exec CLI. dispatch (below) owns that selection.
 //
-// The non-serve commands are short-lived foreground CLIs that exit their own code: the `session`
-// category (`create` starts a fresh session, `reconnect` — and bare `worker session` — opens the
+// As the daemon, the worker loads the per-env input, kicks off setup in the background, serves the
+// control API on the private control port (surface ③) plus the unauthenticated localhost sub-path
+// (127.0.0.1:44556) plus the loopback MCP server, and holds the pod open until SIGTERM/SIGINT. Both
+// the surface-③ and the localhost sub-path expose the launch-cwd candidate list (the folders
+// carrying a tracked CLAUDE.md across the configured repo dirs) from a shared HEAD-keyed discoverer
+// (D104). The `worker` invocation name is the ONLY one that serves — it does not parse subcommands
+// and it never prints help.
+//
+// The `kc` commands are short-lived foreground CLIs that exit their own code: the `session`
+// category (`create` starts a fresh session, `reconnect` — and bare `kc session` — opens the
 // interactive picker, `attach <name>` non-interactively attaches the exactly-named live tmux
 // session the VS Code session-restore extension's terminals reopen, never creating it); the `env`
-// category (a memberless parent today; later slices add `env sync`/`env rename`); and `cexec
+// category (`sync` reconciles this pod's own env; later slices add `env rename`); and `cexec
 // <container> <cmd…>`, which execs into a sibling container in the same pod (the cexec package) and
 // exits the remote code. cexec is ALSO reached via the slice-017 `cexec` symlink (when
 // basename(argv[0]) is `cexec`), with the container as the first arg after argv[0] — a pre-cobra
-// short-circuit (isCexecSymlink). Bare `worker` prints help and exits 0; it never serves. The
+// short-circuit (isCexecSymlink). Bare `kc` prints help and exits 0; it never serves. The
 // worker itself writes no tasks file.
 package main
 
@@ -26,6 +31,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -50,23 +56,52 @@ const shutdownTimeout = 10 * time.Second
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	dispatch(os.Args)
+}
 
-	// cexec symlink short-circuit (WK-07): checked BEFORE building/executing cobra, because the
+// dispatch selects the worker's mode from argv[0]'s basename (D125) and routes through the shared
+// `exit`/`runServe`/`cexecRun` seams, so all three modes are unit-testable without a real bind. It
+// is extracted from main() (which passes os.Args) so tests can drive it with explicit argv.
+func dispatch(argv []string) {
+	// cexec symlink short-circuit (D079): checked BEFORE the basename switch and cobra, because the
 	// symlink argv carries the container as the first arg after argv[0] with no command token, so
-	// cobra would misresolve it. The post-argv[0] args (args[1:]) flow verbatim to cexec.Run.
-	if len(os.Args) > 0 && isCexecSymlink(os.Args[0]) {
-		exit(cexecRun(cexecDeps(), os.Args[1:]))
+	// cobra would misresolve it. The post-argv[0] args (argv[1:]) flow verbatim to cexec.Run.
+	if len(argv) > 0 && isCexecSymlink(argv[0]) {
+		exit(cexecRun(cexecDeps(), argv[1:]))
 		return
 	}
 
-	// Build + execute the cobra tree. Every ACTION command os.Exits its own code from inside RunE
-	// (via the exit seam), so control returns here for ONLY two cobra-handled paths:
+	// An empty argv (only reachable from a test) cannot index argv[0]; fall through to the CLI arm
+	// (it never serves) rather than panic. filepath.Base("") is "." for a present-but-empty argv[0].
+	name := ""
+	if len(argv) > 0 {
+		name = filepath.Base(argv[0])
+	}
+
+	// The `worker` invocation name is the ONLY one that serves — an exact ==, never a prefix, so an
+	// unknown basename can never fall through to the daemon (footgun-safe reading of D125). It does
+	// not build cobra, parse subcommands, or print help; trailing args are ignored. A run() error
+	// maps to exit 1 EXPLICITLY (these lines moved verbatim off the deleted `serve` RunE), so the
+	// serve→1 contract can never collapse into cobra's usage→2 path.
+	if name == "worker" {
+		if err := runServe(); err != nil {
+			slog.Error("worker failed", "error", err)
+			exit(1)
+			return
+		}
+		exit(0)
+		return
+	}
+
+	// Any other basename (canonically `kc`) → the connect/exec cobra tree. Every ACTION command
+	// os.Exits its own code from inside RunE (via the exit seam), so control returns here for ONLY
+	// two cobra-handled paths:
 	//   - a non-nil error → a cobra usage/resolution error (unknown command, bad flag, an Args
 	//     validator failure); cobra has already printed the error + usage to stderr → exit 2.
-	//   - a nil error → cobra rendered help (bare worker, the `help` command, any `--help`/`-h`,
-	//     or a memberless category parent) → exit 0.
-	// serve→1 and the command-specific 3/125/255/remote codes are surfaced from RunE before control
-	// ever reaches here, so they can never collapse into this generic usage path.
+	//   - a nil error → cobra rendered help (bare `kc`, the `help` command, any `--help`/`-h`, or a
+	//     memberless category parent) → exit 0.
+	// The command-specific 3/125/255/remote codes are surfaced from RunE before control ever reaches
+	// here, so they can never collapse into this generic usage path.
 	if err := newRootCmd().Execute(); err != nil {
 		exit(2)
 		return

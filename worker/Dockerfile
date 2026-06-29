@@ -8,6 +8,9 @@
 #   bin/worker            — the single static Go binary (CGO_ENABLED=0).
 #   bin/cexec             — a RELATIVE symlink → worker, baked in at build time (basename dispatch
 #                           routes it to cexec mode; the controller no longer creates it at runtime).
+#   bin/kc                — a RELATIVE symlink → worker, baked in at build time (basename dispatch
+#                           routes it to the connect/exec CLI; the env server runs under the `worker`
+#                           invocation name only).
 #   share/extension.vsix  — the packaged VS Code session-restore extension. The worker locates it
 #                           relative to its own executable (the sibling ../share/extension.vsix) and
 #                           installs it read-only via `code tunnel --install-extension` — no Go-embed,
@@ -33,10 +36,10 @@ COPY worker/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOFLAGS="-trimpath" \
     go build -ldflags="-s -w" -o /out/bin/worker ./cmd/worker
 
-# Bake the relative cexec symlink into the staged bin/ dir. The target is the bare relative name
-# `worker` (not an absolute path), so the link is mount-path-agnostic and a tree COPY into the
-# scratch stage preserves it (mirroring kube-coder-dev-local-home/Dockerfile).
-RUN cd /out/bin && ln -s worker cexec
+# Bake the relative cexec + kc symlinks into the staged bin/ dir. The target is the bare relative
+# name `worker` (not an absolute path), so the links are mount-path-agnostic and a tree COPY into the
+# scratch stage preserves them (mirroring kube-coder-dev-local-home/Dockerfile).
+RUN cd /out/bin && ln -s worker cexec && ln -s worker kc
 
 # ---- ship: a self-contained scratch ImageVolume ---------------------------------------
 FROM scratch

@@ -1,6 +1,6 @@
-# worker session attach
+# kc session attach
 
-`worker session attach <name>` is the **non-interactive** mode the VS Code session-restore
+`kc session attach <name>` is the **non-interactive** mode the VS Code session-restore
 extension's terminals run to reopen a session panel (D095, see [../vscode-extension.md](../vscode-extension.md)).
 It attaches the current process to the exactly-named live tmux session — and **never creates one**
 (`internal/sessioncli/attach.go`). There is deliberately no create/start seam: attach only ever

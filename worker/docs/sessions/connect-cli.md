@@ -1,10 +1,10 @@
 # The connect CLI
 
-The worker-binary `session` category gives the operator an in-terminal way to reach sessions. Bare
-`worker session` runs a **smart default**; `worker session create` always starts a fresh session;
-`worker session reconnect` always opens the interactive picker. All three are short-lived foreground
+The `kc` CLI's `session` category gives the operator an in-terminal way to reach sessions. Bare
+`kc session` runs a **smart default**; `kc session create` always starts a fresh session;
+`kc session reconnect` always opens the interactive picker. All three are short-lived foreground
 HTTP clients of the localhost sub-path; they add no worker→controller surface (D002).
-`internal/sessioncli` holds the decision logic. (`worker session attach <name>` is the separate
+`internal/sessioncli` holds the decision logic. (`kc session attach <name>` is the separate
 non-interactive entrypoint the VS Code extension's terminals run — see
 [attach.md](attach.md) — and is unchanged.)
 
@@ -12,7 +12,7 @@ non-interactive entrypoint the VS Code extension's terminals run — see
 
 Two **orthogonal** axes — the flags override a smart default:
 
-- **Selection — which session.** Bare `worker session` resolves by the **running** sessions in the
+- **Selection — which session.** Bare `kc session` resolves by the **running** sessions in the
   calling cwd: **0** → create a fresh session; **exactly 1** → open that one (no one-item picker);
   **≥2** → the reconnect picker. A lone **stopped** in-cwd session counts as **0** → create fresh
   (the automatic decision never auto-opens a dead session). `session create` always creates;
@@ -30,7 +30,7 @@ Two **orthogonal** axes — the flags override a smart default:
     regardless of subscriber, with no confirmation.
   - `--no-attach` still emits but **never** falls back to an in-place attach: deliverable → the
     confirmation; no subscriber → a **distinct honest line** telling the operator to re-run
-    `worker session` (never the false "Opening…" line, never silent).
+    `kc session` (never the false "Opening…" line, never silent).
   - `--attach` and `--no-attach` are **mutually exclusive** (a usage error if both). They apply to
     bare `session`, `session create`, and `session reconnect`; `session attach` carries neither.
 
@@ -75,9 +75,9 @@ launch cwd reaches the create **instead of** the verbatim pwd.
 create in that invocation (it threads through the create funnel, including the reconnect picker's "Start
 new session"). The path is **not** validated by the CLI — sent verbatim; the worker's single
 `ResolveLaunchCwd` rule plus its launch-time missing-dir fallback degrade a bad path with a warning
-(D091), rather than the CLI bricking. It is a **local** flag on bare `worker session` and `worker session
+(D091), rather than the CLI bricking. It is a **local** flag on bare `kc session` and `kc session
 create` only — not a persistent flag on the `session` parent, and not on `reconnect`/`attach`, so
-`worker session reconnect --cwd` is cobra's unknown-flag usage error (exit 2). Presence is detected via
+`kc session reconnect --cwd` is cobra's unknown-flag usage error (exit 2). Presence is detected via
 `Flags().Changed("cwd")`, so `--cwd ""` is honoured (forces `""` → the env.cwd default) and an absent
 flag means "show the picker". On the 1-running bare-`session` path no create happens, so `--cwd` is inert
 there — it applies only to a create.

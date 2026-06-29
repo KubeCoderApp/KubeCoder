@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -13,11 +12,12 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
-// exit is the single exit-code seam used at every exit site (the two main() arms, the cexec
-// symlink short-circuit, and every action-command RunE). Tests override it to capture the code
-// instead of terminating the test binary. This is the ONLY exit mechanism in the worker CLI; the
-// typed-error route is deliberately not used (a serve runtime failure must stay exit 1, never
-// collapse into cobra's generic error→exit path).
+// exit is the single exit-code seam used at every exit site (the dispatch arms, the cexec symlink
+// short-circuit, and every action-command RunE). Tests override it to capture the code instead of
+// terminating the test binary. This is the ONLY exit mechanism in the worker; the typed-error route
+// is deliberately not used for the daemon path — the `worker`-name arm in dispatch maps a run()
+// error to exit 1 directly, so a serve runtime failure must stay exit 1 and never collapse into
+// cobra's generic error→exit path.
 var exit = os.Exit
 
 // runServe / startSession / reconnect / attachSession / cexecRun are package-level seams over the
@@ -43,52 +43,32 @@ func isCexecSymlink(argv0 string) bool {
 	return filepath.Base(argv0) == "cexec"
 }
 
-// newRootCmd builds the worker command tree. It is a PURE constructor — it wires RunE to the
-// package-level seams and touches no real bind/tmux/k8s, so the registration, resolution, help
+// newRootCmd builds the `kc` connect/exec command tree (the user-facing CLI; the daemon is reached
+// only via the `worker` invocation name, not this tree). It is a PURE constructor — it wires RunE to
+// the package-level seams and touches no real bind/tmux/k8s, so the registration, resolution, help
 // rendering, and exit-code mapping are all unit-testable. The taxonomy: action verbs that need
-// arguments or compose live under a category (`session`, `env`); `serve` and `cexec` are vetted
-// top-level verbs; help is cobra's built-in.
+// arguments or compose live under a category (`session`, `env`); `cexec` is a vetted top-level verb;
+// help is cobra's built-in. The root name is the hardcoded literal `kc`, not derived from argv[0],
+// so help always reads `kc` regardless of how the CLI was invoked.
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "worker",
-		Short: "KubeCoder in-pod worker: the env server plus its connect/exec CLIs",
-		Long: "worker is the in-pod KubeCoder agent. With no command it prints this help; `serve` runs " +
-			"the env server, and the session/env categories plus cexec are the operator- and " +
-			"extension-invocable connect/exec entrypoints.",
-		// Bare `worker` prints help and exits 0 — it must NEVER start the service (the old footgun).
+		Use:   "kc",
+		Short: "KubeCoder in-pod connect/exec CLI",
+		Long: "kc is the in-pod KubeCoder user CLI. With no command it prints this help; the session/env " +
+			"categories plus cexec are the operator- and extension-invocable connect/exec entrypoints. " +
+			"(The env daemon itself runs under the `worker` invocation name, not from this tree.)",
+		// Bare `kc` prints help and exits 0 — it must NEVER start the service (the footgun-guard, D125).
 		// Leaving RunE nil makes cobra render help for the bare invocation and return nil.
-		SilenceErrors: false, // keep cobra's default error+usage print for an unknown command (WK-04).
+		SilenceErrors: false, // keep cobra's default error+usage print for an unknown command.
 		SilenceUsage:  false,
 	}
 
 	root.AddCommand(
-		newServeCmd(),
 		newSessionCmd(),
 		newEnvCmd(),
 		newCexecCmd(),
 	)
 	return root
-}
-
-// newServeCmd builds the `serve` command: a thin RunE over run(). A run() error maps to exit 1
-// EXPLICITLY (never cobra's generic error→exit, which would be ambiguous with a usage 2). A serve
-// success blocks until SIGTERM, then run() returns nil and the process exits 0 (unreachable in
-// practice but correct).
-func newServeCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:           "serve",
-		Short:         "Run the worker env server (the default startup the binary performs in-pod)",
-		Args:          cobra.NoArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := runServe(); err != nil {
-				slog.Error("worker failed", "error", err)
-				exit(1)
-			}
-			return nil
-		},
-	}
 }
 
 // addTransportFlags registers the mutually-exclusive --attach/--no-attach bool flags on a session
@@ -114,7 +94,7 @@ func transportOf(cmd *cobra.Command) sessioncli.Transport {
 
 // addLaunchCwdFlag registers the --cwd local string flag on a CREATE-path session command (bare
 // `session` and `session create` only, slice 050 / WK-05). It is NOT a persistent flag on the parent
-// and is NOT registered on `reconnect`/`attach`, so `worker session reconnect --cwd` is cobra's
+// and is NOT registered on `reconnect`/`attach`, so `kc session reconnect --cwd` is cobra's
 // unknown-flag usage error (exit 2).
 func addLaunchCwdFlag(cmd *cobra.Command) {
 	cmd.Flags().String("cwd", "", "force the launch directory and skip the folder picker (no validation; an absent flag shows the picker)")
@@ -129,23 +109,23 @@ func depsWithCwd(cmd *cobra.Command) sessioncli.Deps {
 	return sessioncli.NewDepsWithCwd(transportOf(cmd), cwd, cmd.Flags().Changed("cwd"))
 }
 
-// newSessionCmd builds the `session` category: bare `worker session` runs the smart default (its own
+// newSessionCmd builds the `session` category: bare `kc session` runs the smart default (its own
 // RunE), while `create`/`reconnect`/`attach` are real subcommands. `Args: cobra.NoArgs` on the
 // parent is load-bearing: with a RunE present, cobra would otherwise treat an unmatched first token
-// (`worker session bogus`) as a positional arg and silently run the smart default — NoArgs trips it
-// into a usage error (exit 2) instead, matching root-level unknown-command behaviour. Bare `worker
+// (`kc session bogus`) as a positional arg and silently run the smart default — NoArgs trips it
+// into a usage error (exit 2) instead, matching root-level unknown-command behaviour. Bare `kc
 // session` (zero args) still hits the parent RunE → the smart default. The --attach/--no-attach
 // transport flags are on bare/create/reconnect; `session attach` carries NEITHER (WK-11).
 func newSessionCmd() *cobra.Command {
 	// The session parent does NOT silence errors/usage: its `Args: cobra.NoArgs` (and the
-	// both-transport-flags mutual-exclusion) turn a stray `worker session bogus` / `--attach
+	// both-transport-flags mutual-exclusion) turn a stray `kc session bogus` / `--attach
 	// --no-attach` into a usage error that cobra must print (error + usage to stderr) on its way to
-	// the §main usage→2 arm — matching root-level unknown-command behaviour. Its bare RunE always
+	// the dispatch usage→2 arm — matching root-level unknown-command behaviour. Its bare RunE always
 	// exits and returns nil, so there is no runtime error for cobra to double-print.
 	session := &cobra.Command{
 		Use:   "session",
 		Short: "Connect to Claude sessions (smart default / create / reconnect / attach)",
-		Long:  "session groups the worker's connect verbs. Bare `worker session` runs the smart default (create / open / picker).",
+		Long:  "session groups the connect verbs. Bare `kc session` runs the smart default (create / open / picker).",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(smartSession(depsWithCwd(cmd)))
@@ -203,7 +183,7 @@ func newSessionCmd() *cobra.Command {
 
 // newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, with the
 // `sync` self-action as its first member (slice 052 adds `rename`). It STAYS a plain parent (no
-// RunE, no Args validator), so bare `worker env` and any `worker env <unknown>` render the env help
+// RunE, no Args validator), so bare `kc env` and any `kc env <unknown>` render the env help
 // (now listing `sync`) and exit 0 — a plain parent with subcommands but no RunE/Args does not error
 // on a stray token (verified against cobra v1.9.1; exit-2-on-stray requires the session parent's
 // Args:NoArgs+RunE, which env deliberately does not add).
@@ -217,7 +197,7 @@ func newEnvCmd() *cobra.Command {
 	return env
 }
 
-// newEnvSyncCmd builds `worker env sync`: the in-pod self-action that reconciles this pod's OWN env
+// newEnvSyncCmd builds `kc env sync`: the in-pod self-action that reconciles this pod's OWN env
 // by calling surface ① with the per-env self-action token (D101). It validates `--mode` itself —
 // an invalid value is a usage error (exit 2) raised BEFORE any config load or network call, so the
 // usage-2 path stays entirely in the cli/exit layer — then surfaces synccli.Sync's own integer code
@@ -252,7 +232,7 @@ func newEnvSyncCmd() *cobra.Command {
 // post-`cexec` argv: a leading `-flag`, the `-s` form, and the `--` terminator all pass through
 // verbatim to cexec.Run, where internal/cexec/grammar.go is the sole parser (WK-08). cobra also
 // does not intercept `-h`/`--help` under DisableFlagParsing, so the Q2 leading-help is recognised
-// inside grammar.go, not here. The Long renders cexec's single shared Usage() so `worker help
+// inside grammar.go, not here. The Long renders cexec's single shared Usage() so `kc help
 // cexec` matches the leading-help text.
 func newCexecCmd() *cobra.Command {
 	return &cobra.Command{

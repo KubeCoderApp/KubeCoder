@@ -81,7 +81,7 @@ func (h *Hub) Forward(s Signal) {
 // check reads it at emit time; note the read and the Forward are NOT atomic with a concurrent
 // Subscribe/Unsubscribe (the accepted non-atomic-deliverability caveat, D103) — a subscriber
 // connecting in the gap can cause a rare double-open (the extension dedups) or a rare no-open (re-run
-// `worker session`).
+// `kc session`).
 func (h *Hub) SubscriberCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

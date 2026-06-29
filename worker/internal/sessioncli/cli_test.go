@@ -598,7 +598,7 @@ func TestSmartDefaultOneRunningOpens(t *testing.T) {
 	}
 }
 
-// reviewer Minor 2 (Q1 / WK-05): bare `worker session --cwd <path>` with EXACTLY ONE running in-cwd
+// reviewer Minor 2 (Q1 / WK-05): bare `kc session --cwd <path>` with EXACTLY ONE running in-cwd
 // session OPENS that session — no create happens — so --cwd is inert. Locks that --cwd applies only
 // to a create: the existing session is opened, Start is never reached, and Cwds() is never consulted.
 func TestSmartDefaultOneRunningCwdInert(t *testing.T) {
