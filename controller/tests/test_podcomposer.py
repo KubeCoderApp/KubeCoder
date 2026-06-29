@@ -349,7 +349,7 @@ def test_home_seed_is_three_dotfiles_seed_once_if_absent() -> None:
 def test_dev_container_env_and_mounts() -> None:
     pod = _compose().pod
     dev = pod["spec"]["containers"][0]
-    assert dev["args"] == ["/opt/kubecoder/bin/worker", "serve"]
+    assert dev["args"] == ["/opt/kubecoder/bin/worker"]
     env = {e["name"]: e for e in dev["env"]}
 
     # control token from the per-env Secret; GH_TOKEN + OPENAI_API_KEY by reference (D031)
@@ -485,12 +485,15 @@ def test_dev_env_has_self_action_token_and_controller_url() -> None:
     }
 
 
-def test_dev_container_serves_via_serve_subcommand() -> None:
-    # The dev container must launch the worker with the ``serve`` subcommand so a created
-    # env pod starts the worker service (bare ``worker`` now prints help, not serves).
+def test_dev_container_launches_worker_daemon() -> None:
+    # The dev container launches the worker daemon by invoking the binary as ``worker`` (the
+    # worker keys on ``basename(argv[0]) == "worker"``), with no ``serve`` argument — so a
+    # created env pod starts the worker service. Regression guard against the ``serve`` token
+    # creeping back into the composed launch.
     pod = _compose().pod
     dev = pod["spec"]["containers"][0]
-    assert dev["args"] == ["/opt/kubecoder/bin/worker", "serve"]
+    assert dev["args"] == ["/opt/kubecoder/bin/worker"]
+    assert "serve" not in dev["args"]
 
 
 def test_dev_container_tz_honors_configured_timezone() -> None:

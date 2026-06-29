@@ -20,20 +20,22 @@ the controller→worker contract; the HTTP control API is the other half.
 ## The Pod
 
 The dev container is the profile's raw Kubernetes container spec (D030) with the controller filling in
-`args` (`/opt/kubecoder/bin/worker serve` — the worker daemon launched from the worker ImageVolume),
+`args` (`/opt/kubecoder/bin/worker` — the worker daemon launched from the worker ImageVolume by
+invoking the binary as `worker`, with no `serve` argument; the worker keys on `basename(argv[0])`),
 `env`, `ports` (the control port + the manifest's app ports), a `/readyz` readiness probe on the
 control port, and volume mounts. It runs as the configured home uid
 (`runAsUser`/`runAsGroup`/`fsGroup`), with the storage + performance node affinity and the performance
 toleration stamped on ([node-placement](../../../docs/platform/node-placement.md), D050). The dev
 container's `env` includes `HOME`, the projected `TZ`, a `PATH` that leads with `/opt/kubecoder/bin`
-(so both `worker` and its baked-in `cexec` symlink resolve), the downward-API `POD_NAME` (so `cexec`
-knows which pod to exec into), the env id and control-port/work-root pointers, and the VS Code tunnel
-data-dir vars.
+(so `worker`, its baked-in `cexec` symlink, and the `kc` user-CLI symlink all resolve), the
+downward-API `POD_NAME` (so `cexec` knows which pod to exec into), the env id and
+control-port/work-root pointers, and the VS Code tunnel data-dir vars.
 
 The **worker** is delivered as a read-only Kubernetes **ImageVolume** mounting the worker ship image's
 root at `/opt/kubecoder` (D121, mirroring the local-home `.local` ImageVolume below — reference-only,
-explicit `readOnly: true`, no `subPath`). The image carries `bin/worker` (the daemon), `bin/cexec` and
-`share/extension.vsix`. This refines D079 (the `cexec` symlink is baked into the image now, not staged
+explicit `readOnly: true`, no `subPath`). The image carries `bin/worker` (the daemon, launched by
+invoking the binary as `worker`), `bin/cexec`, the `kc` user-CLI symlink, and `share/extension.vsix`.
+This refines D079 (the `cexec` symlink is baked into the image now, not staged
 by an init container) and D095 (the VS Code session-restore extension is an image file referenced
 read-only, not Go-embedded). Nothing is staged or written at runtime — there is no `worker`-staging
 init container.

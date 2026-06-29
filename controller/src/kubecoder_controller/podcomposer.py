@@ -17,10 +17,12 @@ for the controller model:
   (D045); the worker no longer clones.
 - **the worker binary is delivered as a read-only ImageVolume** mounting the worker ship image's
   root at ``/opt/kubecoder`` (D121, mirroring the local-home ``.local`` ImageVolume below) — no
-  init container stages it. The image carries ``bin/worker`` (the daemon the dev container launches
-  via ``serve``), ``bin/cexec`` (D079 — the symlink is baked into the image now, not staged by an
-  init), and ``share/extension.vsix`` (D095 — the extension is an image file referenced read-only,
-  not Go-embedded). The dev container's PATH leads with ``/opt/kubecoder/bin`` so both resolve.
+  init container stages it. The image carries ``bin/worker`` (the daemon — the dev container
+  launches it by invoking the binary as ``worker``, no ``serve`` argument), ``bin/cexec`` (D079 —
+  the symlink is baked into the image now, not staged by an init), ``bin/kc`` (the in-pod user CLI
+  symlink), and ``share/extension.vsix`` (D095 — the extension is an image file referenced
+  read-only, not Go-embedded). The dev container's PATH leads with ``/opt/kubecoder/bin`` so
+  ``worker``, ``cexec``, and ``kc`` all resolve.
 - **hostPath**, not a PVC — env pods mount subdirs of ``<zfsHostPath>/<env-id>`` directly
   (D050/R9), so they are not auto-pinned by a PVC; placement is stamped explicitly.
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
@@ -558,7 +560,7 @@ class PodComposer:
         self, env_id: str, manifest: Manifest, profile: ProfileConfig
     ) -> dict[str, Any]:
         container = dict(profile.main_container)  # the profile's k8s container spec (D030)
-        container["args"] = [WORKER_BINARY, "serve"]
+        container["args"] = [WORKER_BINARY]
         container["env"] = self._dev_env(env_id, manifest)
         container["ports"] = [{"containerPort": CONTROL_PORT, "name": "control"}] + [
             {"containerPort": p.port, "name": p.name} for p in manifest.ports
@@ -580,8 +582,9 @@ class PodComposer:
             # one so the env pod keeps correct local time (verbatim pass-through).
             {"name": "TZ", "value": self._config.timezone},
             {
-                # ``/opt/kubecoder/bin`` is prepended so both ``worker`` and ``cexec`` (its baked-in
-                # symlink — D079) resolve on PATH from the read-only worker ImageVolume (D121).
+                # ``/opt/kubecoder/bin`` is prepended so ``worker``, ``cexec`` (its baked-in symlink
+                # — D079), and ``kc`` (the in-pod user CLI symlink) all resolve on PATH from the
+                # read-only worker ImageVolume (D121).
                 "name": "PATH",
                 "value": (
                     f"{WORKER_BIN_DIR}:{home}/.local/bin:/usr/local/sbin:/usr/local/bin"
