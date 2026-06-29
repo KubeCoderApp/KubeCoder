@@ -9,6 +9,12 @@ Three subcommands:
 Prompts can be passed via --prompt-file or piped via stdin.
 The prompt is always delivered to claude via stdin to avoid shell escaping issues.
 
+Each invocation drives claude over the stream-json protocol as a persistent
+(stdin-open) session: the prompt is sent as one stream-json user message and
+stdin is held open so the harness re-invokes the model when backgrounded
+sub-agents finish, letting a whole change workflow complete in one process.
+See TurnTracker / _run() for the background-task termination detection.
+
 State files are saved to <project_root>/.claude/sessions/<project_name>.json
 """
 
@@ -19,6 +25,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -274,12 +281,19 @@ def _read_prompt(args) -> str:
 
 
 def _build_cmd(session_id: str | None = None) -> list[str]:
-    """Build the claude command. Prompt is delivered via stdin."""
+    """Build the claude command. Prompt is delivered as a stream-json message.
+
+    `--input-format stream-json` keeps the process alive reading stdin rather
+    than exiting after one turn; this is what lets the harness re-invoke the
+    model when a backgrounded sub-agent completes (see _run).
+    """
     cmd = [
         "claude",
         "--print",
         "--verbose",
         "--dangerously-skip-permissions",
+        "--input-format",
+        "stream-json",
         "--output-format",
         "stream-json",
     ]
@@ -324,9 +338,69 @@ class StreamResult:
         self.is_error: bool = False
 
 
+class TurnTracker:
+    """Decides when a stream-json `result` event is the terminal (idle) one.
+
+    Claude Code dispatches long-running sub-agents as background tasks and ends
+    its turn to await their completion. In a persistent (stdin-open) session the
+    harness re-invokes the model when each background task finishes, so a single
+    prompt emits MULTIPLE `result` events — one at every background-yield
+    boundary and one final event once the model is genuinely idle.
+
+    We tell them apart by accounting for outstanding background work: a
+    `task_started` adds the task id; its terminal `task_notification` removes it.
+    A `result` is terminal only when nothing is still pending (or the turn
+    errored). An inline (synchronous) sub-agent starts and notifies within the
+    same turn, so its id is already cleared by the time that turn's `result`
+    arrives — correctly treated as terminal.
+    """
+
+    def __init__(self):
+        self.pending: set[str] = set()
+
+    def observe(self, obj: dict) -> bool:
+        """Feed one parsed stream-json event; return True iff it is a terminal
+        `result` (the workflow turn is complete)."""
+        typ = obj.get("type")
+        sub = obj.get("subtype")
+        if typ == "system" and sub == "task_started":
+            tid = obj.get("task_id")
+            if tid:
+                self.pending.add(tid)
+        elif typ == "system" and sub == "task_notification":
+            # task_notification is the terminal event for a (sub-agent or
+            # background-Bash) task; task_progress is the in-flight heartbeat.
+            tid = obj.get("task_id")
+            if tid:
+                self.pending.discard(tid)
+        elif typ == "result":
+            return bool(obj.get("is_error")) or not self.pending
+        return False
+
+
+def _extract_result(obj: dict, result: StreamResult) -> None:
+    """Copy session_id / result text / error flag out of a stream-json event."""
+    typ = obj.get("type")
+    if typ == "result":
+        result.result_text = obj.get("result", "")
+        result.session_id = obj.get("session_id") or result.session_id
+        result.is_error = obj.get("is_error", False)
+    elif typ == "system" and obj.get("subtype") == "init":
+        result.session_id = obj.get("session_id") or result.session_id
+
+
 def _run(cmd: list[str], project: str, timeout: int,
          state: dict, state_name: str, prompt: str) -> tuple[int, StreamResult]:
-    """Run cmd inside a PID namespace. Pipes prompt via stdin.
+    """Run cmd inside a PID namespace over the stream-json protocol.
+
+    The prompt is delivered as one stream-json user message, after which stdin
+    is left OPEN. Because claude dispatches long-running sub-agents as background
+    tasks and ends its turn to await them, a persistent (stdin-open) session lets
+    the harness re-invoke the model on each completion, so the whole change
+    workflow runs to completion within one process — a single turn therefore
+    emits MULTIPLE `result` events. TurnTracker tells the terminal (idle) result
+    from the intermediate background-yield boundaries; on reaching it we close
+    stdin so the otherwise-idle process exits, then reap it.
 
     Reads stream-json stdout line by line, printing progress to stderr.
     Returns (returncode, StreamResult).
@@ -343,13 +417,28 @@ def _run(cmd: list[str], project: str, timeout: int,
     state["pid"] = proc.pid
     _save_state(state_name, state)
 
-    # Send prompt and close stdin
-    proc.stdin.write(prompt)
-    proc.stdin.close()
+    # Drain stderr on a background thread so a chatty stderr can never fill its
+    # pipe buffer and deadlock the stdout reader.
+    def _drain_stderr() -> None:
+        try:
+            for _ in proc.stderr:
+                pass
+        except (ValueError, OSError):
+            pass
+
+    threading.Thread(target=_drain_stderr, daemon=True).start()
+
+    # Deliver the prompt as one stream-json user message and KEEP stdin open so
+    # the process stays alive to be re-invoked on background-task completion.
+    envelope = {"type": "user", "message": {"role": "user", "content": prompt}}
+    proc.stdin.write(json.dumps(envelope) + "\n")
+    proc.stdin.flush()
 
     processor = StreamProcessor()
     result = StreamResult()
+    tracker = TurnTracker()
     deadline = time.monotonic() + timeout
+    terminal = False
 
     try:
         # Read stdout line by line for progress reporting
@@ -362,39 +451,35 @@ def _run(cmd: list[str], project: str, timeout: int,
             if ready:
                 line = proc.stdout.readline()
                 if not line:
-                    break  # EOF
+                    break  # EOF — the process exited on its own
 
-                # Extract result/session_id from the result event
                 stripped = line.strip()
                 if stripped:
                     try:
                         obj = json.loads(stripped)
-                        if obj.get("type") == "result":
-                            result.result_text = obj.get("result", "")
-                            result.session_id = obj.get("session_id")
-                            result.is_error = obj.get("is_error", False)
-                        elif obj.get("type") == "system" and obj.get("subtype") == "init":
-                            result.session_id = obj.get("session_id")
                     except json.JSONDecodeError:
-                        pass
+                        obj = None
+                    if obj is not None:
+                        _extract_result(obj, result)
+                        if tracker.observe(obj):
+                            terminal = True
 
                 # Print progress to stderr
                 for progress_line in processor.process_line(line):
                     print(progress_line, file=sys.stderr, flush=True)
 
+                if terminal:
+                    break
+
             elif proc.poll() is not None:
-                # Process exited, drain remaining output
+                # Process exited without us closing stdin (e.g. a crash); drain.
                 for line in proc.stdout:
                     for progress_line in processor.process_line(line):
                         print(progress_line, file=sys.stderr, flush=True)
                     stripped = line.strip()
                     if stripped:
                         try:
-                            obj = json.loads(stripped)
-                            if obj.get("type") == "result":
-                                result.result_text = obj.get("result", "")
-                                result.session_id = obj.get("session_id")
-                                result.is_error = obj.get("is_error", False)
+                            _extract_result(json.loads(stripped), result)
                         except json.JSONDecodeError:
                             pass
                 break
@@ -408,7 +493,19 @@ def _run(cmd: list[str], project: str, timeout: int,
         state["pid"] = None
         raise
 
-    proc.wait()
+    # Terminal result reached (or EOF). Close stdin so the still-alive process
+    # exits, then reap it (force-kill if it lingers).
+    try:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        _kill_process(proc.pid)
+        proc.wait()
+
     state["pid"] = None
     return proc.returncode, result
 
