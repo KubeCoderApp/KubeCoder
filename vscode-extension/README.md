@@ -13,7 +13,7 @@ When VS Code starts inside a KubeCoder env pod, the extension:
    is equal to, or nested under, an opened folder (longest match wins). With no workspace
    folders open, every running session is opened.
 3. Opens one terminal panel per session, named after the session, with the session's `cwd`
-   as the working directory and the **sparkle** icon, then runs `worker session attach <name>`.
+   as the working directory and the **sparkle** icon, then runs `kc session attach <name>`.
 4. Reveals every panel; only the first (numeric-aware name order) takes focus.
 
 It is idempotent: a session that already has an open terminal of that name is skipped, so

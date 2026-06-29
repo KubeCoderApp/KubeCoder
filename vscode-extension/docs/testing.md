@@ -31,7 +31,7 @@ object literals and assert on the returned list: no `vscode`, no `http`, no I/O.
   prefix-but-not-path-boundary negative (`/work/a` must not own `/work/ab`), and
   no-folders-opens-all (empty array and `undefined` behave identically);
 - numeric-aware ordering (`claude` < `claude-2` < `claude-10`);
-- already-open dedupe; the `takeFocus` index-0 flag and the `exec worker session attach <name>`
+- already-open dedupe; the `takeFocus` index-0 flag and the `exec kc session attach <name>`
   command string; and the empty-result case.
 
 `planOpen` (the live SSE decision) is covered in the same file: a well-formed signal yields a

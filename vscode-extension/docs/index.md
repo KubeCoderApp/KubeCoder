@@ -8,11 +8,11 @@ at one focused area.
   workspace-extension kind.
 - [restore-flow.md](restore-flow.md) — activation (onStartupFinished, never-throw), the two
   idempotency guards, the `planRestore` scoping/ordering/dedupe pipeline, the shared
-  `openPanel` create path, the transient-terminal + `exec worker session attach` panel model,
+  `openPanel` create path, the transient-terminal + `exec kc session attach` panel model,
   and the live open-session SSE consumer (`lib/events.js` + `planOpen`, no-focus/no-folder-scope,
   reconnect resilience, teardown).
 - [packaging.md](packaging.md) — `npm run package` → `.vsix`, the zero-runtime-dep / devDep-pin
-  rules, and the worker-owned embed → `--install-extension` → `exec worker session attach` contract this
+  rules, and the worker-owned embed → `--install-extension` → `exec kc session attach` contract this
   artifact plugs into.
 - [code-style.md](code-style.md) — the JS/Node code-style baseline: CommonJS + strictness, the
   zero-runtime-dependency rule, quiet-failure logging, error handling, and verbatim path

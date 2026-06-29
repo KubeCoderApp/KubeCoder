@@ -114,10 +114,10 @@ test('flags only index 0 takeFocus and carries the attach command string', () =>
   assert.deepStrictEqual(panels[0], {
     name: 'first',
     cwd: '/work/first',
-    command: 'exec worker session attach first',
+    command: 'exec kc session attach first',
     takeFocus: true,
   });
-  assert.strictEqual(panels[1].command, 'exec worker session attach second');
+  assert.strictEqual(panels[1].command, 'exec kc session attach second');
 });
 
 // TS-01-10 — empty result, no throw.
@@ -171,7 +171,7 @@ test('planOpen returns a no-focus descriptor for a well-formed signal', () => {
   assert.deepStrictEqual(panel, {
     name: 'claude',
     cwd: '/work/proj',
-    command: 'exec worker session attach claude',
+    command: 'exec kc session attach claude',
     takeFocus: false,
   });
 });
@@ -207,7 +207,7 @@ test('planOpen does not apply workspace-folder scoping', () => {
   assert.deepStrictEqual(panel, {
     name: 'cross',
     cwd: '/elsewhere/outside',
-    command: 'exec worker session attach cross',
+    command: 'exec kc session attach cross',
     takeFocus: false,
   });
 });

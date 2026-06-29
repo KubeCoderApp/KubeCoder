@@ -1,7 +1,7 @@
 # Packaging & provisioning
 
 How this subproject becomes a `.vsix` and how that artifact reaches a running env pod. The
-build is owned here; the embed/install and the `worker session attach` subcommand are owned by the
+build is owned here; the embed/install and the `kc session attach` subcommand are owned by the
 **worker** — this doc records the extension's side of that contract and points at the worker
 for the rest.
 
@@ -36,7 +36,7 @@ in the worker docs:
 2. On every `code tunnel` start the worker installs it via `code tunnel --install-extension`,
    gated on the actual write (D095). VS Code's extension scanner is authoritative, so the
    install is correct-by-construction and idempotent/version-keyed.
-3. The panels the extension opens run **`exec worker session attach <name>`** — the worker's
+3. The panels the extension opens run **`exec kc session attach <name>`** — the worker's
    non-interactive attach subcommand (exit codes 1/2/3, poll-then-attach, never creates a
    session).
 

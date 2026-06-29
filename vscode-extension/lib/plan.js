@@ -9,7 +9,7 @@
 // VS Code host (the central testability constraint, design Decision 4 / LV-03).
 //
 // A panel descriptor is a plain object (NOT a wire type):
-//   { name: string, cwd: string, command: "exec worker session attach <name>", takeFocus: boolean }
+//   { name: string, cwd: string, command: "exec kc session attach <name>", takeFocus: boolean }
 // takeFocus is true only for index 0 of the ordered result.
 
 // A session is well-formed when it is running and carries a non-empty name + cwd.
@@ -97,15 +97,15 @@ function planRestore(sessions, workspaceFolders, openTerminalNames) {
   }
 
   // 5. Map to panel descriptors; only index 0 takes focus (REQ-11). The command
-  //    is `exec worker session attach ...` rather than a bare `worker session attach ...`: it is
+  //    is `exec kc session attach ...` rather than a bare `kc session attach ...`: it is
   //    sendText'd into the panel's login shell, so the shell runs its init (PATH,
-  //    env — worker resolves), then `exec` replaces the shell process with attach.
+  //    env — kc resolves), then `exec` replaces the shell process with attach.
   //    When attach exits there is no shell prompt to return to, so VS Code
   //    disposes the panel instead of leaving a dead shell behind.
   return unique.map((session, index) => ({
     name: session.name,
     cwd: session.cwd,
-    command: 'exec worker session attach ' + session.name,
+    command: 'exec kc session attach ' + session.name,
     takeFocus: index === 0,
   }));
 }
@@ -135,7 +135,7 @@ function planOpen(signal, openTerminalNames) {
   return {
     name: signal.name,
     cwd: signal.cwd,
-    command: 'exec worker session attach ' + signal.name,
+    command: 'exec kc session attach ' + signal.name,
     takeFocus: false,
   };
 }
