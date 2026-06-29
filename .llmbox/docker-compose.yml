@@ -15,6 +15,7 @@ services:
       KUBE_NAMESPACE: development
       ANSIBLE_VAULT_PASSWORD_FILE: ".vault_pass"
       GIT_TOKEN: "${GIT_TOKEN}"
+      JENKINS_TOKEN: "${JENKINS_TOKEN}"
     volumes:
       - ${HOME}/.claude.json:/home/ubuntu/.claude.json:rw
       - ${HOME}/.claude:/home/ubuntu/.claude:rw
