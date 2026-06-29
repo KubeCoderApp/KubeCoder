@@ -23,12 +23,24 @@ acts.
 
 ## What flows over it
 
-- **`env-changed` pokes** — a payload-less `AgentNotificationForward{Kind: env-changed}` emitted on
-  **every advisory-setup transition** (D097, see [../setup/advisory.md](../setup/advisory.md)). During
-  a stable-pod setup window nothing else drives the controller's reconcile (the k8s watch sees no pod
-  event, only the slow periodic resync), so the poke makes per-step re-render prompt. It is
-  payload-less; the controller re-reads the live `SetupStatus` off `GET /status` when poked — the poke
-  just says "re-read."
+- **`status-changed` pokes** — a payload-less `AgentNotificationForward{Kind: status-changed}` that is
+  the freshness signal for the **whole** `GET /status` document (D097/D126). It is payload-less and is
+  never the data source: it just says "re-read `/status`," and the controller re-pulls the live
+  document (session state + `sessionId`, tunnel state + url, advisory setup) and reconciles + re-renders.
+  - **Fired from each producer's sole state-writer** (D126): the session registry write, the tunnel
+    status setter, and the setup-status holder's write each raise the signal as part of writing their
+    state — so a `/status`-visible change and its signal are one operation and cannot drift apart. This
+    covers session create/stop/clear, the late `sessionId` fold, the autonomous reaper removal, every
+    tunnel transition (including the asynchronous login-required / active / process-exit ones), and
+    every advisory-setup step. The fire happens **after** the new state is observable via `/status`
+    (the writer persists/sets, then fires).
+  - **No transition allowlist.** Firing from the sole writer means boot-restore and the SIGTERM
+    running→was-running flip also fire; both are harmless — boot-restore runs before any controller
+    subscriber connects (the best-effort hub drops the fire), and the SIGTERM flip changes only the
+    registry's internal status field, which `/status` does not surface, so the controller's change-gate
+    suppresses the no-op re-render. The signal is the renamed successor to the setup-only `env-changed`
+    poke; the rename names its bond to `GET /status` and disambiguates it from the controller's
+    distinct watch-driven `on_env_changed` (k8s object change).
 - **Agent notifications and clears** — forwarded by the MCP tool handlers (see
   [mcp-server.md](mcp-server.md)) for the controller to turn into a Telegram notification or a session
   clear.
