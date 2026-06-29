@@ -18,9 +18,20 @@ documented in `api/worker-api.md`.
 A handful of values come from pod env rather than the ConfigMap, resolved in `Load` with documented
 fallbacks: the control token (`KUBECODER_CONTROL_TOKEN`; empty means "no token configured" — every
 bearer route then 401s), the control port (pod env wins over the contract default, which wins over
-44555), `HOME`, the work root (`KUBECODER_WORK_ROOT`, default `/work`), `GH_TOKEN`, and the per-pod VS
-Code CLI data dir (`VSCODE_CLI_DATA_DIR`). Secrets arrive only as projected env vars — the worker never
+44555), `HOME`, the work root (`KUBECODER_WORK_ROOT`, default `/work`), `GH_TOKEN`, the per-pod VS
+Code CLI data dir (`VSCODE_CLI_DATA_DIR`), and the env's display name
+(`KUBECODER_ENVIRONMENT_NAME`; the controller omits the var entirely when no name is set, so an
+absent var means `EnvName == ""`). Secrets arrive only as projected env vars — the worker never
 reads a secret store.
+
+`EnvName` drives the per-pod runtime file `/run/kubecoder/env-name` (the field `Config.EnvNamePath`,
+defaulted to the `envname.DefaultPath` const): at startup `run()` writes the file (the name plus a
+trailing newline) when a name is set and removes it when unset, so the in-pod shell prompt can read
+it (and fall back to the pod hostname when it is absent). The file is **cosmetic** — a write/remove
+failure is non-fatal (logged, never bricks startup; D-A1) — and is kept live on a controller rename
+by the surface-③ `POST /env-name` route (see [api/surface-3.md](api/surface-3.md)). The path is a
+plain `Config` field rather than a fixed literal so the startup write, the route, and the `worker env
+rename` propagation-wait poll read one value (and tests point it at a temp dir).
 
 The worker's **private state dir** (where `runtime-state.json` lives) is **not** in this overlay: it is
 a **fixed literal path** `/var/lib/kubecoder-worker` the controller provisions and mounts, not a

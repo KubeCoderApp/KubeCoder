@@ -10,11 +10,14 @@ declaratively, so the worker never clones (D045).
 ## The wiring chain
 
 `run()` (`cmd/worker/main.go`) builds the runtime in a fixed order: `config.Load` reads the input
-(see [config-input.md](config-input.md)) → `session.NewManager` over a `setup.Launcher` →
-`notify.New` hub → `runtime.New` ties together the config, the claude-code and code-tunnel
-capabilities, the session manager, and the hub. `setup.BuildSteps` then derives the ordered gating
-steps and seeds the `setupstate.SetupState` from their names (see
-[setup/state-machine.md](setup/state-machine.md)).
+(see [config-input.md](config-input.md)) → it establishes the per-pod `/run/kubecoder/env-name` file
+from `cfg.EnvName` (`establishEnvName`: a name writes it, an unset name removes it — non-fatal, on
+**every** startup since `/run` is per-pod, and **not** a gating `BuildSteps` step) → `session.NewManager`
+over a `setup.Launcher` → `notify.New` hub → `runtime.New` ties together the config, the claude-code
+and code-tunnel capabilities, the session manager, and the hub. `setup.BuildSteps` then derives the
+ordered gating steps and seeds the `setupstate.SetupState` from their names (see
+[setup/state-machine.md](setup/state-machine.md)). The surface-③ `POST /env-name` route keeps the
+env-name file live when the controller renames the env (see [api/surface-3.md](api/surface-3.md)).
 
 ## The background goroutines
 

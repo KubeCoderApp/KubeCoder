@@ -15,7 +15,7 @@
 // category (`create` starts a fresh session, `reconnect` — and bare `kc session` — opens the
 // interactive picker, `attach <name>` non-interactively attaches the exactly-named live tmux
 // session the VS Code session-restore extension's terminals reopen, never creating it); the `env`
-// category (`sync` reconciles this pod's own env; later slices add `env rename`); and `cexec
+// category (`env sync` reconciles this pod's own env, `env rename` changes its display name); and `cexec
 // <container> <cmd…>`, which execs into a sibling container in the same pod (the cexec package) and
 // exits the remote code. cexec is ALSO reached via the slice-017 `cexec` symlink (when
 // basename(argv[0]) is `cexec`), with the container as the first arg after argv[0] — a pre-cobra
@@ -38,6 +38,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/capability"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/cwds"
+	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
@@ -115,6 +116,11 @@ func run() error {
 		return err
 	}
 
+	// Establish the per-pod env-name file before serving (cosmetic, NON-fatal, every startup, not a
+	// gating BuildSteps step): /run is per-pod and cleared on restart, so the file is (re)written
+	// when a name is set and removed when unset, feeding the in-pod shell prompt.
+	establishEnvName(cfg)
+
 	runner := wexec.OSRunner{}
 	// The standalone in-memory session-report holder (slice 044): the SessionStart hook POSTs a
 	// started-session report to the localhost surface, the manager folds it into the registry, and
@@ -177,6 +183,24 @@ func run() error {
 	slog.Info("localhost serving", "addr", localclient.LocalAddr)
 	slog.Info("mcp serving", "addr", mcp.MCPAddr, "path", mcp.MCPPath)
 	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning)
+}
+
+// establishEnvName (re)establishes the per-pod /run/kubecoder/env-name file from cfg.EnvName via
+// the shared envname helper, reading the cfg.EnvNamePath FIELD (defaulted from envname.DefaultPath,
+// overridable by tests). A non-empty name writes the file; an empty name removes it. Any
+// mkdir/write/remove failure is NON-fatal — it is logged and swallowed, never returned, so the
+// cosmetic file can never brick startup (D-A1). Extracted from run() so the non-fatal contract is
+// unit-testable against a t.TempDir() path.
+func establishEnvName(cfg *config.Config) {
+	var err error
+	if cfg.EnvName != "" {
+		err = envname.Write(cfg.EnvNamePath, cfg.EnvName)
+	} else {
+		err = envname.Remove(cfg.EnvNamePath)
+	}
+	if err != nil {
+		slog.Warn("failed to establish env-name file", "error", err)
+	}
 }
 
 // httpServer is the slice of *http.Server serveLoop drives — extracted so the two-server start

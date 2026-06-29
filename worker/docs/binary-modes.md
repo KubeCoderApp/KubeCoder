@@ -32,8 +32,9 @@ a CLI command — it is reached only via the `worker` invocation name. The tree:
 | `kc session reconnect` | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session create` | start a fresh session ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
-| `kc env` | per-env operations — a category parent; `env sync` is its first member (a later slice adds `env rename`) |
+| `kc env` | per-env operations — a category parent; `env sync` and `env rename` are its members |
 | `kc env sync [--mode <m>]` | reconcile this pod's own env via the controller's sync API (the in-pod self-action; D101) |
+| `kc env rename <new name>` | rename this env's display name via the controller's rename API (the in-pod self-action; D101), then wait for it to propagate to the in-pod prompt |
 | `kc cexec <container> <cmd…>` | exec into a sibling container ([cexec.md](cexec.md)) |
 | `kc help` / `kc <cmd> --help` | cobra's built-in help |
 
@@ -71,7 +72,14 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
   restart-required) / 4 (a `403` authorization refusal) / 5 (controller unreachable / transport
   failure) / 2 (a bad flag or an invalid `--mode` value, raised in the cli layer before any call) /
   1 (any other controller status — `401`/`404`/`422`/`500` — or the missing-precondition case where
-  `KUBECODER_ENV_TOKEN` / `KUBECODER_CONTROLLER_URL` is unset).
+  `KUBECODER_ENV_TOKEN` / `KUBECODER_CONTROLLER_URL` is unset);
+  `env rename` → 0 (success — the rename applied; the propagation-wait observed the new name **or**
+  timed out as the non-failing "renamed, propagation unobserved") / 3 (a refusal — a `422` invalid
+  name **or** a `409` name-conflict / env-deleting) / 4 (a `403` authorization refusal) / 5
+  (controller unreachable / transport failure) / 2 (the wrong positional count, `ExactArgs(1)` raised
+  in the cli layer before any call) / 1 (any other controller status — `401`/`404`/`500` — or the
+  missing-precondition case). **Note `env rename` folds `422` into exit 3** (a `422` invalid name is
+  a refusal), whereas `env sync` maps `422` to exit 1 — these are different rows, not the same code.
 
 Because each action command exits its own code from inside `RunE`, only cobra's usage/resolution
 errors reach `dispatch`'s exit-2 path, and only a help render reaches its exit-0 path — a daemon

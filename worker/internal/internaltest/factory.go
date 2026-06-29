@@ -10,6 +10,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -37,6 +38,13 @@ type SettingsOpts struct {
 	AutoStart    bool
 	Packages     []string // declared apt packages for the advisory setup sequence (slice 005)
 	Setup        []string // manifest setup: commands for the advisory setup sequence (slice 005)
+	// EnvName seeds Config.EnvName (the env's display name; empty = unset).
+	EnvName string
+	// EnvNamePath OVERRIDES the produced Config's EnvNamePath field (the per-pod env-name file
+	// path) so startup/route tests point the establish + POST /env-name at a t.TempDir() path.
+	// Empty => the real default (envname.DefaultPath), since MakeConfig builds the Config literal
+	// directly and so does NOT inherit config.Load's default.
+	EnvNamePath string
 }
 
 // MakeConfig builds a Config mirroring conftest._make_settings defaults.
@@ -56,6 +64,12 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 	token := opts.ControlToken
 	if !opts.HasToken {
 		token = ""
+	}
+	// MakeConfig bypasses config.Load, so the EnvNamePath default config.Load applies does not
+	// reach here — set it explicitly (the override when given, else the const default).
+	envNamePath := opts.EnvNamePath
+	if envNamePath == "" {
+		envNamePath = envname.DefaultPath
 	}
 
 	env := contracts.WorkerEnvConfig{
@@ -79,6 +93,8 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		WorkRoot:      opts.WorkRoot,
 		GhToken:       "gh-token",
 		VscodeDataDir: opts.VscodeData,
+		EnvName:       opts.EnvName,
+		EnvNamePath:   envNamePath,
 	}
 }
 

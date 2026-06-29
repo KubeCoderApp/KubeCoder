@@ -26,6 +26,12 @@ func (f *fakeClient) Sync(envId, mode string) controllerclient.SyncResponse {
 	return f.resp
 }
 
+// Rename satisfies the controllerclient.Client interface (synccli never calls it). A real call here
+// would be a bug, so it panics rather than returning a misleading zero value.
+func (f *fakeClient) Rename(string, string) controllerclient.RenameResponse {
+	panic("synccli fakeClient.Rename should never be called")
+}
+
 func newDeps(c controllerclient.Client) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	return Deps{EnvId: "env-abc", Client: c, Out: &out, Err: &errb}, &out, &errb

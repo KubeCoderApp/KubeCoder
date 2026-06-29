@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 	"github.com/pvginkel/KubeCoder/worker/internal/problem"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -127,6 +128,35 @@ func New(rt *runtime.Runtime) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, result)
+	}))
+
+	// The live-rename push (slice 052, EP-02): the controller pushes the env's new display name on
+	// a rename so the running pod's /run/kubecoder/env-name file (which feeds the in-pod shell
+	// prompt) reflects it WITHOUT a restart. The body is the inline {"name": "<trimmed>"} — NOT a
+	// shared contract model (kept off the worker Go-codegen closure) — decoded FORGIVINGLY like
+	// POST /sessions: a decode error / empty body leaves name "" and clears the file (a deliberate
+	// choice — the sole caller is the controller, which always sends a well-formed {"name": str}).
+	// A non-empty name rewrites the file; an empty name removes it; respond 204. A local
+	// write/remove failure is a 500 problem+json — a worker-internal best-effort code the controller
+	// swallows (CT-07), NOT a controller-relied-on contract guarantee. It reads the cfg.EnvNamePath
+	// FIELD off rt.Config (the same field the startup establish writes), never a fresh
+	// envname.DefaultPath, so the two sites agree byte-for-byte.
+	mux.HandleFunc("POST /env-name", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves name "" (a clear)
+		var err error
+		if req.Name != "" {
+			err = envname.Write(rt.Config.EnvNamePath, req.Name)
+		} else {
+			err = envname.Remove(rt.Config.EnvNamePath)
+		}
+		if err != nil {
+			writeInternal(w, "failed to write env-name file")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}))
 
 	// The SSE notification endpoint (slice 004): a long-lived server→client stream the

@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
@@ -123,16 +124,18 @@ func TestSessionTransportFlagsPresence(t *testing.T) {
 	}
 }
 
-// TS-03-04 (was the memberless TS-01-03): env is now a non-memberless category that lists `sync` as
-// a member, still with a non-empty one-line summary, visible in root help.
+// TS-03-04 (was the memberless TS-01-03): env is now a non-memberless category that lists `sync`
+// AND `rename` as members, still with a non-empty one-line summary, visible in root help.
 func TestEnvCategoryHasSyncMember(t *testing.T) {
 	env := findCmd(t, newRootCmd(), "env")
 	got := map[string]bool{}
 	for _, c := range env.Commands() {
 		got[c.Name()] = true
 	}
-	if !got["sync"] {
-		t.Errorf("env subcommands = %v, want to include `sync`", names(env.Commands()))
+	for _, want := range []string{"sync", "rename"} {
+		if !got[want] {
+			t.Errorf("env subcommands = %v, want to include %q", names(env.Commands()), want)
+		}
 	}
 	if strings.TrimSpace(env.Short) == "" {
 		t.Error("env category must have a non-empty one-line summary")
@@ -580,6 +583,79 @@ func TestEnvSyncInvalidModeExitsTwo(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "invalid --mode") || !strings.Contains(stderr, "bogus") {
 		t.Errorf("invalid --mode must print a clear stderr message; got:\n%s", stderr)
+	}
+}
+
+// --- TS-07: env rename command wiring ---
+
+// TS-07-01: `worker env rename foo` calls the envRename seam once with the arg "foo" and surfaces
+// its returned code verbatim through exit.
+func TestEnvRenameWiring(t *testing.T) {
+	origEnvRename := envRename
+	t.Cleanup(func() { envRename = origEnvRename })
+
+	var calls int
+	var gotName string
+	envRename = func(_ renamecli.Deps, name string) int { calls++; gotName = name; return 3 }
+
+	code, _, _ := runCLI(t, []string{"env", "rename", "foo"})
+	if code != 3 {
+		t.Fatalf("env rename foo exit = %d, want 3 (the seam's code)", code)
+	}
+	if calls != 1 {
+		t.Errorf("envRename called %d times, want 1", calls)
+	}
+	if gotName != "foo" {
+		t.Errorf("envRename name = %q, want foo (passed through verbatim)", gotName)
+	}
+}
+
+// TS-07-02: `worker env rename` (zero args) is an ExactArgs usage error → exit 2, printed to stderr,
+// and the seam is NOT called.
+func TestEnvRenameZeroArgsExitsTwo(t *testing.T) {
+	origEnvRename := envRename
+	t.Cleanup(func() { envRename = origEnvRename })
+
+	var calls int
+	envRename = func(renamecli.Deps, string) int { calls++; return 0 }
+
+	code, _, _ := runCLI(t, []string{"env", "rename"})
+	if code != 2 {
+		t.Fatalf("env rename (zero args) exit = %d, want 2 (ExactArgs usage error)", code)
+	}
+	if calls != 0 {
+		t.Error("env rename with zero args called the seam — ExactArgs must reject it first")
+	}
+}
+
+// TS-07-03: `worker env rename a b` (extra args) is an ExactArgs usage error → exit 2, and the seam
+// is NOT called.
+func TestEnvRenameExtraArgsExitsTwo(t *testing.T) {
+	origEnvRename := envRename
+	t.Cleanup(func() { envRename = origEnvRename })
+
+	var calls int
+	envRename = func(renamecli.Deps, string) int { calls++; return 0 }
+
+	code, _, _ := runCLI(t, []string{"env", "rename", "a", "b"})
+	if code != 2 {
+		t.Fatalf("env rename a b exit = %d, want 2 (ExactArgs usage error)", code)
+	}
+	if calls != 0 {
+		t.Error("env rename with extra args called the seam — ExactArgs must reject it first")
+	}
+}
+
+// TS-07-04: `worker env --help` lists BOTH sync and rename and exits 0.
+func TestEnvHelpListsSyncAndRename(t *testing.T) {
+	code, stdout, _ := runCLI(t, []string{"env", "--help"})
+	if code != 0 {
+		t.Fatalf("env --help exit = %d, want 0", code)
+	}
+	for _, want := range []string{"sync", "rename"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("env --help missing %q; got:\n%s", want, stdout)
+		}
 	}
 }
 

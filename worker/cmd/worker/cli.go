@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
@@ -33,6 +34,7 @@ var (
 	cexecRun      = cexec.Run
 	cexecDeps     = cexec.NewDeps
 	envSync       = synccli.Sync
+	envRename     = renamecli.Rename
 )
 
 // isCexecSymlink reports whether the binary was invoked through the slice-017 `cexec` symlink
@@ -181,20 +183,42 @@ func newSessionCmd() *cobra.Command {
 	return session
 }
 
-// newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, with the
-// `sync` self-action as its first member (slice 052 adds `rename`). It STAYS a plain parent (no
-// RunE, no Args validator), so bare `kc env` and any `kc env <unknown>` render the env help
-// (now listing `sync`) and exit 0 — a plain parent with subcommands but no RunE/Args does not error
-// on a stray token (verified against cobra v1.9.1; exit-2-on-stray requires the session parent's
-// Args:NoArgs+RunE, which env deliberately does not add).
+// newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, with
+// `sync` and `rename` as its members. It STAYS a plain parent (no RunE, no Args validator), so bare
+// `kc env` and any `kc env <unknown>` render the env help (listing `sync`/`rename`) and exit
+// 0 — a plain parent with subcommands but no RunE/Args does not error on a stray token (verified
+// against cobra v1.9.1; exit-2-on-stray requires the session parent's Args:NoArgs+RunE, which env
+// deliberately does not add).
 func newEnvCmd() *cobra.Command {
 	env := &cobra.Command{
 		Use:   "env",
-		Short: "Per-env operations (sync — rename added in a later slice)",
-		Long:  "env groups per-environment operations. `sync` reconciles this pod's own env via the controller.",
+		Short: "Per-env operations (sync / rename)",
+		Long:  "env groups per-environment operations. `sync` reconciles this pod's own env via the controller; `rename` changes this env's display name.",
 	}
-	env.AddCommand(newEnvSyncCmd())
+	env.AddCommand(newEnvSyncCmd(), newEnvRenameCmd())
 	return env
+}
+
+// newEnvRenameCmd builds `kc env rename <new name>`: the in-pod self-action that renames this
+// pod's OWN env by calling surface ① with the per-env self-action token (D101), then waits for the
+// new name to land in /run/kubecoder/env-name. cobra.ExactArgs(1) makes a zero/extra-arg invocation
+// a usage error (exit 2) raised BEFORE any config load or network call; the single positional is
+// passed through verbatim (EP-01 owns trim/clear/validation — D-A3). It surfaces renamecli.Rename's
+// own integer code (0/1/3/4/5) verbatim through the `exit` seam, like `env sync`. Note its exit map
+// DIFFERS from `env sync`: rename folds a 422 invalid name into exit 3, where sync maps 422 to 1.
+func newEnvRenameCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "rename <new name>",
+		Short:         "Rename this env's display name via the controller (clears it on a blank name)",
+		Long:          "rename changes this pod's own environment display name by calling the controller's rename API with this env's self-action token, then waits for the new name to propagate to the in-pod prompt. The controller owns trimming/clearing/validation; a blank name clears the display name. Multi-word names must be quoted.",
+		Args:          cobra.ExactArgs(1),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(envRename(renamecli.NewDeps(), args[0]))
+			return nil
+		},
+	}
 }
 
 // newEnvSyncCmd builds `kc env sync`: the in-pod self-action that reconciles this pod's OWN env

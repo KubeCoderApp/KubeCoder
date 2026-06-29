@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 )
 
 const envJSON = `{
@@ -30,13 +32,14 @@ func writeEnvJSON(t *testing.T, body string) string {
 func TestLoadsContractAndPodEnv(t *testing.T) {
 	path := writeEnvJSON(t, envJSON)
 	cfg, err := Load(map[string]string{
-		"KUBECODER_ENV_JSON":       path,
-		"KUBECODER_CONTROL_TOKEN":  "tok",
-		"KUBECODER_CONTROL_PORT":   "9100", // pod env wins over the contract default
-		"HOME":                     "/zfs/env/claude",
-		"GH_TOKEN":                 "ghp_x",
-		"KUBECODER_ENV_TOKEN":      "pvginkel-designassistant-a3efb1.secret",
-		"KUBECODER_CONTROLLER_URL": "http://kubecoder-controller.kubecoder-prd.svc:8080",
+		"KUBECODER_ENV_JSON":         path,
+		"KUBECODER_CONTROL_TOKEN":    "tok",
+		"KUBECODER_CONTROL_PORT":     "9100", // pod env wins over the contract default
+		"HOME":                       "/zfs/env/claude",
+		"GH_TOKEN":                   "ghp_x",
+		"KUBECODER_ENV_TOKEN":        "pvginkel-designassistant-a3efb1.secret",
+		"KUBECODER_CONTROLLER_URL":   "http://kubecoder-controller.kubecoder-prd.svc:8080",
+		"KUBECODER_ENVIRONMENT_NAME": "my env",
 	})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -53,6 +56,14 @@ func TestLoadsContractAndPodEnv(t *testing.T) {
 	}
 	if cfg.ControllerURL != "http://kubecoder-controller.kubecoder-prd.svc:8080" {
 		t.Errorf("controller url = %q", cfg.ControllerURL)
+	}
+	// TS-02-01: KUBECODER_ENVIRONMENT_NAME populates EnvName from the injected environ.
+	if cfg.EnvName != "my env" {
+		t.Errorf("env name = %q, want %q", cfg.EnvName, "my env")
+	}
+	// TS-02-03: the EnvNamePath field defaults to envname.DefaultPath (the production path).
+	if cfg.EnvNamePath != envname.DefaultPath {
+		t.Errorf("env name path = %q, want %q (the const default)", cfg.EnvNamePath, envname.DefaultPath)
 	}
 	if cfg.ControlPort != 9100 {
 		t.Errorf("control port = %d, want 9100 (env var wins)", cfg.ControlPort)
@@ -89,6 +100,14 @@ func TestPortFallsBackToContract(t *testing.T) {
 	}
 	if cfg.ControllerURL != "" {
 		t.Errorf("controller url = %q, want empty (unset default)", cfg.ControllerURL)
+	}
+	// TS-02-02: with KUBECODER_ENVIRONMENT_NAME absent, EnvName defaults to "" (the controller
+	// omits the var entirely when unset) — and EnvNamePath still defaults to the const path.
+	if cfg.EnvName != "" {
+		t.Errorf("env name = %q, want empty (unset default)", cfg.EnvName)
+	}
+	if cfg.EnvNamePath != envname.DefaultPath {
+		t.Errorf("env name path = %q, want %q (the const default)", cfg.EnvNamePath, envname.DefaultPath)
 	}
 	// TS-02-01: with no KUBECODER_WORK_ROOT in the environ, WorkRoot still defaults to /work (the
 	// status-file field/env var are gone, but WorkRoot resolution is unchanged).

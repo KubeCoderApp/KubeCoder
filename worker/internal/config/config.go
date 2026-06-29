@@ -15,6 +15,7 @@ import (
 	"strconv"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 )
 
 const (
@@ -54,6 +55,15 @@ type Config struct {
 	ControllerURL string
 	// VscodeDataDir is the per-pod writable CLI data dir; empty when unset (D042/D061).
 	VscodeDataDir string
+	// EnvName is the env's display name, delivered as the pod env var KUBECODER_ENVIRONMENT_NAME
+	// (the controller OMITS the var entirely when no name is set). Empty string means "unset"; it
+	// drives the per-pod /run/kubecoder/env-name file (written when set, removed when unset).
+	EnvName string
+	// EnvNamePath is the per-pod runtime env-name file path. It is a plain field defaulted in Load
+	// to envname.DefaultPath (the const is the single literal source); the startup establish, the
+	// surface-③ POST /env-name route, and the `worker env rename` poll all read THIS field so they
+	// agree byte-for-byte. Tests override it to a t.TempDir() path.
+	EnvNamePath string
 }
 
 // ResolveLaunchCwd is the SINGLE cwd-normalization rule applied at BOTH resolution seams
@@ -161,6 +171,8 @@ func Load(environ map[string]string) (*Config, error) {
 		SelfActionToken: environ["KUBECODER_ENV_TOKEN"],
 		ControllerURL:   environ["KUBECODER_CONTROLLER_URL"],
 		VscodeDataDir:   environ["VSCODE_CLI_DATA_DIR"],
+		EnvName:         environ["KUBECODER_ENVIRONMENT_NAME"],
+		EnvNamePath:     envname.DefaultPath,
 	}, nil
 }
 
