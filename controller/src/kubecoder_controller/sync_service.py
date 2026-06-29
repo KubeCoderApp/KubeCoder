@@ -58,6 +58,7 @@ from .manifest_reader import (
     repo_checkout_dir,
     repo_dir_name,
 )
+from .metadata import MetadataStore
 from .podcomposer import PodComposer
 from .restart_fingerprint import (
     compute_restart_deltas,
@@ -83,6 +84,7 @@ class SyncService:
         git: GitClient,
         k8s: K8sClient,
         env_service: EnvironmentService,
+        metadata_store: MetadataStore,
         catalog_secret_name: str,
     ) -> None:
         self._config = config
@@ -92,11 +94,16 @@ class SyncService:
         self._git = git
         self._k8s = k8s
         self._env_service = env_service
+        self._meta = metadata_store
         self._catalog_secret_name = catalog_secret_name
 
     def sync(self, env_id: str, mode: SyncMode) -> SyncResult:
         repo = self._resolve(env_id)
         manifest = self._read_manifest(env_id, repo)
+        # The current display name (slice 052) rides the candidate too. It is fingerprint-neutral (a
+        # plain value var, read by no restart-fingerprint member), so the value is not load-bearing
+        # for the no-restart invariant — passing the current name just keeps the candidate honest.
+        meta = self._meta.read(env_id)
         # ``compose`` can raise ``ManifestInvalid`` for a controller-reserved-name collision (a
         # tool name shadowing the dev/home-seed container); map it to 422 here as
         # ``_read_manifest`` does for the contract layer, so the sync path returns a clean
@@ -108,6 +115,7 @@ class SyncService:
                 manifest,
                 secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES),
                 secrets.token_urlsafe(_CANDIDATE_TOKEN_BYTES),
+                meta.name if meta else None,
             )
         except ManifestInvalid as exc:
             raise ProblemException(

@@ -22,6 +22,7 @@ from .metadata import MetadataStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .podcomposer import PodComposer
 from .recovery import RecoveryLoop, RecoveryService
+from .rename_service import RenameService
 from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService
 from .storage import StorageManager
@@ -54,6 +55,7 @@ class ControllerContext:
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
     sync_service: SyncService | None = None
+    rename_service: RenameService | None = None
     emitter: EventEmitter | None = None
     executor: Executor | None = None
     http_client: httpx.AsyncClient | None = None
@@ -131,6 +133,7 @@ def build_context(
         git=git,
         k8s=k8s,
         env_service=env_service,
+        metadata_store=metadata_store,
         catalog_secret_name=settings.catalog_secret_name,
     )
 
@@ -138,6 +141,8 @@ def build_context(
     worker_client = WorkerClient(worker_http_client)
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
     session_service = SessionService(store, cache, k8s, worker_client)
+    # 052 — the display-name rename flow: validate+persist off-thread, best-effort live push async.
+    rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
     # 004 — the controller subscribes to each running env's worker /notifications SSE stream.
     # A dedicated streaming client (finite ~60s read, ≈3× the 20s keepalive) keeps a stalled
@@ -185,6 +190,7 @@ def build_context(
         tunnel_service=tunnel_service,
         session_service=session_service,
         sync_service=sync_service,
+        rename_service=rename_service,
         emitter=emitter,
         executor=executor,
         http_client=http_client,

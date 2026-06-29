@@ -67,6 +67,11 @@ class EnvMetadata(BaseModel):
     # read a Failed phase from, the error is recorded here so status derives `error` and the
     # env is retained for inspection (controller-api.md state machine). Cleared on a retry.
     last_error: ErrorInfo | None = None
+    # The optional operator-set display name (slice 052). None when unset — the env falls back to
+    # its ``env_id`` everywhere. Always unset at create (``new_metadata`` never sets it); set or
+    # cleared via ``set_name``. An old ``metadata.json`` without the field loads cleanly
+    # (``extra="ignore"``).
+    name: str | None = None
 
     @model_validator(mode="after")
     def _default_op_set_at(self) -> EnvMetadata:
@@ -145,6 +150,17 @@ class MetadataStore:
         if meta is None:
             raise KeyError(env_id)
         updated = meta.model_copy(update={"last_error": None})
+        self.write(updated)
+        return updated
+
+    def set_name(self, env_id: str, name: str | None) -> EnvMetadata:
+        """Set (``name``) or clear (``None``) the env's display name (slice 052). Stores exactly
+        what it is handed — the caller passes the already-trimmed value for a set and ``None`` for a
+        clear, never an empty string. Does not touch ``op``/``op_set_at``."""
+        meta = self.read(env_id)
+        if meta is None:
+            raise KeyError(env_id)
+        updated = meta.model_copy(update={"name": name})
         self.write(updated)
         return updated
 

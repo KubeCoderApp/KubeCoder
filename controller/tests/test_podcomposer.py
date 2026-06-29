@@ -45,7 +45,7 @@ def _compose():
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
     return composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok"
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
     )
 
 
@@ -54,7 +54,7 @@ def _compose_manifest(manifest_dict, *, config_dict=None):
     manifest = Manifest.model_validate(manifest_dict)
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
     return composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok"
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
     )
 
 
@@ -85,7 +85,7 @@ def test_env_config_map_claude_auto_start_from_profile() -> None:
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
     composed = composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok"
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", None
     )
     env = json.loads(composed.config_map["data"]["env.json"])
     assert env["claudeCode"]["autoStart"] is True
@@ -125,7 +125,7 @@ def test_env_config_map_carries_packages() -> None:
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "packages": ["cowsay"]})
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
     composed = composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok"
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", None
     )
     env = json.loads(composed.config_map["data"]["env.json"])
     assert env["packages"] == ["cowsay"]
@@ -188,7 +188,9 @@ def test_service_app_port_protocol_mapping() -> None:
         }
     )
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
-    svc = composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok").service
+    svc = composer.compose(
+        ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
+    ).service
     ports = {p["name"]: p for p in svc["spec"]["ports"]}
 
     assert ports["web"]["protocol"] == "TCP"
@@ -236,7 +238,9 @@ def test_service_port_protocol_mapping_for_service_ports() -> None:
         }
     )
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
-    svc = composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok").service
+    svc = composer.compose(
+        ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
+    ).service
     ports = {p["name"]: p for p in svc["spec"]["ports"]}
 
     assert ports["postgres-5432"]["protocol"] == "TCP"  # catalog tcp
@@ -483,6 +487,35 @@ def test_dev_env_has_self_action_token_and_controller_url() -> None:
         "name": f"{ENV_ID}-control",
         "key": "controlToken",
     }
+
+
+def _compose_with_name(name):
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    manifest = Manifest.model_validate(SAMPLE_MANIFEST)
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    return composer.compose(
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", name
+    )
+
+
+def test_dev_env_carries_environment_name_when_set() -> None:
+    # TS-03-01 (CT-06): a set display name lands as the KUBECODER_ENVIRONMENT_NAME plain value var,
+    # paralleling KUBECODER_ENVIRONMENT_ID.
+    pod = _compose_with_name("My Env").pod
+    dev = pod["spec"]["containers"][0]
+    env = {e["name"]: e for e in dev["env"]}
+    assert env["KUBECODER_ENVIRONMENT_NAME"]["value"] == "My Env"
+    assert "valueFrom" not in env["KUBECODER_ENVIRONMENT_NAME"]  # a plain value, not a ref
+    # the env-id var is unchanged alongside it
+    assert env["KUBECODER_ENVIRONMENT_ID"]["value"] == ENV_ID
+
+
+def test_dev_env_omits_environment_name_when_unset() -> None:
+    # TS-03-02 (CT-06/A2a): no name → the env var is OMITTED entirely (never an empty-string value),
+    # so the worker leaves the runtime name file absent.
+    pod = _compose_with_name(None).pod
+    dev = pod["spec"]["containers"][0]
+    assert not any(e["name"] == "KUBECODER_ENVIRONMENT_NAME" for e in dev["env"])
 
 
 def test_dev_container_launches_worker_daemon() -> None:
@@ -868,7 +901,7 @@ def test_no_ports_yields_no_service() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({"cwd": "Animals", "capabilities": {"github": "rw"}})
     composed = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog").compose(
-        ENV_ID, "pvginkel/Animals", manifest, "tok", f"{ENV_ID}.self-tok"
+        ENV_ID, "pvginkel/Animals", manifest, "tok", f"{ENV_ID}.self-tok", None
     )
     assert composed.service is None
 
@@ -877,7 +910,9 @@ def test_github_none_omits_gh_token() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": {"github": "none"}})
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
-    pod = composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok").pod
+    pod = composer.compose(
+        ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
+    ).pod
     env_names = {e["name"] for e in pod["spec"]["containers"][0]["env"]}
     assert "GH_TOKEN" not in env_names
 
@@ -1333,7 +1368,7 @@ def _compose_with_grants(
         caps["kubePrdWrite"] = manifest_prd
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": caps})
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
-    return composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok")
+    return composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None)
 
 
 def _kube_volumes(composed) -> dict[str, dict]:

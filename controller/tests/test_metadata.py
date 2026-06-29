@@ -107,6 +107,84 @@ def test_op_set_at_does_not_leak_onto_the_wire_environment() -> None:
     assert "op_set_at" in EnvMetadata.model_fields
 
 
+# --- display name (slice 052, CT-01) ---------------------------------------------------
+
+
+def test_new_metadata_leaves_name_unset(tmp_path: Path) -> None:
+    # TS-01-04: name is always unset at create (new_metadata never sets it).
+    meta = new_metadata("e1", "ns/Repo")
+    assert meta.name is None
+
+
+def test_set_name_sets_trimmed_value(tmp_path: Path) -> None:
+    # TS-01-02: set_name(env_id, "my-env") persists name == "my-env" and leaves op/op_set_at alone.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e1", "ns/Repo"))
+    before = store.read("e1")
+
+    updated = store.set_name("e1", "my-env")
+
+    assert updated.name == "my-env"
+    assert updated.op == before.op
+    assert updated.op_set_at == before.op_set_at
+    reloaded = store.read("e1")
+    assert reloaded.name == "my-env"
+    assert reloaded.op_set_at == before.op_set_at
+
+
+def test_set_name_clears_to_none(tmp_path: Path) -> None:
+    # TS-01-03: set_name(env_id, None) clears a previously-set name back to None.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e1", "ns/Repo"))
+    store.set_name("e1", "my-env")
+
+    updated = store.set_name("e1", None)
+
+    assert updated.name is None
+    assert store.read("e1").name is None
+
+
+def test_set_name_unknown_env_raises_keyerror(tmp_path: Path) -> None:
+    # TS-01-05: set_name on a missing record raises KeyError (mirrors set_op/set_error).
+    store = MetadataStore(tmp_path)
+    with pytest.raises(KeyError):
+        store.set_name("ghost", "x")
+
+
+def test_old_metadata_without_name_loads_with_none(tmp_path: Path) -> None:
+    # TS-01-01: a pre-slice-052 metadata.json without a name field validates (extra="ignore") and
+    # name defaults to None.
+    store = MetadataStore(tmp_path)
+    created = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    raw = json.dumps(
+        {
+            "envId": "e-old",
+            "repo": "ns/Repo",
+            "op": "create",
+            "createdAt": created.isoformat(),
+            "opSetAt": created.isoformat(),
+        }
+    )
+    path = store.metadata_path("e-old")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw, encoding="utf-8")
+
+    loaded = store.read("e-old")
+    assert loaded is not None
+    assert loaded.name is None
+
+
+def test_name_round_trips_through_write_read(tmp_path: Path) -> None:
+    # TS-01-02 (persistence): a name set via set_name survives a re-read off disk verbatim, even
+    # with interior spaces.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e1", "ns/Repo"))
+    store.set_name("e1", "My Env Name")
+    text = store.metadata_path("e1").read_text(encoding="utf-8")
+    assert '"name": "My Env Name"' in text
+    assert store.read("e1").name == "My Env Name"
+
+
 def test_recents_mru_dedup_and_cap(tmp_path: Path) -> None:
     store = MetadataStore(tmp_path)
     for i in range(12):

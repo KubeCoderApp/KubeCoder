@@ -217,3 +217,58 @@ def test_start_session_raises_on_non_2xx() -> None:
 
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(_client(handler).start_session("10.2.0.9", "env-token"))
+
+
+# --- set_env_name (slice 052, EP-02) ---------------------------------------------------
+
+
+def test_set_env_name_posts_name_body_with_bearer() -> None:
+    # TS-05-01: POST /env-name with body {"name": ...} + the Bearer (control) token; 204 returns
+    # normally.
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["auth"] = request.headers.get("authorization", "")
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(204)
+
+    asyncio.run(_client(handler).set_env_name("10.2.0.9", "control-tok", "my-env"))
+
+    assert seen["url"] == "http://10.2.0.9:44555/env-name"
+    assert seen["method"] == "POST"
+    assert seen["auth"] == "Bearer control-tok"
+    assert seen["json"] == {"name": "my-env"}
+
+
+def test_set_env_name_sends_empty_string_on_clear() -> None:
+    # TS-05-02: a clear is the empty string in the body (the worker removes the file).
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(204)
+
+    asyncio.run(_client(handler).set_env_name("10.2.0.9", "control-tok", ""))
+
+    assert seen["json"] == {"name": ""}
+
+
+def test_set_env_name_connect_error_maps_to_unreachable() -> None:
+    # TS-05-03: a transport failure → WorkerUnreachable, so the rename caller can swallow it
+    # (CT-07).
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    with pytest.raises(WorkerUnreachable):
+        asyncio.run(_client(handler).set_env_name("10.2.0.9", "control-tok", "x"))
+
+
+def test_set_env_name_raises_on_non_2xx() -> None:
+    # A worker non-2xx surfaces as HTTPStatusError (the rename caller swallows it too — CT-07).
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(_client(handler).set_env_name("10.2.0.9", "control-tok", "x"))

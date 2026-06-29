@@ -52,7 +52,7 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
     config = ControllerConfig.model_validate(_sample_config())
     composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
     composed = composer.compose(
-        ENV_ID, "pvginkel/DesignAssistant", _manifest(on_disk), "tok", _env_token(ENV_ID)
+        ENV_ID, "pvginkel/DesignAssistant", _manifest(on_disk), "tok", _env_token(ENV_ID), None
     )
     return composed.pod, composed.service
 
@@ -320,3 +320,79 @@ def test_is_env_id_shaped_rejects_invalid_prefixes(bad: str) -> None:
     from kubecoder_controller.auth import is_env_id_shaped
 
     assert not is_env_id_shaped(bad)
+
+
+# --- CT-10: rename joins the self-action whitelist (own-env allowed, cross-env refused) --
+
+
+def _rename_setup(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    core: FakeCoreV1,
+) -> Any:
+    """Both ENV_ID and OTHER_ENV_ID materialised (non-deleting), so a rename can reach the service
+    on its own route and a cross-env attempt has a real target B whose state we can re-read."""
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    write_env(metadata_store, OTHER_ENV_ID, "netide/Thing", manifest=SAMPLE_MANIFEST)
+    return make_context(config, settings, metadata_store, core_v1=core)
+
+
+def test_env_token_own_rename_allowed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-01 (CT-10): env A's own self-action token on its OWN rename route → 200, AND A's
+    # metadata name actually changed (the own-env rename really ran via the whitelist). The env is
+    # not running, so the best-effort push is simply skipped — the durable rename still returns 200.
+    core = FakeCoreV1()
+    context = _rename_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(
+        f"/environments/{ENV_ID}/rename",
+        headers=_bearer(_env_token(ENV_ID)),
+        json={"name": "renamed-by-self"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["name"] == "renamed-by-self"
+    assert metadata_store.read(ENV_ID).name == "renamed-by-self"  # own-env rename really happened
+
+
+def test_env_token_cross_env_rename_403_no_rename(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-02 (CT-10): env A's token on env B's rename route → 403 forbidden AND B is NOT renamed
+    # (the guard refuses before the service runs). A bare 403 is insufficient — the no-rename
+    # assertion is the security boundary the slice exists to extend.
+    core = FakeCoreV1()
+    context = _rename_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(
+        f"/environments/{OTHER_ENV_ID}/rename",
+        headers=_bearer(_env_token(ENV_ID)),
+        json={"name": "hijacked"},
+    )
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "forbidden"
+    assert metadata_store.read(OTHER_ENV_ID).name is None  # B was never renamed
+
+
+def test_operator_token_rename_unrestricted(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-03 (CT-10): the operator (global-token) principal is unrestricted on the rename route.
+    core = FakeCoreV1()
+    context = _rename_setup(config, settings, metadata_store, core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.post(
+        f"/environments/{ENV_ID}/rename", headers=OPERATOR, json={"name": "by-operator"}
+    )
+    assert resp.status_code == 200
+    assert metadata_store.read(ENV_ID).name == "by-operator"

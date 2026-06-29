@@ -83,6 +83,31 @@ def test_reconstructs_running_environment(
     assert env.setup is None  # the seeded cache entry carried no setup blob
 
 
+def test_display_name_projects_when_set(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-01 (CT-05): a set name projects onto Environment.name.
+    env_id = "pvginkel-da-name"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.set_name(env_id, "my-display-name")
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    env = store.get(env_id)
+    assert env is not None
+    assert env.name == "my-display-name"
+
+
+def test_display_name_is_null_when_unset(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-02-02 (CT-05): an unset name projects as None.
+    env_id = "pvginkel-da-noname"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    env = store.get(env_id)
+    assert env is not None
+    assert env.name is None
+
+
 def test_stopped_environment_has_no_pod(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

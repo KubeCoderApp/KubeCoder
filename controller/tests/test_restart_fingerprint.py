@@ -43,7 +43,7 @@ def _compose(manifest_overrides: dict[str, Any] | None = None) -> ComposedEnv:
     raw.update(manifest_overrides or {})
     manifest = Manifest.model_validate(raw)
     return _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok"
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", None
     )
 
 
@@ -76,6 +76,7 @@ def test_profile_image_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
+        None,
     )
     assert _deltas(running, candidate) == [RestartDeltaField.profile]
 
@@ -94,6 +95,7 @@ def test_memory_value_change_reports_memory() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
+        None,
     )
     assert _deltas(running, candidate) == [RestartDeltaField.memory]
 
@@ -167,16 +169,38 @@ def test_self_action_token_diff_reports_no_delta() -> None:
     config = _config()
     manifest = Manifest.model_validate(copy.deepcopy(SAMPLE_MANIFEST))
     running = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.running-body"
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.running-body", None
     )
     candidate = _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.candidate-body"
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.candidate-body", None
     )
     # sanity: the two composes really do carry different self-action tokens (asymmetric input)
     assert (
         running.secret["stringData"]["selfActionToken"]
         != candidate.secret["stringData"]["selfActionToken"]
     )
+    assert _deltas(running, candidate) == []
+
+
+def test_environment_name_diff_reports_no_delta() -> None:
+    # TS-04-01 (slice 052, CT-09): a running pod composed with one display name vs a candidate
+    # composed with a DIFFERENT name → NO restart delta. KUBECODER_ENVIRONMENT_NAME is a plain
+    # value var read by no fingerprint member (restart_fingerprint._secrets hashes only
+    # secretKeyRef vars), so a rename never recreates the pod — true even if the candidate carried
+    # no name at all.
+    config = _config()
+    manifest = Manifest.model_validate(copy.deepcopy(SAMPLE_MANIFEST))
+    running = _composer(config).compose(
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", "old-name"
+    )
+    candidate = _composer(config).compose(
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", "new-name"
+    )
+    # sanity: the two composes really do carry different KUBECODER_ENVIRONMENT_NAME values
+    running_env = {e["name"]: e for e in running.pod["spec"]["containers"][0]["env"]}
+    candidate_env = {e["name"]: e for e in candidate.pod["spec"]["containers"][0]["env"]}
+    assert running_env["KUBECODER_ENVIRONMENT_NAME"]["value"] == "old-name"
+    assert candidate_env["KUBECODER_ENVIRONMENT_NAME"]["value"] == "new-name"
     assert _deltas(running, candidate) == []
 
 
@@ -219,6 +243,7 @@ def test_canonicalisation_equivalent_resources_report_no_delta() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
+        None,
     )
 
     # the running pod the cluster actually canonicalised to (author-written verbatim)
@@ -247,6 +272,7 @@ def test_cpu_value_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
+        None,
     )
     config2 = _config()
     config2.profiles["claude-dev"].main_container["resources"] = {
@@ -259,6 +285,7 @@ def test_cpu_value_change_reports_profile() -> None:
         Manifest.model_validate(SAMPLE_MANIFEST),
         "tok",
         "env-abc.self-tok",
+        None,
     )
     assert _deltas(running, candidate) == [RestartDeltaField.profile]
 

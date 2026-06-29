@@ -29,6 +29,7 @@ from kubecoder_contracts import (
     ListResponse,
     ProblemType,
     ProfileItem,
+    RenameEnvironmentRequest,
     RepoSort,
     SessionCwdsResponse,
     SessionListResponse,
@@ -39,7 +40,7 @@ from kubecoder_contracts import (
     TunnelStatus,
 )
 
-from .auth import SELF_ACTION_SYNC, make_self_action_guard
+from .auth import SELF_ACTION_RENAME, SELF_ACTION_SYNC, make_self_action_guard
 from .config import profile_memory_limit
 from .context import ControllerContext
 from .errors import ProblemException, problem_exception_handler
@@ -98,6 +99,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     guard = make_self_action_guard(context)
     operator_only = [Depends(guard(None))]
     sync_auth = [Depends(guard(SELF_ACTION_SYNC))]
+    rename_auth = [Depends(guard(SELF_ACTION_RENAME))]
 
     # --- health ------------------------------------------------------------------------
 
@@ -187,6 +189,19 @@ def create_app(context: ControllerContext) -> FastAPI:
     ) -> SyncResult:
         # The whole orchestration is blocking (git + disk + k8s), so it runs off the loop.
         return await anyio.to_thread.run_sync(context.sync_service.sync, env_id, body.mode)
+
+    @app.post(
+        "/environments/{env_id}/rename", response_model=Environment, dependencies=rename_auth
+    )
+    async def rename_environment(env_id: str, body: RenameEnvironmentRequest) -> Environment:
+        # Validate + persist are blocking (disk + k8s), so they run off the loop; the best-effort
+        # live push to a running env's worker is async and awaited here. A push failure does NOT
+        # fail the rename — the name is durable in metadata regardless (CT-07). No event/reconcile.
+        env = await anyio.to_thread.run_sync(
+            context.rename_service.validate_and_persist, env_id, body.name
+        )
+        await context.rename_service.push(env_id, env.name)
+        return env
 
     # --- code-tunnel (per-env proxy to the worker) -------------------------------------
 

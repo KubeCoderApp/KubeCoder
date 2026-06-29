@@ -100,6 +100,14 @@ class WorkerClient:
     async def stop_session(self, pod_ip: str, token: str, name: str) -> None:
         await self._request("DELETE", pod_ip, f"/sessions/{quote(name, safe='')}", token)
 
+    async def set_env_name(self, pod_ip: str, token: str, name: str) -> None:
+        # The best-effort live display-name push (slice 052, A2b): rewrite the running pod's
+        # runtime name file without a restart. ``name`` is the already-trimmed value; an empty
+        # string is a clear. Bearer is the per-env CONTROL token (NOT the self-action token), and
+        # the worker answers 204. Transport failure → WorkerUnreachable; the rename caller swallows
+        # any failure (CT-07).
+        await self._request("POST", pod_ip, "/env-name", token, json_body={"name": name})
+
     async def clear_session(self, pod_ip: str, token: str, name: str) -> SessionOpResult:
         resp = await self._request(
             "POST", pod_ip, f"/sessions/{quote(name, safe='')}/clear", token

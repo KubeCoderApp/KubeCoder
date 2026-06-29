@@ -14,9 +14,9 @@ Surface ① resolves a presented bearer to a **principal** and authorizes per ro
   authorization rests on the full-token match.
 
 A **default-deny self-action guard** then authorizes an env-scoped principal **only** on a
-whitelisted self-action route (``sync`` only, this slice) and **only** when the route's ``{env_id}``
+whitelisted self-action route (``sync`` and ``rename``) and **only** when the route's ``{env_id}``
 is the principal's own env. Everything else → ``403 forbidden``; absent/garbage/unknown →
-``401 unauthenticated``. The whitelist is data so a future self-action (e.g. ``rename``, slice 052)
+``401 unauthenticated``. The whitelist is data so each new self-action (e.g. ``rename``, slice 052)
 is one added entry, never a guard rewrite.
 """
 
@@ -43,11 +43,12 @@ if TYPE_CHECKING:
 # reads it verbatim). Distinct from the control token's ``controlToken`` key.
 SELF_ACTION_TOKEN_KEY = "selfActionToken"
 
-# The self-action this slice ships. Express the whitelist as data so a future self-action (e.g.
-# ``rename`` in slice 052) is a single added entry — the route declares its self-action and the
-# guard authorizes an env principal only on a member of this set for its own env (default-deny).
+# The self-actions surface ① ships. Express the whitelist as data so each new self-action is a
+# single added entry — the route declares its self-action and the guard authorizes an env principal
+# only on a member of this set for its own env (default-deny). ``rename`` joins ``sync`` (052).
 SELF_ACTION_SYNC = "sync"
-WHITELIST_SELF_ACTIONS = frozenset({SELF_ACTION_SYNC})
+SELF_ACTION_RENAME = "rename"
+WHITELIST_SELF_ACTIONS = frozenset({SELF_ACTION_SYNC, SELF_ACTION_RENAME})
 
 # The documented env-id charset: ``<slug>-<6hex>`` is lowercase-alnum + ``-`` only (naming.py — the
 # slug is built from ``_NON_LABEL = [^a-z0-9]+``). The guard validates a parsed token prefix against

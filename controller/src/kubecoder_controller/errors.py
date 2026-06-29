@@ -24,7 +24,11 @@ class ProblemException(Exception):
     def __init__(
         self,
         status: int,
-        type_: ProblemType,
+        # A ``ProblemType`` enum member OR a plain controller-local slug string (e.g. slice 052's
+        # ``name-conflict``, deliberately NOT a ``ProblemType`` member so it stays off the worker
+        # Go-codegen closure — D112). ``Problem.type`` is a plain ``str``, so ``str(type_)`` covers
+        # both.
+        type_: ProblemType | str,
         title: str,
         detail: str | None = None,
         extensions: dict[str, Any] | None = None,

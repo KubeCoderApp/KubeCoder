@@ -314,14 +314,18 @@ class PodComposer:
         manifest: Manifest,
         control_token: str,
         self_action_token: str,
+        name: str | None,
     ) -> ComposedEnv:
+        # ``name`` is the env's optional display name (slice 052), threaded down to the dev
+        # container's ``KUBECODER_ENVIRONMENT_NAME`` env var (omitted when None — never on the
+        # manifest/WorkerEnvConfig, so it stays off the worker Go-codegen closure — A2a/CN-01).
         profile = self._config.profile(manifest.profile)
         return ComposedEnv(
             config_map=self._env_config_map(env_id, repo, manifest, profile),
             secret=self._control_secret(env_id, control_token, self_action_token),
             service=self._service(env_id, manifest),
             front_services=self._front_services(env_id, manifest),
-            pod=self._pod(env_id, manifest, profile),
+            pod=self._pod(env_id, manifest, profile, name),
             service_account=self._service_account(env_id),
             role=self._role(env_id),
             role_binding=self._role_binding(env_id),
@@ -483,7 +487,9 @@ class PodComposer:
 
     # --- the env Pod -------------------------------------------------------------------
 
-    def _pod(self, env_id: str, manifest: Manifest, profile: ProfileConfig) -> dict[str, Any]:
+    def _pod(
+        self, env_id: str, manifest: Manifest, profile: ProfileConfig, name: str | None
+    ) -> dict[str, Any]:
         uid = self._config.storage.home_uid
         self._reject_reserved_tool_names(manifest, profile)
         # Reject an unrealizable home_overlays entry (and an unknown toolchain ``use``) at the
@@ -531,7 +537,7 @@ class PodComposer:
                 "affinity": self._affinity(),
                 "tolerations": self._tolerations(),
                 "initContainers": init_containers,
-                "containers": [self._dev_container(env_id, manifest, profile)],
+                "containers": [self._dev_container(env_id, manifest, profile, name)],
                 "volumes": self._volumes(env_id, manifest),
             },
         }
@@ -557,11 +563,11 @@ class PodComposer:
                 )
 
     def _dev_container(
-        self, env_id: str, manifest: Manifest, profile: ProfileConfig
+        self, env_id: str, manifest: Manifest, profile: ProfileConfig, name: str | None
     ) -> dict[str, Any]:
         container = dict(profile.main_container)  # the profile's k8s container spec (D030)
         container["args"] = [WORKER_BINARY]
-        container["env"] = self._dev_env(env_id, manifest)
+        container["env"] = self._dev_env(env_id, manifest, name)
         container["ports"] = [{"containerPort": CONTROL_PORT, "name": "control"}] + [
             {"containerPort": p.port, "name": p.name} for p in manifest.ports
         ]
@@ -574,7 +580,9 @@ class PodComposer:
         container["volumeMounts"] = self._dev_mounts(manifest)
         return container
 
-    def _dev_env(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
+    def _dev_env(
+        self, env_id: str, manifest: Manifest, name: str | None
+    ) -> list[dict[str, Any]]:
         home = self._config.storage.home_path
         env: list[dict[str, Any]] = [
             {"name": "HOME", "value": home},
@@ -614,6 +622,11 @@ class PodComposer:
             ),
             {"name": "KUBECODER_CONTROLLER_URL", "value": self._config.internal_base_url},
         ]
+        # The optional display name, delivered as a plain value var paralleling
+        # KUBECODER_ENVIRONMENT_ID (slice 052, A2a). OMITTED entirely when unset — never an
+        # empty-string value — so the worker leaves the runtime name file absent (CT-06).
+        if name is not None:
+            env.append({"name": "KUBECODER_ENVIRONMENT_NAME", "value": name})
         # GH_TOKEN by github level, projected from the ESO catalog (D031).
         catalog_key = GITHUB_CATALOG_KEY.get(manifest.capabilities.github)
         if catalog_key is not None:

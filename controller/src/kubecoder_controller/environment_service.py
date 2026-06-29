@@ -279,8 +279,17 @@ class EnvironmentService:
             self_action_token = make_self_action_token(
                 env_id, secrets.token_urlsafe(SELF_ACTION_TOKEN_BYTES)
             )
+            # The durable display name (slice 052): always unset at create, but a persisted name is
+            # delivered on every start/reset (create/start/reset share _bring_up), so read it fresh
+            # from metadata here. The record exists by bring-up time (written before any bring-up).
+            meta = self._meta.read(env_id)
             composed = self._composer.compose(
-                env_id, repo, manifest, control_token, self_action_token
+                env_id,
+                repo,
+                manifest,
+                control_token,
+                self_action_token,
+                meta.name if meta else None,
             )
             self._k8s.apply_config_map(composed.config_map)
             self._k8s.apply_secret(composed.secret)

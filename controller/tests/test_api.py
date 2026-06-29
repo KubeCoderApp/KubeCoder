@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,6 +15,7 @@ from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.worker_client import WorkerUnreachable
 
 from .conftest import SAMPLE_MANIFEST, FakeCoreV1, make_context, write_env
 
@@ -476,6 +479,7 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
         Manifest.model_validate(on_disk),
         "tok",
         "pvginkel-da-abc.self-tok",
+        None,
     )
     return composed.pod, composed.service
 
@@ -797,3 +801,162 @@ def test_tunnel_open_location_is_raw_while_surfaced_url_is_https(
     assert redirect.headers["location"] == RAW_VSCODE_URL
     assert surfaced.json()["url"] == HTTPS_LINK
     assert redirect.headers["location"] != surfaced.json()["url"]
+
+
+# --- rename (POST /environments/{envId}/rename) (slice 052, TS-07) ----------------------
+
+RENAME_ENV = "pvginkel-da-abc"
+
+
+class _RecordingWorker:
+    """Records every ``set_env_name`` push the rename route drives; ``raises`` forces it to fail
+    (the route must STILL return 200 — the push is best-effort, CT-07)."""
+
+    def __init__(self, *, raises: Exception | None = None) -> None:
+        self.calls: list[tuple[str, str, str]] = []  # (pod_ip, token, name)
+        self._raises = raises
+
+    async def set_env_name(self, pod_ip: str, token: str, name: str) -> None:
+        self.calls.append((pod_ip, token, name))
+        if self._raises is not None:
+            raise self._raises
+
+
+def _rename_ctx(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    running: bool = False,
+    op: EnvOp = EnvOp.create,
+) -> tuple[TestClient, ControllerContext]:
+    write_env(
+        metadata_store, RENAME_ENV, "pvginkel/DesignAssistant", op=op, manifest=SAMPLE_MANIFEST
+    )
+    core = FakeCoreV1()
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    if running:
+        # pod_ip MUST be set explicitly — a None IP makes the lenient resolve skip the push, which
+        # would render any "pushed once" assertion vacuous (the default is None).
+        context.cache.set_pod(
+            RENAME_ENV, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.5")
+        )
+        core.secrets[f"{RENAME_ENV}-control"] = SimpleNamespace(
+            data={"controlToken": base64.b64encode(b"control-tok").decode()}
+        )
+    return TestClient(create_app(context)), context
+
+
+def test_rename_sets_name_200(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-01: a set → 200 with camelCase Environment whose name is the trimmed value.
+    client, _ = _rename_ctx(config, settings, metadata_store)
+    resp = client.post(
+        f"/environments/{RENAME_ENV}/rename", headers=AUTH, json={"name": " my-env "}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["name"] == "my-env"
+
+
+def test_rename_clear_200(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-02: a whitespace-only name clears → 200 with name null.
+    client, _ = _rename_ctx(config, settings, metadata_store)
+    client.post(f"/environments/{RENAME_ENV}/rename", headers=AUTH, json={"name": "set-first"})
+    resp = client.post(f"/environments/{RENAME_ENV}/rename", headers=AUTH, json={"name": " "})
+    assert resp.status_code == 200
+    assert resp.json()["name"] is None
+
+
+@pytest.mark.parametrize("bad", ["x" * 65, "line\nbreak"])
+def test_rename_invalid_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, bad: str
+) -> None:
+    # TS-07-03: a too-long name and a control-char name both → 422 problem+json validation-error.
+    client, _ = _rename_ctx(config, settings, metadata_store)
+    resp = client.post(f"/environments/{RENAME_ENV}/rename", headers=AUTH, json={"name": bad})
+    assert resp.status_code == 422
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "validation-error"
+
+
+def test_rename_collision_409_name_conflict(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-04: a case-insensitive collision with another env's display label → 409 name-conflict.
+    # The distinct slug (vs the deleting `conflict`) is what the bot keys its message off (BT-09).
+    write_env(metadata_store, "netide-thing-def", "netide/Thing", manifest=SAMPLE_MANIFEST)
+    metadata_store.set_name("netide-thing-def", "dup")
+    client, _ = _rename_ctx(config, settings, metadata_store)
+    resp = client.post(f"/environments/{RENAME_ENV}/rename", headers=AUTH, json={"name": "DUP"})
+    assert resp.status_code == 409
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "name-conflict"
+
+
+def test_rename_deleting_409_conflict_distinct_slug(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-05: a deleting env → 409 with the EXISTING `conflict` slug — and the two 409s carry
+    # DIFFERENT slugs (the bot depends on telling them apart).
+    client, _ = _rename_ctx(config, settings, metadata_store, op=EnvOp.delete)
+    resp = client.post(f"/environments/{RENAME_ENV}/rename", headers=AUTH, json={"name": "x"})
+    assert resp.status_code == 409
+    deleting_slug = resp.json()["type"]
+    assert deleting_slug == "conflict"
+
+    # the name-conflict 409 carries a DIFFERENT slug than the deleting-state 409.
+    write_env(metadata_store, "other-env-aaa", "netide/Thing", manifest=SAMPLE_MANIFEST)
+    metadata_store.set_name("other-env-aaa", "taken")
+    write_env(metadata_store, "live-env-bbb", "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    conflict = client.post(
+        "/environments/live-env-bbb/rename", headers=AUTH, json={"name": "taken"}
+    )
+    assert conflict.json()["type"] == "name-conflict" != deleting_slug
+
+
+def test_rename_unknown_env_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-06: unknown env → 404 not-found.
+    client, _ = _rename_ctx(config, settings, metadata_store)
+    resp = client.post("/environments/ghost/rename", headers=AUTH, json={"name": "x"})
+    assert resp.status_code == 404
+    assert resp.json()["type"] == "not-found"
+
+
+def test_rename_requires_auth(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A body-less unauthenticated POST → 401 (the route is guarded).
+    client, _ = _rename_ctx(config, settings, metadata_store)
+    assert client.post(f"/environments/{RENAME_ENV}/rename", json={"name": "x"}).status_code == 401
+
+
+def test_rename_running_pushes_to_worker_once(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-07: a running env (pod_ip SET) → the worker push is attempted exactly once with the
+    # trimmed name + the control token; the route returns 200.
+    client, context = _rename_ctx(config, settings, metadata_store, running=True)
+    worker = _RecordingWorker()
+    context.rename_service._worker = worker
+    resp = client.post(f"/environments/{RENAME_ENV}/rename", headers=AUTH, json={"name": " live "})
+    assert resp.status_code == 200
+    assert worker.calls == [("10.0.0.5", "control-tok", "live")]
+
+
+def test_rename_running_push_failure_still_200(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-07: a forced push failure on a running env is swallowed — the route STILL returns 200
+    # (the name is durable in metadata regardless, CT-07).
+    client, context = _rename_ctx(config, settings, metadata_store, running=True)
+    worker = _RecordingWorker(raises=WorkerUnreachable("connection refused"))
+    context.rename_service._worker = worker
+    resp = client.post(f"/environments/{RENAME_ENV}/rename", headers=AUTH, json={"name": "live"})
+    assert resp.status_code == 200
+    assert resp.json()["name"] == "live"
+    assert worker.calls == [("10.0.0.5", "control-tok", "live")]  # the push WAS attempted

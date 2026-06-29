@@ -223,6 +223,7 @@ class EnvironmentBuilder:
 
         return Environment(
             env_id=meta.env_id,
+            name=meta.name,
             repo=meta.repo,
             ref=manifest.ref if manifest else None,
             profile=profile_name,
