@@ -60,13 +60,15 @@ func TestRetainServerRedirectsOnlyServersSubdir(t *testing.T) {
 		t.Errorf("server payload should resolve onto the shared-home target: %v", err)
 	}
 
-	// The rest of the data-dir root (the mutable per-pod tunnel state) is NOT under the shared home.
+	// The server-retention step moves ONLY the `servers` tree onto the shared home: the tunnel
+	// identity, lock, and host-token stay per-pod, and the login is shared separately by reference
+	// (the token.json symlink, D110) — none of these data-dir-root files land on the server target.
 	for _, f := range []string{"code_tunnel.json", "tunnel-stable.lock", "token.json", "agent-host-token"} {
 		if err := os.WriteFile(filepath.Join(data, f), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Lstat(filepath.Join(serverTarget, f)); err == nil {
-			t.Errorf("%s must stay per-pod, not on the shared home", f)
+			t.Errorf("%s must not land on the server-retention target", f)
 		}
 	}
 }
@@ -224,11 +226,16 @@ func TestActiveStatusCarriesDeepLinkAndNoWebURL(t *testing.T) {
 	}
 }
 
-// --- Item 3: auth-only seed/writeback (#65, WK-08..WK-10, D088) ---
+// --- Item 3: auth-by-reference linking (#65, WK-08..WK-10, D088, by-reference D110) ---
+//
+// Only the login is shared; the tunnel identity, lock, and host-token stay per-pod. The login is
+// REFERENCED via an absolute per-pod symlink onto the shared-home token.json (D110), so the env's
+// own code_tunnel.json / tunnel id is never touched and two concurrent envs keep distinct ids.
 
-// WK-08 + WK-09: seeding from a shared dir that holds token.json PLUS a stale code_tunnel.json
-// imports ONLY token.json — the env keeps its own (freshly created) code_tunnel.json / tunnel id.
-func TestSeedImportsAuthNotTunnelID(t *testing.T) {
+// WK-08 + WK-09: linking against a shared dir that holds token.json PLUS a stale code_tunnel.json
+// references ONLY token.json — the env keeps its own (freshly created) code_tunnel.json / tunnel id;
+// the shared code_tunnel.json is never linked or imported.
+func TestLinkReferencesAuthNotTunnelID(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	shared := filepath.Join(home, ".vscode-cli-shared")
@@ -253,21 +260,27 @@ func TestSeedImportsAuthNotTunnelID(t *testing.T) {
 	}
 
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
-	NewCodeTunnel(cfg).seedFromShared()
-
-	// The login WAS seeded (device login still skipped).
-	if got := readFile(t, filepath.Join(data, "token.json")); got != "shared-login" {
-		t.Errorf("token.json = %q, want the shared login seeded", got)
+	if err := NewCodeTunnel(cfg).linkSharedAuth(); err != nil {
+		t.Fatalf("linkSharedAuth: %v", err)
 	}
-	// The env's OWN tunnel id is untouched — the shared (stale) one was NOT imported.
+
+	// The login is referenced (device login still skipped) — read through the link.
+	if got := readFile(t, filepath.Join(data, "token.json")); got != "shared-login" {
+		t.Errorf("token.json via link = %q, want the shared login", got)
+	}
+	// The env's OWN tunnel id is untouched — the shared (stale) one was NOT imported or linked.
 	if got := readFile(t, filepath.Join(data, "code_tunnel.json")); got != `{"id":"my-tunnel"}` {
-		t.Errorf("code_tunnel.json = %q, want the env's own id (shared one must not be imported)", got)
+		t.Errorf("code_tunnel.json = %q, want the env's own id (shared one must not be linked)", got)
+	}
+	// code_tunnel.json is a real per-pod file, not a link onto the shared one.
+	if _, err := os.Readlink(filepath.Join(data, "code_tunnel.json")); err == nil {
+		t.Errorf("code_tunnel.json must stay a per-pod file, not a link onto the shared dir")
 	}
 }
 
-// WK-10 (REGRESSION, load-bearing): two independent envs against one shared auth dir do NOT share
-// a tunnel id — each keeps its own code_tunnel.json after both seed and one writes back, while
-// both still skip device login.
+// WK-10 (REGRESSION, load-bearing): two independent envs against one shared login do NOT share a
+// tunnel id — each keeps its own per-pod code_tunnel.json while BOTH reference the SAME shared
+// login via their own absolute per-pod link, and the shared dir never gains a code_tunnel.json.
 func TestTwoEnvsDoNotShareTunnelID(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
@@ -279,7 +292,7 @@ func TestTwoEnvsDoNotShareTunnelID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Build two envs sharing the SAME home (hence the same shared dir) but distinct data dirs,
+	// Build two envs sharing the SAME home (hence the same shared login) but distinct data dirs,
 	// each having already minted its own tunnel id.
 	newEnv := func(dataName, tunnelID string) (*CodeTunnel, string) {
 		data := filepath.Join(root, dataName)
@@ -296,21 +309,31 @@ func TestTwoEnvsDoNotShareTunnelID(t *testing.T) {
 	envA, dataA := newEnv("dataA", `{"id":"tunnel-A"}`)
 	envB, dataB := newEnv("dataB", `{"id":"tunnel-B"}`)
 
-	// Both seed from the shared auth; env A reaches active and writes back.
-	envA.seedFromShared()
-	envB.seedFromShared()
+	// Both link their per-pod token.json onto the one shared login.
+	if err := envA.linkSharedAuth(); err != nil {
+		t.Fatalf("env A linkSharedAuth: %v", err)
+	}
+	if err := envB.linkSharedAuth(); err != nil {
+		t.Fatalf("env B linkSharedAuth: %v", err)
+	}
 	envA.handleLine(activeBanner("kubecoder-A"))
-	_ = envB // env B never writes back in this scenario
 
-	// Both skipped device login (each got the shared login).
-	if got := readFile(t, filepath.Join(dataA, "token.json")); got != "shared-login" {
-		t.Errorf("env A token = %q, want shared-login (login skipped)", got)
-	}
-	if got := readFile(t, filepath.Join(dataB, "token.json")); got != "shared-login" {
-		t.Errorf("env B token = %q, want shared-login (login skipped)", got)
+	// Both reference the SAME shared login (login shared by reference, device login skipped).
+	sharedTarget := filepath.Join(shared, "token.json")
+	for _, d := range []string{dataA, dataB} {
+		dest, err := os.Readlink(filepath.Join(d, "token.json"))
+		if err != nil {
+			t.Fatalf("%s/token.json should be a symlink: %v", filepath.Base(d), err)
+		}
+		if dest != sharedTarget {
+			t.Errorf("%s/token.json -> %q, want the shared login %q", filepath.Base(d), dest, sharedTarget)
+		}
+		if got := readFile(t, filepath.Join(d, "token.json")); got != "shared-login" {
+			t.Errorf("%s login via link = %q, want shared-login", filepath.Base(d), got)
+		}
 	}
 
-	// Crucially, their tunnel ids stayed distinct — neither seed nor writeback shared them.
+	// Crucially, their tunnel ids stayed distinct — the link never touches code_tunnel.json.
 	idA := readFile(t, filepath.Join(dataA, "code_tunnel.json"))
 	idB := readFile(t, filepath.Join(dataB, "code_tunnel.json"))
 	if idA != `{"id":"tunnel-A"}` {
@@ -323,8 +346,8 @@ func TestTwoEnvsDoNotShareTunnelID(t *testing.T) {
 		t.Fatalf("REGRESSION #65: two envs ended up sharing tunnel id %q", idA)
 	}
 
-	// The writeback did NOT push env A's tunnel id into the shared dir (only token.json round-trips).
+	// The shared dir holds ONLY the login — no env pushed its code_tunnel.json there.
 	if _, err := os.Stat(filepath.Join(shared, "code_tunnel.json")); err == nil {
-		t.Errorf("writeback leaked code_tunnel.json into the shared dir")
+		t.Errorf("a code_tunnel.json leaked into the shared dir")
 	}
 }

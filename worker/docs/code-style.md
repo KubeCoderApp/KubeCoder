@@ -19,7 +19,7 @@ code matches it.
   `internal/` so nothing is importable outside the module.
 - One concern per package: `config`, `runtime`, `setupstate`, `setup`, `setupstatus`, `exec`,
   `claudemd`, `session`, `sessioncli`, `capability`, `cexec`, `mcp`, `notify`, `localclient`,
-  `vscodeext`, `fsutil`, `status`, `problem`, `server`. The HTTP layer (`internal/server`) depends on
+  `vscodeext`, `status`, `problem`, `server`. The HTTP layer (`internal/server`) depends on
   `internal/runtime` + the capability/setup packages, never the reverse — keep that direction so a
   future non-HTTP surface can sit beside `server`. The `session` package never imports `setup` (the
   manager drives launches through an injected interface), keeping the direction `setup → session`.
@@ -56,7 +56,7 @@ code matches it.
 - Use `log/slog` with structured key/value pairs, never `fmt.Print`. `main.go` installs the
   default text handler once.
 - Log at `INFO` for lifecycle milestones (`run`, "rendered CLAUDE.md…", "starting tunnel",
-  "worker serving", "seeded tunnel data dir…", "wrote tunnel auth back…"), `WARN` for
+  "worker serving", "linked tunnel auth to shared dir…", "tunnel unregistered"), `WARN` for
   recoverable degradations (resume didn't survive → fresh fallback), and `ERROR` inside the
   swallow-and-continue handlers. **Never log secrets** — the `GH_TOKEN` / git-credentials
   content must never appear in a log line (log "credential store wired", not the token).

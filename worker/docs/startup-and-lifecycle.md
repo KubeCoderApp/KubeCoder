@@ -53,7 +53,11 @@ listener is observed at startup rather than silently swallowed until shutdown.
 There is **no pod preStop hook**. Teardown is a `signal.Notify` handler on SIGTERM/SIGINT inside
 `serveLoop`. On the signal the worker, in order: stops the background context (so the monitor
 quiesces first, before the flip), flips every running session to `was-running` and persists the
-registry (see [sessions/status-machine.md](sessions/status-machine.md)), then gracefully `Shutdown`s
-all three servers within a 10s timeout. The kubelet's default 30s grace is ample for the sub-second
-registry persist plus draining in-flight requests, which is why a SIGTERM handler is sufficient and a
-preStop hook is unnecessary.
+registry (see [sessions/status-machine.md](sessions/status-machine.md)), gracefully `Shutdown`s all
+three servers within a 10s timeout, and **finally** unregisters the dev tunnel — `code tunnel
+unregister`, best-effort and bounded at 5s, last in the sequence so it can never block or fail the
+rest (D123; see [capabilities/code-tunnel.md](capabilities/code-tunnel.md)). The kubelet's default 30s
+grace is ample for the sub-second registry persist, draining in-flight requests, and the bounded
+unregister, which is why a SIGTERM handler is sufficient and a preStop hook is unnecessary. (A fatal
+listener bind/serve failure returns from `serveLoop` *before* this teardown, so neither the flip nor
+the unregister runs on that path.)

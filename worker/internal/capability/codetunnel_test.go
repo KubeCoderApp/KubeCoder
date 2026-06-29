@@ -1,6 +1,8 @@
 package capability
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,7 +18,11 @@ import (
 // (D088 / Q1). It carries the tunnel name and NO URL.
 func activeBanner(name string) string { return "  ➜  Tunnel:   " + name }
 
-func TestParsesDeviceLoginThenActiveAndWritesBack(t *testing.T) {
+// TS-02 (D110): the device-login → active parse is unchanged, but auth is now shared BY REFERENCE —
+// there is no copy-back. The login that landed in the per-pod data dir (here through the dangling
+// link the worker created) is visible in the shared home because the link points there; reaching
+// active issues NO writeback.
+func TestParsesDeviceLoginThenActive(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	shared := filepath.Join(home, ".vscode-cli-shared")
@@ -33,6 +39,11 @@ func TestParsesDeviceLoginThenActiveAndWritesBack(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, WorkRoot: work, VscodeData: data})
 	tunnel := NewCodeTunnel(cfg)
 
+	// The worker links the per-pod token.json onto the shared login before spawning.
+	if err := tunnel.linkSharedAuth(); err != nil {
+		t.Fatalf("linkSharedAuth: %v", err)
+	}
+
 	tunnel.handleLine("To grant access to the server, please log into " +
 		"https://github.com/login/device and use code ABCD-1234")
 	st := tunnel.Status()
@@ -46,7 +57,8 @@ func TestParsesDeviceLoginThenActiveAndWritesBack(t *testing.T) {
 		t.Errorf("userCode = %v", st.UserCode)
 	}
 
-	// simulate the token landing in the per-env data dir after login completes
+	// The CLI's in-place device-login write lands at the per-pod path, which is the dangling link
+	// → it propagates into the shared home (WK-05).
 	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -60,59 +72,275 @@ func TestParsesDeviceLoginThenActiveAndWritesBack(t *testing.T) {
 	if st.Url == nil || *st.Url != want {
 		t.Errorf("url = %v, want %q", st.Url, want)
 	}
-	if _, err := os.Stat(filepath.Join(shared, "token.json")); err != nil {
-		t.Errorf("first login should be written back to shared dir: %v", err)
+	// The login is the shared file — by reference, not copy-back.
+	if got := readFile(t, filepath.Join(shared, "token.json")); got != "{}" {
+		t.Errorf("shared login via the link = %q, want the device-login bytes (no copy-back)", got)
 	}
 }
 
-func TestWritebackFiresOnEveryActiveLine(t *testing.T) {
+// TS-02-01 (WK-03): linkSharedAuth creates an ABSOLUTE <data>/token.json -> <shared>/token.json
+// symlink even when the shared login does not exist yet (a dangling link, the first-ever case).
+func TestLinkSharedAuthCreatesAbsoluteDanglingLink(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
-	shared := filepath.Join(home, ".vscode-cli-shared")
 	data := filepath.Join(root, "data")
-	if err := os.MkdirAll(data, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
 	tunnel := NewCodeTunnel(cfg)
 
-	// First active line with token v1.
-	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("v1"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	tunnel.handleLine(activeBanner("ns-proj-abc123"))
-	if got := readFile(t, filepath.Join(shared, "token.json")); got != "v1" {
-		t.Fatalf("first writeback = %q, want v1", got)
+	if err := tunnel.linkSharedAuth(); err != nil {
+		t.Fatalf("linkSharedAuth: %v", err)
 	}
 
-	// Token refreshes; a second active line must write back again (no one-shot guard).
-	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("v2"), 0o644); err != nil {
-		t.Fatal(err)
+	link := filepath.Join(data, "token.json")
+	target := filepath.Join(cfg.VscodeSharedDir(), "token.json")
+	dest, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("token.json should be a symlink: %v", err)
 	}
-	tunnel.handleLine(activeBanner("ns-proj-abc123"))
-	if got := readFile(t, filepath.Join(shared, "token.json")); got != "v2" {
-		t.Errorf("second writeback = %q, want v2 (writeback on every active line)", got)
+	if dest != target {
+		t.Errorf("token.json -> %q, want the absolute shared target %q", dest, target)
+	}
+	if !filepath.IsAbs(dest) {
+		t.Errorf("link target %q is not absolute", dest)
+	}
+	// It is dangling: the shared login does not exist yet.
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Errorf("shared login should not exist yet (dangling link): %v", err)
 	}
 }
 
-func TestSeedFromSharedCopiesOnlyAuthToken(t *testing.T) {
+// TS-02-02 (WK-05): a write through the dangling link lands in the shared home — the first-ever
+// device login propagates with no copy-back step.
+func TestLinkSharedAuthWriteThroughDanglingLinkLandsShared(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	data := filepath.Join(root, "data")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
+	tunnel := NewCodeTunnel(cfg)
+
+	if err := tunnel.linkSharedAuth(); err != nil {
+		t.Fatalf("linkSharedAuth: %v", err)
+	}
+
+	// The CLI writes the login in place at the per-pod path (the dangling link).
+	if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("first-login"), 0o644); err != nil {
+		t.Fatalf("write through link: %v", err)
+	}
+	if got := readFile(t, filepath.Join(cfg.VscodeSharedDir(), "token.json")); got != "first-login" {
+		t.Errorf("shared login = %q, want the bytes written through the dangling link", got)
+	}
+}
+
+// TS-02-03 (WK-03): a refresh in the shared home is visible via the link from the env's data dir —
+// every env sees the refresh and no stale copy is resurrected.
+func TestLinkSharedAuthRefreshVisibleViaLink(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	shared := filepath.Join(home, ".vscode-cli-shared")
 	if err := os.MkdirAll(shared, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(shared, "token.json"), []byte("seed"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(shared, "token.json"), []byte("v1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	data := filepath.Join(root, "data")
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
 	tunnel := NewCodeTunnel(cfg)
 
-	tunnel.seedFromShared()
-	if got := readFile(t, filepath.Join(data, "token.json")); got != "seed" {
-		t.Errorf("seeded token = %q, want seed", got)
+	if err := tunnel.linkSharedAuth(); err != nil {
+		t.Fatalf("linkSharedAuth: %v", err)
 	}
+	if got := readFile(t, filepath.Join(data, "token.json")); got != "v1" {
+		t.Fatalf("login via link = %q, want v1", got)
+	}
+
+	// Another env refreshes the shared login.
+	if err := os.WriteFile(filepath.Join(shared, "token.json"), []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(data, "token.json")); got != "v2" {
+		t.Errorf("login via link after refresh = %q, want v2 (refresh visible, no stale copy)", got)
+	}
+}
+
+// TS-02-04 (WK-03/WK-06): the occupant-removal mirrors RetainServer — a pre-existing regular-file
+// token.json and a stale link are each removed and replaced with the correct absolute link, and a
+// pre-existing CORRECT link is an idempotent no-op.
+func TestLinkSharedAuthOccupantRemoval(t *testing.T) {
+	t.Run("regular file occupant is replaced", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		data := filepath.Join(root, "data")
+		if err := os.MkdirAll(data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(data, "token.json"), []byte("stale-copy"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
+		tunnel := NewCodeTunnel(cfg)
+		if err := tunnel.linkSharedAuth(); err != nil {
+			t.Fatalf("linkSharedAuth: %v", err)
+		}
+		target := filepath.Join(cfg.VscodeSharedDir(), "token.json")
+		dest, err := os.Readlink(filepath.Join(data, "token.json"))
+		if err != nil {
+			t.Fatalf("token.json should now be a symlink: %v", err)
+		}
+		if dest != target {
+			t.Errorf("token.json -> %q, want %q", dest, target)
+		}
+	})
+
+	t.Run("stale link occupant is replaced", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		data := filepath.Join(root, "data")
+		if err := os.MkdirAll(data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "elsewhere", "token.json"), filepath.Join(data, "token.json")); err != nil {
+			t.Fatal(err)
+		}
+		cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
+		tunnel := NewCodeTunnel(cfg)
+		if err := tunnel.linkSharedAuth(); err != nil {
+			t.Fatalf("linkSharedAuth: %v", err)
+		}
+		target := filepath.Join(cfg.VscodeSharedDir(), "token.json")
+		dest, err := os.Readlink(filepath.Join(data, "token.json"))
+		if err != nil {
+			t.Fatalf("token.json should be a symlink: %v", err)
+		}
+		if dest != target {
+			t.Errorf("stale link -> %q, want it retargeted to %q", dest, target)
+		}
+	})
+
+	t.Run("correct link is a no-op", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		shared := filepath.Join(home, ".vscode-cli-shared")
+		if err := os.MkdirAll(shared, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(shared, "token.json"), []byte("shared-login"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		data := filepath.Join(root, "data")
+		cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, VscodeData: data})
+		tunnel := NewCodeTunnel(cfg)
+		if err := tunnel.linkSharedAuth(); err != nil {
+			t.Fatalf("first linkSharedAuth: %v", err)
+		}
+		// A second run with the correct link already present is a clean no-op that never disturbs
+		// the shared login.
+		if err := tunnel.linkSharedAuth(); err != nil {
+			t.Fatalf("second linkSharedAuth (already linked): %v", err)
+		}
+		target := filepath.Join(cfg.VscodeSharedDir(), "token.json")
+		dest, err := os.Readlink(filepath.Join(data, "token.json"))
+		if err != nil || dest != target {
+			t.Fatalf("idempotent re-run changed the link: dest=%q err=%v", dest, err)
+		}
+		if got := readFile(t, filepath.Join(shared, "token.json")); got != "shared-login" {
+			t.Errorf("shared login disturbed by idempotent re-run = %q", got)
+		}
+	})
+}
+
+// TS-03 (WK-07): recordingUnregister captures the env an Unregister() drives through the seam. The
+// seam's func(ctx, env) signature never receives the argv (it intercepts before osUnregister builds
+// it), so the argv is asserted separately against the pure unregisterArgs() builder below.
+type recordingUnregister struct {
+	calls int
+	env   []string
+	err   error
+}
+
+func (r *recordingUnregister) exec(_ context.Context, env []string) (string, error) {
+	r.calls++
+	r.env = env
+	return "", r.err
+}
+
+// TS-03-01 (WK-07): the REAL argv builder osUnregister runs is exactly `tunnel unregister` (no
+// --name) — asserted against the production unregisterArgs(), the only place the argv can bite since
+// the seam never carries it (mirrors how tunnelArgs is the only testable argv site).
+func TestUnregisterArgsAreTunnelUnregisterNoName(t *testing.T) {
+	argv := unregisterArgs()
+	if len(argv) != 2 || argv[0] != "tunnel" || argv[1] != "unregister" {
+		t.Fatalf("unregisterArgs() = %v, want [tunnel unregister]", argv)
+	}
+	for _, a := range argv {
+		if a == "--name" {
+			t.Fatalf("unregister argv must NOT carry --name: %v", argv)
+		}
+	}
+}
+
+func TestUnregisterRunsCodeTunnelUnregisterWithTunnelEnv(t *testing.T) {
+	data := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, VscodeData: data})
+	tunnel := NewCodeTunnel(cfg)
+	rec := &recordingUnregister{}
+	tunnel.unregisterExec = rec.exec
+
+	tunnel.Unregister()
+
+	if rec.calls != 1 {
+		t.Fatalf("unregisterExec called %d times, want 1", rec.calls)
+	}
+	// env is tunnelEnv(): membership of the data-dir + the two keychain vars (it also carries the
+	// full process env, so assert membership, not an exact set — plan-review Minor-2).
+	want := []string{
+		"VSCODE_CLI_DATA_DIR=" + data,
+		"VSCODE_CLI_USE_FILE_KEYCHAIN=1",
+		"VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT=1",
+	}
+	for _, w := range want {
+		if !contains(rec.env, w) {
+			t.Errorf("unregister env missing %q; env=%v", w, rec.env)
+		}
+	}
+}
+
+// TS-03-02 (RE-04): a disabled tunnel never invokes the seam — Unregister is gated on Enabled().
+func TestUnregisterNoopWhenDisabled(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: false})
+	tunnel := NewCodeTunnel(cfg)
+	rec := &recordingUnregister{}
+	tunnel.unregisterExec = rec.exec
+
+	tunnel.Unregister()
+
+	if rec.calls != 0 {
+		t.Errorf("unregisterExec called %d times on a disabled tunnel, want 0", rec.calls)
+	}
+}
+
+// TS-03-03 (RE-04): an error from the seam (or a ctx timeout) is logged and swallowed — Unregister
+// returns without panic and surfaces no error to the caller.
+func TestUnregisterSwallowsSeamError(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	rec := &recordingUnregister{err: errors.New("unregister boom")}
+	tunnel.unregisterExec = rec.exec
+
+	tunnel.Unregister() // must not panic / must return
+
+	if rec.calls != 1 {
+		t.Errorf("unregisterExec called %d times, want 1", rec.calls)
+	}
+}
+
+func contains(env []string, want string) bool {
+	for _, e := range env {
+		if e == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestTunnelNameVerbatim(t *testing.T) {

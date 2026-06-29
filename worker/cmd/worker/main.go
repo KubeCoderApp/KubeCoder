@@ -182,7 +182,7 @@ func run() error {
 	slog.Info("worker serving", "env", cfg.Env.EnvId, "port", cfg.ControlPort)
 	slog.Info("localhost serving", "addr", localclient.LocalAddr)
 	slog.Info("mcp serving", "addr", mcp.MCPAddr, "path", mcp.MCPPath)
-	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning)
+	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning, func() { rt.CodeTunnel.Unregister() })
 }
 
 // establishEnvName (re)establishes the per-pod /run/kubecoder/env-name file from cfg.EnvName via
@@ -217,8 +217,10 @@ type httpServer interface {
 // so a 127.0.0.1:44556 (localhost) or 127.0.0.1:44557 (MCP) bind/serve failure is OBSERVED at
 // startup rather than silently swallowed until SIGTERM (REQ-28 / slice 004 BND-01). On SIGTERM
 // the registry is flipped+persisted, then ALL three servers are Shutdown in the same graceful
-// step.
-func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() error) error {
+// step, and FINALLY the best-effort unregister releases the dev-tunnel slot (D123) — last so it
+// can never block or fail the rest of teardown. A fatal-listener path returns BEFORE any of this,
+// so neither the flip nor the unregister runs there.
+func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() error, unregister func()) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
 
@@ -264,6 +266,9 @@ func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() erro
 	if err := mcpSrv.Shutdown(shutCtx); err != nil {
 		slog.Error("mcp graceful shutdown error", "error", err)
 	}
+	// Last: release the dev-tunnel registration slot (D123). Best-effort and bounded inside
+	// CodeTunnel.Unregister — it neither blocks nor fails the rest of teardown (RE-04).
+	unregister()
 	return nil
 }
 

@@ -14,3 +14,19 @@ token.
 The step does **not** branch on the level beyond that short-circuit — it installs whatever `GH_TOKEN`
 it is given. Read-only vs read-write access is enforced by the **scope of the injected token**, not by
 worker logic. The token is never logged (only "credential store wired").
+
+## Read-before-write (D109)
+
+Each of the four `git config --global` writes (`safe.directory=*`, `user.name`, `user.email`, and —
+in the `rw` branch — `credential.helper store`) is **read-before-write**: the step reads the current
+value first and issues the write **only when the setting is absent or differs** from the desired
+value. `safe.directory` is read with `git config --global --get-all safe.directory` and the write is
+suppressed when the exact value `*` is **already a member** of the list — a single-value `--get` would
+misread the multi-value case. A read that errors (git exits 1 because the key is absent) is the
+"write needed" signal, not a step failure; a genuine **write** error still propagates.
+
+Because `HOME` is the shared durable home where these values are already set, the step issues **zero**
+`git config --global` writes in steady state — so it never acquires `~/.gitconfig.lock`, and a
+stranded lock from a prior interrupted write no longer bricks the env on every later start. The step
+does **not** manage the lock file itself (scope boundary). The `~/.git-credentials` write stays
+**unconditional**: it takes no lock, and rewriting it correctly absorbs a rotated token.

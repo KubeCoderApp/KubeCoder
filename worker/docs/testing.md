@@ -9,7 +9,7 @@ and every capability the worker exposes.
   `internal/server/server_test.go`, `internal/config/config_test.go`,
   `internal/setupstate/state_test.go`, `internal/setup/{github,hooks,claude,steps}_test.go`,
   `internal/capability/{claudecode,codetunnel}_test.go`, `internal/claudemd/render_test.go`,
-  `internal/fsutil/fsutil_test.go`, `internal/status/writer_test.go`.
+  `internal/status/writer_test.go`.
 - Shared test fixtures live in `internal/internaltest` (a `Config` factory + fake capability
   handlers), imported only from `_test.go` files — the Go analogue of the old `conftest.py`.
 
@@ -64,12 +64,12 @@ external effect is faked through an injectable seam:
   `sleep`) makes the settle-window poll deterministic — no test ever sleeps.
 - **tunnel** — `codetunnel_test.go` exercises the parse/state core by feeding raw CLI stdout
   lines to the unexported `handleLine` (same-package test) and asserting the resulting
-  `TunnelState`; the shared-auth seed/writeback is checked against real `t.TempDir()` dirs. The
-  process is never spawned — `start()`'s `running()` re-entry guard and the settle/poll loop
-  are tested via an injectable `spawner` seam + `fakeTunnelClock`.
-- **filesystem** — `fsutil_test.go` builds a real tree under `t.TempDir()` and asserts
-  `CopyFile` copies contents + the exec bit. `writer_test.go` asserts the atomic write leaves
-  no `.tmp` leftover and that the run loop swallows a write error.
+  `TunnelState`; the shared-auth login symlink (`linkSharedAuth`) and the `code tunnel unregister`
+  seam are checked against real `t.TempDir()` dirs. The process is never spawned — `start()`'s
+  `running()` re-entry guard and the settle/poll loop are tested via an injectable `spawner` seam +
+  `fakeTunnelClock`.
+- **filesystem** — `writer_test.go` asserts the atomic write leaves no `.tmp` leftover and that the
+  run loop swallows a write error.
 - **byte-fidelity goldens** — `render_test.go` asserts the rendered `CLAUDE.md` (from the single
   embedded Go `text/template`, D054) is byte-equal to the committed `testdata/*.golden`;
   `claude_test.go` asserts the `SessionStart` hook script is byte-equal to its golden. Edit the

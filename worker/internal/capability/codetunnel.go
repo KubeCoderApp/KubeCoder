@@ -2,6 +2,7 @@ package capability
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
-	"github.com/pvginkel/KubeCoder/worker/internal/fsutil"
 	"github.com/pvginkel/KubeCoder/worker/internal/vscodeext"
 )
 
@@ -30,11 +30,12 @@ var (
 	tunnelUpRe = regexp.MustCompile(`^\s*➜\s+Tunnel:\s+(\S+)\s*$`)
 )
 
-// authTokenFile is the account login credential (the ONLY file the shared-auth seed/writeback
-// moves). serversSubdir is the version-keyed server tree under the per-pod data-dir root that
-// the retention step redirects onto the shared home (D088). The CLI's tunnel-state file
-// (code_tunnel.json) and its tunnel lock stay per-pod and are never seeded or written back
-// (D088), so the worker never names them here.
+// authTokenFile is the account login credential — the ONLY file shared across envs (D110): the
+// per-pod data dir's token.json is an absolute symlink into the shared home, so only the login is
+// shared; the tunnel identity, lock, and host-token stay per-pod. serversSubdir is the version-keyed
+// server tree under the per-pod data-dir root that the retention step redirects onto the shared home
+// (D088). The CLI's tunnel-state file (code_tunnel.json) and its tunnel lock stay per-pod and are
+// never shared (D088 / #65), so the worker never names them here.
 const (
 	authTokenFile = "token.json"
 	serversSubdir = "servers"
@@ -74,9 +75,11 @@ func (c *realTunnelClock) sleep(seconds float64) {
 	time.Sleep(time.Duration(seconds * float64(time.Second)))
 }
 
-// CodeTunnel wraps the VS Code CLI `code tunnel`. Auth is a single device login: the worker
-// runs the CLI against a per-pod writable copy seeded from a shared persisted dir in the
-// env's ZFS home, writing the first login back so every subsequent env starts active.
+// CodeTunnel wraps the VS Code CLI `code tunnel`. Auth is a single device login held once in the
+// shared ZFS home and REFERENCED by every env (D110): at start the worker symlinks the per-pod data
+// dir's token.json onto the shared-home login, so a refresh by any env is the login all envs see and
+// no env can resurrect a stale copy. Only the login is shared; the tunnel identity, lock, and
+// host-token stay per-pod.
 type CodeTunnel struct {
 	cfg    *config.Config
 	mu     sync.Mutex
@@ -93,8 +96,9 @@ type CodeTunnel struct {
 	vsixPresent bool
 
 	// seams (overridable in tests)
-	spawn    spawner
-	newClock func() tunnelClock
+	spawn          spawner
+	newClock       func() tunnelClock
+	unregisterExec func(ctx context.Context, env []string) (string, error)
 }
 
 // NewCodeTunnel builds a CodeTunnel for the given config wired to the production seams.
@@ -105,6 +109,7 @@ func NewCodeTunnel(cfg *config.Config) *CodeTunnel {
 		newClock: func() tunnelClock { return &realTunnelClock{start: time.Now()} },
 	}
 	t.spawn = t.osSpawn
+	t.unregisterExec = t.osUnregister
 	return t
 }
 
@@ -133,47 +138,50 @@ func (t *CodeTunnel) set(status contracts.TunnelStatus) {
 	t.status = status
 }
 
-// -- shared-identity seeding (D042, narrowed to auth-only by D088) --
+// -- shared-identity linking (D042, narrowed to auth-only by D088, by-reference by D110) --
 
-// seedFromShared copies ONLY the account login credential (token.json) from the shared dir into
-// the per-pod data dir at tunnel start, so a freshly created env skips device login. It never
-// imports code_tunnel.json or the tunnel lock — each env keeps (or freshly creates) its own
-// tunnel id, so two concurrently running envs obtain distinct ids (D088 / #65).
-func (t *CodeTunnel) seedFromShared() {
+// linkSharedAuth references the single shared-home account login from the per-pod data dir by
+// creating an ABSOLUTE symlink <data>/token.json -> <shared>/token.json at tunnel start (D110). Only
+// the login is shared this way; code_tunnel.json and the tunnel lock stay per-pod, so two
+// concurrently running envs obtain distinct tunnel ids (D088 / #65). A token refresh by any env is
+// the login every env sees, and no env can resurrect a stale copy — there is no copy-back step. On
+// the first-ever login the shared token.json does not exist yet, so the link is intentionally
+// DANGLING; the CLI's in-place device-login write lands through it into the shared home (D2.3 /
+// WK-05). It mirrors RetainServer's idempotent occupant-removal exactly: a Readlink==target no-op
+// (so the shared login is NEVER removed), else an Lstat+RemoveAll of the per-pod occupant (a stale
+// regular file OR a stale link), then Symlink. Best-effort like the prior seed: a Symlink error is
+// logged and returned but bring-up tolerates it.
+func (t *CodeTunnel) linkSharedAuth() error {
 	data, shared := t.cfg.VscodeDataDir, t.cfg.VscodeSharedDir()
 	if data == "" || shared == "" {
-		return
+		return nil
 	}
-	_ = os.MkdirAll(data, 0o755)
-	src := filepath.Join(shared, authTokenFile)
-	if !fileExists(src) {
-		return
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		return err
 	}
-	if err := fsutil.CopyFile(src, filepath.Join(data, authTokenFile), nil); err != nil {
-		slog.Error("seed tunnel auth failed", "error", err)
-		return
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		return err
 	}
-	slog.Info("seeded tunnel auth from shared dir")
-}
+	link := filepath.Join(data, authTokenFile)
+	target := filepath.Join(shared, authTokenFile)
 
-// writebackToShared copies ONLY the account login credential (token.json) from the per-pod data
-// dir back to the shared dir on reaching active, so other env pods reuse the login. It never
-// writes back code_tunnel.json or the tunnel lock (D088 / #65).
-func (t *CodeTunnel) writebackToShared() {
-	data, shared := t.cfg.VscodeDataDir, t.cfg.VscodeSharedDir()
-	if data == "" || shared == "" {
-		return
+	// Already the right symlink → idempotent no-op (the shared login is never touched).
+	if dest, err := os.Readlink(link); err == nil && dest == target {
+		return nil
 	}
-	src := filepath.Join(data, authTokenFile)
-	if !fileExists(src) {
-		return
+	// Anything else occupying the path (a pre-existing regular file or a stale link) is removed so
+	// the link can be (re)created; the shared target — the real login — is never touched.
+	if _, err := os.Lstat(link); err == nil {
+		if err := os.RemoveAll(link); err != nil {
+			return err
+		}
 	}
-	_ = os.MkdirAll(shared, 0o755)
-	if err := fsutil.CopyFile(src, filepath.Join(shared, authTokenFile), nil); err != nil {
-		slog.Error("writeback tunnel auth failed", "error", err)
-		return
+	if err := os.Symlink(target, link); err != nil {
+		slog.Error("link tunnel auth to shared dir failed", "error", err)
+		return err
 	}
-	slog.Info("wrote tunnel auth back to shared dir")
+	slog.Info("linked tunnel auth to shared dir", "target", target)
+	return nil
 }
 
 // RetainServer redirects the per-pod CLI data dir's version-keyed `servers` subdir onto the
@@ -253,15 +261,17 @@ func (t *CodeTunnel) running() bool {
 	return proc != nil && proc.Running()
 }
 
-// Start seeds the per-pod data dir, spawns the tunnel, and watches for an immediate login
-// prompt or URL before answering. A re-entry guard returns the current status without
-// spawning a second process when one is already alive.
+// Start links the per-pod login onto the shared-home token, spawns the tunnel, and watches for an
+// immediate login prompt or URL before answering. A re-entry guard returns the current status
+// without spawning a second process when one is already alive.
 func (t *CodeTunnel) Start() contracts.TunnelStatus {
 	if t.running() {
 		return t.Status()
 	}
 
-	t.seedFromShared()
+	if err := t.linkSharedAuth(); err != nil {
+		slog.Error("link tunnel auth failed; continuing", "error", err)
+	}
 	// Resolve the image-shipped extension vsix and gate the argv on its presence (read synchronously
 	// by osSpawn on this same goroutine within this Start() call — no mutex; see the vsixPath/
 	// vsixPresent field comment). No runtime write — the vsix rides read-only in the image.
@@ -324,9 +334,6 @@ func (t *CodeTunnel) handleLine(line string) {
 	if tunnelUpRe.MatchString(line) {
 		url := t.deepLink()
 		t.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
-		// Persist auth to the shared identity dir whenever we reach active (the token may
-		// have just been obtained or refreshed), so other env pods reuse it.
-		t.writebackToShared()
 		return
 	}
 
@@ -394,6 +401,51 @@ func (t *CodeTunnel) Stop() {
 	t.set(contracts.TunnelStatus{State: contracts.TunnelStateInactive})
 }
 
+// unregisterTimeout bounds the clean-shutdown `code tunnel unregister` so it can never block
+// teardown past the kubelet grace (10s shutdownTimeout + 5s fits the 30s grace; 5s matches Stop's
+// process-kill wait).
+const unregisterTimeout = 5 * time.Second
+
+// Unregister releases the env's durable dev-tunnel registration slot on clean shutdown by running
+// `code tunnel unregister` against the per-pod data dir (D123 / #87). The dev-tunnel registration
+// outlives the local `code tunnel` process, so a clean stop/delete that did not unregister would
+// orphan the Microsoft per-user slot. It is gated on Enabled() (a no-op when the env carries no
+// code-tunnel capability) and is BEST-EFFORT: a non-zero exit or a timeout is logged and swallowed
+// so it can never block or fail the rest of teardown (RE-04). Bounded at unregisterTimeout via an
+// exec.CommandContext-backed seam — wexec.Runner.Run is blocking with no context and is NOT used
+// here (D3.2).
+func (t *CodeTunnel) Unregister() {
+	if !t.Enabled() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), unregisterTimeout)
+	defer cancel()
+	if _, err := t.unregisterExec(ctx, t.tunnelEnv()); err != nil {
+		slog.Warn("tunnel unregister failed", "error", err)
+		return
+	}
+	slog.Info("tunnel unregistered")
+}
+
+// unregisterArgs builds the `code tunnel unregister` argv tail (everything after the `code` binary).
+// It is pure so the LOCKED argv assertion is unit-testable directly — the unregisterExec seam's
+// func(ctx, env) signature never receives the argv, so this is the only place that assertion can bite
+// (mirrors tunnelArgs). NO --name: the subcommand acts on the data dir's code_tunnel.json.
+func unregisterArgs() []string {
+	return []string{"tunnel", "unregister"}
+}
+
+// osUnregister is the production unregisterExec seam: it runs `code tunnel unregister` (NO --name —
+// the subcommand acts on the data dir's code_tunnel.json) bounded by ctx, with the same tunnelEnv()
+// (process env + VSCODE_CLI_DATA_DIR + the keychain vars) the tunnel process runs with, returning
+// the combined output. exec.CommandContext kills the process when ctx's 5s deadline fires.
+func (t *CodeTunnel) osUnregister(ctx context.Context, env []string) (string, error) {
+	cmd := exec.CommandContext(ctx, "code", unregisterArgs()...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
 // osProc adapts an *exec.Cmd to tunnelProc.
 type osProc struct {
 	cmd    *exec.Cmd
@@ -453,10 +505,4 @@ func (t *CodeTunnel) osSpawn(name string, env []string) (tunnelProc, error) {
 		close(p.done)
 	}()
 	return p, nil
-}
-
-// fileExists reports whether path exists as a regular (non-directory) file.
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
 }
