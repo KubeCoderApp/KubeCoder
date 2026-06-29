@@ -152,6 +152,22 @@ def test_event_data_union_picks_deleted() -> None:
     assert parsed.data.repo == "pvginkel/DesignAssistant"
 
 
+def test_environment_deleted_data_name_absent_is_none() -> None:
+    # The optional display name defaults to None (null when unset) and serialises as a present
+    # null key (the codebase-wide present-but-null convention).
+    data = EnvironmentDeletedData(env_id="env-1", repo="pvginkel/x")
+    assert data.name is None
+    assert data.model_dump(by_alias=True)["name"] is None
+
+
+def test_environment_deleted_data_name_round_trips_from_camel_case() -> None:
+    # With the display name set, the wire key is `name` and it round-trips camelCase both ways.
+    data = EnvironmentDeletedData(env_id="env-1", name="My Env", repo="pvginkel/x")
+    wire = data.model_dump(by_alias=True)
+    assert wire["name"] == "My Env"
+    assert EnvironmentDeletedData.model_validate(wire) == data
+
+
 def test_pod_info_restart_null_when_absent() -> None:
     # CN-01: a clean pod carries no restart reason.
     pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=0)
@@ -1364,7 +1380,23 @@ def test_agent_notification_data_round_trips_camel_case() -> None:
     # TS-01-01
     data = AgentNotificationData(env_id="env-1", message="hello")
     wire = data.model_dump(by_alias=True)
-    assert wire == {"envId": "env-1", "message": "hello"}
+    assert wire == {"envId": "env-1", "message": "hello", "name": None}
+    assert AgentNotificationData.model_validate(wire) == data
+
+
+def test_agent_notification_data_name_absent_is_none() -> None:
+    # The optional display name defaults to None (null when unset) and serialises as a present
+    # null key (the codebase-wide present-but-null convention).
+    data = AgentNotificationData(env_id="env-1", message="hello")
+    assert data.name is None
+    assert data.model_dump(by_alias=True)["name"] is None
+
+
+def test_agent_notification_data_name_round_trips_from_camel_case() -> None:
+    # With the display name set, the wire key is `name` and it round-trips camelCase both ways.
+    data = AgentNotificationData(env_id="env-1", name="My Env", message="hello")
+    wire = data.model_dump(by_alias=True)
+    assert wire["name"] == "My Env"
     assert AgentNotificationData.model_validate(wire) == data
 
 
