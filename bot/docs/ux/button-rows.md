@@ -8,37 +8,42 @@ convention **enforced by tests**, not by code. The primitives are `button()` (a 
 
 ## The env-detail keyboards
 
-`_detail_buttons(env)` (`render.py`) returns one keyboard per env status. The running keyboard is the
-canonical three-row shape (acceptance BT-02, slice 023); the others trade buttons for the env's
-recoverability:
+`_detail_buttons(env)` (`render.py`) returns one keyboard per env status. Every non-`deleting` status
+carries a **Rename** control (the display name is metadata, editable whether the env is running or
+stopped — slice 052, BT-01); the others trade buttons for the env's recoverability:
 
-| Status                  | Rows                                                  |
-| ----------------------- | ---------------------------------------------------- |
-| running                 | `[tunnel, Sessions]` / `[Stop, Delete]` / `[Sync, « Back]` |
-| stopped                 | `[Start, Delete]` / `[Reset, « Back]`                |
-| error                   | `[Retry, Delete]` / `[« Back]`                       |
-| stopping                | `[Stop, « Back]` (no Delete)                         |
-| deleting                | `[Delete, « Back]`                                   |
-| provisioning / starting | `[Stop, Delete]` / `[« Back]`                        |
+| Status                  | Rows                                                          |
+| ----------------------- | ------------------------------------------------------------ |
+| running                 | `[tunnel, Sessions]` / `[Stop, Delete]` / `[Sync, Rename]` / `[« Back]` |
+| stopped                 | `[Start, Delete]` / `[Reset, Rename]` / `[« Back]`           |
+| error                   | `[Retry, Delete]` / `[Rename, « Back]`                       |
+| stopping                | `[Kill, Rename]` / `[« Back]` (no Delete)                    |
+| deleting                | `[Delete, « Back]` (no Rename)                               |
+| provisioning / starting | `[Kill, Delete]` / `[Rename, « Back]`                        |
 
 The tunnel control is dynamic — see [tunnel.md](tunnel.md). The transient states all keep an escape
 hatch so a stuck env stays recoverable from the bot (acceptance BT-01, slice 023): a `stopping` env
-offers Stop but not Delete (deleting mid-stop is a needless race, BT-05); a `deleting` env offers
-Delete (re-trigger teardown) but not Stop (the controller 409s a Stop while a delete is in flight).
-Delete always routes through the confirm dialog, never an immediate delete.
+offers **Kill** (force-remove the pod) but not Delete (deleting mid-stop is a needless race, BT-05); a
+`deleting` env offers Delete (re-trigger teardown) but no Kill (the controller 409s a Kill while a
+delete is in flight) and **no Rename** (a deleting env is on its way out). Delete and Kill always route
+through their confirm dialogs, never an immediate action. Rename opens a free-text capture prompt — see
+[confirmations.md](confirmations.md).
 
 ## The two shaping rules
 
 1. **At most one single-button row.** No env-detail keyboard may hold more than one row containing a
-   single button. A control that would otherwise stand alone is paired with the back control on a
-   two-button bottom row instead — which is why `stopped` is `[Reset, « Back]` and never a lone
-   `[Reset]` row, and `deleting` is `[Delete, « Back]` on one row. (Acceptance BT-06/BT-01, slice 030;
-   pinned by `test_no_detail_keyboard_has_more_than_one_single_button_row` in `test_render.py`, which
-   iterates every status.)
+   single button. A control that would otherwise stand alone is paired with another on a two-button
+   row instead — which is why `deleting` is `[Delete, « Back]` on one row rather than two lone rows.
+   (Acceptance BT-06/BT-01, slice 030; pinned by
+   `test_no_detail_keyboard_has_more_than_one_single_button_row` in `test_render.py`, which iterates
+   every status.)
 
-2. **Back pairs with the bottom row.** The back control rides the bottom row beside another control
-   wherever one is available; only `error` / `provisioning` / `starting` — whose other controls come
-   in an even count above — leave it on a row of its own.
+2. **Back pairs with the bottom row where it can.** The back control rides the bottom row beside
+   another control whenever the keyboard's non-back controls come in an **odd** count, and otherwise
+   takes a lone bottom row. Adding the Rename control (slice 052) flipped which states land which way:
+   `error` and `provisioning` / `starting` now pair Rename with the back control (`[Rename, « Back]`),
+   while `running`, `stopped`, and `stopping` — whose other controls now come in an even count — leave
+   the back control on a lone bottom row (the single allowed single-button row per rule 1).
 
 This single-row-limit invariant is asserted **only for env-detail keyboards**. The needs-restart sync
 dialog (`sync_restart_dialog`, [confirmations.md](confirmations.md)) is three single-button rows by
@@ -56,6 +61,12 @@ Refresh would be redundant chrome.
   trailing `[Create]` row.
 - **Sessions view** (`sessions_view`): one `[Stop {name}, Clear {name}]` row per live session, then
   `[Start new, Refresh]`, then `[« Back]`.
+- **Rename prompt** (`rename_prompt`): the free-text capture prompt opened by the Rename control,
+  edited in place onto the env-detail message — one two-button row `[Clear, « Back]` (slice 052). It is
+  a *capture*, not a `Yes, …` confirm, so it carries no affirmative button; the operator's typed text
+  is the input, and Clear renames to an empty name (reset to the env id). The `« Back` routes to that
+  env's detail. Like the sync dialog it is not an env-detail keyboard, so the single-button-row
+  invariant does not apply (it has zero lone rows anyway).
 - **Launch-folder picker** (`launch_cwd_picker`): shown when Start-new has candidate folders — one
   single-button row per candidate (labelled with the candidate's `/work`-relative path, addressed by
   its index), then `[« Back]` (→ the Sessions list). Like the sync dialog it is not an env-detail

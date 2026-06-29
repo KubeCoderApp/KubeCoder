@@ -28,6 +28,30 @@ status value for the word.
 `_STATUS_EMOJI`** for the env's current status. The **word** comes from the event that drove the edit
 when there is one (see overrides below), otherwise from the synthesized `_STATUS_WORD`.
 
+## The display label (name or env_id)
+
+An env is named by its **display label** — its operator-set display name when one is set, else its
+`env_id` (slice 052, BT-04). The fallback rule lives in exactly one place, `display_label(env)` /
+`display_label_or(name, env_id)` in `render.py` (BT-08); every view that names an env routes through it,
+so there is no inline `name or env_id` conditional scattered across the renderers. The label is the
+**primary** label everywhere the env is named: the env list, the env-detail title, the
+delete/reset/stop/kill confirms, the deleted line, the agent-notification scoping label, the sync
+sub-views, and the capacity list.
+
+On the **env-detail card** the bold title is the display label, and when a name is set the `env_id`
+rides a **secondary identifier line** directly below it (it stays the Headlamp/kubectl handle); when no
+name is set the label *is* the `env_id`, so that secondary line is suppressed rather than printing the
+`env_id` twice. Callback routing and message tracking always key on the `env_id`, never the label —
+renaming never changes the `env_id`.
+
+Two sites hold only an `env_id`, not an `Environment`, so the handler resolves the label before
+rendering: the confirm dialogs and sync sub-views **GET the env first** (a GET failure renders inline
+via the refusal path, see [confirmations.md](confirmations.md)), and the capacity view is passed an
+`env_id → label` map the handler builds from `list_environments` (a `CapacityEnvironment` carries no
+name), falling back to `env_id` for any unmapped row. The two surface-② event payloads
+(`environment.deleted`, `agent.notification`) now carry the name themselves, so those sites resolve the
+label straight from the event.
+
 ## Event-driven word overrides
 
 When a surface-② lifecycle event edits the message, the word can be more specific than the status
@@ -40,11 +64,11 @@ from the handler. The canonical event → message mapping the bot renders to is 
 `api/controller-events.md` (surface ②).
 
 The terminal `deleted` line is rendered separately by `render.deleted` as `🗑️ <b>Deleted</b>
-{env_id}` with **no buttons**, so editing the tracked message clears its keyboard. Agent
-notifications (`agent_notification`, event `agent.notification`) render the agent's message
-**verbatim** — only the env-id scoping label is HTML-escaped, the agent's own markup is preserved —
-with no decorative emoji and a single inline **Open** button (`CB_ENV`) that navigates to that env's
-detail (slice 041, BT-06).
+{label}` (the display label, slice 052) with **no buttons**, so editing the tracked message clears its
+keyboard. Agent notifications (`agent_notification`, event `agent.notification`) render the agent's
+message **verbatim** — only the scoping label (the display label) is HTML-escaped, the agent's own
+markup is preserved — with no decorative emoji and a single inline **Open** button (`CB_ENV`, keyed on
+the env_id) that navigates to that env's detail (slice 041, BT-06).
 
 ## The setup-failed Headlamp link
 

@@ -21,6 +21,7 @@ from kubecoder_contracts import (
     Environment,
     EnvStatus,
     Problem,
+    RenameEnvironmentRequest,
     RepoItem,
     ScoredRepoItem,
     SessionCwdsResponse,
@@ -116,6 +117,15 @@ class ControllerClient:
 
     async def reset_environment(self, env_id: str) -> Environment:
         resp = await self._request("POST", f"/environments/{env_id}/reset")
+        return Environment.model_validate(resp.json())
+
+    async def rename_environment(self, env_id: str, name: str) -> Environment:
+        """Set / change / clear an env's display name (BT-06). The empty string is sent verbatim
+        for a clear — the controller trims and treats whitespace-only as a clear. Returns the
+        updated :class:`Environment` (carrying the new ``name``); a duplicate raises a
+        ``ControllerError`` whose ``problem.type`` is the literal ``"name-conflict"`` slug."""
+        body = RenameEnvironmentRequest(name=name).model_dump(by_alias=True)
+        resp = await self._request("POST", f"/environments/{env_id}/rename", json=body)
         return Environment.model_validate(resp.json())
 
     async def delete_environment(self, env_id: str) -> Environment | None:

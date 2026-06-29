@@ -159,13 +159,14 @@ def test_running_detail_has_tunnel_start_stop_delete() -> None:
     assert "designassistant-a3efb1.home:5000" in msg.text
 
 
-def test_running_detail_keyboard_is_three_rows() -> None:  # BT-02
-    # The running env-detail keyboard is exactly three rows, grouped: row 1 tunnel control +
-    # Sessions, row 2 Stop + Delete, row 3 Sync + « Back. A non-active tunnel renders the
-    # "Start tunnel" control carrying CB_TUNNEL.
+def test_running_detail_keyboard_is_four_rows() -> None:  # BT-01 (slice 052)
+    # The running env-detail keyboard is now four rows: row 1 tunnel control + Sessions, row 2 Stop
+    # + Delete, row 3 Sync + Rename, row 4 « Back on its own (the added Rename made the non-back
+    # control count odd, so back takes a lone bottom row — allowed). A non-active tunnel renders
+    # the "Start tunnel" control carrying CB_TUNNEL.
     env = ready_env("e-1")
     rows = render.env_detail(env).buttons
-    assert len(rows) == 3
+    assert len(rows) == 4
     assert rows[0][0].text == "Start tunnel"
     assert [b.callback_data for b in rows[0]] == [
         cb(render.CB_TUNNEL, "e-1"),
@@ -177,9 +178,11 @@ def test_running_detail_keyboard_is_three_rows() -> None:  # BT-02
     ]
     assert [b.callback_data for b in rows[2]] == [
         cb(render.CB_SYNC, "e-1"),
-        cb(render.CB_MENU, "ls"),
+        cb(render.CB_RENAME, "e-1"),
     ]
-    assert [b.text for b in rows[2]] == ["Sync", "« Back"]
+    assert [b.text for b in rows[2]] == ["Sync", "Rename"]
+    assert [b.callback_data for b in rows[3]] == [cb(render.CB_MENU, "ls")]
+    assert [b.text for b in rows[3]] == ["« Back"]
 
 
 def test_running_detail_active_tunnel_renders_open_url_button() -> None:  # BT-01
@@ -189,7 +192,7 @@ def test_running_detail_active_tunnel_renders_open_url_button() -> None:  # BT-0
     url = "https://kubecoder-a3efb1.home/tunnel"
     env = make_env("e-1", status=EnvStatus.running, tunnel_state="active", tunnel_url=url)
     rows = render.env_detail(env).buttons
-    assert len(rows) == 3
+    assert len(rows) == 4  # slice 052: Rename added a row
     open_btn = rows[0][0]
     assert open_btn.text == "Open tunnel"
     assert open_btn.url == url
@@ -249,14 +252,15 @@ def test_stopped_detail_has_start_delete() -> None:
     assert not any(d.startswith(render.CB_STOP + ":") for d in data)
 
 
-def test_stopped_detail_bottom_row_is_reset_and_back() -> None:  # BT-01
-    # The stopped keyboard keeps its top row (Start + Delete) and gains Reset on the bottom row,
-    # paired with the shared back control — never a lone [Reset] row stacked above a lone back row.
+def test_stopped_detail_bottom_row_is_reset_and_back() -> None:  # BT-01 (slice 052)
+    # The stopped keyboard keeps its top row (Start + Delete); Reset now pairs with Rename, and the
+    # back control takes its own bottom row (one lone row — allowed).
     msg = render.env_detail(make_env("e-1", status=EnvStatus.stopped))
     rows = [[b.callback_data for b in row] for row in msg.buttons]
     assert rows == [
         [cb(render.CB_START, "e-1"), cb(render.CB_DELETE, "e-1")],
-        [cb(render.CB_RESET, "e-1"), cb(render.CB_MENU, "ls")],
+        [cb(render.CB_RESET, "e-1"), cb(render.CB_RENAME, "e-1")],
+        [cb(render.CB_MENU, "ls")],
     ]
 
 
@@ -304,14 +308,18 @@ def test_transient_detail_offers_kill_delete_back(status: EnvStatus) -> None:  #
     assert len(env_detail.buttons) == 2
 
 
-def test_stopping_detail_offers_kill_back_no_delete() -> None:  # BT-02
+def test_stopping_detail_offers_kill_back_no_delete() -> None:  # BT-02 (slice 052)
     # A stopping env is already on its way to stopped (where Delete lives), so it offers only the
-    # Kill escape hatch beside the back control and NO Delete — deleting mid-stop is a needless
-    # race. provisioning / starting still offer Delete (asserted above).
+    # Kill escape hatch + Rename and NO Delete — deleting mid-stop is a needless race. Kill pairs
+    # with Rename so the back control takes its own bottom row. provisioning / starting still offer
+    # Delete (asserted above).
     env = make_env("e-1", status=EnvStatus.stopping)
     msg = render.env_detail(env)
     rows = [[b.callback_data for b in row] for row in msg.buttons]
-    assert rows == [[cb(render.CB_KILL, "e-1"), cb(render.CB_MENU, "ls")]]
+    assert rows == [
+        [cb(render.CB_KILL, "e-1"), cb(render.CB_RENAME, "e-1")],
+        [cb(render.CB_MENU, "ls")],
+    ]
     data = _flat_data(msg)
     assert not any(d.startswith(render.CB_DELETE) for d in data)  # no Delete on a stopping env
     assert not any(d.startswith(render.CB_STOP) for d in data)  # Stop replaced by Kill
@@ -388,6 +396,174 @@ def test_no_detail_keyboard_has_more_than_one_single_button_row() -> None:  # BT
     deleting = render.env_detail(make_env("e-1", status=EnvStatus.deleting))
     labels = [[b.text for b in row] for row in deleting.buttons]
     assert labels == [["Delete", "« Back"]]
+
+
+# --- slice 052: the Rename control + display label -------------------------------------
+
+
+def test_error_detail_pairs_rename_with_back() -> None:  # TS-03-01 (slice 052)
+    # The error keyboard gains Rename paired with the back control on the bottom row — no lone
+    # row (the destructive controls above come in an even count): [Retry, Delete] / [Rename, Back].
+    env = make_env("e-1", status=EnvStatus.error)
+    rows = [[b.callback_data for b in row] for row in render.env_detail(env).buttons]
+    assert rows == [
+        [cb(render.CB_START, "e-1"), cb(render.CB_DELETE, "e-1")],
+        [cb(render.CB_RENAME, "e-1"), cb(render.CB_MENU, "ls")],
+    ]
+
+
+@pytest.mark.parametrize("status", [EnvStatus.provisioning, EnvStatus.starting])
+def test_transient_detail_pairs_rename_with_back(status: EnvStatus) -> None:  # TS-03-01 (slice 052)
+    # provisioning / starting → [Kill, Delete] / [Rename, « Back]: Rename pairs with the back
+    # control so there is no lone row (Kill + Delete come in an even count).
+    msg = render.env_detail(make_env("e-1", status=status))
+    rows = [[b.callback_data for b in row] for row in msg.buttons]
+    assert rows == [
+        [cb(render.CB_KILL, "e-1"), cb(render.CB_DELETE, "e-1")],
+        [cb(render.CB_RENAME, "e-1"), cb(render.CB_MENU, "ls")],
+    ]
+
+
+def test_rename_offered_on_every_status_except_deleting() -> None:  # TS-03-01 / TS-03-02
+    # A Rename control (CB_RENAME) is reachable from the env detail in every non-deleting status;
+    # the deleting keyboard offers no Rename (it stays [Delete, « Back]).
+    for status in EnvStatus:
+        env = make_env("e-1", status=status)
+        if status == EnvStatus.error:
+            env = env.model_copy(
+                update={
+                    "last_error": ErrorInfo(
+                        type="internal", title="boom", detail="x", time=datetime.now(UTC)
+                    )
+                }
+            )
+        data = _flat_data(render.env_detail(env))
+        has_rename = cb(render.CB_RENAME, "e-1") in data
+        assert has_rename == (status != EnvStatus.deleting), status
+
+
+def test_rename_prompt_is_clear_and_back_row() -> None:  # TS-03-03 (slice 052)
+    # The rename prompt is a CAPTURE (no affirmative Yes button): one two-button row
+    # [Clear, « Back]; Clear carries CB_RENAME_CLEAR, the back reads « Back and routes to detail.
+    msg = render.rename_prompt("e-1", "My Env")
+    assert [[b.text for b in row] for row in msg.buttons] == [["Clear", "« Back"]]
+    assert [b.callback_data for b in msg.buttons[0]] == [
+        cb(render.CB_RENAME_CLEAR, "e-1"),
+        cb(render.CB_ENV, "e-1"),
+    ]
+    assert len([row for row in msg.buttons if len(row) == 1]) == 0  # no lone rows
+    assert "My Env" in msg.text  # the prompt names what is being renamed
+
+
+def test_display_label_named_returns_name() -> None:  # TS-01-01
+    assert render.display_label(make_env("e-1", name="My Env")) == "My Env"
+
+
+def test_display_label_unnamed_falls_back_to_env_id() -> None:  # TS-01-02
+    assert render.display_label(make_env("e-1", name=None)) == "e-1"
+
+
+def test_display_label_or_treats_empty_string_as_unset() -> None:  # TS-01-03
+    # The fallback rule lives ONLY here: both None and the empty string resolve to the env_id.
+    assert render.display_label_or("", "e-1") == "e-1"
+    assert render.display_label_or(None, "e-1") == "e-1"
+    assert render.display_label_or("My Env", "e-1") == "My Env"
+
+
+def test_env_list_label_is_name_or_env_id() -> None:  # TS-02-01
+    named = make_env("e-1", name="My Env")
+    unnamed = make_env("e-2", name=None)
+    msg = render.env_list([named, unnamed])
+    # the named env's button shows its name; the unnamed env's shows its env_id; both buttons still
+    # carry cb(CB_ENV, env_id).
+    texts = _flat_text(msg)
+    assert any("My Env" in t for t in texts)
+    assert any("e-2" in t for t in texts)
+    data = _flat_data(msg)
+    assert cb(render.CB_ENV, "e-1") in data
+    assert cb(render.CB_ENV, "e-2") in data
+
+
+def test_env_detail_named_shows_name_title_and_secondary_env_id() -> None:  # TS-02-02
+    msg = render.env_detail(make_env("e-1", name="My Env", status=EnvStatus.running))
+    assert "<b>My Env</b>" in msg.text  # the bold title is the name
+    assert "e-1" in msg.text  # env_id carried on a secondary identifier line
+    # the repo · ref · profile meta line is unchanged
+    assert "pvginkel/DesignAssistant · develop · claude-dev" in msg.text
+
+
+def test_env_detail_unnamed_suppresses_secondary_env_id_line() -> None:  # TS-02-03
+    # An unnamed env's title is the env_id, and the env_id is NOT printed twice — there is exactly
+    # one bold env_id line and no separate secondary line.
+    msg = render.env_detail(make_env("e-1", name=None, status=EnvStatus.running))
+    assert "<b>e-1</b>" in msg.text
+    assert msg.text.count("e-1") == 1  # the env_id appears once (title only, no secondary line)
+
+
+def test_confirms_name_the_resolved_label() -> None:  # TS-02-04
+    # Each confirm body names the passed-in resolved label; the cancel still routes to the detail.
+    for render_fn in (
+        render.delete_confirm,
+        render.reset_confirm,
+        render.stop_confirm,
+        render.kill_confirm,
+    ):
+        msg = render_fn("e-1", "My Env")
+        assert "My Env" in msg.text
+        assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
+
+
+def test_deleted_shows_label_when_set_else_env_id() -> None:  # TS-02-05
+    assert "My Env" in render.deleted("e-1", "My Env").text
+    assert "e-1" in render.deleted("e-1", "e-1").text
+
+
+def test_agent_notification_scoping_label_is_resolved() -> None:  # TS-02-06
+    named = render.agent_notification("e-1", "My Env", "build done")
+    assert "<b>My Env</b>" in named.text
+    assert "build done" in named.text  # message body verbatim
+    assert _flat_data(named) == [cb(render.CB_ENV, "e-1")]  # Open still keyed on env_id
+    unnamed = render.agent_notification("e-1", "e-1", "build done")
+    assert "<b>e-1</b>" in unnamed.text
+
+
+def test_sync_views_head_with_label() -> None:  # TS-02-07
+    result = make_sync_result(repos=[synced_repo("DesignAssistant")])
+    assert "My Env" in render.sync_result_view("e-1", "My Env", result).text
+    assert "My Env" in render.sync_outcomes_report("e-1", "My Env", result).text
+    dialog = render.sync_restart_dialog("e-1", "My Env", [RestartDeltaField.services])
+    assert "My Env" in dialog.text
+    assert cb(render.CB_ENV, "e-1") in _flat_data(dialog)  # back still keyed on env_id
+
+
+def test_capacity_view_maps_labels_with_env_id_fallback() -> None:  # TS-02-08
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        running_total_memory="56Gi",
+        available_memory="4Gi",
+        environments=[
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="8Gi"),
+            CapacityEnvironment(env_id="e-2", status=EnvStatus.running, memory_limit="8Gi"),
+        ],
+    )
+    # e-1 has a mapped label; e-2 is absent from the map → falls back to its env_id.
+    msg = render.capacity_view(cap, {"e-1": "My Env"})
+    assert "My Env" in msg.text
+    assert "e-2" in msg.text
+
+
+def test_refusal_name_conflict_adds_bot_line_alongside_detail() -> None:  # TS-06 render side
+    problem = Problem(
+        type="name-conflict",
+        title="Name already in use",
+        status=409,
+        detail="another environment already uses that name",
+    )
+    text = render.refusal(problem)
+    assert "Name already in use" in text  # the controller's problem title
+    assert "another environment already uses that name" in text  # the problem detail
+    assert "already used by another environment" in text  # the bot-authored line
 
 
 def test_transient_delete_routes_to_confirm_flow() -> None:  # BT-01
@@ -1013,7 +1189,7 @@ def test_headlamp_link_url_escaped() -> None:  # TS-06 — HTML safety, mirrors 
 
 
 def test_agent_notification_carries_open_button_and_verbatim_body() -> None:  # TS-04-01 / BT-06
-    msg = render.agent_notification("e-1", "Build <b>done</b>")
+    msg = render.agent_notification("e-1", "e-1", "Build <b>done</b>")
     assert msg.buttons == [[render.button("Open", cb(render.CB_ENV, "e-1"))]]
     assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]
     assert _flat_text(msg) == ["Open"]
@@ -1053,16 +1229,19 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.repo_picker([repo_item("a/b")], title="t"),  # repo-picker back (rows path)
         render.repo_picker([], title="t"),  # repo-picker back (no-matches path)
         render.repo_create_confirm("a/b", 0),  # repo-create-confirm cancel
-        render.delete_confirm("e-1"),  # delete-confirm cancel
-        render.reset_confirm("e-1"),  # reset-confirm cancel
-        render.stop_confirm("e-1"),  # stop-confirm cancel
-        render.kill_confirm("e-1"),  # kill-confirm cancel
+        render.delete_confirm("e-1", "e-1"),  # delete-confirm cancel
+        render.reset_confirm("e-1", "e-1"),  # reset-confirm cancel
+        render.stop_confirm("e-1", "e-1"),  # stop-confirm cancel
+        render.kill_confirm("e-1", "e-1"),  # kill-confirm cancel
+        render.rename_prompt("e-1", "e-1"),  # rename-prompt « Back (slice 052)
         render.sessions_view("e-1", [make_session("claude")], now=_NOW),  # sessions-list back
         render.sessions_view("e-1", [], now=_NOW),  # empty sessions-list back
         render.session_stop_confirm("e-1", "claude"),  # session stop-confirm cancel
         render.session_clear_confirm("e-1", "claude"),  # session clear-confirm cancel
-        render.sync_restart_dialog("e-1", [RestartDeltaField.services]),  # sync-restart back
-        render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()])),  # sync-result back
+        render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.services]),  # sync-restart back
+        render.sync_result_view(
+            "e-1", "e-1", make_sync_result(repos=[synced_repo()])
+        ),  # sync-result back
         render.capacity_view(
             CapacityView(
                 node="srvk8s4",
@@ -1070,7 +1249,8 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
                 running_total_memory="56Gi",
                 available_memory="4Gi",
                 environments=[],
-            )
+            ),
+            {},
         ),  # capacity back
     ]
     for msg in back_label_views:
@@ -1089,16 +1269,20 @@ def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
         (render.repo_picker([repo_item("a/b")], title="t"), cb(render.CB_MENU, "help")),
         (render.repo_picker([], title="t"), cb(render.CB_MENU, "help")),
         (render.repo_create_confirm("a/b", 0), render.CB_REPO_BACK),  # → matches list
-        (render.delete_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
-        (render.reset_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
-        (render.stop_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
-        (render.kill_confirm("e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.delete_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.reset_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.stop_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.kill_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
+        (render.rename_prompt("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail (slice 052)
         (render.sessions_view("e-1", [make_session("claude")], now=_NOW), cb(render.CB_ENV, "e-1")),
         (render.session_stop_confirm("e-1", "claude"), cb(render.CB_SESSIONS, "e-1")),
         (render.session_clear_confirm("e-1", "claude"), cb(render.CB_SESSIONS, "e-1")),
-        (render.sync_restart_dialog("e-1", [RestartDeltaField.services]), cb(render.CB_ENV, "e-1")),
         (
-            render.sync_result_view("e-1", make_sync_result(repos=[synced_repo()])),
+            render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.services]),
+            cb(render.CB_ENV, "e-1"),
+        ),
+        (
+            render.sync_result_view("e-1", "e-1", make_sync_result(repos=[synced_repo()])),
             cb(render.CB_ENV, "e-1"),
         ),
     ]
@@ -1125,14 +1309,18 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.env_list([make_env("e-1", status=EnvStatus.running)]),
         render.env_detail(ready_env("e-1")),
         render.env_detail(make_env("e-1", status=EnvStatus.stopped)),
-        render.delete_confirm("e-1"),
-        render.stop_confirm("e-1"),
-        render.kill_confirm("e-1"),
+        render.delete_confirm("e-1", "e-1"),
+        render.stop_confirm("e-1", "e-1"),
+        render.kill_confirm("e-1", "e-1"),
+        render.rename_prompt("e-1", "e-1"),  # slice 052: Clear / « Back plain text
         render.sessions_view("e-1", [make_session("claude")], now=_NOW),
         render.session_stop_confirm("e-1", "claude"),
         render.session_clear_confirm("e-1", "claude"),
-        render.sync_restart_dialog("e-1", [RestartDeltaField.services, RestartDeltaField.ports]),
+        render.sync_restart_dialog(
+            "e-1", "e-1", [RestartDeltaField.services, RestartDeltaField.ports]
+        ),
         render.sync_result_view(
+            "e-1",
             "e-1",
             make_sync_result(
                 repos=[synced_repo("LibC")],
@@ -1153,21 +1341,21 @@ def test_intro_reply_keyboard_labels_are_plain_text() -> None:  # TS-01-03 / BT-
 
 
 def test_delete_confirm_yes_and_cancel() -> None:
-    msg = render.delete_confirm("e-1")
+    msg = render.delete_confirm("e-1", "e-1")
     data = _flat_data(msg)
     assert cb(render.CB_DELETE_OK, "e-1") in data
     assert cb(render.CB_ENV, "e-1") in data  # cancel → back to detail
 
 
 def test_reset_confirm_yes_and_cancel() -> None:  # BT-02
-    msg = render.reset_confirm("e-1")
+    msg = render.reset_confirm("e-1", "e-1")
     data = _flat_data(msg)
     assert cb(render.CB_RESET_OK, "e-1") in data  # confirm
     assert cb(render.CB_ENV, "e-1") in data  # cancel → back to the env detail (not the list)
 
 
 def test_reset_confirm_copy_names_both_consequences_and_omits_shared_home() -> None:  # BT-02
-    text = render.reset_confirm("e-1").text
+    text = render.reset_confirm("e-1", "e-1").text
     assert "e-1" in text
     assert "/work" in text  # the working-tree wipe
     assert "uncommitted" in text  # uncommitted changes are lost
@@ -1176,28 +1364,28 @@ def test_reset_confirm_copy_names_both_consequences_and_omits_shared_home() -> N
 
 
 def test_stop_confirm_yes_and_cancel() -> None:  # BT-01 / BT-05
-    msg = render.stop_confirm("e-1")
+    msg = render.stop_confirm("e-1", "e-1")
     data = _flat_data(msg)
     assert cb(render.CB_STOP_OK, "e-1") in data  # confirm
     assert cb(render.CB_ENV, "e-1") in data  # cancel → back to the env detail
 
 
 def test_stop_confirm_copy_names_what_stop_does() -> None:  # BT-01
-    text = render.stop_confirm("e-1").text
+    text = render.stop_confirm("e-1", "e-1").text
     assert "e-1" in text
     assert "tears the pod down" in text  # stop tears the pod down
     assert "can be started again" in text  # the env can be started again
 
 
 def test_kill_confirm_yes_and_cancel() -> None:  # BT-03 / BT-05
-    msg = render.kill_confirm("e-1")
+    msg = render.kill_confirm("e-1", "e-1")
     data = _flat_data(msg)
     assert cb(render.CB_KILL_OK, "e-1") in data  # confirm
     assert cb(render.CB_ENV, "e-1") in data  # cancel → back to the env detail
 
 
 def test_kill_confirm_copy_names_force_removal() -> None:  # BT-03
-    text = render.kill_confirm("e-1").text
+    text = render.kill_confirm("e-1", "e-1").text
     assert "e-1" in text
     assert "force-removes the pod" in text  # the distinct, stronger force-removal message
     assert "stuck env" in text  # the recovery escape-hatch framing
@@ -1473,7 +1661,7 @@ def test_not_running_detail_omits_sync() -> None:  # TS-01-02 / BT-01
 
 def test_sync_restart_dialog_three_options_and_field_classes() -> None:  # TS-01-03 / BT-02
     msg = render.sync_restart_dialog(
-        "e-1", [RestartDeltaField.services, RestartDeltaField.ports]
+        "e-1", "e-1", [RestartDeltaField.services, RestartDeltaField.ports]
     )
     data = _flat_data(msg)
     assert cb(render.CB_SYNC_RESTART, "e-1") in data
@@ -1489,7 +1677,7 @@ def test_sync_restart_dialog_accepts_raw_string_slugs() -> None:  # TS-01-04 / M
     # On the 409 path the deltas arrive as raw `str` (read off problem.model_extra), not the
     # RestartDeltaField enum — the dialog must handle both. A known slug humanizes; an unknown
     # one renders as itself, no crash.
-    msg = render.sync_restart_dialog("e-1", ["secrets", "future-thing"])
+    msg = render.sync_restart_dialog("e-1", "e-1", ["secrets", "future-thing"])
     assert "secret mappings" in msg.text  # known slug, humanized from a plain str
     assert "future-thing" in msg.text  # unknown/future slug renders as itself
 
@@ -1504,7 +1692,7 @@ def test_sync_result_view_lists_every_cloned_repo() -> None:  # TS-01-05 / BT-04
         ],
         restart_needed=[],
     )
-    msg = render.sync_result_view("e-1", result)
+    msg = render.sync_result_view("e-1", "e-1", result)
     for path in ("DesignAssistant", "LibA", "LibB", "LibC"):
         assert path in msg.text
     assert msg.text.count("cloned") == 4  # every listed repo is a cloned checkout
@@ -1518,7 +1706,7 @@ def test_sync_result_view_partial_shows_left_unapplied_line() -> None:  # TS-01-
         repos=[synced_repo("DesignAssistant")],
         restart_needed=[RestartDeltaField.secrets, RestartDeltaField.memory],
     )
-    msg = render.sync_result_view("e-1", result)
+    msg = render.sync_result_view("e-1", "e-1", result)
     assert "DesignAssistant" in msg.text
     assert "Left unapplied" in msg.text
     assert "secret mappings" in msg.text  # humanized field classes for secrets + memory
@@ -1529,7 +1717,7 @@ def test_sync_result_view_partial_shows_left_unapplied_line() -> None:  # TS-01-
 def test_sync_result_view_empty_repos_renders_fallback() -> None:  # edge case (BT-04)
     # An empty repos list renders a short "nothing needed cloning" fallback line rather than an
     # empty body — sync is clone-only, so an empty result means every checkout was already present.
-    msg = render.sync_result_view("e-1", make_sync_result(repos=[], restart_needed=[]))
+    msg = render.sync_result_view("e-1", "e-1", make_sync_result(repos=[], restart_needed=[]))
     assert msg.text.strip() != ""
     assert "Nothing to clone" in msg.text
     assert cb(render.CB_ENV, "e-1") in _flat_data(msg)
@@ -1543,7 +1731,7 @@ def test_sync_outcomes_report_is_button_less_and_lists_cloned_repos() -> None:  
             synced_repo("LibC"),
         ],
     )
-    msg = render.sync_outcomes_report("e-1", result)
+    msg = render.sync_outcomes_report("e-1", "e-1", result)
     assert "DesignAssistant" in msg.text
     assert "LibC" in msg.text
     assert msg.text.count("cloned") == 2  # each listed repo is a cloned checkout
@@ -1560,10 +1748,10 @@ def test_sync_outcomes_report_shares_per_repo_lines_with_result_view() -> None: 
         synced_repo("LibC"),
     ]
     partial = render.sync_result_view(
-        "e-1", make_sync_result(mode=SyncMode.partial_sync, repos=repos)
+        "e-1", "e-1", make_sync_result(mode=SyncMode.partial_sync, repos=repos)
     )
     report = render.sync_outcomes_report(
-        "e-1", make_sync_result(mode=SyncMode.full_sync, repos=repos)
+        "e-1", "e-1", make_sync_result(mode=SyncMode.full_sync, repos=repos)
     )
     # the per-repo body (everything after the "Synced …" header line) is the same in both
     assert partial.text.splitlines()[1:] == report.text.splitlines()[1:]
@@ -1572,14 +1760,14 @@ def test_sync_outcomes_report_shares_per_repo_lines_with_result_view() -> None: 
 def test_tool_restart_delta_humanizes_to_tool_sidecars() -> None:  # BT-03
     # The new tools delta class renders as "tool sidecars" in both the restart-needed dialog and
     # the sync-result "Left unapplied" line, distinct from the "services / sidecars" entry.
-    dialog = render.sync_restart_dialog("e-1", [RestartDeltaField.tools])
+    dialog = render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.tools])
     assert "tool sidecars" in dialog.text
     result = make_sync_result(
         mode=SyncMode.partial_sync,
         repos=[synced_repo("DesignAssistant")],
         restart_needed=[RestartDeltaField.tools],
     )
-    view = render.sync_result_view("e-1", result)
+    view = render.sync_result_view("e-1", "e-1", result)
     assert "Left unapplied" in view.text
     assert "tool sidecars" in view.text
 
@@ -1593,11 +1781,13 @@ def test_sync_views_bounded_and_capped_under_telegram_limit() -> None:  # BT-04
     restart_needed = list(RestartDeltaField)
     partial = render.sync_result_view(
         "e-1",
+        "e-1",
         make_sync_result(
             mode=SyncMode.partial_sync, repos=repos, restart_needed=restart_needed
         ),
     )
     report = render.sync_outcomes_report(
+        "e-1",
         "e-1",
         make_sync_result(
             mode=SyncMode.full_sync, repos=repos, restart_needed=restart_needed
@@ -1623,7 +1813,7 @@ def test_capacity_shows_three_memory_numbers() -> None:
             CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="8Gi")
         ],
     )
-    msg = render.capacity_view(cap)
+    msg = render.capacity_view(cap, {})
     assert "60Gi" in msg.text and "56Gi" in msg.text and "4Gi" in msg.text
     assert "e-1" in msg.text
 

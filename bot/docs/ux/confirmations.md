@@ -60,6 +60,16 @@ a restart is needed and what is changing (the humanized manifest field classes),
 keyboard style but is three single-button rows — the only env keyboard exempt from the
 single-row-limit rule in [button-rows.md](button-rows.md). (Acceptance BT-02, slice 006.)
 
+### The rename capture (not a confirm)
+
+Rename is **not** a confirm either — it is a **free-text capture** (slice 052). The Rename control on
+an env's detail opens `rename_prompt` (a `Clear` control + `« Back`, no `Yes, …` button), and the next
+text message the operator sends becomes the new display name; the bot calls the rename endpoint and
+re-renders the detail with the new title. **Clear** renames to an empty name, which the controller
+treats as a reset back to the `env_id`. Setting a name is non-destructive, so there is nothing to gate
+— the prompt is a capture step, like the launch-folder picker is a selection step. The capture and its
+coexistence with `/create` live in [navigation.md](navigation.md).
+
 ## Synchronous refusals (R6)
 
 When the controller refuses an action synchronously — admission `409`, namespace `403`, validation
@@ -69,6 +79,15 @@ put and the operator can read the reason and retry from where they were. The cop
 the problem title and detail, plus, for an `admission-blocked` capacity refusal, a concrete
 `Node X is at capacity (running/cap). Stop or delete an env, then try again.`
 
-The one exception is the sync `409 restart-required`: instead of the generic refusal it is
-special-cased to the in-place needs-restart dialog above, because it is a choice to make, not an
-error to read.
+A second special-cased refusal is the rename **`409 name-conflict`** (slice 052, BT-09): when the
+chosen display name is already used by another environment, `refusal()` appends a concrete
+`That name is already used by another environment — try a different one.` line alongside the
+controller's problem detail (mirroring the `admission-blocked` case). It is distinct from the generic
+`409 conflict` the controller returns while an env is deleting. Because it is a try-again situation,
+the rename flow **stays in its capture state**: the fresh refusal message is posted, the rename prompt
+stays on screen, and the operator's next typed name is a retry — no need to re-tap Rename. Every other
+rename refusal (`404`, `422`, the deleting `409 conflict`) renders inline and ends the capture.
+
+The one exception that is *not* a refusal at all is the sync `409 restart-required`: instead of the
+generic refusal it is special-cased to the in-place needs-restart dialog above, because it is a choice
+to make, not an error to read.

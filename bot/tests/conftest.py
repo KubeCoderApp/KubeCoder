@@ -301,12 +301,14 @@ def make_env(
     repo: str = "pvginkel/DesignAssistant",
     status: EnvStatus = EnvStatus.running,
     *,
+    name: str | None = None,
     ports: list[Port] | None = None,
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
 ) -> Environment:
     return Environment(
         env_id=env_id,
+        name=name,
         repo=repo,
         ref="develop",
         profile="claude-dev",
@@ -397,25 +399,27 @@ def event(type_: EventType, env: Environment) -> EventEnvelope:
     )
 
 
-def deleted_event(env_id: str, repo: str, *, event_id: str = "evt-del") -> EventEnvelope:
+def deleted_event(
+    env_id: str, repo: str, *, name: str | None = None, event_id: str = "evt-del"
+) -> EventEnvelope:
     return EventEnvelope(
         id=event_id,
         type=EventType.deleted,
         time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
         env_id=env_id,
-        data=EnvironmentDeletedData(env_id=env_id, repo=repo),
+        data=EnvironmentDeletedData(env_id=env_id, name=name, repo=repo),
     )
 
 
 def agent_notification_event(
-    env_id: str, message: str, *, event_id: str = "evt-notif"
+    env_id: str, message: str, *, name: str | None = None, event_id: str = "evt-notif"
 ) -> EventEnvelope:
     return EventEnvelope(
         id=event_id,
         type=EventType.agent_notification,
         time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
         env_id=env_id,
-        data=AgentNotificationData(env_id=env_id, message=message),
+        data=AgentNotificationData(env_id=env_id, name=name, message=message),
     )
 
 
@@ -427,6 +431,18 @@ def admission_error() -> ControllerError:
         node="srvk8s4",
         runningEnvironments=5,
         maxEnvironments=5,
+    )
+    return ControllerError(409, problem)
+
+
+def name_conflict_error() -> ControllerError:
+    """A ``409 name-conflict`` raised by rename when the chosen display name is already used by
+    another env (BT-09) — the literal ``name-conflict`` type slug the bot branches on."""
+    problem = Problem(
+        type="name-conflict",
+        title="Name already in use",
+        status=409,
+        detail="another environment already uses that name",
     )
     return ControllerError(409, problem)
 
@@ -492,6 +508,8 @@ class FakeController:
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
         self.sync_result: SyncResult | None = None
+        # The env rename_environment returns; defaults to echoing the requested name (see below).
+        self.rename_returns: Environment | None = None
         self.raise_on: dict[str, ControllerError] = {}
 
     def _guard(self, name: str) -> None:
@@ -552,6 +570,16 @@ class FakeController:
             raise self.raise_on["reset_environment"]
         # The real reset sets op=start, so the re-rendered detail shows Starting… (mirrors start).
         return make_env(env_id, status=EnvStatus.starting)
+
+    async def rename_environment(self, env_id: str, name: str) -> Environment:
+        self.calls.append(("rename_environment", env_id, name))
+        if "rename_environment" in self.raise_on:
+            raise self.raise_on["rename_environment"]
+        if self.rename_returns is not None:
+            return self.rename_returns
+        # Echo the requested name (empty string → cleared → name=None, so the title falls back to
+        # env_id, mirroring the controller's trim/clear).
+        return make_env(env_id, name=name or None, status=EnvStatus.running)
 
     async def delete_environment(self, env_id: str) -> Environment | None:
         self.calls.append(("delete_environment", env_id))

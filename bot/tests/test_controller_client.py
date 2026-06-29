@@ -146,6 +146,60 @@ def test_kill_posts_kill_path_and_returns_environment() -> None:  # BT-04
     assert env.status == EnvStatus.stopping
 
 
+def test_rename_sends_bearer_route_body_returns_env() -> None:  # TS-04-01 / BT-06
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=_env_json("e-1", status="running"))
+
+    env = asyncio.run(_client(handler).rename_environment("e-1", "My Env"))
+
+    assert seen["method"] == "POST"
+    assert seen["url"] == "http://controller:8080/environments/e-1/rename"
+    assert seen["auth"] == "Bearer api-token"
+    assert seen["body"] == {"name": "My Env"}
+    assert env.env_id == "e-1"
+    assert env.status == EnvStatus.running
+
+
+def test_rename_clear_sends_empty_name_verbatim() -> None:  # TS-04-02
+    # The empty-string clear is sent as-is — the controller trims and treats whitespace-only as a
+    # clear; the bot does not special-case it.
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=_env_json("e-1", status="running"))
+
+    asyncio.run(_client(handler).rename_environment("e-1", ""))
+    assert seen["body"] == {"name": ""}
+
+
+def test_rename_name_conflict_raises_controller_error() -> None:  # TS-04-03
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={
+                "type": "name-conflict",
+                "title": "Name already in use",
+                "status": 409,
+                "detail": "another environment already uses that name",
+            },
+            headers={"content-type": "application/problem+json"},
+        )
+
+    try:
+        asyncio.run(_client(handler).rename_environment("e-1", "Taken"))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "name-conflict"
+
+
 def test_list_environments_passes_filters_and_parses_items() -> None:
     seen: dict = {}
 

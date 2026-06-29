@@ -37,6 +37,7 @@ from .conftest import (
     make_session,
     make_settings,
     make_sync_result,
+    name_conflict_error,
     ready_env,
     repo_item,
     restart_required_error,
@@ -495,11 +496,16 @@ def test_ls_lists_then_detail_then_stop(controller) -> None:
 
 
 def test_delete_asks_to_confirm_then_deletes(controller) -> None:
+    # The delete confirm now GETs the env first to resolve its display label (A2) — seed by_id with
+    # a named env and assert the GET precedes the confirm and the confirm body shows the label.
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
     controller.delete_returns = None  # already-gone → success
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_DELETE, "e-1"), message_id=80)
+        assert ("get_environment", "e-1") in controller.calls  # GET-before-confirm to label it
         assert cb(render.CB_DELETE_OK, "e-1") in d.rec.last_callback_data()  # confirm button
+        assert "My Env" in d.rec.last_text()  # confirm body shows the resolved label
         assert ("delete_environment", "e-1") not in controller.calls  # not yet deleted
 
         await d.tap(cb(render.CB_DELETE_OK, "e-1"), message_id=80)
@@ -537,12 +543,14 @@ def test_delete_returning_env_shows_deleting(controller) -> None:
 
 
 def test_reset_asks_to_confirm_then_resets(controller) -> None:  # BT-02 / BT-03
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.stopped)}
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.stopped)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RESET, "e-1"), message_id=80)
+        assert ("get_environment", "e-1") in controller.calls  # GET-before-confirm to label it
         assert cb(render.CB_RESET_OK, "e-1") in d.rec.last_callback_data()  # confirm button
         assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()  # cancel → env detail
+        assert "My Env" in d.rec.last_text()  # confirm body shows the resolved label
         assert ("reset_environment", "e-1") not in controller.calls  # not yet reset
 
         await d.tap(cb(render.CB_RESET_OK, "e-1"), message_id=80)
@@ -553,12 +561,14 @@ def test_reset_asks_to_confirm_then_resets(controller) -> None:  # BT-02 / BT-03
 
 
 def test_stop_asks_to_confirm_then_stops(controller) -> None:  # BT-01
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_STOP, "e-1"), message_id=80)
+        assert ("get_environment", "e-1") in controller.calls  # GET-before-confirm to label it
         assert cb(render.CB_STOP_OK, "e-1") in d.rec.last_callback_data()  # confirm button
         assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()  # cancel → env detail
+        assert "My Env" in d.rec.last_text()  # confirm body shows the resolved label
         assert ("stop_environment", "e-1") not in controller.calls  # not yet stopped
 
         await d.tap(cb(render.CB_STOP_OK, "e-1"), message_id=80)
@@ -584,12 +594,14 @@ def test_stop_cancel_returns_to_detail_with_no_action(controller) -> None:  # BT
 
 
 def test_kill_asks_to_confirm_then_kills(controller) -> None:  # BT-03
-    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.starting)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_KILL, "e-1"), message_id=80)
+        assert ("get_environment", "e-1") in controller.calls  # GET-before-confirm to label it
         assert cb(render.CB_KILL_OK, "e-1") in d.rec.last_callback_data()  # confirm button
         assert cb(render.CB_ENV, "e-1") in d.rec.last_callback_data()  # cancel → env detail
+        assert "My Env" in d.rec.last_text()  # confirm body shows the resolved label
         assert "force-removes the pod" in d.rec.last_text()  # the distinct force-removal copy
         assert ("kill_environment", "e-1") not in controller.calls  # not yet killed
 
@@ -1068,17 +1080,25 @@ def test_open_sessions_empty_list_renders_without_error(controller) -> None:  # 
 # --- sync -------------------------------------------------------------------------------
 
 
-def test_sync_tap_fires_safe_sync(controller) -> None:  # TS-02-01 / BT-01
+def test_sync_tap_fires_safe_sync(controller) -> None:  # TS-02-01 / BT-01 / TS-07-08
+    # _sync now GETs the env first (GET-before-sync, M2) to resolve the result/dialog label — seed
+    # by_id so the GET succeeds; the safe-sync call is still present.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.sync_result = make_sync_result(repos=[synced_repo()], restart_needed=[])
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
+        assert ("get_environment", "e-1") in controller.calls  # GET-before-sync
         assert ("sync_environment", "e-1", SyncMode.safe_sync) in controller.calls
 
     drive(controller, body)
 
 
-def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / BT-02
+def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / BT-02 / TS-07-08
+    # The needs-restart dialog is reached via the restart-required exception FROM the sync, so the
+    # label must already be in hand: _sync GETs the env BEFORE sync_environment (M2). Seed a named
+    # env and assert the GET precedes the single safe-sync call and the dialog carries the label.
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
     controller.raise_on["sync_environment"] = restart_required_error(
         [RestartDeltaField.services, RestartDeltaField.ports]
     )
@@ -1094,10 +1114,16 @@ def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / B
         assert cb(render.CB_ENV, "e-1") in data  # abort
         text = d.rec.last_text()
         assert "services / sidecars" in text and "exposed ports" in text
-        # branch on the slug, not the status: exactly one safe-sync call, nothing else fired
+        assert "My Env" in text  # the restart dialog carries the resolved label
+        # branch on the slug, not the status: exactly one safe-sync call
         sync_calls = [c for c in controller.calls if c[0] == "sync_environment"]
         assert sync_calls == [("sync_environment", "e-1", SyncMode.safe_sync)]
-        assert not any(c[0] == "get_environment" for c in controller.calls)
+        # GET-before-sync: the labelling GET precedes the single safe-sync call.
+        relevant = [c for c in controller.calls if c[0] in ("get_environment", "sync_environment")]
+        assert relevant == [
+            ("get_environment", "e-1"),
+            ("sync_environment", "e-1", SyncMode.safe_sync),
+        ]
 
     drive(controller, body)
 
@@ -1205,6 +1231,8 @@ def test_sync_restart_lifecycle_event_lands_it(controller) -> None:  # TS-02-05 
 
 
 def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # TS-02-06 / BT-06
+    # _sync_only also GETs the env first to label its result view (M2) — seed by_id.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.sync_result = make_sync_result(
         mode=SyncMode.partial_sync,
         repos=[synced_repo("LibC")],
@@ -1213,6 +1241,7 @@ def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # T
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SYNC_ONLY, "e-1"), message_id=80)
+        assert ("get_environment", "e-1") in controller.calls  # GET-before-sync
         assert ("sync_environment", "e-1", SyncMode.partial_sync) in controller.calls
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # in place
         text = d.rec.last_text()
@@ -1225,6 +1254,7 @@ def test_sync_only_partial_sync_reports_left_unapplied(controller) -> None:  # T
 
 
 def test_sync_no_delta_completes_silently_in_place(controller) -> None:  # TS-02-07 / BT-04
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.sync_result = make_sync_result(
         repos=[
             synced_repo("DesignAssistant"),
@@ -1252,7 +1282,9 @@ def test_sync_not_running_409_renders_inline_refusal(controller) -> None:  # TS-
     from kubecoder_bot.controller_client import ControllerError
     from kubecoder_contracts import Problem
 
-    # a not-running 409 conflict — same status as restart-required, a DIFFERENT type slug
+    # a not-running 409 conflict — same status as restart-required, a DIFFERENT type slug.
+    # _sync GETs the env first (M2), so seed by_id; the conflict is raised by the sync itself.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.raise_on["sync_environment"] = ControllerError(
         409, Problem(type="conflict", title="env is not running", status=409)
     )
@@ -1448,8 +1480,21 @@ def test_deleted_event_edits_and_untracks(controller) -> None:
         d.state.track_message("e-1", CHAT_ID, 55)
         await d.event(deleted_event("e-1", "pvginkel/DesignAssistant"))
         assert "Deleted" in d.rec.last_text()
+        assert "e-1" in d.rec.last_text()  # null name → env_id is the scoping label
         assert d.rec.last_callback_data() == []  # buttons cleared
         assert d.state.messages_for("e-1") == []  # untracked
+
+    drive(controller, body)
+
+
+def test_deleted_event_with_name_shows_label(controller) -> None:  # TS-02-05 (event side)
+    # The deleted event payload carries the display name, resolved via the same fallback as a
+    # detail view — so the deleted line shows the name when the payload sets it.
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(deleted_event("e-1", "pvginkel/DesignAssistant", name="My Env"))
+        assert "Deleted" in d.rec.last_text()
+        assert "My Env" in d.rec.last_text()  # payload name is the scoping label
 
     drive(controller, body)
 
@@ -1472,7 +1517,7 @@ def test_agent_notification_broadcasts_fresh_untracked_html(controller) -> None:
         assert {p["chat_id"] for p in sends} == {CHAT_ID, OTHER_CHAT_ID}
         for p in sends:
             assert p["parse_mode"] == "HTML"
-            assert "<b>e-1</b>" in p["text"]  # env-scoping label
+            assert "<b>e-1</b>" in p["text"]  # null name → env_id scoping label
             assert "Build <b>done</b>" in p["text"]  # agent markup passed through verbatim
             assert "&lt;b&gt;done&lt;/b&gt;" not in p["text"]  # not escaped
         # never edits a tracked detail message and never tracks the notification
@@ -1480,6 +1525,18 @@ def test_agent_notification_broadcasts_fresh_untracked_html(controller) -> None:
         assert d.state.messages_for("e-1") == []
 
     drive(controller, body, settings=settings)
+
+
+def test_agent_notification_with_name_uses_label(controller) -> None:  # TS-02-06 (event side)
+    # When the agent.notification payload carries a name, the scoping label is that name (resolved
+    # via the same fallback as a detail view); the message body still passes through verbatim.
+    async def body(d) -> None:
+        await d.event(agent_notification_event("e-1", "Build done", name="My Env"))
+        for p in d.rec.of("sendMessage"):
+            assert "<b>My Env</b>" in p["text"]  # payload name is the scoping label
+            assert "Build done" in p["text"]
+
+    drive(controller, body)
 
 
 # --- BT-06: Open button on agent.notification navigates to the env detail ----------------
@@ -1676,5 +1733,268 @@ def test_headlamp_link_absent_when_unconfigured_through_handler(controller) -> N
     async def body(d) -> None:
         await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # default settings: no headlamp url
         assert "Headlamp" not in d.rec.of("editMessageText")[-1]["text"]
+
+    drive(controller, body)
+
+
+# --- slice 052: rename capture + set / clear / name-conflict (BT-01/02/03/09) ------------
+
+
+def test_rename_capture_then_set(controller) -> None:  # TS-05-01
+    # Tap Rename → the prompt appears (Clear + « Back), edited onto the detail message; then a typed
+    # name calls rename_environment and the detail re-renders with the new title.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        assert ("get_environment", "e-1") in controller.calls  # GET to label the prompt
+        prompt = d.rec.of("editMessageText")[-1]
+        assert prompt["message_id"] == 80  # prompt edited in place
+        data = [
+            b["callback_data"]
+            for row in (prompt.get("reply_markup") or {}).get("inline_keyboard", [])
+            for b in row
+            if "callback_data" in b
+        ]
+        assert cb(render.CB_RENAME_CLEAR, "e-1") in data  # Clear control
+        assert cb(render.CB_ENV, "e-1") in data  # « Back
+
+        await d.message("My Env")  # the typed new name
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
+        # the detail re-renders in place with the new title
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert "<b>My Env</b>" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_rename_clear_resets_to_env_id(controller) -> None:  # TS-05-02
+    # Tap Rename on a named env → tap the Clear control → rename with an empty name → the detail
+    # shows the env_id as the title (no secondary line).
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
+        assert ("rename_environment", "e-1", "") in controller.calls  # cleared (empty name)
+        text = d.rec.last_text()
+        assert "<b>e-1</b>" in text  # title falls back to env_id
+        assert text.count("e-1") == 1  # no duplicate secondary line
+
+    drive(controller, body)
+
+
+def test_rename_back_cancels_with_no_call(controller) -> None:  # TS-05-03
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # prompt shown
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # « Back / cancel
+        assert not any(c[0] == "rename_environment" for c in controller.calls)  # no rename
+        # the detail re-rendered in place; a later typed text is NOT captured as a name
+        assert "<b>My Env</b>" in d.rec.last_text()
+        await d.message("late text")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "KubeCoder" in d.rec.last_text()  # idle dump, not a rename
+
+    drive(controller, body)
+
+
+def test_rename_capture_without_active_state_is_no_op(controller) -> None:  # TS-05-04
+    # A typed-name text with no rename in progress (lost stash / never entered) never calls rename;
+    # it falls through to the idle intro.
+    async def body(d) -> None:
+        await d.message("My Env")
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        assert "KubeCoder" in d.rec.last_text()  # idle dump
+
+    drive(controller, body)
+
+
+def test_rename_name_conflict_stays_awaiting_then_retry_succeeds(controller) -> None:  # TS-06
+    # A 409 name-conflict posts a FRESH refusal (bot line + problem detail), leaves the prompt
+    # on screen, and stays AWAITING_NAME — a second name retries (no re-tap of Rename) and succeeds.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["rename_environment"] = name_conflict_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.message("Taken")  # first attempt → name-conflict
+        refusal = d.rec.of("sendMessage")[-1]
+        assert "already used by another environment" in refusal["text"]  # bot-authored line
+        assert "another environment already uses that name" in refusal["text"]  # problem detail
+        assert ("rename_environment", "e-1", "Taken") in controller.calls
+
+        # still awaiting — a second name retries without re-tapping Rename
+        controller.raise_on.pop("rename_environment")
+        await d.message("Fresh Name")
+        assert ("rename_environment", "e-1", "Fresh Name") in controller.calls
+        assert "<b>Fresh Name</b>" in d.rec.last_text()  # the retry re-renders the detail
+
+    drive(controller, body)
+
+
+def test_rename_other_refusal_renders_and_ends(controller) -> None:  # TS-06-03
+    # A non-name-conflict refusal (e.g. 422) renders via the standard inline _refuse and ENDS the
+    # conversation (not a retry loop) — a later typed text is no longer captured as a name.
+    from kubecoder_bot.controller_client import ControllerError
+    from kubecoder_contracts import Problem
+
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["rename_environment"] = ControllerError(
+        422, Problem(type="validation-error", title="name too long", status=422)
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.message("x" * 200)
+        assert "name too long" in d.rec.of("sendMessage")[-1]["text"]  # inline refusal
+        # the conversation ended: a later typed text is no longer a rename
+        controller.raise_on.pop("rename_environment")
+        await d.message("Late Name")
+        assert not any(c == ("rename_environment", "e-1", "Late Name") for c in controller.calls)
+
+    drive(controller, body)
+
+
+# --- slice 052: rename coexistence with /create + the reply keyboard (BT-05) -------------
+
+
+def test_rename_action_label_not_captured_as_name(controller) -> None:  # TS-07-01
+    # An Envs / Capacity tap mid-rename is NOT captured as a name; the hub action runs, rename ends.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+    controller.capacity_view = _capacity_view()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.message("Envs")  # action-bar tap mid-rename
+        assert ("list_environments",) in controller.calls  # the hub action ran
+        assert not any(c == ("rename_environment", "e-1", "Envs") for c in controller.calls)
+        # rename ended: a later typed text is no longer captured as a name
+        await d.message("late name")
+        assert not any(c == ("rename_environment", "e-1", "late name") for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_rename_create_tap_abandons_and_enters_create(controller) -> None:  # TS-07-02
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.message("Create")  # the reply-keyboard Create tap mid-rename
+        assert ("recent_repos",) in controller.calls  # /create entered (recents picker shown)
+        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
+        assert not any(c == ("rename_environment", "e-1", "Create") for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_create_works_alongside_rename_when_no_rename_active(controller) -> None:  # TS-07-03
+    # With no rename in progress, /create runs unchanged (recents → typed search → pick).
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 1)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desin")  # typed search routes to search_repos, not rename
+        assert ("search_repos", "desin") in controller.calls
+        assert not any(c[0] == "rename_environment" for c in controller.calls)
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)  # a fuzzy match → confirm
+        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)  # confirm-create
+        assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
+
+    drive(controller, body)
+
+
+def test_rename_create_handoff_routes_followup_text_to_create(controller) -> None:  # TS-07-07 / M1
+    # After a Create tap mid-rename (rename ENDed + /create entered + AWAITING_REPO seeded), a
+    # typed name routes to /create's search_repos, NOT to rename_environment, and the stash is gone.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 1)]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
+        await d.message("Create")  # hands off to /create, seeding AWAITING_REPO
+        await d.message("desin")  # the follow-up typed text
+        assert ("search_repos", "desin") in controller.calls  # routed to /create
+        assert not any(c == ("rename_environment", "e-1", "desin") for c in controller.calls)
+        # the rename stash was cleared — no orphaned rename state mis-captures the text.
+        chat_data = d.app.chat_data[CHAT_ID]
+        assert "rename_env" not in chat_data
+
+    drive(controller, body)
+
+
+# --- slice 052: GET-failure-before-confirm / -before-sync + capacity labels --------------
+
+
+def test_confirm_get_failure_renders_inline_no_confirm(controller) -> None:  # TS-07-05
+    # A GET failure when resolving a confirm-dialog label refuses inline (fresh send) and shows no
+    # confirm (no lifecycle call either).
+    controller.raise_on["get_environment"] = admission_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_DELETE, "e-1"), message_id=80)
+        assert d.rec.of("sendMessage")  # the inline refusal is a fresh send
+        assert "5/5" in d.rec.of("sendMessage")[-1]["text"]
+        assert cb(render.CB_DELETE_OK, "e-1") not in d.rec.last_callback_data()  # no confirm
+        assert not any(c[0] == "delete_environment" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_sync_get_failure_before_sync_fires_no_sync(controller) -> None:  # TS-07-09
+    # A GET failure when _sync resolves the label refuses inline and fires NO sync_environment call
+    # (GET-before-sync short-circuits before the sync).
+    controller.raise_on["get_environment"] = admission_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
+        assert "5/5" in d.rec.of("sendMessage")[-1]["text"]  # inline refusal
+        assert not any(c[0] == "sync_environment" for c in controller.calls)  # no sync fired
+
+    drive(controller, body)
+
+
+def test_sync_only_get_failure_before_sync_fires_no_sync(controller) -> None:  # TS-07-09
+    controller.raise_on["get_environment"] = admission_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC_ONLY, "e-1"), message_id=80)
+        assert "5/5" in d.rec.of("sendMessage")[-1]["text"]  # inline refusal
+        assert not any(c[0] == "sync_environment" for c in controller.calls)  # no sync fired
+
+    drive(controller, body)
+
+
+def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> None:  # TS-07-06
+    # The capacity handler ALSO lists environments to build an env_id→label map; a named env in the
+    # list shows its name in the capacity row, while a capacity env absent from the list falls back
+    # to its env_id.
+    from kubecoder_contracts import CapacityEnvironment, CapacityView
+
+    controller.list_result = [make_env("e-1", name="My Env", status=EnvStatus.running)]
+    controller.capacity_view = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="60Gi",
+        running_total_memory="56Gi",
+        available_memory="4Gi",
+        environments=[
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="8Gi"),
+            CapacityEnvironment(env_id="e-2", status=EnvStatus.running, memory_limit="8Gi"),
+        ],
+    )
+
+    async def body(d) -> None:
+        await d.message("Capacity")
+        assert ("capacity",) in controller.calls
+        assert ("list_environments",) in controller.calls  # also lists to build the label map
+        text = d.rec.last_text()
+        assert "My Env" in text  # the named env's label in its capacity row
+        assert "e-2" in text  # the env absent from the list falls back to its env_id
 
     drive(controller, body)

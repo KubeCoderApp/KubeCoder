@@ -61,6 +61,8 @@ CB_SESSION_CLEAR_OK = "sescok"  # sescok:<envId>:<name> — confirmed clear
 CB_SYNC = "sync"  # sync:<envId> — fire a safe-sync
 CB_SYNC_RESTART = "syncr"  # syncr:<envId> — sync + restart (full-sync)
 CB_SYNC_ONLY = "synco"  # synco:<envId> — sync only, no restart (partial-sync)
+CB_RENAME = "ren"  # ren:<envId> — open the rename free-text capture prompt
+CB_RENAME_CLEAR = "renclr"  # renclr:<envId> — clear the display name (rename with an empty name)
 CB_NOP = "nop"
 
 
@@ -105,6 +107,25 @@ class RenderedMessage:
 def esc(value: object) -> str:
     """HTML-escape a value for safe interpolation into a parse_mode=HTML message."""
     return html.escape(str(value))
+
+
+# --- the display label (BT-08) ----------------------------------------------------------
+
+
+def display_label_or(name: str | None, env_id: str) -> str:
+    """The display label for an env addressed by its ``env_id`` and an optional ``name``: the
+    ``name`` when it is set (non-``None``, non-empty) else the ``env_id``. This is the **one**
+    place the name-or-``env_id`` fallback rule lives (BT-08) — every render site routes through
+    here (via :func:`display_label` when it holds an :class:`Environment`, or directly from an
+    event payload's ``name``), so there is no inline ``name or env_id`` conditional anywhere
+    else. Both ``None`` and the empty string are treated as unset."""
+    return name if name else env_id
+
+
+def display_label(env: Environment) -> str:
+    """The display label for an :class:`Environment` — its ``name`` when set, else its
+    ``env_id``. Delegates to :func:`display_label_or` so the fallback rule stays single-sourced."""
+    return display_label_or(env.name, env.env_id)
 
 
 # --- status presentation ----------------------------------------------------------------
@@ -213,7 +234,12 @@ def env_list(envs: list[Environment]) -> RenderedMessage:
             [[button("Create", cb(CB_MENU, "create"))]],
         )
     rows = [
-        [button(f"{_status_emoji(e.status)} {e.env_id} · {e.status.value}", cb(CB_ENV, e.env_id))]
+        [
+            button(
+                f"{_status_emoji(e.status)} {display_label(e)} · {e.status.value}",
+                cb(CB_ENV, e.env_id),
+            )
+        ]
         for e in envs
     ]
     rows.append([button("Create", cb(CB_MENU, "create"))])
@@ -405,25 +431,31 @@ def _tunnel_control(env: Environment) -> InlineKeyboardButton:
 
 def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     eid = env.env_id
+    rename = button("Rename", cb(CB_RENAME, eid))
     if env.status == EnvStatus.running:
-        # Exactly three rows (BT-02): nav (tunnel control + Sessions), destructive (Stop +
-        # Delete), then Sync sharing the bottom row with the back control.
+        # Four rows (BT-01): nav (tunnel control + Sessions), destructive (Stop + Delete), then
+        # Sync + Rename, then the back control on its own bottom row (one lone row, allowed —
+        # Rename made the non-back control count odd).
         return [
             [_tunnel_control(env), button("Sessions", cb(CB_SESSIONS, eid))],
             [button("Stop", cb(CB_STOP, eid)), button("Delete", cb(CB_DELETE, eid))],
-            [button("Sync", cb(CB_SYNC, eid)), _BACK],
+            [button("Sync", cb(CB_SYNC, eid)), rename],
+            [_BACK],
         ]
     if env.status == EnvStatus.stopped:
-        # Reset (wipe /work + rebuild, reusing the env-id) is offered only on a stopped env, on
-        # the bottom row paired with the back control (BT-01) — never a lone [Reset] row (BT-06).
+        # Reset (wipe /work + rebuild, reusing the env-id) is offered only on a stopped env; Reset
+        # now pairs with Rename and the back control takes its own bottom row (one lone row).
         return [
             [button("Start", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
-            [button("Reset", cb(CB_RESET, eid)), _BACK],
+            [button("Reset", cb(CB_RESET, eid)), rename],
+            [_BACK],
         ]
     if env.status == EnvStatus.error:
+        # Rename pairs with the back control on the bottom row — no lone row (the two destructive
+        # controls above come in an even count).
         return [
             [button("Retry", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
-            [_BACK],
+            [rename, _BACK],
         ]
     # transient escape hatch (BT-02): a stuck env must be recoverable from the bot. The transitional
     # states (stopping/starting/provisioning) where a graceful stop is what's failing offer Kill
@@ -432,21 +464,24 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     # accepts it — it 409s a Kill while op==delete, so a `deleting` env gets Delete (re-trigger
     # teardown) but no Kill. Delete always routes through the existing confirm flow (CB_DELETE),
     # never an immediate delete. The two controls share one row so no keyboard holds more than one
-    # single-button row (BT-05).
+    # single-button row (BT-05). A `deleting` env offers NO Rename (BT-01).
     if env.status == EnvStatus.deleting:
         return [
             [button("Delete", cb(CB_DELETE, eid)), _BACK],
         ]
     # A stopping env is already on its way to stopped (where Delete lives), so it offers only the
-    # Kill escape hatch + back and NO Delete (BT-02) — deleting mid-stop is a needless race.
+    # Kill escape hatch + Rename + back and NO Delete (BT-02) — deleting mid-stop is a needless
+    # race. Kill pairs with Rename so the back control takes its own bottom row (one lone row).
     if env.status == EnvStatus.stopping:
         return [
-            [button("Kill", cb(CB_KILL, eid)), _BACK],
+            [button("Kill", cb(CB_KILL, eid)), rename],
+            [_BACK],
         ]
-    # provisioning / starting → Kill + Delete + back, the slice-023 stuck-env escape hatch.
+    # provisioning / starting → Kill + Delete + (Rename, back), the slice-023 stuck-env escape
+    # hatch. Rename pairs with the back control — no lone row (Kill + Delete come in an even count).
     return [
         [button("Kill", cb(CB_KILL, eid)), button("Delete", cb(CB_DELETE, eid))],
-        [_BACK],
+        [rename, _BACK],
     ]
 
 
@@ -468,7 +503,13 @@ def env_detail(
     header = f"{_status_emoji(env.status)} <b>{esc(word)}</b>"
     if env.status_reason:
         header += f" — {_clamp_escaped(env.status_reason, _STATUS_REASON_BUDGET, keep_end=False)}"
-    parts: list[str] = [header, f"<b>{esc(env.env_id)}</b>"]
+    # The bold title is the display label (name when set, else env_id, BT-04). When a name is set
+    # — so the label differs from the env_id — the env_id rides a secondary identifier line below
+    # it; when unset (label == env_id) that line is suppressed so the env_id is not printed twice.
+    label = display_label(env)
+    parts: list[str] = [header, f"<b>{esc(label)}</b>"]
+    if label != env.env_id:
+        parts.append(esc(env.env_id))
     meta = _clamp_escaped(env.repo, _META_FIELD_BUDGET, keep_end=False)
     if env.ref:
         meta += f" · {_clamp_escaped(env.ref, _META_FIELD_BUDGET, keep_end=False)}"
@@ -493,9 +534,9 @@ def env_detail(
     return RenderedMessage("\n".join(parts), _detail_buttons(env))
 
 
-def delete_confirm(env_id: str) -> RenderedMessage:
+def delete_confirm(env_id: str, label: str) -> RenderedMessage:
     text = (
-        f"Delete <b>{esc(env_id)}</b>?\n"
+        f"Delete <b>{esc(label)}</b>?\n"
         "This removes the pod, the env storage, the LB IP and <code>.home</code> DNS. "
         "The shared home is kept."
     )
@@ -505,7 +546,7 @@ def delete_confirm(env_id: str) -> RenderedMessage:
     return RenderedMessage(text, buttons)
 
 
-def reset_confirm(env_id: str) -> RenderedMessage:
+def reset_confirm(env_id: str, label: str) -> RenderedMessage:
     """Confirm a reset before wiping the env's working tree. Reset clears ``/work`` and rebuilds
     it from the on-disk manifest (reusing the same env-id), then brings the env back up — both
     consequences are stated so the operator is not surprised. No shared-home line: reset never
@@ -514,7 +555,7 @@ def reset_confirm(env_id: str) -> RenderedMessage:
     list like the shared ``_BACK`` (``cb(CB_MENU, "ls")``): they share the ``« Back`` label and
     differ only in target."""
     text = (
-        f"Reset <b>{esc(env_id)}</b>?\n"
+        f"Reset <b>{esc(label)}</b>?\n"
         "This wipes <code>/work</code> and rebuilds it from the manifest — any uncommitted "
         "changes are lost. The env then starts back up."
     )
@@ -524,12 +565,12 @@ def reset_confirm(env_id: str) -> RenderedMessage:
     return RenderedMessage(text, buttons)
 
 
-def stop_confirm(env_id: str) -> RenderedMessage:
+def stop_confirm(env_id: str, label: str) -> RenderedMessage:
     """Confirm a stop before tearing the env's pod down. Stop is graceful — it removes the pod
     but keeps the env, which can be started again — so the copy names that consequence. The cancel
     routes back to the env detail (``cb(CB_ENV, env_id)``), mirroring the other confirm dialogs."""
     text = (
-        f"Stop <b>{esc(env_id)}</b>?\n"
+        f"Stop <b>{esc(label)}</b>?\n"
         "This tears the pod down; the env can be started again."
     )
     buttons = [
@@ -538,13 +579,13 @@ def stop_confirm(env_id: str) -> RenderedMessage:
     return RenderedMessage(text, buttons)
 
 
-def kill_confirm(env_id: str) -> RenderedMessage:
+def kill_confirm(env_id: str, label: str) -> RenderedMessage:
     """Confirm a force-kill of a stuck env before the controller force-removes its pod. Kill is
     the slice-023 recovery escape hatch for a transitional env a graceful stop can't unstick, so
     the copy is stronger and distinct from Stop's — it names the forced pod removal. The cancel
     routes back to the env detail (``cb(CB_ENV, env_id)``), mirroring the other confirm dialogs."""
     text = (
-        f"Kill <b>{esc(env_id)}</b>?\n"
+        f"Kill <b>{esc(label)}</b>?\n"
         "This force-removes the pod to recover a stuck env; the env can be started again."
     )
     buttons = [
@@ -553,24 +594,45 @@ def kill_confirm(env_id: str) -> RenderedMessage:
     return RenderedMessage(text, buttons)
 
 
-def deleted(env_id: str, repo: str = "") -> RenderedMessage:
-    """The terminal 'deleted' line. ``repo`` is shown when known (surface ② event);
-    no buttons, so editing a tracked message clears its keyboard."""
-    text = f"🗑️ <b>Deleted</b> {esc(env_id)}"
+def rename_prompt(env_id: str, label: str) -> RenderedMessage:
+    """The rename free-text **capture** prompt (BT-01), edited in place onto the env-detail
+    message: a short instruction to send the new name as a message, a **Clear** control (rename
+    with an empty name → reset to the env id), and ``« Back`` (cancel → re-show the detail). This
+    is a capture, not a ``Yes, <verb>`` gate — there is no affirmative button; the operator's typed
+    text is the input. The ``label`` is the env's current display name (or env_id) so the prompt
+    names what is being renamed. Plain-text labels (Clear / « Back) per the minimal-emoji rule."""
+    text = (
+        f"Rename <b>{esc(label)}</b>\n"
+        "Send the new name as a message, or Clear to reset to the env id."
+    )
+    buttons = [
+        [
+            button("Clear", cb(CB_RENAME_CLEAR, env_id)),
+            button("« Back", cb(CB_ENV, env_id)),
+        ]
+    ]
+    return RenderedMessage(text, buttons)
+
+
+def deleted(env_id: str, label: str, repo: str = "") -> RenderedMessage:
+    """The terminal 'deleted' line. The ``label`` (the display name when set, else the env_id) is
+    the scoping word; ``repo`` is shown when known (surface ② event); no buttons, so editing a
+    tracked message clears its keyboard. ``env_id`` is kept as the tracking/callback key."""
+    text = f"🗑️ <b>Deleted</b> {esc(label)}"
     if repo:
         text += f"\n{esc(repo)}"
     return RenderedMessage(text)
 
 
-def agent_notification(env_id: str, message: str) -> RenderedMessage:
-    """An `agent.notification` broadcast: a minimal ``<b>{envId}</b>`` scoping label (the env
-    id is escaped) followed by the agent's ``message`` passed through **verbatim** so its own
-    Telegram HTML markup renders. The message body is deliberately *not* escaped — malformed
-    HTML from the agent is the agent's problem. One inline ``Open`` button (BT-06) routes to
-    that env's detail (``CB_ENV``, reusing the existing env-detail callback), no decorative
-    emoji."""
+def agent_notification(env_id: str, label: str, message: str) -> RenderedMessage:
+    """An `agent.notification` broadcast: a minimal ``<b>{label}</b>`` scoping label (the display
+    name when set, else the env_id, escaped) followed by the agent's ``message`` passed through
+    **verbatim** so its own Telegram HTML markup renders. The message body is deliberately *not*
+    escaped — malformed HTML from the agent is the agent's problem. One inline ``Open`` button
+    (BT-06) routes to that env's detail (``CB_ENV``, keyed on the env_id, reusing the existing
+    env-detail callback), no decorative emoji."""
     return RenderedMessage(
-        f"<b>{esc(env_id)}</b>\n{message}",
+        f"<b>{esc(label)}</b>\n{message}",
         [[button("Open", cb(CB_ENV, env_id))]],
     )
 
@@ -751,13 +813,14 @@ def _humanize_deltas(deltas: list) -> str:
     return ", ".join(_humanize_delta(d) for d in deltas)
 
 
-def sync_restart_dialog(env_id: str, restart_needed: list) -> RenderedMessage:
+def sync_restart_dialog(env_id: str, label: str, restart_needed: list) -> RenderedMessage:
     """The three-option needs-restart dialog (BT-02). States a restart is needed and what is
     changing (the humanized ``restartNeeded`` field classes), with three buttons — sync +
     restart, sync only (no restart), abort. Mirrors ``delete_confirm``'s two-step keyboard
-    style; abort reuses ``cb(CB_ENV, env_id)`` (back to the env detail)."""
+    style; abort reuses ``cb(CB_ENV, env_id)`` (back to the env detail). The ``label`` is the
+    display name when set, else the env_id (BT-04); ``env_id`` stays the callback key."""
     text = (
-        f"<b>Restart needed</b> for <b>{esc(env_id)}</b>\n"
+        f"<b>Restart needed</b> for <b>{esc(label)}</b>\n"
         "These manifest changes need a pod restart to take effect:\n"
         f"{esc(_humanize_deltas(restart_needed))}\n\n"
         "Choose how to sync:"
@@ -794,13 +857,14 @@ def _repo_outcome_lines(result: SyncResult) -> list[str]:
     return lines
 
 
-def sync_result_view(env_id: str, result: SyncResult) -> RenderedMessage:
+def sync_result_view(env_id: str, label: str, result: SyncResult) -> RenderedMessage:
     """The in-place sync-result sub-view (BT-04, BT-06). One line per cloned repo (its ``path``
     + ``cloned``) and, when ``restart_needed`` is non-empty (a partial-sync), a 'left unapplied —
     needs restart: …' line listing the humanized field classes. Carries a
     ``« Back → cb(CB_ENV, env_id)`` back control — edited in place off the detail message,
-    mirroring ``sessions_view``."""
-    lines = [f"<b>Synced</b> {esc(env_id)}", *_repo_outcome_lines(result)]
+    mirroring ``sessions_view``. The ``label`` heads the view (display name when set, else the
+    env_id, BT-04); ``env_id`` stays the back-control callback key."""
+    lines = [f"<b>Synced</b> {esc(label)}", *_repo_outcome_lines(result)]
     if result.restart_needed:
         lines.append(
             f"Left unapplied — needs restart: {esc(_humanize_deltas(result.restart_needed))}"
@@ -808,21 +872,26 @@ def sync_result_view(env_id: str, result: SyncResult) -> RenderedMessage:
     return RenderedMessage("\n".join(lines), [[button("« Back", cb(CB_ENV, env_id))]])
 
 
-def sync_outcomes_report(env_id: str, result: SyncResult) -> RenderedMessage:
+def sync_outcomes_report(env_id: str, label: str, result: SyncResult) -> RenderedMessage:
     """The button-less per-repo outcomes report posted as a fresh follow-up message AFTER a
     sync-with-restart re-renders the env detail in place (BT-05). It reuses
     :func:`_repo_outcome_lines` so the operator sees the SAME per-repo lines a partial-sync
     already produces. No navigation control: a ``« Back`` → ``CB_ENV`` control would route to the
     env-detail handler and re-track this report's message, orphaning the tracked detail
-    message; the report is a pure, button-less view to avoid that divergence."""
-    lines = [f"<b>Synced</b> {esc(env_id)}", *_repo_outcome_lines(result)]
+    message; the report is a pure, button-less view to avoid that divergence. The ``label`` heads
+    the report (display name when set, else the env_id, BT-04)."""
+    lines = [f"<b>Synced</b> {esc(label)}", *_repo_outcome_lines(result)]
     return RenderedMessage("\n".join(lines))
 
 
 # --- capacity ---------------------------------------------------------------------------
 
 
-def capacity_view(cap: CapacityView) -> RenderedMessage:
+def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
+    """The node-capacity view. ``labels`` maps env_id → display label (built by the handler from
+    ``list_environments``, since a :class:`CapacityEnvironment` carries no ``name``, A1); a
+    capacity env absent from the map falls back to its env_id so a missing join never blanks a
+    row (BT-04)."""
     parts = [
         f"<b>Capacity</b> · {esc(cap.node)}",
         f"Allocatable: <b>{esc(cap.allocatable_memory)}</b>",
@@ -833,7 +902,8 @@ def capacity_view(cap: CapacityView) -> RenderedMessage:
         parts.append("")
         parts.append("Environments:")
         for e in cap.environments:
-            parts.append(f"• {esc(e.env_id)} — {esc(e.status.value)} — {esc(e.memory_limit)}")
+            label = labels.get(e.env_id, e.env_id)
+            parts.append(f"• {esc(label)} — {esc(e.status.value)} — {esc(e.memory_limit)}")
     return RenderedMessage("\n".join(parts), [[button("« Back", cb(CB_MENU, "help"))]])
 
 
@@ -854,4 +924,9 @@ def refusal(problem: Problem) -> str:
         if node is not None and running is not None and cap is not None:
             lines.append(f"Node <b>{esc(node)}</b> is at capacity ({esc(running)}/{esc(cap)}).")
         lines.append("Stop or delete an env, then try again.")
+    elif problem.type == "name-conflict":
+        # A duplicate display name (BT-09): a bot-authored line alongside the controller's problem
+        # detail, mirroring the admission-blocked special case. The rename flow stays awaiting so
+        # the next typed name is a retry (handled in the dispatcher).
+        lines.append("That name is already used by another environment — try a different one.")
     return "\n".join(lines)

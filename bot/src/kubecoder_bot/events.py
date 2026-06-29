@@ -54,16 +54,20 @@ class EventRenderer:
         if envelope.type == EventType.deleted:
             data = envelope.data
             repo = data.repo if isinstance(data, EnvironmentDeletedData) else ""
+            name = data.name if isinstance(data, EnvironmentDeletedData) else None
+            label = render.display_label_or(name, envelope.env_id)
             await self._render_event(
-                envelope.env_id, render.deleted(envelope.env_id, repo), broadcast=False
+                envelope.env_id, render.deleted(envelope.env_id, label, repo), broadcast=False
             )
             self.state.untrack_env(envelope.env_id)
             return
         if envelope.type == EventType.agent_notification:
             data = envelope.data
             message = data.message if isinstance(data, AgentNotificationData) else ""
+            name = data.name if isinstance(data, AgentNotificationData) else None
+            label = render.display_label_or(name, envelope.env_id)
             await self._broadcast_fresh(
-                render.agent_notification(envelope.env_id, message)
+                render.agent_notification(envelope.env_id, label, message)
             )
             return
         env = envelope.data  # full Environment snapshot for every non-deleted event

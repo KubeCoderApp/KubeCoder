@@ -17,6 +17,14 @@ Two navigation fallbacks reinforce it (`handlers.py`): any **idle text** the bot
 return to the intro and exit any in-progress workflow (e.g. a half-finished `/create`). And the
 persistent action bar (below) is always one tap away. A user can always get un-stuck.
 
+The one place the bot accepts **typed free text** as input — besides the `/create` fuzzy search — is
+the **rename capture**: the Rename control on an env's detail opens a prompt (`rename_prompt`), and the
+next text message the operator sends becomes the new display name (slice 052). It is a second
+`ConversationHandler` (one `AWAITING_NAME` state) that coexists with `/create` and the reply-keyboard
+routing: a `Create` / `Envs` / `Capacity` tap mid-rename is never captured as a name (it abandons the
+rename and runs that action), and a typed name is never mis-routed into `/create`. The Rename prompt's
+**Clear** control renames to an empty name, resetting the env back to its `env_id`.
+
 ## The entry surface
 
 The entry surface is a **persistent reply-keyboard action bar** plus the intro guidance text:
@@ -59,7 +67,8 @@ same `« Back` label but point at a different target. Where the back control goe
 | Env detail (the shared `_BACK`)   | the env list              |
 | Repo picker / capacity / help     | the intro (`m:help`)      |
 | Repo-create confirm               | the matches list (`rbk`)  |
-| Delete / reset confirm            | that env's detail         |
+| Delete / reset / stop / kill confirm | that env's detail      |
+| Rename prompt                     | that env's detail         |
 | Sessions list + session confirms  | that env's detail         |
 | Launch-folder picker              | the Sessions list         |
 | Sync dialog / sync result         | that env's detail         |

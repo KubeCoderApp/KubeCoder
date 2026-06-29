@@ -51,8 +51,11 @@ from .state import BotState
 
 logger = logging.getLogger(__name__)
 
-# The one conversation state: in /create, awaiting a repo (typed name or a tap).
+# The /create conversation state: awaiting a repo (typed name or a tap).
 AWAITING_REPO = 1
+# The rename conversation state: awaiting the new display name (typed free text). Distinct from
+# AWAITING_REPO so the two conversations keep independent per-(chat, user) state (BT-05).
+AWAITING_NAME = 2
 
 # The persistent reply-keyboard action-bar labels (BT-01/BT-02). They are matched verbatim by
 # the label-routing handlers and excluded from the in-/create fuzzy-search filter so a tap is
@@ -73,6 +76,17 @@ _QUERY = "query"  # chat_data key: the last fuzzy-search query (reproduces the m
 # chat_data key: the launch-folder picker's (env_id, cwds) — keyed to its env_id so a stale tap
 # from another env's picker can't resolve against the wrong candidate list.
 _CWD_CANDIDATES = "cwd_candidates"
+# chat_data keys for the rename capture: the target env_id (NEVER the name — a name can be 64 chars,
+# so only the bounded env_id is stashed, BT-05) and the originating detail message_id the success
+# re-render edits in place.
+_RENAME_ENV = "rename_env"
+_RENAME_MSG = "rename_msg"
+
+
+# The /create ConversationHandler, kept module-level so the rename-abandon handler can seed its
+# per-(chat, user) state when handing off a mid-rename Create tap (BT-05). Assigned in
+# register_handlers; ``None`` until then (no handler runs before registration).
+_create_conversation: ConversationHandler | None = None
 
 
 def _controller(context: ContextTypes.DEFAULT_TYPE) -> ControllerClient:
@@ -317,6 +331,137 @@ async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE)
     return ConversationHandler.END
 
 
+# --- /rename conversation (BT-01/02/03/05) ----------------------------------------------
+
+
+async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Enter the rename capture (the ``ren:`` tap): GET the env to label the prompt, edit the
+    detail message in place into the rename prompt (a Clear control + « Back), and stash the
+    target env_id + the originating message_id so the success re-render edits it in place. Only
+    the bounded env_id is stashed — never the name (BT-05). A GET failure renders the refusal
+    inline and ENDs (no prompt)."""
+    query = update.callback_query
+    await query.answer()
+    chat_id = query.message.chat.id
+    message_id = query.message.message_id
+    _, _, env_id = (query.data or "").partition(":")
+    try:
+        env = await _controller(context).get_environment(env_id)
+    except ControllerError as exc:
+        await _refuse(context, chat_id, exc)
+        return ConversationHandler.END
+    context.chat_data[_RENAME_ENV] = env_id
+    context.chat_data[_RENAME_MSG] = message_id
+    await send_or_edit(
+        context.bot, chat_id, render.rename_prompt(env_id, render.display_label(env)), message_id
+    )
+    return AWAITING_NAME
+
+
+async def rename_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """The typed new name (free text in AWAITING_NAME). Sent verbatim — the controller trims,
+    validates, and treats whitespace-only as a clear. A lost stash (bot restart) ENDs with no
+    controller call."""
+    env_id = context.chat_data.get(_RENAME_ENV)
+    if env_id is None:
+        return ConversationHandler.END
+    return await _do_rename(update, context, env_id, update.message.text or "")
+
+
+async def rename_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """The Clear control (the ``renclr:`` tap): rename with an empty name (a clear → the title
+    falls back to env_id). Resolves the env_id from the callback arg, with the stash as a
+    fallback."""
+    query = update.callback_query
+    await query.answer()
+    _, _, arg = (query.data or "").partition(":")
+    env_id = arg or context.chat_data.get(_RENAME_ENV)
+    if env_id is None:
+        return ConversationHandler.END
+    return await _do_rename(update, context, env_id, "")
+
+
+async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """The rename prompt's « Back (the ``e:`` tap caught inside the conversation) and the
+    ``/start`` / ``/help`` fallbacks: drop the rename stash and re-show the env detail (or the
+    intro for the command fallbacks), then END so a later typed text is never captured as a name.
+    The « Back routes through the normal env-detail handler (``cb(CB_ENV, env_id)``), so it
+    re-renders the detail like any other navigation back."""
+    context.chat_data.pop(_RENAME_ENV, None)
+    context.chat_data.pop(_RENAME_MSG, None)
+    query = update.callback_query
+    if query is not None:
+        await query.answer()
+        chat_id = query.message.chat.id
+        message_id = query.message.message_id
+        _, _, env_id = (query.data or "").partition(":")
+        try:
+            await _show_env(context, chat_id, message_id, env_id)
+        except ControllerError as exc:
+            await _refuse(context, chat_id, exc)
+        return ConversationHandler.END
+    await send_or_edit(context.bot, update.effective_chat.id, render.intro())
+    return ConversationHandler.END
+
+
+async def rename_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """An action-bar label (Create / Envs / Capacity) tapped mid-rename (BT-05). Drop the rename
+    stash and END the rename conversation so it can never orphan in AWAITING_NAME while another
+    flow goes live. For Create, hand off to /create: because the rename conversation is registered
+    BEFORE /create, it CLAIMS this update, so /create's own entry_point will NOT also fire (one
+    handler per group) — this handler must therefore enter /create itself AND seed /create's
+    AWAITING_REPO state so the follow-up search text routes to search_repos. For Envs / Capacity
+    it runs the hub action."""
+    context.chat_data.pop(_RENAME_ENV, None)
+    context.chat_data.pop(_RENAME_MSG, None)
+    label = (update.message.text or "").strip()
+    if label == ACTION_CREATE:
+        state = await create_entry(update, context)
+        # Seed /create's ConversationHandler state directly: with rename registered first, the
+        # rename fallback claims this Create tap, so /create's ^Create$ entry_point never runs and
+        # its state map stays empty. These are PTB-internal helpers — there is no public API to set
+        # a sibling conversation's per-(chat, user) state from inside another handler, and this is
+        # the only viable mechanism in the bot's single-handler-group topology.
+        _create_conversation._update_state(state, _create_conversation._get_key(update))
+    else:
+        await action_hub(update, context)
+    return ConversationHandler.END
+
+
+async def _do_rename(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, env_id: str, name: str
+) -> int:
+    """POST the rename, then edit the originating detail message in place with the new title and
+    END. A ``name-conflict`` refusal stays in AWAITING_NAME (a fresh refusal message, the prompt
+    stays on screen) so the next typed text is a retry; any OTHER refusal renders via the standard
+    ``_refuse`` and ENDs (not a retry loop)."""
+    chat_id = update.effective_chat.id
+    try:
+        env = await _controller(context).rename_environment(env_id, name)
+    except ControllerError as exc:
+        if exc.problem.type == "name-conflict":
+            await _refuse(context, chat_id, exc)
+            return AWAITING_NAME
+        await _refuse(context, chat_id, exc)
+        return ConversationHandler.END
+    message_id = context.chat_data.get(_RENAME_MSG)
+    # Track only a real message id: a lost stash (a bot restart mid-capture) leaves message_id None,
+    # in which case send_or_edit degrades to a fresh send — tracking None would wrongly route the
+    # next lifecycle event to the fresh-broadcast path (M-1). The fresh send is then left untracked;
+    # the next event broadcasts fresh, the existing harmless behaviour for an untracked env.
+    if message_id is not None:
+        _state(context).track_message(env_id, chat_id, message_id)
+    await send_or_edit(
+        context.bot,
+        chat_id,
+        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        message_id,
+    )
+    context.chat_data.pop(_RENAME_ENV, None)
+    context.chat_data.pop(_RENAME_MSG, None)
+    return ConversationHandler.END
+
+
 # --- env actions (callback buttons) -----------------------------------------------------
 
 
@@ -343,22 +488,22 @@ async def _dispatch_callback(
         await _menu(context, chat_id, message_id, arg)
     elif verb == render.CB_ENV:
         await _show_env(context, chat_id, message_id, arg)
-    elif verb == render.CB_STOP:  # confirm only — no controller call (the CB_DELETE shape)
-        await send_or_edit(context.bot, chat_id, render.stop_confirm(arg), message_id)
+    elif verb == render.CB_STOP:  # confirm only — GET to label, no lifecycle call
+        await _confirm(context, chat_id, message_id, arg, render.stop_confirm)
     elif verb == render.CB_STOP_OK:
         await _lifecycle(context, chat_id, message_id, arg, controller.stop_environment)
-    elif verb == render.CB_KILL:  # confirm only — no controller call (the CB_DELETE shape)
-        await send_or_edit(context.bot, chat_id, render.kill_confirm(arg), message_id)
+    elif verb == render.CB_KILL:  # confirm only — GET to label, no lifecycle call
+        await _confirm(context, chat_id, message_id, arg, render.kill_confirm)
     elif verb == render.CB_KILL_OK:
         await _lifecycle(context, chat_id, message_id, arg, controller.kill_environment)
     elif verb == render.CB_START:
         await _lifecycle(context, chat_id, message_id, arg, controller.start_environment)
     elif verb == render.CB_DELETE:
-        await send_or_edit(context.bot, chat_id, render.delete_confirm(arg), message_id)
+        await _confirm(context, chat_id, message_id, arg, render.delete_confirm)
     elif verb == render.CB_DELETE_OK:
         await _delete(context, chat_id, message_id, arg)
-    elif verb == render.CB_RESET:  # confirm only — no controller call (the CB_DELETE shape)
-        await send_or_edit(context.bot, chat_id, render.reset_confirm(arg), message_id)
+    elif verb == render.CB_RESET:  # confirm only — GET to label, no lifecycle call
+        await _confirm(context, chat_id, message_id, arg, render.reset_confirm)
     elif verb == render.CB_RESET_OK:
         await _lifecycle(context, chat_id, message_id, arg, controller.reset_environment)
     elif verb == render.CB_TUNNEL:
@@ -427,6 +572,18 @@ async def _show_env(
     )
 
 
+async def _confirm(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, render_fn
+) -> None:
+    """Render a lifecycle confirm dialog (stop/kill/delete/reset) in place. The confirm body holds
+    the env's display label, so the handler GETs the env first to resolve it and passes the label
+    into the (pure) render function (A2). A GET failure raises ``ControllerError``, which the outer
+    ``on_callback`` renders inline via ``_refuse`` — no confirm is shown."""
+    env = await _controller(context).get_environment(env_id)
+    confirm = render_fn(env_id, render.display_label(env))
+    await send_or_edit(context.bot, chat_id, confirm, message_id)
+
+
 async def _lifecycle(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, action
 ) -> None:
@@ -446,7 +603,10 @@ async def _delete(
     env = await _controller(context).delete_environment(env_id)
     if env is None:  # already gone — the controller treats 404-on-delete as success
         _state(context).untrack_env(env_id)
-        deleted = render.deleted(env_id)
+        # The env is gone, so there is no name to resolve — the label is the env_id (via the
+        # single fallback). The display name only ever appears on the deleted line via a
+        # surface-② event payload (events.py), which carries the name.
+        deleted = render.deleted(env_id, render.display_label_or(None, env_id))
         rendered = render.RenderedMessage(
             deleted.text,
             [[render.button("« Back", render.cb(render.CB_MENU, "ls"))]],
@@ -583,8 +743,14 @@ async def _sync(
     the three-option needs-restart dialog in place. Every other refusal (the not-running 409
     conflict, 404, 422, 5xx) is re-raised so ``on_callback``'s outer ``_refuse`` renders it
     inline (R6, D-Q3). The local catch is required so ``restart-required`` does NOT reach the
-    generic ``_refuse``."""
+    generic ``_refuse``.
+
+    The env is GETted **before** ``sync_environment`` (GET-before-sync, M2): the needs-restart
+    dialog — reached only via the ``restart-required`` exception *from* the sync — must already
+    carry the display label, so both the clean-200 result view and the dialog are labelled from
+    the same GET. A GET failure raises before any sync fires, so it refuses with no side effect."""
     controller = _controller(context)
+    label = render.display_label(await controller.get_environment(env_id))
     try:
         result = await controller.sync_environment(env_id, SyncMode.safe_sync)
     except ControllerError as exc:
@@ -592,11 +758,11 @@ async def _sync(
             raise
         deltas = (exc.problem.model_extra or {}).get("restartNeeded", [])
         await send_or_edit(
-            context.bot, chat_id, render.sync_restart_dialog(env_id, deltas), message_id
+            context.bot, chat_id, render.sync_restart_dialog(env_id, label, deltas), message_id
         )
         return
     await send_or_edit(
-        context.bot, chat_id, render.sync_result_view(env_id, result), message_id
+        context.bot, chat_id, render.sync_result_view(env_id, label, result), message_id
     )
 
 
@@ -620,18 +786,25 @@ async def _sync_restart(
         render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
         message_id,
     )
-    await send_or_edit(context.bot, chat_id, render.sync_outcomes_report(env_id, result))
+    # The outcomes report's label comes from the single existing post-full-sync GET above — no new
+    # GET is added here (M2), so the exact sync_environment→get_environment call sequence holds.
+    await send_or_edit(
+        context.bot, chat_id, render.sync_outcomes_report(env_id, render.display_label(env), result)
+    )
 
 
 async def _sync_only(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
     """Sync only (no restart) → partial-sync. Render the result sub-view in place; the result
-    carries ``restart_needed``, so the view shows the 'left unapplied' line. A
-    ``ControllerError`` propagates to the outer ``_refuse``."""
-    result = await _controller(context).sync_environment(env_id, SyncMode.partial_sync)
+    carries ``restart_needed``, so the view shows the 'left unapplied' line. The env is GETted
+    first to resolve the result view's display label (M2); a GET failure refuses with no sync
+    fired. A ``ControllerError`` from the sync propagates to the outer ``_refuse``."""
+    controller = _controller(context)
+    label = render.display_label(await controller.get_environment(env_id))
+    result = await controller.sync_environment(env_id, SyncMode.partial_sync)
     await send_or_edit(
-        context.bot, chat_id, render.sync_result_view(env_id, result), message_id
+        context.bot, chat_id, render.sync_result_view(env_id, label, result), message_id
     )
 
 
@@ -641,8 +814,14 @@ async def _sync_only(
 async def _show_capacity(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int | None = None
 ) -> None:
-    cap = await _controller(context).capacity()
-    await send_or_edit(context.bot, chat_id, render.capacity_view(cap), message_id)
+    # A CapacityEnvironment carries no name, so additionally list the environments and build an
+    # env_id→display-label map for the capacity rows; a capacity env absent from the map falls back
+    # to its env_id inside capacity_view (A1).
+    controller = _controller(context)
+    cap = await controller.capacity()
+    envs = await controller.list_environments()
+    labels = {e.env_id: render.display_label(e) for e in envs}
+    await send_or_edit(context.bot, chat_id, render.capacity_view(cap, labels), message_id)
 
 
 # --- registration -----------------------------------------------------------------------
@@ -650,12 +829,47 @@ async def _show_capacity(
 
 def register_handlers(application) -> None:
     """Wire the handler topology onto ``application`` (see the module docstring)."""
+    global _create_conversation
     application.add_handler(TypeHandler(Update, auth_gate), group=-1)
 
     with warnings.catch_warnings():
-        # Mixed callback/message handlers in the conversation → per_message=False is correct
+        # Mixed callback/message handlers in the conversations → per_message=False is correct
         # here (PTB warns only that callbacks aren't tracked per message, which we don't need).
         warnings.simplefilter("ignore")
+        # The rename capture conversation. Registered BEFORE /create (BT-05): when a rename is
+        # active, its AWAITING_NAME fallback must claim a mid-rename Create tap so it can END the
+        # rename cleanly and hand off to /create (rename_abandon); registering it first makes that
+        # claim win over /create's own ^Create$ entry_point (one handler per group). When no rename
+        # is active, this conversation matches nothing for an action-bar tap, so the tap falls
+        # through to /create / the idle hub handler exactly as before.
+        rename_conversation = ConversationHandler(
+            entry_points=[CallbackQueryHandler(rename_entry, pattern="^ren:")],
+            states={
+                AWAITING_NAME: [
+                    # The typed new name. Exclude the action-bar labels (identical guard to
+                    # /create's AWAITING_REPO) so a Create/Envs/Capacity tap is never captured as a
+                    # name — it falls through to the abandon fallback below.
+                    MessageHandler(
+                        filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
+                        rename_capture,
+                    ),
+                    CallbackQueryHandler(rename_clear, pattern="^renclr:"),
+                    # The prompt's « Back carries cb(CB_ENV, env_id); the conversation catches it so
+                    # it ENDs cleanly (drops the stash) instead of leaking past into on_callback.
+                    CallbackQueryHandler(rename_cancel, pattern="^e:"),
+                ],
+            },
+            fallbacks=[
+                CommandHandler(["start", "help"], rename_cancel),
+                # ALL three action-bar labels (Create AND Envs/Capacity) abandon rename — on
+                # _ACTION_LABELS_RE, not _HUB_LABELS_RE — so a Create tap mid-rename ENDs rename and
+                # never orphans (BT-05).
+                MessageHandler(filters.Regex(_ACTION_LABELS_RE), rename_abandon),
+            ],
+            allow_reentry=True,
+            per_message=False,
+            name="rename",
+        )
         create_conversation = ConversationHandler(
             entry_points=[
                 CommandHandler("create", create_entry),
@@ -688,6 +902,8 @@ def register_handlers(application) -> None:
             per_message=False,
             name="create",
         )
+    _create_conversation = create_conversation
+    application.add_handler(rename_conversation)
     application.add_handler(create_conversation)
     application.add_handler(CommandHandler(["start", "help"], show_intro))
     application.add_handler(CommandHandler("ls", cmd_ls))
