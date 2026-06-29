@@ -320,6 +320,35 @@ unsanctioned push moves `origin/main` out from under the other in-flight session
 prod rollout. List the unpushed commits, *offer* to push, and wait for the explicit go. See root
 `CLAUDE.md`, *Deploying KubeCoder*.
 
+### Waiting for CI after a push (only once the operator has said to push/deploy)
+
+This does **not** authorize a push — the rule above stands. But *when the operator has given the
+explicit green light and you have pushed*, don't hand-poll Jenkins through dozens of MCP calls. Use
+`tools/ai_workflow/track_build.py`, which tracks the **exact** build your push caused and the deploy
+it triggers, then prints a one-screen summary and exits non-zero if anything failed (dumping the
+failing build's full console log to disk for grepping). It needs `$JENKINS_TOKEN` in the env.
+
+- **Identify the build precisely — never guess.** Pass the commit you actually pushed:
+  `--hash "$(git rev-parse HEAD)"` (or `--buildnr N` if you already know it). The script waits for
+  that commit's build to appear, follows a `Superseded by #N` abort to the superseding build
+  automatically (it logs the switch), and by default also waits for the downstream pipeline.
+- **The KubeCoder pipelines:**
+  - **App push** (controller / bot / worker, this repo) → job **`KubeCoder/KubeCoder`** → triggers
+    **`IaC/HelmCharts`**.
+  - **Image push** (`/work/DockerImages`) → job **`DockerImages`** → also triggers **`IaC/HelmCharts`**.
+  - **`IaC/HelmCharts`** is the target-state deploy and waits for the rollout, so when *the build your
+    push triggered* completes, the new version is live. Don't inspect it for a specific stage or image
+    digest — its completion is the guarantee (the script's docstring explains the target-state nuance).
+- **Examples:**
+  ```bash
+  # after pushing this repo (controller/bot/worker):
+  python3 tools/ai_workflow/track_build.py KubeCoder/KubeCoder --hash "$(git rev-parse HEAD)"
+  # after pushing DockerImages:
+  python3 tools/ai_workflow/track_build.py DockerImages --hash <pushed-sha>
+  ```
+  Exit `0` = the build and its deploy both succeeded; non-zero = something failed (the log path is in
+  the summary). Pass `--no-wait-downstream` to track only the first build.
+
 ## Important notes
 
 - **The test suite is green before every slice.** This is a hard assumption. If tests fail after a slice run, the slice's changes caused the regression. Do NOT dismiss failures as "pre-existing" or "flaky" — this has been wrong every time. Always send the owning agent back with the explicit instruction that the suite was green and their changes caused the failure.
