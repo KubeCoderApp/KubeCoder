@@ -134,6 +134,7 @@ class Environment(CamelModel):
     """The full environment snapshot returned by reads and embedded in events."""
 
     env_id: str  # <slug>-<6 hex>; slug = lower(namespace-project) (D027)
+    name: str | None = None  # optional display name; null when unset (falls back to env_id)
     repo: str  # owner/Name — the create reference
     ref: str | None = None  # branch from the manifest (D027), not a create input
     profile: str

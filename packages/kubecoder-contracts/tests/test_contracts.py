@@ -35,6 +35,7 @@ from kubecoder_contracts import (
     Port,
     PortType,
     ProblemType,
+    RenameEnvironmentRequest,
     RepoSyncOutcome,
     RepoSyncResult,
     RestartDeltaField,
@@ -101,6 +102,24 @@ def test_environment_round_trips_from_camel_case() -> None:
     wire = env.model_dump(by_alias=True)
     again = Environment.model_validate(wire)
     assert again == env
+
+
+def test_environment_name_absent_is_none() -> None:
+    # SC-01: the optional display name defaults to None (null when unset) and serialises as a
+    # present null key (the codebase-wide present-but-null convention).
+    env = _sample_environment()
+    assert env.name is None
+    assert env.model_dump(by_alias=True)["name"] is None
+
+
+def test_environment_name_round_trips_from_camel_case() -> None:
+    # SC-01: with the display name set, the wire key is `name` (to_camel maps name -> name) and
+    # it round-trips camelCase both ways.
+    env = _sample_environment()
+    env.name = "My Env"
+    wire = env.model_dump(by_alias=True)
+    assert wire["name"] == "My Env"
+    assert Environment.model_validate(wire) == env
 
 
 def test_event_data_union_picks_environment() -> None:
@@ -1525,6 +1544,23 @@ def test_repo_sync_result_rejects_removed_outcome_value() -> None:
 
 def test_problem_type_has_restart_required_slug() -> None:
     assert ProblemType.restart_required == "restart-required"
+
+
+# --- rename request (slice 052) --------------------------------------------------------
+
+
+def test_rename_environment_request_parses_name() -> None:
+    # SC-02: the rename request body carries the new name (wire key `name`).
+    req = RenameEnvironmentRequest.model_validate({"name": "My Env"})
+    assert req.name == "My Env"
+    assert req.model_dump(by_alias=True)["name"] == "My Env"
+
+
+def test_rename_environment_request_accepts_empty_string() -> None:
+    # SC-02: an empty string is a valid clear — the contract is validator-free, the
+    # trim/blank-clear semantics are the controller's job.
+    req = RenameEnvironmentRequest.model_validate({"name": ""})
+    assert req.name == ""
 
 
 # --- PortType L4 rework (#49) ----------------------------------------------------------

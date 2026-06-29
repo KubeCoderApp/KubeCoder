@@ -22,6 +22,10 @@ class CreateEnvironmentRequest(CamelModel):
     repo: str  # "owner/Name" — the ONLY field (D027)
 
 
+class RenameEnvironmentRequest(CamelModel):
+    name: str  # the new display name; empty string is a valid clear (controller trims/validates)
+
+
 class RepoSort(StrEnum):
     name = "name"
     last_activity = "last-activity"
