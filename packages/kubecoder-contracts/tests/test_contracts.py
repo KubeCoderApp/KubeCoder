@@ -1465,25 +1465,32 @@ def test_agent_notification_forward_rejects_unknown_kind() -> None:
         AgentNotificationForward.model_validate(payload)
 
 
-def test_agent_notification_forward_env_changed_kind_round_trips() -> None:
+def test_agent_notification_forward_status_changed_kind_round_trips() -> None:
     # TS-02-04
     fwd = AgentNotificationForward(
         env_id="env-1",
-        kind=NotificationKind.env_changed,
+        kind=NotificationKind.status_changed,
     )
     wire = fwd.model_dump(by_alias=True)
     assert wire == {
         "envId": "env-1",
-        "kind": "env-changed",
+        "kind": "status-changed",
         "message": None,
         "sessionName": None,
     }
     assert AgentNotificationForward.model_validate(wire) == fwd
 
 
-def test_notification_kind_exposes_env_changed_value() -> None:
+def test_notification_kind_exposes_status_changed_value() -> None:
     # TS-02-05
-    assert NotificationKind.env_changed.value == "env-changed"
+    assert NotificationKind.status_changed.value == "status-changed"
+
+
+def test_agent_notification_forward_rejects_env_changed_kind() -> None:
+    # TS-02-06: the old kind is a clean break — the renamed value no longer round-trips.
+    payload = {"envId": "env-1", "kind": "env-changed"}
+    with pytest.raises(ValidationError):
+        AgentNotificationForward.model_validate(payload)
 
 
 # --- TS-03: MCP tool definitions ---------------------------------------------------------

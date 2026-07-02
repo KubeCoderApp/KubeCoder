@@ -2,7 +2,7 @@
   "$defs": {
     "AgentNotificationForward": {
       "additionalProperties": false,
-      "description": "The flat worker\u2192controller SSE notification-forward envelope.\n\nThe worker populates message for a notification kind and sessionName for a clear kind;\nthe controller reads kind to branch. sessionName is the slice-003 session name key\n(SessionView.name / SessionOpResult.name). An env-changed forward is a payload-less\npoke: env_id + kind only (message and session_name absent) \u2014 it tells the controller to\nreconcile and re-render the env's detail card when the env's worker-status changes (D097).",
+      "description": "The flat worker\u2192controller SSE notification-forward envelope.\n\nThe worker populates message for a notification kind and sessionName for a clear kind;\nthe controller reads kind to branch. sessionName is the slice-003 session name key\n(SessionView.name / SessionOpResult.name). A status-changed forward is a payload-less\npoke: env_id + kind only (message and session_name absent) \u2014 it tells the controller to\nreconcile and re-render the env's detail card whenever any part of the worker /status\ndocument \u2014 setup, session, or tunnel \u2014 changes (D126 completes D097).",
       "properties": {
         "envId": {
           "title": "Envid",
@@ -72,11 +72,11 @@
       "type": "string"
     },
     "NotificationKind": {
-      "description": "Closed discriminator for the SSE notification forward.",
+      "description": "Closed discriminator for the SSE notification forward.\n\nstatus-changed is fired whenever any part of the worker /status document \u2014 setup,\nsession, or tunnel \u2014 changes (not only advisory setup).",
       "enum": [
         "notification",
         "clear",
-        "env-changed"
+        "status-changed"
       ],
       "title": "NotificationKind",
       "type": "string"
