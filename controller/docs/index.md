@@ -73,7 +73,7 @@ linked files. Plan-writers survey this index to build the required-reading list 
 - **[surfaces/worker-client.md](surfaces/worker-client.md)** — surface ③ outbound: the worker control
   client (D004/D063) and the 502 mapping.
 - **[surfaces/notifications.md](surfaces/notifications.md)** — surface ③ SSE subscriber (D074): the
-  env-changed poke (D097), agent-notification re-emit, and clear.
+  status-changed poke (D097), agent-notification re-emit, and clear.
 
 ## Configuration (`config/`)
 

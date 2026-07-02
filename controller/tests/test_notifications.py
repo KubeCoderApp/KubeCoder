@@ -143,7 +143,7 @@ class RecordingReconcile:
 
 class RecordingRefresh:
     """An injectable async ``refresh`` sink: records every env-id it was asked to refresh (the
-    subscriber calls it on connect + on each env-changed poke)."""
+    subscriber calls it on connect + on each status-changed poke)."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -362,16 +362,16 @@ def test_none_fields_warn_and_produce_no_action() -> None:
     asyncio.run(scenario())
 
 
-# --- TS-01: env-changed dispatch (CT-07) -----------------------------------------------
+# --- TS-01: status-changed dispatch (CT-07) --------------------------------------------
 
 
-def test_env_changed_forward_refreshes_without_emit_or_clear() -> None:
+def test_status_changed_forward_refreshes_without_emit_or_clear() -> None:
     async def scenario() -> None:
-        # A payload-less env-changed poke (no message / no sessionName — the normal shape) must
+        # A payload-less status-changed poke (no message / no sessionName — the normal shape) must
         # drive a refresh (invalidate + re-pull + reconcile) and neither emit nor clear. The
         # subscriber also refreshes once on connect (seed-on-connect), so two refresh calls land:
         # the connect seed, then the poke.
-        stream = FakeStream([[_frame('{"envId":"e-1","kind":"env-changed"}'), ""]])
+        stream = FakeStream([[_frame('{"envId":"e-1","kind":"status-changed"}'), ""]])
         sub, emit, clear, refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: len(refresh.calls) >= 2)
@@ -387,11 +387,11 @@ def test_env_changed_forward_refreshes_without_emit_or_clear() -> None:
     asyncio.run(scenario())
 
 
-def test_env_changed_forward_logs_no_validation_warning(
+def test_status_changed_forward_logs_no_validation_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     async def scenario() -> None:
-        stream = FakeStream([[_frame('{"envId":"e-1","kind":"env-changed"}'), ""]])
+        stream = FakeStream([[_frame('{"envId":"e-1","kind":"status-changed"}'), ""]])
         sub, _emit, _clear, refresh, _evict = _subscriber(stream)
         task = asyncio.create_task(sub.run())
         await _wait_for(lambda: len(refresh.calls) >= 2)
@@ -410,9 +410,9 @@ def test_env_changed_forward_logs_no_validation_warning(
 
 def test_interleaved_kinds_each_fire_only_their_own_sink() -> None:
     async def scenario() -> None:
-        # A notification, a clear and an env-changed frame on one stream: each sink fires for
+        # A notification, a clear and a status-changed frame on one stream: each sink fires for
         # exactly its own kind, no cross-talk. refresh fires on connect (seed) AND on the
-        # env-changed poke → two refresh calls; emit/clear fire once each for their own kind.
+        # status-changed poke → two refresh calls; emit/clear fire once each for their own kind.
         stream = FakeStream(
             [
                 [
@@ -420,7 +420,7 @@ def test_interleaved_kinds_each_fire_only_their_own_sink() -> None:
                     "",
                     _frame('{"envId":"e-1","kind":"clear","sessionName":"claude"}'),
                     "",
-                    _frame('{"envId":"e-1","kind":"env-changed"}'),
+                    _frame('{"envId":"e-1","kind":"status-changed"}'),
                     "",
                 ]
             ]
@@ -883,7 +883,7 @@ def _manager_for_refresh(
     return manager, reconcile
 
 
-def test_env_changed_poke_invalidates_pulls_and_reconciles(
+def test_status_changed_poke_invalidates_pulls_and_reconciles(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-03-01 (CT-03): refresh resolves the target, pulls /status exactly once, sets the cache to
@@ -909,7 +909,7 @@ def test_seed_on_connect_pulls_and_reconciles(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-03-02 (CT-04): the connect hook calls refresh, which pulls /status (seeding the cache)
-    # and reconciles — before any env-changed frame. Driven through a real subscriber whose
+    # and reconciles — before any status-changed frame. Driven through a real subscriber whose
     # stream establishes (one comment line, no frames) then hangs on the second dial.
     async def scenario() -> None:
         status = _worker_status("e-1")

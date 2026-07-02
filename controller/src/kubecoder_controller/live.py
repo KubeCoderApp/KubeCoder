@@ -241,7 +241,7 @@ class WorkerStatusCache:
 
     A parallel cache to :class:`LiveCache`, mirroring its concurrency model exactly (one
     ``RLock``, ``set``/``get``/``pop``), but fed by a different writer on a different channel:
-    the SSE subscriber's ``refresh`` (on connect + on each ``env-changed`` poke) ``set``s the
+    the SSE subscriber's ``refresh`` (on connect + on each ``status-changed`` poke) ``set``s the
     pulled status; eviction ``pop``s it on every exit from running-and-reachable (a stopped /
     unreachable env, a failed pull, or a dropped stream). The projection reads it synchronously
     in ``EnvironmentStore.build`` — worker-derived detail (setup/session/tunnel) is present iff

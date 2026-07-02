@@ -534,7 +534,7 @@ def test_unchanged_setup_does_not_re_emit(
     rec.reconcile("s-4")  # ready, with setup
     baseline = len(emitter.events)
 
-    rec.reconcile("s-4")  # env-changed poke, identical setup → no emit
+    rec.reconcile("s-4")  # status-changed poke, identical setup → no emit
     rec.reconcile("s-4")  # watch resync, identical setup → no emit
     assert emitter.events[baseline:] == []
 

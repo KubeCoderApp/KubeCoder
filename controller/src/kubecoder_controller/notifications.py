@@ -8,7 +8,8 @@ introduced) and acts on the forwards the worker pushes:
   event through the existing :class:`~kubecoder_controller.events.EventReconciler` chokepoint;
 - a ``clear`` forward → drive slice-003's surface-③ Clear (``SessionService.clear``) for the
   forward's ``sessionName``;
-- an ``env-changed`` poke → invalidate + re-pull the worker's ``GET /status`` into the in-memory
+- a ``status-changed`` poke (the worker's status changed — setup / session / tunnel) → invalidate +
+  re-pull the worker's ``GET /status`` into the in-memory
   :class:`~kubecoder_controller.live.WorkerStatusCache`, then reconcile + re-render (slice 044).
   The poke is payload-less and is never the data source — the data is the ``/status`` pull. The
   same pull seeds the cache on subscriber connect; the entry is evicted on every exit from
@@ -76,12 +77,12 @@ ResolveResult = tuple[str, str]
 StreamSource = Callable[[str, str], AbstractAsyncContextManager["AsyncIterator[str]"]]
 EmitSink = Callable[[str, str], None]
 ClearSink = Callable[[str, str], Awaitable[object]]
-# An ``env-changed`` poke drives a reconcile of the env: the injected synchronous,
+# A ``status-changed`` wire poke drives a reconcile of the env: the injected synchronous,
 # disk-reading EventReconciler.reconcile (run off-thread). Named distinctly from the manager's
 # watch-driven on_env_changed/_reconcile_env task-lifecycle plumbing (slice 031, D097).
 ReconcileSink = Callable[[str], None]
 # A ``refresh`` invalidates + re-pulls the env's worker ``GET /status`` into the worker-status
-# cache, then reconciles — run by the subscriber on connect + on each env-changed poke (slice
+# cache, then reconciles — run by the subscriber on connect + on each status-changed poke (slice
 # 044). Async: the pull runs on the loop; resolve + reconcile hop off-thread inside it. A failed
 # pull / unresolvable env evicts the entry (no stale data survives), never raising.
 RefreshSink = Callable[[str], Awaitable[None]]
@@ -132,7 +133,8 @@ class NotificationSubscriber:
         self._emit = emit
         self._clear = clear
         # ``refresh``: invalidate + re-pull /status into the cache, then reconcile (on connect +
-        # on each env-changed poke). ``evict``: drop the cache entry on a stream-down (slice 044).
+        # on each status-changed poke). ``evict``: drop the cache entry on a stream-down
+        # (slice 044).
         self._refresh = refresh
         self._evict = evict
         self._sleep = sleep
@@ -197,7 +199,7 @@ class NotificationSubscriber:
             self._backoff.reset()
             # Seed-on-connect (slice 044, CT-04): pull /status into the cache + reconcile right
             # after the stream establishes, so a setup that finished before the subscriber
-            # attached still projects fresh detail. Same pull+reconcile path as the env-changed
+            # attached still projects fresh detail. Same pull+reconcile path as the status-changed
             # poke, so the change-gate dedups a spurious re-render when the baseline matches.
             await self._refresh(self._env_id)
             buffer: list[str] = []
@@ -236,11 +238,12 @@ class NotificationSubscriber:
                 return
             self._emit(forward.env_id, forward.message)
             return
-        if forward.kind == NotificationKind.env_changed:
-            # A payload-less poke (no message/sessionName is the normal shape): invalidate +
-            # re-pull /status into the cache, then reconcile + re-render (slice 044, CT-03). The
-            # poke is never the data source — the data is the /status pull. ``refresh`` itself
-            # hops resolve + reconcile off-thread.
+        if forward.kind == NotificationKind.status_changed:
+            # A payload-less poke — the worker's status changed (setup / session / tunnel; no
+            # message/sessionName is the normal shape): invalidate + re-pull /status into the
+            # cache, then reconcile + re-render (slice 044, CT-03). The poke is never the data
+            # source — the data is the /status pull. ``refresh`` itself hops resolve + reconcile
+            # off-thread.
             await self._refresh(forward.env_id)
             return
         if forward.kind == NotificationKind.clear:
