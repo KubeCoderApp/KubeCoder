@@ -536,6 +536,136 @@ def test_manifest_tool_rejects_unknown_key() -> None:
         )
 
 
+# --- tool-sidecar parity fields: activationWrapper + shmSize (slice 055 / D-S3) --------
+
+
+def test_manifest_tool_parity_fields_default_absent() -> None:
+    # Both new fields are optional and default to None; an existing tool that sets neither
+    # parses as before and serialises with no new keys (exclude_none drops the absent fields).
+    tool = ManifestTool.model_validate(
+        {"name": "esp-idf", "image": "esp-idf:5.2", "resources": {"limits": {"memory": "2Gi"}}}
+    )
+    assert tool.activation_wrapper is None
+    assert tool.shm_size is None
+    wire = tool.model_dump(by_alias=True, exclude_none=True)
+    assert "activationWrapper" not in wire
+    assert "shmSize" not in wire
+
+
+def test_manifest_tool_parity_fields_round_trip_by_alias() -> None:
+    # Both multi-word camelCase keys round-trip to their snake_case fields (cf. workingDir).
+    tool = ManifestTool.model_validate(
+        {
+            "name": "esp-idf",
+            "image": "esp-idf:5.2",
+            "activationWrapper": ["/opt/esp/entrypoint.sh"],
+            "shmSize": "512Mi",
+            "resources": {"limits": {"memory": "2Gi"}},
+        }
+    )
+    assert tool.activation_wrapper == ["/opt/esp/entrypoint.sh"]
+    assert tool.shm_size == "512Mi"
+    wire = tool.model_dump(by_alias=True)
+    assert wire["activationWrapper"] == ["/opt/esp/entrypoint.sh"]
+    assert wire["shmSize"] == "512Mi"
+    assert "activation_wrapper" not in wire
+    assert "shm_size" not in wire
+    assert ManifestTool.model_validate(wire) == tool
+
+
+def test_manifest_tool_parity_fields_accept_snake_case() -> None:
+    # populate_by_name: the snake_case keys are accepted alongside the camelCase aliases.
+    tool = ManifestTool.model_validate(
+        {
+            "name": "esp-idf",
+            "image": "esp-idf:5.2",
+            "activation_wrapper": ["/opt/esp/entrypoint.sh", "--"],
+            "shm_size": "134217728",
+            "resources": {"limits": {"memory": "2Gi"}},
+        }
+    )
+    assert tool.activation_wrapper == ["/opt/esp/entrypoint.sh", "--"]
+    assert tool.shm_size == "134217728"
+
+
+@pytest.mark.parametrize("shm_size", ["512Mi", "1Gi", "2G", "4Ti", "134217728", "1k"])
+def test_manifest_tool_accepts_valid_shm_size(shm_size: str) -> None:
+    # A pragmatic quantity — bare bytes plus binary-SI (Ki/Mi/Gi/Ti) and decimal-SI (k/M/G/T).
+    tool = ManifestTool.model_validate(
+        {
+            "name": "esp-idf",
+            "image": "esp-idf:5.2",
+            "shmSize": shm_size,
+            "resources": {"limits": {"memory": "2Gi"}},
+        }
+    )
+    assert tool.shm_size == shm_size
+
+
+@pytest.mark.parametrize("bad_shm", ["", "  ", "512MB", "1.5Gi", "Gi", "-1", "abc", "512 Mi"])
+def test_manifest_tool_rejects_malformed_shm_size(bad_shm: str) -> None:
+    # A malformed quantity fails at parse (naming the tool + the offending value), not at
+    # pod admission.
+    with pytest.raises(ValidationError) as exc:
+        ManifestTool.model_validate(
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "shmSize": bad_shm,
+                "resources": {"limits": {"memory": "2Gi"}},
+            }
+        )
+    msg = str(exc.value)
+    assert "esp-idf" in msg
+    assert "shmSize" in msg
+
+
+@pytest.mark.parametrize("zero_shm", ["0", "0Mi", "0Gi"])
+def test_manifest_tool_rejects_non_positive_shm_size(zero_shm: str) -> None:
+    # A 0-byte /dev/shm is meaningless — a well-formed but non-positive quantity is rejected.
+    with pytest.raises(ValidationError) as exc:
+        ManifestTool.model_validate(
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "shmSize": zero_shm,
+                "resources": {"limits": {"memory": "2Gi"}},
+            }
+        )
+    assert "shmSize" in str(exc.value)
+
+
+def test_manifest_tool_rejects_empty_activation_wrapper() -> None:
+    # A set-but-empty wrapper list is a manifest error, not a synonym for absent (= None).
+    with pytest.raises(ValidationError) as exc:
+        ManifestTool.model_validate(
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "activationWrapper": [],
+                "resources": {"limits": {"memory": "2Gi"}},
+            }
+        )
+    msg = str(exc.value)
+    assert "esp-idf" in msg
+    assert "activationWrapper" in msg
+
+
+@pytest.mark.parametrize("bad_wrapper", [["   "], [""], ["  ", "idf.py"]])
+def test_manifest_tool_rejects_blank_activation_wrapper_argv0(bad_wrapper: list[str]) -> None:
+    # A blank/whitespace-only argv[0] is rejected (the executable path must be non-blank).
+    with pytest.raises(ValidationError) as exc:
+        ManifestTool.model_validate(
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "activationWrapper": bad_wrapper,
+                "resources": {"limits": {"memory": "2Gi"}},
+            }
+        )
+    assert "activationWrapper" in str(exc.value)
+
+
 def test_manifest_tools_default_empty() -> None:
     # A manifest without `tools` defaults to an empty list.
     manifest = Manifest.model_validate({"profile": "claude-dev"})

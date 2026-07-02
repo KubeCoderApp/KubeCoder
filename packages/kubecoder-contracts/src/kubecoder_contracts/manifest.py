@@ -21,6 +21,13 @@ from .environment import GithubLevel, PortType
 # be a valid Kubernetes container name.
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
+# Pragmatic Kubernetes quantity for a `/dev/shm` `emptyDir` sizeLimit (D-S3): a positive
+# integer optionally followed by a binary-SI (Ki/Mi/Gi/Ti) or decimal-SI (k/M/G/T) suffix
+# (e.g. `512Mi`, `1Gi`, `2G`, `134217728`). Biased toward accepting common values — an exotic
+# form defers to pod admission rather than being rejected here. The `> 0` check is enforced
+# separately by parsing the captured numeric part (this pattern alone still matches `0`).
+_SHM_QUANTITY = re.compile(r"^(?P<value>\d+)(Ki|Mi|Gi|Ti|k|M|G|T)?$")
+
 
 class ManifestBase(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -129,6 +136,15 @@ class ManifestTool(ManifestBase):
     working_dir: str | None = Field(default=None, alias="workingDir")
     env: list[ManifestToolEnv] = Field(default_factory=list)
     resources: dict[str, Any]  # raw k8s resources block; required to carry limits.memory
+    # An argv exec-prefix the worker's `cexec` prepends to this tool's remote command (D-S3):
+    # `argv[0]` is an executable path IN THE TARGET TOOL IMAGE and is NOT sourced. Contracts
+    # only declares the argv-prefix shape — no sourcing / shell-operator (`.`, `&&`, `;`)
+    # behaviour is modeled here; the worker owns the render. Absent (None) means "no wrapper".
+    activation_wrapper: list[str] | None = Field(default=None, alias="activationWrapper")
+    # A Kubernetes quantity string used later as the `emptyDir` `sizeLimit` for the tool's
+    # `/dev/shm` (Chromium/Playwright outgrow the 64 MB default). Absent (None) means the
+    # platform default (no oversized mount).
+    shm_size: str | None = Field(default=None, alias="shmSize")
 
     @model_validator(mode="after")
     def _validate_tool(self) -> ManifestTool:
@@ -144,6 +160,25 @@ class ManifestTool(ManifestBase):
                 f"tool {self.name!r} must declare resources.limits.memory "
                 "(author-supplied images run on the shared tainted node — D044/D078)"
             )
+        if self.shm_size is not None:
+            # If present, the /dev/shm size must be a well-formed, positive Kubernetes quantity
+            # so a bad value fails at parse rather than at pod admission (as with limits.memory).
+            match = _SHM_QUANTITY.fullmatch(self.shm_size)
+            if match is None or int(match.group("value")) <= 0:
+                raise ValueError(
+                    f"tool {self.name!r} shmSize {self.shm_size!r} is not a positive Kubernetes "
+                    "quantity (an integer optionally suffixed Ki/Mi/Gi/Ti or k/M/G/T, e.g. '512Mi')"
+                )
+        if self.activation_wrapper is not None:
+            # A set-but-empty wrapper is a manifest error, not a synonym for absent (= None):
+            # reject an empty list and a blank/whitespace-only argv[0]. argv[0] is an executable
+            # in the target image; the "exists / is executable" check is the worker's runtime
+            # preflight, so validation here stops at the first element.
+            if not self.activation_wrapper or not self.activation_wrapper[0].strip():
+                raise ValueError(
+                    f"tool {self.name!r} activationWrapper must be a non-empty argv whose first "
+                    "element (the executable path in the target image) is not blank"
+                )
         return self
 
 
