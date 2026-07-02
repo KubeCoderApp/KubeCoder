@@ -19,19 +19,37 @@ import (
 type Holder struct {
 	mu     sync.Mutex
 	status *contracts.SetupStatus
+	// signal is the worker-status freshness poke (status-changed) fired from inside Replace — the
+	// setup half of the whole-/status signal (D097/D126). Coupling it to the sole writer means every
+	// advisory publish pokes the controller without a separate call at each transition. It defaults to
+	// a no-op so the Holder is usable before main.go wires the shared closure via SetSignal (and so
+	// every existing New() call site keeps compiling); in-package tests set it directly. Firing under
+	// h.mu is safe: the injected closure (hub.Forward) takes only the hub's own lock and never
+	// re-enters the Holder.
+	signal func()
 }
 
 // New returns an empty Holder. Snapshot returns nil until the first Replace.
 func New() *Holder {
-	return &Holder{}
+	return &Holder{signal: func() {}}
 }
 
-// Replace stores s as the current status. The caller passes a freshly-built value it no longer
-// mutates (each publish in the setup sequence builds a new SetupStatus + Steps slice).
+// SetSignal wires the status-changed freshness closure (called once from main.go after New). New's
+// signature stays stable; this is the production-only setter (in-package tests set the field
+// directly).
+func (h *Holder) SetSignal(signal func()) {
+	h.signal = signal
+}
+
+// Replace stores s as the current status then fires the freshness signal. The caller passes a
+// freshly-built value it no longer mutates (each publish in the setup sequence builds a new
+// SetupStatus + Steps slice). The signal fires AFTER the write, under h.mu, so a re-reading
+// controller always observes the just-stored status (WK-08).
 func (h *Holder) Replace(s *contracts.SetupStatus) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.status = s
+	h.signal()
 }
 
 // Snapshot returns a deep copy of the current status, or nil when nothing has been published

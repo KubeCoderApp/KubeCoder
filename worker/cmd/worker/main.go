@@ -131,17 +131,31 @@ func run() error {
 	reportHolder := session.NewReportHolder()
 	sessions := session.NewManager(cfg, setup.NewLauncher(cfg, runner), reportHolder)
 	hub := notify.New()
+	// The shared, payload-less status-changed freshness closure (D126, completing D097): forwarded on
+	// the SINGLE notification hub and injected into all three /status producers below (session manager,
+	// code tunnel, setup-status holder) so every change to the /status document pokes the controller to
+	// re-read it. It is DISTINCT from the open-session hub — that stays a separate typed channel (WK-05).
+	sig := statusSignal(hub, cfg.Env.EnvId)
 	// The SECOND hub: the open-session push channel (D103), DISTINCT from the controller's
 	// /notifications hub (WK-05). server.NewLocal's SSE route + open-existing route reach it via
 	// rt.OpenSession; the manager Forwards a signal on create / open-existing via the field-injected
 	// setter (NewManager's signature stays stable).
 	openHub := opensession.New()
 	sessions.SetOpenSignaler(openHub)
+	sessions.SetStatusSignal(sig)
 	// The launch-cwd discoverer (D104): scans the configured repo dirs for tracked-CLAUDE.md
 	// candidates over the same git runner, caching per folder by HEAD; served by both candidate
 	// endpoints (surface-③ GET /sessions/cwds + localhost GET /local/sessions/cwds).
 	cwdLister := cwds.New(cfg, runner)
-	rt := runtime.New(cfg, capability.NewClaudeCode(cfg, reportHolder), capability.NewCodeTunnel(cfg), sessions, hub, openHub, cwdLister)
+	// Hoist the tunnel into a local so its status-changed setter can be wired: the runtime.CodeTunnel
+	// interface deliberately does not expose SetStatusSignal (a production-only seam, like the
+	// manager's), so the concrete *capability.CodeTunnel is needed here to inject the shared closure.
+	tunnel := capability.NewCodeTunnel(cfg)
+	tunnel.SetStatusSignal(sig)
+	rt := runtime.New(cfg, capability.NewClaudeCode(cfg, reportHolder), tunnel, sessions, hub, openHub, cwdLister)
+	// The setup-status holder is created inside runtime.New; wire its status-changed fire so every
+	// advisory publish pokes the controller (the fire now lives in the holder, not in RunAdvisorySetup).
+	rt.SetupStatus.SetSignal(sig)
 
 	steps := setup.BuildSteps(rt, runner)
 	names := make([]string, len(steps))
@@ -162,7 +176,7 @@ func run() error {
 	// The advisory apt+setup-command sequence runs in its own background goroutine, decoupled
 	// from readiness (slice 005): the env reaches Ready independent of it, and a setup failure
 	// is recorded in the status block but never gates /readyz. It honours bgCtx for shutdown.
-	go setup.RunAdvisorySetup(bgCtx, cfg, runner, rt.SetupStatus, rt.Notifier, os.Stdout)
+	go setup.RunAdvisorySetup(bgCtx, cfg, runner, rt.SetupStatus, os.Stdout)
 
 	// The monitor reaps sessions that have ended (remove if still running, keep if was-running).
 	go sessions.RunMonitor(bgCtx)

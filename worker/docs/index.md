@@ -33,7 +33,8 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556` session
   sub-path (the bind is the boundary), the cwd-carrying start, and the SessionStart-hook report route.
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the
-  best-effort hub, and the `env-changed` poke.
+  best-effort hub, and the `status-changed` poke fired from each `/status` producer's sole state-writer
+  (session/tunnel/setup), no longer setup-only.
 - [api/mcp-server.md](api/mcp-server.md) — the loopback MCP server, its two forward-only tools, and the
   calling-session header.
 

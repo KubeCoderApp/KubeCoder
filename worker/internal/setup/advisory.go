@@ -10,7 +10,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
-	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 
 	"log/slog"
@@ -33,31 +32,30 @@ const aptBin = "/usr/bin/apt-get"
 // Cancellation: between steps it checks ctx; on cancellation it stops without launching further
 // subprocesses (the holder mutex makes any teardown-time overlap safe regardless).
 //
-// On every transition (each holder publish) it also forwards a payload-less env-changed poke on
-// the notification hub (D097) so the controller re-projects and re-renders the env after re-reading
-// the just-published status. The poke is fire-and-forget and best-effort (D002): with no controller
-// subscribed the hub drops it, and it never blocks, fails, or alters the setup sequence.
+// Each holder publish fires the worker-status freshness signal (status-changed) from inside
+// setupstatus.Holder.Replace — coupled to the write, not driven from this call site (D097/D126). The
+// signal now covers the WHOLE GET /status document (session/tunnel/setup), so the fire lives in each
+// producer's sole state-writer rather than here; the holder's publish-then-fire ordering means the
+// controller always re-reads the just-published status. It is fire-and-forget and best-effort (D002):
+// with no controller subscribed the hub drops it, and it never blocks, fails, or alters the setup
+// sequence.
 //
 // Each executed step's combined stdout/stderr is also relayed in full and untruncated to relaySink
 // (os.Stdout at the production call site — the env pod's dev-container log), framed with a
 // self-attributable header/footer (slice 041, R7). This is purely additive to the 4 KiB status tail
 // (which stays unchanged) and never gates readiness or alters the sequence; the non-subprocess
 // paths (skipped apt-install, missing-cwd recordFailed) have no command output and are not relayed.
-func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, notifier runtime.Notifier, relaySink io.Writer) {
+func RunAdvisorySetup(ctx context.Context, cfg *config.Config, runner wexec.Runner, holder *setupstatus.Holder, relaySink io.Writer) {
 	slog.Info("running advisory setup", "packages", len(cfg.Env.Packages), "setupCommands", len(cfg.Env.Setup))
 
 	var steps []contracts.SetupStep
 	publish := func() {
 		// Build a fresh value the goroutine no longer mutates so readers see a stable snapshot.
+		// Replace fires the status-changed freshness poke itself (publish-then-fire), so the
+		// controller's reconcile always re-reads the just-published status.
 		stepsCopy := make([]contracts.SetupStep, len(steps))
 		copy(stepsCopy, steps)
 		holder.Replace(&contracts.SetupStatus{Overall: computeOverall(stepsCopy), Steps: stepsCopy})
-		// Replace-then-Forward: poke after the holder reflects the new state so the controller's
-		// reconcile always re-reads the just-published status.
-		notifier.Forward(contracts.AgentNotificationForward{
-			EnvId: cfg.Env.EnvId,
-			Kind:  contracts.NotificationKindEnvChanged,
-		})
 	}
 
 	// runStep appends a running step, publishes (overall=running), runs spec, records the

@@ -32,10 +32,14 @@ env-detail "Setup failed" block to this log (see the bot's status-formatting doc
 
 ## Publishing + the poke
 
-Every transition publishes the per-step status to the `setupstatus.Holder` (so `GET /status` observes
-in-progress and final states) and then forwards a payload-less **`env-changed`
-poke** on the notification hub (D097). The order is **publish-then-poke**, so the controller's
-reconcile always re-reads the just-published status. The poke is fire-and-forget and best-effort: with
-no controller subscribed the hub drops it, and it never blocks or alters the sequence (see
-[../api/notifications.md](../api/notifications.md)). Between steps the goroutine honours its context
-and stops cleanly on shutdown.
+Every transition publishes the per-step status to the `setupstatus.Holder`, so `GET /status` observes
+in-progress and final states. The holder's `Replace` — its **single writer** — is also where the
+payload-less **`status-changed` poke** on the notification hub is fired (D097/D126): the store and the
+poke are one operation, so the setup phase never has to remember a separate forward call, and the
+publish-then-fire ordering means the controller always re-reads the just-published status. The signal
+is the freshness poke for the **whole** `GET /status` document (session + tunnel + setup), not setup
+alone — the tunnel status setter and the session-registry writer fire the same signal from their own
+sole writers (see [../api/notifications.md](../api/notifications.md) and
+[../capabilities/code-tunnel.md](../capabilities/code-tunnel.md)). The poke is fire-and-forget and
+best-effort: with no controller subscribed the hub drops it, and it never blocks or alters the
+sequence. Between steps the goroutine honours its context and stops cleanly on shutdown.

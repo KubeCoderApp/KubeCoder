@@ -99,18 +99,36 @@ type CodeTunnel struct {
 	spawn          spawner
 	newClock       func() tunnelClock
 	unregisterExec func(ctx context.Context, env []string) (string, error)
+
+	// statusSignal is the worker-status freshness poke (status-changed) fired from inside set() — the
+	// tunnel half of the whole-/status signal (D126). Coupling it to the sole status writer means every
+	// transition (start / login-required / active / process-exit / stop / spawn-fail) pokes the
+	// controller without a separate call at each site. It defaults to a no-op so NewCodeTunnel's
+	// signature stays stable and every existing call site keeps compiling; main.go wires the shared
+	// closure via SetStatusSignal; in-package tests set it directly. Firing under t.mu is safe
+	// (hub.Forward takes only the hub's own lock and never re-enters the tunnel), including from the
+	// readOutput goroutine.
+	statusSignal func()
 }
 
 // NewCodeTunnel builds a CodeTunnel for the given config wired to the production seams.
 func NewCodeTunnel(cfg *config.Config) *CodeTunnel {
 	t := &CodeTunnel{
-		cfg:      cfg,
-		status:   contracts.TunnelStatus{State: contracts.TunnelStateInactive},
-		newClock: func() tunnelClock { return &realTunnelClock{start: time.Now()} },
+		cfg:          cfg,
+		status:       contracts.TunnelStatus{State: contracts.TunnelStateInactive},
+		newClock:     func() tunnelClock { return &realTunnelClock{start: time.Now()} },
+		statusSignal: func() {},
 	}
 	t.spawn = t.osSpawn
 	t.unregisterExec = t.osUnregister
 	return t
+}
+
+// SetStatusSignal wires the shared status-changed freshness closure (called once from main.go after
+// NewCodeTunnel). NewCodeTunnel's signature stays stable; this is the production-only setter
+// (in-package tests set the field directly).
+func (t *CodeTunnel) SetStatusSignal(signal func()) {
+	t.statusSignal = signal
 }
 
 // Enabled reports whether the env carries a code-tunnel capability.
@@ -136,6 +154,10 @@ func (t *CodeTunnel) set(status contracts.TunnelStatus) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.status = status
+	// Fire the freshness poke AFTER the status is set, under t.mu, so a re-reading controller always
+	// observes the just-set transition (WK-08). Best-effort + non-blocking, so firing under the lock
+	// (including from the readOutput goroutine) never stalls the tunnel.
+	t.statusSignal()
 }
 
 // -- shared-identity linking (D042, narrowed to auth-only by D088, by-reference by D110) --

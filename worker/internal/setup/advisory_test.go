@@ -7,12 +7,10 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
-	"github.com/pvginkel/KubeCoder/worker/internal/notify"
 	"github.com/pvginkel/KubeCoder/worker/internal/setupstatus"
 )
 
@@ -54,7 +52,7 @@ func TestAdvisoryRunOrder(t *testing.T) { // TS-01-01, TS-01-02
 		t.Fatal(err)
 	}
 	rec := &recordingRunner{}
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
 
 	got := rec.lines()
 	want := []string{
@@ -91,7 +89,7 @@ func TestAdvisoryEmptyPackagesSkipsInstall(t *testing.T) { // TS-01-03
 	}
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	for _, l := range rec.lines() {
 		if strings.Contains(l, "apt-get install") {
@@ -111,7 +109,7 @@ func TestAdvisoryInstallCommandLogicalForm(t *testing.T) { // TS-01-04
 	cfg := internaltest.MakeConfig(setupOpts(t, []string{"openjdk-8-jdk", "curl"}, nil))
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	// apt-get install invoked once with package names as argv elements.
 	var installSpec, found = func() (specArgs []string, ok bool) {
@@ -148,7 +146,7 @@ func TestAdvisoryElevationAndShellModes(t *testing.T) { // TS-01-05, WK-05
 		t.Fatal(err)
 	}
 	rec := &recordingRunner{}
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
 
 	// apt specs: non-shell argv beginning sudo /usr/bin/apt-get.
 	for _, s := range rec.specs[:2] {
@@ -185,7 +183,7 @@ func TestAdvisoryContinuesThroughAptUpdateFailure(t *testing.T) { // TS-01-06
 	// Fail call 0 (apt-update); the rest succeed.
 	rec := &recordingRunner{failAt: map[int]bool{0: true}, outputs: []string{"update boom"}}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	// apt-install AND the setup command still ran (continue-through).
 	if len(rec.specs) != 3 {
@@ -219,7 +217,7 @@ func TestAdvisoryContinuesThroughSetupFailure(t *testing.T) { // TS-01-07
 	// Calls: 0=apt-update (ok), 1=setup-1 (fail, apt-install is skipped → no call), 2=setup-2 (ok)
 	rec := &recordingRunner{failAt: map[int]bool{1: true}, outputs: []string{"", "setup1 boom", ""}}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	snap := holder.Snapshot()
 	steps := stepByName(snap)
@@ -246,7 +244,7 @@ func TestAdvisoryAllSucceededOverall(t *testing.T) { // TS-01-08
 	}
 	rec := &recordingRunner{}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	snap := holder.Snapshot()
 	if snap.Overall != contracts.SetupStepStatusSucceeded {
@@ -270,7 +268,7 @@ func TestAdvisoryOutputTailTruncationAndEmpty(t *testing.T) { // TS-01-09
 	// call 0 = apt-update (oversize output), call 1 = apt-install (empty output)
 	rec := &recordingRunner{outputs: []string{big, ""}}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	steps := stepByName(holder.Snapshot())
 	updTail := steps["apt-update"].OutputTail
@@ -299,8 +297,8 @@ func TestAdvisoryRunsEveryStart(t *testing.T) { // TS-01-10, WK-03
 		t.Fatal(err)
 	}
 	rec := &recordingRunner{}
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), internaltest.NewFakeNotifier(), io.Discard)
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), io.Discard)
 
 	// Each run does apt-update + apt-install + setup-1 = 3 invocations → 6 total.
 	if len(rec.specs) != 6 {
@@ -328,7 +326,7 @@ func TestAdvisoryMissingCwdIsAdvisory(t *testing.T) { // TS-01-11
 	holder := setupstatus.New()
 
 	// Must not panic.
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	// apt-update still ran (does not use the launch cwd); setup commands were NOT invoked.
 	for _, l := range rec.lines() {
@@ -368,7 +366,7 @@ func TestAdvisoryInProgressObservable(t *testing.T) { // TS-01-12
 	// A runner that snapshots the holder DURING the apt-update call captures the running state.
 	var midRun *contracts.SetupStatus
 	rec := &snapshotDuringRunner{holder: holder, snapAtCall: 0, dest: &midRun}
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	if midRun == nil {
 		t.Fatal("expected a mid-run snapshot")
@@ -400,7 +398,7 @@ func TestAdvisoryHonoursCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // already cancelled before the sequence starts
 	rec := &recordingRunner{}
-	RunAdvisorySetup(ctx, cfg, rec, setupstatus.New(), internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(ctx, cfg, rec, setupstatus.New(), io.Discard)
 
 	if len(rec.specs) != 0 {
 		t.Errorf("cancelled ctx should launch no subprocesses; got %v", rec.lines())
@@ -411,7 +409,7 @@ func TestAdvisoryReturnedOutputDrivesTail(t *testing.T) { // TS-06-03
 	cfg := internaltest.MakeConfig(setupOpts(t, []string{"curl"}, nil))
 	rec := &recordingRunner{outputs: []string{"update-output", "install-output"}}
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), io.Discard)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
 	steps := stepByName(holder.Snapshot())
 	if steps["apt-update"].OutputTail != "update-output" {
@@ -439,62 +437,43 @@ func (r *snapshotDuringRunner) Run(spec wexec.Spec) (string, error) {
 	return "", nil
 }
 
-func TestAdvisoryForwardsEnvChangedOnEveryTransition(t *testing.T) { // WK-01
+func TestAdvisoryFiresStatusChangedOnEveryTransition(t *testing.T) { // RE-01 / WK-06 (holder-fired)
 	cfg := internaltest.MakeConfig(setupOpts(t, []string{"curl"}, []string{"make build"}))
 	cfg.Env.Cwd = "proj"
-	// Pin a distinctive env id independently of the factory default so the EnvId assertion
-	// proves the poke carries *this* env's id (and would fail loudly if the field were empty),
-	// rather than passing trivially against whatever the factory hard-codes.
-	const wantEnvId = "env-031-poke"
-	cfg.Env.EnvId = wantEnvId
 	if err := os.MkdirAll(cfg.LaunchCwd(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	// The forward count IS the publish count by construction (Replace-then-Forward inside
-	// publish()), so we assert it matches the known publish sequence. Derive the expected total
-	// from named per-category terms (mirroring the runStep running+outcome pairing) so a change
-	// to the publish sequence updates a self-documenting expression, not a magic number:
+	// The status-changed fire now lives inside setupstatus.Holder.Replace, so the fire count IS the
+	// publish count by construction. Inject a counter into the holder's signal and assert it matches
+	// the known publish sequence. Derive the expected total from named per-category terms (mirroring
+	// the runStep running+outcome pairing) so a change to the publish sequence updates a
+	// self-documenting expression, not a magic number:
 	//   initial(1) + 3 runStep steps × (running + outcome) + terminal(1).
 	rec := &recordingRunner{}
-	notifier := internaltest.NewFakeNotifier()
 	holder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, notifier, io.Discard)
+	fires := 0
+	holder.SetSignal(func() { fires++ })
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
-	forwards := notifier.ForwardsSnapshot()
 	const (
-		initialForwards  = 1 // initial snapshot publish
-		runStepSteps     = 3 // apt-update, apt-install, setup-1
-		forwardsPerStep  = 2 // running + outcome
-		terminalForwards = 1 // terminal publish
+		initialFires  = 1 // initial snapshot publish
+		runStepSteps  = 3 // apt-update, apt-install, setup-1
+		firesPerStep  = 2 // running + outcome
+		terminalFires = 1 // terminal publish
 	)
-	wantForwards := initialForwards + runStepSteps*forwardsPerStep + terminalForwards
-	if len(forwards) != wantForwards {
-		t.Fatalf("forwards = %d, want %d (one poke per publish)", len(forwards), wantForwards)
+	wantFires := initialFires + runStepSteps*firesPerStep + terminalFires
+	if fires != wantFires {
+		t.Fatalf("fires = %d, want %d (one status-changed fire per publish)", fires, wantFires)
 	}
 
-	for i, f := range forwards {
-		if f.EnvId != wantEnvId {
-			t.Errorf("forward[%d] EnvId = %q, want %q", i, f.EnvId, wantEnvId)
-		}
-		if f.Kind != contracts.NotificationKindEnvChanged {
-			t.Errorf("forward[%d] Kind = %q, want %q", i, f.Kind, contracts.NotificationKindEnvChanged)
-		}
-		if f.Message != nil {
-			t.Errorf("forward[%d] Message = %v, want nil", i, *f.Message)
-		}
-		if f.SessionName != nil {
-			t.Errorf("forward[%d] SessionName = %v, want nil", i, *f.SessionName)
-		}
-	}
-
-	// The terminal poke pairs with the terminal overall: the holder's final state is succeeded.
+	// The terminal fire pairs with the terminal overall: the holder's final state is succeeded.
 	if holder.Snapshot().Overall != contracts.SetupStepStatusSucceeded {
 		t.Errorf("terminal overall = %q, want succeeded", holder.Snapshot().Overall)
 	}
 }
 
-func TestAdvisoryForwardCountEqualsPublishCount(t *testing.T) { // WK-01
+func TestAdvisoryStatusChangedFireCountEqualsPublishCount(t *testing.T) { // RE-01 / WK-06 (holder-fired)
 	// A skip transition and the missing-cwd recordFailed transition exercise the non-runStep
 	// publish paths: empty packages → apt-install skip (1 publish), and a missing cwd →
 	// recordFailed per setup command (1 publish each). Derive the expected total from named
@@ -509,67 +488,21 @@ func TestAdvisoryForwardCountEqualsPublishCount(t *testing.T) { // WK-01
 	})
 	cfg.Env.Cwd = "does-not-exist"
 	rec := &recordingRunner{}
-	notifier := internaltest.NewFakeNotifier()
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), notifier, io.Discard)
+	holder := setupstatus.New()
+	fires := 0
+	holder.SetSignal(func() { fires++ })
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, io.Discard)
 
-	forwards := notifier.ForwardsSnapshot()
 	const (
-		initialForwards    = 1 // initial snapshot publish
-		aptUpdateForwards  = 2 // apt-update runStep: running + outcome
+		initialFires       = 1 // initial snapshot publish
+		aptUpdateFires     = 2 // apt-update runStep: running + outcome
 		aptInstallSkip     = 1 // empty packages → apt-install skip publish
 		recordFailedSetups = 2 // setup-1 + setup-2 recordFailed (missing cwd), 1 each
-		terminalForwards   = 1 // terminal publish
+		terminalFires      = 1 // terminal publish
 	)
-	wantForwards := initialForwards + aptUpdateForwards + aptInstallSkip + recordFailedSetups + terminalForwards
-	if len(forwards) != wantForwards {
-		t.Fatalf("forwards = %d, want %d (one poke per publish incl. skip + recordFailed)", len(forwards), wantForwards)
-	}
-	for i, f := range forwards {
-		if f.EnvId != cfg.Env.EnvId {
-			t.Errorf("forward[%d] EnvId = %q, want %q", i, f.EnvId, cfg.Env.EnvId)
-		}
-		if f.Kind != contracts.NotificationKindEnvChanged {
-			t.Errorf("forward[%d] Kind = %q, want %q", i, f.Kind, contracts.NotificationKindEnvChanged)
-		}
-		if f.Message != nil || f.SessionName != nil {
-			t.Errorf("forward[%d] carries payload (message=%v sessionName=%v), want none", i, f.Message, f.SessionName)
-		}
-	}
-}
-
-func TestAdvisoryForwardIsBestEffortWithNoSubscriber(t *testing.T) { // WK-01
-	cfg := internaltest.MakeConfig(setupOpts(t, []string{"curl"}, []string{"make build"}))
-	cfg.Env.Cwd = "proj"
-	if err := os.MkdirAll(cfg.LaunchCwd(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Baseline run against a recording notifier to capture the terminal overall.
-	recNotifier := internaltest.NewFakeNotifier()
-	recHolder := setupstatus.New()
-	RunAdvisorySetup(context.Background(), cfg, &recordingRunner{}, recHolder, recNotifier, io.Discard)
-	wantOverall := recHolder.Snapshot().Overall
-
-	// Real hub with NO subscriber: every poke is dropped, must not block or error, and the
-	// terminal outcome is identical to the recorded run.
-	hub := notify.New()
-	if hub.SubscriberCount() != 0 {
-		t.Fatalf("expected no subscriber, got %d", hub.SubscriberCount())
-	}
-	holder := setupstatus.New()
-	done := make(chan struct{})
-	go func() {
-		RunAdvisorySetup(context.Background(), cfg, &recordingRunner{}, holder, hub, io.Discard)
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("advisory setup blocked forwarding with no subscriber (best-effort violated)")
-	}
-
-	if got := holder.Snapshot().Overall; got != wantOverall {
-		t.Errorf("terminal overall with no subscriber = %q, want %q (identical to recorded run)", got, wantOverall)
+	wantFires := initialFires + aptUpdateFires + aptInstallSkip + recordFailedSetups + terminalFires
+	if fires != wantFires {
+		t.Fatalf("fires = %d, want %d (one status-changed fire per publish incl. skip + recordFailed)", fires, wantFires)
 	}
 }
 
@@ -581,7 +514,7 @@ func TestAdvisoryRelaysFullUntruncatedOutputIndependentOfTail(t *testing.T) { //
 	rec := &recordingRunner{outputs: []string{big, "install-output"}}
 	holder := setupstatus.New()
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, &sink)
 
 	relayed := sink.String()
 	// The full, untruncated apt-update output is present on the relay sink (WK-01).
@@ -603,7 +536,7 @@ func TestAdvisoryRelayFramingIsAttributable(t *testing.T) { // WK-01
 	// apt-update has real output; apt-install produces no output (empty-output step still framed).
 	rec := &recordingRunner{outputs: []string{"update lines", ""}}
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), internaltest.NewFakeNotifier(), &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), &sink)
 
 	relayed := sink.String()
 	// Every executed step emits an attributable header and a footer carrying its outcome.
@@ -641,7 +574,7 @@ func TestAdvisoryRelayFooterShowsFailedAndSequenceContinues(t *testing.T) { // W
 	rec := &recordingRunner{failAt: map[int]bool{1: true}, outputs: []string{"", "setup1 boom", ""}}
 	holder := setupstatus.New()
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, holder, internaltest.NewFakeNotifier(), &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, holder, &sink)
 
 	steps := stepByName(holder.Snapshot())
 	if steps["setup-1"].Status != contracts.SetupStepStatusFailed {
@@ -683,7 +616,7 @@ func TestAdvisoryMissingCwdRecordFailedIsNotRelayed(t *testing.T) { // WK-01
 	cfg.Env.Cwd = "does-not-exist"
 	rec := &recordingRunner{}
 	var sink bytes.Buffer
-	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), internaltest.NewFakeNotifier(), &sink)
+	RunAdvisorySetup(context.Background(), cfg, rec, setupstatus.New(), &sink)
 
 	relayed := sink.String()
 	// apt-update ran via runStep and is relayed (sanity: the sink is exercised, not just empty).

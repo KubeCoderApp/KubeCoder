@@ -70,6 +70,15 @@ type Manager struct {
 	// defaults it to a no-op so the signature stays stable; production wires the real
 	// opensession.Hub via SetOpenSignaler; in-package tests set it directly (like m.kill).
 	openSignaler runtime.OpenSignaler
+	// statusSignal is the worker-status freshness poke (status-changed) fired from inside write() — the
+	// session half of the whole-/status signal (D126). Coupling it to the sole registry writer means
+	// every mutation (create / stop / clear / late fold / reap / restore / SIGTERM flip) pokes the
+	// controller without a separate call at each op; it fires ONLY on a successful persist, so a failed
+	// write never signals state that did not land (WK-08). It is field-injected (the openSignaler
+	// idiom): NewManager defaults it to a no-op so the signature stays stable; production wires the
+	// shared closure via SetStatusSignal; in-package tests set it directly. Firing under m.mu is safe
+	// (hub.Forward takes only the hub's own lock and never re-enters the manager).
+	statusSignal func()
 	// holder is the standalone in-memory started-session report holder (replacing the on-disk
 	// marker). It is constructed ONCE in main.go and the SAME instance is threaded into both this
 	// Manager (the folds) and the claude-code capability (the resumedFrom read) — it is a shared
@@ -91,6 +100,7 @@ func NewManager(cfg *config.Config, l launcher, holder *ReportHolder) *Manager {
 		now:          time.Now,
 		summarizer:   newTranscriptSummarizer(cfg),
 		openSignaler: noopSignaler{},
+		statusSignal: func() {},
 		holder:       holder,
 	}
 }
@@ -102,6 +112,13 @@ func (m *Manager) SetOpenSignaler(s runtime.OpenSignaler) {
 	m.openSignaler = s
 }
 
+// SetStatusSignal wires the shared status-changed freshness closure (called once from main.go after
+// NewManager). NewManager's signature stays stable; this is the production-only setter (in-package
+// tests set the field directly, like m.openSignaler).
+func (m *Manager) SetStatusSignal(s func()) {
+	m.statusSignal = s
+}
+
 // --- registry IO under the lock ---
 
 func (m *Manager) read() contracts.RuntimeState {
@@ -109,7 +126,14 @@ func (m *Manager) read() contracts.RuntimeState {
 }
 
 func (m *Manager) write(state contracts.RuntimeState) error {
-	return WriteRegistry(state)
+	if err := WriteRegistry(state); err != nil {
+		return err
+	}
+	// Fire the freshness poke ONLY after a successful persist, under m.mu (the caller holds it), so a
+	// re-reading controller always observes the just-written registry and a failed write never signals
+	// state that did not land (WK-08). Every registry mutation funnels through this one writer.
+	m.statusSignal()
+	return nil
 }
 
 // findIndex returns the index of the named entry, or -1.
