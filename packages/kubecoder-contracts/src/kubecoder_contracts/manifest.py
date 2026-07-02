@@ -22,11 +22,12 @@ from .environment import GithubLevel, PortType
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
 # Pragmatic Kubernetes quantity for a `/dev/shm` `emptyDir` sizeLimit (D-S3): a positive
-# integer optionally followed by a binary-SI (Ki/Mi/Gi/Ti) or decimal-SI (k/M/G/T) suffix
-# (e.g. `512Mi`, `1Gi`, `2G`, `134217728`). Biased toward accepting common values — an exotic
-# form defers to pod admission rather than being rejected here. The `> 0` check is enforced
-# separately by parsing the captured numeric part (this pattern alone still matches `0`).
-_SHM_QUANTITY = re.compile(r"^(?P<value>\d+)(Ki|Mi|Gi|Ti|k|M|G|T)?$")
+# number (integer or decimal) optionally followed by a binary-SI (Ki/Mi/Gi/Ti) or decimal-SI
+# (k/M/G/T) suffix (e.g. `512Mi`, `1Gi`, `1.5Gi`, `2G`, `134217728`). Biased toward accepting
+# common values — a fractional quantity like `1.5Gi` is well-formed to k8s admission, so this
+# parse check must not be stricter than the spec. The `> 0` check is enforced separately by
+# parsing the captured numeric part as a float (this pattern alone still matches `0`/`0.0`).
+_SHM_QUANTITY = re.compile(r"^(?P<value>\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|k|M|G|T)?$")
 
 
 class ManifestBase(BaseModel):
@@ -164,10 +165,10 @@ class ManifestTool(ManifestBase):
             # If present, the /dev/shm size must be a well-formed, positive Kubernetes quantity
             # so a bad value fails at parse rather than at pod admission (as with limits.memory).
             match = _SHM_QUANTITY.fullmatch(self.shm_size)
-            if match is None or int(match.group("value")) <= 0:
+            if match is None or float(match.group("value")) <= 0:
                 raise ValueError(
                     f"tool {self.name!r} shmSize {self.shm_size!r} is not a positive Kubernetes "
-                    "quantity (an integer optionally suffixed Ki/Mi/Gi/Ti or k/M/G/T, e.g. '512Mi')"
+                    "quantity (a number optionally suffixed Ki/Mi/Gi/Ti or k/M/G/T, e.g. '512Mi')"
                 )
         if self.activation_wrapper is not None:
             # A set-but-empty wrapper is a manifest error, not a synonym for absent (= None):

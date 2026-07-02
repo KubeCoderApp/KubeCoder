@@ -588,9 +588,12 @@ def test_manifest_tool_parity_fields_accept_snake_case() -> None:
     assert tool.shm_size == "134217728"
 
 
-@pytest.mark.parametrize("shm_size", ["512Mi", "1Gi", "2G", "4Ti", "134217728", "1k"])
+@pytest.mark.parametrize(
+    "shm_size", ["512Mi", "1Gi", "2G", "4Ti", "134217728", "1k", "1.5Gi", "0.5Gi"]
+)
 def test_manifest_tool_accepts_valid_shm_size(shm_size: str) -> None:
-    # A pragmatic quantity — bare bytes plus binary-SI (Ki/Mi/Gi/Ti) and decimal-SI (k/M/G/T).
+    # A pragmatic quantity — bare bytes plus binary-SI (Ki/Mi/Gi/Ti) and decimal-SI (k/M/G/T),
+    # with an optional fractional mantissa (`1.5Gi` is well-formed to k8s, so must not be rejected).
     tool = ManifestTool.model_validate(
         {
             "name": "esp-idf",
@@ -602,7 +605,9 @@ def test_manifest_tool_accepts_valid_shm_size(shm_size: str) -> None:
     assert tool.shm_size == shm_size
 
 
-@pytest.mark.parametrize("bad_shm", ["", "  ", "512MB", "1.5Gi", "Gi", "-1", "abc", "512 Mi"])
+@pytest.mark.parametrize(
+    "bad_shm", ["", "  ", "512MB", "1.Gi", ".5Gi", "Gi", "-1", "abc", "512 Mi"]
+)
 def test_manifest_tool_rejects_malformed_shm_size(bad_shm: str) -> None:
     # A malformed quantity fails at parse (naming the tool + the offending value), not at
     # pod admission.
@@ -620,9 +625,10 @@ def test_manifest_tool_rejects_malformed_shm_size(bad_shm: str) -> None:
     assert "shmSize" in msg
 
 
-@pytest.mark.parametrize("zero_shm", ["0", "0Mi", "0Gi"])
+@pytest.mark.parametrize("zero_shm", ["0", "0Mi", "0Gi", "0.0", "0.0Mi"])
 def test_manifest_tool_rejects_non_positive_shm_size(zero_shm: str) -> None:
-    # A 0-byte /dev/shm is meaningless — a well-formed but non-positive quantity is rejected.
+    # A 0-byte /dev/shm is meaningless — a well-formed but non-positive quantity is rejected
+    # (the float positivity guard also catches a fractional zero like `0.0Mi`).
     with pytest.raises(ValidationError) as exc:
         ManifestTool.model_validate(
             {
