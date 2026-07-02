@@ -13,14 +13,18 @@
 // (the WebSocket-preferred/SPDY-fallback executor, TerminalSizeQueue/SIGWINCH, and local raw-mode)
 // in NewDeps (seams.go — the ONLY file importing k8s.io/* and golang.org/x/term). Everything that
 // BUILDS the exec request and MAPS its result is a pure function tested with fakes — no real
-// cluster, exec, network, PTY, or raw-mode in any unit test (A6). The curated env allowlist
-// (forwardEnv) is the load-bearing security boundary (D031): the dev container's env holds
-// projected catalog secrets + the control token, and only TERM/COLORTERM/LANG/LC_* ever cross
-// into the author-supplied tool image.
+// cluster, exec, network, PTY, or raw-mode in any unit test (A6). cexec mirrors its full
+// invocation environment into the tool image minus a curated denylist (forwardEnv): shell/runtime
+// bookkeeping, k8s service-links, and toolchain-poisoning vars are dropped, HOME is kept, and
+// projected secrets (GH_TOKEN, the control token, catalog vars) now deliberately cross (accepted,
+// R1/D-7 — D031 isolation is retired for tool sidecars). When the target container declares an
+// activation wrapper it is prepended to the remote command, and a cheap on-connect probe warns on
+// parity gaps and hard-errors on a broken declared wrapper (slice 055 / D117).
 package cexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -28,13 +32,15 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Exit codes (A4):
 //   - exitTransport (125): the exec stream broke (transport/stream failure). Distinguished from a
 //     remote non-zero by a cexec-injected stderr line, not the code alone.
 //   - exitSetup (255): cexec's own setup / usage error (missing POD_NAME, InClusterConfig failure,
-//     namespace-read failure, bad args, the A3 mutual-exclusion violations).
+//     namespace-read failure, bad args, the A3 mutual-exclusion violations, a malformed activation
+//     file, or a declared activation wrapper the preflight cannot resolve).
 //   - otherwise the remote command's exit code is passed through verbatim.
 const (
 	exitTransport = 125
@@ -56,10 +62,21 @@ type ExecPlan struct {
 	Command   []string // always ["bash","-lc", <assembled body>]; there is no ["bash","-l"] variant
 	Stdin     bool     // attach stdin (PTY, or a piped command); FALSE for -s (stdin already consumed)
 	TTY       bool     // the PTY decision result (also gates local raw mode — V15)
-	// EnvVars is the curated allowlist "K=V" pairs, exactly TERM/COLORTERM/LANG/LC_*. It is the
-	// audit surface for the security boundary; the values are EXPORTED into Command's bash -lc body
-	// (the pods/exec subresource cannot set remote env vars), so the seam does not re-apply them.
+	// EnvVars is the mirrored "K=V" env pairs — the full invocation environment minus the curated
+	// denylist (see forwardEnv), always including HOME and now deliberately including projected
+	// secrets (accepted, R1/D-7). The values are EXPORTED into Command's bash -lc body (the
+	// pods/exec subresource cannot set remote env vars), so the seam does not re-apply them.
 	EnvVars []string
+}
+
+// ProbeRequest is the fully-resolved on-connect preflight probe the Probe seam runs: ONE non-TTY,
+// no-stdin exec round-trip in the target container whose captured stdout the pure interpreter reads
+// (slice 055 / WK-04). Command is always ["bash","-lc", <probe body>].
+type ProbeRequest struct {
+	Namespace string
+	Pod       string
+	Container string
+	Command   []string
 }
 
 // CodeExitError is the typed remote-exit-status error the exec seam returns when the remote
@@ -85,9 +102,22 @@ type Deps struct {
 	// to also stat stdout — WK-03).
 	Term func() TermState
 
-	// Env is the source environment the allowlist filters (an injected map, never a direct
+	// Env is the source environment the denylist filters (an injected map, never a direct
 	// os.Environ() read in the transport — A6).
 	Env map[string]string
+
+	// Activation delivers the per-tool activation map (the controller-projected
+	// KUBECODER_TOOL_ACTIVATION_JSON file, D117). ok=false => the file is absent or unreadable =>
+	// treat as an empty map, no wrapper for anyone (A4). ok=true => return the raw JSON bytes to
+	// parse; a parse failure (including an empty/0-byte file) is a setup error (255). It is a seam
+	// so the pure resolveWrapper/parseActivation logic is fakeable with no filesystem.
+	Activation func() (data []byte, ok bool)
+
+	// Probe runs the on-connect preflight body as ONE non-TTY, no-stdin exec round-trip in the
+	// target container and returns captured stdout. A non-nil err is a probe-transport failure,
+	// treated as advisory (warn + proceed to the real exec). Distinct from Exec so tests assert the
+	// probe request separately from the real exec and the real exec stays byte-for-byte as today.
+	Probe func(ctx context.Context, req ProbeRequest) (stdout string, err error)
 
 	// Pwd / Home are the local working directory and the home dir for the cwd-mirror decision.
 	Pwd  string
@@ -141,16 +171,32 @@ func Run(d Deps, argv []string) int {
 		return exitSetup
 	}
 
-	plan, err := buildPlan(d, inv, ns, pod)
+	// Resolve the target's activation wrapper (D117). A malformed activation file is a setup error
+	// (255) — an unambiguous controller bug — surfaced before any exec (A4). Absent/unreadable →
+	// nil wrapper (proceed); no key / empty value → nil wrapper.
+	wrapper, err := resolveWrapper(d, inv.Container)
+	if err != nil {
+		fmt.Fprintln(d.Err, "cexec:", err)
+		return exitSetup
+	}
+
+	plan, err := buildPlan(d, inv, ns, pod, wrapper)
 	if err != nil {
 		fmt.Fprintln(d.Err, "cexec:", err)
 		return exitSetup
 	}
 
 	// One cancelable context drives the stream; cancel on EVERY exit path so the SIGWINCH watcher
-	// and the stream tear down and nothing leaks (A7).
+	// and the stream tear down and nothing leaks (A7). The defer is registered BEFORE preflight so
+	// the preflight-stop return path also tears the probe ctx down.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	// On-connect preflight (WK-04): warn on parity gaps, hard-error (no real exec) on a broken
+	// declared wrapper. It runs before the real exec and shares the run's cancelable ctx.
+	if code, stop := preflight(ctx, d, plan, wrapper); stop {
+		return code
+	}
 
 	stdin := selectStdin(d, plan)
 	execErr := d.Exec(ctx, plan, stdin, d.Out, d.Err)
@@ -176,8 +222,9 @@ func watchTerminatingSignal(sigCh <-chan os.Signal, done <-chan struct{}, cleanu
 
 // buildPlan assembles the ExecPlan from a parsed Invocation + resolved discovery: it decides the
 // PTY, mirrors the cwd (warning to stderr on a dev-only path), reads the -s script when present,
-// assembles the `bash -lc` body, and filters the env allowlist. Pure but for the -s stdin read.
-func buildPlan(d Deps, inv Invocation, ns, pod string) (ExecPlan, error) {
+// assembles the `bash -lc` body (prepending the resolved activation wrapper, if any), and filters
+// the env denylist. Pure but for the -s stdin read.
+func buildPlan(d Deps, inv Invocation, ns, pod string, wrapper []string) (ExecPlan, error) {
 	pty := decidePTY(inv.PTYForce, d.Term(), inv.ScriptStdin)
 
 	cdTarget, warn := decideCwd(d.Pwd, d.Home, inv.Container)
@@ -186,10 +233,10 @@ func buildPlan(d Deps, inv Invocation, ns, pod string) (ExecPlan, error) {
 	}
 
 	// The Kubernetes pods/exec subresource has NO way to set env vars on the remote process
-	// (PodExecOptions carries none), so the curated allowlist is exported INTO the bash -lc body.
+	// (PodExecOptions carries none), so the mirrored env is exported INTO the bash -lc body.
 	// forwardEnv is the load-bearing filter; exportPrefix renders it as shell exports.
 	envVars := forwardEnv(d.Env)
-	body, attachStdin, err := assembleBody(d, inv, cdTarget, exportPrefix(envVars))
+	body, attachStdin, err := assembleBody(d, inv, cdTarget, exportPrefix(envVars), wrapper)
 	if err != nil {
 		return ExecPlan{}, err
 	}
@@ -205,30 +252,93 @@ func buildPlan(d Deps, inv Invocation, ns, pod string) (ExecPlan, error) {
 	}, nil
 }
 
+// heredocSentinel terminates the -s script's quoted heredoc when an activation wrapper wraps it.
+// The heredoc is single-quoted (`<<'…'`) so the script is passed VERBATIM with no expansion; the
+// only failure mode is a script line EXACTLY equal to this token terminating the heredoc early, so
+// the token is chosen unlikely enough to make that effectively impossible.
+const heredocSentinel = "__CEXEC_ACTIVATION_HEREDOC__"
+
 // assembleBody builds the `bash -lc` body and reports whether stdin must be attached for the
-// stream. envPrefix is the curated `export …; ` clause (empty when nothing is forwarded). The
-// command form joins RemoteArgv verbatim after a `cd <target> &&` prefix; the -s form reads the
-// whole script from stdin and prepends `cd <target>\n` (cwd-mirroring still applies — A3), with
-// stdin NOT attached to the stream (it was already consumed into the body).
+// stream. envPrefix is the mirrored `export …; ` clause (empty when nothing is forwarded); wrapper
+// is the target's activation-wrapper argv (nil when none is declared). Body order is load-bearing:
+// exports, then the `cd`, then the (quoted) wrapper, then the command — so the tool image's own
+// login-shell PATH and the wrapper's activation both take effect before the command runs.
 //
-// cdTarget is single-quote-escaped (shellSingleQuote) at both assembly sites: it is derived from
+//   - Command form: `<exports>cd '<t>' && <wrapper…> <cmd>` (verbatim RemoteArgv join). With no
+//     wrapper this is byte-identical to today.
+//   - -s script form, no wrapper: `<exports>cd '<t>'\n<script>` — byte-identical to today.
+//   - -s script form, wrapper: `<exports>cd '<t>' && <wrapper…> bash -s <<'SENTINEL'\n<script>\nSENTINEL`
+//     — the wrapper wraps an inner `bash -s` fed the script through a quoted heredoc, so stdin stays
+//     unattached and the script is passed verbatim; the trailing `\n<sentinel>` always puts the
+//     terminator on its own line regardless of whether the script ends in a newline.
+//
+// cdTarget is single-quote-escaped (shellSingleQuote) at every assembly site: it is derived from
 // the local $PWD (os.Getwd), which can contain shell metacharacters (`;`, `$()`, backticks,
 // newlines, spaces) from a hostile directory name. Quoting it neutralizes shell injection across
-// the author-supplied-image boundary the feature polices (R5/D031).
-func assembleBody(d Deps, inv Invocation, cdTarget, envPrefix string) (body string, attachStdin bool, err error) {
+// the author-supplied-image boundary the feature polices (R5/D031); each wrapper argv element is
+// quoted the same way (A5/V28).
+func assembleBody(d Deps, inv Invocation, cdTarget, envPrefix string, wrapper []string) (body string, attachStdin bool, err error) {
 	cd := "cd " + shellSingleQuote(cdTarget)
+	wp := wrapperPrefix(wrapper)
 	if inv.ScriptStdin {
 		script, err := io.ReadAll(d.Stdin)
 		if err != nil {
 			return "", false, fmt.Errorf("cannot read script from stdin: %w", err)
 		}
-		return envPrefix + cd + "\n" + string(script), false, nil
+		if wp == "" {
+			return envPrefix + cd + "\n" + string(script), false, nil
+		}
+		return envPrefix + cd + " && " + wp + "bash -s <<'" + heredocSentinel + "'\n" + string(script) + "\n" + heredocSentinel, false, nil
 	}
 	joined := strings.Join(inv.RemoteArgv, " ")
-	return envPrefix + cd + " && " + joined, true, nil
+	return envPrefix + cd + " && " + wp + joined, true, nil
 }
 
-// exportPrefix renders the curated "K=V" allowlist as a leading `export K='V' …; ` shell clause
+// wrapperPrefix renders an activation-wrapper argv as a leading `'<argv0>' '<arg1>' … ` clause
+// (empty when no wrapper is declared): each element is single-quote-escaped (A5/V28 — quote each
+// element THEN join THEN prepend) so a legitimate element containing a space or metacharacter keeps
+// its argv boundary and cannot inject shell. The trailing space separates it from the command.
+func wrapperPrefix(wrapper []string) string {
+	if len(wrapper) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(wrapper))
+	for i, elem := range wrapper {
+		quoted[i] = shellSingleQuote(elem)
+	}
+	return strings.Join(quoted, " ") + " "
+}
+
+// resolveWrapper reads the activation seam and returns the target container's wrapper argv (nil
+// when none applies). An absent/unreadable file (ok=false) → nil,nil (proceed with no wrapper, A4);
+// a malformed activation file → a non-nil error the caller maps to a setup exit (255); a present
+// map without the container's key, or an empty value, → nil,nil.
+func resolveWrapper(d Deps, container string) ([]string, error) {
+	data, ok := d.Activation()
+	if !ok {
+		return nil, nil
+	}
+	m, err := parseActivation(data)
+	if err != nil {
+		return nil, err
+	}
+	return m[container], nil
+}
+
+// parseActivation parses the controller-projected activation JSON into the in-process
+// {"<container>": ["<argv0>", …]} map (D117; NOT a wire type — no codegen). It is a pure helper so
+// the parse/error behaviour is fakeable. An empty or 0-byte input is malformed JSON and returns an
+// error (fail loud): the controller always writes at least `{}`, so a present-but-empty file is only
+// ever a controller/mount bug (A4 / plan-review Minor-5).
+func parseActivation(data []byte) (map[string][]string, error) {
+	var m map[string][]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("malformed tool-activation JSON: %w", err)
+	}
+	return m, nil
+}
+
+// exportPrefix renders the mirrored "K=V" env set as a leading `export K='V' …; ` shell clause
 // (empty when nothing is forwarded). Each value is single-quote-escaped so a value with spaces or
 // shell metacharacters (e.g. a locale string) is passed literally. The exports run inside the
 // remote login shell before the cwd `cd` + the command/script.
@@ -304,13 +414,13 @@ func underPath(p, base string) bool {
 	return strings.HasPrefix(p, strings.TrimRight(base, "/")+"/")
 }
 
-// forwardEnv is the curated env allowlist (the load-bearing security boundary, D031/R5). It keeps
-// EXACTLY the keys TERM, COLORTERM, LANG, and any LC_* (prefix) that are ALSO valid POSIX env
-// names, as "K=V" pairs, and drops EVERYTHING else — secrets (KUBECODER_CONTROL_TOKEN, GH_TOKEN,
-// projected catalog vars) never cross into the author-supplied tool image, and a malformed key
-// name (which would inject shell when written into the export clause) is never forwarded. It is a
-// pure function over an INJECTED map (never a direct os.Environ() read — A6) so its exclusion
-// guarantee is falsifiably testable. The output is sorted for determinism.
+// forwardEnv mirrors the full invocation environment into the tool image MINUS a curated denylist.
+// It keeps every key that is a valid POSIX env name AND is not denied, as "K=V" pairs. HOME always
+// crosses (a minimal-image HOME fix); projected secrets (KUBECODER_CONTROL_TOKEN, GH_TOKEN, catalog
+// vars) and arbitrary user vars now cross too — accepted (R1/D-7). A malformed key name (which would
+// inject shell when written into the export clause) is still dropped by the POSIX-name guard BEFORE
+// the denylist test. It is a pure function over an INJECTED map (never a direct os.Environ() read —
+// A6) so its keep/drop guarantee is falsifiably testable. The output is sorted for determinism.
 func forwardEnv(src map[string]string) []string {
 	out := make([]string, 0, len(src))
 	for k, v := range src {
@@ -325,23 +435,174 @@ func forwardEnv(src map[string]string) []string {
 // posixEnvName matches a strict POSIX shell environment-variable name: a leading letter or
 // underscore followed by letters, digits, or underscores. A key that does not match is never a
 // legitimate var to forward — and, written raw into an `export KEY=…` statement, would inject
-// shell (e.g. `LC_x; echo PWNED`). envAllowed rejects any non-conforming key so the curated set
-// is both the four-pattern allowlist AND made up exclusively of POSIX-valid names.
+// shell (e.g. `LC_x; echo PWNED`). envAllowed rejects any non-conforming key so the mirrored set
+// is made up exclusively of POSIX-valid names, whatever the denylist keeps.
 var posixEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// envAllowed reports whether an env key is on the curated allowlist: exactly TERM, COLORTERM,
-// LANG, or any LC_* key. A key whose NAME is not a valid POSIX env-var name is rejected regardless
-// of prefix — a malformed name can never be a legitimate forward, and emitting it raw into an
-// `export` statement would inject shell (R5/D031).
+// denyEnvNames is the exact-name half of the env denylist (operator-tunable). It drops shell/runtime
+// bookkeeping (so the tool image's own login-shell PATH wins) and toolchain-poisoning vars (loaders,
+// per-language module/lib paths, CA-bundle overrides) that would make a mirrored dev-container value
+// override the tool image's own toolchain. The k8s service-link family is denied by pattern in
+// envDenied. HOME is deliberately NOT here — it always crosses.
+var denyEnvNames = map[string]struct{}{
+	// shell/runtime bookkeeping
+	"PATH": {}, "PWD": {}, "OLDPWD": {}, "SHLVL": {}, "_": {}, "HOSTNAME": {},
+	// toolchain poisoners
+	"LD_LIBRARY_PATH": {}, "LD_PRELOAD": {},
+	"PYTHONPATH": {}, "PYTHONHOME": {}, "VIRTUAL_ENV": {}, "CONDA_PREFIX": {},
+	"NODE_OPTIONS": {}, "NODE_PATH": {}, "GEM_HOME": {}, "GEM_PATH": {},
+	"PERL5LIB": {}, "CLASSPATH": {}, "PKG_CONFIG_PATH": {},
+	"SSL_CERT_FILE": {}, "SSL_CERT_DIR": {}, "REQUESTS_CA_BUNDLE": {},
+	"CURL_CA_BUNDLE": {}, "NODE_EXTRA_CA_CERTS": {}, "GIT_SSL_CAINFO": {},
+}
+
+// envAllowed reports whether an env key crosses into the tool image: a valid POSIX name that is not
+// denied. The POSIX-name guard runs FIRST — a malformed name can never be a legitimate mirror and,
+// emitted raw into an `export` statement, would inject shell (R5/D031).
 func envAllowed(key string) bool {
 	if !posixEnvName.MatchString(key) {
 		return false
 	}
-	switch key {
-	case "TERM", "COLORTERM", "LANG":
+	return !envDenied(key)
+}
+
+// envDenied reports whether an env key is on the curated denylist: an exact bookkeeping/poisoner
+// name (denyEnvNames) or a member of the k8s service-link family — the `KUBERNETES_` prefix or a
+// `_SERVICE_` / `_PORT` substring (moot post-040's enableServiceLinks:false, retained for
+// completeness). The `_PORT`/`_SERVICE_` substrings can over-match a legitimate user var (e.g.
+// MY_APP_PORT); accepted — it mirrors k8s service-link naming and the set is operator-tunable.
+func envDenied(key string) bool {
+	if _, ok := denyEnvNames[key]; ok {
 		return true
 	}
-	return strings.HasPrefix(key, "LC_")
+	if strings.HasPrefix(key, "KUBERNETES_") {
+		return true
+	}
+	if strings.Contains(key, "_SERVICE_") {
+		return true
+	}
+	return strings.Contains(key, "_PORT")
+}
+
+// preflightTimeout bounds the on-connect probe so a wedged target/API server cannot hang cexec
+// indefinitely before the real command runs. The probe is a single cheap non-TTY round-trip, so 5s
+// is generous headroom for a healthy API server + container while still bounding a wedged one; on
+// timeout (like any probe error) preflight takes the advisory path (warn + proceed). It is a var,
+// not a const, so a test can shrink it and drive the timeout→advisory branch without a real wait.
+var preflightTimeout = 5 * time.Second
+
+// preflightResult is the parsed verdict of the probe's CEXEC_PF sentinel lines. A Checked=false
+// field means the probe emitted no line for that signal → no verdict (safe default: no warning, no
+// hard error).
+type preflightResult struct {
+	passwdChecked, passwdOK   bool
+	homeChecked, homeOK       bool
+	wrapperChecked, wrapperOK bool
+}
+
+// probeBody builds the single `bash -lc` preflight probe body (WK-04). It runs with the SAME export
+// prefix as the real command (A3) so the effective HOME and PATH match, then emits one
+// `CEXEC_PF <name> <status>` sentinel line per signal so cexec ignores any profile.d noise:
+//   - passwd: `getent passwd "$(id -u)"` — the env-independent shell proxy for getpwuid (the
+//     `I have no name!` case);
+//   - home: touch+rm a temp file under the EFFECTIVE $HOME (self-cleaning, gated on touch success);
+//   - wrapper (only when a wrapper is declared): `command -v -- <argv0>` in the login-shell + export
+//     context, so PATH resolution matches the real run (succeeds for an absolute path OR a
+//     PATH-resolved executable). argv0 is single-quote-escaped.
+func probeBody(envPrefix, wrapperArgv0 string) string {
+	var b strings.Builder
+	b.WriteString(envPrefix)
+	b.WriteString(`if [ -n "$(getent passwd "$(id -u)" 2>/dev/null)" ]; then echo 'CEXEC_PF passwd ok'; else echo 'CEXEC_PF passwd missing'; fi; `)
+	b.WriteString(`if [ -n "$HOME" ] && (t="$HOME/.cexec-preflight.$$"; touch "$t" 2>/dev/null && rm -f "$t"); then echo 'CEXEC_PF home ok'; else echo 'CEXEC_PF home bad'; fi;`)
+	if wrapperArgv0 != "" {
+		b.WriteString(` if command -v -- `)
+		b.WriteString(shellSingleQuote(wrapperArgv0))
+		b.WriteString(` >/dev/null 2>&1; then echo 'CEXEC_PF wrapper ok'; else echo 'CEXEC_PF wrapper missing'; fi;`)
+	}
+	return b.String()
+}
+
+// parseProbe scans the probe stdout for `CEXEC_PF <name> <status>` sentinel lines and folds them
+// into a preflightResult, ignoring every other line (profile.d noise). A signal with no line stays
+// Checked=false.
+func parseProbe(stdout string) preflightResult {
+	var res preflightResult
+	for _, line := range strings.Split(stdout, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[0] != "CEXEC_PF" {
+			continue
+		}
+		ok := f[2] == "ok"
+		switch f[1] {
+		case "passwd":
+			res.passwdChecked, res.passwdOK = true, ok
+		case "home":
+			res.homeChecked, res.homeOK = true, ok
+		case "wrapper":
+			res.wrapperChecked, res.wrapperOK = true, ok
+		}
+	}
+	return res
+}
+
+// interpretPreflight is the pure warn-vs-hard-error POLICY over a preflightResult (WK-04). It warns
+// (non-fatal) on a missing passwd entry and on an unwritable/unset HOME, and hard-errors ONLY when a
+// wrapper is declared and the probe confirmed its argv0 is unresolvable. Every other case (unchecked
+// signals, healthy signals, a wrapper verdict with no declared wrapper) yields nothing.
+func interpretPreflight(res preflightResult, wrapper []string, container string) (warnings []string, hardErr string) {
+	if res.passwdChecked && !res.passwdOK {
+		warnings = append(warnings, fmt.Sprintf(`uid has no passwd entry ("I have no name!") in %s; use an Ubuntu-based image or add a uid-1000 user`, container))
+	}
+	if res.homeChecked && !res.homeOK {
+		warnings = append(warnings, fmt.Sprintf("HOME is unset or not writable in %s; some tools may fail", container))
+	}
+	if len(wrapper) > 0 && res.wrapperChecked && !res.wrapperOK {
+		hardErr = fmt.Sprintf("activation wrapper %q for tool %q not found or not executable", wrapper[0], container)
+	}
+	return warnings, hardErr
+}
+
+// preflight runs the on-connect probe and applies the pure interpretation (WK-04). It returns
+// (exitSetup, true) to STOP the run before the real exec on a declared-wrapper hard error; otherwise
+// (0, false) to proceed. A probe-transport failure (including the bounded-timeout deadline) is
+// advisory: it warns and proceeds so a diagnostic probe can never mask or pre-empt the real
+// command's own error — and, when a wrapper was declared, the warning states the wrapper was NOT
+// verified so a subsequent `command not found` (127) isn't mistaken for a preflight miss.
+func preflight(ctx context.Context, d Deps, plan ExecPlan, wrapper []string) (code int, stop bool) {
+	envPrefix := exportPrefix(plan.EnvVars)
+	var argv0 string
+	if len(wrapper) > 0 {
+		argv0 = wrapper[0]
+	}
+	body := probeBody(envPrefix, argv0)
+
+	probeCtx, cancel := context.WithTimeout(ctx, preflightTimeout)
+	defer cancel()
+
+	out, err := d.Probe(probeCtx, ProbeRequest{
+		Namespace: plan.Namespace,
+		Pod:       plan.Pod,
+		Container: plan.Container,
+		Command:   []string{"bash", "-lc", body},
+	})
+	if err != nil {
+		if len(wrapper) > 0 {
+			fmt.Fprintf(d.Err, "cexec: preflight probe could not run (continuing) — the activation wrapper %q for tool %q was NOT verified: %v\n", wrapper[0], plan.Container, err)
+		} else {
+			fmt.Fprintln(d.Err, "cexec: preflight probe could not run (continuing):", err)
+		}
+		return 0, false
+	}
+
+	warnings, hardErr := interpretPreflight(parseProbe(out), wrapper, plan.Container)
+	for _, w := range warnings {
+		fmt.Fprintln(d.Err, "cexec:", w)
+	}
+	if hardErr != "" {
+		fmt.Fprintln(d.Err, "cexec:", hardErr)
+		return exitSetup, true
+	}
+	return 0, false
 }
 
 // mapExit maps the exec seam's result to a process exit code (A4): nil → 0; a typed CodeExitError

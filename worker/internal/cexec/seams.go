@@ -1,6 +1,7 @@
 package cexec
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -25,6 +26,10 @@ import (
 // the namespace explicitly here (D079/§2 discovery).
 const namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
+// DefaultToolActivationJSON is the controller-projected activation file's default path (D117), used
+// when KUBECODER_TOOL_ACTIVATION_JSON is unset — mirroring how config.Load defaults KUBECODER_ENV_JSON.
+const DefaultToolActivationJSON = "/etc/kubecoder/tool-activation.json"
+
 // NewDeps wires the PRODUCTION seams — the single production-only exec/terminal seam (A6). This is
 // the ONLY file that imports k8s.io/* and golang.org/x/term: rest.InClusterConfig(), the explicit
 // SA-mount namespace read, the typed clientset → pods/exec URL, the WebSocket-preferred /
@@ -35,21 +40,40 @@ const namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 // validation boundary).
 func NewDeps() Deps {
 	return Deps{
-		Stdin:     os.Stdin,
-		Out:       os.Stdout,
-		Err:       os.Stderr,
-		Term:      detectTerm,
-		Env:       environMap(),
-		Pwd:       getwd(),
-		Home:      os.Getenv("HOME"),
-		PodName:   func() (string, error) { return os.Getenv("POD_NAME"), nil },
-		Namespace: readNamespace,
+		Stdin:      os.Stdin,
+		Out:        os.Stdout,
+		Err:        os.Stderr,
+		Term:       detectTerm,
+		Env:        environMap(),
+		Pwd:        getwd(),
+		Home:       os.Getenv("HOME"),
+		PodName:    func() (string, error) { return os.Getenv("POD_NAME"), nil },
+		Namespace:  readNamespace,
+		Activation: readActivation,
+		Probe:      probeExec,
 		ConfigOK: func() error {
 			_, err := rest.InClusterConfig()
 			return err
 		},
 		Exec: attachExec,
 	}
+}
+
+// readActivation is the production Activation seam: it reads the controller-projected activation file
+// (KUBECODER_TOOL_ACTIVATION_JSON, default DefaultToolActivationJSON) and returns (bytes,true) on a
+// successful read or (nil,false) on ANY read error — absent or unreadable → the empty-map/proceed
+// path (A4). The bytes are parsed by the pure parseActivation; a present-but-malformed (incl. empty)
+// file surfaces as a setup error there, not here.
+func readActivation() ([]byte, bool) {
+	path := os.Getenv("KUBECODER_TOOL_ACTIVATION_JSON")
+	if path == "" {
+		path = DefaultToolActivationJSON
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	return b, true
 }
 
 // detectTerm reports whether the local stdin AND stdout are TTYs (the WK-03 default needs both —
@@ -61,8 +85,8 @@ func detectTerm() TermState {
 	}
 }
 
-// environMap snapshots the process environment as a map for the curated allowlist (forwardEnv
-// filters it; this is the injected source the pure function never reads directly — A6).
+// environMap snapshots the process environment as a map for the env mirror (forwardEnv filters it
+// against the denylist; this is the injected source the pure function never reads directly — A6).
 func environMap() map[string]string {
 	pairs := os.Environ()
 	m := make(map[string]string, len(pairs))
@@ -226,6 +250,50 @@ func newFallbackExecutor(cfg *rest.Config, u *url.URL) (remotecommand.Executor, 
 	return remotecommand.NewFallbackExecutor(ws, spdy, func(err error) bool {
 		return httpstream.IsUpgradeFailure(err)
 	})
+}
+
+// probeExec is the production Probe seam (LV-only): the on-connect preflight round-trip (WK-04). It
+// reuses the same WebSocket-preferred / SPDY-fallback executor as attachExec but non-TTY with no
+// stdin, streaming the probe's stdout into a buffer that the pure parseProbe reads — so it enters
+// NONE of attachExec's TTY-only raw-mode / signal-watcher / SIGWINCH machinery and adds no
+// background goroutine. A non-nil error (transport/timeout) is advisory (preflight warns + proceeds).
+func probeExec(ctx context.Context, req ProbeRequest) (string, error) {
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return "", err
+	}
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+
+	r := clientset.CoreV1().RESTClient().Post().
+		Resource("pods").
+		Name(req.Pod).
+		Namespace(req.Namespace).
+		SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{
+			Container: req.Container,
+			Command:   req.Command,
+			Stdin:     false,
+			Stdout:    true,
+			Stderr:    true,
+			TTY:       false,
+		}, scheme.ParameterCodec)
+
+	exec, err := newFallbackExecutor(cfg, r.URL())
+	if err != nil {
+		return "", err
+	}
+
+	var stdout bytes.Buffer
+	if err := exec.StreamWithContext(ctx, remotecommand.StreamOptions{
+		Stdout: &stdout,
+		Stderr: io.Discard,
+	}); err != nil {
+		return "", err
+	}
+	return stdout.String(), nil
 }
 
 // sizeQueue feeds the initial terminal size then a new size on each SIGWINCH to the

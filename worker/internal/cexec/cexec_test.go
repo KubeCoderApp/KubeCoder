@@ -3,6 +3,7 @@ package cexec
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // --- fakes ---
@@ -42,24 +44,65 @@ func (r *recordedExec) run(ctx context.Context, plan ExecPlan, stdin io.Reader, 
 	return r.ret
 }
 
+// recordedProbe captures the ProbeRequest the preflight seam was asked to run and returns a scripted
+// stdout/err. ctxAtCall records the ctx the probe received (a child of Run's cancelable ctx) so the
+// preflight-stop teardown path is testable (A7).
+type recordedProbe struct {
+	req       ProbeRequest
+	called    bool
+	out       string
+	ret       error
+	ctxAtCall context.Context
+}
+
+func (p *recordedProbe) run(ctx context.Context, req ProbeRequest) (string, error) {
+	p.called = true
+	p.req = req
+	p.ctxAtCall = ctx
+	return p.out, p.ret
+}
+
+// healthyProbe is the default Probe: every signal ok, so preflight passes and Run reaches the real
+// exec. Existing Run-driven tests keep asserting against the REAL exec (recordedExec) unchanged.
+func healthyProbe(context.Context, ProbeRequest) (string, error) {
+	return "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper ok\n", nil
+}
+
+// absentActivation is the default Activation: the file is absent → no wrapper for anyone, so bodies
+// stay byte-identical to today.
+func absentActivation() ([]byte, bool) { return nil, false }
+
 // baseDeps builds a Deps wired with passing discovery seams + a recording exec seam and
-// bytes.Buffer sinks. Override individual seams in the test after the call.
+// bytes.Buffer sinks, plus a healthy default Probe and an absent default Activation so every
+// Run-driven test still reaches the real Exec with an unchanged body. Override individual seams in
+// the test after the call.
 func baseDeps(rec *recordedExec) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	d := Deps{
-		Stdin:     strings.NewReader(""),
-		Out:       &out,
-		Err:       &errb,
-		Term:      func() TermState { return TermState{} },
-		Env:       map[string]string{},
-		Pwd:       "/work/proj",
-		Home:      "/home/coder",
-		PodName:   func() (string, error) { return "kc-pod", nil },
-		Namespace: func() (string, error) { return "kubecoder-prd", nil },
-		ConfigOK:  func() error { return nil },
-		Exec:      rec.run,
+		Stdin:      strings.NewReader(""),
+		Out:        &out,
+		Err:        &errb,
+		Term:       func() TermState { return TermState{} },
+		Env:        map[string]string{},
+		Pwd:        "/work/proj",
+		Home:       "/home/coder",
+		PodName:    func() (string, error) { return "kc-pod", nil },
+		Namespace:  func() (string, error) { return "kubecoder-prd", nil },
+		ConfigOK:   func() error { return nil },
+		Activation: absentActivation,
+		Probe:      healthyProbe,
+		Exec:       rec.run,
 	}
 	return d, &out, &errb
+}
+
+// activation is a test helper Activation seam returning the given JSON map bytes with ok=true.
+func activation(m map[string][]string) func() ([]byte, bool) {
+	data, err := json.Marshal(m)
+	if err != nil {
+		panic(err)
+	}
+	return func() ([]byte, bool) { return data, true }
 }
 
 // --- TS-02: PTY decision matrix ---
@@ -295,116 +338,155 @@ func TestCommandFormAttachesStdin(t *testing.T) {
 	}
 }
 
-// --- TS-04: env allowlist (FALSIFIABLE — security-load-bearing) ---
+// --- TS-01: env denylist (FALSIFIABLE — the mirror keeps everything not denied) ---
 
-func TestForwardEnvAllowlist(t *testing.T) {
+// TS-01-01 / TS-01-02: the full environment is mirrored MINUS the denylist. HOME, an arbitrary user
+// var, and previously-dropped secrets now CROSS; a representative of each denylist category is DROPPED.
+func TestForwardEnvDenylist(t *testing.T) {
 	src := map[string]string{
+		// crossing: terminal/locale + HOME + arbitrary var + secrets (accepted, R1/D-7)
 		"TERM":                    "xterm",
 		"COLORTERM":               "truecolor",
 		"LANG":                    "en_US.UTF-8",
 		"LC_ALL":                  "en_US.UTF-8",
-		"LC_CTYPE":                "UTF-8",
+		"HOME":                    "/home/coder",
+		"FOO":                     "bar",
+		"GH_TOKEN":                "ghp_x",
 		"KUBECODER_CONTROL_TOKEN": "secret",
 		"KUBECODER_ENV_TOKEN":     "env-abc.s3cret",
-		"GH_TOKEN":                "ghp_x",
-		"PATH":                    "/bin",
-		"FOO":                     "bar",
+		// denylist representatives — one per category:
+		"PATH":                    "/bin",     // bookkeeping
+		"PWD":                     "/x",       // bookkeeping
+		"KUBERNETES_SERVICE_HOST": "10.0.0.1", // service-link (KUBERNETES_ prefix + _SERVICE_)
+		"FOO_SERVICE_PORT":        "8080",     // service-link (_SERVICE_ and _PORT substrings)
+		"LD_PRELOAD":              "/evil.so", // poisoner
+		"PYTHONPATH":              "/x",       // poisoner
 	}
 	got := forwardEnv(src)
+	sort.Strings(got)
 
+	// TS-01-01: the mirror keeps every non-denied key.
 	want := []string{
 		"COLORTERM=truecolor",
+		"FOO=bar",
+		"GH_TOKEN=ghp_x",
+		"HOME=/home/coder",
+		"KUBECODER_CONTROL_TOKEN=secret",
+		"KUBECODER_ENV_TOKEN=env-abc.s3cret",
 		"LANG=en_US.UTF-8",
 		"LC_ALL=en_US.UTF-8",
-		"LC_CTYPE=UTF-8",
 		"TERM=xterm",
 	}
-	sort.Strings(got)
-	// TS-04-01: the output is EXACTLY the four-pattern allowlist, nothing else.
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("forwardEnv = %v, want EXACTLY %v", got, want)
 	}
 
 	keys := keySet(got)
-	// TS-04-02 / TS-04-03: the secrets are ABSENT (asserted explicitly — falsifiable).
-	if keys["KUBECODER_CONTROL_TOKEN"] {
-		t.Error("KUBECODER_CONTROL_TOKEN crossed the boundary — the control token must NEVER forward")
+	// HOME + arbitrary var + secrets cross under the denylist.
+	for _, k := range []string{"HOME", "FOO", "GH_TOKEN", "KUBECODER_CONTROL_TOKEN", "KUBECODER_ENV_TOKEN"} {
+		if !keys[k] {
+			t.Errorf("%s did NOT cross — the mirror must keep everything not denied", k)
+		}
 	}
-	// TS-05-01 (WK-06): the self-action token (KUBECODER_ENV_TOKEN) must NEVER forward into an
-	// author-supplied tool image — it stays off the curated allowlist by default.
-	if keys["KUBECODER_ENV_TOKEN"] {
-		t.Error("KUBECODER_ENV_TOKEN crossed the boundary — the self-action token must NEVER forward")
+	// TS-01-02: a representative of EACH denylist category is dropped (falsifiable per-category).
+	if keys["PATH"] || keys["PWD"] {
+		t.Error("a bookkeeping var crossed — PATH/PWD must be denied so the tool image's PATH wins")
 	}
-	if keys["GH_TOKEN"] {
-		t.Error("GH_TOKEN crossed the boundary — the projected GitHub secret must NEVER forward")
+	if keys["KUBERNETES_SERVICE_HOST"] || keys["FOO_SERVICE_PORT"] {
+		t.Error("a k8s service-link var crossed — the *_SERVICE_*/*_PORT/KUBERNETES_* family must be denied")
 	}
-	// TS-04-04: arbitrary non-allowlisted vars are excluded (excluding-everything-else is the rule).
-	if keys["PATH"] || keys["FOO"] {
-		t.Error("a non-allowlisted var crossed the boundary — the allowlist must exclude everything else")
+	if keys["LD_PRELOAD"] || keys["PYTHONPATH"] {
+		t.Error("a toolchain-poisoner var crossed — LD_*/PYTHON* must be denied")
 	}
 }
 
-// TS-04-05: the LC_* prefix rule holds without TERM present.
-func TestForwardEnvLCPrefixNoTerm(t *testing.T) {
+// TS-01-03: LC_* and a secret both cross without TERM present; output sorted.
+func TestForwardEnvLCPrefixAndSecretCross(t *testing.T) {
 	got := forwardEnv(map[string]string{
 		"LC_TIME":     "C",
 		"LC_MESSAGES": "C",
 		"GH_TOKEN":    "ghp_x",
 	})
 	sort.Strings(got)
-	want := []string{"LC_MESSAGES=C", "LC_TIME=C"}
+	want := []string{"GH_TOKEN=ghp_x", "LC_MESSAGES=C", "LC_TIME=C"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("forwardEnv = %v, want %v (LC_* prefix, no TERM)", got, want)
+		t.Fatalf("forwardEnv = %v, want %v (LC_* + secret cross, no TERM)", got, want)
 	}
 }
 
-// The resolved plan carries the curated allowlist (the security boundary reaches the seam intact).
-func TestPlanEnvIsCurated(t *testing.T) {
+// TS-01-05: envDenied matches the k8s service-link family + the exact bookkeeping/poisoner names,
+// and never HOME/GH_TOKEN/an arbitrary var.
+func TestEnvDenied(t *testing.T) {
+	for _, k := range []string{
+		"PATH", "PWD", "OLDPWD", "SHLVL", "_", "HOSTNAME", // bookkeeping
+		"LD_PRELOAD", "PYTHONPATH", "NODE_OPTIONS", "SSL_CERT_FILE", // poisoners
+		"KUBERNETES_SERVICE_HOST", "KUBERNETES_PORT_443_TCP", // KUBERNETES_ prefix
+		"FOO_SERVICE_HOST", "APP_SERVICE_PORT", "REDIS_PORT_6379_TCP", // _SERVICE_/_PORT substrings
+	} {
+		if !envDenied(k) {
+			t.Errorf("envDenied(%q) = false, want true", k)
+		}
+	}
+	for _, k := range []string{"HOME", "GH_TOKEN", "FOO", "TERM", "LANG", "LC_ALL", "SUPPORT", "TRANSPORT"} {
+		if envDenied(k) {
+			t.Errorf("envDenied(%q) = true, want false (must cross)", k)
+		}
+	}
+}
+
+// TS-02-01: the resolved plan mirrors HOME + secrets + terminal vars; a denied bookkeeping var stays off.
+func TestPlanEnvMirrored(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
-	d.Env = map[string]string{"TERM": "xterm", "GH_TOKEN": "ghp_x"}
+	d.Env = map[string]string{"TERM": "xterm", "HOME": "/home/coder", "GH_TOKEN": "ghp_x", "PATH": "/bin"}
 	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
-	for _, kv := range rec.plan.EnvVars {
-		if strings.HasPrefix(kv, "GH_TOKEN=") {
-			t.Fatalf("plan.EnvVars leaked a secret: %q", kv)
+	keys := keySet(rec.plan.EnvVars)
+	for _, k := range []string{"TERM", "HOME", "GH_TOKEN"} {
+		if !keys[k] {
+			t.Errorf("plan.EnvVars missing %s: %v", k, rec.plan.EnvVars)
 		}
 	}
-	if len(rec.plan.EnvVars) != 1 || rec.plan.EnvVars[0] != "TERM=xterm" {
-		t.Errorf("plan.EnvVars = %v, want exactly [TERM=xterm]", rec.plan.EnvVars)
+	if keys["PATH"] {
+		t.Errorf("plan.EnvVars leaked a denied bookkeeping var (PATH): %v", rec.plan.EnvVars)
 	}
 }
 
-// The curated env is exported INTO the bash -lc body (the exec subresource cannot set env vars),
-// and a secret never appears in the body either (a second falsifiable check on the boundary).
-func TestBodyExportsCuratedEnvOnly(t *testing.T) {
+// TS-02-02: the mirrored env is exported INTO the bash -lc body (the exec subresource cannot set env
+// vars) — including HOME and the secrets now (the inverse of the old "secrets must never appear"),
+// while a denied bookkeeping var (PATH) is NOT exported.
+func TestBodyExportsMirroredEnv(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 	d.Pwd = "/work/proj"
 	d.Env = map[string]string{
 		"TERM":                    "xterm",
 		"LANG":                    "en_US.UTF-8",
+		"HOME":                    "/home/coder",
 		"GH_TOKEN":                "ghp_secret",
 		"KUBECODER_CONTROL_TOKEN": "ctrl_secret",
+		"PATH":                    "/bin",
 	}
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
 	body := bodyOf(t, rec.plan)
 	if !strings.HasPrefix(body, "export ") {
-		t.Errorf("body = %q, want a leading curated export clause", body)
+		t.Errorf("body = %q, want a leading export clause", body)
 	}
-	// the curated vars are exported (single-quoted), the cwd cd + command follow.
-	if !strings.Contains(body, "TERM='xterm'") || !strings.Contains(body, "LANG='en_US.UTF-8'") {
-		t.Errorf("body = %q, want the curated TERM/LANG exported", body)
+	// HOME + terminal/locale + the secrets are all exported (single-quoted).
+	for _, want := range []string{"TERM='xterm'", "LANG='en_US.UTF-8'", "HOME='/home/coder'", "GH_TOKEN='ghp_secret'", "KUBECODER_CONTROL_TOKEN='ctrl_secret'"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body = %q, want it to export %q", body, want)
+		}
 	}
 	if !strings.Contains(body, "cd '/work/proj' && idf.py build") {
 		t.Errorf("body = %q, want the cwd + command after the exports", body)
 	}
-	// secrets must NEVER reach the remote body.
-	if strings.Contains(body, "ghp_secret") || strings.Contains(body, "ctrl_secret") || strings.Contains(body, "GH_TOKEN") {
-		t.Errorf("body = %q leaked a secret into the remote command", body)
+	// a denied bookkeeping var is NOT exported (so the tool image's own PATH wins).
+	if strings.Contains(body, "PATH=") {
+		t.Errorf("body = %q exported the denied PATH", body)
 	}
 }
 
@@ -420,10 +502,9 @@ func TestExportPrefixEscapesValues(t *testing.T) {
 	}
 }
 
-// A malicious env KEY (a non-POSIX name carrying shell metacharacters) is DROPPED by the
-// allowlist, so it can never be written raw into an `export KEY=…` statement and inject a command.
-// The malicious key shares the LC_ prefix to prove the prefix rule alone is insufficient — POSIX
-// name validation is the guard (security/R5/D031).
+// A malicious env KEY (a non-POSIX name carrying shell metacharacters) is DROPPED by the POSIX-name
+// guard, so it can never be written raw into an `export KEY=…` statement and inject a command. POSIX
+// name validation runs BEFORE the denylist and is the injection guard (security/R5/D031).
 func TestForwardEnvDropsMalformedKey(t *testing.T) {
 	got := forwardEnv(map[string]string{
 		"LC_ALL":           "C", // legitimate — kept
@@ -438,7 +519,7 @@ func TestForwardEnvDropsMalformedKey(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("forwardEnv = %v, want EXACTLY %v (every malformed key dropped)", got, want)
 	}
-	// Falsifiable: assembling the export prefix from the curated set yields a body with no injected
+	// Falsifiable: assembling the export prefix from the kept set yields a body with no injected
 	// command word — `echo PWNED` must not appear as bare shell anywhere.
 	body := exportPrefix(got)
 	if strings.Contains(body, "PWNED") || strings.Contains(body, "$(id)") || strings.Contains(body, "echo pwn") {
@@ -473,7 +554,7 @@ func TestBodyNotInjectableViaEnv(t *testing.T) {
 	if !strings.Contains(body, "LC_CTYPE='$(touch /tmp/pwn)`'") {
 		t.Errorf("body = %q, want the metacharacter value single-quote-escaped under LC_CTYPE", body)
 	}
-	// Only the curated, POSIX-valid keys are exported.
+	// Only the kept, POSIX-valid keys are exported.
 	if !strings.Contains(body, "TERM='xterm'") {
 		t.Errorf("body = %q, want TERM exported", body)
 	}
@@ -701,6 +782,470 @@ func TestWatchTerminatingSignalDonePathSkipsCleanup(t *testing.T) {
 	}
 	if exitCalls != 0 {
 		t.Errorf("exit called %d times on the done-first path, want 0", exitCalls)
+	}
+}
+
+// --- TS-03: activation-map read + parse (Activation seam, parseActivation, resolveWrapper) ---
+
+func TestParseActivation(t *testing.T) {
+	// present
+	m, err := parseActivation([]byte(`{"esp-idf":["/opt/esp/entrypoint.sh","--x"]}`))
+	if err != nil {
+		t.Fatalf("parseActivation(present) err = %v", err)
+	}
+	if !reflect.DeepEqual(m["esp-idf"], []string{"/opt/esp/entrypoint.sh", "--x"}) {
+		t.Errorf("parseActivation = %v, want the esp-idf argv", m)
+	}
+	// empty object → empty map, no error
+	if m, err := parseActivation([]byte(`{}`)); err != nil || len(m) != 0 {
+		t.Errorf("parseActivation({}) = (%v, %v), want (empty, nil)", m, err)
+	}
+	// malformed JSON → error
+	if _, err := parseActivation([]byte(`{bad`)); err == nil {
+		t.Error("parseActivation(malformed) err = nil, want a parse error")
+	}
+	// empty / 0-byte input → error (Minor-5: the controller always writes at least `{}`).
+	if _, err := parseActivation([]byte(``)); err == nil {
+		t.Error("parseActivation(empty) err = nil, want a parse error (0-byte file is a controller bug)")
+	}
+}
+
+func TestResolveWrapper(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+
+	// TS-03-01: present key → its argv.
+	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	if w, err := resolveWrapper(d, "esp-idf"); err != nil || !reflect.DeepEqual(w, []string{"/opt/esp/entrypoint.sh"}) {
+		t.Errorf("resolveWrapper(present) = (%v, %v), want the argv", w, err)
+	}
+	// TS-03-02: missing key → nil.
+	if w, err := resolveWrapper(d, "other"); err != nil || w != nil {
+		t.Errorf("resolveWrapper(missing key) = (%v, %v), want (nil, nil)", w, err)
+	}
+	// TS-03-02: empty map → nil.
+	d.Activation = activation(map[string][]string{})
+	if w, err := resolveWrapper(d, "esp-idf"); err != nil || w != nil {
+		t.Errorf("resolveWrapper({}) = (%v, %v), want (nil, nil)", w, err)
+	}
+	// TS-03-03: absent/unreadable (ok=false) → nil, proceed (A4).
+	d.Activation = absentActivation
+	if w, err := resolveWrapper(d, "esp-idf"); err != nil || w != nil {
+		t.Errorf("resolveWrapper(absent) = (%v, %v), want (nil, nil)", w, err)
+	}
+	// malformed → error.
+	d.Activation = func() ([]byte, bool) { return []byte(`{bad`), true }
+	if _, err := resolveWrapper(d, "esp-idf"); err == nil {
+		t.Error("resolveWrapper(malformed) err = nil, want a parse error")
+	}
+}
+
+// TS-03-04: a malformed activation file is a setup error (255) surfaced BEFORE any exec.
+func TestRunMalformedActivationIsSetupError(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Activation = func() ([]byte, bool) { return []byte(`{bad`), true }
+	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
+		t.Fatalf("Run = %d, want %d", code, exitSetup)
+	}
+	if rec.called {
+		t.Error("exec seam was called despite a malformed activation file")
+	}
+	if !strings.Contains(errb.String(), "tool-activation") {
+		t.Errorf("stderr = %q, want a malformed-activation message", errb.String())
+	}
+}
+
+// Minor-5: a present-but-empty (0-byte) activation file is the loud-255 case, not the A4 proceed path.
+func TestRunEmptyActivationFileIsSetupError(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Activation = func() ([]byte, bool) { return []byte(``), true }
+	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
+		t.Fatalf("Run = %d, want %d for an empty activation file", code, exitSetup)
+	}
+	if rec.called {
+		t.Error("exec seam was called despite an empty (malformed) activation file")
+	}
+	if !strings.Contains(errb.String(), "tool-activation") {
+		t.Errorf("stderr = %q, want a malformed-activation message", errb.String())
+	}
+}
+
+// --- TS-04: activation-wrapper prepend (assembleBody / wrapperPrefix) ---
+
+// TS-04-01: the wrapper is prepended AFTER the exports and the cd, before the command.
+func TestBodyWrapperCommandForm(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Pwd = "/work/proj"
+	d.Env = map[string]string{"TERM": "xterm"}
+	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	body := bodyOf(t, rec.plan)
+	want := "export TERM='xterm'; cd '/work/proj' && '/opt/esp/entrypoint.sh' idf.py build"
+	if body != want {
+		t.Errorf("body = %q\nwant %q", body, want)
+	}
+}
+
+// TS-04-02: each wrapper argv element is shellSingleQuote'd THEN space-joined THEN prepended (A5),
+// so an element with a space and a single quote keeps its argv boundary.
+func TestBodyWrapperPerElementQuoting(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Pwd = "/work/proj"
+	d.Activation = activation(map[string][]string{"esp-idf": {"my wrapper", "--flag", "a'b"}})
+	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	body := bodyOf(t, rec.plan)
+	want := "cd '/work/proj' && 'my wrapper' '--flag' 'a'\\''b' idf.py build"
+	if body != want {
+		t.Errorf("body = %q\nwant %q", body, want)
+	}
+}
+
+// TS-04-03: the -s form wraps the script through the wrapper via `bash -s` fed a quoted heredoc;
+// stdin stays unattached and the script is passed verbatim.
+func TestBodyWrapperScriptForm(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Pwd = "/work/proj"
+	d.Stdin = strings.NewReader("echo hi\nidf.py build\n")
+	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	if code := Run(d, []string{"esp-idf", "-s"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	body := bodyOf(t, rec.plan)
+	want := "cd '/work/proj' && '/opt/esp/entrypoint.sh' bash -s <<'" + heredocSentinel + "'\necho hi\nidf.py build\n\n" + heredocSentinel
+	if body != want {
+		t.Errorf("body = %q\nwant %q", body, want)
+	}
+	if rec.plan.Stdin {
+		t.Error("plan.Stdin = true, want false for the -s wrapper form (stdin already read)")
+	}
+	if rec.stdin != nil {
+		t.Errorf("seam stdin = %v, want nil for the -s wrapper form", rec.stdin)
+	}
+}
+
+// TS-04-04: with NO wrapper declared the body is byte-identical to today (both forms).
+func TestBodyNoWrapperUnchanged(t *testing.T) {
+	// command form
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Pwd = "/work/proj"
+	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
+		t.Fatalf("command Run = %d, want 0", code)
+	}
+	if body := bodyOf(t, rec.plan); body != "cd '/work/proj' && idf.py build" {
+		t.Errorf("command body = %q, want the unchanged no-wrapper body", body)
+	}
+
+	// -s script form
+	rec2 := &recordedExec{}
+	d2, _, _ := baseDeps(rec2)
+	d2.Pwd = "/work/proj"
+	d2.Stdin = strings.NewReader("echo hi\n")
+	if code := Run(d2, []string{"esp-idf", "-s"}); code != 0 {
+		t.Fatalf("-s Run = %d, want 0", code)
+	}
+	if body := bodyOf(t, rec2.plan); body != "cd '/work/proj'\necho hi\n" {
+		t.Errorf("-s body = %q, want the unchanged no-wrapper -s body", body)
+	}
+}
+
+// --- TS-05: preflight pure layer (probeBody / parseProbe / interpretPreflight) ---
+
+// TS-05-01: probeBody starts with the export prefix, checks passwd + HOME, and only includes the
+// `command -v` wrapper check when a wrapper argv0 is given (quoted).
+func TestProbeBody(t *testing.T) {
+	withWrapper := probeBody("export TERM='xterm'; ", "/opt/esp/entrypoint.sh")
+	if !strings.HasPrefix(withWrapper, "export TERM='xterm'; ") {
+		t.Errorf("probeBody = %q, want it to start with the export prefix", withWrapper)
+	}
+	for _, want := range []string{"getent passwd", "CEXEC_PF passwd", "CEXEC_PF home", "command -v -- '/opt/esp/entrypoint.sh'", "CEXEC_PF wrapper"} {
+		if !strings.Contains(withWrapper, want) {
+			t.Errorf("probeBody = %q, want it to contain %q", withWrapper, want)
+		}
+	}
+	noWrapper := probeBody("", "")
+	if strings.Contains(noWrapper, "command -v") || strings.Contains(noWrapper, "CEXEC_PF wrapper") {
+		t.Errorf("probeBody(no wrapper) = %q, want the wrapper check omitted", noWrapper)
+	}
+	if !strings.Contains(noWrapper, "CEXEC_PF passwd") || !strings.Contains(noWrapper, "CEXEC_PF home") {
+		t.Errorf("probeBody(no wrapper) = %q, want the passwd + home checks", noWrapper)
+	}
+}
+
+// TS-05-02: parseProbe reads only CEXEC_PF sentinel lines; absent lines leave Checked=false.
+func TestParseProbe(t *testing.T) {
+	res := parseProbe("noise line\nCEXEC_PF passwd ok\nCEXEC_PF home bad\ngarbage CEXEC_PF nope\nCEXEC_PF wrapper missing\n")
+	if !res.passwdChecked || !res.passwdOK {
+		t.Errorf("passwd = (checked %v, ok %v), want (true, true)", res.passwdChecked, res.passwdOK)
+	}
+	if !res.homeChecked || res.homeOK {
+		t.Errorf("home = (checked %v, ok %v), want (true, false)", res.homeChecked, res.homeOK)
+	}
+	if !res.wrapperChecked || res.wrapperOK {
+		t.Errorf("wrapper = (checked %v, ok %v), want (true, false)", res.wrapperChecked, res.wrapperOK)
+	}
+
+	// absent lines → Checked=false (no verdict).
+	res2 := parseProbe("CEXEC_PF passwd ok\n")
+	if res2.homeChecked || res2.wrapperChecked {
+		t.Errorf("res2 = %+v, want home/wrapper unchecked when their lines are absent", res2)
+	}
+}
+
+// TS-05-03..07: interpretPreflight warn/hard-error policy.
+func TestInterpretPreflight(t *testing.T) {
+	wrapper := []string{"/opt/esp/entrypoint.sh"}
+
+	// TS-05-03: no passwd → warn, no hard error.
+	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: false}, nil, "esp-idf"); len(w) != 1 || h != "" {
+		t.Errorf("passwd-missing = (%v, %q), want one warning + no hard error", w, h)
+	} else if !strings.Contains(w[0], "I have no name!") || !strings.Contains(w[0], "esp-idf") {
+		t.Errorf("passwd warning = %q, want the 'I have no name!' + container guidance", w[0])
+	}
+
+	// TS-05-04: HOME bad → warn, no hard error.
+	if w, h := interpretPreflight(preflightResult{homeChecked: true, homeOK: false}, nil, "esp-idf"); len(w) != 1 || h != "" {
+		t.Errorf("home-bad = (%v, %q), want one warning + no hard error", w, h)
+	} else if !strings.Contains(w[0], "HOME") {
+		t.Errorf("home warning = %q, want a HOME message", w[0])
+	}
+
+	// TS-05-05: wrapper missing AND declared → hard error naming wrapper + tool, no warnings.
+	if w, h := interpretPreflight(preflightResult{wrapperChecked: true, wrapperOK: false}, wrapper, "esp-idf"); len(w) != 0 || h == "" {
+		t.Errorf("wrapper-missing declared = (%v, %q), want no warnings + a hard error", w, h)
+	} else if !strings.Contains(h, "/opt/esp/entrypoint.sh") || !strings.Contains(h, "esp-idf") {
+		t.Errorf("hard error = %q, want it to name the wrapper + the tool", h)
+	}
+
+	// TS-05-06: wrapper missing but NONE declared → no hard error.
+	if _, h := interpretPreflight(preflightResult{wrapperChecked: true, wrapperOK: false}, nil, "esp-idf"); h != "" {
+		t.Errorf("wrapper-missing undeclared hard error = %q, want none", h)
+	}
+
+	// TS-05-07: all ok → nothing.
+	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: true, homeChecked: true, homeOK: true, wrapperChecked: true, wrapperOK: true}, wrapper, "esp-idf"); len(w) != 0 || h != "" {
+		t.Errorf("all-ok = (%v, %q), want nothing", w, h)
+	}
+}
+
+// --- TS-06: preflight via Run (Probe seam integration) ---
+
+// TS-06-01: a no-passwd probe warns on stderr but the command still runs (exit unchanged).
+func TestPreflightNoPasswdWarns(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "CEXEC_PF passwd missing\nCEXEC_PF home ok\n", nil
+	}
+	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (warn is non-fatal)", code)
+	}
+	if !rec.called {
+		t.Error("exec seam was NOT called after a non-fatal preflight warning")
+	}
+	if !strings.Contains(errb.String(), "I have no name!") {
+		t.Errorf("stderr = %q, want the no-passwd warning", errb.String())
+	}
+}
+
+// TS-06-02: a HOME-not-writable probe warns but the command still runs.
+func TestPreflightHomeWarns(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "CEXEC_PF passwd ok\nCEXEC_PF home bad\n", nil
+	}
+	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	if !rec.called {
+		t.Error("exec seam was NOT called after a non-fatal HOME warning")
+	}
+	if !strings.Contains(errb.String(), "HOME") {
+		t.Errorf("stderr = %q, want the HOME warning", errb.String())
+	}
+}
+
+// TS-06-03: a declared wrapper the probe can't resolve is a hard error — exit 255, no real exec,
+// stderr names the wrapper + the tool.
+func TestPreflightWrapperHardError(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	d.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper missing\n", nil
+	}
+	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != exitSetup {
+		t.Fatalf("Run = %d, want %d (declared-wrapper hard error)", code, exitSetup)
+	}
+	if rec.called {
+		t.Error("exec seam was called despite a declared-wrapper hard error")
+	}
+	if !strings.Contains(errb.String(), "/opt/esp/entrypoint.sh") || !strings.Contains(errb.String(), "esp-idf") {
+		t.Errorf("stderr = %q, want it to name the wrapper + the tool", errb.String())
+	}
+}
+
+// TS-06-04: a healthy probe produces no preflight warnings and the command runs.
+func TestPreflightHealthyIsSilent(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	if !rec.called {
+		t.Error("exec seam was NOT called on the healthy path")
+	}
+	if errb.Len() != 0 {
+		t.Errorf("stderr = %q, want no preflight diagnostics on the healthy path", errb.String())
+	}
+}
+
+// TS-06-05: a "wrapper missing" verdict with NO declared wrapper is not a hard error.
+func TestPreflightWrapperMissingButNoneDeclared(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	// no Activation → no wrapper declared
+	d.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper missing\n", nil
+	}
+	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (no wrapper declared → not a hard error)", code)
+	}
+	if !rec.called {
+		t.Error("exec seam was NOT called when no wrapper was declared")
+	}
+}
+
+// TS-06-06: a probe transport failure is advisory — warn + proceed to the real exec.
+func TestPreflightProbeErrorIsAdvisory(t *testing.T) {
+	// no wrapper declared → generic advisory message
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "", fmt.Errorf("dial tcp: connection refused")
+	}
+	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (probe failure is advisory)", code)
+	}
+	if !rec.called {
+		t.Error("exec seam was NOT called after an advisory probe failure")
+	}
+	if !strings.Contains(errb.String(), "preflight probe could not run") {
+		t.Errorf("stderr = %q, want the advisory probe-failure warning", errb.String())
+	}
+
+	// Minor-4: a declared wrapper + probe failure → the warning states the wrapper was NOT verified.
+	rec2 := &recordedExec{}
+	d2, _, errb2 := baseDeps(rec2)
+	d2.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	d2.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "", fmt.Errorf("dial tcp: connection refused")
+	}
+	if code := Run(d2, []string{"esp-idf", "idf.py", "build"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (probe failure is advisory even with a declared wrapper)", code)
+	}
+	if !rec2.called {
+		t.Error("exec seam was NOT called after an advisory probe failure with a declared wrapper")
+	}
+	if !strings.Contains(errb2.String(), "NOT verified") || !strings.Contains(errb2.String(), "/opt/esp/entrypoint.sh") {
+		t.Errorf("stderr = %q, want the wrapper-NOT-verified advisory", errb2.String())
+	}
+}
+
+// TS-06-07: the probe runs `bash -lc <body>` where the body carries the SAME export prefix as the
+// real run (A3) and the `command -v` check for the declared argv0, at the discovered target.
+func TestPreflightProbeRequestShape(t *testing.T) {
+	rp := &recordedProbe{out: "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper ok\n"}
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Probe = rp.run
+	d.Env = map[string]string{"TERM": "xterm"}
+	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	if !rp.called {
+		t.Fatal("probe seam was not called")
+	}
+	if rp.req.Namespace != "kubecoder-prd" || rp.req.Pod != "kc-pod" || rp.req.Container != "esp-idf" {
+		t.Errorf("probe target = (ns %q, pod %q, container %q), want the discovered target", rp.req.Namespace, rp.req.Pod, rp.req.Container)
+	}
+	if len(rp.req.Command) != 3 || rp.req.Command[0] != "bash" || rp.req.Command[1] != "-lc" {
+		t.Fatalf("probe Command = %v, want [bash -lc <body>]", rp.req.Command)
+	}
+	probe := rp.req.Command[2]
+	// same export prefix as the real run (A3) …
+	if !strings.HasPrefix(probe, exportPrefix(rec.plan.EnvVars)) || !strings.Contains(probe, "TERM='xterm'") {
+		t.Errorf("probe body = %q, want it to start with the same export prefix as the real run", probe)
+	}
+	// … and the command -v check for the declared argv0.
+	if !strings.Contains(probe, "command -v -- '/opt/esp/entrypoint.sh'") {
+		t.Errorf("probe body = %q, want the command -v check for the declared wrapper", probe)
+	}
+}
+
+// TestPreflightHardErrorStopsBeforeExec guards the two invariants that ARE observable on the
+// preflight hard-error (stop) path: (1) A2 — the real exec is NEVER called (a broken declared
+// wrapper prevents the command), Run returns exitSetup; and (2) no probe-goroutine leak — the ctx
+// the probe seam received is torn down (Done) after Run returns. On this path d.Exec is never
+// called, so nothing consumes Run's parent ctx; the probe ctx is a WithTimeout child that preflight
+// cancels on return, so "Run's parent defer fired" is not independently observable through any seam
+// here (removing it would not change observable state) — this test therefore does not claim to
+// guard that ordering, only the stop-before-exec + probe-ctx-teardown invariants.
+func TestPreflightHardErrorStopsBeforeExec(t *testing.T) {
+	rp := &recordedProbe{out: "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper missing\n"}
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Probe = rp.run
+	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != exitSetup {
+		t.Fatalf("Run = %d, want %d", code, exitSetup)
+	}
+	if rec.called {
+		t.Error("real exec was called on the hard-error path (A2: a broken declared wrapper must prevent the command)")
+	}
+	if rp.ctxAtCall == nil {
+		t.Fatal("probe seam was not called")
+	}
+	select {
+	case <-rp.ctxAtCall.Done():
+		// good: the probe ctx is torn down after Run returned — no probe-goroutine leak.
+	default:
+		t.Error("probe ctx was NOT cancelled after a preflight hard-error return (probe-ctx leak)")
+	}
+}
+
+// Minor-3: the probe is bounded by preflightTimeout; a wedged probe that only returns on ctx.Done()
+// hits the timeout and takes the advisory path (warn + proceed) without a real wall-clock wait.
+func TestPreflightTimeoutIsAdvisory(t *testing.T) {
+	prev := preflightTimeout
+	preflightTimeout = 5 * time.Millisecond
+	defer func() { preflightTimeout = prev }()
+
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Probe = func(ctx context.Context, _ ProbeRequest) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	if code := Run(d, []string{"esp-idf", "ls"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (timeout → advisory)", code)
+	}
+	if !rec.called {
+		t.Error("exec seam was NOT called after an advisory probe timeout")
+	}
+	if !strings.Contains(errb.String(), "preflight probe could not run") {
+		t.Errorf("stderr = %q, want the advisory timeout warning", errb.String())
 	}
 }
 
