@@ -45,6 +45,12 @@ from .podcomposer import CONTROL_PORT, TOOL_SIDECARS_ANNOTATION, ComposedEnv
 CONTROL_PORT_NAME = "control"
 CONTROL_TOKEN_ENV_VAR = "KUBECODER_CONTROL_TOKEN"
 GH_TOKEN_ENV_VAR = "GH_TOKEN"
+# The controller injects an authoritative parity ``HOME`` onto every tool sidecar (D117); it is
+# ALWAYS the same constant (a user-set tool HOME never wins), so it carries no restart signal.
+# Excluding it from ``_tool_content``'s tool-env tuple keeps a tool differing ONLY by the parity
+# HOME from tripping a spurious ``tools`` delta on the next sync of an otherwise-unchanged env,
+# while author-supplied ``tool.env`` (and any other env) still fingerprints (A1).
+HOME_ENV_VAR = "HOME"
 # The fixed infra init container PodComposer always appends; not a catalog service. (The worker is
 # now a read-only ImageVolume, not a staging init container — D121; a legacy pre-slice pod still
 # carrying that retired staging init therefore leaks it into ``services`` on its first sync, a
@@ -287,6 +293,7 @@ def _tool_content(container: Any) -> _ToolContent:
         sorted(
             (_get(e, "name"), _get(e, "value"))
             for e in (_get(container, "env") or [])
+            if _get(e, "name") != HOME_ENV_VAR  # A1: parity HOME is fingerprint-neutral (D117)
         )
     )
     return (

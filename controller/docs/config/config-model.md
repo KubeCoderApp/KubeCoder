@@ -50,6 +50,24 @@ Three things distinguish it:
   toolchain omits its `command` or its `resources.limits.memory`. The composer injects no `cat`/`tty`
   default onto a toolchain sidecar.
 
+`ToolchainConfig` also carries two optional fields that **parallel the committed `ManifestTool`**
+(D117), so a curated toolchain gains the same tool-container parity knobs an inline tool has (see
+[pod-composition.md](../kubernetes/pod-composition.md)):
+
+- **`activationWrapper`** (`list[str] | None`, snake `activation_wrapper`) — an `argv` exec-prefix the
+  worker's `cexec` prepends to a remote command in this sidecar; `argv[0]` is an executable path in the
+  toolchain image. Default absent.
+- **`shmSize`** (`str | None`, snake `shm_size`) — the `emptyDir` `sizeLimit` for the sidecar's oversized
+  `/dev/shm`. Default absent.
+
+Both are validated at startup, **mirroring `ManifestTool` exactly** (the shm-quantity regex is
+duplicated controller-side rather than imported from the private contracts name): a present `shmSize`
+must be a positive Kubernetes quantity — a number optionally suffixed `Ki/Mi/Gi/Ti` or `k/M/G/T`, so
+`1.5Gi` is accepted but `0`/`0.0`/`512MB`/`512 Mi`/malformed are rejected — and a present
+`activationWrapper` must be a non-empty `argv` whose `argv[0]` is not blank. A violation is a
+`ValidationError` → `load_config` `ConfigError` → startup refusal, the same fail-loud posture as the
+memory-limit guard.
+
 ## Operational settings
 
 `Settings` is read from the pod **environment** (not the file): the surface-① API token, the

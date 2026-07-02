@@ -56,6 +56,7 @@ The env home is split into **three storage tiers** mounted over a single shared 
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -101,6 +102,26 @@ GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
 # _overlay_volume / HOME_OVERLAY_DIRS.
 RUN_KUBECODER_VOLUME_NAME = "run-kubecoder"
 RUN_KUBECODER_MOUNT_PATH = "/run/kubecoder"
+
+# Shared per-pod runtime scratch mounted into the dev container AND every tool sidecar (D117), so a
+# unix socket / runtime path (VS Code IPC, a /tmp build artefact, an X/wayland socket) made in one
+# is reachable from the other — a tool sidecar shares the dev container's /tmp + /run/user/<uid>
+# namespace, differing only by which binaries the image ships. Plain emptyDirs (A5): every container
+# runs as uid ``storage.home_uid`` under ``fsGroup``, so no mode/chmod is needed, and no TMPDIR/
+# XDG_RUNTIME_DIR env var is set (mounts only). Service sidecars + init containers get neither. The
+# fixed names are disjoint from every other pod volume (worker/env-config/work/state/run-kubecoder/
+# home/home-*/svc-*/kubeconfig/shm-*).
+SHARED_TMP_VOLUME = "shared-tmp"
+RUN_USER_VOLUME = "run-user"
+
+# The env-config ConfigMap's SECOND data key (D117): the per-tool activation-wrapper map the
+# worker's ``cexec`` reads (a flat ``{container-name: argv}`` object; ``{}`` when none). It is a
+# sibling raw-JSON file, NOT a ``WorkerEnvConfig`` field, so it stays off the Go-codegen closure +
+# the CI contracts drift gate. Mounted at ``TOOL_ACTIVATION_MOUNT_PATH`` (the same ``env-config``
+# volume already at ``/etc/kubecoder``) and pointed at by the dev-container
+# ``KUBECODER_TOOL_ACTIVATION_JSON`` env var, paralleling ``KUBECODER_ENV_JSON``.
+TOOL_ACTIVATION_CONFIG_KEY = "tool-activation.json"
+TOOL_ACTIVATION_MOUNT_PATH = f"/etc/kubecoder/{TOOL_ACTIVATION_CONFIG_KEY}"
 
 # Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116):
 # ``.npm-global`` moved to the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS), so no
@@ -384,11 +405,30 @@ class PodComposer:
         env_json = self._worker_env(env_id, repo, manifest, profile).model_dump_json(
             by_alias=True
         )
+        # The activation-wrapper map rides alongside env.json as a sibling raw-JSON data key
+        # (D117/A2), NOT a WorkerEnvConfig field, so it stays off the Go-codegen closure. Always
+        # present ({} when nothing declares a wrapper).
         return {
             "apiVersion": "v1",
             "kind": "ConfigMap",
             "metadata": self._meta(naming.env_config_map_name(env_id), env_id),
-            "data": {"env.json": env_json},
+            "data": {
+                "env.json": env_json,
+                TOOL_ACTIVATION_CONFIG_KEY: json.dumps(self._tool_activation_map(manifest)),
+            },
+        }
+
+    def _tool_activation_map(self, manifest: Manifest) -> dict[str, list[str]]:
+        """The per-tool activation-wrapper map (D117/A2): one entry per inline tool / selected
+        toolchain that DECLARES an ``activation_wrapper``, keyed by the k8s container name the
+        worker's ``cexec`` targets — an inline ``ManifestTool`` by ``.name``, a toolchain selector
+        by ``.use`` (the same effective-name convention ``_normalized_tools`` / the tool-sidecars
+        annotation use). A no-wrapper tool contributes NO entry (not an empty-list entry). Always a
+        dict (``{}`` when nothing declares one)."""
+        return {
+            name: wrapper
+            for name, wrapper, _shm in _tool_parity_entries(manifest, self._config)
+            if wrapper is not None
         }
 
     # --- per-env control-token Secret --------------------------------------------------
@@ -515,9 +555,11 @@ class PodComposer:
         ]
         for entry in manifest.tools:
             if isinstance(entry, ToolchainSelector):
-                init_containers.append(self._toolchain_sidecar(entry.use, selected[entry.use]))
+                init_containers.append(
+                    self._toolchain_sidecar(manifest, entry.use, selected[entry.use])
+                )
             else:
-                init_containers.append(self._tool_sidecar(entry))
+                init_containers.append(self._tool_sidecar(manifest, entry))
         init_containers.append(self._home_seed_init(profile))
         meta = self._meta(naming.pod_name(env_id), env_id)
         if manifest.tools:
@@ -535,6 +577,11 @@ class PodComposer:
             "metadata": meta,
             "spec": {
                 "restartPolicy": "Always",
+                # Share the pod's PID namespace across all containers (D117): retires the
+                # tool-sidecar process isolation so a ``cexec`` session in a tool sidecar sees +
+                # signals the dev container's processes (and vice-versa), like a single-machine dev
+                # box. Pod-wide.
+                "shareProcessNamespace": True,
                 # Stop the kubelet from injecting Docker-link-style env vars
                 # (``<SVCNAME>_SERVICE_HOST`` / ``_PORT`` …) for in-namespace Services: nothing in
                 # KubeCoder reads them (the parts talk over REST via DNS), and they collide
@@ -613,6 +660,11 @@ class PodComposer:
             {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
             {"name": "KUBECODER_ENVIRONMENT_ID", "value": env_id},
             {"name": "KUBECODER_ENV_JSON", "value": "/etc/kubecoder/env.json"},
+            # The per-tool activation-wrapper map (D117/A2), delivered as the sibling
+            # tool-activation.json key on the SAME env-config ConfigMap; a plain path pointer
+            # paralleling KUBECODER_ENV_JSON (not a WorkerEnvConfig field). The worker's cexec reads
+            # it to prepend a tool's activation wrapper to a remote command.
+            {"name": "KUBECODER_TOOL_ACTIVATION_JSON", "value": TOOL_ACTIVATION_MOUNT_PATH},
             {"name": "KUBECODER_CONTROL_PORT", "value": str(CONTROL_PORT)},
             {"name": "KUBECODER_WORK_ROOT", "value": "/work"},
             # The tunnel's per-pod working copy; it seeds from / writes back to the shared
@@ -646,8 +698,13 @@ class PodComposer:
         return env
 
     def _dev_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
-        home = self._config.storage.home_path
-        mounts = [
+        # The dev-container-EXCLUSIVE base mounts (worker ImageVolume, env-config, work, the
+        # worker-private state dir, the /run/kubecoder emptyDir), then the shared home stack every
+        # tool sidecar ALSO mounts (via _home_stack_mounts — the D117 parity seam), then the shared
+        # /tmp + /run/user runtime mounts. The home stack reproduces the exact tail this list used
+        # to inline, so the dev container's mounts stay functionally equivalent except the two
+        # appended shared-runtime mounts (CT-01: append-only, nothing reordered).
+        base = [
             # The worker ship image, mounted read-only at /opt/kubecoder (D121). Explicit
             # ``readOnly`` — the worker tree is never written at runtime.
             {"name": WORKER_VOLUME_NAME, "mountPath": WORKER_MOUNT_ROOT, "readOnly": True},
@@ -661,8 +718,19 @@ class PodComposer:
             # /run/kubecoder/env-name (the dev container is non-root and /run is root-owned).
             # Dev-container-only, writable, no subPath — like ``state``. The volume is in _volumes.
             {"name": RUN_KUBECODER_VOLUME_NAME, "mountPath": RUN_KUBECODER_MOUNT_PATH},
-            {"name": "home", "mountPath": home},
         ]
+        return base + self._home_stack_mounts(manifest) + self._shared_runtime_mounts()
+
+    def _home_stack_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
+        """The shared home base + its overlay stack, in the exact order the dev container mounts it,
+        so BOTH the dev container and every tool/toolchain sidecar consume ONE definition (D117
+        parity): the ``home`` base, the per-pod overlays (the ``.local`` ImageVolume + the
+        ``.vscode-cli-data`` emptyDir), the per-env persistent overlays
+        (``persistent_overlay_dirs``), then the read-only per-file kubeconfig subPath projections. A
+        tool sidecar mounting this identical stack resolves the same ``HOME`` contents as the dev
+        container. None of the overlays take a subPath (only the per-file kubeconfig mounts do)."""
+        home = self._config.storage.home_path
+        mounts: list[dict[str, Any]] = [{"name": "home", "mountPath": home}]
         # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
         # (see _volumes); ``.vscode-cli-data`` is the one per-pod emptyDir (not image-seeded).
         # ``HOME_OVERLAY_DIRS`` is empty now (D116 — ``.npm-global`` moved to the persistent tier),
@@ -675,7 +743,9 @@ class PodComposer:
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         # Each kubeconfig is a read-only subPath mount landing its single Secret item as a file
         # at the exact ``~/.kube`` path (overlaying per-pod over the shared home, never persisted
-        # into it). Same projection list as _volumes, so a mount never lacks its volume (D085).
+        # into it) — projected by reference from the ESO catalog (D085/D031), so extending it to a
+        # tool sidecar is an additive read-only mount, not a new projection. Same projection list as
+        # _volumes, so a mount never lacks its volume.
         for proj in self._kubeconfig_projections(manifest):
             mounts.append(
                 {
@@ -686,6 +756,18 @@ class PodComposer:
                 }
             )
         return mounts
+
+    def _shared_runtime_mounts(self) -> list[dict[str, Any]]:
+        """The shared ``/tmp`` + ``/run/user/<home_uid>`` emptyDir mounts the dev container and each
+        tool sidecar carry (D117/A5), so a runtime socket / scratch file made in one is reachable
+        from the other. Mounts only — no ``TMPDIR``/``XDG_RUNTIME_DIR`` env var (env propagation
+        into a ``cexec`` session is the worker's mirror). Service sidecars + init containers get
+        neither."""
+        uid = self._config.storage.home_uid
+        return [
+            {"name": SHARED_TMP_VOLUME, "mountPath": "/tmp"},
+            {"name": RUN_USER_VOLUME, "mountPath": f"/run/user/{uid}"},
+        ]
 
     def _volumes(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
         host = self._config.storage.zfs_host_path
@@ -705,6 +787,11 @@ class PodComposer:
             # A per-pod writable emptyDir for the worker's /run/kubecoder/env-name (slice 052),
             # mounted at RUN_KUBECODER_MOUNT_PATH on the dev container only (see _dev_mounts).
             {"name": RUN_KUBECODER_VOLUME_NAME, "emptyDir": {}},
+            # Shared per-pod /tmp + /run/user/<uid> scratch (D117/A5), mounted into the dev
+            # container AND every tool sidecar (see _shared_runtime_mounts). Plain emptyDirs — no
+            # medium, sizeLimit, or mode (every container runs as uid home_uid under fsGroup).
+            {"name": SHARED_TMP_VOLUME, "emptyDir": {}},
+            {"name": RUN_USER_VOLUME, "emptyDir": {}},
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
             _host_path("home", self._config.storage.home_host_path),
         ]
@@ -752,7 +839,26 @@ class PodComposer:
                     },
                 }
             )
+        # One ``medium: Memory`` emptyDir per tool/toolchain that declares ``shm_size`` (D117),
+        # mounted at /dev/shm on ONLY that sidecar (see _sidecar_parity_mounts). Additive + pod-
+        # lifetime; no filtered view drives a delete.
+        volumes.extend(self._shm_volumes(manifest))
         return volumes
+
+    def _shm_volumes(self, manifest: Manifest) -> list[dict[str, Any]]:
+        """One ``medium: Memory`` emptyDir per tool/toolchain that declares ``shm_size`` (D117),
+        named ``shm-<container>`` with the declared ``sizeLimit``. Inline ``ManifestTool`` keyed by
+        ``.name``, toolchain by selector ``.use``; a no-shm tool contributes nothing (the kubelet's
+        64 MB ``/dev/shm`` default stands). The ``shm-`` prefix over already-unique container names
+        keeps the name disjoint from every other pod volume."""
+        return [
+            {
+                "name": _shm_volume(name),
+                "emptyDir": {"medium": "Memory", "sizeLimit": shm_size},
+            }
+            for name, _wrapper, shm_size in _tool_parity_entries(manifest, self._config)
+            if shm_size is not None
+        ]
 
     def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
         """Seed the three shell dotfiles from the **image's** home into the shared home, once
@@ -801,26 +907,47 @@ class PodComposer:
             container["volumeMounts"] = mounts
         return container
 
-    def _work_home_mounts(self) -> list[dict[str, Any]]:
-        """The shared ``work`` (/work) + ``home`` (home path) volumeMounts that BOTH the inline-tool
-        sidecar (``_tool_sidecar``) and the toolchain sidecar (``_toolchain_sidecar``) append, so
-        the two sidecar paths converge on the identical mount set and D-S3's later parity uplift
-        covers both uniformly. No parity mounts (``.local``/HOME/persistent overlays/``/tmp``/
-        ``/run/user/1000``) — those are D-S3, out of this slice's scope."""
-        return [
-            {"name": "work", "mountPath": "/work"},
-            {"name": "home", "mountPath": self._config.storage.home_path},
-        ]
+    def _sidecar_parity_mounts(
+        self, manifest: Manifest, name: str, shm_size: str | None
+    ) -> list[dict[str, Any]]:
+        """The tool-container parity mount stack every tool/toolchain sidecar carries (D117):
+        ``/work``, the shared home stack (``_home_stack_mounts`` — the identical stack the dev
+        container mounts), the shared ``/tmp`` + ``/run/user`` runtime mounts, and — when the
+        tool/toolchain declares ``shm_size`` — its own ``/dev/shm`` Memory emptyDir. A tool sidecar
+        mounting these resolves the same identity, ``HOME``, home contents, and ``/tmp`` + socket
+        namespace as the dev container, differing only by the image's binaries. The
+        dev-container-exclusive mounts (``worker`` ImageVolume, ``env-config``, ``state``,
+        ``/run/kubecoder``) are NOT here."""
+        mounts: list[dict[str, Any]] = [{"name": "work", "mountPath": "/work"}]
+        mounts += self._home_stack_mounts(manifest)
+        mounts += self._shared_runtime_mounts()
+        if shm_size is not None:
+            mounts.append({"name": _shm_volume(name), "mountPath": "/dev/shm"})
+        return mounts
 
-    def _tool_sidecar(self, tool: ManifestTool) -> dict[str, Any]:
+    def _sidecar_env_with_home(
+        self, declared: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Prepend the controller's authoritative ``HOME`` to a sidecar's declared env (D117),
+        dropping any author-supplied ``HOME`` so the controller's always wins and there is no
+        duplicate. ``declared`` is a list of raw ``{name, ...}`` env dicts — an inline
+        ``ManifestToolEnv`` re-emitted as ``{name, value}``, or a toolchain's raw
+        ``container['env']`` passed through VERBATIM (any ``valueFrom`` preserved)."""
+        home = self._config.storage.home_path
+        kept = [e for e in declared if e.get("name") != "HOME"]
+        return [{"name": "HOME", "value": home}, *kept]
+
+    def _tool_sidecar(self, manifest: Manifest, tool: ManifestTool) -> dict[str, Any]:
         """A manifest-declared inline tool as a native sidecar (D078): an init container with
-        ``restartPolicy: Always`` whose name is the tool name. It mounts only the shared
-        ``work`` (/work) + ``home`` (home path) volumes (via ``_work_home_mounts``) — *none* of the
-        dev container's home overlays, and not ``env-config`` — and inherits the env
-        uid/gid/fsGroup from the pod-level securityContext (no per-container ``runAsUser``). The
-        keep-alive defaults (``command=["cat"]``, ``tty=True``) and the required
-        ``resources.limits.memory`` were already applied/enforced by the slice-016 contract model,
-        so they pass through verbatim. ``workingDir``/``env`` are emitted only when present."""
+        ``restartPolicy: Always`` whose name is the tool name. It now mounts the full tool-container
+        parity stack (D117 — ``/work`` + the dev container's home stack + shared ``/tmp`` +
+        ``/run/user`` + an optional ``/dev/shm``, via ``_sidecar_parity_mounts``) and carries an
+        authoritative ``HOME`` merged with any declared env, so a ``cexec`` into it looks like the
+        dev container. It inherits the env uid/gid/fsGroup from the pod-level securityContext (no
+        per-container ``runAsUser``). The keep-alive defaults (``command=["cat"]``, ``tty=True``)
+        and the required ``resources.limits.memory`` were already applied/enforced by the slice-016
+        contract model, so they pass through verbatim. ``workingDir`` is emitted only when present;
+        ``env`` is always present (at least ``HOME``)."""
         container: dict[str, Any] = {
             "name": tool.name,
             "image": tool.image,
@@ -829,28 +956,36 @@ class PodComposer:
             "tty": tool.tty,
             "resources": tool.resources,
             "restartPolicy": "Always",  # native sidecar
-            "volumeMounts": self._work_home_mounts(),
+            "volumeMounts": self._sidecar_parity_mounts(manifest, tool.name, tool.shm_size),
+            "env": self._sidecar_env_with_home(
+                [{"name": e.name, "value": e.value} for e in tool.env]
+            ),
         }
         if tool.working_dir is not None:
             container["workingDir"] = tool.working_dir
-        if tool.env:
-            container["env"] = [{"name": e.name, "value": e.value} for e in tool.env]
         return container
 
-    def _toolchain_sidecar(self, name: str, toolchain: ToolchainConfig) -> dict[str, Any]:
+    def _toolchain_sidecar(
+        self, manifest: Manifest, name: str, toolchain: ToolchainConfig
+    ) -> dict[str, Any]:
         """A selected catalog toolchain as a native sidecar (D115), composed like
         ``_service_sidecar`` (NOT routed through the typed ``_tool_sidecar``): copy the raw
         ``container`` dict → overwrite ``name`` with the catalog name → set ``restartPolicy:
-        Always`` → append the SAME shared work+home mounts an inline tool gets. The raw dict carries
-        ``image``/``command``/``args``/``env``/``resources``/``tty`` verbatim (the explicit
-        keep-alive ``command`` is startup-guaranteed present — config.assert_memory_limits); the
-        composer injects NO ``cat``/``tty`` default. Inherits the pod-level uid (no per-container
-        ``runAsUser``)."""
+        Always`` → PREPEND any ``volumeMounts`` the raw dict declared to the SAME tool-container
+        parity stack an inline tool gets (D117), and merge the controller's authoritative ``HOME``
+        onto the raw dict's env. The raw dict carries ``image``/``command``/``args``/``env``/
+        ``resources``/``tty`` verbatim (the explicit keep-alive ``command`` is startup-guaranteed
+        present — config.assert_memory_limits); the composer injects NO ``cat``/``tty`` default.
+        Inherits the pod-level uid (no per-container ``runAsUser``)."""
         container = dict(toolchain.container)
         container["name"] = name  # overwrite — the raw dict may omit/differ
         container["restartPolicy"] = "Always"  # native sidecar
-        mounts = list(container.get("volumeMounts", [])) + self._work_home_mounts()
-        container["volumeMounts"] = mounts
+        # Keep today's ordering: the raw dict's declared volumeMounts stay PREPENDED to the parity
+        # stack (the parity tests compare a name→path map, so order is not load-bearing).
+        container["volumeMounts"] = list(container.get("volumeMounts", [])) + (
+            self._sidecar_parity_mounts(manifest, name, toolchain.shm_size)
+        )
+        container["env"] = self._sidecar_env_with_home(list(container.get("env", [])))
         return container
 
     # --- per-env exec RBAC (D077) ------------------------------------------------------
@@ -1075,6 +1210,27 @@ def _selected_toolchains(
     return selected
 
 
+def _tool_parity_entries(
+    manifest: Manifest, config: ControllerConfig
+) -> list[tuple[str, list[str] | None, str | None]]:
+    """Resolve every ``tools`` entry once against the catalog to its parity attributes:
+    ``(effective_name, activation_wrapper, shm_size)`` (D117). An inline ``ManifestTool``
+    contributes ``(.name, .activation_wrapper, .shm_size)``; a ``ToolchainSelector`` contributes
+    ``(.use, catalog.activation_wrapper, catalog.shm_size)`` resolved via ``_selected_toolchains``
+    (so the unknown-``use`` rejection fires here too, and ``selected[use]`` never KeyErrors). The
+    single fold both ``_tool_activation_map`` and ``_shm_volumes`` consume — keyed by the same
+    effective name ``cexec`` targets — in ``tools`` declaration order."""
+    selected = dict(_selected_toolchains(manifest, config))
+    entries: list[tuple[str, list[str] | None, str | None]] = []
+    for entry in manifest.tools:
+        if isinstance(entry, ToolchainSelector):
+            toolchain = selected[entry.use]
+            entries.append((entry.use, toolchain.activation_wrapper, toolchain.shm_size))
+        else:
+            entries.append((entry.name, entry.activation_wrapper, entry.shm_size))
+    return entries
+
+
 def _overlay_volume(dirname: str) -> str:
     """A k8s-safe volume name for a home overlay dir (``.npm-global`` → ``home-npm-global``)."""
     return f"home-{dirname.lstrip('.')}"
@@ -1083,6 +1239,13 @@ def _overlay_volume(dirname: str) -> str:
 def _svc_volume(name: str) -> str:
     """The hostPath volume name for a service's persistent data subfolder (``svc-postgres``)."""
     return f"svc-{name}"
+
+
+def _shm_volume(name: str) -> str:
+    """The per-declaring-sidecar Memory-emptyDir volume name for a tool/toolchain ``/dev/shm``
+    (``shm-<container>``, D117); disjoint from ``home-``/``svc-`` and the fixed base names since it
+    derives from an already-unique container name."""
+    return f"shm-{name}"
 
 
 def _host_path(name: str, path: str) -> dict[str, Any]:

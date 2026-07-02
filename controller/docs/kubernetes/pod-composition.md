@@ -17,6 +17,16 @@ packages, the setup commands, the effective kube-write grants, and the control p
 (`repo_dir_name`), so it can never drift from the on-disk checkout. This is the declarative half of
 the controller→worker contract; the HTTP control API is the other half.
 
+The same ConfigMap carries a **second data key** `tool-activation.json` (D117) — a sibling raw-JSON
+file, deliberately **not** a `WorkerEnvConfig` field, so it stays off the Go-codegen closure and the
+CI contracts drift gate. It is the per-tool activation-wrapper map the worker's `cexec` reads: a flat
+`{<container-name>: [<argv0>, …]}` object with one entry per inline tool / selected toolchain that
+**declares** an `activationWrapper`, keyed by the exact k8s container name (`cexec` targets an inline
+tool by `.name`, a toolchain by its selector `.use`). A no-wrapper tool contributes **no** entry; the
+key is **always present** and is `{}` when nothing declares a wrapper. It is mounted (with `env.json`)
+at `/etc/kubecoder`, and the dev container carries `KUBECODER_TOOL_ACTIVATION_JSON=/etc/kubecoder/
+tool-activation.json` (a plain value var paralleling `KUBECODER_ENV_JSON`) pointing at it.
+
 ## The Pod
 
 The dev container is the profile's raw Kubernetes container spec (D030) with the controller filling in
@@ -48,6 +58,13 @@ never reads its contents (see [storage-and-metadata.md](../state/storage-and-met
 The init containers run in order: the catalog **service sidecars** (D029, native `restartPolicy:
 Always`), the manifest **tool sidecars** (D078 — both inline tools and selected catalog toolchains,
 see below), and a **home-seed** init.
+
+The pod sets `shareProcessNamespace: true` (D117), so every container shares one PID namespace — a
+`cexec` session in a tool sidecar sees and can signal the dev container's processes and vice-versa,
+matching a single-machine dev box. This retires the tool-sidecar process isolation D031 gave catalog
+containers, deliberately, for the tool sidecars that are now composed to look like the dev container
+(see [Tool-container parity](#tool-container-parity-d117)). `enableServiceLinks` is untouched by this
+(slice 040 owns it, above).
 
 ## Pod-level hygiene: service links off, requests policy-zeroed
 
@@ -108,21 +125,60 @@ Catalog **service sidecars** are raw Kubernetes container specs from the config 
 service with a `dataPath` hostPath-mounts its env subfolder (at `<env-id>/sidecars/<subfolder>` on the
 share — the in-container `dataPath` is unchanged, D096) so its data survives a restart, and the catalog
 ships Postgres/OpenSearch/MinIO/RabbitMQ with per-env persistence via `dataPath` (D065 — the catalog
-*shape* is [config-model.md](../config/config-model.md)). Manifest **tool sidecars** (D078)
-are native sidecars named by the tool name, mounting only the shared `work` + `home` volumes (not the
-dev container's overlays), inheriting the pod-level uid; their keep-alive defaults and required memory
-limit are enforced at the contract layer and pass through verbatim. The composer rejects a tool name
-that collides with a controller-emitted container name, and rejects colliding emitted Service port
-names (the `tcp/udp` split and `<service>-<port>` names the manifest schema can't see).
+*shape* is [config-model.md](../config/config-model.md)). Service sidecars get **none** of the
+tool-container parity below — no home overlays, no `HOME`, no shared `/tmp` or `/run/user`, no
+`.local`, no `/dev/shm`; only `shareProcessNamespace` is pod-wide. Manifest **tool sidecars** (D078)
+are native sidecars named by the tool name, inheriting the pod-level uid; their keep-alive defaults and
+required memory limit are enforced at the contract layer and pass through verbatim. The composer
+rejects a tool name that collides with a controller-emitted container name, and rejects colliding
+emitted Service port names (the `tcp/udp` split and `<service>-<port>` names the manifest schema can't
+see).
 
 A `tools` entry may also be a `{use: <name>}` **toolchain selector** (D115) instead of an inline tool.
 A selected catalog toolchain composes like a service sidecar — copy the catalog's raw `container` dict,
-overwrite `name` with the catalog name, set `restartPolicy: Always`, append the shared `work` + `home`
-mounts — but it injects no `cat`/`tty` default (the raw dict carries the explicit keep-alive command).
-Both the inline-tool and toolchain sidecar paths append the **same** `work`+`home` mount set (one shared
-helper), so they converge. Everything that iterates `tools` by name — the reserved-name check, the
-`tool-sidecars` annotation the restart fingerprint reads, the sidecar emission — operates over the
-**effective** name (a selector's `use`), mirroring how the service paths treat a selector. A selector
-naming a toolchain absent from the catalog is a clean `ManifestInvalid` (resolved before any catalog
-dereference, so it is never a raw lookup failure); a toolchain's `expose` ports reach the env Service as
-`<toolchain>-<port>` exactly as a service's do (same collision check).
+overwrite `name` with the catalog name, set `restartPolicy: Always` — but it injects no `cat`/`tty`
+default (the raw dict carries the explicit keep-alive command). Everything that iterates `tools` by
+name — the reserved-name check, the `tool-sidecars` annotation the restart fingerprint reads, the
+sidecar emission — operates over the **effective** name (a selector's `use`), mirroring how the service
+paths treat a selector. A selector naming a toolchain absent from the catalog is a clean
+`ManifestInvalid` (resolved before any catalog dereference, so it is never a raw lookup failure); a
+toolchain's `expose` ports reach the env Service as `<toolchain>-<port>` exactly as a service's do
+(same collision check).
+
+## Tool-container parity (D117)
+
+A tool sidecar — inline `ManifestTool` **or** `{use:}` toolchain — is composed to look like the dev
+container, so a `cexec <tool>` (or a bare `kubectl exec`) into it resolves the same identity, `HOME`,
+home contents, and `/tmp` + runtime-socket namespace, differing only by which binaries the image ships.
+The inline-tool and toolchain paths compose the **same** parity mount stack (one shared helper), on top
+of the `/work` they already share:
+
+- **The full home stack.** The exact same mounts the dev container carries: the shared `home` base, the
+  `.local` ImageVolume, the `.vscode-cli-data` per-pod overlay, every per-env persistent overlay
+  (`persistent_overlay_dirs`), and the read-only per-file kubeconfig subPath projections. Factored into
+  one helper both roles consume, so the tool sidecar's home stack equals the dev container's by
+  construction. This reverses slice 018/D078's exclusion (the tool used to mount only `work` + `home`)
+  and D085's kubeconfig-only-on-dev scoping — the kubeconfig files are still projected **by reference**
+  read-only from the ESO catalog ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), so a second
+  read-only consumer changes nothing about the projection posture.
+- **`HOME`.** Every tool sidecar sets `HOME` to the dev container's home, **merged** with any env it
+  already declares — the controller's `HOME` is authoritative (an author/toolchain `HOME` never wins,
+  and there is no duplicate). An inline tool's `ManifestToolEnv` entries are re-emitted as `{name,
+  value}`; a toolchain's raw `container.env` entries pass through verbatim (any `valueFrom` preserved).
+- **Shared `/tmp` + `/run/user/<uid>`.** Two plain `emptyDir`s (A5 — no mode, no init chmod, since every
+  container runs as the home uid under `fsGroup`) mounted into the dev container **and** every tool
+  sidecar at identical paths, so a unix socket / runtime path created in one is reachable from the
+  other. Mounts only — no `TMPDIR`/`XDG_RUNTIME_DIR` env var. Service sidecars + init containers get
+  neither.
+- **Optional oversized `/dev/shm`.** When an inline tool or a toolchain declares `shmSize`, **that**
+  sidecar mounts a `medium: Memory` `emptyDir` (a distinct `shm-<container>` pod volume) with the
+  declared `sizeLimit` at `/dev/shm` (Chromium/Playwright outgrow the kubelet's 64 MB default); unset
+  leaves the default. Per-declaring-sidecar — never shared with the dev container.
+
+None of these are restart-fingerprint members — they are `volumeMounts`, pod-level fields, and a plain
+dev env var — **except** the parity `HOME` on a tool sidecar, which is the controller's constant and is
+therefore excluded from `_tool_content`'s tool-env comparison (A1) so a tool differing only by it never
+churns a spurious `tools` delta on the next sync ([sync.md](../lifecycle/sync.md)); author-supplied
+`tool.env` still fingerprints. The new fixed volume names (`shared-tmp`, `run-user`) and the
+`shm-<container>` names are disjoint from every other pod volume (`home-*`, `svc-*`, the base names) by
+construction, so no admission guard is needed.

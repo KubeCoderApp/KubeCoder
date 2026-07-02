@@ -604,6 +604,57 @@ def test_composed_pod_stamps_tool_annotation() -> None:
     assert tool_svc_ports == notool_svc_ports
 
 
+# --- A1: parity-HOME neutrality in _tool_content (slice 055, D117; RE-01 / TS-10) ------
+
+
+def test_parity_home_only_diff_yields_no_tools_delta() -> None:
+    # TS-10-01: a candidate whose ONLY tool-env difference is the parity HOME value → NO `tools`
+    # delta (the controller-injected HOME is excluded from the tool-env tuple). The composer always
+    # injects the same authoritative HOME, so an isolated HOME-only difference is synthesized here.
+    running = _compose({"tools": [_tool()]})
+    candidate = copy.deepcopy(running)
+    changed = False
+    for init in candidate.pod["spec"]["initContainers"]:
+        if init.get("name") != "buildtool":
+            continue
+        for e in init["env"]:
+            if e["name"] == "HOME":
+                e["value"] = "/home/someone-else"
+                changed = True
+    assert changed  # sanity: the tool sidecar really carried a parity HOME to mutate
+    assert _deltas(running, candidate) == []
+
+
+def test_author_tool_env_diff_still_reports_tools() -> None:
+    # TS-10-02: a candidate whose tool differs by an AUTHOR env var (LOG=debug) — both carrying the
+    # parity HOME — still reports a `tools` delta (the exclusion is HOME-specific).
+    running = _compose({"tools": [_tool()]})
+    candidate = _compose({"tools": [_tool(env=[{"name": "LOG", "value": "debug"}])]})
+    # sanity: both sides carry the injected parity HOME
+    for composed in (running, candidate):
+        tool = next(
+            i for i in composed.pod["spec"]["initContainers"] if i["name"] == "buildtool"
+        )
+        assert any(e["name"] == "HOME" for e in tool["env"])
+    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+
+
+def test_tool_parity_volume_mounts_are_not_fingerprint_members() -> None:
+    # TS-10-03: the parity volumeMounts a tool sidecar gains (shared /tmp, /run/user, .local, the
+    # home overlays, the kubeconfig subPath) are not fingerprint members — stripping them from a
+    # copy yields the identical fingerprint (an empty restart delta).
+    composed = _compose({"tools": [_tool()]})
+    tool = next(i for i in composed.pod["spec"]["initContainers"] if i["name"] == "buildtool")
+    assert any(m["name"] == "shared-tmp" for m in tool["volumeMounts"])  # sanity: parity present
+
+    without = copy.deepcopy(composed)
+    for init in without.pod["spec"]["initContainers"]:
+        if init["name"] == "buildtool":
+            init["volumeMounts"] = [m for m in init["volumeMounts"] if m["name"] == "work"]
+    assert _running_fp(composed) == _running_fp(without)
+    assert _deltas(composed, without) == []
+
+
 # --- _FIXED_INITS shrink + the worker-ImageVolume migration (slice 057, D121) -----------
 
 

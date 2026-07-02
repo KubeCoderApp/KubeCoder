@@ -23,6 +23,7 @@ error, not a silent default.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -30,7 +31,14 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 
 from kubecoder_contracts import GithubLevel, PortType
@@ -103,6 +111,16 @@ class ServiceConfig(ConfigModel):
     ports: list[ServicePort] = Field(default_factory=list)
 
 
+# Kubernetes quantity for a toolchain sidecar's ``/dev/shm`` ``emptyDir`` sizeLimit (D117):
+# a positive number (int or decimal) optionally suffixed binary-SI (Ki/Mi/Gi/Ti) or decimal-SI
+# (k/M/G/T) — e.g. ``512Mi``, ``1Gi``, ``1.5Gi``, ``2G``, ``134217728``. Duplicated VERBATIM from
+# the committed ``kubecoder_contracts.manifest._SHM_QUANTITY`` (which validates the inline
+# ``ManifestTool`` copies) rather than imported — that name is private and this keeps the controller
+# config self-contained; keep the two in lockstep. The ``> 0`` positivity is enforced separately
+# (this pattern alone still matches ``0``/``0.0``).
+_SHM_QUANTITY = re.compile(r"^(?P<value>\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|k|M|G|T)?$")
+
+
 class ToolchainConfig(ConfigModel):
     """An operator-curated catalog toolchain (D115), parallel to :class:`ServiceConfig`.
 
@@ -116,11 +134,72 @@ class ToolchainConfig(ConfigModel):
     folder).
     ``home_overlays`` are env-wide persistent overlays (unioned into the per-env persistent home
     tier); ``ports`` reuse :class:`ServicePort` for the rare toolchain that listens.
+
+    ``activation_wrapper`` + ``shm_size`` mirror the committed :class:`~kubecoder_contracts.\
+manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the same tool-container
+    parity knobs an inline tool has: an ``argv`` exec-prefix the worker's ``cexec`` prepends to a
+    remote command, and a ``/dev/shm`` ``emptyDir`` sizeLimit. Both default absent (``None``);
+    ``ConfigModel`` auto-aliases them to ``activationWrapper`` / ``shmSize``.
     """
 
     container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit + command validated
     home_overlays: list[str] = Field(default_factory=list)  # env-wide persistent overlays (D115)
     ports: list[ServicePort] = Field(default_factory=list)
+    # An argv exec-prefix the worker's ``cexec`` prepends to this toolchain's remote command (D117):
+    # ``argv[0]`` is an executable path IN THE TOOLCHAIN IMAGE and is NOT sourced. Absent (None)
+    # means "no wrapper". Mirrors ``ManifestTool.activation_wrapper``.
+    activation_wrapper: list[str] | None = None
+    # A Kubernetes quantity string used as the ``emptyDir`` ``sizeLimit`` for the toolchain
+    # sidecar's ``/dev/shm`` (Chromium/Playwright outgrow the 64 MB default). Absent (None) is the
+    # default (no oversized mount). Mirrors ``ManifestTool.shm_size``.
+    shm_size: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_toolchain(self) -> ToolchainConfig:
+        # Mirror ``kubecoder_contracts.manifest.ManifestTool._validate_tool`` EXACTLY for the two
+        # optional fields (contracts validates the inline-tool copies; this validates the catalog
+        # copies). A violation raises ``ValueError`` -> ``ValidationError`` -> (via ``load_config``)
+        # ``ConfigError`` -> startup refusal, the fail-loud posture of ``assert_memory_limits``.
+        if self.shm_size is not None:
+            # A present ``/dev/shm`` size must be a well-formed, positive Kubernetes quantity so a
+            # bad value fails at startup rather than at pod admission (as with limits.memory).
+            match = _SHM_QUANTITY.fullmatch(self.shm_size)
+            if match is None or float(match.group("value")) <= 0:
+                raise ValueError(
+                    f"toolchain shmSize {self.shm_size!r} is not a positive Kubernetes quantity "
+                    "(a number optionally suffixed Ki/Mi/Gi/Ti or k/M/G/T, e.g. '512Mi')"
+                )
+        if self.activation_wrapper is not None:
+            # A set-but-empty wrapper is a config error, not a synonym for absent (= None): reject
+            # an empty list and a blank/whitespace-only argv[0]. argv[0] is an executable in the
+            # target image; the "exists / is executable" check is the worker's runtime preflight.
+            if not self.activation_wrapper or not self.activation_wrapper[0].strip():
+                raise ValueError(
+                    "toolchain activationWrapper must be a non-empty argv whose first element "
+                    "(the executable path in the toolchain image) is not blank"
+                )
+        # The parity composer (``podcomposer._sidecar_env_with_home``) merges the controller's
+        # authoritative HOME onto the toolchain sidecar by ITERATING the raw ``container.env`` and
+        # reading ``entry['name']`` per item (D117). Guard the exact shape it relies on — a list of
+        # mappings each carrying a non-empty string ``name`` — so a malformed catalog env fails
+        # loud at startup (ValidationError -> ConfigError, like assert_memory_limits) instead of
+        # crashing pod composition with an opaque AttributeError. Values / valueFrom are k8s'
+        # concern; this does NOT over-validate other raw-container fields.
+        env = self.container.get("env")
+        if env is not None:
+            if not isinstance(env, list):
+                raise ValueError(
+                    "toolchain container.env must be a list of {name, ...} env entries, "
+                    f"got {type(env).__name__}"
+                )
+            for item in env:
+                name = item.get("name") if isinstance(item, Mapping) else None
+                if not isinstance(name, str) or not name:
+                    raise ValueError(
+                        f"toolchain container.env entry {item!r} must be a mapping carrying a "
+                        "non-empty string 'name'"
+                    )
+        return self
 
 
 class PlacementAffinity(ConfigModel):

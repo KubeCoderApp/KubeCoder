@@ -16,6 +16,9 @@ from kubecoder_controller.constants import (
 )
 from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import (
+    RUN_USER_VOLUME,
+    SHARED_TMP_VOLUME,
+    TOOL_ACTIVATION_CONFIG_KEY,
     TOOL_SIDECARS_ANNOTATION,
     PodComposer,
     persistent_overlay_dirs,
@@ -951,12 +954,47 @@ def test_github_none_omits_gh_token() -> None:
     assert "GH_TOKEN" not in env_names
 
 
-# --- tool sidecars (D078) --------------------------------------------------------------
+# --- tool sidecars (D078) + tool-container parity (slice 055, D117) ---------------------
+
+
+# The dev-container-exclusive base mounts + the two shared-runtime mounts a tool sidecar
+# never/always carries, used to isolate the shared home-stack subset for parity comparison.
+_DEV_ONLY_MOUNTS = {"worker", "env-config", "state", "run-kubecoder"}
+_SHARED_RUNTIME_MOUNTS = {SHARED_TMP_VOLUME, RUN_USER_VOLUME}
+
+
+def _sidecar(composed, name: str) -> dict:
+    return {c["name"]: c for c in composed.pod["spec"]["initContainers"]}[name]
+
+
+def _mounts_map(container) -> dict[str, str]:
+    return {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+
+
+def _home_stack(container) -> dict[str, dict]:
+    """The shared home-stack + kubeconfig portion of a container's mounts (name -> the full mount
+    spec minus its name) — i.e. everything except work, the dev-only base mounts, the shared-runtime
+    mounts, and any /dev/shm mount. This is the D117 parity subset that must be byte-identical
+    between the dev container and every tool sidecar."""
+    out: dict[str, dict] = {}
+    for m in container["volumeMounts"]:
+        name = m["name"]
+        if (
+            name == "work"
+            or name in _DEV_ONLY_MOUNTS
+            or name in _SHARED_RUNTIME_MOUNTS
+            or name.startswith("shm-")
+        ):
+            continue
+        out[name] = {k: v for k, v in m.items() if k != "name"}
+    return out
 
 
 def test_tool_sidecar_native_and_named() -> None:
-    # CT-01: a declared tool yields a native sidecar named exactly the tool name, carrying its
-    # declared image/args/workingDir/env/resources + the slice-016 keep-alive defaults.
+    # CT-01/CT-03: a declared tool yields a native sidecar named exactly the tool name, carrying its
+    # declared image/args/workingDir/resources + the slice-016 keep-alive defaults, and its env now
+    # carries the authoritative parity HOME MERGED with the declared env (HOME first, IDF_TARGET
+    # preserved — TS-02-01).
     tool = {
         "name": "esp-idf",
         "image": "registry:5000/esp-idf:latest",
@@ -975,47 +1013,86 @@ def test_tool_sidecar_native_and_named() -> None:
     assert sidecar["tty"] is True  # slice-016 keep-alive default
     assert sidecar["args"] == ["--flag"]
     assert sidecar["workingDir"] == "/work/firmware"
-    assert sidecar["env"] == [{"name": "IDF_TARGET", "value": "esp32"}]
+    assert sidecar["env"] == [
+        {"name": "HOME", "value": "/home/ubuntu"},
+        {"name": "IDF_TARGET", "value": "esp32"},
+    ]
     assert sidecar["resources"] == {"limits": {"memory": "2Gi"}}
 
 
-def test_tool_sidecar_omits_workingdir_and_env_when_absent() -> None:
-    # The minimal tool (no workingDir, no env) emits neither key (omit-when-empty).
+def test_tool_sidecar_omits_workingdir_but_env_always_has_home() -> None:
+    # TS-07-03: the minimal tool (no workingDir, no declared env) still omits workingDir, but env is
+    # now ALWAYS present — at least the authoritative parity HOME (D117).
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     assert "workingDir" not in sidecar
-    assert "env" not in sidecar
+    assert sidecar["env"] == [{"name": "HOME", "value": "/home/ubuntu"}]
 
 
-def test_tool_sidecar_mounts_work_and_home() -> None:
-    # CT-02: the tool mounts exactly work->/work and home-><home path>, and carries no
+def test_tool_sidecar_mounts_full_parity_stack() -> None:
+    # CT-02/CT-04/CT-05: the tool now mounts the FULL tool-container parity stack — work + the dev
+    # container's home stack (home base, .local ImageVolume, .vscode-cli-data, the persistent
+    # overlays, the base kubeconfig) + the shared /tmp + /run/user/<uid> — and carries no
     # per-container runAsUser (it inherits the pod-level securityContext = env uid).
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
-    mounts = {m["name"]: m["mountPath"] for m in sidecar["volumeMounts"]}
-    assert mounts == {"work": "/work", "home": "/home/ubuntu"}
+    mounts = _mounts_map(sidecar)
+    assert mounts["work"] == "/work"
+    assert mounts["home"] == "/home/ubuntu"
+    assert mounts["home-local"] == "/home/ubuntu/.local"  # CT-05: .local reversed into tools
+    assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"
+    assert mounts["home-cache"] == "/home/ubuntu/.cache"
+    assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"
+    assert mounts["kubeconfig"] == "/home/ubuntu/.kube/config"
+    assert mounts[SHARED_TMP_VOLUME] == "/tmp"
+    assert mounts[RUN_USER_VOLUME] == "/run/user/1000"
     assert "securityContext" not in sidecar  # no per-container runAsUser
 
 
-def test_tool_sidecar_no_home_overlays() -> None:
-    # CT-03/TS-03-05: the tool mounts none of the dev-container home overlays, env-config, or the
-    # worker ImageVolume.
+def test_tool_sidecar_home_stack_equals_dev_container() -> None:
+    # TS-01-02: every tool sidecar (inline AND toolchain) mounts the IDENTICAL home stack at the
+    # IDENTICAL paths/subPaths as the dev container — parity by construction (one shared helper).
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    dev = composed.pod["spec"]["containers"][0]
+    dev_stack = _home_stack(dev)
+    inline = _home_stack(_sidecar(composed, "esp-idf-tool"))
+    toolchain = _home_stack(_sidecar(composed, "esp-idf"))
+    # The toolchain's own .espressif persistent overlay is in the dev container's stack too (it is a
+    # per-env persistent overlay unioned in), so all three stacks are equal.
+    assert inline == toolchain == dev_stack
+    assert dev_stack["home-espressif"]["mountPath"] == "/home/ubuntu/.espressif"
+
+
+def test_tool_sidecar_excludes_dev_only_mounts() -> None:
+    # TS-01 (invert of the old no-overlays assertion): the tool DOES mount the home overlays +
+    # .local now, and only the dev-container-exclusive mounts (worker ImageVolume, env-config,
+    # state, /run/kubecoder) remain absent from the sidecar.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     mount_names = {m["name"] for m in sidecar["volumeMounts"]}
-    forbidden = {
-        "home-local",
-        "home-cache",
-        "home-npm",
-        "home-npm-global",
-        "home-vscode-cli-data",
-        "env-config",
-        "worker",
+    # the overlays + .local ARE present now
+    assert {"home", "home-local", "home-cache", "home-npm-global"} <= mount_names
+    # the dev-only mounts are NOT
+    assert mount_names.isdisjoint(_DEV_ONLY_MOUNTS)
+
+
+def test_tool_sidecar_home_declares_wins_over_author_home() -> None:
+    # TS-02-03: an inline tool whose author env sets HOME=/somewhere-else does NOT win — the
+    # controller's authoritative HOME=/home/ubuntu is emitted, with no duplicate HOME entry.
+    tool = {
+        **_TOOL,
+        "env": [{"name": "HOME", "value": "/somewhere-else"}, {"name": "K", "value": "v"}],
     }
-    assert mount_names.isdisjoint(forbidden)
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [tool]}).pod
+    sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
+    homes = [e for e in sidecar["env"] if e["name"] == "HOME"]
+    assert homes == [{"name": "HOME", "value": "/home/ubuntu"}]  # exactly one, controller's value
+    assert {"name": "K", "value": "v"} in sidecar["env"]  # the other author var survives
 
 
-# --- toolchain selectors (slice 054, D115) ---------------------------------------------
+# --- toolchain selectors (slice 054, D115) + parity (slice 055, D117) ------------------
 
 
 def _toolchain_inits(composed) -> dict[str, dict]:
@@ -1024,8 +1101,9 @@ def _toolchain_inits(composed) -> dict[str, dict]:
 
 def test_toolchain_sidecar_native_and_named() -> None:
     # TS-POD-01 (CT-03): a {use: esp-idf} selector composes a native sidecar named by the CATALOG
-    # name, with image/command/resources from the raw container dict, restartPolicy Always, and
-    # work+home mounts — and NO injected cat command or tty default (the raw dict carries them).
+    # name, with image/command/resources from the raw container dict, restartPolicy Always, and the
+    # full parity stack (work + home stack + shared /tmp + /run/user) — and NO injected cat command
+    # or tty default (the raw dict carries them). Env now carries the authoritative parity HOME.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
     inits = _toolchain_inits(composed)
     assert "esp-idf" in inits
@@ -1035,21 +1113,343 @@ def test_toolchain_sidecar_native_and_named() -> None:
     assert sidecar["command"] == ["sleep", "infinity"]  # explicit catalog command, NOT injected cat
     assert "tty" not in sidecar  # no tty default injected (the raw dict carries none)
     assert sidecar["resources"] == {"limits": {"memory": "2Gi"}}
-    mounts = {m["name"]: m["mountPath"] for m in sidecar["volumeMounts"]}
-    assert mounts == {"work": "/work", "home": "/home/ubuntu"}
+    mounts = _mounts_map(sidecar)
+    assert mounts["work"] == "/work"
+    assert mounts["home"] == "/home/ubuntu"
+    assert mounts[SHARED_TMP_VOLUME] == "/tmp"
+    assert mounts[RUN_USER_VOLUME] == "/run/user/1000"
+    assert sidecar["env"] == [{"name": "HOME", "value": "/home/ubuntu"}]  # TS-02-02
     assert "securityContext" not in sidecar  # inherits the pod-level uid
 
 
-def test_toolchain_sidecar_uses_shared_work_home_mounts() -> None:
+def test_toolchain_and_inline_converge_on_parity_stack() -> None:
     # TS-POD-17 (CT-03/RE-01): the inline-tool sidecar and the toolchain sidecar converge on the
-    # SAME work+home mount set (the shared _work_home_mounts helper).
+    # SAME mount set (the shared parity helper) — work + the home stack + shared /tmp + /run/user.
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
     )
     inits = _toolchain_inits(composed)
-    inline = {m["name"]: m["mountPath"] for m in inits["esp-idf-tool"]["volumeMounts"]}
-    toolchain = {m["name"]: m["mountPath"] for m in inits["esp-idf"]["volumeMounts"]}
-    assert inline == toolchain == {"work": "/work", "home": "/home/ubuntu"}
+    inline = _mounts_map(inits["esp-idf-tool"])
+    toolchain = _mounts_map(inits["esp-idf"])
+    assert inline == toolchain
+    assert {"work", "home", "home-local", SHARED_TMP_VOLUME, RUN_USER_VOLUME} <= set(inline)
+
+
+def test_toolchain_sidecar_home_declared_in_raw_env_loses_and_valuefrom_survives() -> None:
+    # M1 (TS-02): a toolchain whose raw container.env declares its own HOME does NOT win — the
+    # controller's authoritative HOME is emitted (no duplicate). A raw env entry carrying a
+    # valueFrom (permitted on the unvalidated toolchain container, unlike an inline tool) is passed
+    # through VERBATIM, preserving the valueFrom rather than re-flattening it to name/value.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["container"]["env"] = [
+        {"name": "HOME", "value": "/somewhere-else"},
+        {"name": "SECRET", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
+    ]
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    sidecar = _sidecar(composed, "esp-idf")
+    homes = [e for e in sidecar["env"] if e["name"] == "HOME"]
+    assert homes == [{"name": "HOME", "value": "/home/ubuntu"}]  # controller's wins, once
+    # the valueFrom entry survives verbatim (not dropped, not re-flattened)
+    assert {
+        "name": "SECRET",
+        "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}},
+    } in sidecar["env"]
+
+
+def test_toolchain_raw_declared_volume_mounts_are_prepended() -> None:
+    # M4: a toolchain whose raw container declares its own volumeMounts keeps them PREPENDED to the
+    # parity stack (today's ordering), and the parity stack still follows.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["container"]["volumeMounts"] = [
+        {"name": "work", "mountPath": "/custom"}
+    ]
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    sidecar = _sidecar(composed, "esp-idf")
+    first = sidecar["volumeMounts"][0]
+    assert first == {"name": "work", "mountPath": "/custom"}  # raw-declared mount stays first
+    # the parity stack still follows (home + shared runtime present after the prepended mount)
+    names = {m["name"] for m in sidecar["volumeMounts"]}
+    assert {"home", "home-local", SHARED_TMP_VOLUME, RUN_USER_VOLUME} <= names
+
+
+# --- shared /tmp + /run/user runtime mounts (CT-04; TS-03) -----------------------------
+
+
+def test_shared_runtime_volumes_are_plain_emptydirs() -> None:
+    # TS-03-01: the shared /tmp and /run/user volumes are each a plain emptyDir ({} — no medium,
+    # sizeLimit, or mode).
+    vols = {v["name"]: v for v in _compose().pod["spec"]["volumes"]}
+    assert vols[SHARED_TMP_VOLUME] == {"name": SHARED_TMP_VOLUME, "emptyDir": {}}
+    assert vols[RUN_USER_VOLUME] == {"name": RUN_USER_VOLUME, "emptyDir": {}}
+
+
+def test_shared_runtime_mounts_on_dev_and_every_tool_sidecar() -> None:
+    # TS-03-02: the dev container and every tool sidecar carry the shared /tmp mount and the
+    # /run/user/<home_uid> mount at identical paths (uid = storage.home_uid = 1000).
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    dev = composed.pod["spec"]["containers"][0]
+    for container in (dev, _sidecar(composed, "esp-idf-tool"), _sidecar(composed, "esp-idf")):
+        mounts = _mounts_map(container)
+        assert mounts[SHARED_TMP_VOLUME] == "/tmp"
+        assert mounts[RUN_USER_VOLUME] == "/run/user/1000"
+
+
+def test_shared_runtime_not_on_service_or_init_containers() -> None:
+    # TS-03-03: the service sidecars (minio/postgres) and the home-seed init do NOT mount /tmp or
+    # /run/user — the share is scoped to the dev container + tool sidecars only.
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
+    for init in pod["spec"]["initContainers"]:
+        if init["name"] == "esp-idf":
+            continue  # the tool sidecar DOES get them (asserted elsewhere)
+        names = {m["name"] for m in init.get("volumeMounts", [])}
+        assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS), init["name"]
+
+
+def test_no_tmpdir_or_xdg_runtime_env_vars_set() -> None:
+    # TS-03-04: A5 — the composer sets NO TMPDIR / XDG_RUNTIME_DIR env var (mounts only) on the dev
+    # container.
+    dev = _compose().pod["spec"]["containers"][0]
+    names = {e["name"] for e in dev["env"]}
+    assert "TMPDIR" not in names
+    assert "XDG_RUNTIME_DIR" not in names
+
+
+# --- shareProcessNamespace (CT-06; TS-04) ----------------------------------------------
+
+
+def test_pod_shares_process_namespace() -> None:
+    # TS-04-01: the env pod sets spec.shareProcessNamespace: True (pod-wide, D117).
+    assert _compose().pod["spec"]["shareProcessNamespace"] is True
+
+
+def test_pod_enable_service_links_untouched_by_this_slice() -> None:
+    # TS-04-02: slice 040 owns enableServiceLinks; this slice neither adds nor removes it — it stays
+    # present and False.
+    assert _compose().pod["spec"]["enableServiceLinks"] is False
+
+
+# --- per-tool /dev/shm (CT-08; TS-05) --------------------------------------------------
+
+
+def test_inline_tool_shm_size_yields_memory_emptydir_on_that_sidecar() -> None:
+    # TS-05-01: an inline tool declaring shmSize: 512Mi → a volume shm-<tool> that is a Memory
+    # emptyDir with sizeLimit 512Mi, mounted at /dev/shm on exactly that sidecar.
+    tool = {**_TOOL, "shmSize": "512Mi"}
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [tool]})
+    vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+    assert vols["shm-esp-idf"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "512Mi"}
+    mounts = _mounts_map(_sidecar(composed, "esp-idf"))
+    assert mounts["shm-esp-idf"] == "/dev/shm"
+
+
+def test_toolchain_shm_size_yields_memory_emptydir_on_that_sidecar() -> None:
+    # TS-05-02: a toolchain whose catalog entry declares shmSize: 1Gi → a Memory emptyDir
+    # shm-esp-idf (sizeLimit 1Gi) mounted at /dev/shm on that toolchain sidecar.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["shmSize"] = "1Gi"
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+    assert vols["shm-esp-idf"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "1Gi"}
+    assert _mounts_map(_sidecar(composed, "esp-idf"))["shm-esp-idf"] == "/dev/shm"
+
+
+def test_shm_only_on_declaring_sidecar_and_not_on_dev() -> None:
+    # TS-05-03/TS-05-04: a tool WITH shmSize alongside one WITHOUT — only the declaring sidecar has
+    # a /dev/shm mount; the non-declaring one has none, and the dev container has no shm-* /dev/shm.
+    declaring = {**_TOOL, "name": "with-shm", "shmSize": "256Mi"}
+    plain = {**_TOOL, "name": "no-shm"}
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [declaring, plain]})
+    assert _mounts_map(_sidecar(composed, "with-shm"))["shm-with-shm"] == "/dev/shm"
+    assert not any(
+        m["mountPath"] == "/dev/shm" for m in _sidecar(composed, "no-shm")["volumeMounts"]
+    )
+    dev = composed.pod["spec"]["containers"][0]
+    assert not any(m["mountPath"] == "/dev/shm" for m in dev["volumeMounts"])
+    # exactly one shm volume in the pod (for the declaring tool)
+    shm_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"].startswith("shm-")]
+    assert [v["name"] for v in shm_vols] == ["shm-with-shm"]
+
+
+# --- tool-activation.json ConfigMap seam (CT-09; TS-06) --------------------------------
+
+
+def _activation_map(composed) -> dict:
+    return json.loads(composed.config_map["data"][TOOL_ACTIVATION_CONFIG_KEY])
+
+
+def test_activation_map_keyed_by_container_name() -> None:
+    # TS-06-01: an inline tool declaring activationWrapper + a {use: esp-idf} toolchain whose
+    # catalog declares a wrapper → the map is keyed by container name (inline .name, toolchain use).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["activationWrapper"] = ["/opt/esp/export.sh"]
+    tool = {**_TOOL_RENAMED, "activationWrapper": ["/opt/tool/env.sh", "--quiet"]}
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [tool, {"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    assert _activation_map(composed) == {
+        "esp-idf-tool": ["/opt/tool/env.sh", "--quiet"],
+        "esp-idf": ["/opt/esp/export.sh"],
+    }
+
+
+def test_activation_map_omits_no_wrapper_tool() -> None:
+    # TS-06-02: a tool that declares NO wrapper contributes NO entry (not an empty-list entry).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["activationWrapper"] = ["/opt/esp/export.sh"]
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    # esp-idf-tool declares no wrapper → absent; esp-idf (toolchain) has one → present
+    assert _activation_map(composed) == {"esp-idf": ["/opt/esp/export.sh"]}
+
+
+def test_activation_map_is_empty_object_when_none_declared() -> None:
+    # TS-06-03: with nothing declaring a wrapper — and with a no-tools manifest — the key is ALWAYS
+    # present and equals {}.
+    with_tool = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
+    assert _activation_map(with_tool) == {}
+    assert _compose().config_map["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
+
+
+def test_dev_env_points_at_tool_activation_json() -> None:
+    # TS-06-04: the dev container carries KUBECODER_TOOL_ACTIVATION_JSON=/etc/kubecoder/
+    # tool-activation.json as a plain value var (alongside KUBECODER_ENV_JSON); env-config is
+    # mounted at /etc/kubecoder.
+    composed = _compose()
+    dev = composed.pod["spec"]["containers"][0]
+    env = {e["name"]: e for e in dev["env"]}
+    assert env["KUBECODER_TOOL_ACTIVATION_JSON"]["value"] == "/etc/kubecoder/tool-activation.json"
+    assert "valueFrom" not in env["KUBECODER_TOOL_ACTIVATION_JSON"]  # a plain value
+    assert env["KUBECODER_ENV_JSON"]["value"] == "/etc/kubecoder/env.json"  # its parallel
+    mounts = _mounts_map(dev)
+    assert mounts["env-config"] == "/etc/kubecoder"
+
+
+def test_activation_map_stays_off_worker_env_json() -> None:
+    # TS-06-05 (CN-01/RE-03): env.json (WorkerEnvConfig) carries NO activation key — the map is
+    # strictly off the Go-codegen closure (a sibling ConfigMap key only).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["activationWrapper"] = ["/opt/esp/export.sh"]
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    env_json = json.loads(composed.config_map["data"]["env.json"])
+    keys = " ".join(env_json).lower()
+    assert "activation" not in keys
+    assert "toolActivation" not in env_json and "tool_activation" not in env_json
+
+
+# --- parity scope exclusion + no-tools (CT-10 / RE-02; TS-07) --------------------------
+
+
+def test_parity_scope_excludes_service_init_and_worker() -> None:
+    # TS-07-01: with services + an inline tool + a toolchain, none of the service sidecars / the
+    # home-seed init gains the parity stack (no home overlays, no HOME, no /tmp or /run/user, no
+    # .local, no /dev/shm); the worker ImageVolume + home-seed stay byte-unchanged.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    tool_names = {"esp-idf", "esp-idf-tool"}
+    for init in composed.pod["spec"]["initContainers"]:
+        if init["name"] in tool_names:
+            continue
+        names = {m["name"] for m in init.get("volumeMounts", [])}
+        # no parity mounts leaked into a service / home-seed container. (home-seed legitimately
+        # mounts the `home` base volume aside at /shared-home — pre-055, not a parity mount — so the
+        # `home` base itself is not asserted absent; the parity home OVERLAYS and shared-runtime
+        # mounts are.)
+        assert not any(n.startswith("home-") for n in names), init["name"]
+        assert names.isdisjoint({SHARED_TMP_VOLUME, RUN_USER_VOLUME}), init["name"]
+        assert not any(n.startswith("shm-") for n in names), init["name"]
+        env_names = {e["name"] for e in init.get("env", [])}
+        assert "HOME" not in env_names, init["name"]
+
+
+def test_no_tools_manifest_still_gets_parity_uplift() -> None:
+    # TS-07-02: a no-tools manifest composes the dev container WITH the parity uplift (shared /tmp +
+    # /run/user) and shareProcessNamespace, and adds no tool sidecars.
+    composed = _compose()  # SAMPLE_MANIFEST declares no tools
+    dev = composed.pod["spec"]["containers"][0]
+    mounts = _mounts_map(dev)
+    assert mounts[SHARED_TMP_VOLUME] == "/tmp"
+    assert mounts[RUN_USER_VOLUME] == "/run/user/1000"
+    assert composed.pod["spec"]["shareProcessNamespace"] is True
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert init_names == {"minio", "postgres", "home-seed"}  # no tool sidecars
+
+
+def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
+    # TS-01-01 (CT-01): the dev container's mount list is functionally equivalent to today with the
+    # two shared-runtime mounts appended at the END — nothing reordered. Assert the pre-055 order
+    # verbatim, then the two appended runtime mounts.
+    dev = _compose().pod["spec"]["containers"][0]
+    ordered = [(m["name"], m["mountPath"]) for m in dev["volumeMounts"]]
+    expected_head = [
+        ("worker", "/opt/kubecoder"),
+        ("env-config", "/etc/kubecoder"),
+        ("work", "/work"),
+        ("state", "/var/lib/kubecoder-worker"),
+        ("run-kubecoder", "/run/kubecoder"),
+        ("home", "/home/ubuntu"),
+        ("home-local", "/home/ubuntu/.local"),
+        ("home-vscode-cli-data", "/home/ubuntu/.vscode-cli-data"),
+        ("home-cache", "/home/ubuntu/.cache"),
+        ("home-npm", "/home/ubuntu/.npm"),
+        ("home-vscode-cli-servers", "/home/ubuntu/.vscode-cli-servers"),
+        ("home-vscode-server", "/home/ubuntu/.vscode-server"),
+        ("home-vscode-remote-containers", "/home/ubuntu/.vscode-remote-containers"),
+        ("home-npm-global", "/home/ubuntu/.npm-global"),
+        ("kubeconfig", "/home/ubuntu/.kube/config"),
+    ]
+    assert ordered[: len(expected_head)] == expected_head
+    assert ordered[len(expected_head) :] == [
+        (SHARED_TMP_VOLUME, "/tmp"),
+        (RUN_USER_VOLUME, "/run/user/1000"),
+    ]
+
+
+def test_inline_tool_no_new_fields_composes_with_parity_and_no_shm() -> None:
+    # TS-07-03: an inline ManifestTool with neither activationWrapper nor shmSize composes with the
+    # parity stack, no /dev/shm mount, and no tool-activation.json entry.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
+    sidecar = _sidecar(composed, "esp-idf")
+    mounts = _mounts_map(sidecar)
+    assert mounts[SHARED_TMP_VOLUME] == "/tmp"
+    assert not any(m["mountPath"] == "/dev/shm" for m in sidecar["volumeMounts"])
+    assert not any(v["name"].startswith("shm-") for v in composed.pod["spec"]["volumes"])
+    assert _activation_map(composed) == {}
+
+
+# --- new pod volume-name uniqueness (REQ-14; TS-08) ------------------------------------
+
+
+def test_new_pod_volume_names_are_unique() -> None:
+    # TS-08-01: a rich manifest (services + inline tool + toolchain + home overlays + a
+    # shmSize-declaring tool) composes a pod whose volume names are ALL unique — the shared /tmp,
+    # /run/user, and shm-<container> names collide with nothing.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["shmSize"] = "1Gi"
+    shm_tool = {**_TOOL_RENAMED, "shmSize": "512Mi"}
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "tools": [shm_tool, {"use": "esp-idf"}],
+            "homeOverlays": [".gradle", ".m2"],
+        },
+        config_dict=config_dict,
+    )
+    names = [v["name"] for v in composed.pod["spec"]["volumes"]]
+    assert len(names) == len(set(names)), names
+    # sanity: the new names really are present
+    assert {SHARED_TMP_VOLUME, RUN_USER_VOLUME, "shm-esp-idf-tool", "shm-esp-idf"} <= set(names)
 
 
 def test_toolchain_home_overlays_join_persistent_tier() -> None:
