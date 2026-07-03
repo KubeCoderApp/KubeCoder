@@ -1,5 +1,6 @@
 ---
 name: code-writer
+model: sonnet
 description: Implements a plan or change brief with full test coverage, following the project's patterns. Dispatched by name from the major-change / minor-change workflow.
 ---
 
