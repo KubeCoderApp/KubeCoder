@@ -22,3 +22,16 @@ rotating, and adding catalog entries are operator/ESO actions, not controller ac
 
 The rule for anyone adding a secret: **add it to the ESO catalog, then project it by name** in the
 manifest. Never create a Secret directly, never bake a secret into an image or config file.
+
+## The catalog contents
+
+The catalog lives in OpenBao under `kv/eso/prd/kubecoder/prd/*` (mount `kv`, v2): `api-token`,
+`bot-token`, `callback-secret`, `github-token` (the controller's clone token, field `token`), and
+`catalog` (holding `github-rw` and `openai-api-key`). ESO materialises these into the namespace
+Secret; the projected k8s Secret for the clone token is `kubecoder-github-token`.
+
+**All GitHub tokens are classic PATs** (`ghp_…`) owned by the `pvginkel` user — not fine-grained.
+Because cloning is controller-side (D045), the controller's `github-token` reads **every** `pvginkel`
+repo, public or private: a repo's visibility and the env's `github` capability are irrelevant to
+whether the clone succeeds. Classic PATs have no per-repo scoping, so never make a test repo public to
+"sidestep token scoping" — that is a fine-grained assumption that does not apply here.

@@ -60,6 +60,8 @@ Resolve the argument to the slice directory under `../KubeCoderSpecs/slices/`. F
 
 Read all documents in the slice directory. Determine which agents need to run based on which `<subproject>/brief.md` files exist.
 
+**Pre-flight: confirm the checkout is current with origin.** The local `/work/KubeCoder` and `/work/KubeCoderSpecs` working copies are not guaranteed fresh — a session's `main` can lag `origin/main` by many commits, which makes whole `docs/` trees or files look *absent* when they are merely un-pulled. Before grounding any conclusion on a file/doc being missing or regressed (and before a slice's grounding relies on absence), `git fetch` and compare: `git rev-list --left-right --count origin/main...HEAD` and `git ls-tree origin/main -- <path>`. Dev agents run in the same possibly-stale checkout, so a "never existed in git history" finding can simply be staleness. Auth for fetch uses `$GIT_TOKEN` (see root `CLAUDE.md`, *Deploying KubeCoder*, for the inline-credential-helper form); rebasing slice commits onto a freshly-fetched origin is clean when origin didn't touch the same files.
+
 **Pre-flight: verify build and test infrastructure.** Before starting any agent, confirm the environment is in a clean buildable state AND that tests can actually run. Code that hasn't been tested is not done, and agents inherit whatever broken environment you hand them — so catch environment drift before they start, not after.
 
 Run `python3 scripts/preflight.py` — it runs `uv sync --all-packages --frozen` then collects the whole pytest suite, silent on success and dumping buffered output on failure.
@@ -119,7 +121,7 @@ Start a new session in the leading subproject:
 python3 tools/ai_workflow/claude_session.py start --project <subproject> --timeout 7200 --response-file /tmp/<subproject>_response.txt <<'EOF'
 I'm the orchestrator coordinating slice <SLICE_NUMBER>. You are the <subproject> dev agent — your job is to implement the <subproject> part of this slice per the brief. I'll handle everything outside the <subproject> subproject: cross-project test suite, acceptance criteria, issue tracker, and moving the slice to completed.
 
-IMPORTANT — do not start implementing yet, and do not skip the change workflow. For this first round: read the brief and the code it cites, then come back with informed questions ONLY. After I answer, you will run `/minor-change` or `/major-change` on the brief — the code-writer + code-reviewer gates are mandatory and are the whole point; never implement or commit the change directly.
+IMPORTANT — do not start implementing yet, and do not skip the change workflow. This is a **non-interactive** session — do **not** call `AskUserQuestion` (it errors here); return any questions as plain text and stop. For this first round: read the brief and the code it cites, then come back with informed questions ONLY. After I answer, you will run `/minor-change` or `/major-change` on the brief — the code-writer + code-reviewer gates are mandatory and are the whole point; never implement or commit the change directly.
 
 Please read ../KubeCoderSpecs/slices/<SLICE_DIR>/<subproject>/brief.md and come back with your questions.
 EOF

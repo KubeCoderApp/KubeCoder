@@ -36,6 +36,19 @@ doc. Read the entry for the area you're working in.
   tolerations and storage-anchored placement; the bot is unpinned.
 - [platform/shared-home.md](platform/shared-home.md) — one shared durable ZFS home for every env pod,
   per-pod overlays, no CephFS and no history archival.
+- [platform/cluster-quirks.md](platform/cluster-quirks.md) — two prd-cluster gotchas that constrain
+  pod/image authoring: ImageVolume `subPath` is silently ignored, and `registry:5000` holds only the
+  operator's own images (a `cexec` sidecar target needs `bash`).
+
+## Operations (`operations/`)
+
+- [operations/deploy-operations.md](operations/deploy-operations.md) — the recurring deploy failure
+  modes and the discipline that avoids them: config↔chart-value atomicity, the two-repo half-deploy
+  crashloop, concurrent-slice prd collisions, and the worker-closure Go regen drift gate. Companion to
+  CLAUDE.md's Deploying section.
+- [operations/live-verification.md](operations/live-verification.md) — how to prove a change against
+  the live prd cluster: the controller-API spine, throwaway-pod image tests, the worker SSE channel,
+  `/zfs` on-disk inspection, and the wire-proof≠UX-proof caution.
 
 ## Maintaining this index
 

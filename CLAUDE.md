@@ -73,7 +73,10 @@ when you author or amend a slice, a decision, or an API contract, **commit it yo
 soon as each coherent piece is done, small and often, in whichever repo it lives
 (`../KubeCoderSpecs` for specs, this repo for orchestrator docs/tools). The same applies to
 the sibling repos. Stage only the files you changed (leave unrelated working-tree edits
-alone). **Pushing to a remote is never yours to initiate** — it always requires the operator's
+alone). **`../KubeCoderSpecs` is one working tree shared by the ~3 parallel sessions**, so it
+routinely carries other runs' uncommitted edits — never `git add -A`/`git add .` there; stage your
+files by name, and re-Read shared files (`decisions.md`, `api/*.md`) right before appending so you
+build on the latest state. **Pushing to a remote is never yours to initiate** — it always requires the operator's
 *explicit* green light (see *Deploying KubeCoder* for the hard rule). An instruction that merely
 mentions the remote — "merge your work with origin," "get this onto main," "integrate upstream" —
 is **not** that go-ahead: prepare and propose the push, then wait for an unambiguous "push" / "deploy."
@@ -102,6 +105,11 @@ append-only log — see [`../KubeCoderSpecs/handovers/seed_documentation_set.md`
 
 - **Never bypass the change workflow.** Dev agents always use `/major-change` or
   `/minor-change`. If an agent can't make progress, the slice is too large — tell the user.
+- **Keep the root `.claude/agents/` dev-agent copies.** The four dev agents (code-writer/reviewer,
+  plan-writer/reviewer) live both per-subproject and at the repo root. The root copies are
+  load-bearing: cross-repo image slices (DockerImages / HelmCharts) dispatch `/major-change` at
+  `--project root` cwd, where only root agents are discoverable. Subproject dispatches use their
+  closer copy (closest-to-cwd precedence), so the root copies don't interfere — don't delete them.
 - **Briefs describe outcomes, not implementation.** Every explicit request becomes an
   acceptance criterion. No code, pseudocode, or symbol names in briefs.
 - **Never dismiss test failures as flaky.** The suite is green before every slice; a
@@ -126,8 +134,9 @@ The node KubeCoder runs on (`srvk8s4`) carries a `NoSchedule` taint
 (`homelab.local/performance=high`; D044). **Every controller + env pod must carry a
 matching toleration**, and placement comes from the `static-zfs-pv` share's node-affinity
 (the chart's storage anchor — D034/D039), not a hand-written `nodeSelector`. The **bot is
-unpinned** — no affinity, no toleration. Full detail and the exact toleration snippet are
-in [`../KubeCoderSpecs/handovers/HANDOVER.md`](../KubeCoderSpecs/handovers/HANDOVER.md).
+unpinned** — no affinity, no toleration. Full detail is in
+[`docs/platform/node-placement.md`](docs/platform/node-placement.md); the exact toleration snippet
+lives with the chart.
 
 ## Deploying KubeCoder
 
@@ -152,7 +161,10 @@ see the hard rule above)*. Commit and push `origin/main`; CI (`Jenkinsfile`) run
 (`uv sync` + ruff + pytest) → the contracts drift gate → builds the controller/worker/bot images →
 triggers the HelmCharts **target-state** pipeline, which rolls `kubecoder-prd` to the new image
 digest. Running env pods are left untouched (a new worker image only takes effect on a fresh env
-create); rollback = redeploy the prior digest.
+create); rollback = redeploy the prior digest. (Push mechanics, once authorized: `gh` is not
+installed, so git's configured credential helper is dead — push and fetch by supplying `$GIT_TOKEN`
+via a one-shot inline helper: `git -c credential.helper= -c credential.helper='!f(){ echo
+username=x-access-token; echo "password=$GIT_TOKEN"; }; f' push origin main`.)
 
 **Chart changes (`/work/HelmCharts`) — deploy on the operator's explicit go** (the hard rule above
 applies — a chart deploy hits prd just as a push does). Edit the chart under
@@ -183,9 +195,24 @@ Prepare those, propose the exact command, and wait.
 ## Issue log (Trello)
 
 Two **shared** boards span every project; KubeCoder's cards are the ones tagged **`KubeCoder`**.
+
+**Track ongoing work on the boards, not in agent-memory.** Use Triage and Kanban to hold the state of
+in-flight work instead of `~/.claude` memory files. **You own these boards as much as the operator
+does** (within the `KubeCoder` scope): leave comments on cards, clarify or fix a card's text, and
+create new cards whenever you want to track work or park something for later. Agent-memory is fine for
+a genuine cross-context handoff — targeted instructions for the next session — but not for mirroring
+board, slice, or handover *state*, which only creates uncommitted shadow copies that drift.
+
 - **Triage** (https://trello.com/b/ETTRJ8iW/triage) — all incoming, unstructured work: bugs, ideas,
   change requests. Lists **Inbox → Accepted → Later → Won't Do**.
 - **Kanban** (https://trello.com/b/QNGUAXri/kanban) — slices only. Lists **To Do → In Progress → Done**.
+
+**MCP ids** (to add or move cards via the Trello MCP): Triage board `6a3d835931a74096c886fdc7` — lists
+Inbox `6a3d8360cc19c8b9736ae580`, Accepted `6a3d8369d585f1dc582b70f2`, Later `6a3d836d7c68dcd0f33d5463`,
+Won't Do `6a3d836f54d9e97c8e18b9c8`; green `KubeCoder` label `6a3d994eff4dfbda3a8310a3`. Kanban board
+`6a3d83955c77073033aeceb5` — lists To Do `6a3d83955c77073033aeced0`, In Progress
+`6a3d83955c77073033aeced1`, Done `6a3d83955c77073033aeced2`; green `KubeCoder` label
+`6a3d994f49cec2c4b9b10a38`. Intake cards go to the Triage Inbox list with the Triage `KubeCoder` label.
 
 **One owner tag per card = the bare GitHub repo name that owns the work** (from the repo's `origin`,
 not the folder name); for everything here that is **`KubeCoder`**. The same tag/colour is mirrored on
