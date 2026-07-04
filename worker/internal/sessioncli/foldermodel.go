@@ -121,6 +121,8 @@ func (m folderModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m folderModel) View() string {
 	var b strings.Builder
 
+	b.WriteString("\n") // top pad: the unconditional first line of the frame (WK-05), above the ↑
+
 	top, bottom := m.window()
 	if top > 0 {
 		b.WriteString(m.styles.scroll.Render("↑"))
@@ -136,6 +138,7 @@ func (m folderModel) View() string {
 	}
 	b.WriteString(m.styles.meta.Render(m.footer()))
 	b.WriteString("\n")
+	b.WriteString("\n") // bottom pad: a trailing blank line after the footer (WK-05)
 	return b.String()
 }
 
@@ -162,9 +165,9 @@ func (m folderModel) window() (int, int) {
 	if m.height <= 0 {
 		return 0, n
 	}
-	// Budget one row per entry, reserving rows for the two scroll indicators + the footer. Always
-	// show at least one entry.
-	visible := m.height - 3
+	// Budget one row per entry, reserving rows for the two scroll indicators + the footer + the
+	// top/bottom frame padding (WK-05: two extra fixed rows). Always show at least one entry.
+	visible := m.height - 5
 	if visible < 1 {
 		visible = 1
 	}

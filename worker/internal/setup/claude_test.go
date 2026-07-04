@@ -295,6 +295,18 @@ func TestHookScriptBoundedRetryNeverBlocks(t *testing.T) {
 	}
 }
 
+// innerCommand returns the inner `bash -lc <cmd>` command from a BuildClaudeCommand argv — the
+// element immediately after the "-lc" flag. The set-titles chain (WK-02) now trails the inner
+// command, so it is no longer the last element and must be located by position, not from the end.
+func innerCommand(args []string) string {
+	for i, a := range args {
+		if a == "-lc" && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
 func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{}) // cwd proj, work_root /work
 
@@ -302,7 +314,7 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 	if got := fresh[:5]; got[0] != "tmux" || got[1] != "new-session" || got[2] != "-d" || got[3] != "-s" || got[4] != "claude" {
 		t.Errorf("fresh prefix = %v", got)
 	}
-	innerFresh := fresh[len(fresh)-1]
+	innerFresh := innerCommand(fresh)
 	if !strings.Contains(innerFresh, "cd /work/proj") {
 		t.Errorf("fresh inner missing cd: %q", innerFresh)
 	}
@@ -317,16 +329,53 @@ func TestBuildClaudeCommandFreshVsResume(t *testing.T) {
 	if resume[4] != "claude-2" {
 		t.Errorf("resume tmux name = %q, want claude-2", resume[4])
 	}
-	innerResume := resume[len(resume)-1]
+	innerResume := innerCommand(resume)
 	if !strings.Contains(innerResume, "claude --resume 8c1f-abc --dangerously-skip-permissions") {
 		t.Errorf("resume inner = %q", innerResume)
+	}
+}
+
+// TS-02-01 (WK-02): BuildClaudeCommand chains the tmux title passthrough after the inner command —
+// two `;`-delimited `set-option -g` commands (global set-titles on + set-titles-string #T) so
+// Claude's #T pane title reaches the attached terminal. The inner bash -lc command stays at index 7.
+func TestBuildClaudeCommandChainsSetTitles(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		sessionID string
+	}{
+		{"fresh", ""},
+		{"resume", "sess-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := BuildClaudeCommand("claude", tc.sessionID, "/work/proj")
+			if cmd[6] != "-lc" {
+				t.Fatalf("cmd[6] = %q, want -lc (inner stays at index 7)", cmd[6])
+			}
+			if innerCommand(cmd) != cmd[7] {
+				t.Fatalf("inner command is not at index 7: %v", cmd)
+			}
+			// The `;`-delimited set-option chain trails the inner command verbatim.
+			want := []string{
+				"tmux", "new-session", "-d", "-s", "claude", "bash", "-lc", cmd[7],
+				";", "set-option", "-g", "set-titles", "on",
+				";", "set-option", "-g", "set-titles-string", "#T",
+			}
+			if len(cmd) != len(want) {
+				t.Fatalf("argv len = %d, want %d (%v)", len(cmd), len(want), cmd)
+			}
+			for i := range want {
+				if cmd[i] != want[i] {
+					t.Fatalf("argv[%d] = %q, want %q (full: %v)", i, cmd[i], want[i], cmd)
+				}
+			}
+		})
 	}
 }
 
 // TS-04-01 (WK-04): BuildClaudeCommand cd's to the given cwd VERBATIM (no WorkRoot join).
 func TestBuildClaudeCommandCdsToCwdVerbatim(t *testing.T) {
 	cmd := BuildClaudeCommand("claude", "", "/work/DesignAssistant")
-	inner := cmd[len(cmd)-1]
+	inner := innerCommand(cmd)
 	if !strings.Contains(inner, "cd /work/DesignAssistant") {
 		t.Errorf("inner = %q, want cd /work/DesignAssistant verbatim", inner)
 	}
@@ -335,7 +384,7 @@ func TestBuildClaudeCommandCdsToCwdVerbatim(t *testing.T) {
 // TS-04-02 (RE-06): a non-/work cwd cd's verbatim — never /work/home/me.
 func TestBuildClaudeCommandCdsToNonWorkCwd(t *testing.T) {
 	cmd := BuildClaudeCommand("claude", "", "/home/me")
-	inner := cmd[len(cmd)-1]
+	inner := innerCommand(cmd)
 	if !strings.Contains(inner, "cd /home/me") {
 		t.Errorf("inner = %q, want cd /home/me verbatim", inner)
 	}
@@ -355,7 +404,7 @@ func TestBuildClaudeCommandExportsSessionName(t *testing.T) { // WK-02
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 
 	cmd := BuildClaudeCommand("claude-2", "", cfg.LaunchCwd())
-	inner := cmd[len(cmd)-1]
+	inner := innerCommand(cmd)
 	want := "export " + session.EnvVarSessionName + "=" + shellQuote("claude-2")
 	if !strings.Contains(inner, want) {
 		t.Errorf("inner command must export the per-session name (%q): %q", want, inner)
@@ -402,7 +451,7 @@ func TestLaunchSessionInjectsName(t *testing.T) { // FM-05 env injection
 	// The per-session name reaches the new tmux session through the constructed command
 	// itself (the inner bash -lc export), not the launcher's process env — the latter is
 	// discarded by the tmux server for non-boot sessions (the live LV-01 bug).
-	inner := spec.Args[len(spec.Args)-1]
+	inner := innerCommand(spec.Args)
 	if !strings.Contains(inner, "export "+session.EnvVarSessionName+"=claude-2") {
 		t.Errorf("launch command missing per-session export %s=claude-2: %q", session.EnvVarSessionName, inner)
 	}

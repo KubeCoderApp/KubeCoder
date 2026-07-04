@@ -47,11 +47,11 @@ func TestDisplayTransformDoesNotAffectFilter(t *testing.T) {
 		{Name: "claude", State: contracts.SessionStateRunning, Cwd: "/work/proj", LastActivityAt: time.Now()},
 	}}
 	// The filter matches on the absolute pwd, not the displayed "proj".
-	if entries := buildEntries(resp, "/work/proj"); len(entries) != 2 || entries[0].label != "claude" {
+	if entries := buildEntries(resp, "/work/proj", nil); len(entries) != 2 || entries[0].label != "claude" {
 		t.Errorf("buildEntries(/work/proj) = %+v, want the session offered (filter uses the absolute cwd)", entries)
 	}
 	// The displayed (relative) form must NOT match as a pwd.
-	if entries := buildEntries(resp, "proj"); len(entries) != 2 || entries[0].action != actionExit {
+	if entries := buildEntries(resp, "proj", nil); len(entries) != 2 || entries[0].action != actionExit {
 		t.Errorf("buildEntries(\"proj\") must NOT match the absolute /work/proj session; got %+v", entries)
 	}
 }

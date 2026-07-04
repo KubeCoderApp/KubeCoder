@@ -140,16 +140,17 @@ subfolder was made, or a `reset` wiped only `work/` and `state/`.
 ## Technique 5 — the non-interactive worker session picker
 
 To exercise the connect picker's filtering + display without a real terminal, drive it with
-**piped stdin** — `echo | kc session reconnect` — **not** `kc session reconnect </dev/null`.
+**piped stdin** — `echo | kc session reconnect` — or `kc session reconnect </dev/null`; both now trip
+the no-TTY fallback.
 
-The worker's `isTTY()` check reports a terminal when stdin's file mode has the
-`os.ModeCharDevice` bit set. `/dev/null` **is** a character device, so redirecting from it makes
-the check falsely believe it has a TTY and launch the Bubble Tea TUI, which then dies creating its
-cancelreader. A **pipe** (a FIFO) is not a char device, so it trips the **no-TTY fallback**, which
-prints the same cwd-filtered entry list the interactive picker builds — proving the filter and
-display logic without an eyeball. `cd <dir> && echo | kc session reconnect` scopes the list to
-`<dir>`; a directory with no matching session shows only the "start new / exit" choices. Only the
-interactive repaint is then left to the operator.
+The worker's `isTTY()` check uses `term.IsTerminal`, a **real-terminal** test, not the
+`os.ModeCharDevice` idiom. A pipe (a FIFO) and `/dev/null` (a character device that is not a terminal)
+both report **non-interactive**, so redirecting from either trips the **no-TTY fallback**, which prints
+the same cwd-filtered entry list the interactive picker builds — proving the filter and display logic
+without an eyeball (previously `/dev/null` was mis-detected as a TTY and launched the Bubble Tea TUI,
+which then died creating its cancelreader; the `term.IsTerminal` fix removed that trap). `cd <dir> &&
+echo | kc session reconnect` scopes the list to `<dir>`; a directory with no matching session shows
+only the "start new / exit" choices. Only the interactive repaint is then left to the operator.
 
 `kc` is the user-facing CLI: the worker is a single Go binary whose mode is selected from its
 `argv[0]` basename (D125) — invoked as `worker` it is the env daemon, as `cexec` the exec

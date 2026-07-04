@@ -39,10 +39,30 @@ Two **orthogonal** axes — the flags override a smart default:
 The picker is built on **Bubble Tea + Lipgloss** (D072): the library owns raw mode, key decoding,
 in-place repaint, resize, and terminal cleanup, rather than hand-rolling them (which produced bugs).
 Every external effect is an injectable seam — the localhost client, the program runner, the writers,
-the tmux-attach exec, and a TTY detector — so the ordering/keymap/empty-list/Esc/no-TTY logic is fully
-unit-tested without a real terminal, tmux, or network. Entries render two lines (the best-effort
-summary or name, plus cwd and relative last-activity), most-recently-active first, with synthetic
-`Start new session` / `Exit` rows.
+the tmux-attach exec, a TTY detector, and an attached-session query — so the ordering/keymap/
+empty-list/Esc/no-TTY logic is fully unit-tested without a real terminal, tmux, or network. Entries
+render two lines (the best-effort summary or name, plus cwd and relative last-activity),
+most-recently-active first, with synthetic `Start new session` / `Exit` rows. Each rendered frame is
+padded with a blank line at the top and bottom for breathing room.
+
+**TTY detection is a real-terminal check.** The picker's `isTTY` seam uses `term.IsTerminal`, not the
+`os.ModeCharDevice` idiom, so a character device that is not a terminal — notably `/dev/null` — reports
+**non-interactive** and never launches the Bubble Tea program (WK-03). `kc session create </dev/null`
+therefore creates in the pwd (its no-TTY fallback), and `kc session reconnect </dev/null` prints the
+cwd-scoped list and exits 1 (the no-TTY branch); neither dead-ends. A real terminal and a genuine
+pipe/file redirect keep their existing classification.
+
+**Hiding already-attached sessions (WK-01).** Reconnecting to a session that already has a client
+attached from another terminal is not useful, so the reconnect picker **hides** it. Attachment is a
+**tmux-local** determination — the CLI runs in the dev container beside the tmux server that hosts the
+sessions — read through a `Deps` seam (production runs `tmux list-clients -F '#{client_session}'`;
+`SessionView` gains no field and no wire contract changes). The attached-set is computed **once** at
+`reconnect` entry and applied to **every** view: the cwd-scoped list, the Ctrl+A all-folders list, and
+the no-TTY print list. A session hidden in the cwd view never reappears when Ctrl+A expands to all
+folders. A tmux-query error degrades to an **empty set** (show all) — the goal is to hide attached
+sessions, so on doubt they are shown, never hidden — and when filtering empties a view it falls through
+to the `["Exit","Start new session"]` fallback (no dead-end). The smart default's running-in-cwd
+routing is **unaffected**: it keys on state + cwd only, never on attachment.
 
 ## The launch-folder picker on the create paths (D104)
 
@@ -66,8 +86,11 @@ launch cwd reaches the create **instead of** the verbatim pwd.
 - **Fallbacks, never a dead end.** No candidates → create in the pwd directly (no picker). A
   candidate-fetch error → create in the pwd with a **visible stderr warning** (never hard-fail). No TTY
   → skip the picker and create in the pwd (a non-interactive create still works — distinct from the
-  reconnect picker's print-and-exit-1). Esc/Ctrl+C (or a runner failure) **cancels** the create: exit
-  0, no session started.
+  reconnect picker's print-and-exit-1). A clean Esc/Ctrl+C **cancels** the create: exit 0, no session
+  started. A picker **construction/runtime failure** (a `RunPicker` *error*, not a clean Esc) is not a
+  cancel — it **degrades to a pwd-create with a visible stderr warning** in both pickers (WK-04): the
+  launch-folder picker returns the pwd, and the reconnect picker degrades through the create funnel
+  (`createSession`). This keeps a broken TTY/cancelreader from dead-ending the operator.
 
 ## The `--cwd <path>` flag (WK-05)
 

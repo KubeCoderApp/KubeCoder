@@ -21,7 +21,7 @@ func cdTarget(t *testing.T, spec wexec.Spec) string {
 	if len(spec.Args) == 0 {
 		t.Fatalf("captured spec has no args")
 	}
-	inner := spec.Args[len(spec.Args)-1]
+	inner := innerCommand(spec.Args) // the element after -lc; the set-titles chain now trails it (WK-02)
 	for _, seg := range strings.Split(inner, "&&") {
 		seg = strings.TrimSpace(seg)
 		if rest, ok := strings.CutPrefix(seg, "cd "); ok {

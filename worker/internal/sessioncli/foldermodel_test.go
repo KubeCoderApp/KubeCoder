@@ -209,3 +209,17 @@ func TestFolderModelViewFooterAndRows(t *testing.T) {
 		t.Errorf("View() = %q, want the candidate rows + the current-folder row rendered", view)
 	}
 }
+
+// TS-05-02 (WK-05): the folder-picker frame is padded with a blank line at the top AND a blank line
+// at the bottom. Inspects the RAW View() string: a leading "\n" and a trailing "\n\n" (the footer's
+// newline + the bottom-pad blank line).
+func TestFolderModelViewPadsTopAndBottom(t *testing.T) {
+	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Other")
+	out := newFolderModel(entries, cursor).View()
+	if !strings.HasPrefix(out, "\n") {
+		t.Errorf("View() must begin with a blank line (top pad); got %q", out)
+	}
+	if !strings.HasSuffix(out, "\n\n") {
+		t.Errorf("View() must end with a blank line after the footer (bottom pad); got %q", out)
+	}
+}

@@ -247,5 +247,15 @@ func BuildClaudeCommand(name, sessionID, cwd string) []string {
 	}
 	inner := fmt.Sprintf("export %s=%s && cd %s && exec %s",
 		session.EnvVarSessionName, shellQuote(name), shellQuote(cwd), claude)
-	return []string{"tmux", "new-session", "-d", "-s", name, "bash", "-lc", inner}
+	// Chain two `;`-delimited tmux commands onto new-session (each `;` a standalone argv element,
+	// tmux's command separator; wexec runs tmux directly, no shell) so the server created for this
+	// session propagates Claude's #T pane title to the attached terminal: set-titles on enables
+	// title setting, set-titles-string #T makes the outer title exactly the pane title Claude sets
+	// via OSC. Global (-g) so it holds regardless of any operator ~/.tmux.conf (WK-02). The inner
+	// bash -lc command stays at index 7; the chain trails it.
+	return []string{
+		"tmux", "new-session", "-d", "-s", name, "bash", "-lc", inner,
+		";", "set-option", "-g", "set-titles", "on",
+		";", "set-option", "-g", "set-titles-string", "#T",
+	}
 }

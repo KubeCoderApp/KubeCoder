@@ -3,9 +3,11 @@ package sessioncli
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"golang.org/x/term"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -32,10 +34,11 @@ func NewDeps(transport Transport) Deps {
 			// quit BEFORE Attach execs (which replaces the process image on success).
 			return tea.NewProgram(m, tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 		},
-		Out:    os.Stdout,
-		Err:    os.Stderr,
-		Attach: attachTmux,
-		IsTTY:  isTTY,
+		Out:           os.Stdout,
+		Err:           os.Stderr,
+		Attach:        attachTmux,
+		IsTTY:         isTTY,
+		AttachedNames: attachedTmuxSessions,
 	}
 }
 
@@ -51,14 +54,47 @@ func NewDepsWithCwd(transport Transport, cwd string, cwdSet bool) Deps {
 	return d
 }
 
-// isTTY reports whether stdin is a real terminal, the stdlib idiom: a character device has the
-// os.ModeCharDevice bit set.
+// isTTY reports whether stdin is a real terminal (WK-03). It uses term.IsTerminal rather than the
+// os.ModeCharDevice idiom: a character device that is not a terminal (e.g. /dev/null) must report
+// non-interactive, so `kc session create </dev/null` takes its pwd-create fallback and reconnect
+// takes its no-TTY print-list branch. Mirrors cexec's detectTerm stdin check (cexec/seams.go).
 func isTTY() bool {
-	info, err := os.Stdin.Stat()
+	return fileIsTerminal(os.Stdin)
+}
+
+// fileIsTerminal reports whether f is a real terminal. Pure over its argument so the classification
+// is unit-testable (an opened /dev/null / a regular file) without swapping the os.Stdin global.
+func fileIsTerminal(f *os.File) bool {
+	return term.IsTerminal(int(f.Fd()))
+}
+
+// attachedTmuxSessions returns the set of tmux session names that currently have a client attached
+// (WK-01), so the reconnect picker can hide a session already open in another terminal. It runs
+// `tmux list-clients -F '#{client_session}'` (one attached session name per client row) and parses
+// the output. On ANY error (no tmux, no server, no clients) it degrades to an EMPTY set — the goal
+// is to HIDE already-attached sessions, so on doubt show them all rather than hide one the operator
+// needs. Exercised live in the pod (LV-01); tests fake the Deps.AttachedNames seam and unit-test
+// the pure parseAttachedClients helper.
+func attachedTmuxSessions() map[string]bool {
+	out, err := exec.Command("tmux", "list-clients", "-F", "#{client_session}").Output()
 	if err != nil {
-		return false
+		return map[string]bool{}
 	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return parseAttachedClients(string(out))
+}
+
+// parseAttachedClients parses `tmux list-clients -F '#{client_session}'` output into the set of
+// attached session names: one name per line, blank/trailing lines skipped, the same name on multiple
+// client rows deduped into the set. Always returns a non-nil map (empty output -> empty set). Pure so
+// it is unit-testable without exec.Command.
+func parseAttachedClients(out string) map[string]bool {
+	names := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			names[name] = true
+		}
+	}
+	return names
 }
 
 // attachArgv builds the EXACT-match `tmux attach` argv for a session name. tmux PREFIX-matches a

@@ -55,7 +55,8 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
   SIGTERM flip and the reaper's in-lock re-check.
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the `session reconnect`/`session create` TUI
-  (Bubble Tea), cwd scoping, and relative-cwd display.
+  (Bubble Tea), cwd scoping, relative-cwd display, real-terminal TTY detection, and hiding
+  already-attached sessions.
 - [sessions/attach.md](sessions/attach.md) — the non-interactive `kc session attach <name>` mode the
   extension runs (poll-then-attach, never creates).
 - [sessions/launch-cwd-discovery.md](sessions/launch-cwd-discovery.md) — discovering tracked-`CLAUDE.md`

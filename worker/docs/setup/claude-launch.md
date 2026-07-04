@@ -37,6 +37,13 @@ exits 0, so Claude's `SessionStart` is never materially blocked. The hook posts 
 resolved absolute cwd (verbatim — already resolved, see [../cwd-resolution.md](../cwd-resolution.md)),
 and `exec`s `claude` — with `--resume <id>` when an id is given, fresh otherwise.
 
+It also **configures the session's tmux to pass Claude's terminal title through** (WK-02): the argv
+chains two `;`-delimited tmux commands after the inner `bash -lc` command — `set-option -g set-titles
+on` and `set-option -g set-titles-string '#T'` — so the outer attached terminal's title tracks Claude
+Code's `#T` pane title (the task it sets via an OSC escape). Both options are **global (`-g`)** so they
+hold regardless of any operator `~/.tmux.conf`. Each `;` is a standalone argv element (tmux's command
+separator) and `wexec` runs tmux directly (no shell), so the `;` and `#T` pass through literally.
+
 `tmux new-session -d` returns success the instant the detached session is created, so its exit code
 says nothing about whether Claude survived. `LaunchSession` therefore **polls** liveness across a 3s
 settle window, bailing the moment the session dies. Resume by recorded id is the only robust

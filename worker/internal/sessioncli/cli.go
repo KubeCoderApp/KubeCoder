@@ -69,6 +69,12 @@ type Deps struct {
 	// IsTTY reports whether a real terminal is attached. The picker prints-and-exits-non-zero
 	// when there is no TTY (and never constructs the tea.Program without a terminal).
 	IsTTY func() bool
+	// AttachedNames returns the set of tmux session names that currently have a client attached
+	// (WK-01). The reconnect picker reads it once per call and hides an already-attached session
+	// from every view (cwd-scoped, Ctrl+A all-folders, no-TTY print list) — reconnecting to a
+	// session already open in another terminal is not useful. Production queries the local tmux
+	// server; a query error degrades to an empty set (show all). A nil map hides nothing.
+	AttachedNames func() map[string]bool
 	// LaunchCwd / LaunchCwdSet carry the `--cwd <path>` override (slice 050, WK-05). When
 	// LaunchCwdSet is true the create funnel forces LaunchCwd as the launch cwd VERBATIM (no CLI
 	// validation) and skips the launch-folder picker for EVERY create in the invocation; presence is
@@ -183,7 +189,11 @@ func runningInCwd(resp contracts.SessionListResponse, pwd string) []contracts.Se
 // entry through the transport. Ctrl+A in the picker toggles to the all-folders view (WK-14). With no
 // TTY it keeps today's print-list-exit-1 fallback (the ≥2/picker branch, Q5).
 func reconnectPicker(d Deps, resp contracts.SessionListResponse) int {
-	entries := buildEntries(resp, d.Pwd)
+	// The attached-set is computed ONCE at entry and threaded into every view (the no-TTY print
+	// list AND the pickerModel, whose Ctrl+A rebuild re-applies it) so a session hidden in the
+	// cwd view never reappears in the all-folders view (WK-01).
+	attached := d.AttachedNames()
+	entries := buildEntries(resp, d.Pwd, attached)
 
 	// No TTY: print the cwd-scoped list (name + hint) without attaching and exit non-zero so the
 	// caller can tmux attach by name itself. Bubble Tea is NEVER constructed without a terminal.
@@ -198,10 +208,13 @@ func reconnectPicker(d Deps, resp contracts.SessionListResponse) int {
 		return 1
 	}
 
-	final, err := d.RunPicker(newPickerModel(resp, d.Pwd))
+	final, err := d.RunPicker(newPickerModel(resp, d.Pwd, attached))
 	if err != nil {
-		fmt.Fprintln(d.Err, "picker error:", err)
-		return 1
+		// A picker construction/runtime failure (NOT a clean Esc) degrades to a pwd-create with a
+		// visible warning rather than dead-ending (WK-04). createSession re-enters the funnel; with
+		// an empty Cwds() it short-circuits to the pwd (no second picker).
+		fmt.Fprintln(d.Err, "warning: session picker failed, creating a new session in the current folder:", err)
+		return createSession(d)
 	}
 	pm := final.(pickerModel)
 	if pm.quit || pm.chosen == nil {
@@ -222,13 +235,15 @@ func noTTYHint(e entry) string {
 
 // buildEntries builds the cwd-scoped selectable list: the tracked sessions whose recorded Cwd EQUALS
 // pwd (a verbatim absolute-string compare, no normalisation — the client-side cwd filter, WK-07/
-// RE-01, listing ALL states per D082), re-sorted most-recently-active first so the picker order never
-// depends on the caller, then "Start new session" ALWAYS last. With NO surviving sessions the list
-// is exactly ["Exit", "Start new session"] (Exit first so a reflexive Enter closes doing nothing).
-func buildEntries(resp contracts.SessionListResponse, pwd string) []entry {
+// RE-01, listing ALL states per D082) and that are NOT already client-attached (WK-01 — `attached`
+// carries the tmux-local attached-session set; a nil map hides nothing), re-sorted most-recently-active
+// first so the picker order never depends on the caller, then "Start new session" ALWAYS last. With NO
+// surviving sessions the list is exactly ["Exit", "Start new session"] (Exit first so a reflexive Enter
+// closes doing nothing).
+func buildEntries(resp contracts.SessionListResponse, pwd string, attached map[string]bool) []entry {
 	views := make([]contracts.SessionView, 0, len(resp.Sessions))
 	for _, v := range resp.Sessions {
-		if v.Cwd == pwd {
+		if v.Cwd == pwd && !attached[v.Name] {
 			views = append(views, v)
 		}
 	}
@@ -237,11 +252,13 @@ func buildEntries(resp contracts.SessionListResponse, pwd string) []entry {
 
 // buildAllFolderEntries builds the all-folders selectable list (the Ctrl+A toggle, WK-14): the
 // tracked sessions across EVERY folder, restricted to RUNNING sessions (a cross-folder reconnect
-// only makes sense for a live session), most-recently-active first, then "Start new session" last.
-func buildAllFolderEntries(resp contracts.SessionListResponse) []entry {
+// only makes sense for a live session) that are NOT already client-attached (WK-01 — the SAME
+// `attached` set the cwd view uses, so a hidden session never reappears here), most-recently-active
+// first, then "Start new session" last.
+func buildAllFolderEntries(resp contracts.SessionListResponse, attached map[string]bool) []entry {
 	views := make([]contracts.SessionView, 0, len(resp.Sessions))
 	for _, v := range resp.Sessions {
-		if v.State == contracts.SessionStateRunning {
+		if v.State == contracts.SessionStateRunning && !attached[v.Name] {
 			views = append(views, v)
 		}
 	}
@@ -303,8 +320,9 @@ func activate(d Deps, e entry) int {
 //   - fetch error (Q4): create in pwd with a VISIBLE stderr warning (never hard-fail a create);
 //   - no candidates (WK-06): create in pwd directly (no dead-end picker);
 //   - no TTY (Q2): skip the picker and create in pwd (a non-interactive create still works);
-//   - otherwise: run the folder picker; the chosen row's launchCwd is the create cwd (WK-02), and
-//     Esc/Ctrl+C (or a runner error) cancels the create.
+//   - otherwise: run the folder picker; the chosen row's launchCwd is the create cwd (WK-02).
+//     A clean Esc/Ctrl+C cancels the create; a picker RUNTIME error degrades to a pwd-create with a
+//     visible warning rather than a cancel (WK-04).
 func resolveLaunchCwd(d Deps) (cwd string, cancelled bool) {
 	if d.LaunchCwdSet {
 		return d.LaunchCwd, false
@@ -325,8 +343,11 @@ func resolveLaunchCwd(d Deps) (cwd string, cancelled bool) {
 	entries, cursor := buildFolderEntries(cands, d.Pwd)
 	final, err := d.RunPicker(newFolderModel(entries, cursor))
 	if err != nil {
-		fmt.Fprintln(d.Err, "picker error:", err)
-		return "", true // treat a runner failure as a cancel (no create), like Esc
+		// A picker construction/runtime failure (NOT a clean Esc) degrades to a pwd-create with a
+		// visible warning rather than dead-ending the create (WK-04). A clean Esc/Ctrl+C below still
+		// cancels.
+		fmt.Fprintln(d.Err, "warning: launch-folder picker failed, creating a new session in the current folder:", err)
+		return d.Pwd, false
 	}
 	fm := final.(folderModel)
 	if fm.quit || fm.chosen == nil {

@@ -49,6 +49,7 @@ func newStyleSet() styleSet {
 type pickerModel struct {
 	resp       contracts.SessionListResponse // the full list, for the Ctrl+A rebuild
 	pwd        string                        // the cwd-scope filter
+	attached   map[string]bool               // already-attached session names to hide (WK-01), re-applied on the Ctrl+A rebuild
 	allFolders bool                          // false: cwd-scoped (default); true: all folders (Ctrl+A)
 	entries    []entry
 	cursor     int
@@ -59,16 +60,18 @@ type pickerModel struct {
 	now        time.Time // reference instant for the humanizer (injected; defaults to time.Now)
 }
 
-// newPickerModel builds the model from the full list scoped to pwd, with the first entry pre-selected
-// and the production styles. Ctrl+A later toggles to the all-folders view.
-func newPickerModel(resp contracts.SessionListResponse, pwd string) pickerModel {
+// newPickerModel builds the model from the full list scoped to pwd, hiding the already-attached
+// sessions (WK-01), with the first entry pre-selected and the production styles. Ctrl+A later toggles
+// to the all-folders view and re-applies the same attached filter.
+func newPickerModel(resp contracts.SessionListResponse, pwd string, attached map[string]bool) pickerModel {
 	return pickerModel{
-		resp:    resp,
-		pwd:     pwd,
-		entries: buildEntries(resp, pwd),
-		cursor:  0,
-		styles:  newStyleSet(),
-		now:     time.Now(),
+		resp:     resp,
+		pwd:      pwd,
+		attached: attached,
+		entries:  buildEntries(resp, pwd, attached),
+		cursor:   0,
+		styles:   newStyleSet(),
+		now:      time.Now(),
 	}
 }
 
@@ -98,9 +101,9 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// clamping the cursor into the (possibly shorter/longer) new list. Render is unchanged.
 			m.allFolders = !m.allFolders
 			if m.allFolders {
-				m.entries = buildAllFolderEntries(m.resp)
+				m.entries = buildAllFolderEntries(m.resp, m.attached)
 			} else {
-				m.entries = buildEntries(m.resp, m.pwd)
+				m.entries = buildEntries(m.resp, m.pwd, m.attached)
 			}
 			if m.cursor >= len(m.entries) {
 				m.cursor = len(m.entries) - 1
@@ -127,6 +130,8 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m pickerModel) View() string {
 	var b strings.Builder
 
+	b.WriteString("\n") // top pad: the unconditional first line of the frame (WK-05), above the ↑
+
 	top, bottom := m.window()
 	if top > 0 {
 		b.WriteString(m.styles.scroll.Render("↑"))
@@ -147,6 +152,7 @@ func (m pickerModel) View() string {
 	// its current state. It reuses the muted metadata style and is the only footer line.
 	b.WriteString(m.styles.meta.Render(m.footer()))
 	b.WriteString("\n")
+	b.WriteString("\n") // bottom pad: a trailing blank line after the footer (WK-05)
 	return b.String()
 }
 
@@ -190,9 +196,10 @@ func (m pickerModel) window() (int, int) {
 		return 0, n
 	}
 	// Budget ~3 rows per entry (title + metadata + separator), reserving rows for the two scroll
-	// indicators. Always show at least one entry.
+	// indicators plus the top/bottom frame padding (WK-05: two extra fixed rows). Always show at
+	// least one entry.
 	per := 3
-	visible := (m.height - 2) / per
+	visible := (m.height - 4) / per
 	if visible < 1 {
 		visible = 1
 	}
