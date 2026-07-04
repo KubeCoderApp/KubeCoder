@@ -182,6 +182,29 @@ KUBECONFIG_BASE_FILE = "config"
 KUBECONFIG_DEV_WRITE_FILE = "config-dev-write"
 KUBECONFIG_PRD_WRITE_FILE = "config-prd-write"
 
+# The Samba ``/work`` sidecar (D139): controller-composed env-pod infrastructure, gated on the
+# optional ``config.samba`` block. A native sidecar (init container, ``restartPolicy: Always``)
+# that shares ``/work`` read-write over authenticated SMB on 445/TCP (no NetBIOS). It runs as
+# **root** (``runAsUser: 0``) — ``smbd`` binds the privileged port 445 and the init script runs
+# ``useradd``/``smbpasswd`` — overriding the pod-level env uid exactly as ``_home_seed_init`` does.
+# It mounts ONLY ``/work`` + the chart ConfigMap (no home stack, no kubeconfig, no catalog secret),
+# so an ``smbd`` compromise is structurally confined to ``/work`` (see the full posture in the root
+# ``docs/platform/samba-work-share.md``).
+SAMBA_CONTAINER_NAME = "samba"
+SAMBA_PORT = 445
+SAMBA_PORT_NAME = "samba"
+# One configMap volume serves both subPath mounts. The name is disjoint from every other pod volume
+# (worker/env-config/work/state/run-kubecoder/home/home-*/svc-*/kubeconfig/shm-*).
+SAMBA_CONFIG_VOLUME = "samba-config"
+SAMBA_SMB_CONF_KEY = "smb.conf"
+SAMBA_SMB_CONF_PATH = "/etc/samba/smb.conf"
+SAMBA_INIT_SCRIPT_KEY = "00-make-users.sh"
+SAMBA_INIT_DIR = "/docker-entrypoint-init.d"
+# The configMap volume's ``defaultMode``: 0o755 (= decimal 493) makes the subPath-mounted init
+# script **executable** — load-bearing, because the samba image entrypoint execs ``$f`` directly
+# under ``set -e``, so a non-executable script aborts the entrypoint before ``smbd`` binds 445.
+SAMBA_CONFIG_MODE = 0o755
+
 
 @dataclass(frozen=True)
 class _KubeconfigProjection:
@@ -472,6 +495,11 @@ class PodComposer:
             for port in expose:
                 port_type = port_types.get(port, PortType.tcp)
                 ports.extend(_service_port_entries(f"{name}-{port}", port, port_type))
+        # The Samba /work sidecar's SMB port (D139): 445/TCP named 'samba', routed through
+        # _service_port_entries so _reject_colliding_service_ports covers its name too. Adding it
+        # also makes a previously port-less env acquire a Service (the SMB share must be reachable).
+        if self._config.samba is not None:
+            ports.extend(_service_port_entries(SAMBA_PORT_NAME, SAMBA_PORT, PortType.tcp))
         _reject_colliding_service_ports(ports)
         if not ports:
             return None  # nothing to expose → no Service (a port-less LoadBalancer is invalid)
@@ -560,6 +588,10 @@ class PodComposer:
                 )
             else:
                 init_containers.append(self._tool_sidecar(manifest, entry))
+        # The Samba /work sidecar (D139), gated on the config block: appended AFTER the service/tool
+        # sidecars and BEFORE home-seed so home-seed stays the always-last init container.
+        if self._config.samba is not None:
+            init_containers.append(self._samba_sidecar())
         init_containers.append(self._home_seed_init(profile))
         meta = self._meta(naming.pod_name(env_id), env_id)
         if manifest.tools:
@@ -612,6 +644,14 @@ class PodComposer:
             for name in (profile.main_container.get("name"), HOME_SEED_NAME)
             if name
         }
+        # ``samba`` is a controller-emitted init-container name too (D139), but ONLY when the
+        # config block is present (every other samba path is gated the same way — _pod/_service/
+        # _volumes). Reserved conditionally so a tool named ``samba`` still composes on deployments
+        # where samba is disabled and no such container is emitted; reserving it unconditionally
+        # would wrongly reject that tool. Without it, a ``samba`` tool + samba enabled composes two
+        # init containers named ``samba`` — rejected opaquely at apply, not as ManifestInvalid.
+        if self._config.samba is not None:
+            reserved.add(SAMBA_CONTAINER_NAME)
         for name, _expose, _is_selector in _normalized_tools(manifest):
             if name in reserved:
                 raise ManifestInvalid(
@@ -795,6 +835,19 @@ class PodComposer:
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
             _host_path("home", self._config.storage.home_host_path),
         ]
+        # The Samba /work sidecar's config (D139): one configMap volume serving both subPath mounts
+        # (smb.conf + the make-users init script). defaultMode 0o755 makes the init script
+        # executable (see SAMBA_CONFIG_MODE). Gated on the config block, like the sidecar itself.
+        if self._config.samba is not None:
+            volumes.append(
+                {
+                    "name": SAMBA_CONFIG_VOLUME,
+                    "configMap": {
+                        "name": self._config.samba.config_map,
+                        "defaultMode": SAMBA_CONFIG_MODE,
+                    },
+                }
+            )
         # Each enabled service with a data path hostPath-mounts its env subfolder so the
         # service's data outlives a pod restart/stop-start (R9 layout; D029). The host-side
         # subfolder lives under the ``sidecars/`` level (D096); the in-container mount path
@@ -906,6 +959,53 @@ class PodComposer:
             mounts.append({"name": _svc_volume(name), "mountPath": service.data_path})
             container["volumeMounts"] = mounts
         return container
+
+    def _samba_sidecar(self) -> dict[str, Any]:
+        """The Samba ``/work`` sidecar (D139) — a native sidecar (init container with
+        ``restartPolicy: Always``) composed only when ``config.samba`` is set (the caller gates it).
+
+        Runs as **root** (``runAsUser: 0`` overrides the pod-level env uid: ``smbd`` binds the
+        privileged port 445 and the init script runs ``useradd``/``smbpasswd``), exposes 445 named
+        ``samba``, and projects the dedicated single-key credential Secret **by reference** via
+        ``envFrom`` (D031 — never copied; it cannot over-project because that Secret holds only the
+        one credential key). It mounts **only** ``/work`` read-write plus the chart ConfigMap's two
+        subPath files — NO home stack, NO ``.local``/kubeconfig, NO catalog secret, NO shared
+        ``/tmp``//run/user, NO ``state``/``worker``/``env-config``, and NO ``env`` list. That
+        ``/work``-only isolation is what structurally confines an ``smbd`` compromise (CT-01).
+        ``resources`` passes through verbatim (limits-only; startup-guarded)."""
+        samba = self._config.samba
+        assert samba is not None  # gated by the caller (config.samba is not None)
+        return {
+            "name": SAMBA_CONTAINER_NAME,
+            "image": samba.image,
+            "restartPolicy": "Always",  # native sidecar
+            # Override the pod-level env uid: smbd binds the privileged 445 and the init script runs
+            # useradd/smbpasswd (mirrors _home_seed_init's runAsUser:0 override precedent).
+            "securityContext": {"runAsUser": 0},
+            "ports": [{"containerPort": SAMBA_PORT, "name": SAMBA_PORT_NAME}],
+            # The dedicated samba-only credential Secret, projected by reference (D031). No `env`
+            # list: the init script reads PASSWORD_pvginkel from this envFrom (chart-side key).
+            "envFrom": [{"secretRef": {"name": samba.credential_secret}}],
+            "volumeMounts": [
+                # /work read-write (no readOnly key) — the ONLY env data samba shares.
+                {"name": "work", "mountPath": "/work"},
+                # smb.conf + the make-users init script, subPath-mounted read-only from the single
+                # samba-config configMap volume (defaultMode 0o755 makes the script executable).
+                {
+                    "name": SAMBA_CONFIG_VOLUME,
+                    "mountPath": SAMBA_SMB_CONF_PATH,
+                    "subPath": SAMBA_SMB_CONF_KEY,
+                    "readOnly": True,
+                },
+                {
+                    "name": SAMBA_CONFIG_VOLUME,
+                    "mountPath": f"{SAMBA_INIT_DIR}/{SAMBA_INIT_SCRIPT_KEY}",
+                    "subPath": SAMBA_INIT_SCRIPT_KEY,
+                    "readOnly": True,
+                },
+            ],
+            "resources": samba.resources,
+        }
 
     def _sidecar_parity_mounts(
         self, manifest: Manifest, name: str, shm_size: str | None

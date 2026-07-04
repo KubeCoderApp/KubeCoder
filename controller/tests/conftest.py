@@ -58,6 +58,18 @@ __all__ = [
     "write_env",
 ]
 
+# The optional Samba /work sidecar config block (slice 069, D139). Kept OUT of SAMPLE_CONFIG on
+# purpose (plan §1a): samba is always-on when present, so folding it into the shared fixture would
+# grow every composed pod a sidecar + a Service port and break the port-less→no-Service tests.
+# Samba tests opt in by merging {**SAMPLE_CONFIG, "samba": SAMBA_CONFIG_BLOCK}. camelCase keys match
+# the chart-delivered config; resources is limits-only (the namespace LimitRange zeroes requests).
+SAMBA_CONFIG_BLOCK: dict[str, Any] = {
+    "image": "registry:5000/samba:latest",
+    "configMap": "kubecoder-samba-config",
+    "credentialSecret": "kubecoder-samba-credential",
+    "resources": {"limits": {"memory": "256Mi"}},
+}
+
 
 @pytest.fixture
 def config() -> ControllerConfig:

@@ -265,6 +265,24 @@ class ImagesConfig(ConfigModel):
     local_home: str
 
 
+class SambaConfig(ConfigModel):
+    """The Samba ``/work`` sidecar (D139) — optional env-pod infrastructure the controller composes
+    into every env pod when this block is present (its presence is the deployment-wide on/off
+    switch). The chart delivers all four values: the image, the ConfigMap (``smb.conf`` + the
+    make-users init script), the dedicated single-key credential Secret, and the limits-only
+    ``resources``. The controller only references the ConfigMap/Secret by name and passes
+    ``resources`` through verbatim (like ``ServiceConfig``/``ToolchainConfig`` raw specs). The
+    ``limits.memory`` presence is enforced at startup by :func:`assert_memory_limits`."""
+
+    image: str  # the samba image ref (registry:5000/samba:latest, digest-pinned at deploy by 056)
+    config_map: str  # authoring key configMap — chart ConfigMap: smb.conf + 00-make-users.sh
+    credential_secret: str  # authoring key credentialSecret — the dedicated samba-only Secret
+    # Raw k8s resources dict (D029/D030 convention); limits-only (no requests — the namespace
+    # LimitRange zeroes requests, D124). Passed to the sidecar verbatim; the startup guard enforces
+    # ``resources.limits.memory`` presence.
+    resources: dict[str, Any]
+
+
 class DefaultManifestConfig(ConfigModel):
     # When a repo has no `.kubecoder/config.yaml`, the controller drops a default one in so
     # any whitelisted repo onboards without authoring a manifest first (a missing manifest is
@@ -322,6 +340,10 @@ class ControllerConfig(ConfigModel):
     storage: StorageConfig
     github: GithubConfig = Field(default_factory=GithubConfig)
     images: ImagesConfig
+    # The optional Samba /work sidecar (D139): present ⇒ every env pod gets the samba native
+    # sidecar + a 445/TCP Service port; absent (default None) ⇒ no samba anywhere and composition
+    # is byte-for-byte unchanged. The presence is the deployment-wide on/off switch.
+    samba: SambaConfig | None = None
     nodes: dict[str, NodeConfig] = Field(default_factory=dict)  # node-name -> admission cap
     default_manifest: DefaultManifestConfig = Field(default_factory=DefaultManifestConfig)
     # Global write-grant defaults (D085); the chart renders controllerConfig.kubeAccess so this
@@ -422,6 +444,13 @@ def assert_memory_limits(config: ControllerConfig) -> None:
             missing_memory.append(f"toolchain {name!r} container")
         if not toolchain.container.get("command"):  # absent, None, or empty list
             missing_command.append(f"toolchain {name!r} container")
+    # The samba sidecar's resources (D139): wrap in a container-shaped dict so the same extractor
+    # applies. Only checked when the block is present (absent samba = no sidecar to admit).
+    if (
+        config.samba is not None
+        and container_memory_limit({"resources": config.samba.resources}) is None
+    ):
+        missing_memory.append("samba container")
     problems: list[str] = []
     if missing_memory:
         problems.append(

@@ -26,7 +26,7 @@ from kubecoder_controller.podcomposer import (
     validate_home_overlays,
 )
 
-from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST
+from .conftest import SAMBA_CONFIG_BLOCK, SAMPLE_CONFIG, SAMPLE_MANIFEST
 
 ENV_ID = "pvginkel-designassistant-abc123"
 
@@ -2071,3 +2071,185 @@ def test_offload_does_not_alter_main_service_or_pod() -> None:
     dev = composed.pod["spec"]["containers"][0]
     container_ports = {p["name"]: p for p in dev["ports"]}
     assert container_ports["web"]["containerPort"] == 5000
+
+
+# --- slice 069: the Samba /work sidecar (D139, CT-01/CT-02/RE-01) -----------------------
+
+
+def _compose_samba(manifest_dict=None):
+    """Compose against SAMPLE_CONFIG augmented with the samba block (D139). SAMPLE_CONFIG itself
+    stays samba-less (conftest §1a decision); samba tests opt in through this helper. Defaults to
+    SAMPLE_MANIFEST; pass a manifest dict for the port-less / collision cases."""
+    config = ControllerConfig.model_validate({**SAMPLE_CONFIG, "samba": SAMBA_CONFIG_BLOCK})
+    manifest = Manifest.model_validate(
+        manifest_dict if manifest_dict is not None else SAMPLE_MANIFEST
+    )
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    return composer.compose(
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+    )
+
+
+def test_samba_sidecar_native_and_root() -> None:
+    # TS-02-01 (CT-01): a config WITH samba composes an init container named 'samba' — a native
+    # sidecar (restartPolicy: Always) running as root (runAsUser: 0), carrying the config image.
+    sidecar = _sidecar(_compose_samba(), "samba")
+    assert sidecar["image"] == SAMBA_CONFIG_BLOCK["image"]
+    assert sidecar["restartPolicy"] == "Always"
+    assert sidecar["securityContext"] == {"runAsUser": 0}
+
+
+def test_samba_sidecar_mounts_work_rw_and_configmap_subpaths() -> None:
+    # TS-02-02: the samba sidecar mounts /work read-write (no readOnly key) plus the two ConfigMap
+    # subPath files — smb.conf -> /etc/samba/smb.conf and 00-make-users.sh ->
+    # /docker-entrypoint-init.d/00-make-users.sh — both readOnly, both off the samba-config volume.
+    sidecar = _sidecar(_compose_samba(), "samba")
+    mounts = {m["mountPath"]: m for m in sidecar["volumeMounts"]}
+    work = mounts["/work"]
+    assert work["name"] == "work"
+    assert "readOnly" not in work  # read-write
+    assert mounts["/etc/samba/smb.conf"] == {
+        "name": "samba-config",
+        "mountPath": "/etc/samba/smb.conf",
+        "subPath": "smb.conf",
+        "readOnly": True,
+    }
+    assert mounts["/docker-entrypoint-init.d/00-make-users.sh"] == {
+        "name": "samba-config",
+        "mountPath": "/docker-entrypoint-init.d/00-make-users.sh",
+        "subPath": "00-make-users.sh",
+        "readOnly": True,
+    }
+
+
+def test_samba_sidecar_isolated_mount_set() -> None:
+    # TS-02-03 (CT-01 crux): the samba sidecar's mount-name set is EXACTLY {work, samba-config} —
+    # NO home base / home-* overlay, NO kubeconfig, NO shared /tmp or /run/user, NO
+    # state/worker/env-config. This is the structural /work-only confinement of an smbd compromise.
+    sidecar = _sidecar(_compose_samba(), "samba")
+    names = {m["name"] for m in sidecar["volumeMounts"]}
+    assert names == {"work", "samba-config"}
+    assert not any(n.startswith("home") for n in names)  # no home base and no home-* overlay
+    assert names.isdisjoint(_DEV_ONLY_MOUNTS)  # no worker/env-config/state/run-kubecoder
+    assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS)  # no shared /tmp or /run/user
+    assert "kubeconfig" not in names
+
+
+def test_samba_sidecar_envfrom_only_credential_no_env() -> None:
+    # TS-02-04: the credential is projected by reference via envFrom.secretRef at the dedicated
+    # samba Secret (that entry ONLY), and the sidecar carries NO explicit env list (no HOME/TZ/
+    # catalog secretKeyRef).
+    sidecar = _sidecar(_compose_samba(), "samba")
+    assert sidecar["envFrom"] == [
+        {"secretRef": {"name": SAMBA_CONFIG_BLOCK["credentialSecret"]}}
+    ]
+    assert "env" not in sidecar
+
+
+def test_samba_sidecar_container_port_445() -> None:
+    # TS-02-05: the sidecar declares exactly one containerPort — 445 named 'samba' — for parity
+    # with the Service port; no NetBIOS ports.
+    sidecar = _sidecar(_compose_samba(), "samba")
+    assert sidecar["ports"] == [{"containerPort": 445, "name": "samba"}]
+
+
+def test_samba_sidecar_resources_verbatim() -> None:
+    # TS-02-06: resources pass through verbatim from config (limits.memory present; the composer
+    # injects no requests — the namespace LimitRange zeroes them, D124).
+    sidecar = _sidecar(_compose_samba(), "samba")
+    assert sidecar["resources"] == SAMBA_CONFIG_BLOCK["resources"]
+
+
+def test_samba_appended_before_home_seed() -> None:
+    # TS-02-07 (CT-01): samba is appended AFTER the service/tool sidecars and immediately BEFORE
+    # home-seed, which stays the last init container. SAMPLE_MANIFEST selects minio + postgres.
+    init_names = [c["name"] for c in _compose_samba().pod["spec"]["initContainers"]]
+    assert init_names[-1] == "home-seed"
+    assert init_names[-2] == "samba"
+    assert set(init_names) == {"minio", "postgres", "samba", "home-seed"}
+    assert init_names.index("samba") > init_names.index("minio")
+    assert init_names.index("samba") > init_names.index("postgres")
+
+
+def test_samba_config_volume_defaultmode() -> None:
+    # TS-02-08: a pod volume named 'samba-config' is a configMap volume pointing at the configured
+    # ConfigMap with defaultMode 0o755 (= decimal 493) — the executable-init-script mode.
+    vols = {v["name"]: v for v in _compose_samba().pod["spec"]["volumes"]}
+    assert vols["samba-config"] == {
+        "name": "samba-config",
+        "configMap": {"name": SAMBA_CONFIG_BLOCK["configMap"], "defaultMode": 0o755},
+    }
+    assert vols["samba-config"]["configMap"]["defaultMode"] == 493  # 0o755, executable
+
+
+def test_samba_service_port_445() -> None:
+    # TS-03-01: a config WITH samba (against a manifest with app + service ports) adds a Service
+    # port named 'samba' — 445/TCP, targetPort 445 — additive to the existing ports, and emits no
+    # legacy NetBIOS 137/138/139 ports.
+    composed = _compose_samba()
+    ports = {p["name"]: p for p in composed.service["spec"]["ports"]}
+    assert ports["samba"] == {
+        "name": "samba",
+        "port": 445,
+        "targetPort": 445,
+        "protocol": "TCP",
+    }
+    port_numbers = {p["port"] for p in composed.service["spec"]["ports"]}
+    assert port_numbers.isdisjoint({137, 138, 139})
+    assert "web" in ports  # app port still present
+    assert "minio-9000" in ports  # opted-in service port still present
+
+
+def test_samba_port_makes_portless_env_get_service() -> None:
+    # TS-03-02 (FR-3): a port-less env (no app ports, no exposed service ports) WITH samba now gets
+    # a Service — carrying JUST the samba port, with the DNS annotation still attached. Contrast
+    # test_no_ports_yields_no_service, which is the samba-absent port-less case.
+    composed = _compose_samba({"cwd": "Animals", "capabilities": {"github": "rw"}})
+    assert composed.service is not None
+    assert composed.service["spec"]["ports"] == [
+        {"name": "samba", "port": 445, "targetPort": 445, "protocol": "TCP"}
+    ]
+    assert (
+        composed.service["metadata"]["annotations"]["dns.webathome.org/hostname"]
+        == f"{ENV_ID}.home"
+    )
+
+
+def test_samba_port_name_collision_rejected() -> None:
+    # TS-03-03: an app port literally named 'samba' plus samba config collides with the infra port
+    # name — _reject_colliding_service_ports (run in _service, which compose() evaluates before
+    # _pod) raises ManifestInvalid, failing the whole compose cleanly.
+    manifest = {**SAMPLE_MANIFEST, "ports": [{"name": "samba", "port": 5000, "type": "tcp"}]}
+    with pytest.raises(ManifestInvalid):
+        _compose_samba(manifest)
+
+
+def test_samba_tool_name_collision_rejected() -> None:
+    # CT-04: an inline tool named 'samba' with samba ENABLED collides with the controller-emitted
+    # samba init-container name — _reject_reserved_tool_names raises ManifestInvalid rather than
+    # composing two init containers named 'samba' (which the apiserver would reject opaquely).
+    manifest = {**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "samba"}]}
+    with pytest.raises(ManifestInvalid):
+        _compose_samba(manifest)
+
+
+def test_samba_tool_name_accepted_when_samba_absent() -> None:
+    # CT-04 (no over-reject): 'samba' is reserved ONLY when samba is enabled. With the stock
+    # samba-less SAMPLE_CONFIG no 'samba' init container is emitted, so an inline tool named 'samba'
+    # composes cleanly and yields a sidecar named 'samba'.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "samba"}]})
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "samba" in init_names
+
+
+def test_no_samba_when_absent() -> None:
+    # TS-04-01/02 (RE-01): the stock samba-less SAMPLE_CONFIG composes NO samba init container, NO
+    # samba Service port, and NO samba-config volume — composition is unchanged.
+    composed = _compose()
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "samba" not in init_names
+    assert init_names == {"minio", "postgres", "home-seed"}
+    port_names = {p["name"] for p in composed.service["spec"]["ports"]}
+    assert "samba" not in port_names
+    vol_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
+    assert "samba-config" not in vol_names

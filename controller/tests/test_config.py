@@ -11,13 +11,14 @@ from kubecoder_contracts import PortType
 from kubecoder_controller.config import (
     ConfigError,
     ControllerConfig,
+    SambaConfig,
     ServicePort,
     ToolchainConfig,
     load_config,
     profile_memory_limit,
 )
 
-from .conftest import SAMPLE_CONFIG
+from .conftest import SAMBA_CONFIG_BLOCK, SAMPLE_CONFIG
 
 
 def _write(tmp_path: Path, data: dict) -> Path:
@@ -231,6 +232,49 @@ def test_toolchain_accepts_well_formed_container_env(tmp_path: Path) -> None:
     env = config.toolchains["esp-idf"].container["env"]
     assert env[0] == {"name": "IDF_TARGET", "value": "esp32"}
     assert env[1]["valueFrom"] == {"secretKeyRef": {"name": "s", "key": "k"}}
+
+
+# --- slice 069: SambaConfig + assert_memory_limits samba guard (CT-01) ------------------
+
+
+def test_samba_parses(tmp_path: Path) -> None:
+    # TS-01-01: SAMPLE_CONFIG augmented with a valid samba block parses; the camelCase aliases
+    # (configMap/credentialSecret) map to the snake_case fields and resources rides through raw.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
+    config = load_config(_write(tmp_path, data))
+    assert isinstance(config.samba, SambaConfig)
+    assert config.samba.image == "registry:5000/samba:latest"
+    assert config.samba.config_map == "kubecoder-samba-config"
+    assert config.samba.credential_secret == "kubecoder-samba-credential"
+    assert config.samba.resources == {"limits": {"memory": "256Mi"}}
+
+
+def test_samba_absent_is_none() -> None:
+    # TS-01-02 (RE-01 config half): the stock SAMPLE_CONFIG (no samba key) parses with
+    # config.samba defaulting to None — existing configs are unaffected.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.samba is None
+
+
+def test_missing_samba_memory_limit_refuses_start(tmp_path: Path) -> None:
+    # TS-01-03: a samba block whose resources omit limits.memory refuses startup, in the same
+    # 'memory limits are mandatory' wording as the profile/service/toolchain guards, naming
+    # 'samba container'.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["samba"] = {**copy.deepcopy(SAMBA_CONFIG_BLOCK), "resources": {}}
+    with pytest.raises(ConfigError, match="memory limits are mandatory") as exc:
+        load_config(_write(tmp_path, data))
+    assert "samba container" in str(exc.value)
+
+
+def test_samba_extra_key_rejected() -> None:
+    # TS-01-04: extra=forbid (inherited from ConfigModel) rejects an unknown key inside the samba
+    # block — the block is strict, like every other config model.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["samba"] = {**copy.deepcopy(SAMBA_CONFIG_BLOCK), "bogus": 1}
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
 
 
 def test_unknown_default_profile_refuses_start(tmp_path: Path) -> None:
