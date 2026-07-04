@@ -1778,8 +1778,9 @@ def test_rename_clear_resets_to_env_id(controller) -> None:  # TS-05-02
         await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
         assert ("rename_environment", "e-1", "") in controller.calls  # cleared (empty name)
         text = d.rec.last_text()
-        assert "<b>e-1</b>" in text  # title falls back to env_id
-        assert text.count("e-1") == 1  # no duplicate secondary line
+        lines = text.splitlines()
+        assert "<b>e-1</b>" in lines  # title falls back to env_id
+        assert "e-1" not in lines  # no duplicate bare secondary identifier line
 
     drive(controller, body)
 

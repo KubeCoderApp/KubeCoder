@@ -9,6 +9,7 @@ from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     CapacityEnvironment,
     CapacityView,
+    Endpoints,
     EnvStatus,
     ErrorInfo,
     PodInfo,
@@ -257,6 +258,39 @@ def test_l4_port_renders_as_non_link_text(port_type: PortType) -> None:  # BT-01
     msg = render.env_detail(env)
     assert "<code>:7000</code>" in msg.text
     assert "<a href" not in msg.text
+
+
+# --- slice 069: the samba /work share line ---------------------------------------------
+
+
+def test_env_detail_running_renders_samba_work_line() -> None:  # slice 069 (BT-01)
+    # A running env with a populated dns_name surfaces the samba /work share as a single copyable
+    # <code> body line (not a button): smb://pvginkel@<dns_name>/work, with the dns_name HTML-safe.
+    env = ready_env("e-1")
+    assert env.endpoints.dns_name == "e-1.home"
+    msg = render.env_detail(env)
+    assert "Files (SMB): <code>smb://pvginkel@e-1.home/work</code>" in msg.text
+
+
+def test_env_detail_samba_absent_on_non_running_env() -> None:  # slice 069 (BT-01)
+    # The share is only reachable while the pod is up, so the samba line is gated on `running` —
+    # a stopped env (with a populated dns_name) shows no samba line.
+    env = make_env("e-1", status=EnvStatus.stopped)
+    assert env.endpoints.dns_name  # dns_name is still populated on a stopped env
+    msg = render.env_detail(env)
+    assert "smb://" not in msg.text
+    assert "Files (SMB)" not in msg.text
+
+
+def test_env_detail_samba_absent_when_dns_name_empty_on_running_env() -> None:  # slice 069 (BT-01)
+    # The additional guard: on a just-started running env whose dns_name is not yet populated, the
+    # block is skipped rather than rendering a broken/half string.
+    env = ready_env("e-1").model_copy(
+        update={"endpoints": Endpoints(dns_name="", loadBalancerIP="10.2.1.37")}
+    )
+    msg = render.env_detail(env)
+    assert "smb://" not in msg.text
+    assert "Files (SMB)" not in msg.text
 
 
 def test_stopped_detail_has_start_delete() -> None:
@@ -509,10 +543,12 @@ def test_env_detail_named_shows_name_title_and_secondary_env_id() -> None:  # TS
 
 def test_env_detail_unnamed_suppresses_secondary_env_id_line() -> None:  # TS-02-03
     # An unnamed env's title is the env_id, and the env_id is NOT printed twice — there is exactly
-    # one bold env_id line and no separate secondary line.
+    # one bold env_id line and no separate secondary identifier line. (The env_id also rides inside
+    # the running env's samba dns_name, which is not a duplicate bare-identifier line.)
     msg = render.env_detail(make_env("e-1", name=None, status=EnvStatus.running))
-    assert "<b>e-1</b>" in msg.text
-    assert msg.text.count("e-1") == 1  # the env_id appears once (title only, no secondary line)
+    lines = msg.text.splitlines()
+    assert "<b>e-1</b>" in lines  # the bold env-id title line
+    assert "e-1" not in lines  # no separate bare secondary identifier line
 
 
 def test_confirms_name_the_resolved_label() -> None:  # TS-02-04

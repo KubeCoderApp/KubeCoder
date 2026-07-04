@@ -268,6 +268,21 @@ def _port_links(env: Environment) -> list[str]:
     return lines
 
 
+def _samba_line(env: Environment) -> str | None:
+    """The samba ``/work`` share connection line (slice 069): a single copyable ``<code>`` body
+    line in the macOS/GNOME "Connect to Server" form ``smb://pvginkel@<dns_name>/work``, built from
+    the env's existing ``endpoints.dns_name`` (no new controller field). Like the non-URL L4 port
+    links it is **body text, not a button** — ``smb://`` is not a tappable Telegram URL. Samba is
+    uniform env-pod infrastructure, so the line is gated on state alone: it renders only when the
+    env is ``running`` (the share is reachable only while the pod is up) AND ``dns_name`` is
+    populated (a just-started env with no DNS name would print a broken string) — otherwise no line.
+    The ``dns_name`` is HTML-escaped like the other operator-facing strings; the share (``work``)
+    and user (``pvginkel``) are hard-coded and the default ``:445`` port is omitted."""
+    if env.status != EnvStatus.running or not env.endpoints.dns_name:
+        return None
+    return f"Files (SMB): <code>smb://pvginkel@{esc(env.endpoints.dns_name)}/work</code>"
+
+
 # The failed-step body's section ceiling: a hard cap on the cumulative rendered length of the
 # per-step command + tail lines (well under Telegram's ~4096 hard limit; the meta/status/port
 # lines around it are tiny). The failed-step count equals the operator's `setup:` hook count,
@@ -532,6 +547,9 @@ def env_detail(
     links = _port_links(env)
     if links:
         parts.append("\n".join(links))
+    samba = _samba_line(env)
+    if samba is not None:
+        parts.append(samba)
     return RenderedMessage("\n".join(parts), _detail_buttons(env))
 
 

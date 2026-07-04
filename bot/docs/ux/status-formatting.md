@@ -83,6 +83,19 @@ pod's container logs. The link is pure templating (D040): the configured opaque 
 unchanged across every status. Unset ⇒ no line, no error; the line is one short addition to the
 already budget-clamped block, so the 4096 ceiling holds (slice 041, BT-09..BT-11).
 
+## The samba /work share line
+
+Every env pod serves its `/work` over authenticated SMB (controller-composed env-pod infrastructure,
+uniform across all envs), so the env-detail body carries one copyable `<code>` line for it: `Files
+(SMB): smb://pvginkel@<dns_name>/work` (`_samba_line`, `render.py`). It is **body text, not a button**
+— `smb://` is not a tappable Telegram URL, exactly like the non-URL L4 port links. The share (`work`)
+and user (`pvginkel`) are hard-coded and the default `:445` port is omitted; the `<dns_name>` is the
+env's existing `endpoints.dns_name`, HTML-escaped (no new controller field — the bot renders it from
+the env snapshot it already holds). The line renders **only when the env is `running`** (the share is
+reachable only while the pod is up) **and `dns_name` is populated (non-empty)** — a non-running env,
+or a just-started running env whose DNS name is not yet set, shows no line rather than a broken/half
+string (slice 069).
+
 ## The status_reason rider
 
 When the controller supplies a curated `status_reason`, it rides the **same header line** after the
