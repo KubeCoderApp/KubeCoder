@@ -59,6 +59,12 @@ over.
   fixtures + fakes — reuse them.
 - See `docs/testing.md` for the fixture conventions, the fake-k8s pattern, and the
   `InlineExecutor` that makes async bring-up/teardown deterministic.
+- **Policy note** (root
+  [`docs/conventions/real-implementation-testing.md`](../docs/conventions/real-implementation-testing.md)):
+  fake only what we don't control. `FakeCoreV1` fakes controlled infrastructure (our cluster) — an
+  accepted legacy exception until the operator decides the real-k8s testing approach (arch-design
+  pending, tracked on the Triage board). Maintaining it for new reconcile surface is fine while the
+  exception stands; introducing NEW fakes of other controlled components is not.
 
 ## Code quality
 

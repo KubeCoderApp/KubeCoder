@@ -225,10 +225,16 @@ For every external surface the plan touches:
 3. **Shape fixtures from captured output.** Any fixture fed to a parser of external output must be
    copied from a probe capture, never typed from memory — hand-written fixtures test your
    imagination of the tool, not the tool.
-4. **If the tool cannot run in the sandbox, STOP.** Return a blocking question naming the
-   unprobeable invocation. Do not proceed on imagined output, and do not quietly lower the
-   acceptance bar to "the argv is emitted." Descoping, or accepting a deploy-owed live check, is the
-   orchestrator's call to make explicitly — never yours to assume.
+4. **If the tool cannot run in the sandbox, the remedy is availability — STOP and demand it.**
+   Return a blocking question naming the missing tool. Preferred resolutions, in order: install it
+   yourself where the sandbox grants it (KubeCoder env pods carry NOPASSWD `sudo apt` for exactly
+   this), or have the orchestrator/operator make it available (sandbox AND CI). Do not proceed on
+   imagined output, do not quietly lower the acceptance bar to "the argv is emitted," and do not
+   design around the gap with a fake of a controlled component — per the real-implementation
+   testing policy (root `docs/conventions/real-implementation-testing.md`), demand a test plan that
+   allows the real thing. Descoping, or accepting a deploy-owed live check, is the orchestrator's
+   explicit call, reserved for genuinely unobservable effects (human-visible rendering, a prod
+   rollout, an image build the sandbox can't run).
 5. **Codebase conventions do not transfer across external commands.** A convention proven at sites
    A/B/C (e.g. an exact-match target prefix used with `attach`/`kill-session`) is unproven for a
    different subcommand until a probe shows that subcommand accepts it.

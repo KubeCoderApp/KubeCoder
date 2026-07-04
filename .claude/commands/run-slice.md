@@ -146,7 +146,11 @@ X", check whether the tool is actually runnable in the sandbox (`command -v tmux
 `tmux -L probe` server, a scratch git repo) before agreeing. If it is runnable, require a real-tool
 probe — the change workflows and dev agents mandate probe evidence for every external surface, and
 "the tests assert the argv" plus a live-check IOU is exactly the shape that shipped two green tmux
-regressions in slice 067. Reserve live-check (LV) residuals for genuinely un-probeable effects: a
+regressions in slice 067. When a needed tool is genuinely absent, the first remedy is **availability** — get it installed in
+the sandbox and CI (env pods carry NOPASSWD `sudo apt`; this host and CI images go through the
+operator / Ansible / DockerImages) — before any descoping; expect agents to demand this per
+`docs/conventions/real-implementation-testing.md`, and treat that demand as correct behavior.
+Reserve live-check (LV) residuals for genuinely un-probeable effects: a
 human eyeballing rendered output, a real cluster rollout, an image build the sandbox can't run. When
 you DO accept an LV residual, log it as a Triage card **at acceptance time** (a named, deploy-owed
 check — like card #145), not after a break. And when the slice fixes a live-observed symptom, the

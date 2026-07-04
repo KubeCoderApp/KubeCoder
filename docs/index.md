@@ -25,6 +25,10 @@ doc. Read the entry for the area you're working in.
   single `KUBECODER_` prefix; required upstream names (`GH_TOKEN`, `TZ`, `HOME`, …) are exempt.
 - [conventions/no-database.md](conventions/no-database.md) — no database: env state lives in k8s
   objects labelled `env-id`; the controller reconciles from the cluster, the bot from the controller.
+- [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake
+  only what we don't control: tests use real implementations (tmux, git, our own services) with
+  scripted setup/teardown; the availability rule (make it available, don't work around it) and the
+  per-subproject migration state.
 - [conventions/secrets.md](conventions/secrets.md) — secrets are ESO-backed and projected as named
   env vars; never hand-roll Secrets; the controller has no OpenBao identity.
 - [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: one uv workspace

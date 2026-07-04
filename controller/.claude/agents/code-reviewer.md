@@ -141,6 +141,13 @@ Where the diff composes an invocation of, or parses output from, a program outsi
 - **If the tool is absent from the sandbox**, the workflow should have stopped and escalated before
   code was written; if it didn't, that is itself a **Major** finding.
 
+- **Policy check — real-implementation testing** (root
+  `docs/conventions/real-implementation-testing.md`): a diff that introduces a NEW fake of a
+  controlled component instead of testing the real thing is **Major**; a missing tool worked
+  around with imagined fixtures instead of resolved by availability (install / demand) is a
+  **Blocker**. Legacy fakes the conventions still mandate are acceptable to maintain, not to deepen
+  silently.
+
 ## Method
 
 1. **Assume wrong until proven**: stress transactions, DI wiring, migrations, and test data.

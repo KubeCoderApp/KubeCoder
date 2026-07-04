@@ -57,8 +57,13 @@ your assumption, not that the tool does.
 - **No silent fail-open on external output.** A parser that defensively skips malformed lines must
   still surface "zero results parsed from non-empty input" (at minimum a warning log).
 
-Ad-hoc probes are not test-suite code; the hermetic-tests rule (fakes/seams, no real binaries in
-tests) is unchanged.
+Ad-hoc probes complement the test suite. What the suite itself may fake is governed by the
+**real-implementation testing policy** (root `docs/conventions/real-implementation-testing.md`):
+fake only what we don't control. Where this subproject's conventions still carry a legacy fake of a
+controlled component, follow them for suite consistency AND note the divergence in your hand-back;
+never introduce a NEW fake of a controlled component. If a tool your change needs is missing from
+the sandbox, the remedy is availability — self-serve where the sandbox grants it, otherwise stop
+and demand it from the orchestrator — never a workaround.
 
 ## Definition of done
 

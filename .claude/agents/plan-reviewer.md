@@ -125,6 +125,13 @@ Where the plan composes an invocation of, or parses output from, a program outsi
   or the tool's own documentation — never the plan's framing, code comments, or "standard practice"
   from memory.
 
+- **Policy check — real-implementation testing** (root
+  `docs/conventions/real-implementation-testing.md`): a plan that introduces a NEW fake of a
+  controlled component (a binary we can install, a service we own) instead of testing the real
+  thing is **Major**; a missing-tool situation resolved by faking instead of by availability
+  (install / demand) is a **Blocker**. Legacy fakes the subproject's conventions still mandate are
+  acceptable to maintain, but the plan must not deepen them on new surface area without flagging it.
+
 ## Severity
 
 - **Blocker:** Misalignment with product brief, schema/test data drift, or untestable/undefined core behavior → `NO-GO`.

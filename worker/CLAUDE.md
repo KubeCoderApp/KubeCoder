@@ -61,13 +61,18 @@ times over.
 
 - Every feature must ship with test coverage. A feature without a test is incomplete.
 - Tests live beside the code as `*_test.go` (one per source file/area). Surface-③ tests drive
-  the built handler through `net/http/httptest`; subprocess/tmux/git/tunnel/filesystem I/O is
-  faked via injectable seams and `t.TempDir()`, never a real binary or the network. The setup
-  state machine runs under `-race`.
-- Hermetic applies to the **test suite**, not to fact-finding: when a change composes or parses a
-  real tool's CLI (tmux, git, `code`), probe the real binary ad hoc in the sandbox
-  (e.g. `tmux -L probe …`) and shape the fakes from captured output — see the external-surface
-  probe rule in the dev-agent definitions. Faked seams mirror probed reality, never imagined output.
+  the built handler through `net/http/httptest`. **Current suite state:** subprocess/tmux/git/
+  tunnel/filesystem I/O is faked via injectable seams and `t.TempDir()`. The setup state machine
+  runs under `-race`.
+- **Policy — fake only what we don't control**
+  (root [`docs/conventions/real-implementation-testing.md`](../docs/conventions/real-implementation-testing.md)):
+  tmux and git are controlled binaries and belong under real test coverage (throwaway `tmux -L`
+  servers, scratch repos in `t.TempDir()`); the seam-faked suite is a legacy exception with
+  migration tracked on the Triage board (CI's golang stage gains tmux in the same slice). Until it
+  lands: any change that composes or parses a real tool's CLI must probe the real binary ad hoc in
+  the sandbox (e.g. `tmux -L probe …`) and shape fakes from captured output — imagined fixtures are
+  how four tmux-class defects escaped to prod. Truly external effects (the MS tunnel relay, the
+  network) stay faked.
 - See `docs/testing.md` for fixtures, patterns, and infrastructure.
 
 ## Packaging the VS Code session-restore extension (slice 034 / D121)

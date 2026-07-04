@@ -66,7 +66,7 @@ Launch the code-writer agent. Pass the full path to the change brief (now includ
 - [ ] `uv run pytest` passes (full test suite).
 - [ ] `git diff` shows no unexpected changes or scope bleed.
 - [ ] Tests were added or updated for the changed behavior.
-- [ ] **External-surface probe evidence.** If the diff composes an invocation of, or parses output from, a program outside the codebase (tmux, git, kubectl, docker, `code`, …): the code-writer's hand-back carries captured real-tool output for the emitted forms, and parser fixtures match captured output. If the tool is missing from the sandbox, the workflow must already have **stopped and escalated** — never proceed on faked tests alone.
+- [ ] **External-surface probe evidence.** If the diff composes an invocation of, or parses output from, a program outside the codebase (tmux, git, kubectl, docker, `code`, …): the code-writer's hand-back carries captured real-tool output for the emitted forms, and parser fixtures match captured output. If the tool is missing from the sandbox, the workflow must already have **stopped and escalated** — never proceed on faked tests alone; the first remedy is availability (install it in sandbox + CI, see `docs/conventions/real-implementation-testing.md`), not descoping.
 
 **Hard gate: tests must actually run.** If they fail due to infrastructure issues, **do not proceed**.
 

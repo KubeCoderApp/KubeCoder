@@ -41,6 +41,12 @@ This `CLAUDE.md` intentionally stays lean. It is prepended to every turn and to 
 - The controller (surface ①) is a hand-rolled `FakeController` in `conftest.py`; its request
   shaping is contract-tested separately against `httpx.MockTransport` in
   `test_controller_client.py`.
+- **Policy note** (root
+  [`docs/conventions/real-implementation-testing.md`](../docs/conventions/real-implementation-testing.md)):
+  fake only what we don't control. The recorded Telegram transport is correct — Telegram is
+  external. `FakeController` fakes our own controller — a legacy exception with migration (real
+  in-process controller app) tracked on the Triage board. Maintaining it for new endpoints is fine
+  while the exception stands; introducing NEW fakes of other controlled components is not.
 - See `docs/testing.md` for fixtures, patterns, and infrastructure.
 
 ## Code quality
