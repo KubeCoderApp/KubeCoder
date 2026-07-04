@@ -55,6 +55,16 @@ another consumes, evidence must cite producer AND consumer `file:line` — and c
 enumeration is exhaustive (grep for siblings): a consumer wired to 1 of 3 producers has shipped
 before and read as delivered from either side alone.
 
+**Demonstrate, don't just locate.** For every entry that CAN be made to happen in front of you —
+a test that exercises exactly the criterion (run that test alone, and read its assertions before
+trusting its name), an HTTP behavior (drive the real app through its test harness), a CLI behavior
+(run the binary), an external-tool interaction (probe it) — demonstration is the evidence. Reading
+`file:line` alone is acceptable only for claims with no runtime behavior (a field exists on a
+model, a doc states X, code was deleted). Tag every entry's rationale with its evidence type:
+`[demonstrated]` or `[read-only]`, and for `[read-only]` say why demonstration wasn't possible.
+This tagging is not bureaucracy — the operator is measuring whether this verification step earns
+its cost, and read-only verdicts are the ones with a record of blessing broken code.
+
 Save the updated `verification.json` back to the slice directory.
 
 ## Scope
@@ -65,7 +75,7 @@ If a log entry's description is ambiguous, mark the verdict `uncertain` and expl
 
 ## Output
 
-Return the path of the updated log and a one-paragraph summary in your final message: total entries, count by verdict, and any items that need orchestrator attention.
+Return the path of the updated log and a one-paragraph summary in your final message: total entries, count by verdict, **count by evidence type (`demonstrated` vs `read-only`)**, and any items that need orchestrator attention.
 
 ## What NOT to do
 

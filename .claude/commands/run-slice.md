@@ -323,6 +323,7 @@ Summarize what happened:
 - The API contract review result (from `api_contract.json` — how many endpoints verified/failed).
 - Test suite results (pass/fail per project, number of fix rounds if any).
 - Acceptance criteria results — count `source: ac` entries in `verification.json` by `verdict`. At this point all should be `passed` (failed/uncertain were routed back in Step 8c); if any remain unresolved, Step 8c was skipped and you must go back.
+- Verifier evidence profile — the demonstrated vs read-only counts from the verifier's summary, plus whether the verifier produced any consequential dissent (a failed/uncertain that changed anything beyond what reviews had already flagged). The operator has the verifier on probation and is measuring whether the step earns its cost.
 - Any failures blocked on identified gaps (link to issue log entries).
 
 Move the slice to completed (only when it is fully complete):
