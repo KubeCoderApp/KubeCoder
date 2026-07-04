@@ -15,6 +15,7 @@ from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.testing import build_controller_app
 from kubecoder_controller.worker_client import WorkerUnreachable
 
 from .conftest import SAMPLE_MANIFEST, FakeCoreV1, make_context, write_env
@@ -25,8 +26,12 @@ AUTH = {"Authorization": "Bearer test-token"}
 def _client_ctx(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> tuple[TestClient, ControllerContext]:
-    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
-    return TestClient(create_app(context)), context
+    # CN-08: route the existing client builder through build_controller_app's Mode-A
+    # (metadata_store=) branch, so the ~19 _client_ctx-routed tests exercise the shipped helper.
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+    return TestClient(built.app), built.context
 
 
 @pytest.fixture
@@ -133,6 +138,30 @@ def test_repos_list_search_recent(client: TestClient) -> None:
     assert client.get("/repos/recent", headers=AUTH).json()["items"] == []
 
 
+def test_repos_github_outage_returns_502_github_unreachable(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-03 / TS-CT-03-01: a total GitHub enumeration failure (GithubUnavailable) surfaces as a
+    # 502 with the honest `github-unreachable` slug (distinct from `worker-unreachable`), the title
+    # kept verbatim. ControllerContext is a mutable dataclass, so the repo_service is reassigned to
+    # one backed by a fetcher that always raises.
+    from kubecoder_controller.repos import GithubUnavailable, RepoService
+
+    class _RaisingFetcher:
+        async def fetch_all(self) -> list[RepoItem]:
+            raise GithubUnavailable("all whitelisted namespaces failed to enumerate")
+
+    client, context = _client_ctx(config, settings, metadata_store)
+    context.repo_service = RepoService(_RaisingFetcher(), metadata_store)
+
+    resp = client.get("/repos", headers=AUTH)
+    assert resp.status_code == 502
+    assert resp.headers["content-type"] == "application/problem+json"
+    body = resp.json()
+    assert body["type"] == "github-unreachable"
+    assert body["title"] == "GitHub is unreachable"
+
+
 def test_readyz_not_ready_without_watch(client: TestClient) -> None:
     resp = client.get("/readyz")
     assert resp.status_code == 503
@@ -216,6 +245,43 @@ def test_create_malformed_repo_422(client: TestClient) -> None:
     resp = client.post("/environments", headers=AUTH, json={"repo": "no-slash"})
     assert resp.status_code == 422
     assert resp.json()["type"] == "validation-error"
+
+
+# --- CT-02: pydantic RequestValidationError → problem+json (TS-CT-02) -------------------
+
+
+def _assert_validation_problem(resp: Any) -> None:
+    # A pydantic body/query/path failure renders as problem+json (type=validation-error) with a
+    # top-level `errors` extension of {loc, msg, type} dicts — and NO `input`/`ctx`/`url` leak.
+    assert resp.status_code == 422
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    body = resp.json()
+    assert body["type"] == "validation-error"
+    errors = body["errors"]
+    assert isinstance(errors, list) and errors
+    for entry in errors:
+        assert set(entry.keys()) == {"loc", "msg", "type"}
+
+
+def test_validation_malformed_body_field_is_problem_json(client: TestClient) -> None:
+    # TS-CT-02-01: a malformed body field ({"repo": ["x"]}, list where str) → problem+json.
+    resp = client.post("/environments", headers=AUTH, json={"repo": ["x"]})
+    _assert_validation_problem(resp)
+
+
+def test_validation_invalid_enum_body_is_problem_json(client: TestClient) -> None:
+    # TS-CT-02-03: an invalid enum body value ({"mode":"nonsense"} on sync) → problem+json.
+    resp = client.post(
+        "/environments/pvginkel-da-abc/sync", headers=AUTH, json={"mode": "nonsense"}
+    )
+    _assert_validation_problem(resp)
+
+
+def test_validation_bogus_enum_query_is_problem_json(client: TestClient) -> None:
+    # TS-CT-02-04: a bogus enum QUERY param (?status=nonsense) → problem+json — proves the handler
+    # covers query/path validation, not just the body.
+    resp = client.get("/environments?status=nonsense", headers=AUTH)
+    _assert_validation_problem(resp)
 
 
 def test_stop_environment_returns_202(
@@ -449,10 +515,12 @@ def test_start_session_body_is_optional(
     )
     assert with_cwd.status_code == 409
 
+    # TS-CT-02-02: an extra body field (extra="forbid") → problem+json validation-error, not the
+    # default {"detail": [...]} shape.
     junk = client.post(
         "/environments/pvginkel-da-abc/sessions", headers=AUTH, json={"bogus": "x"}
     )
-    assert junk.status_code == 422
+    _assert_validation_problem(junk)
 
     cwds = client.get("/environments/pvginkel-da-abc/sessions/cwds", headers=AUTH)
     assert cwds.status_code == 409 and cwds.json()["type"] == "conflict"

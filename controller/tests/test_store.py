@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
-from kubecoder_contracts import EnvStatus, GithubLevel, PortType, SetupStatus, SetupStepStatus
+from kubecoder_contracts import (
+    EnvStatus,
+    GithubLevel,
+    PortType,
+    SetupStatus,
+    SetupStepStatus,
+    TunnelState,
+)
 from kubecoder_controller import naming
 from kubecoder_controller import store as store_module
 from kubecoder_controller.config import ControllerConfig, Settings
@@ -825,3 +833,38 @@ def test_pull_waiting_pod_still_derives_pending_status(
     start_env = store.get("e-pull-start")
     assert create_env is not None and create_env.status == EnvStatus.provisioning
     assert start_env is not None and start_env.status == EnvStatus.starting
+
+
+# --- CT-01: codeTunnel.state enum passthrough is byte-identical (TS-CT-01) ---------------
+
+
+def test_code_tunnel_state_serializes_byte_identical_per_member(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-CT-01-01: for every TunnelState member, the worker-derived tunnel state projects onto
+    # surface-① as the member's raw slug — byte-identical to the pre-change ``str(...)`` output.
+    for member in TunnelState:
+        env_id = f"e-tunnel-{member.value}"
+        write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+        store, _cache, wsc = _store(config, settings, metadata_store)
+        seed_worker_status(wsc, env_id, tunnel_state=member.value)
+        env = store.get(env_id)
+        assert env is not None
+        assert env.capabilities.code_tunnel.state is member
+        dumped = json.loads(env.model_dump_json(by_alias=True))
+        assert dumped["capabilities"]["codeTunnel"]["state"] == member.value
+
+
+def test_code_tunnel_state_defaults_to_inactive_without_worker(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-CT-01-02: no worker-status cache entry (ws is None) → the codeTunnel.state serializes to
+    # the "inactive" slug.
+    env_id = "e-tunnel-no-worker"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    env = store.get(env_id)
+    assert env is not None
+    assert env.capabilities.code_tunnel.state is TunnelState.inactive
+    dumped = json.loads(env.model_dump_json(by_alias=True))
+    assert dumped["capabilities"]["codeTunnel"]["state"] == "inactive"

@@ -1,10 +1,10 @@
 """RenameService — the optional, durable display-name set/clear path (slice 052, controller-api.md).
 
 ``POST /environments/{envId}/rename`` gives an env an optional display name: trim → classify a
-clear → validate → guard (404 unknown / 409 deleting) → enforce cross-env uniqueness (a distinct
-controller-LOCAL ``name-conflict`` slug — NOT a ``ProblemType`` member, so it stays off the worker
-Go-codegen closure, A1/D112) → persist on the durable ``metadata.json`` → best-effort push the new
-name to a *running* env's worker so the live pod's runtime file updates without a restart.
+clear → validate → guard (404 unknown / 409 deleting) → enforce cross-env uniqueness (the canonical
+``ProblemType.name_conflict`` slug, distinct from the deleting-state ``conflict`` so the bot tells
+the two 409s apart) → persist on the durable ``metadata.json`` → best-effort push the new name to a
+*running* env's worker so the live pod's runtime file updates without a restart.
 
 The persist is the source of truth; the live push is a best-effort cache refresh. The push is
 attempted ONLY when the env is running and EVERY push failure is logged and swallowed — the rename
@@ -34,12 +34,6 @@ from .store import EnvironmentStore
 from .worker_client import WorkerClient
 
 logger = logging.getLogger(__name__)
-
-# The CT-08 uniqueness 409 carries this exact wire ``type`` slug. It is a controller-LOCAL constant,
-# NOT a ``ProblemType`` enum member: ``ProblemType`` is merged into the worker Go-codegen closure,
-# so adding a member would break the no-Go-regen criteria (A1/CN-01). The deleting-state 409 keeps
-# the existing ``conflict`` slug, so the bot can distinguish the two 409s.
-NAME_CONFLICT = "name-conflict"
 
 # The display-name length cap (A4). A trimmed name longer than this is rejected 422.
 MAX_NAME_LENGTH = 64
@@ -136,9 +130,10 @@ class RenameService:
     # --- helpers -----------------------------------------------------------------------
 
     def _reject_collision(self, env_id: str, trimmed: str) -> None:
-        """Refuse 409 ``name-conflict`` when ``trimmed`` casefold-matches another env's display
-        label (its name if set, else its env_id). Excludes the env being renamed so a self-rename to
-        the own current name never self-conflicts; a clear never reaches here (always allowed)."""
+        """Refuse 409 ``ProblemType.name_conflict`` when ``trimmed`` casefold-matches another env's
+        display label (its name if set, else its env_id). Excludes the env being renamed so a
+        self-rename to the own current name never self-conflicts; a clear never reaches here (always
+        allowed)."""
         target = trimmed.casefold()
         for other_id in self._meta.list_env_ids():
             if other_id == env_id:
@@ -150,7 +145,7 @@ class RenameService:
             if target == label.casefold():
                 raise ProblemException(
                     409,
-                    NAME_CONFLICT,
+                    ProblemType.name_conflict,
                     "display name is already in use by another environment",
                 )
 

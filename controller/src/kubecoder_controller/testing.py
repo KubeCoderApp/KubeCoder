@@ -1,0 +1,751 @@
+"""Importable test-support for the controller — fakes, builders, and sample data that stand up a
+realistic controller runtime (config, a temp ZFS share with env folders, an in-memory k8s client, a
+fake repo fetcher) with no cluster and no network.
+
+This ships in ``src`` (not under ``tests/``) so a **sibling** subproject — notably the bot — can
+``import kubecoder_controller.testing`` and drive the real controller FastAPI app in-process over an
+httpx ``ASGITransport`` (CN-08). The controller's own ``tests/conftest.py`` re-exports every symbol
+here, so ``from .conftest import …`` keeps working unchanged.
+
+``build_controller_app`` is the front door: it returns a :class:`ControllerApp` bundle (the wired
+``app`` + its ``context``/``core``/``metadata_store``/``config``/``settings``) built against the
+in-memory :class:`FakeCoreV1`, seedable by the caller.
+"""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import yaml
+from fastapi import FastAPI
+
+from kubecoder_contracts import (
+    ClaudeCodeStatus,
+    RepoItem,
+    SetupStatus,
+    TunnelState,
+    TunnelStatus,
+    WorkerStatus,
+)
+
+from .app import create_app
+from .config import ControllerConfig, Settings
+from .context import ControllerContext
+from .k8s import K8sClient
+from .live import LiveCache, WorkerStatusCache
+from .metadata import EnvOp, MetadataStore, new_metadata
+from .repos import RepoService
+from .store import EnvironmentStore
+from .watch import WatchLoop
+
+SAMPLE_CONFIG: dict[str, Any] = {
+    "defaultProfile": "claude-dev",
+    "externalBaseUrl": "https://kubecoder.home",
+    "internalBaseUrl": "http://kubecoder-controller.kubecoder-prd.svc.cluster.local:8080",
+    "profiles": {
+        "claude-dev": {
+            "mainContainer": {
+                "name": "dev",
+                "image": "registry:5000/kube-coder-dev:latest",
+                "resources": {"limits": {"memory": "8Gi"}, "requests": {"memory": "8Gi"}},
+            },
+            "capabilities": ["claude-code", "code-tunnel"],
+            "codeTunnel": {"autoStart": True},
+        }
+    },
+    "services": {
+        "postgres": {
+            "container": {
+                "name": "postgres",
+                "image": "registry:5000/postgres:16",
+                "resources": {"limits": {"memory": "1Gi"}},
+            },
+            "subfolder": "postgres",
+            "dataPath": "/var/lib/postgresql/data",  # persisted on the env subfolder
+            "ports": [{"port": 5432, "type": "tcp"}],
+        },
+        "minio": {
+            "container": {
+                "name": "minio",
+                "image": "registry:5000/minio:latest",
+                "resources": {"limits": {"memory": "512Mi"}},
+            },
+            "subfolder": "minio",
+            "ports": [{"port": 9000, "type": "http"}],
+        },
+    },
+    # The operator-curated toolchain catalog (slice 054). Additive — a toolchain is composed only
+    # by a test that opts a {use:} entry into the manifest's tools list, so existing tests are
+    # unaffected. The raw container carries an explicit keep-alive command (toolchains never default
+    # it) + a mandatory memory limit; homeOverlays + ports exercise the structured siblings.
+    "toolchains": {
+        "esp-idf": {
+            "container": {
+                "image": "registry:5000/esp-idf:latest",
+                "command": ["sleep", "infinity"],
+                "resources": {"limits": {"memory": "2Gi"}},
+            },
+            "homeOverlays": [".espressif"],
+            "ports": [{"port": 8080, "type": "tcp"}],
+        },
+    },
+    "secretCatalog": [
+        "openai-api-key",
+        "github-rw",
+        "kubeconfig",
+        "kubeconfig-dev-write",
+        "kubeconfig-prd-write",
+    ],
+    "kubeAccess": {"devWrite": False, "prdWrite": False},
+    "whitelist": [
+        {"namespace": "pvginkel", "kind": "user"},
+        {"namespace": "netide", "kind": "org"},
+    ],
+    "placement": {
+        "nodeAffinity": [
+            {"key": "homelab.local/storage", "value": "zpool5"},
+            {"key": "homelab.local/performance", "value": "high"},
+        ],
+        "tolerations": [
+            {
+                "key": "homelab.local/performance",
+                "operator": "Equal",
+                "value": "high",
+                "effect": "NoSchedule",
+            }
+        ],
+    },
+    "storage": {
+        "zfsMountPath": "/zfs",
+        "zfsHostPath": "/zpool-dev",
+    },
+    "github": {"apiBaseUrl": "https://api.github.com"},
+    "images": {
+        "worker": "registry:5000/kubecoder-worker:latest",
+        "localHome": "registry:5000/kube-coder-dev-local-home:latest",
+    },
+    "nodes": {"srvk8s4": {"maxEnvironments": 2}},
+}
+
+# A node carrying the placement labels env pods select on (zpool topology).
+PLACEMENT_NODE_LABELS = {"homelab.local/storage": "zpool5", "homelab.local/performance": "high"}
+
+SAMPLE_MANIFEST = {
+    "profile": "claude-dev",
+    "ref": "develop",
+    "cwd": "DesignAssistant",
+    "capabilities": {"github": "rw"},
+    "services": [{"use": "minio", "expose": [9000]}, "postgres"],
+    "secrets": {"OPENAI_API_KEY": "openai-api-key"},
+    "ports": [{"name": "web", "port": 5000, "type": "http"}],
+}
+
+
+def sample_settings(root: Path) -> Settings:
+    """A sample :class:`Settings` rooted under ``root`` — the surface-① bearer is ``test-token``, so
+    a driver authenticates with ``Authorization: Bearer test-token``."""
+    return Settings(
+        config_path=root / "controller.yaml",
+        namespace="kubecoder-prd",
+        node_name="srvk8s4",
+        api_token="test-token",
+        github_token="gh-token",
+        catalog_secret_name="kubecoder-secret-catalog",
+    )
+
+
+def write_env(
+    store: MetadataStore,
+    env_id: str,
+    repo: str,
+    *,
+    op: EnvOp = EnvOp.create,
+    manifest: dict[str, Any] | None = None,
+    created_at: datetime | None = None,
+    op_set_at: datetime | None = None,
+) -> None:
+    """Materialise a full env folder on the share: metadata.json + the on-disk manifest in
+    the primary repo checkout.
+
+    Worker-derived detail (session/tunnel/setup) is no longer read off disk (slice 044) — a
+    test that needs it seeds the in-memory cache directly via :func:`seed_worker_status`."""
+    meta = new_metadata(env_id, repo, op)
+    updates: dict[str, Any] = {}
+    if created_at is not None:
+        updates["created_at"] = created_at
+    if op_set_at is not None:
+        updates["op_set_at"] = op_set_at
+    if updates:
+        meta = meta.model_copy(update=updates)
+    store.write(meta)
+    if manifest is not None:
+        repo_name = repo.split("/")[-1]
+        manifest_path = store.env_dir(env_id) / "work" / repo_name / ".kubecoder" / "config.yaml"
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+
+def seed_worker_status(
+    cache: WorkerStatusCache,
+    env_id: str,
+    *,
+    session_state: str = "running",
+    tunnel_state: str = "inactive",
+    tunnel_url: str | None = None,
+    setup: dict[str, Any] | None = None,
+) -> WorkerStatus:
+    """Seed the in-memory worker-status cache with a hand-built ``WorkerStatus`` for ``env_id``
+    (slice 044): the projection reads session/tunnel/setup from cache-entry presence, so this
+    is how a test asserts on worker-derived detail. Returns the seeded status."""
+    status = WorkerStatus(
+        env_id=env_id,
+        phase="ready",
+        claude_code=ClaudeCodeStatus(enabled=True, session_state=session_state),
+        code_tunnel=TunnelStatus(state=TunnelState(tunnel_state), url=tunnel_url),
+        setup=SetupStatus.model_validate(setup) if setup is not None else None,
+    )
+    cache.set(env_id, status)
+    return status
+
+
+def _api_exception(status: int, *, body: str | None = None) -> Exception:
+    from kubernetes.client.rest import ApiException
+
+    exc = ApiException(status=status, reason="fake")
+    if body is not None:
+        exc.body = body
+    return exc
+
+
+def _obj_meta(obj: Any) -> Any:
+    return obj.get("metadata") if isinstance(obj, dict) else getattr(obj, "metadata", None)
+
+
+def _obj_name(obj: Any) -> str | None:
+    meta = _obj_meta(obj)
+    if meta is None:
+        return None
+    return meta.get("name") if isinstance(meta, dict) else getattr(meta, "name", None)
+
+
+def _obj_labels(obj: Any) -> dict[str, str]:
+    meta = _obj_meta(obj)
+    if meta is None:
+        return {}
+    labels = meta.get("labels") if isinstance(meta, dict) else getattr(meta, "labels", None)
+    return labels or {}
+
+
+def _labels_match(obj: Any, label_selector: str | None) -> bool:
+    """Honour a k8s ``label_selector`` over an object's labels: comma-separated terms, each
+    either ``key=value`` (equality) or a bare ``key`` (presence); an object matches iff it
+    satisfies ALL terms. An empty/None selector matches everything."""
+    if not label_selector:
+        return True
+    labels = _obj_labels(obj)
+    for term in label_selector.split(","):
+        term = term.strip()
+        if not term:
+            continue
+        if "=" in term:
+            key, _, value = term.partition("=")
+            if labels.get(key.strip()) != value.strip():
+                return False
+        elif term not in labels:
+            return False
+    return True
+
+
+class FakeCoreV1:
+    """A stand-in for ``CoreV1Api`` — read paths plus the per-env CRUD the lifecycle/tunnel
+    flows exercise. Created objects are recorded; reads of an absent object raise a 404
+    ``ApiException`` so the K8sClient's create-or-replace / tolerant-delete logic is exercised.
+    """
+
+    def __init__(
+        self,
+        pods: list[Any] | None = None,
+        services: list[Any] | None = None,
+        node: Any | None = None,
+        nodes: list[Any] | None = None,
+        *,
+        linger_delete_polls: int = 0,
+    ) -> None:
+        self.pods = pods or []
+        self.services = services or []
+        self.node = node
+        self.nodes = nodes if nodes is not None else [self._default_node()]
+        # per-env objects created through the write path, keyed by name
+        self.config_maps: dict[str, Any] = {}
+        self.secrets: dict[str, Any] = {}
+        self.services_named: dict[str, Any] = {}
+        self.pods_named: dict[str, Any] = {}
+        self.service_accounts: dict[str, Any] = {}
+        self.deleted: list[tuple[str, str]] = []  # (kind, name)
+        # Per pod-delete, the kwargs delete_namespaced_pod received — so a test can assert at the
+        # seam that kill passes a zero-grace deletion option (grace_period_seconds=0) where stop
+        # passes none (slice 051, CT-06). Keyed by pod name → the last delete's kwargs.
+        self.pod_delete_kwargs: dict[str, dict[str, Any]] = {}
+        # Opt-in lingering-delete mode (default 0 = today's instant delete, every existing test
+        # untouched). When > 0, delete_namespaced_pod leaves the same-named pod present + marks
+        # it Terminating; it survives this many read polls, during which create_namespaced_pod
+        # raises the "object is being deleted" 409 — modelling the real grace-period race the
+        # full-sync restart hits (slice 006 LV-01, #67).
+        self._linger_delete_polls = linger_delete_polls
+        self._terminating: dict[str, int] = {}  # pod name → remaining read polls before it clears
+
+    @staticmethod
+    def _default_node(name: str = "srvk8s4", memory: str = "9Gi") -> Any:
+        return SimpleNamespace(
+            metadata=SimpleNamespace(name=name, labels=dict(PLACEMENT_NODE_LABELS)),
+            status=SimpleNamespace(allocatable={"memory": memory}),
+        )
+
+    def list_namespaced_pod(self, _ns: str, **_kw: Any) -> Any:
+        return SimpleNamespace(items=self.pods)
+
+    def list_namespaced_service(
+        self, _ns: str, label_selector: str | None = None, **_kw: Any
+    ) -> Any:
+        # The fake holds Services in TWO stores: ``self.services`` (the fixture/watch-seeded list)
+        # and ``self.services_named`` (objects created/reconciled through the write path). Every
+        # real read here passes a non-empty selector — the watch warm-up + stream pass
+        # MANAGED_SELECTOR, list_front_services passes ``env-id=…,front-service`` — so there is no
+        # no-selector read-path to special-case. Union both stores, de-dup by object name (the
+        # created store wins), then filter by ``label_selector`` so one method serves every caller.
+        union: dict[str, Any] = {}
+        for obj in self.services:
+            union[_obj_name(obj)] = obj
+        for name, obj in self.services_named.items():
+            union[name] = obj
+        items = [obj for obj in union.values() if _labels_match(obj, label_selector)]
+        return SimpleNamespace(items=items)
+
+    def list_node(self, **_kw: Any) -> Any:
+        return SimpleNamespace(items=self.nodes)
+
+    def read_node(self, _name: str, **_kw: Any) -> Any:
+        if self.node is None:
+            return SimpleNamespace(status=SimpleNamespace(allocatable={"memory": "64Gi"}))
+        return self.node
+
+    # --- per-env CRUD (recording) ------------------------------------------------------
+
+    def create_namespaced_config_map(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.config_maps[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_config_map(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.config_maps[name] = body
+        return body
+
+    def create_namespaced_secret(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        # mimic k8s: stringData lands in data, base64-encoded
+        data = {
+            k: base64.b64encode(v.encode()).decode()
+            for k, v in (body.get("stringData") or {}).items()
+        }
+        self.secrets[body["metadata"]["name"]] = SimpleNamespace(data=data)
+        return body
+
+    def replace_namespaced_secret(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
+        return self.create_namespaced_secret(_ns, body)
+
+    def read_namespaced_secret(self, name: str, _ns: str, **_kw: Any) -> Any:
+        if name not in self.secrets:
+            raise _api_exception(404)
+        return self.secrets[name]
+
+    def create_namespaced_service_account(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.service_accounts[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_service_account(
+        self, name: str, _ns: str, body: Any, **_kw: Any
+    ) -> Any:
+        self.service_accounts[name] = body
+        return body
+
+    def delete_namespaced_service_account(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.deleted.append(("serviceaccount", name))
+        self.service_accounts.pop(name, None)
+
+    def create_namespaced_service(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.services_named[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_service(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
+        # Reconcile-in-place (slice 023, D8): the K8sClient hands back the *read* object with
+        # only its spec.ports swapped, so a recorded spec.clusterIP + status.loadBalancer ingress
+        # ride through untouched — the fake just records what it was handed.
+        self.services_named[name] = body
+        return body
+
+    def read_namespaced_service(self, name: str, _ns: str, **_kw: Any) -> Any:
+        if name not in self.services_named:
+            raise _api_exception(404)
+        return self.services_named[name]
+
+    def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        name = body["metadata"]["name"]
+        if name in self._terminating:
+            raise _api_exception(
+                409, body=f'object is being deleted: pods "{name}" already exists'
+            )
+        if name in self.pods_named:
+            # A same-named, non-terminating pod already exists: k8s rejects the create with a
+            # plain AlreadyExists 409 (slice 023, D7). The K8sClient treats this as a success
+            # no-op and leaves the existing pod in place (it does NOT overwrite it).
+            raise _api_exception(409, body=f'pods "{name}" already exists')
+        self.pods_named[name] = body
+        return body
+
+    def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+        if name in self._terminating:
+            # Still Terminating: present for now, but each read ticks it toward clearing.
+            self._terminating[name] -= 1
+            if self._terminating[name] <= 0:
+                del self._terminating[name]
+                self.pods_named.pop(name, None)
+                raise _api_exception(404)
+            return self.pods_named[name]
+        if name not in self.pods_named:
+            raise _api_exception(404)
+        return self.pods_named[name]
+
+    def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.deleted.append(("pod", name))
+        self.pod_delete_kwargs[name] = _kw
+        if self._linger_delete_polls > 0 and name in self.pods_named:
+            # Model the grace period: the pod lingers (still present, Terminating) and only
+            # clears after this many read polls — until then a recreate hits the 409.
+            self._terminating[name] = self._linger_delete_polls
+        else:
+            self.pods_named.pop(name, None)
+
+    def delete_namespaced_service(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.deleted.append(("service", name))
+        self.services_named.pop(name, None)
+
+    def delete_namespaced_secret(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.deleted.append(("secret", name))
+        self.secrets.pop(name, None)
+
+    def delete_namespaced_config_map(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.deleted.append(("config_map", name))
+        self.config_maps.pop(name, None)
+
+
+class FakeRbacV1:
+    """A stand-in for ``RbacAuthorizationV1Api`` — the per-env Role + RoleBinding CRUD the
+    lifecycle flow exercises (D077). Created objects are recorded by name; reads/deletes of an
+    absent object raise a 404 ``ApiException`` so the tolerant-delete path is exercised, exactly
+    like ``FakeCoreV1``."""
+
+    def __init__(self) -> None:
+        self.roles: dict[str, Any] = {}
+        self.role_bindings: dict[str, Any] = {}
+        self.deleted: list[tuple[str, str]] = []  # (kind, name)
+
+    def create_namespaced_role(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.roles[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_role(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.roles[name] = body
+        return body
+
+    def delete_namespaced_role(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.deleted.append(("role", name))
+        self.roles.pop(name, None)
+
+    def create_namespaced_role_binding(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.role_bindings[body["metadata"]["name"]] = body
+        return body
+
+    def replace_namespaced_role_binding(self, name: str, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.role_bindings[name] = body
+        return body
+
+    def delete_namespaced_role_binding(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.deleted.append(("rolebinding", name))
+        self.role_bindings.pop(name, None)
+
+
+class FakeRepoFetcher:
+    def __init__(self, items: list[RepoItem]) -> None:
+        self._items = items
+
+    async def fetch_all(self) -> list[RepoItem]:
+        return list(self._items)
+
+
+class InlineExecutor:
+    """A ``concurrent.futures.Executor``-shaped stub that runs work synchronously, so a test
+    can assert on the result of an async bring-up/teardown deterministically."""
+
+    def submit(self, fn: Any, *args: Any, **kwargs: Any) -> None:
+        fn(*args, **kwargs)
+
+    def shutdown(self, wait: bool = True) -> None:  # noqa: FBT001, FBT002 — mirror Executor
+        pass
+
+
+class RecordingGit:
+    """A :class:`GitClient`-shaped stub that records clone/checkout/sync requests without
+    touching git. ``sync_repo`` is the light-touch shim: a target whose checkout dir-name
+    last-segment is in ``absent`` is treated as a missing checkout → cloned (recorded in
+    ``syncs``, returns True); every other target is a present checkout, left untouched and
+    returning False (no record). With no ``absent`` set every target is present, so a plain
+    sync clones nothing — the present-primary-plus-extras common case."""
+
+    def __init__(self, absent: set[str] | None = None) -> None:
+        self.clones: list[tuple[str, str, str | None]] = []
+        self.checkouts: list[tuple[str, str]] = []
+        # The (url, dest, ref) of every sync_repo target that was cloned (absent on disk).
+        self.syncs: list[tuple[str, str, str | None]] = []
+        self._absent = absent or set()
+
+    def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
+        self.clones.append((url, str(dest), ref))
+        return True
+
+    def checkout(self, dest: Any, ref: str) -> None:
+        self.checkouts.append((str(dest), ref))
+
+    def sync_repo(self, url: str, dest: Any, ref: str | None = None) -> bool:
+        if Path(str(dest)).name not in self._absent:
+            return False  # present checkout — light touch, never pulled (D045/D090)
+        self.syncs.append((url, str(dest), ref))
+        return True
+
+
+def storage_aligned_config(config: ControllerConfig, root: Path) -> ControllerConfig:
+    """A copy of ``config`` whose ZFS mount path points at ``root`` (a temp dir), so the
+    StorageManager + MetadataStore write to the same place during tests."""
+    storage = config.storage.model_copy(update={"zfs_mount_path": str(root)})
+    return config.model_copy(update={"storage": storage})
+
+
+def make_context(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    core_v1: FakeCoreV1 | None = None,
+    rbac_v1: FakeRbacV1 | None = None,
+    repo_items: list[RepoItem] | None = None,
+    git: Any | None = None,
+    watch_factory: Any | None = None,
+    clock: Any | None = None,
+    exit_fn: Any | None = None,
+    notifications_stream: Any | None = None,
+    recovery_clock: Any | None = None,
+) -> ControllerContext:
+    from kubecoder_controller.capacity import CapacityService
+    from kubecoder_controller.environment_service import EnvironmentService
+    from kubecoder_controller.events import EventEmitter, EventReconciler
+    from kubecoder_controller.notifications import NotificationSubscriptionManager
+    from kubecoder_controller.podcomposer import PodComposer
+    from kubecoder_controller.recovery import RecoveryLoop, RecoveryService
+    from kubecoder_controller.rename_service import RenameService
+    from kubecoder_controller.sessions import SessionService
+    from kubecoder_controller.storage import StorageManager
+    from kubecoder_controller.sync_service import SyncService
+    from kubecoder_controller.tunnel import TunnelService
+    from kubecoder_controller.worker_client import WorkerClient
+
+    config = storage_aligned_config(config, metadata_store.root)
+    core = core_v1 or FakeCoreV1()
+    rbac = rbac_v1 or FakeRbacV1()
+    # The create_pod retry's inter-poll sleep is a no-op in tests (the get_pod polls themselves
+    # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
+    k8s = K8sClient(settings.namespace, core, rbac, sleep=lambda _seconds: None)
+    cache = LiveCache()
+    worker_status_cache = WorkerStatusCache()
+    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache)
+    repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
+    capacity = CapacityService(config, settings, store, k8s)
+
+    emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
+    reconciler = EventReconciler(store, metadata_store, emitter)
+    # Forward the optional test seams to WatchLoop; None falls through to its production
+    # defaults (kubernetes.watch.Watch / time.monotonic / os._exit).
+    watch_kwargs: dict[str, Any] = {}
+    if watch_factory is not None:
+        watch_kwargs["watch_factory"] = watch_factory
+    if clock is not None:
+        watch_kwargs["clock"] = clock
+    if exit_fn is not None:
+        watch_kwargs["exit_fn"] = exit_fn
+    executor = InlineExecutor()
+    storage = StorageManager(config)
+    composer = PodComposer(config, settings.namespace, settings.catalog_secret_name)
+    git_client = git or RecordingGit()
+    env_service = EnvironmentService(
+        config=config,
+        settings=settings,
+        k8s=k8s,
+        metadata_store=metadata_store,
+        storage=storage,
+        composer=composer,
+        git=git_client,
+        capacity=capacity,
+        store=store,
+        events=reconciler,
+        executor=executor,
+    )
+    sync_service = SyncService(
+        config=config,
+        store=store,
+        storage=storage,
+        composer=composer,
+        git=git_client,
+        k8s=k8s,
+        env_service=env_service,
+        metadata_store=metadata_store,
+        catalog_secret_name=settings.catalog_secret_name,
+    )
+    worker_client = WorkerClient(httpx.AsyncClient())
+    tunnel_service = TunnelService(store, cache, k8s, worker_client)
+    session_service = SessionService(store, cache, k8s, worker_client)
+    rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
+
+    notifications = NotificationSubscriptionManager(
+        store,
+        cache,
+        worker_status_cache,
+        k8s,
+        httpx.AsyncClient(),
+        worker_client,
+        emit=reconciler.emit_agent_notification,
+        clear=session_service.clear,
+        reconcile=reconciler.reconcile,
+        open_stream=notifications_stream,
+    )
+
+    def on_change(env_id: str) -> None:
+        reconciler.reconcile(env_id)
+        notifications.on_env_changed(env_id)
+
+    watch = WatchLoop(
+        k8s,
+        cache,
+        on_change=on_change,
+        on_synced=reconciler.baseline,
+        **watch_kwargs,
+    )
+
+    # 023 — the stuck-env recovery backstop. ``recovery_clock`` is an optional DATETIME-returning
+    # fake for the grace seam (the grace compare is ``clock() - op_set_at`` where op_set_at is a
+    # datetime, so a float clock — like WatchLoop's monotonic ``clock`` seam — would TypeError);
+    # None falls through to the production ``datetime.now(UTC)`` default.
+    recovery_kwargs: dict[str, Any] = {}
+    if recovery_clock is not None:
+        recovery_kwargs["clock"] = recovery_clock
+    recovery = RecoveryService(
+        metadata_store,
+        cache,
+        reconciler,
+        storage=storage,
+        env_service=env_service,
+        **recovery_kwargs,
+    )
+    recovery_loop = RecoveryLoop(recovery)
+
+    return ControllerContext(
+        settings=settings,
+        config=config,
+        k8s=k8s,
+        metadata_store=metadata_store,
+        cache=cache,
+        worker_status_cache=worker_status_cache,
+        store=store,
+        repo_service=repo_service,
+        capacity=capacity,
+        watch=watch,
+        recovery=recovery,
+        recovery_loop=recovery_loop,
+        env_service=env_service,
+        tunnel_service=tunnel_service,
+        session_service=session_service,
+        sync_service=sync_service,
+        rename_service=rename_service,
+        emitter=emitter,
+        executor=executor,
+        http_client=None,
+        notifications=notifications,
+    )
+
+
+@dataclass
+class ControllerApp:
+    """The wired controller app bundle a driver seeds + drives: the FastAPI ``app``, its
+    ``context``, the in-memory ``core`` (seed pods/services/secrets on it), the ``metadata_store``
+    (seed envs on it via :func:`write_env`), and the ``config``/``settings`` the app runs with."""
+
+    app: FastAPI
+    context: ControllerContext
+    core: FakeCoreV1
+    metadata_store: MetadataStore
+    config: ControllerConfig
+    settings: Settings
+
+
+def build_controller_app(
+    *,
+    metadata_store: MetadataStore | None = None,
+    root: Path | None = None,
+    config: ControllerConfig | None = None,
+    settings: Settings | None = None,
+    core_v1: FakeCoreV1 | None = None,
+    **context_kwargs: Any,
+) -> ControllerApp:
+    """Build the real controller FastAPI app against the in-memory :class:`FakeCoreV1`, returned as
+    a :class:`ControllerApp` bundle the caller can seed (``.metadata_store`` via :func:`write_env`,
+    ``.core`` for k8s objects) and drive in-process (``.app`` over an httpx ``ASGITransport``).
+
+    Exactly one of ``metadata_store`` / ``root`` selects the mode; passing both or neither raises
+    ``ValueError``:
+
+    - **Mode A** (``metadata_store=``): the caller supplies its own store (and usually its own
+      ``config``/``settings``) — the existing ``_client_ctx`` path.
+    - **Mode B** (``root=``): the helper synthesizes a ``MetadataStore(root / "zfs")`` plus a sample
+      config + settings, so a caller (e.g. the bot) needs only a ``tmp_path``.
+
+    ``config``/``settings``/``core_v1`` are independent optional overrides in either mode;
+    ``context_kwargs`` forward to :func:`make_context` (``repo_items``, ``git``, …)."""
+    if (metadata_store is None) == (root is None):
+        raise ValueError(
+            "build_controller_app requires exactly one of metadata_store= or root="
+        )
+    if metadata_store is None:
+        assert root is not None
+        metadata_store = MetadataStore(root / "zfs")
+    if config is None:
+        config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    if settings is None:
+        settings = sample_settings(metadata_store.root)
+    core = core_v1 or FakeCoreV1()
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, **context_kwargs
+    )
+    app = create_app(context)
+    return ControllerApp(
+        app=app,
+        context=context,
+        core=core,
+        metadata_store=metadata_store,
+        config=context.config,
+        settings=settings,
+    )
+
+
+def now() -> datetime:
+    return datetime.now(UTC)

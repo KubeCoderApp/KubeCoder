@@ -15,8 +15,9 @@ content type. Never return ad-hoc error dicts or raise FastAPI's `HTTPException`
 The `type` slug is never stringly-typed: it comes from `kubecoder_contracts.ProblemType`. The slugs
 the controller raises are `unauthenticated` (401), `forbidden`/`namespace_not_whitelisted` (403),
 `not_found` (404), `validation_error` (422), `conflict` (409), `admission_blocked` (409),
-`restart_required` (409, sync), `worker_unreachable` (502), and `internal` (500). Pick the existing
-slug; don't invent one.
+`name_conflict` (409, rename), `restart_required` (409, sync), `worker_unreachable` (502),
+`github_unreachable` (502, repo discovery), and `internal` (500). Pick the existing slug; don't
+invent one.
 
 ## Validate synchronously, record async failures
 

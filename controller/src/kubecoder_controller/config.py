@@ -267,8 +267,8 @@ class ImagesConfig(ConfigModel):
 
 class DefaultManifestConfig(ConfigModel):
     # When a repo has no `.kubecoder/config.yaml`, the controller drops a default one in so
-    # any whitelisted repo onboards without authoring a manifest first (no more 422 no-config).
-    # `cwd` is always the repo's directory name; these knobs fill the rest.
+    # any whitelisted repo onboards without authoring a manifest first (a missing manifest is
+    # never an error). `cwd` is always the repo's directory name; these knobs fill the rest.
     github: GithubLevel = GithubLevel.rw  # trust level for the auto-onboarded env
     profile: str | None = None  # else the controller's defaultProfile
 

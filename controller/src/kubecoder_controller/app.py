@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 
 import anyio.to_thread
 from fastapi import Depends, FastAPI, Query, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import RedirectResponse
 
 from kubecoder_contracts import (
@@ -43,7 +44,11 @@ from kubecoder_contracts import (
 from .auth import SELF_ACTION_RENAME, SELF_ACTION_SYNC, make_self_action_guard
 from .config import profile_memory_limit
 from .context import ControllerContext
-from .errors import ProblemException, problem_exception_handler
+from .errors import (
+    ProblemException,
+    problem_exception_handler,
+    request_validation_exception_handler,
+)
 from .repos import GithubUnavailable
 
 # A module-level singleton default so a truly body-less ``POST .../sync`` resolves to a
@@ -92,6 +97,12 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     app = FastAPI(title="KubeCoder controller", lifespan=lifespan)
     app.add_exception_handler(ProblemException, problem_exception_handler)
+    # Override FastAPI's default RequestValidationError handler so a pydantic body/query/path
+    # failure returns problem+json (type=validation-error) with a top-level `errors` extension,
+    # matching surface ①'s error contract instead of the default `{"detail": [...]}` shape.
+    app.add_exception_handler(
+        RequestValidationError, request_validation_exception_handler
+    )
     # Surface ① resolves a bearer to a principal and authorizes per route (D102): the operator token
     # is unrestricted; a per-env self-action token is authorized only on its own env's whitelisted
     # self-action. Every guarded route is operator-only EXCEPT sync, which declares the sync
@@ -315,7 +326,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             return ListResponse(items=await context.repo_service.list(sort, page, per_page))
         except GithubUnavailable as exc:
             raise ProblemException(
-                502, ProblemType.worker_unreachable, "GitHub is unreachable", detail=str(exc)
+                502, ProblemType.github_unreachable, "GitHub is unreachable", detail=str(exc)
             ) from exc
 
     @app.get("/repos/recent", dependencies=operator_only)

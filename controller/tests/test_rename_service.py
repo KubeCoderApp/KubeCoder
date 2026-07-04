@@ -20,13 +20,13 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from kubecoder_contracts import EnvStatus
+from kubecoder_contracts import EnvStatus, ProblemType
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
-from kubecoder_controller.rename_service import NAME_CONFLICT, RenameService
+from kubecoder_controller.rename_service import RenameService
 from kubecoder_controller.store import EnvironmentStore
 from kubecoder_controller.worker_client import WorkerUnreachable
 
@@ -164,7 +164,7 @@ def test_uniqueness_casefold_conflict_against_name(
     with pytest.raises(ProblemException) as exc:
         svc.validate_and_persist(ENV_ID, "SHARED")
     assert exc.value.problem.status == 409
-    assert exc.value.problem.type == NAME_CONFLICT == "name-conflict"
+    assert exc.value.problem.type == ProblemType.name_conflict == "name-conflict"
     assert metadata_store.read(ENV_ID).name is None
 
 

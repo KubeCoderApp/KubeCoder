@@ -6,7 +6,7 @@ built off the clone regardless, so there is nothing to pre-check). When it is ab
 controller drops a default one in via :func:`ensure_manifest` (D060), so a *missing* config is
 never an error. A present-but-malformed config still raises :class:`ManifestInvalid`; during
 bring-up the controller surfaces that asynchronously as ``environment.error`` (no synchronous
-``422 no-config``/``validation-error`` on create any more).
+``422 validation-error`` on create any more).
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ MANIFEST_RELPATH = Path(".kubecoder/config.yaml")
 
 
 class ManifestNotFound(Exception):
-    """No ``.kubecoder/config.yaml`` in the checkout → ``422 no-config``."""
+    """No ``.kubecoder/config.yaml`` in the checkout. An absent manifest is never an error:
+    :func:`ensure_manifest` drops a default one in on create (D060), and the store projects a
+    degraded env when a read finds none."""
 
 
 class ManifestInvalid(Exception):
@@ -90,8 +92,8 @@ def build_default_manifest(repo: str, default: DefaultManifestConfig) -> Manifes
 
 def ensure_manifest(path: Path, repo: str, default: DefaultManifestConfig) -> Manifest:
     """Read the on-disk manifest, or — when absent — **drop a default one in** and return it
-    (option 3: onboarding without a hand-authored manifest; no more 422 no-config). A present
-    but malformed manifest still raises :class:`ManifestInvalid` (→ 422 validation-error)."""
+    (option 3: onboarding without a hand-authored manifest, never an error). A present but
+    malformed manifest still raises :class:`ManifestInvalid` (→ 422 validation-error)."""
     if path.is_file():
         return read_manifest(path)
     manifest = build_default_manifest(repo, default)

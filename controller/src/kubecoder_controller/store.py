@@ -44,6 +44,7 @@ from kubecoder_contracts import (
     ServiceSelector,
     ServiceStatus,
     Storage,
+    TunnelState,
     WorkerStatus,
 )
 
@@ -178,7 +179,7 @@ class EnvironmentBuilder:
             code_tunnel=CodeTunnelCapability(
                 enabled="code-tunnel" in caps,
                 auto_start=auto_start,
-                state=str(ws.code_tunnel.state) if ws else "inactive",
+                state=ws.code_tunnel.state if ws else TunnelState.inactive,
                 # Surface the https link the controller 307-redirects to the raw vscode:// deep
                 # link (D089); the raw ``code_tunnel.url`` is consumed only as the presence signal.
                 # This seam also covers surface-② events (they serialize the full Environment).
