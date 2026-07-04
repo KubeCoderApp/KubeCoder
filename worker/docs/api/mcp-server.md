@@ -27,3 +27,14 @@ imported from the contracts package — their names, descriptions, and input sch
 A tool call performs **no local action and decides nothing** — it forwards onto the notification hub
 (see [notifications.md](notifications.md)) for the controller to act on, keeping the worker a pure
 server (D002).
+
+## Honest delivery result
+
+Both tools consult the hub's `SubscriberCount()` **at emit time, before forwarding** (the same
+non-atomic-read idiom `Manager.emitOpenSignal` already uses, D103): the forward is always attempted
+— best-effort delivery is unchanged — but when no `/notifications` subscriber was connected at that
+instant (e.g. mid-controller-redeploy/reconnect), the tool returns a tool error (`IsError:true`)
+telling the calling agent the forward was **not** delivered and to retry, instead of reporting
+success. A successful forward (≥1 subscriber) still returns the unchanged success text
+(`"notification forwarded"` / `"clear forwarded"`). Only the tool **result** differs by
+deliverability — the tool schemas (name, description, input schema) are unaffected.

@@ -86,6 +86,16 @@ type Manager struct {
 	// side runs under m.mu.
 	holder *ReportHolder
 
+	// restoreDone is closed by RestoreAll on a SUCCESSFUL completion only (never on failure) —
+	// RunMonitor gates its first tick on this channel so the reaper can never run against the
+	// registry before restore has had its chance (WK-07). restoreOnce guards the close against a
+	// concurrent/repeat RestoreAll call (idempotent single-close). tickInterval is the reaper's
+	// own ticker cadence, defaulted to MonitorInterval (a test-only override seam mirroring
+	// m.now/m.kill/m.summarizer) so ordering tests need not wait out the real 3s cadence.
+	restoreDone  chan struct{}
+	restoreOnce  sync.Once
+	tickInterval time.Duration
+
 	mu sync.Mutex
 }
 
@@ -102,6 +112,8 @@ func NewManager(cfg *config.Config, l launcher, holder *ReportHolder) *Manager {
 		openSignaler: noopSignaler{},
 		statusSignal: func() {},
 		holder:       holder,
+		restoreDone:  make(chan struct{}),
+		tickInterval: MonitorInterval,
 	}
 }
 
@@ -372,12 +384,26 @@ func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.Sessio
 // --- restore-on-boot ---
 
 // RestoreAll restores every tracked session sequentially (staggered), forcing status running,
-// and is the body of the launch-claude setup step. An empty registry starts exactly one fresh
+// and is the body of the launch-claude setup step. It is a thin wrapper over restoreAllLocked
+// (the unchanged restore body): on a SUCCESSFUL completion — both the empty-registry branches
+// (autoStart-seeded and seed-nothing) AND the non-empty per-entry restore loop — it signals
+// restoreDone (via restoreOnce, OUTSIDE the lock) so RunMonitor's gate opens; a failure never
+// signals, so the reaper stays gated for the rest of this process's life (WK-07).
+func (m *Manager) RestoreAll() error {
+	err := m.restoreAllLocked()
+	if err == nil {
+		m.restoreOnce.Do(func() { close(m.restoreDone) })
+	}
+	return err
+}
+
+// restoreAllLocked is RestoreAll's unchanged body: it restores every tracked session
+// sequentially (staggered), forcing status running. An empty registry starts exactly one fresh
 // session named claude ONLY when claudeCode.autoStart is set; otherwise it seeds nothing and the
 // step still completes (the env stays Ready with no sessions). A session already alive in tmux is
 // left as-is; a dead/un-resumable id falls back to fresh KEEPING the slot. Only a genuinely
 // failing fresh launch raises (which fails setup -> /readyz not ready, the correct loud failure).
-func (m *Manager) RestoreAll() error {
+func (m *Manager) restoreAllLocked() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -495,21 +521,13 @@ func (m *Manager) liveView(s contracts.SessionEntry) contracts.SessionView {
 	}
 }
 
-// summaryView is liveView plus the best-effort summarizer hint folded onto Summary. It is the
-// only difference between the localhost view paths and the surface-③ List. The summarizer is a
-// local file read (no new lock, no network); a miss leaves Summary nil. Caller must hold the
-// mutex.
-func (m *Manager) summaryView(s contracts.SessionEntry) contracts.SessionView {
-	view := m.liveView(s)
-	view.Summary = m.summarizer.Summarize(s.Name, s.SessionId, s.Cwd)
-	return view
-}
-
-// ListLocal is the summary-enriched list for the localhost sub-path: the same tmux-liveness
-// derivation as List, plus the best-effort summarizer hint per entry, ordered MOST-RECENTLY-
-// ACTIVE FIRST (so the picker renders its hints in picker order from one call). Ties are broken
-// stably by name. It runs under the same mutex as List; the surface-③ List is unchanged.
-func (m *Manager) ListLocal() contracts.SessionListResponse {
+// snapshotSortedLiveViews snapshots every tracked entry (index-aligned with its liveView),
+// ordered MOST-RECENTLY-ACTIVE FIRST (so the picker renders its hints in picker order from one
+// call; ties broken stably by name), UNDER m.mu — including the liveView build (which calls
+// m.launcher.TmuxAlive, staying under the lock per the resolved decision). It never calls the
+// summarizer: that runs OFF this lock in ListLocal, so Start/Stop/Clear/reap/SIGTERM-flip never
+// queue behind the transcript file I/O (WK-08).
+func (m *Manager) snapshotSortedLiveViews() ([]contracts.SessionEntry, []contracts.SessionView) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -519,26 +537,53 @@ func (m *Manager) ListLocal() contracts.SessionListResponse {
 	sort.SliceStable(entries, func(i, j int) bool {
 		return entries[i].LastActivityAt.After(entries[j].LastActivityAt)
 	})
-	views := make([]contracts.SessionView, 0, len(entries))
-	for _, s := range entries {
-		views = append(views, m.summaryView(s))
+	views := make([]contracts.SessionView, len(entries))
+	for i, s := range entries {
+		views[i] = m.liveView(s)
 	}
-	return contracts.SessionListResponse{Sessions: views}
+	return entries, views
 }
 
-// Get returns the single summary-enriched SessionView for the named session (the localhost
-// connect-info path), or ErrUnknownSession when no entry has that name. It runs under the same
-// mutex as List.
-func (m *Manager) Get(name string) (contracts.SessionView, error) {
+// snapshotLiveView snapshots the single named entry + its liveView UNDER m.mu (mirroring
+// snapshotSortedLiveViews for the single-session case), or ErrUnknownSession when no entry has
+// that name. It never calls the summarizer: that runs OFF this lock in Get (WK-08).
+func (m *Manager) snapshotLiveView(name string) (contracts.SessionEntry, contracts.SessionView, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state := m.read()
 	idx := findIndex(state, name)
 	if idx < 0 {
-		return contracts.SessionView{}, ErrUnknownSession
+		return contracts.SessionEntry{}, contracts.SessionView{}, ErrUnknownSession
 	}
-	return m.summaryView(state.Sessions[idx]), nil
+	entry := state.Sessions[idx]
+	return entry, m.liveView(entry), nil
+}
+
+// ListLocal is the summary-enriched list for the localhost sub-path: the same tmux-liveness
+// derivation as List, plus the best-effort summarizer hint per entry, ordered MOST-RECENTLY-
+// ACTIVE FIRST. The registry snapshot + liveViews are built under m.mu
+// (snapshotSortedLiveViews); the summarizer then runs per entry with the lock FULLY RELEASED, so a
+// slow transcript read never blocks Start/Stop/Clear/the reaper/the SIGTERM flip (WK-08).
+func (m *Manager) ListLocal() contracts.SessionListResponse {
+	entries, views := m.snapshotSortedLiveViews()
+	for i, e := range entries {
+		views[i].Summary = m.summarizer.Summarize(e.Name, e.SessionId, e.Cwd)
+	}
+	return contracts.SessionListResponse{Sessions: views}
+}
+
+// Get returns the single summary-enriched SessionView for the named session (the localhost
+// connect-info path), or ErrUnknownSession when no entry has that name. The entry + liveView are
+// snapshotted under m.mu (snapshotLiveView); the summarizer then runs with the lock FULLY
+// RELEASED (WK-08).
+func (m *Manager) Get(name string) (contracts.SessionView, error) {
+	entry, view, err := m.snapshotLiveView(name)
+	if err != nil {
+		return contracts.SessionView{}, err
+	}
+	view.Summary = m.summarizer.Summarize(entry.Name, entry.SessionId, entry.Cwd)
+	return view, nil
 }
 
 // --- status machine: SIGTERM flip + monitor ---
@@ -565,9 +610,12 @@ func (m *Manager) FlipRunningToWasRunning() error {
 }
 
 // reapDead removes a tracked session that has ended in tmux IF AND ONLY IF its persisted
-// status is still running. The status is re-read INSIDE the lock (the in-lock re-check is the
-// real guard, M2): a was-running entry is never reaped, even if it was sampled running
-// lock-free, because the in-lock re-read sees the SIGTERM flip. Caller must NOT hold the lock.
+// status is still running AND it is not alive again in tmux. The status is re-read INSIDE the
+// lock (the in-lock re-check is the real guard, M2): a was-running entry is never reaped, even if
+// it was sampled running lock-free, because the in-lock re-read sees the SIGTERM flip. The
+// liveness re-check is a SECOND, independent in-lock guard (WK-06): a Clear/Start relaunch that
+// goes live between monitorTick's lock-free dead-sample and this reap is skipped — never delete a
+// session that is alive right now. Caller must NOT hold the lock.
 func (m *Manager) reapDead(name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -579,6 +627,9 @@ func (m *Manager) reapDead(name string) error {
 	}
 	if state.Sessions[idx].Status != contracts.SessionRegistryStatusRunning {
 		return nil // was-running: pod shutdown — keep for next-boot restore
+	}
+	if m.launcher.TmuxAlive(name) {
+		return nil // alive again (a relaunch raced the lock-free sample) — never reap it
 	}
 	state.Sessions = append(state.Sessions[:idx], state.Sessions[idx+1:]...)
 	if err := m.write(state); err != nil {
@@ -614,11 +665,23 @@ func (m *Manager) monitorTick() {
 	}
 }
 
-// RunMonitor runs the reaper on MonitorInterval until ctx is cancelled. It is started from
-// main.go and stopped FIRST in the SIGTERM path so no tick overlaps the flip (belt-and-braces;
-// the in-lock re-check is the real guard).
+// RunMonitor runs the reaper on m.tickInterval (defaulted to MonitorInterval) until ctx is
+// cancelled. It is started from main.go and stopped FIRST in the SIGTERM path so no tick overlaps
+// the flip (belt-and-braces; the in-lock re-check is the real guard).
+//
+// BEFORE ticking at all, it gates on restoreDone: the reaper must never run against the registry
+// until RestoreAll has completed successfully at least once in this process's lifetime (WK-07), so
+// a restorable was-running-turned-running row from an unclean shutdown survives until restore has
+// resumed or explicitly dropped it. The ctx.Done() escape hatch means a shutdown that arrives
+// before restore never deadlocks this goroutine — it simply returns having never ticked.
 func (m *Manager) RunMonitor(ctx context.Context) {
-	ticker := time.NewTicker(MonitorInterval)
+	select {
+	case <-m.restoreDone:
+	case <-ctx.Done():
+		return
+	}
+
+	ticker := time.NewTicker(m.tickInterval)
 	defer ticker.Stop()
 	for {
 		select {

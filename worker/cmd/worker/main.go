@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -181,6 +182,19 @@ func run() error {
 	// The monitor reaps sessions that have ended (remove if still running, keep if was-running).
 	go sessions.RunMonitor(bgCtx)
 
+	// streamCtx is the shared cancellable base context installed as BaseContext (below) on all
+	// three http.Server literals, so every request's r.Context() on any of the three listeners is
+	// a child of it. Cancelling it at SIGTERM marks every in-flight request Done simultaneously,
+	// letting the two long-lived SSE handlers (notifyHandler/openEventsHandler, which already
+	// select on r.Context().Done()) and the MCP SDK's hanging GET (which does the same internally)
+	// exit promptly instead of waiting for the remote client to disconnect — fixing graceful
+	// shutdown always burning the full grace window (card #91). defer cancelStreams() immediately,
+	// mirroring defer stopBG() above, so go vet's lostcancel check is satisfied on the early-return
+	// path below (a mcp.NewHandler failure) before serveLoop is ever reached.
+	streamCtx, cancelStreams := context.WithCancel(context.Background())
+	defer cancelStreams()
+	baseContext := func(net.Listener) context.Context { return streamCtx }
+
 	// Surface ③ on the pod IP (token-protected) + the unauthenticated localhost sub-path on a
 	// SECOND listener bound to 127.0.0.1:44556 only (the bind is the security boundary, BND-02) +
 	// the Claude-facing MCP server on a THIRD listener bound to 127.0.0.1:44557 only (loopback is
@@ -189,14 +203,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Addr: fmt.Sprintf("0.0.0.0:%d", cfg.ControlPort), Handler: server.New(rt)}
-	localSrv := &http.Server{Addr: localclient.LocalAddr, Handler: server.NewLocal(rt)}
-	mcpSrv := &http.Server{Addr: mcp.MCPAddr, Handler: mcpHandler}
+	srv := &http.Server{Addr: fmt.Sprintf("0.0.0.0:%d", cfg.ControlPort), Handler: server.New(rt), BaseContext: baseContext}
+	localSrv := &http.Server{Addr: localclient.LocalAddr, Handler: server.NewLocal(rt), BaseContext: baseContext}
+	mcpSrv := &http.Server{Addr: mcp.MCPAddr, Handler: mcpHandler, BaseContext: baseContext}
 
 	slog.Info("worker serving", "env", cfg.Env.EnvId, "port", cfg.ControlPort)
 	slog.Info("localhost serving", "addr", localclient.LocalAddr)
 	slog.Info("mcp serving", "addr", mcp.MCPAddr, "path", mcp.MCPPath)
-	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning, func() { rt.CodeTunnel.Unregister() })
+	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning, cancelStreams, func() { rt.CodeTunnel.Unregister() })
 }
 
 // establishEnvName (re)establishes the per-pod /run/kubecoder/env-name file from cfg.EnvName via
@@ -230,11 +244,14 @@ type httpServer interface {
 // listener is fatal — it is returned (the process exits non-zero), symmetric across all three,
 // so a 127.0.0.1:44556 (localhost) or 127.0.0.1:44557 (MCP) bind/serve failure is OBSERVED at
 // startup rather than silently swallowed until SIGTERM (REQ-28 / slice 004 BND-01). On SIGTERM
-// the registry is flipped+persisted, then ALL three servers are Shutdown in the same graceful
-// step, and FINALLY the best-effort unregister releases the dev-tunnel slot (D123) — last so it
-// can never block or fail the rest of teardown. A fatal-listener path returns BEFORE any of this,
-// so neither the flip nor the unregister runs there.
-func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() error, unregister func()) error {
+// the registry is flipped+persisted, then cancelStreams marks every in-flight request's context
+// Done across all three listeners (letting the two long-lived SSE handlers and the MCP SDK's
+// hanging GET exit promptly instead of waiting for the remote client to disconnect, card #91),
+// then ALL three servers are Shutdown — each with its OWN fresh deadline, so a slow first drain
+// cannot starve the others — and FINALLY the best-effort unregister releases the dev-tunnel slot
+// (D123) — last so it can never block or fail the rest of teardown. A fatal-listener path returns
+// BEFORE any of this, so neither the flip nor the unregister runs there.
+func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() error, cancelStreams func(), unregister func()) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
 
@@ -261,23 +278,31 @@ func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() erro
 	case <-sig:
 	}
 
-	// Graceful shutdown ordering (M2): stop the monitor FIRST so no monitor tick overlaps the
-	// flip, then flip running->was-running + persist BEFORE teardown, then shut
-	// ALL three servers down gracefully, then return cleanly.
+	// Graceful shutdown ordering (M2, extended): stop the monitor FIRST so no monitor tick
+	// overlaps the flip, then flip running->was-running + persist BEFORE teardown, then cancel
+	// every in-flight request's context (so the long-lived SSE handlers + the MCP hanging GET
+	// unblock and go idle), then shut ALL three servers down gracefully — EACH with its own fresh
+	// deadline so a slow first drain cannot starve the others — then return cleanly.
 	stopBG()
 	if err := flip(); err != nil {
 		slog.Error("failed to persist was-running on shutdown", "error", err)
 	}
 
-	shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(shutCtx); err != nil {
+	cancelStreams()
+
+	srvCtx, srvCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer srvCancel()
+	if err := srv.Shutdown(srvCtx); err != nil {
 		slog.Error("graceful shutdown error", "error", err)
 	}
-	if err := localSrv.Shutdown(shutCtx); err != nil {
+	localCtx, localCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer localCancel()
+	if err := localSrv.Shutdown(localCtx); err != nil {
 		slog.Error("localhost graceful shutdown error", "error", err)
 	}
-	if err := mcpSrv.Shutdown(shutCtx); err != nil {
+	mcpCtx, mcpCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer mcpCancel()
+	if err := mcpSrv.Shutdown(mcpCtx); err != nil {
 		slog.Error("mcp graceful shutdown error", "error", err)
 	}
 	// Last: release the dev-tunnel registration slot (D123). Best-effort and bounded inside

@@ -160,6 +160,54 @@ func TestSummarizerSummaryRecord(t *testing.T) {
 	}
 }
 
+// TS-05-01 (WK-08): with a small overridden tailWindowBytes, a good hint sitting near the START
+// of the file — well before the window's start offset — is NOT returned. A full-file scan would
+// have found it; the bounded tail read must not.
+func TestSummarizerBoundedTailIgnoresContentBeforeWindow(t *testing.T) {
+	s, home := newTestSummarizer(t)
+	s.tailWindowBytes = 64
+
+	var body strings.Builder
+	body.WriteString(`{"type":"summary","summary":"an early hint before the window"}` + "\n")
+	// Pad well beyond the tail window with lines that carry no usable hint (so if the early hint
+	// leaked through, it would be the only candidate `best`).
+	for i := 0; i < 50; i++ {
+		body.WriteString(`{"type":"other","irrelevant":"` + strings.Repeat("x", 40) + `"}` + "\n")
+	}
+	writeTranscriptAt(t, home, testAbsCwd, "sess-1", body.String())
+
+	got := s.Summarize("claude", "sess-1", testAbsCwd)
+	if got != nil && *got == "an early hint before the window" {
+		t.Fatalf("Summarize returned the pre-window hint %q; the bounded tail read must not see it", *got)
+	}
+}
+
+// TS-05-02 (WK-08): with the same small overridden tailWindowBytes, a good hint sitting near the
+// END of the file (within the window) IS returned — the bounded read still works for content
+// inside the window.
+func TestSummarizerBoundedTailStillFindsHintWithinWindow(t *testing.T) {
+	s, home := newTestSummarizer(t)
+	// Comfortably larger than the one hint line (so the seek lands well before it, inside the
+	// padding block, not mid-hint-line) but far smaller than the total padded file (so the seek
+	// still engages).
+	s.tailWindowBytes = 300
+
+	var body strings.Builder
+	for i := 0; i < 50; i++ {
+		body.WriteString(`{"type":"other","irrelevant":"` + strings.Repeat("x", 40) + `"}` + "\n")
+	}
+	body.WriteString(`{"type":"summary","summary":"a late hint within the window"}` + "\n")
+	writeTranscriptAt(t, home, testAbsCwd, "sess-1", body.String())
+
+	got := s.Summarize("claude", "sess-1", testAbsCwd)
+	if got == nil {
+		t.Fatal("Summarize with a hint inside the tail window = nil, want the hint")
+	}
+	if *got != "a late hint within the window" {
+		t.Fatalf("hint = %q, want %q", *got, "a late hint within the window")
+	}
+}
+
 // m-03 (regression): clip caps at summaryMaxLen RUNES, not bytes, so a hint built of multibyte
 // runes is truncated on a rune boundary and never carries a broken/replacement char. A summary of
 // > summaryMaxLen multibyte runes must clip to exactly summaryMaxLen valid runes.

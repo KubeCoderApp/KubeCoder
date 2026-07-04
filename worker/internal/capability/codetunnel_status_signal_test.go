@@ -96,10 +96,12 @@ func TestTunnelProcessExitFiresStatusSignalFromReaderGoroutine(t *testing.T) {
 
 	// Drive readOutput ON A BACKGROUND GOROUTINE (as production does): a proc whose stdout is
 	// instantly at EOF makes it run its loop once, then set →inactive and fire under t.mu. Firing
-	// from a goroutine while holding the lock must not deadlock or panic (WK-09).
+	// from a goroutine while holding the lock must not deadlock or panic (WK-09). Pass generation 0
+	// — the tunnel's zero-value generation, since Start was never called here (only tunnel.set is
+	// used directly above) — so the reader's stale-generation guard is a no-op and the flip fires.
 	done := make(chan struct{})
 	go func() {
-		tunnel.readOutput(&fakeProc{alive: false})
+		tunnel.readOutput(&fakeProc{alive: false}, 0)
 		close(done)
 	}()
 

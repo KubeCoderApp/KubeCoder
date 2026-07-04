@@ -31,8 +31,11 @@ across restarts (it self-heals when the resumed session's hook re-fires).
 
 `session.Manager` (`internal/session/manager.go`) is the single reusable seam over the registry,
 serialising every read-modify-write behind one mutex (handlers, the monitor, the SIGTERM handler, and
-the restore step all mutate it), so the state machine is race-free. Its primitives are reused by both
-surface ③ and the MCP `clear` tool:
+the restore step all mutate it), so the state machine is race-free. `ListLocal`/`Get`'s best-effort
+transcript-summary enrichment is the one exception: the registry snapshot (plus each entry's live
+tmux-derived view) is built under the mutex, but the summarizer's own transcript file read runs with
+the mutex **released**, so a slow/hung transcript read never blocks Start/Stop/Clear/the reaper/the
+SIGTERM flip behind it. Its primitives are reused by both surface ③ and the MCP `clear` tool:
 
 - **Names** are auto-assigned lowest-free in the `claude`, `claude-2`, `claude-3`, … scheme.
 - **Start** launches a fresh session in the resolved cwd and persists the entry **only after** the

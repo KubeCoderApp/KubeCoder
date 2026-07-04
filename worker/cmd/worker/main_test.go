@@ -120,7 +120,7 @@ func TestServeLoopGracefulShutdown(t *testing.T) {
 	unregister := func() { rec.record("unregister") }
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, unregister) }()
+	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}, unregister) }()
 
 	// Give serveLoop time to install its signal handler + start serving, then deliver SIGTERM
 	// to this process — serveLoop's signal.Notify intercepts it (it does not kill the test).
@@ -175,7 +175,7 @@ func TestServeLoopUnregisterErrorDoesNotAbortTeardown(t *testing.T) {
 	unregister := func() { rec.record("unregister-errored") }
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, unregister) }()
+	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}, unregister) }()
 
 	time.Sleep(50 * time.Millisecond)
 	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
@@ -213,7 +213,9 @@ func TestServeLoopLocalListenerFailureFatal(t *testing.T) {
 	unregister := func() { unregisters++ }
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, unregister) }()
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, unregister)
+	}()
 
 	select {
 	case err := <-done:
@@ -242,7 +244,9 @@ func TestServeLoopSurfaceListenerFailureFatal(t *testing.T) {
 	mcpSrv := newFakeServer()
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}) }()
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+	}()
 
 	select {
 	case err := <-done:
@@ -265,7 +269,9 @@ func TestServeLoopMCPListenerFailureFatal(t *testing.T) {
 	mcpSrv := &fakeServer{serveErr: bindErr, shutdownCh: make(chan struct{})}
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}) }()
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+	}()
 
 	select {
 	case err := <-done:
@@ -280,4 +286,207 @@ func TestServeLoopMCPListenerFailureFatal(t *testing.T) {
 	}
 	_ = srv.Shutdown(context.Background())
 	_ = localSrv.Shutdown(context.Background())
+}
+
+// heldOpenServer models a listener carrying a long-lived stream (e.g. the SSE handlers or the MCP
+// hanging GET): its Shutdown BLOCKS until externally signalled that the stream has ended (the
+// shared streamEnded channel, closed by the test's cancelStreams) before completing — proving
+// that serveLoop's cancelStreams call is what unblocks the drain (WK-01/WK-03, card #91). A fake
+// whose Shutdown returns instantly (like fakeServer above) would hide a serveLoop that forgot to
+// call — or mis-ordered — cancelStreams relative to the three Shutdown calls.
+type heldOpenServer struct {
+	streamEnded chan struct{} // shared across all three fakes; closed by the test's cancelStreams
+	shutdownCh  chan struct{} // per-fake; closed once ITS Shutdown decides to let ListenAndServe return
+
+	mu            sync.Mutex
+	shutdownCalls int
+}
+
+func newHeldOpenServer(streamEnded chan struct{}) *heldOpenServer {
+	return &heldOpenServer{streamEnded: streamEnded, shutdownCh: make(chan struct{})}
+}
+
+func (h *heldOpenServer) ListenAndServe() error {
+	<-h.shutdownCh
+	return http.ErrServerClosed
+}
+
+func (h *heldOpenServer) Shutdown(_ context.Context) error {
+	h.mu.Lock()
+	h.shutdownCalls++
+	h.mu.Unlock()
+
+	// Block until the stream has ended — mirroring how a real http.Server.Shutdown waits for an
+	// active long-lived request (the SSE handlers / the MCP hanging GET) to actually finish before
+	// it returns. Production-side, that happens because cancelStreams marks the request's context
+	// Done, letting the handler's own ctx.Done() select return. Here streamEnded is closed
+	// directly by the test's cancelStreams closure, so this Shutdown call proves it only unblocks
+	// AFTER cancelStreams has fired.
+	<-h.streamEnded
+
+	select {
+	case <-h.shutdownCh:
+	default:
+		close(h.shutdownCh)
+	}
+	return nil
+}
+
+func (h *heldOpenServer) calls() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.shutdownCalls
+}
+
+// TS-01-01/03 (WK-01/WK-03, card #91): serveLoop calls cancelStreams BEFORE any of the three
+// Shutdown calls can complete — each fake's Shutdown blocks on the shared streamEnded channel,
+// which is closed ONLY by the cancelStreams closure passed into serveLoop. If serveLoop forgot to
+// call cancelStreams (or called it too late, e.g. after all three Shutdowns), every Shutdown call
+// would block forever and this test would time out; instead it returns comfortably within the 2s
+// bound, proving the drain actually happened.
+func TestServeLoopCancelStreamsUnblocksAllThreeShutdowns(t *testing.T) {
+	streamEnded := make(chan struct{})
+	srv := newHeldOpenServer(streamEnded)
+	localSrv := newHeldOpenServer(streamEnded)
+	mcpSrv := newHeldOpenServer(streamEnded)
+	cancelStreams := func() { close(streamEnded) }
+
+	done := make(chan error, 1)
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, cancelStreams, func() {})
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serveLoop returned %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveLoop did not return after SIGTERM — a serveLoop that forgot to call (or mis-ordered) cancelStreams would hang here, since every fake's Shutdown blocks on the stream ending")
+	}
+	if srv.calls() != 1 || localSrv.calls() != 1 || mcpSrv.calls() != 1 {
+		t.Errorf("shutdown calls = (srv %d, local %d, mcp %d), want (1,1,1)",
+			srv.calls(), localSrv.calls(), mcpSrv.calls())
+	}
+}
+
+// deadlineCapturingServer records the ctx.Deadline() its Shutdown call received and can optionally
+// sleep before returning (modelling a slow first drain) — used to prove each listener gets its OWN
+// fresh per-listener Shutdown deadline (TS-01-02), not a single shared one.
+type deadlineCapturingServer struct {
+	shutdownSleep time.Duration
+	shutdownCh    chan struct{}
+
+	mu       sync.Mutex
+	deadline time.Time
+	hasDL    bool
+}
+
+func newDeadlineCapturingServer() *deadlineCapturingServer {
+	return &deadlineCapturingServer{shutdownCh: make(chan struct{})}
+}
+
+func (d *deadlineCapturingServer) ListenAndServe() error {
+	<-d.shutdownCh
+	return http.ErrServerClosed
+}
+
+func (d *deadlineCapturingServer) Shutdown(ctx context.Context) error {
+	d.mu.Lock()
+	if dl, ok := ctx.Deadline(); ok {
+		d.deadline = dl
+		d.hasDL = true
+	}
+	d.mu.Unlock()
+
+	if d.shutdownSleep > 0 {
+		time.Sleep(d.shutdownSleep)
+	}
+
+	select {
+	case <-d.shutdownCh:
+	default:
+		close(d.shutdownCh)
+	}
+	return nil
+}
+
+func (d *deadlineCapturingServer) getDeadline() (time.Time, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.deadline, d.hasDL
+}
+
+// TS-01-02: each listener's Shutdown gets its OWN fresh context.WithTimeout deadline, created
+// right before ITS OWN Shutdown call — not one shared deadline computed once up front. srv AND
+// localSrv each deliberately sleep ~400ms (a slow drain) before returning, so BOTH consecutive
+// deadline gaps (local−srv and mcp−local) are separated by a real, non-negligible interval;
+// asserting on the RELATIVE separation between consecutive captured deadlines (not their absolute
+// magnitude, which would flake against the hard 10s shutdownTimeout const) proves this: a single
+// shared context would yield ~identical deadlines across all three (both gaps ~0, failing both gap
+// checks), whereas three independent per-listener contexts yield monotonically LATER deadlines
+// each separated by roughly the PRECEDING listener's injected slow-drain sleep. Sleeping on
+// localSrv too is what backs the mcp−local gap with a real interval, so the check no longer leans
+// on a bare strict After() between two near-adjacent time.Now() readings.
+func TestServeLoopEachListenerGetsIndependentShutdownDeadline(t *testing.T) {
+	srv := newDeadlineCapturingServer()
+	srv.shutdownSleep = 400 * time.Millisecond
+	localSrv := newDeadlineCapturingServer()
+	localSrv.shutdownSleep = 400 * time.Millisecond
+	mcpSrv := newDeadlineCapturingServer()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serveLoop returned %v, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("serveLoop did not return after SIGTERM")
+	}
+
+	srvDL, ok := srv.getDeadline()
+	if !ok {
+		t.Fatal("srv.Shutdown never received a deadline")
+	}
+	localDL, ok := localSrv.getDeadline()
+	if !ok {
+		t.Fatal("localSrv.Shutdown never received a deadline")
+	}
+	mcpDL, ok := mcpSrv.getDeadline()
+	if !ok {
+		t.Fatal("mcpSrv.Shutdown never received a deadline")
+	}
+
+	if !localDL.After(srvDL) {
+		t.Errorf("localSrv deadline %v is not strictly after srv's %v (listeners are not getting independent deadlines)", localDL, srvDL)
+	}
+	if !mcpDL.After(localDL) {
+		t.Errorf("mcpSrv deadline %v is not strictly after localSrv's %v (listeners are not getting independent deadlines)", mcpDL, localDL)
+	}
+	// Each gap must be roughly the injected ~400ms slow drain on the PRECEDING listener — a
+	// generous lower bound that is immune to scheduling jitter while still being far larger than
+	// the ~0 separation a single shared deadline would produce. Both srv and localSrv sleep, so
+	// both consecutive gaps are backed by a real interval (no reliance on a bare strict After()
+	// between two near-adjacent time.Now() readings).
+	if gap := localDL.Sub(srvDL); gap < 150*time.Millisecond {
+		t.Errorf("localSrv deadline is only %v after srv's, want roughly the ~400ms injected slow-drain sleep", gap)
+	}
+	if gap := mcpDL.Sub(localDL); gap < 150*time.Millisecond {
+		t.Errorf("mcpSrv deadline is only %v after localSrv's, want roughly the ~400ms injected slow-drain sleep", gap)
+	}
 }

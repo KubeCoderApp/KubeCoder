@@ -53,11 +53,34 @@ listener is observed at startup rather than silently swallowed until shutdown.
 There is **no pod preStop hook**. Teardown is a `signal.Notify` handler on SIGTERM/SIGINT inside
 `serveLoop`. On the signal the worker, in order: stops the background context (so the monitor
 quiesces first, before the flip), flips every running session to `was-running` and persists the
-registry (see [sessions/status-machine.md](sessions/status-machine.md)), gracefully `Shutdown`s all
-three servers within a 10s timeout, and **finally** unregisters the dev tunnel — `code tunnel
+registry (see [sessions/status-machine.md](sessions/status-machine.md)), **cancels the shared
+request-context** every one of the three listeners' requests derives from (below), gracefully
+`Shutdown`s all three servers — **each with its own fresh 10s deadline**, created right before that
+listener's own `Shutdown` call — and **finally** unregisters the dev tunnel — `code tunnel
 unregister`, best-effort and bounded at 5s, last in the sequence so it can never block or fail the
 rest (D123; see [capabilities/code-tunnel.md](capabilities/code-tunnel.md)). The kubelet's default 30s
 grace is ample for the sub-second registry persist, draining in-flight requests, and the bounded
 unregister, which is why a SIGTERM handler is sufficient and a preStop hook is unnecessary. (A fatal
 listener bind/serve failure returns from `serveLoop` *before* this teardown, so neither the flip nor
 the unregister runs on that path.)
+
+### Draining the long-lived SSE streams promptly (card #91)
+
+`Shutdown` waits for active requests to finish, but the two long-lived SSE handlers —
+`notifyHandler` ([api/notifications.md](api/notifications.md)) and `openEventsHandler`
+([api/localhost-subpath.md](api/localhost-subpath.md)) — loop until the *client* disconnects
+(`r.Context().Done()`), which `Shutdown` never cancels on its own. The controller holds a
+`/notifications` subscription open per running env by design, so without a separate signal the
+first `Shutdown` call would always exhaust its entire deadline before the connection drains.
+
+`run()` creates one `streamCtx, cancelStreams := context.WithCancel(context.Background())` and
+installs `BaseContext: func(net.Listener) context.Context { return streamCtx }` on **all three**
+`http.Server`s, so every request's `r.Context()` on any of the three listeners is a child of
+`streamCtx`. `serveLoop` calls `cancelStreams()` right after the flip and *before* any `Shutdown`
+call, marking every in-flight request Done across all three listeners simultaneously — including
+the SSE handlers' `ctx.Done()` select and the MCP SDK's own hanging-GET `ctx.Done()` select
+(neither exposes any other close seam). Each connection then goes idle, so each listener's
+`Shutdown` drains within its **own** fresh deadline instead of inheriting one another listener's
+already-mostly-consumed budget. `cancelStreams` is created and `defer`-called immediately in
+`run()` (mirroring `defer stopBG()`), so a `context.CancelFunc` is always invoked even on the
+early-return path before `serveLoop` is ever reached.

@@ -155,9 +155,12 @@ func TestAdvertisedToolsMatchContractsDefs(t *testing.T) {
 }
 
 // TS-02-01: notification forwards {kind:notification, envId, message} and returns success; the
-// message body is carried verbatim and sessionName stays nil.
+// message body is carried verbatim and sessionName stays nil. A subscriber is connected so the
+// delivery result is success (Task 5's new subscriber-dependent result) — this test's own
+// dimension is the forward shape, not deliverability.
 func TestNotificationForwards(t *testing.T) {
 	rt, fn := wiredRuntime(t)
+	fn.Subscribe()
 	cs := connect(t, rt, nil)
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "hi <b>there</b>"})
@@ -184,23 +187,27 @@ func TestNotificationForwards(t *testing.T) {
 	}
 }
 
-// TS-02-02: notification still returns success when no subscriber is connected (best-effort).
+// TS-02-02 / TS-06-01 (WK-09): notification returns an honest tool error when no subscriber is
+// connected — the forward could not have been delivered — but the forward is STILL attempted
+// (best-effort delivery is unchanged; only the reported result differs).
 func TestNotificationBestEffortNoSubscriber(t *testing.T) {
 	rt, fn := wiredRuntime(t)
 	cs := connect(t, rt, nil)
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "still ok"})
-	if res.IsError {
-		t.Fatalf("notification returned IsError with no subscriber, want success")
+	if !res.IsError {
+		t.Fatalf("notification returned success with no subscriber, want a tool error (WK-09)")
 	}
 	if got := len(fn.ForwardsSnapshot()); got != 1 {
 		t.Errorf("forwards = %d, want 1 (forward attempted even with no subscriber)", got)
 	}
 }
 
-// TS-02-03: notification does not require the session header — it succeeds without it.
+// TS-02-03: notification does not require the session header — it succeeds without it. A
+// subscriber is connected so this test keeps proving header optionality, not deliverability.
 func TestNotificationDoesNotRequireSessionHeader(t *testing.T) {
 	rt, fn := wiredRuntime(t)
+	fn.Subscribe()
 	cs := connect(t, rt, nil) // no header injected
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "no header needed"})
@@ -240,9 +247,11 @@ func TestNotificationMissingOrEmptyMessageErrors(t *testing.T) {
 }
 
 // TS-03-01: clear forwards {kind:clear, envId, sessionName} read from the per-request header
-// (under the shared HeaderSessionName constant); message stays nil.
+// (under the shared HeaderSessionName constant); message stays nil. A subscriber is connected so
+// this test keeps proving the forward shape, not deliverability.
 func TestClearForwardsSessionFromHeader(t *testing.T) {
 	rt, fn := wiredRuntime(t)
+	fn.Subscribe()
 	headers := http.Header{HeaderSessionName: []string{"claude-2"}}
 	cs := connect(t, rt, headers)
 
@@ -281,6 +290,24 @@ func TestClearNoSessionHeaderErrors(t *testing.T) {
 	}
 	if got := len(fn.ForwardsSnapshot()); got != 0 {
 		t.Errorf("forwards = %d, want 0 with no resolvable session", got)
+	}
+}
+
+// TS-06-03 (WK-09): clear with a resolvable session but NO subscriber connected returns an honest
+// tool error — the forward could not have been delivered — while the forward is STILL attempted
+// (best-effort delivery unchanged, only the reported result differs). Symmetric with
+// TestNotificationBestEffortNoSubscriber.
+func TestClearNoSubscriberErrors(t *testing.T) {
+	rt, fn := wiredRuntime(t)
+	headers := http.Header{HeaderSessionName: []string{"claude-2"}}
+	cs := connect(t, rt, headers)
+
+	res := callTool(t, cs, "clear", map[string]any{})
+	if !res.IsError {
+		t.Fatalf("clear returned success with no subscriber, want a tool error (WK-09)")
+	}
+	if got := len(fn.ForwardsSnapshot()); got != 1 {
+		t.Errorf("forwards = %d, want 1 (forward attempted even with no subscriber)", got)
 	}
 }
 

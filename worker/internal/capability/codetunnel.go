@@ -86,6 +86,18 @@ type CodeTunnel struct {
 	status contracts.TunnelStatus
 	proc   tunnelProc
 
+	// opMu serializes the two public entry points end-to-end: the whole running-check -> spawn ->
+	// generation-bump -> handle-store sequence in startExclusive (Start's exclusive section), and
+	// the whole Terminate -> Wait -> Kill sequence in Stop. It is DISTINCT from t.mu, which guards
+	// ONLY bare field reads/writes. The two locks nest in exactly one order — opMu outer, t.mu
+	// inner (never the reverse; see the lock-ordering note on startExclusive) — so an overlapping
+	// Start can never double-spawn or race a Stop mid-teardown.
+	opMu sync.Mutex
+	// generation counts successful spawns, bumped once per startExclusive success under t.mu. It
+	// gates whether a given readOutput goroutine's terminal EOF handling is allowed to mutate
+	// t.status — see markInactiveIfCurrent.
+	generation uint64
+
 	// vsixPath/vsixPresent are the resolved image-shipped extension vsix (../share/extension.vsix,
 	// sibling of the worker executable) and whether that read-only file actually exists. They are
 	// resolved by the current Start() so osSpawn never hands `code tunnel` an --install-extension
@@ -283,20 +295,60 @@ func (t *CodeTunnel) running() bool {
 	return proc != nil && proc.Running()
 }
 
+// bumpGeneration increments and returns the new generation under t.mu. Called once per successful
+// spawn (from startExclusive) — never from a t.mu-held helper reached any other way.
+func (t *CodeTunnel) bumpGeneration() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.generation++
+	return t.generation
+}
+
+// currentGeneration reads t.generation under t.mu.
+func (t *CodeTunnel) currentGeneration() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.generation
+}
+
 // Start links the per-pod login onto the shared-home token, spawns the tunnel, and watches for an
-// immediate login prompt or URL before answering. A re-entry guard returns the current status
-// without spawning a second process when one is already alive.
+// immediate login prompt or URL before answering. The running-check -> spawn -> generation-bump ->
+// handle-store -> reader-launch sequence is serialized end-to-end behind opMu (startExclusive), so
+// an overlapping second Start can never spawn a duplicate process or orphan the first — whichever
+// call arrives second sees the first's live proc and returns without spawning. The settle poll
+// (awaitSettle) then runs WITHOUT opMu held, so a concurrent Stop is never blocked for that ~4s
+// window.
 func (t *CodeTunnel) Start() contracts.TunnelStatus {
-	if t.running() {
+	if !t.startExclusive() {
 		return t.Status()
+	}
+	return t.awaitSettle()
+}
+
+// startExclusive runs the re-entry guard, linkSharedAuth, vsix resolution, spawn, generation bump,
+// handle-store, and reader-goroutine launch as ONE atomic section under opMu — the opMu-guarded
+// entry point Start funnels through. It returns true only when THIS call spawned a new process
+// (so Start should run the settle poll); false when a live tunnel already existed (no spawn) or
+// the spawn failed (nothing to settle-poll for; status is already set to inactive).
+//
+// Lock ordering (the real invariant): opMu is the OUTER lock here — running()/set()/setProc()/
+// bumpGeneration each briefly take the INNER t.mu. This section must never itself acquire opMu
+// (it already holds it) and must never hold t.mu across linkSharedAuth/spawn (both t.mu-non-
+// reentrant and unbounded-ish I/O) — see the struct-level lock-ordering comment.
+func (t *CodeTunnel) startExclusive() bool {
+	t.opMu.Lock()
+	defer t.opMu.Unlock()
+
+	if t.running() {
+		return false
 	}
 
 	if err := t.linkSharedAuth(); err != nil {
 		slog.Error("link tunnel auth failed; continuing", "error", err)
 	}
 	// Resolve the image-shipped extension vsix and gate the argv on its presence (read synchronously
-	// by osSpawn on this same goroutine within this Start() call — no mutex; see the vsixPath/
-	// vsixPresent field comment). No runtime write — the vsix rides read-only in the image.
+	// by osSpawn on this same goroutine within this opMu-held section — no mutex; see the
+	// vsixPath/vsixPresent field comment). No runtime write — the vsix rides read-only in the image.
 	t.vsixPath, t.vsixPresent = resolveVsix()
 	if t.vsixPresent {
 		slog.Info("found extension vsix", "path", t.vsixPath)
@@ -309,13 +361,18 @@ func (t *CodeTunnel) Start() contracts.TunnelStatus {
 	if err != nil {
 		t.set(contracts.TunnelStatus{State: contracts.TunnelStateInactive})
 		slog.Error("tunnel spawn failed", "error", err)
-		return t.Status()
+		return false
 	}
+	gen := t.bumpGeneration()
 	t.setProc(proc)
 	t.set(contracts.TunnelStatus{State: contracts.TunnelStateStarting})
-	go t.readOutput(proc)
+	go t.readOutput(proc, gen)
+	return true
+}
 
-	// Give it a moment to surface an immediate login prompt or URL before answering.
+// awaitSettle is the existing ~4s poll loop for an immediate login-prompt/URL, run WITHOUT opMu
+// held (a concurrent Stop is never blocked for this window). Unchanged loop body.
+func (t *CodeTunnel) awaitSettle() contracts.TunnelStatus {
 	clk := t.newClock()
 	deadline := clk.monotonic() + startupWaitSeconds
 	for clk.monotonic() < deadline {
@@ -328,7 +385,7 @@ func (t *CodeTunnel) Start() contracts.TunnelStatus {
 	return t.Status()
 }
 
-func (t *CodeTunnel) readOutput(proc tunnelProc) {
+func (t *CodeTunnel) readOutput(proc tunnelProc, gen uint64) {
 	reader := bufio.NewReader(proc.Stdout())
 	for {
 		raw, err := reader.ReadString('\n')
@@ -343,11 +400,30 @@ func (t *CodeTunnel) readOutput(proc tunnelProc) {
 			break
 		}
 	}
-	// process exited
-	if t.Status().State != contracts.TunnelStateInactive {
-		t.set(contracts.TunnelStatus{State: contracts.TunnelStateInactive})
-	}
+	// process exited: only mutate status if gen is still the CURRENT generation (see
+	// markInactiveIfCurrent) — a stale reader belonging to a since-superseded process can never
+	// clobber its successor's status.
+	t.markInactiveIfCurrent(gen)
 	slog.Info("tunnel process exited")
+}
+
+// markInactiveIfCurrent flips status to inactive IFF gen is still the current generation AND the
+// status is not already inactive — both conditions evaluated and (when true) acted on inside ONE
+// t.mu critical section, so there is no TOCTOU window. A stale reader (gen != t.generation — a
+// newer process has since spawned) is a no-op, so it can never clobber the successor's status. A
+// current-but-already-inactive reader (e.g. Stop already set inactive; Stop does not bump the
+// generation, so the reader's gen still matches) is ALSO a no-op — this preserves the pre-existing
+// "only fire on a genuine transition" guard, so the reader never pokes a spurious second
+// status-changed signal on an already-inactive tunnel. set() itself is not reusable here (t.mu is
+// non-reentrant), so the mutation is inlined under the already-held lock.
+func (t *CodeTunnel) markInactiveIfCurrent(gen uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.generation != gen || t.status.State == contracts.TunnelStateInactive {
+		return
+	}
+	t.status = contracts.TunnelStatus{State: contracts.TunnelStateInactive}
+	t.statusSignal()
 }
 
 func (t *CodeTunnel) handleLine(line string) {
@@ -410,8 +486,15 @@ func singleWorkspaceFile(dir string) string {
 	return found
 }
 
-// Stop terminates the tunnel process (kill after 5s) and returns to inactive. Idempotent.
+// Stop terminates the tunnel process (kill after 5s) and returns to inactive. Idempotent. The
+// whole Terminate -> Wait -> Kill sequence runs under opMu — the SAME lock startExclusive's
+// running-check -> spawn -> handle-store sequence uses — so a Start racing a Stop blocks on opMu
+// until the Stop fully completes (including its up-to-5s Wait): a Start can never interleave
+// mid-kill and resurrect a handle Stop is in the middle of tearing down.
 func (t *CodeTunnel) Stop() {
+	t.opMu.Lock()
+	defer t.opMu.Unlock()
+
 	proc := t.getProc()
 	if proc != nil && proc.Running() {
 		_ = proc.Terminate()

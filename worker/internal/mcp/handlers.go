@@ -34,11 +34,14 @@ func toolOK(msg string) *mcpsdk.CallToolResult {
 }
 
 // notificationHandler is the notification tool: a facade that forwards
-// {kind:notification, envId, message} on the hub and returns accepted/forwarded. It performs no
-// local action and sends no Telegram message — the controller acts on the forward. It unmarshals
-// and validates message itself (the served schema is not auto-enforced on this path); a
+// {kind:notification, envId, message} on the hub and returns an honest delivery result. It
+// performs no local action and sends no Telegram message — the controller acts on the forward. It
+// unmarshals and validates message itself (the served schema is not auto-enforced on this path); a
 // missing/empty/whitespace-only message returns a tool error and forwards nothing. It does NOT
-// require the session header.
+// require the session header. The forward is always attempted (best-effort delivery is
+// unchanged), but the result reports IsError:true when no subscriber was connected at emit time
+// (checked BEFORE the forward, mirroring Manager.emitOpenSignal's idiom) — the controller could not
+// have received it, so the agent is told to retry rather than being told it succeeded.
 func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 	return func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		var args notificationArgs
@@ -52,22 +55,30 @@ func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			return toolError("message is required"), nil
 		}
 
+		deliverable := rt.Notifier.SubscriberCount() > 0
 		rt.Notifier.Forward(contracts.AgentNotificationForward{
 			EnvId:   rt.Config.Env.EnvId,
 			Kind:    contracts.NotificationKindNotification,
 			Message: &message,
 		})
+		if !deliverable {
+			return toolError("notification NOT delivered (no controller subscriber connected); retry"), nil
+		}
 		return toolOK("notification forwarded"), nil
 	}
 }
 
 // clearHandler is the clear tool: a facade that forwards {kind:clear, envId, sessionName} on the
-// hub and returns accepted/forwarded. It kills/relaunches nothing — the controller drives the
-// actual clear over surface ③. The calling session is read server-side from the per-request HTTP
-// header under the shared HeaderSessionName constant (Claude expands ${KUBECODER_SESSION_NAME:-}
-// into it). The clear tool takes no arguments. A clear with no resolvable session name (header
-// absent/empty/whitespace) returns a tool error and forwards nothing — never a clear with an
-// empty target.
+// hub and returns an honest delivery result. It kills/relaunches nothing — the controller drives
+// the actual clear over surface ③. The calling session is read server-side from the per-request
+// HTTP header under the shared HeaderSessionName constant (Claude expands
+// ${KUBECODER_SESSION_NAME:-} into it). The clear tool takes no arguments. A clear with no
+// resolvable session name (header absent/empty/whitespace) returns a tool error and forwards
+// nothing — never a clear with an empty target. The forward is always attempted (best-effort
+// delivery is unchanged), but the result reports IsError:true when no subscriber was connected at
+// emit time (checked BEFORE the forward, mirroring Manager.emitOpenSignal's idiom) — the
+// controller could not have received it, so the agent is told to retry rather than being told it
+// succeeded.
 func clearHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 	return func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		name := ""
@@ -78,11 +89,15 @@ func clearHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			return toolError("no resolvable calling session"), nil
 		}
 
+		deliverable := rt.Notifier.SubscriberCount() > 0
 		rt.Notifier.Forward(contracts.AgentNotificationForward{
 			EnvId:       rt.Config.Env.EnvId,
 			Kind:        contracts.NotificationKindClear,
 			SessionName: &name,
 		})
+		if !deliverable {
+			return toolError("clear NOT delivered (no controller subscriber connected); retry"), nil
+		}
 		return toolOK("clear forwarded"), nil
 	}
 }

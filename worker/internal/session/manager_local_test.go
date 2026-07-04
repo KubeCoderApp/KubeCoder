@@ -125,3 +125,94 @@ func TestListDoesNotCallSummarizer(t *testing.T) {
 		}
 	}
 }
+
+// blockingSummarizer is a summarizer fake that signals `entered` the instant Summarize is called,
+// then blocks until `release` is closed — so a test can prove the manager mutex is released
+// BEFORE the summarizer/file-I/O step runs (WK-08): while Summarize is blocked, a separate
+// goroutine's m.mu.TryLock() must succeed.
+type blockingSummarizer struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func newBlockingSummarizer() *blockingSummarizer {
+	return &blockingSummarizer{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (b *blockingSummarizer) Summarize(name, sessionId, cwd string) *string {
+	close(b.entered)
+	<-b.release
+	return nil
+}
+
+// TS-05-04 (WK-08): ListLocal releases m.mu before calling the summarizer — while the fake
+// summarizer is deliberately blocked mid-call, a separate goroutine's m.mu.TryLock() succeeds.
+func TestListLocalDoesNotHoldManagerLockDuringSummarize(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-a", Status: contracts.SessionRegistryStatusRunning},
+	}})
+	blocker := newBlockingSummarizer()
+	m.summarizer = blocker
+
+	done := make(chan contracts.SessionListResponse)
+	go func() { done <- m.ListLocal() }()
+
+	select {
+	case <-blocker.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListLocal never reached the summarizer")
+	}
+
+	if !m.mu.TryLock() {
+		t.Fatal("m.mu is held while the summarizer is in flight — ListLocal must release it first (WK-08)")
+	}
+	m.mu.Unlock()
+
+	close(blocker.release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ListLocal did not return after the summarizer was released")
+	}
+}
+
+// TS-05-05 (WK-08): the same TryLock-succeeds-while-blocked proof holds for Get.
+func TestGetDoesNotHoldManagerLockDuringSummarize(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-a", Status: contracts.SessionRegistryStatusRunning},
+	}})
+	blocker := newBlockingSummarizer()
+	m.summarizer = blocker
+
+	type result struct {
+		view contracts.SessionView
+		err  error
+	}
+	done := make(chan result)
+	go func() {
+		v, err := m.Get("claude")
+		done <- result{v, err}
+	}()
+
+	select {
+	case <-blocker.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Get never reached the summarizer")
+	}
+
+	if !m.mu.TryLock() {
+		t.Fatal("m.mu is held while the summarizer is in flight — Get must release it first (WK-08)")
+	}
+	m.mu.Unlock()
+
+	close(blocker.release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Get did not return after the summarizer was released")
+	}
+}

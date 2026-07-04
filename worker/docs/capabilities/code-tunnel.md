@@ -20,6 +20,25 @@ parsing the CLI's output lines:
 `Start` is re-entrant-safe (a live tunnel short-circuits) and `Stop` is idempotent (terminate, then
 kill after 5s). On a clean worker shutdown the tunnel is also **unregistered** (see below).
 
+## Concurrent-caller safety: the op lock + generation guard
+
+`Start`'s re-entry guard and `Stop` are also safe against CONCURRENT callers — not just re-entry
+from one goroutine — because the autoStart setup step and an API-triggered start/stop can overlap
+in practice. A dedicated `opMu` (distinct from the field-guard mutex) serializes the whole
+running-check → spawn → handle-store sequence in `Start` and the whole terminate → wait → kill
+sequence in `Stop` end-to-end: whichever of two overlapping `Start` calls arrives second sees the
+first's already-live process and returns without spawning (so an overlapping `Start` can never
+double-spawn or orphan the first process), and a `Start` racing a `Stop` blocks until the `Stop`
+fully completes (so a `Start` can never interleave mid-kill and resurrect a handle `Stop` is tearing
+down). The ~4s settle poll after a successful spawn runs WITHOUT the op lock held, so it never
+blocks a concurrent `Stop`.
+
+Separately, the output-reader goroutine (`readOutput`) is generation-guarded: each successful spawn
+bumps a `generation` counter, and the reader's terminal EOF-driven inactive-flip only fires when its
+own generation is still current. A stale reader belonging to a crashed/previous process can
+therefore never clobber a newer process's status once a quick restart has already spawned its
+successor.
+
 ## The deep-link URL (D088)
 
 The reported `url` is a `vscode://vscode-remote/tunnel+<tunnel-name>/<path>` deep link the worker

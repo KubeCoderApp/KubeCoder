@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -374,6 +376,26 @@ func (p *fakeProc) Terminate() error          { return nil }
 func (p *fakeProc) Kill() error               { return nil }
 func (p *fakeProc) Wait(_ time.Duration) bool { return true }
 
+// countingProc is a tunnelProc that atomically tracks Terminate/Kill call counts, so a Stop
+// assertion can prove exactly one process is torn down (Task 2 concurrency tests).
+type countingProc struct {
+	alive          bool
+	stdout         io.Reader
+	terminateCalls int32
+	killCalls      int32
+}
+
+func (p *countingProc) Stdout() io.Reader {
+	if p.stdout != nil {
+		return p.stdout
+	}
+	return strings.NewReader("")
+}
+func (p *countingProc) Running() bool             { return p.alive }
+func (p *countingProc) Terminate() error          { atomic.AddInt32(&p.terminateCalls, 1); return nil }
+func (p *countingProc) Kill() error               { atomic.AddInt32(&p.killCalls, 1); return nil }
+func (p *countingProc) Wait(_ time.Duration) bool { return true }
+
 // blockingStdout returns a reader that blocks (no data, no EOF) for the life of the test,
 // modelling the real long-lived `code tunnel` whose stdout stays open during the settle
 // window. The write end is closed at test end so the reader goroutine exits without leaking.
@@ -460,6 +482,118 @@ func TestStartSettleLoopReturnsStartingAfterWindow(t *testing.T) {
 	}
 	if secondSpawn != 1 {
 		t.Errorf("spawn called %d times, want exactly 1", secondSpawn)
+	}
+}
+
+// TS-03-01/02 (WK-04): two overlapping Start() calls fully serialize on opMu — spawn fires exactly
+// once, neither call orphans a process (the stored proc is the single spawned one), and a
+// subsequent Stop() still terminates that one stored process exactly once.
+func TestConcurrentStartsDoNotDoubleSpawnOrOrphan(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
+
+	var spawnCount int32
+	var mu sync.Mutex
+	var spawned *countingProc
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		atomic.AddInt32(&spawnCount, 1)
+		p := &countingProc{alive: true, stdout: blockingStdout(t)}
+		mu.Lock()
+		spawned = p
+		mu.Unlock()
+		return p, nil
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			defer wg.Done()
+			<-start
+			tunnel.Start()
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	if got := atomic.LoadInt32(&spawnCount); got != 1 {
+		t.Fatalf("spawn called %d times, want exactly 1 (two overlapping Starts must not double-spawn)", got)
+	}
+
+	mu.Lock()
+	want := spawned
+	mu.Unlock()
+	if got, ok := tunnel.getProc().(*countingProc); !ok || got != want {
+		t.Fatalf("stored proc is not the single spawned process (a second Start orphaned it)")
+	}
+
+	// TS-03-02: Stop() terminates the ONE stored process exactly once.
+	tunnel.Stop()
+	if got := atomic.LoadInt32(&want.terminateCalls); got != 1 {
+		t.Errorf("Terminate called %d times on the stored process, want exactly 1", got)
+	}
+}
+
+// TS: generation is bumped once per successful spawn, and unaffected by Stop (Stop does not bump
+// the generation — a stale reader's gen can still match after a Stop, which markInactiveIfCurrent
+// tolerates as a no-op since the status is already inactive by then).
+func TestGenerationBumpedPerSpawn(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		return &fakeProc{alive: true, stdout: blockingStdout(t)}, nil
+	}
+
+	tunnel.Start()
+	if got := tunnel.currentGeneration(); got != 1 {
+		t.Fatalf("generation after first Start = %d, want 1", got)
+	}
+
+	tunnel.Stop()
+	if got := tunnel.currentGeneration(); got != 1 {
+		t.Fatalf("generation after Stop = %d, want unchanged at 1 (Stop does not bump generation)", got)
+	}
+
+	tunnel.Start()
+	if got := tunnel.currentGeneration(); got != 2 {
+		t.Fatalf("generation after second Start = %d, want 2", got)
+	}
+}
+
+// TS-03-03/04: a stale (superseded) generation's readOutput must never clobber the CURRENT
+// generation's status, while the current generation's own readOutput is still allowed to flip it.
+func TestReadOutputStaleGenerationDoesNotClobberSuccessorStatus(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		return &fakeProc{alive: true, stdout: blockingStdout(t)}, nil
+	}
+
+	// Drive the tunnel to generation 2 (spawn, Stop, spawn again).
+	tunnel.Start()
+	tunnel.Stop()
+	tunnel.Start()
+	if got := tunnel.currentGeneration(); got != 2 {
+		t.Fatalf("generation = %d, want 2 (two spawns)", got)
+	}
+	// Force a distinguishable non-inactive state so a stale flip-to-inactive would be observable.
+	url := "vscode://vscode-remote/tunnel+ns-proj-abc123/work/proj"
+	tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
+
+	// TS-03-03: the STALE generation-1 reader (an EOF-at-start stdout) must be a no-op.
+	tunnel.readOutput(&fakeProc{alive: false}, 1)
+	if st := tunnel.Status(); st.State != contracts.TunnelStateActive {
+		t.Fatalf("state after stale-generation readOutput = %q, want active (unchanged)", st.State)
+	}
+
+	// TS-03-04: the CURRENT generation-2 reader is still allowed to flip to inactive.
+	tunnel.readOutput(&fakeProc{alive: false}, 2)
+	if st := tunnel.Status(); st.State != contracts.TunnelStateInactive {
+		t.Fatalf("state after current-generation readOutput = %q, want inactive", st.State)
 	}
 }
 

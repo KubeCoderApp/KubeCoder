@@ -780,7 +780,7 @@ func TestMonitorKeepsEndedWasRunningEntry(t *testing.T) { // TS-04-04
 	}
 }
 
-func TestMonitorInLockReCheckGuardsWasRunning(t *testing.T) { // TS-04-05
+func TestMonitorInLockReCheckGuardsWasRunning(t *testing.T) { // in-lock was-running re-check (M2 guard; pre-existing, not a slice-066 TS-04 scenario)
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
@@ -804,7 +804,167 @@ func TestMonitorInLockReCheckGuardsWasRunning(t *testing.T) { // TS-04-05
 	}
 }
 
-func TestStateMachineRaceFree(t *testing.T) { // TS-04-06 (run under -race)
+// restoreDoneClosed reports whether m.restoreDone has been closed, via a non-blocking receive.
+func restoreDoneClosed(m *Manager) bool {
+	select {
+	case <-m.restoreDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// TS-04-01 (WK-06): reapDead's NEW in-lock TmuxAlive re-check skips a session that is alive again
+// in tmux — even though the status-only check alone (still `running`, no SIGTERM flip) would have
+// allowed the delete. Models a Clear/Start relaunch that went live between monitorTick's lock-free
+// dead-sample and this reap.
+func TestReapDeadSkipsSessionAliveAgainInLock(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
+	}})
+	l.setAlive("claude", true) // alive again by the time reapDead's critical section runs
+
+	if err := m.reapDead("claude"); err != nil {
+		t.Fatalf("reapDead: %v", err)
+	}
+	if len(ReadRegistry().Sessions) != 1 {
+		t.Errorf("a session alive again in tmux must NEVER be reaped (in-lock liveness re-check, WK-06)")
+	}
+}
+
+// TS-04-02 (WK-07): RestoreAll signals restoreDone on a SUCCESSFUL completion — in all three
+// shapes: the empty-registry seed-nothing branch, the empty-registry seed-one-fresh-session
+// branch, and the non-empty per-entry restore loop.
+func TestRestoreAllSignalsRestoreDoneOnSuccessOnly(t *testing.T) {
+	t.Run("empty registry, autoStart false (seeds nothing)", func(t *testing.T) {
+		l := newFakeLauncher()
+		m, _, _ := newManager(t, l)
+
+		if err := m.RestoreAll(); err != nil {
+			t.Fatalf("RestoreAll: %v", err)
+		}
+		if !restoreDoneClosed(m) {
+			t.Errorf("restoreDone not signaled after a successful empty/seed-nothing RestoreAll")
+		}
+	})
+
+	t.Run("empty registry, autoStart true (seeds one fresh session)", func(t *testing.T) {
+		l := newFakeLauncher()
+		m, cfg, _ := newManager(t, l)
+		cfg.Env.ClaudeCode = &contracts.WorkerClaudeCode{AutoStart: true}
+
+		if err := m.RestoreAll(); err != nil {
+			t.Fatalf("RestoreAll: %v", err)
+		}
+		if !restoreDoneClosed(m) {
+			t.Errorf("restoreDone not signaled after a successful empty/seed-one RestoreAll")
+		}
+	})
+
+	t.Run("non-empty registry", func(t *testing.T) {
+		l := newFakeLauncher()
+		m, _, _ := newManager(t, l)
+		seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+			{Name: "claude", SessionId: "a", Status: contracts.SessionRegistryStatusWasRunning},
+		}})
+
+		if err := m.RestoreAll(); err != nil {
+			t.Fatalf("RestoreAll: %v", err)
+		}
+		if !restoreDoneClosed(m) {
+			t.Errorf("restoreDone not signaled after a successful non-empty RestoreAll")
+		}
+	})
+}
+
+// TS-04-03 (WK-07): a failing RestoreAll never signals restoreDone — the gate stays closed.
+func TestRestoreAllDoesNotSignalOnFailure(t *testing.T) {
+	l := newFakeLauncher()
+	l.launchErr["claude"] = fmt.Errorf("did not survive")
+	m, cfg, _ := newManager(t, l)
+	cfg.Env.ClaudeCode = &contracts.WorkerClaudeCode{AutoStart: true}
+
+	if err := m.RestoreAll(); err == nil {
+		t.Fatal("RestoreAll should have failed (a non-surviving fresh launch)")
+	}
+	if restoreDoneClosed(m) {
+		t.Errorf("restoreDone must stay unsignaled after a failing RestoreAll (WK-07)")
+	}
+}
+
+// TS-04-04 (WK-07): RunMonitor started before RestoreAll ever ran returns promptly on ctx.Done()
+// via its escape hatch — it does not deadlock waiting on the gate forever.
+func TestRunMonitorReturnsOnCtxDoneWhileGated(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	// RestoreAll is never called — m.restoreDone stays unsignaled.
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		m.RunMonitor(ctx)
+		close(done)
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("RunMonitor did not return on ctx.Done() while gated (deadlock)")
+	}
+}
+
+// TS-04-05/06 (WK-07/WK-06, end-to-end): an unclean-shutdown registry (status=running, no tmux,
+// autoStart false) survives a fast-ticking RunMonitor BEFORE RestoreAll runs (the gate blocks
+// every tick), and still survives once RestoreAll has resumed it and the fast-ticking monitor is
+// given another window (now protected by the liveness re-check, since it is alive post-restore).
+func TestReaperGatedUntilRestoreCompletesThenSurvives(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	m.tickInterval = time.Millisecond // fast enough to tick many times within the test window if ungated
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
+	}})
+	l.setAlive("claude", false) // unclean shutdown: no tmux, but still registered as running
+
+	ctx, cancel := context.WithCancel(context.Background())
+	monitorDone := make(chan struct{})
+	go func() {
+		m.RunMonitor(ctx)
+		close(monitorDone)
+	}()
+
+	// TS-04-05: the gate blocks every tick until restore completes.
+	time.Sleep(50 * time.Millisecond)
+	if len(ReadRegistry().Sessions) != 1 {
+		t.Fatalf("registry entry reaped before RestoreAll ran (the restore-completion gate did not hold)")
+	}
+
+	if err := m.RestoreAll(); err != nil {
+		t.Fatalf("RestoreAll: %v", err)
+	}
+
+	// TS-04-06: post-restore the entry is alive again — it survives the still-fast-ticking monitor.
+	time.Sleep(50 * time.Millisecond)
+	if len(ReadRegistry().Sessions) != 1 {
+		t.Fatalf("registry entry reaped after restore (liveness re-check did not protect it)")
+	}
+
+	// Stop the monitor goroutine and wait for it to fully exit before returning, so it never
+	// races the NEXT test's useStateDir/SetStateDir against this test's shared package state.
+	cancel()
+	select {
+	case <-monitorDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunMonitor did not return after cancel")
+	}
+}
+
+func TestStateMachineRaceFree(t *testing.T) { // state-machine race-freedom, run under -race (pre-existing, not a slice-066 TS-04 scenario)
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
