@@ -26,7 +26,7 @@ Notes / caveats:
     (`agentType`), falling back to the per-line `attributionAgent`.
 
 Usage:
-    python3 tools/subagent_tokens.py                         # default: ~/.claude/projects/-work-KubeCoder*
+    python3 tools/subagent_tokens.py           # default: ~/.claude/projects/-work-KubeCoder*
     python3 tools/subagent_tokens.py ~/.claude/projects/-work-KubeCoder*
     python3 tools/subagent_tokens.py /path/to/projects/Foo /path/to/projects/Bar
     python3 tools/subagent_tokens.py --csv > report.csv     # machine-readable
@@ -45,7 +45,7 @@ import json
 import os
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # --- Price table (USD per 1,000,000 tokens) --------------------------------
@@ -94,7 +94,7 @@ def cost_for(model: str, tokens: dict[str, int]) -> float | None:
 def iso_week(ts: str) -> str:
     """'2026-06-20T07:36:17.815Z' -> '2026-W25' (ISO week, Mon-Sun)."""
     try:
-        dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc)
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(UTC)
     except ValueError:
         return "unknown"
     y, w, _ = dt.isocalendar()
@@ -133,7 +133,7 @@ Key = tuple
 
 def accumulate(logs: list[Path], *, by_project: bool) -> dict[Key, dict[str, int]]:
     totals: dict[Key, dict[str, int]] = defaultdict(
-        lambda: {k: 0 for k in USAGE_KEYS} | {"turns": 0}
+        lambda: dict.fromkeys(USAGE_KEYS, 0) | {"turns": 0}
     )
     for path in logs:
         agent_type = agent_type_for(path)
@@ -211,7 +211,9 @@ def print_table(data: list[dict], *, by_project: bool) -> None:
         return str(val)
 
     # totals row (cost summed only over priced rows)
-    tot = {c: 0 for c in ("turns", "input", "output", "cache_write", "cache_read", "total_tokens")}
+    tot = dict.fromkeys(
+        ("turns", "input", "output", "cache_write", "cache_read", "total_tokens"), 0
+    )
     tot_cost = 0.0
     any_unpriced = False
     for r in data:
@@ -223,7 +225,7 @@ def print_table(data: list[dict], *, by_project: bool) -> None:
             tot_cost += r["cost_usd"]
 
     rendered = [{c: fmt(c, r.get(c)) for c in cols} for r in data]
-    total_row = {c: "" for c in cols}
+    total_row = dict.fromkeys(cols, "")
     total_row[cols[0]] = "TOTAL"
     for c in tot:
         total_row[c] = fmt(c, tot[c])
