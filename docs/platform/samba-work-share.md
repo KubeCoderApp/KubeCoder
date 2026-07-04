@@ -60,7 +60,7 @@ Samba here is a **meaningful exposure widening**, not a `/work`-only sandbox. Th
 - The **operational** mitigation is to keep the SMB exposure **as narrow as the operator's own
   reach**: LAN-only, never public, authenticated with the operator's own credential.
 - A proper isolation design (dropping root, or removing the shared PID namespace exposure for this
-  path) is an **open follow-up — Triage card #151**.
+  path) is an **open follow-up — Triage card #137**.
 
 ## Image
 
