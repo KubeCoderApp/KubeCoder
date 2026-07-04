@@ -164,6 +164,15 @@ func TestStatusRequiresToken(t *testing.T) {
 	if ws.EnvId != "ns-proj-abc123" {
 		t.Errorf("envId = %q, want ns-proj-abc123", ws.EnvId)
 	}
+	// The embedded ClaudeCodeStatus block stays covered on /status now that the dedicated
+	// GET /capabilities/claude-code route is gone (WK-02). The FakeClaudeCode default reports
+	// {Enabled:true, SessionState:"stopped"}.
+	if !ws.ClaudeCode.Enabled {
+		t.Errorf("claudeCode.enabled = false, want true")
+	}
+	if ws.ClaudeCode.SessionState != "stopped" {
+		t.Errorf("claudeCode.sessionState = %q, want stopped", ws.ClaudeCode.SessionState)
+	}
 }
 
 func TestStatusCarriesSetupBlock(t *testing.T) { // TS-04-01
@@ -304,22 +313,6 @@ func TestCodeTunnelStopIdempotent(t *testing.T) {
 	second := do(t, h, "POST", "/capabilities/code-tunnel/stop", authToken)
 	if second.Code != http.StatusNoContent {
 		t.Errorf("second stop status = %d, want 204 (idempotent)", second.Code)
-	}
-}
-
-func TestClaudeCodeStatus(t *testing.T) {
-	h := server.New(readyRuntime(defaultOpts()))
-	rec := do(t, h, "GET", "/capabilities/claude-code", authToken)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	var cc contracts.ClaudeCodeStatus
-	decode(t, rec, &cc)
-	if !cc.Enabled {
-		t.Errorf("enabled = false, want true")
-	}
-	if cc.SessionState != "stopped" {
-		t.Errorf("sessionState = %q, want stopped", cc.SessionState)
 	}
 }
 

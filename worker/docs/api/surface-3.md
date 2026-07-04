@@ -12,7 +12,6 @@ serialises the result. The contract is `api/worker-api.md`.
 | `GET /healthz` | none | liveness |
 | `GET /readyz` | none | the load-bearing ready signal — 503 until setup completes |
 | `GET /status` | bearer | the full `WorkerStatus` snapshot (phase + capabilities + setup) |
-| `GET /capabilities/claude-code` | bearer | the read-only claude-code status |
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
 | `GET\|POST /sessions`, `DELETE /sessions/{name}`, `POST /sessions/{name}/clear` | bearer | the session primitives |
 | `GET /sessions/cwds` | bearer | the launch-cwd candidate list (proxied by the controller on surface ①) |

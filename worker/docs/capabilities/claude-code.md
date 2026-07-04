@@ -14,6 +14,6 @@ and the in-memory started-session report holder.
   actually resumed. It is held in memory, not persisted: across a restart it is absent until the
   resumed session's hook re-fires (it self-heals).
 
-This capability is the single-session view surfaced on `/status` and `/capabilities/claude-code`; the
+This capability is the single-session view surfaced on `/status`; the
 full multi-session picture is the session list (see
 [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md)).

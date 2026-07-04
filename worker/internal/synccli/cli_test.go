@@ -40,12 +40,11 @@ func newDeps(c controllerclient.Client) (Deps, *bytes.Buffer, *bytes.Buffer) {
 // TS-02-01: an OK result returns 0 with a human-readable summary on Out (mode, cloned repo,
 // restart-needed classes, restartPerformed); nothing on Err.
 func TestSyncOKSummary(t *testing.T) {
-	reason := "n/a"
 	fc := &fakeClient{resp: controllerclient.SyncResponse{
 		Status: controllerclient.StatusOK,
 		Result: controllerclient.SyncResult{
 			Mode:             "full-sync",
-			Repos:            []controllerclient.RepoSyncResult{{Path: "Lib", Outcome: "cloned", Reason: &reason}},
+			Repos:            []controllerclient.RepoSyncResult{{Path: "Lib", Outcome: "cloned"}},
 			RestartNeeded:    []string{"ports"},
 			RestartPerformed: true,
 		},

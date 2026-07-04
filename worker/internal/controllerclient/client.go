@@ -74,12 +74,11 @@ type RenameResponse struct {
 }
 
 // RepoSyncResult mirrors the controller's RepoSyncResult wire shape (worker-local, NOT a contract
-// type). The light-touch controller only ever emits outcome "cloned" with reason null, but the
-// full shape is decoded verbatim.
+// type). Post-slice-042 the wire carries a single outcome per repo: the repo path and its outcome
+// (e.g. "cloned") — nothing else.
 type RepoSyncResult struct {
-	Path    string  `json:"path"`
-	Outcome string  `json:"outcome"`
-	Reason  *string `json:"reason"`
+	Path    string `json:"path"`
+	Outcome string `json:"outcome"`
 }
 
 // SyncResult mirrors the controller's SyncResult wire shape (worker-local, NOT a contract type).

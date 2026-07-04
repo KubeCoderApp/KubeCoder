@@ -1,0 +1,145 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/pvginkel/KubeCoder/worker/internal/server"
+)
+
+// routeSpec is one entry of the shared surface-③ route-inventory fixture
+// (contracts_fixtures/surface3_routes.json): the method, path (with a {name} template segment for
+// the /sessions/{name} routes), and the declared SUCCESS status.
+type routeSpec struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	Status int    `json:"status"`
+}
+
+// loadRoutes reads the shared route-inventory fixture (the single source both this worker probe and
+// the controller worker-client test read; consumed read-only). Path is relative to the server pkg
+// dir: internal/server -> repo root's contracts_fixtures/.
+func loadRoutes(t *testing.T) []routeSpec {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts_fixtures", "surface3_routes.json"))
+	if err != nil {
+		t.Fatalf("read route fixture: %v", err)
+	}
+	var routes []routeSpec
+	if err := json.Unmarshal(raw, &routes); err != nil {
+		t.Fatalf("decode route fixture: %v", err)
+	}
+	if len(routes) == 0 {
+		t.Fatalf("route fixture is empty")
+	}
+	return routes
+}
+
+// routeInventoryRuntime builds the single ready runtime every route in the fixture is drivable to
+// its declared success status from: tunnel enabled, a valid token, a FakeSessions with an OpResult
+// so POST /sessions and clear succeed, and a hermetic EnvNamePath under t.TempDir() so the no-body
+// POST /env-name Remove path never touches a real system path.
+func routeInventoryRuntime(t *testing.T) http.Handler {
+	t.Helper()
+	opts := defaultOpts()
+	opts.EnvNamePath = filepath.Join(t.TempDir(), "env-name")
+	rt := readyRuntimeWith(opts, &internaltest.FakeSessions{
+		OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning},
+	})
+	return server.New(rt)
+}
+
+// observeMismatches drives the live handler once per route with a valid bearer token and returns a
+// mismatch string for every route whose observed status differs from the fixture's declared status.
+// It deliberately does NOT call t.Errorf, so the negative self-check can count mismatches without
+// failing the test.
+func observeMismatches(h http.Handler, token string, routes []routeSpec) []string {
+	var mismatches []string
+	for _, route := range routes {
+		concrete := strings.ReplaceAll(route.Path, "{name}", "claude")
+		req := httptest.NewRequest(route.Method, concrete, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		// Drive every probe with an already-canceled request context. The one SSE handler
+		// (notifyHandler) writes 200 then parks on ctx.Done(); a canceled context makes that the
+		// sole ready select case -> immediate clean 200 return, no park. The other surface-③
+		// handlers never read r.Context(), so a canceled context is transparent to them. Applying
+		// it uniformly (rather than special-casing the /notifications literal) keeps the probe from
+		// hanging if the SSE route is ever renamed in both the mux and the fixture together.
+		ctx, cancel := context.WithCancel(req.Context())
+		cancel()
+		req = req.WithContext(ctx)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != route.Status {
+			mismatches = append(mismatches, fmt.Sprintf(
+				"%s %s: observed %d, fixture declares %d", route.Method, concrete, rec.Code, route.Status))
+		}
+	}
+	return mismatches
+}
+
+// TestSurface3RouteInventory (CN-07 Go half) asserts the live server.New mux serves every one of
+// the 12 contract routes in the shared fixture at exactly its declared success status. GET /healthz
+// is not a contract route (kubelet-facing) and is not in the fixture, so it is not probed.
+func TestSurface3RouteInventory(t *testing.T) {
+	routes := loadRoutes(t)
+	h := routeInventoryRuntime(t)
+	for _, m := range observeMismatches(h, authToken, routes) {
+		t.Errorf("%s", m)
+	}
+}
+
+// TestSurface3RouteInventory_NegativeSelfCheck proves the probe reds on BOTH one-sided-change
+// classes CN-07 must catch: a flipped declared status and a renamed path. It mutates an in-memory
+// copy of the fixture (the on-disk fixture is untouched) and asserts observeMismatches reports at
+// least one mismatch for each mutation.
+func TestSurface3RouteInventory_NegativeSelfCheck(t *testing.T) {
+	routes := loadRoutes(t)
+	h := routeInventoryRuntime(t)
+
+	// (a) One-sided STATUS flip: the fixture declares 204 for GET /status, which the live handler
+	// serves at 200 -> mismatch.
+	flipped := mutateStatus(routes, http.MethodGet, "/status", http.StatusNoContent)
+	if got := observeMismatches(h, authToken, flipped); len(got) == 0 {
+		t.Errorf("flipped-status fixture produced no mismatch; the probe would not catch a one-sided status change")
+	}
+
+	// (b) One-sided PATH rename: the fixture points GET at /statuz, which the mux does not register
+	// -> live 404 != declared 200 -> mismatch.
+	renamed := mutatePath(routes, http.MethodGet, "/status", "/statuz")
+	if got := observeMismatches(h, authToken, renamed); len(got) == 0 {
+		t.Errorf("renamed-path fixture produced no mismatch; the probe would not catch a one-sided route rename")
+	}
+}
+
+// mutateStatus returns an independent copy of routes with the matching route's declared status
+// replaced (the on-disk fixture is never touched).
+func mutateStatus(routes []routeSpec, method, path string, status int) []routeSpec {
+	out := append([]routeSpec(nil), routes...)
+	for i := range out {
+		if out[i].Method == method && out[i].Path == path {
+			out[i].Status = status
+		}
+	}
+	return out
+}
+
+// mutatePath returns an independent copy of routes with the matching route's path renamed.
+func mutatePath(routes []routeSpec, method, oldPath, newPath string) []routeSpec {
+	out := append([]routeSpec(nil), routes...)
+	for i := range out {
+		if out[i].Method == method && out[i].Path == oldPath {
+			out[i].Path = newPath
+		}
+	}
+	return out
+}

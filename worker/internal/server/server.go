@@ -44,10 +44,6 @@ func New(rt *runtime.Runtime) http.Handler {
 		})
 	}))
 
-	mux.HandleFunc("GET /capabilities/claude-code", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, rt.ClaudeCode.Status())
-	}))
-
 	mux.HandleFunc("GET /capabilities/code-tunnel", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
 		if !requireTunnelEnabled(w, rt) {
 			return

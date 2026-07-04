@@ -40,7 +40,7 @@ func TestSyncOKRequestShapingAndDecode(t *testing.T) {
 			t.Errorf("body mode = %q, want full-sync", req.Mode)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"mode":"full-sync","repos":[{"path":"Lib","outcome":"cloned","reason":null}],"restartNeeded":["ports","services"],"restartPerformed":true}`))
+		_, _ = w.Write([]byte(`{"mode":"full-sync","repos":[{"path":"Lib","outcome":"cloned"}],"restartNeeded":["ports","services"],"restartPerformed":true}`))
 	}))
 	defer srv.Close()
 
@@ -55,9 +55,6 @@ func TestSyncOKRequestShapingAndDecode(t *testing.T) {
 	}
 	if len(res.Result.Repos) != 1 || res.Result.Repos[0].Path != "Lib" || res.Result.Repos[0].Outcome != "cloned" {
 		t.Errorf("repos = %+v, want one cloned Lib", res.Result.Repos)
-	}
-	if res.Result.Repos[0].Reason != nil {
-		t.Errorf("repo reason = %v, want nil", res.Result.Repos[0].Reason)
 	}
 	if len(res.Result.RestartNeeded) != 2 || res.Result.RestartNeeded[0] != "ports" || res.Result.RestartNeeded[1] != "services" {
 		t.Errorf("restartNeeded = %v, want [ports services]", res.Result.RestartNeeded)
