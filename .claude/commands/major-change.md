@@ -8,6 +8,12 @@ For small, pattern-following changes, use `/minor-change` instead.
 
 When `/run-slice` dispatched you as the subproject dev agent, **the orchestrator gates you to a questions-only round first** — your first turn on the brief is informed questions, **not** code. **Never implement or commit a change before the orchestrator has answered and explicitly told you to run this workflow.** Implementing straight from the brief bypasses the plan → plan-review → code → code-review gates this workflow exists to enforce; the orchestrator verifies those gates ran by checking the `change_brief.md` / `plan.md` / `code_review.md` artifacts, and will send a bypassed change back through them.
 
+**If you are resumed after an interruption:** re-orient from the slice folder and git before
+dispatching anything. A committed `change_brief.md` / `plan.md` / `plan_review.md` / `code_review.md`
+means that stage is DONE — do not re-dispatch an agent whose artifact already exists; pick up at the
+first missing artifact. You are the only session working in your subproject folder: commits there are
+your own prior work, not another agent's.
+
 ## Step 0: Establish the slice subproject directory
 
 Your working directory is the brief's parent: `<slice_dir>/<subproject>/`. The orchestrator (`/run-slice`) created the slice directory and placed `brief.md` there; your subproject is the name of that parent directory.
@@ -62,6 +68,7 @@ Before proceeding to code review:
 
 - [ ] Any change to a wire contract is mirrored in the `kubecoder-contracts` package AND the markdown contract under `../KubeCoderSpecs/api/`.
 - [ ] Any new Kubernetes object / label / annotation the controller reconciles has matching reconcile logic and test coverage.
+- [ ] **External-surface probe evidence.** If the diff composes an invocation of, or parses output from, a program outside the codebase (tmux, git, kubectl, docker, `code`, …): the plan carries a probe log with captured real-tool output, the code-writer re-ran probes for the final emitted forms, and parser fixtures match captured output. If the tool is missing from the sandbox, the workflow must already have **stopped and escalated** — a change on an unprobeable external surface never proceeds on faked tests alone; descoping or accepting a deploy-owed live check is the orchestrator's explicit call (and gets a Triage card at acceptance time).
 
 **Hard gate: tests must actually run.** If `uv run pytest` fails due to infrastructure issues, **do not proceed** to code review and **do not commit**. Report the infrastructure issue and stop.
 
@@ -71,7 +78,7 @@ Before proceeding to code review:
 
 Launch the code-reviewer agent. Pass the full path to the plan and instruct it to review the unstaged changes. Delete any existing `code_review.md` first.
 
-Read the review. Even on a GO decision, resolve ALL issues (BLOCKER, MAJOR, and MINOR). Dispatch the same code-reviewer to resolve the issues, providing clear context.
+Read the review. Even on a GO decision, resolve ALL issues (BLOCKER, MAJOR, and MINOR). Dispatch the **code-writer** to resolve the findings (pass it the review with clear context), then dispatch the same code-reviewer to confirm each finding is resolved. **The reviewer never authors the fixes** — an adversary who patches their own findings certifies their own work; keep author and reviewer separate even for minors. (Trivial mechanical corrections the coordinator may apply itself, per the Hard guardrails.)
 
 ## Step 7: Verification checkpoint (after fixes)
 

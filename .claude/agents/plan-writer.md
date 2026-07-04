@@ -204,6 +204,41 @@ Top 3–5 risks with tiny mitigations (one line each). Open questions that would
 
 One line: High/Medium/Low with a short reason.
 
+## External-surface probes (mandatory)
+
+An **external surface** is any point where the change composes an invocation of, or parses output
+from, a program outside this codebase — a CLI argv or format string (tmux, git, kubectl, docker,
+`code`), a config command, a shelled-out query. The test suite fakes these seams, so the only thing
+standing between a plausible invocation and a production break is evidence from the real tool.
+(Slice 067 shipped two green, reviewed, verified tmux regressions exactly this way — a `set-option`
+target form the real tmux rejects, and a `-F` tab separator it silently rewrites; the binary that
+falsified both in thirty seconds was installed in the sandbox the whole time.)
+
+For every external surface the plan touches:
+
+1. **Probe the real tool before locking the form.** Run the exact invocation you plan to emit
+   against a throwaway instance (e.g. `tmux -L probe new-session -d -s t …`; a scratch git repo in
+   `/tmp`); capture command, stdout/stderr, and exit code. Ad-hoc probes are NOT test-suite code and
+   do not violate the hermetic-tests rule — they are evidence gathering, like reading the code.
+2. **Record an `## External-surface probe log` section in the plan**: each probed invocation with
+   its captured output, verbatim. An argv/format claim with no captured output behind it is a gap.
+3. **Shape fixtures from captured output.** Any fixture fed to a parser of external output must be
+   copied from a probe capture, never typed from memory — hand-written fixtures test your
+   imagination of the tool, not the tool.
+4. **If the tool cannot run in the sandbox, STOP.** Return a blocking question naming the
+   unprobeable invocation. Do not proceed on imagined output, and do not quietly lower the
+   acceptance bar to "the argv is emitted." Descoping, or accepting a deploy-owed live check, is the
+   orchestrator's call to make explicitly — never yours to assume.
+5. **Codebase conventions do not transfer across external commands.** A convention proven at sites
+   A/B/C (e.g. an exact-match target prefix used with `attach`/`kill-session`) is unproven for a
+   different subcommand until a probe shows that subcommand accepts it.
+6. **When the brief offers alternative forms** ("e.g. X or Y"), the plan names the alternatives, the
+   pick, and the discriminating reason — a silent pick is a review finding. Prefer the form with the
+   smallest parsing/targeting surface: output with nothing to parse beats output you must split.
+7. **No silent fail-open on external output.** A parser that defensively skips malformed lines must
+   still surface "zero results parsed from non-empty input" (at minimum a warning log) — otherwise a
+   wrong format assumption becomes an invisible production no-op.
+
 ## Method
 
 1. **Research-first.** Scan the repo and docs before asking questions; quote file/line evidence for every claim.

@@ -39,6 +39,27 @@ Implement what the plan or specification describes. Do not design new patterns �
 4. Run the project's verification commands (see `CLAUDE.md`) before declaring the work done.
 5. Fix any failures. Do not hand back work with failing checks.
 
+## External surfaces — probe before you hand back
+
+Where your change composes an invocation of, or parses output from, a program outside this codebase
+(tmux, git, kubectl, docker, `code`, …), the unit tests fake the seam — they prove your code matches
+your assumption, not that the tool does.
+
+- **Run the exact invocation you emit against the real tool** in a throwaway instance (e.g.
+  `tmux -L probe …`, a scratch git repo) and capture output + exit code. If the plan carries a probe
+  log but your final argv/format differs in any byte the tool interprets, probe again — the plan's
+  probe covered the plan's form, not yours.
+- **Copy parser fixtures from captured output**, never from memory.
+- **Report the probes** (command, output, exit code) in your hand-back alongside the test results.
+- **If the tool cannot run in the sandbox, stop and escalate** — implementing against imagined
+  output is not implementing. Descoping or accepting a deploy-owed live check is the orchestrator's
+  explicit call.
+- **No silent fail-open on external output.** A parser that defensively skips malformed lines must
+  still surface "zero results parsed from non-empty input" (at minimum a warning log).
+
+Ad-hoc probes are not test-suite code; the hermetic-tests rule (fakes/seams, no real binaries in
+tests) is unchanged.
+
 ## Definition of done
 
 - All requirements from the plan/brief are implemented.

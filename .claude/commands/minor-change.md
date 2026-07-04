@@ -66,6 +66,7 @@ Launch the code-writer agent. Pass the full path to the change brief (now includ
 - [ ] `uv run pytest` passes (full test suite).
 - [ ] `git diff` shows no unexpected changes or scope bleed.
 - [ ] Tests were added or updated for the changed behavior.
+- [ ] **External-surface probe evidence.** If the diff composes an invocation of, or parses output from, a program outside the codebase (tmux, git, kubectl, docker, `code`, …): the code-writer's hand-back carries captured real-tool output for the emitted forms, and parser fixtures match captured output. If the tool is missing from the sandbox, the workflow must already have **stopped and escalated** — never proceed on faked tests alone.
 
 **Hard gate: tests must actually run.** If they fail due to infrastructure issues, **do not proceed**.
 
@@ -75,7 +76,7 @@ Launch the code-writer agent. Pass the full path to the change brief (now includ
 
 Launch the code-reviewer agent. Pass the full path to the change brief (in lieu of a plan) and instruct it to review the unstaged changes. Delete any existing `code_review.md` first.
 
-Read the review. Resolve ALL issues (BLOCKER, MAJOR, and MINOR). Dispatch the same code-reviewer to resolve them.
+Read the review. Resolve ALL issues (BLOCKER, MAJOR, and MINOR). Dispatch the **code-writer** to resolve them (pass it the review), then the same code-reviewer to confirm the resolutions. **The reviewer never authors the fixes** — an adversary who patches their own findings certifies their own work. (Trivial mechanical corrections the coordinator may apply itself.)
 
 ## Step 6: Verification checkpoint (after fixes)
 

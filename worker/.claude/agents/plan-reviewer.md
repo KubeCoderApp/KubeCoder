@@ -69,6 +69,10 @@ For each new or changed behavior: scenarios, observability, and persistence hook
 
 Stress-test the plan by targeting failure modes:
 
+- **External-tool invocation mismatch** — an emitted argv/format/config the real tool rejects or
+  renders differently than assumed (a target syntax invalid for that subcommand, a separator the
+  tool rewrites, a version-dependent format token); a parser of tool output whose fixtures are
+  imagined rather than captured from the real tool.
 - **Reconcile vs. cluster** — derived state read from `env-id`-labelled Kubernetes objects driving a write or delete (a filtered selector that deletes the wrong pods).
 - **Event emission** — events missing an explicit target, or diverging from `../KubeCoderSpecs/api/controller-events.md`.
 - **Contract drift** — a wire-shape change not mirrored in the shared `kubecoder-contracts` package and the markdown contract under `../KubeCoderSpecs/api/`.
@@ -89,6 +93,27 @@ Risk, mitigation, evidence.
 
 `Confidence: <High / Medium / Low> — <one-sentence rationale>`
 
+## External-surface claims — verify by execution, not by reading
+
+Where the plan composes an invocation of, or parses output from, a program outside the codebase
+(tmux, git, kubectl, docker, `code`, …):
+
+- **The plan must carry a probe log** — captured real-tool output for each such invocation (see the
+  plan-writer's External-surface probes rule). A plan that locks an external form with no captured
+  evidence is **Major** at minimum. "The tests assert the argv" is not a substitute — the tests fake
+  the tool.
+- **Re-run at least one probe yourself.** Load-bearing forms get reproduced, not trusted from pasted
+  output. If the binary is absent from the sandbox, confirm the plan stopped and escalated rather
+  than proceeding on imagined output — proceeding anyway is a **Blocker**.
+- **Derive, then diff.** Establish what the tool actually accepts (probe it, or read the tool's own
+  docs) BEFORE reading the plan's choice; then compare. Never argue from the plan outward.
+- **The substitution test.** If your justification for the plan's form would read equally convincing
+  with a plausible alternative substituted in, it is narration, not verification. (Two verifiers
+  once blessed *opposite* tmux targeting forms with symmetric confidence; the praised form broke
+  production.) A claim about an external tool's behavior may cite only output captured this session
+  or the tool's own documentation — never the plan's framing, code comments, or "standard practice"
+  from memory.
+
 ## Severity
 
 - **Blocker:** Misalignment with product brief, schema/test data drift, or untestable/undefined core behavior → `NO-GO`.
@@ -101,6 +126,13 @@ Risk, mitigation, evidence.
 2. **Quote evidence**: every claim needs file:line quotes from the plan and refs. Flag when refs contradict plan assumptions.
 3. **Focus on invariants**: ensure filtering, batching, or async work doesn't corrupt state, leave hanging migrations, or orphan external resources.
 4. **Coverage is explicit**: if behavior is new/changed, require test scenarios, instrumentation, and persistence hooks; reject "we'll test later."
+
+**At least one derivation-first act per review.** Past reviews show every substantive Major came
+from independently deriving an expectation from a source *other than the plan* — the external
+SDK/tool's actual source or a probe of it, the wire contract, a recomputed enumeration (grep the
+real implementor list rather than trusting the plan's) — while reading the plan against the code it
+cites mostly confirms the plan's own framing. Derive at least one load-bearing expectation
+independently and diff it against the plan; report what you derived and from where.
 
 ## What NOT to do
 

@@ -140,6 +140,19 @@ Answer all informed questions yourself based on your knowledge of the project do
 
 **Ground every claim about the codebase in a verified `file:line` citation.** When an answer depends on how the code behaves today — a call graph, a dispatcher wiring, an endpoint's side effects, a hook's behavior — read the file or grep before committing the answer, and cite `file_path:line_number` in the answer itself. Do not assert code behavior from your short-term mental model. If a claim would slow the answer down to verify, say "I believe X but have not verified" rather than stating X as fact.
 
+**Challenge "can't be verified in the sandbox" claims before accepting a lowered bar.** When an
+agent proposes an emission-only / argv-assertion acceptance bar because the surface "needs a real
+X", check whether the tool is actually runnable in the sandbox (`command -v tmux`, a throwaway
+`tmux -L probe` server, a scratch git repo) before agreeing. If it is runnable, require a real-tool
+probe — the change workflows and dev agents mandate probe evidence for every external surface, and
+"the tests assert the argv" plus a live-check IOU is exactly the shape that shipped two green tmux
+regressions in slice 067. Reserve live-check (LV) residuals for genuinely un-probeable effects: a
+human eyeballing rendered output, a real cluster rollout, an image build the sandbox can't run. When
+you DO accept an LV residual, log it as a Triage card **at acceptance time** (a named, deploy-owed
+check — like card #145), not after a break. Expect agents to **stop and escalate** when their
+change targets a tool the sandbox lacks — that stop is correct behavior; answer it by descoping or
+by explicitly accepting the deploy-owed check, never by telling them to proceed on faked tests.
+
 **Trace agent-narrated behavior boundaries against the brief, not the agent's framing.** When the agent's plan or answer narrates a behavior boundary — "metric A is exception-only," "this flag toggles only on path X," "log L is unaffected by Z," "the recovery path doesn't need to know about Y" — do not accept the framing on its own merits. For every relevant acceptance criterion, walk what the operator / user / test observes on the new code path *under the agent's stated boundary*, and compare that to what the brief requires. The failure mode this catches: an agent's narrative ("counter semantic stays exception-driven") sounds defensible in isolation but, when traced through the new path, produces an outcome the brief forbids — zero metric increments on a watchdog-driven reconnect even though the metric exists for that exact observability reason; a recovery log gated on a flag that the new clean-return path never sets; a transition pair the brief mandates that never gets emitted because each half lives behind a different gate. Plausible framing is not requirement satisfaction. Apply this on first-round answers, on revised plans, and especially when the agent's prose does the reasoning instead of the code path. If the agent's stated boundary leaves any relevant AC dangling, that is a `qa_correction`.
 
 **Log the Q&A exchange** to `../KubeCoderSpecs/slices/<SLICE_DIR>/qa_log.md`:
@@ -269,8 +282,8 @@ Verification runs in fresh context via the `slice-verifier` sub-agent walking th
 3. **Read the updated `verification.json`.** The verifier has filled in `verdict`, `rationale`, and `evidence` per entry.
 
 4. **Route the result:**
-   - Any entry with verdict `failed` or `uncertain` → slice goes back to the owning agent (use the entry's `area`) with the verifier's evidence and the gap. Do not re-derive the verdict yourself.
-   - A rationale that reads like a rubber-stamp (matches without surprises, no falsification statement) → send back to the verifier with the entry id and ask for sharper reading.
+   - Any entry with verdict `failed` or `uncertain` → slice goes back to the owning agent (use the entry's `area`) with the verifier's evidence and the gap. Do not re-derive the verdict yourself. An `uncertain` reading "probeable surface, tool unavailable" on a tool you know the sandbox has → send it back to the verifier naming the binary; if the tool is genuinely unavailable, that entry becomes a deploy-owed LV check (Triage card now, not after a break).
+   - A rationale that reads like a rubber-stamp (matches without surprises, no falsification statement) → send back to the verifier with the entry id and ask for sharper reading. Same for an external-tool entry whose rationale cites only code/tests read and no executed probe — reading is not evidence on a probeable surface.
    - All passed → proceed to Step 9.
 
 Trust the verifier's flags. If you genuinely disagree, escalate to the user — do not add an override block to `verification.json`. `verification.json` is committed with the rest of the slice artifacts at the end of the run.

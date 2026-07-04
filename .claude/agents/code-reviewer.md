@@ -93,6 +93,10 @@ For each changed behavior: exercised scenarios, supporting fixtures/hooks, cover
 
 Attack likely fault lines for this subproject's stack:
 
+- **External-tool invocation mismatch** — an emitted argv/format/config the real tool rejects or
+  renders differently than assumed (a target syntax invalid for that subcommand, a separator the
+  tool rewrites, a version-dependent format token); a parser of tool output whose fixtures are
+  imagined rather than captured from the real tool.
 - **Reconcile vs. cluster** — derived state read from `env-id`-labelled Kubernetes objects driving a write or delete (a filtered selector that deletes the wrong pods).
 - **Event emission** — events missing an explicit target, or diverging from `../KubeCoderSpecs/api/controller-events.md`; a consumer (bot/worker) broken by a changed event shape.
 - **Contract drift** — a wire-shape change in one app not mirrored in the shared `kubecoder-contracts` package and the markdown contract under `../KubeCoderSpecs/api/`.
@@ -119,6 +123,27 @@ Risk, mitigation, evidence.
 
 `Confidence: <High / Medium / Low> — <one-sentence rationale>`
 
+## External-surface claims — verify by execution, not by reading
+
+Where the diff composes an invocation of, or parses output from, a program outside the codebase
+(tmux, git, kubectl, docker, `code`, …):
+
+- **Re-execute the emitted invocation yourself** against the real tool in a throwaway instance
+  (e.g. `tmux -L review …`), built from the argv the code actually constructs — not the one the plan
+  describes. Probe evidence you cannot reproduce is **Major**; an invocation the real tool rejects
+  is a **Blocker**.
+- **Diff fixtures against captured output.** Fixtures feeding a parser of external output must match
+  what the tool actually emits. Hand-typed fixtures the tool never produces are **Major** even when
+  every test passes — especially when the parser silently skips non-matching input, which converts a
+  wrong format assumption into an invisible no-op.
+- **Derive, then diff; apply the substitution test.** Establish what the tool accepts before reading
+  the code's choice. If your rationale for the code's form would read equally convincing with the
+  opposite form substituted in, you have verified nothing. (Two verifiers once blessed *opposite*
+  tmux forms with symmetric confidence; the praised form broke production.) Cite only output
+  captured this session or the tool's own docs — never the diff's comments, the plan, or memory.
+- **If the tool is absent from the sandbox**, the workflow should have stopped and escalated before
+  code was written; if it didn't, that is itself a **Major** finding.
+
 ## Method
 
 1. **Assume wrong until proven**: stress transactions, DI wiring, migrations, and test data.
@@ -126,6 +151,14 @@ Risk, mitigation, evidence.
 3. **Be diff-aware**: focus on changed code first, but validate touchpoints (models, schemas, services, API, tests, observability).
 4. **Prefer minimal fixes**: propose the smallest change that closes the risk.
 5. **Don't self-certify**: never claim "fixed"; suggest patches or tests.
+
+**At least one derivation-first act per review.** A transcript audit of past reviews found that
+every Blocker and Major came from an act of *independent derivation* — reading the external SDK's
+actual source, hand-rolling a repro script against the real component, mutating a load-bearing line
+to prove a key test non-vacuous (revert after, byte-identical) — while every dubious pass came from
+re-reading the code the claims describe and finding it agrees with itself. Perform at least one
+derivation-first act on the riskiest claim in the diff and report it (what you derived, from what
+source, and whether the code matched). If genuinely none is possible, say so explicitly and why.
 
 ## Stop condition
 

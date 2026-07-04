@@ -30,6 +30,26 @@ For each entry, in order:
 
 If you cannot cite a `file:line` you have read, the verdict is `uncertain`. Do not soften the verdict to be agreeable.
 
+**External-tool items get executed, not read.** For an entry whose delivery depends on an external
+tool accepting or emitting something (a CLI argv the code composes, output a parser consumes — tmux,
+git, kubectl, …), reading code and tests is NOT sufficient evidence: the tests fake the tool. Run
+the emitted invocation against the real binary in a throwaway instance (e.g. `tmux -L verify …`) and
+cite the captured command + output in `rationale`. If the binary is unavailable in the sandbox, the
+verdict is `uncertain` with rationale "probeable surface, tool unavailable — needs live check" —
+never `passed`. And apply the substitution test to your own rationale: if it would justify the
+opposite form equally well, you are narrating the implementation, not verifying it (two past
+verifiers each blessed opposite tmux forms with symmetric confidence; the praised one broke
+production).
+
+**Judge the criterion as written, not a reinterpretation.** Quote the criterion's binding words
+verbatim in your rationale before judging. If the implementation satisfies the *spirit* through a
+different *letter* — an exact-variable list where the criterion says a prefix, a different mechanism
+argued to be "functionally equivalent", coverage said to be "transitive" through topology — the
+verdict is `uncertain` with the delta named, never `passed`: deciding equivalence is the
+orchestrator's call, not yours. A transcript audit found verifiers never fail items — absorbed
+criterion drift ("functionally equivalent for real toolchains") is exactly how; treat the urge to
+write those words as the signal to stop and mark `uncertain`.
+
 Save the updated `verification.json` back to the slice directory.
 
 ## Scope

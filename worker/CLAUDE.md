@@ -64,6 +64,10 @@ times over.
   the built handler through `net/http/httptest`; subprocess/tmux/git/tunnel/filesystem I/O is
   faked via injectable seams and `t.TempDir()`, never a real binary or the network. The setup
   state machine runs under `-race`.
+- Hermetic applies to the **test suite**, not to fact-finding: when a change composes or parses a
+  real tool's CLI (tmux, git, `code`), probe the real binary ad hoc in the sandbox
+  (e.g. `tmux -L probe …`) and shape the fakes from captured output — see the external-surface
+  probe rule in the dev-agent definitions. Faked seams mirror probed reality, never imagined output.
 - See `docs/testing.md` for fixtures, patterns, and infrastructure.
 
 ## Packaging the VS Code session-restore extension (slice 034 / D121)

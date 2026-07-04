@@ -145,7 +145,7 @@ Structure:
 
 **This is the most important file in the slice.** The acceptance criteria are the contract between the user and the implementation. Everything else — briefs, API contracts, overviews — serves the criteria. If a requirement isn't in the acceptance criteria, it won't be verified, and if it's not verified, it may not be delivered.
 
-Write `acceptance_criteria.json` with specific, testable conditions. Each criterion should be verifiable by a test, code review, or spec inspection.
+Write `acceptance_criteria.json` with specific, testable conditions. Each criterion should be verifiable by a test, code review, spec inspection — or, where it depends on a program outside the codebase accepting or emitting something (tmux, git, docker, a CLI the code shells out to), by **executing the real tool in the sandbox**. Call that dependency out in the criterion's wording ("real tmux accepts …", "parses real `git … --porcelain` output") so the run seeds a probe expectation instead of an argv-assertion bar; unit tests fake these seams, so a criterion that only reads as "the code emits X" can pass green and still break live (slice 067). If the tool genuinely cannot run in the sandbox (an image build, a human-visible rendering), say so explicitly — that criterion is deploy-owed live verification, and naming it now is what makes the run treat it as an owed check rather than a discovered break.
 
 ```json
 {
