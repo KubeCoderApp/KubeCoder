@@ -1771,3 +1771,53 @@ def test_port_type_rejects_removed_other_value() -> None:
         Port.model_validate({"name": "web", "port": 5000, "type": "other"})
     with pytest.raises(ValidationError):
         ExposedPort.model_validate({"port": 5000, "type": "other"})
+
+
+# --- CN-02: capability-state fields typed with their enums (slice 061) ------------------
+
+
+def test_code_tunnel_capability_state_rejects_out_of_set_value() -> None:
+    # TS-04-01: CodeTunnelCapability.state is now typed TunnelState — an out-of-set string
+    # is a loud ValidationError, while a valid slug (and the enum member) still coerces and
+    # the default is TunnelState.inactive.
+    with pytest.raises(ValidationError):
+        CodeTunnelCapability(enabled=True, state="bogus")
+    assert CodeTunnelCapability(enabled=True).state is TunnelState.inactive
+    assert CodeTunnelCapability(enabled=True, state="inactive").state is TunnelState.inactive
+    assert CodeTunnelCapability(enabled=True, state=TunnelState.active).state is TunnelState.active
+
+
+def test_claude_code_capability_session_state_rejects_out_of_set_value() -> None:
+    # TS-04-02: ClaudeCodeCapability.session_state is now typed SessionState | None — an
+    # out-of-set string raises; `running` coerces and None stays valid (absent by default).
+    with pytest.raises(ValidationError):
+        ClaudeCodeCapability(enabled=True, session_state="bogus")
+    assert ClaudeCodeCapability(enabled=True, session_state="running").session_state is (
+        SessionState.running
+    )
+    assert ClaudeCodeCapability(enabled=True).session_state is None
+
+
+def test_claude_code_status_session_state_rejects_out_of_set_value() -> None:
+    # TS-04-03: ClaudeCodeStatus.session_state is now typed SessionState — an out-of-set
+    # string raises; `running` coerces and still dumps to the wire slug `running` (StrEnum
+    # equality keeps the byte-identical projection).
+    with pytest.raises(ValidationError):
+        ClaudeCodeStatus(enabled=True, session_state="bogus")
+    status = ClaudeCodeStatus(enabled=True, session_state="running")
+    assert status.session_state is SessionState.running
+    assert status.model_dump(by_alias=True)["sessionState"] == "running"
+
+
+def test_capability_state_sample_helpers_still_construct_with_raw_slugs() -> None:
+    # TS-04-04: the existing _sample_* builders pass raw slugs ("running" / "inactive") and
+    # must keep constructing after the retype — StrEnum coercion holds, and the by_alias dump
+    # still asserts sessionState == "running".
+    env = _sample_environment()
+    assert env.capabilities.claude_code.session_state is SessionState.running
+    assert env.capabilities.code_tunnel.state is TunnelState.inactive
+    assert env.model_dump(by_alias=True)["capabilities"]["claudeCode"]["sessionState"] == "running"
+
+    status = _sample_worker_status()
+    assert status.claude_code.session_state is SessionState.running
+    assert status.model_dump(by_alias=True)["claudeCode"]["sessionState"] == "running"

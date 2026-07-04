@@ -1,0 +1,14 @@
+[
+  { "method": "GET", "path": "/readyz", "status": 200 },
+  { "method": "GET", "path": "/status", "status": 200 },
+  { "method": "GET", "path": "/capabilities/code-tunnel", "status": 200 },
+  { "method": "POST", "path": "/capabilities/code-tunnel/start", "status": 200 },
+  { "method": "POST", "path": "/capabilities/code-tunnel/stop", "status": 204 },
+  { "method": "GET", "path": "/sessions", "status": 200 },
+  { "method": "GET", "path": "/sessions/cwds", "status": 200 },
+  { "method": "POST", "path": "/sessions", "status": 200 },
+  { "method": "DELETE", "path": "/sessions/{name}", "status": 204 },
+  { "method": "POST", "path": "/sessions/{name}/clear", "status": 200 },
+  { "method": "POST", "path": "/env-name", "status": 204 },
+  { "method": "GET", "path": "/notifications", "status": 200 }
+]

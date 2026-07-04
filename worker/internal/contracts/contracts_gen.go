@@ -45,7 +45,7 @@ type ClaudeCodeStatus struct {
 	SessionId *string `json:"sessionId,omitempty"`
 
 	// SessionState corresponds to the JSON schema field "sessionState".
-	SessionState string `json:"sessionState"`
+	SessionState SessionState `json:"sessionState"`
 
 	// TmuxSession corresponds to the JSON schema field "tmuxSession".
 	TmuxSession *string `json:"tmuxSession,omitempty"`
@@ -83,9 +83,10 @@ const ProblemTypeAdmissionBlocked ProblemType = "admission-blocked"
 const ProblemTypeCapabilityUnavailable ProblemType = "capability-unavailable"
 const ProblemTypeConflict ProblemType = "conflict"
 const ProblemTypeForbidden ProblemType = "forbidden"
+const ProblemTypeGithubUnreachable ProblemType = "github-unreachable"
 const ProblemTypeInternal ProblemType = "internal"
+const ProblemTypeNameConflict ProblemType = "name-conflict"
 const ProblemTypeNamespaceNotWhitelisted ProblemType = "namespace-not-whitelisted"
-const ProblemTypeNoConfig ProblemType = "no-config"
 const ProblemTypeNotFound ProblemType = "not-found"
 const ProblemTypeRestartRequired ProblemType = "restart-required"
 const ProblemTypeUnauthenticated ProblemType = "unauthenticated"

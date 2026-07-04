@@ -68,8 +68,14 @@ Because the golden fixtures must be **non-zero everywhere** (Go `omitempty` woul
 leaf and break the round-trip's byte-equality), changes to a worker-closure model carry extra
 steps:
 
-- **A new worker-subset model** → add a golden fixture and a Go round-trip case, or the
-  round-trip's both-directions guard fails.
+- **A new worker-subset model** → add a full golden fixture (`FIXTURE_MODELS`) **and** a minimal
+  one (`MINIMAL_FIXTURE_MODELS`), plus a Go round-trip case. The **fixture-coverage guard** (CN-03,
+  described under [The gate's guards](#the-gates-guards-d133)) — a pytest in this codegen tooling's
+  own suite — fails if any object-typed schema def has no `FIXTURE_MODELS` entry (or vice versa), so
+  a fixture-less new model is caught at the gate rather than shipped with zero wire-fidelity
+  coverage. (The Go round-trip's own both-directions check only cross-checks the two
+  hand-maintained fixture/case artifacts against each other — it never checks either against the
+  schema, so it does **not** catch a fixture-less new model; CN-03 is what does.)
 - **A new enum value reachable from the closure** → use a non-trivial, **non-zero,
   non-HTML-bearing** slug; an empty/zero value or one containing `< > &` is rejected by the
   emitter's guards (Go HTML-escapes those on remarshal).
@@ -82,3 +88,41 @@ which is why the SSE notification forward is modelled flat rather than as a disc
 union, to keep it projectable and the gate green (see the `notifications.py` note in
 [conventions.md](conventions.md)). The worker's own note that `internal/contracts/` is never
 hand-edited mirrors this from the consuming side.
+
+## The gate's guards (D133)
+
+Two **independent** mechanisms keep the wire contract honest. Do not conflate them: the first
+lives inside this codegen tooling's test suite; the second is a separate cross-surface fixture
+that the codegen re-emit gate does **not** touch.
+
+**Codegen-gate guards** are pytests in `tools/contracts_codegen/tests/`, run against the schema
+this emitter builds — they ride the same suite the drift gate's `go test` complements:
+
+- **Fixture coverage (CN-03).** A bijection between the object-typed schema `$defs` (enums
+  excluded) and the `FIXTURE_MODELS` keys: it fails if an object def has no full fixture **and**
+  if a fixture maps to no object def. This closes the blind spot where a worker-subset model added
+  to `ROOT_MODELS` + `EXPECTED_DEFS` regenerated cleanly yet shipped with zero wire-fidelity
+  coverage — the schema-vs-fixture check the Go round-trip's both-directions guard never performed.
+- **Omitempty non-Go-zero default (CN-05).** Every non-required field projects to a Go `omitempty`
+  tag, so a Go-emitted zero for a field whose Python default is **non-zero** is dropped from the
+  wire and the Pydantic consumer resurrects its default — a silent value inversion. The guard
+  fails if any **worker-marshaled** (output) model declares a default that is not Go-zero
+  (`false` / `0` / `""` / `[]` / `{}`). The marshaled set is derived **fail-closed** as all object
+  defs minus an explicit input/local exemption set (the per-env ConfigMap the worker *reads*, the
+  request bodies it *parses*, the local `runtime-state.json` it owns), so a newly-added marshaled
+  model is in-scope by default; each exemption carries a one-line inline rationale.
+- **Minimal / absent-optional projection round-trip (CN-06).** Alongside the fully-populated
+  `testdata/<Wire>.json` fixtures, the emitter writes a required-fields-only projection to
+  `testdata/minimal/<Wire>.json` (`exclude_none` + `exclude_defaults`, so absent optionals and
+  empty-default lists are **omitted**, not present-null). This exercises the parse-compatible half
+  of D067 — that an absent optional maps to a Go pointer + `omitempty` (dropped) and remarshals
+  byte-stable. The minimal set is exempt from the non-zero-fixture guard (a minimal fixture is
+  legitimately `{}`); the Go-side remarshal of these fixtures is the worker's round-trip.
+
+**The route-inventory guard (CN-07)** is a **distinct, non-codegen** mechanism — it is *not*
+produced or checked by the re-emit / drift gate. The repo-root
+`contracts_fixtures/surface3_routes.json` enumerates the token-authed **surface ③** contract
+routes as `{method, path, status}`; the **worker Go test** asserts its live mux equals that set and
+the **controller Python test** asserts its worker-client calls are a subset of it. It guards
+route / method / status drift on surface ③ only. The codegen re-emit gate does **not** enforce
+route drift, and nothing in this doc should be read to claim it does.

@@ -12,7 +12,9 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
+from .session import SessionState
 from .setup_status import SetupStatus
+from .worker_api import TunnelState
 
 
 class EnvStatus(StrEnum):
@@ -71,13 +73,13 @@ class PodInfo(CamelModel):
 
 class ClaudeCodeCapability(CamelModel):
     enabled: bool
-    session_state: str | None = None  # running | stopped | None
+    session_state: SessionState | None = None  # running | stopped | None
 
 
 class CodeTunnelCapability(CamelModel):
     enabled: bool
     auto_start: bool = False
-    state: str = "inactive"  # inactive | starting | login_required | active
+    state: TunnelState = TunnelState.inactive  # inactive | starting | login_required | active
     # an https link that 307-redirects (through the controller) to the vscode://
     # deep link, so it is tappable in clients like Telegram (D089)
     url: str | None = None

@@ -48,8 +48,7 @@
           "type": "string"
         },
         "sessionState": {
-          "title": "Sessionstate",
-          "type": "string"
+          "$ref": "#/$defs/SessionState"
         },
         "tmuxSession": {
           "title": "Tmuxsession",
@@ -117,11 +116,12 @@
         "not-found",
         "validation-error",
         "namespace-not-whitelisted",
-        "no-config",
         "admission-blocked",
         "conflict",
+        "name-conflict",
         "restart-required",
         "worker-unreachable",
+        "github-unreachable",
         "capability-unavailable",
         "internal"
       ],

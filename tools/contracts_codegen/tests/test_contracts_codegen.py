@@ -9,6 +9,7 @@ the fully-populated fixtures, the union-escape guard, and the MCP tool-defs arti
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,10 @@ from typing import Any
 import pytest
 
 from tools.contracts_codegen.__main__ import (
+    FIXTURE_MODELS,
+    MINIMAL_FIXTURE_MODELS,
     build_fixtures,
+    build_minimal_fixtures,
     build_schema,
     build_tool_defs,
     write_artifacts,
@@ -61,11 +65,12 @@ PROBLEM_TYPE_SLUGS = [
     "not-found",
     "validation-error",
     "namespace-not-whitelisted",
-    "no-config",
     "admission-blocked",
     "conflict",
+    "name-conflict",
     "restart-required",
     "worker-unreachable",
+    "github-unreachable",
     "capability-unavailable",
     "internal",
 ]
@@ -165,7 +170,11 @@ def test_aliases_verbatim() -> None:
 
 
 def test_emission_is_deterministic_and_idempotent(tmp_path: Path) -> None:
-    # TS-01-07: re-emitting into a fresh dir yields byte-identical schema + fixtures.
+    # TS-01-07 / TS-05-05: re-emitting into a fresh dir yields byte-identical schema + full
+    # fixtures AND byte-identical minimal fixtures. The top-level testdata/ compare iterates
+    # FILES only (`if p.is_file()`) so the new testdata/minimal/ subdir does not raise
+    # IsADirectoryError; a second compare walks testdata/minimal/ to prove the minimal
+    # projection is itself deterministic/idempotent (not merely skipped).
     dir_a = tmp_path / "a"
     dir_b = tmp_path / "b"
     write_artifacts(dir_a)
@@ -175,12 +184,20 @@ def test_emission_is_deterministic_and_idempotent(tmp_path: Path) -> None:
         dir_b / "contracts.schema.json"
     ).read_bytes()
 
-    files_a = sorted(p.name for p in (dir_a / "testdata").iterdir())
-    files_b = sorted(p.name for p in (dir_b / "testdata").iterdir())
+    files_a = sorted(p.name for p in (dir_a / "testdata").iterdir() if p.is_file())
+    files_b = sorted(p.name for p in (dir_b / "testdata").iterdir() if p.is_file())
     assert files_a == files_b
     for name in files_a:
         assert (dir_a / "testdata" / name).read_bytes() == (
             dir_b / "testdata" / name
+        ).read_bytes()
+
+    minimal_a = sorted(p.name for p in (dir_a / "testdata" / "minimal").iterdir() if p.is_file())
+    minimal_b = sorted(p.name for p in (dir_b / "testdata" / "minimal").iterdir() if p.is_file())
+    assert minimal_a == minimal_b
+    for name in minimal_a:
+        assert (dir_a / "testdata" / "minimal" / name).read_bytes() == (
+            dir_b / "testdata" / "minimal" / name
         ).read_bytes()
 
 
@@ -359,3 +376,216 @@ def test_tool_defs_embed_go_emission_is_deterministic(tmp_path: Path) -> None:
     write_artifacts(dir_a)
     write_artifacts(dir_b)
     assert (dir_a / "tooldefs_gen.go").read_bytes() == (dir_b / "tooldefs_gen.go").read_bytes()
+
+
+# --- CN-03: fixture-coverage bijection guard (slice 061) --------------------------------
+
+
+def _object_defs(defs: dict[str, Any]) -> set[str]:
+    """The object-typed schema $defs. Enums carry `type == "string"` (the merged ProblemType
+    def too), so filtering on `type == "object"` excludes them."""
+    return {name for name, spec in defs.items() if spec.get("type") == "object"}
+
+
+def _fixture_coverage_gaps(
+    object_defs: set[str], fixture_names: set[str]
+) -> tuple[set[str], set[str]]:
+    """The two symmetric differences between the object-typed defs and the fixture keys:
+    ``(defs_without_fixture, fixtures_without_def)``. A bijection holds iff both are empty.
+    Pure — no schema build, no filesystem — so it is callable with real or doctored inputs."""
+    return object_defs - fixture_names, fixture_names - object_defs
+
+
+def test_fixture_coverage_is_a_bijection() -> None:
+    # TS-02-01: every object-typed schema def has a full wire fixture AND every fixture maps to
+    # an object def (21<->21), so a worker-subset model can never ship with zero wire-fidelity
+    # coverage (the CN-03 blind spot the round-trip's both-directions guard never closed).
+    object_defs = _object_defs(build_schema()["$defs"])
+    defs_without_fixture, fixtures_without_def = _fixture_coverage_gaps(
+        object_defs, set(FIXTURE_MODELS)
+    )
+    assert defs_without_fixture == set()
+    assert fixtures_without_def == set()
+    assert object_defs == set(FIXTURE_MODELS)
+    assert len(object_defs) == 21
+
+
+def test_fixture_coverage_gap_flags_def_without_fixture() -> None:
+    # TS-02-02: a synthetic object def with no fixture is reported as missing-a-fixture — the
+    # guard would fail (this exercises the failure path, not a vacuous pass).
+    object_defs = _object_defs(build_schema()["$defs"]) | {"NewWorkerModel"}
+    defs_without_fixture, fixtures_without_def = _fixture_coverage_gaps(
+        object_defs, set(FIXTURE_MODELS)
+    )
+    assert defs_without_fixture == {"NewWorkerModel"}
+    assert fixtures_without_def == set()
+
+
+def test_fixture_coverage_gap_flags_fixture_without_def() -> None:
+    # TS-02-03: a synthetic fixture name with no object def is reported as missing-a-def — the
+    # other direction of the bijection guard.
+    object_defs = _object_defs(build_schema()["$defs"])
+    defs_without_fixture, fixtures_without_def = _fixture_coverage_gaps(
+        object_defs, set(FIXTURE_MODELS) | {"OrphanFixture"}
+    )
+    assert fixtures_without_def == {"OrphanFixture"}
+    assert defs_without_fixture == set()
+
+
+# --- CN-05: omitempty non-Go-zero-default guard (slice 061) -----------------------------
+
+# The worker INPUT/LOCAL closure — object defs the worker READS/PARSES but never marshals to a
+# Pydantic consumer, so an omitempty-dropped Go-zero can never invert a non-zero Python default
+# across a language boundary. Each entry's value is its one-line rationale. The MARSHALED set is
+# derived fail-closed as (all object defs) MINUS these, so a newly-added worker-marshaled model
+# is in-scope by default (it must be explicitly exempted to escape the guard).
+WORKER_INPUT_LOCAL_EXEMPT: dict[str, str] = {
+    "WorkerEnvConfig": "read-only per-env ConfigMap (controlPort=44555 default lives here)",
+    "WorkerGithub": "nested in the read-only WorkerEnvConfig ConfigMap",
+    "WorkerCodeTunnel": "read-only WorkerEnvConfig ConfigMap (autoStart=true default lives here)",
+    "WorkerClaudeCode": "nested in the read-only WorkerEnvConfig ConfigMap",
+    "WorkerPreamble": "nested in the read-only WorkerEnvConfig ConfigMap",
+    "SessionStartRequest": "a request body the worker PARSES, never emits",
+    "RuntimeState": "local runtime-state.json the worker reads+writes, no cross-lang consumer",
+    "SessionEntry": "a row of the local runtime-state.json (nested in RuntimeState)",
+}
+
+
+def _is_go_zero(value: object) -> bool:
+    """True iff `value` is a Go zero for its wire type (false / 0 / '' / [] / {}). `bool` is
+    tested BEFORE `int` because `isinstance(True, int)` is True; an unlisted type biases to
+    non-zero (fail-closed). None cannot appear — `collapse_nullables` strips `default: null`."""
+    if isinstance(value, bool):
+        return value is False
+    if isinstance(value, (int, float)):
+        return value == 0
+    if isinstance(value, str):
+        return value == ""
+    if isinstance(value, list):
+        return value == []
+    if isinstance(value, dict):
+        return value == {}
+    return False
+
+
+def _non_go_zero_default_fields(
+    defs: dict[str, Any], exempt: dict[str, str]
+) -> list[tuple[str, str, object]]:
+    """For each MARSHALED object def (object defs minus `exempt`), report every property whose
+    schema `default` is not Go-zero-equivalent — the silent value-inversion hazard on the Go
+    omitempty remarshal. Pure — callable with real or doctored inputs."""
+    violations: list[tuple[str, str, object]] = []
+    for name, spec in defs.items():
+        if spec.get("type") != "object" or name in exempt:
+            continue
+        for field, field_spec in spec.get("properties", {}).items():
+            if isinstance(field_spec, dict) and "default" in field_spec:
+                default = field_spec["default"]
+                if not _is_go_zero(default):
+                    violations.append((name, field, default))
+    return violations
+
+
+def test_is_go_zero_classifies_bool_before_int() -> None:
+    # TS-03: bool is classified before int (isinstance(True, int) is True) — True is NOT a Go
+    # zero, False is; the numeric, string, list, and dict zero literals classify as expected.
+    assert _is_go_zero(False) is True
+    assert _is_go_zero(True) is False
+    assert _is_go_zero(0) is True
+    assert _is_go_zero(1) is False
+    assert _is_go_zero("") is True
+    assert _is_go_zero("x") is False
+    assert _is_go_zero([]) is True
+    assert _is_go_zero(["x"]) is False
+    assert _is_go_zero({}) is True
+    assert _is_go_zero({"a": 1}) is False
+
+
+def test_no_non_go_zero_default_on_marshaled_model() -> None:
+    # TS-03-01: no worker-marshaled (output) object def carries a non-Go-zero default. The two
+    # real non-Go-zero defaults (WorkerCodeTunnel.autoStart=true, WorkerEnvConfig.controlPort=
+    # 44555) sit on EXEMPT input models; SetupStep.outputTail='' is Go-zero.
+    defs = build_schema()["$defs"]
+    assert _non_go_zero_default_fields(defs, WORKER_INPUT_LOCAL_EXEMPT) == []
+
+
+def test_non_go_zero_default_flagged_on_non_exempt_model() -> None:
+    # TS-03-02: a synthetic non-Go-zero default injected on a NON-exempt marshaled def
+    # (TunnelStatus) is reported — the guard genuinely exercises the failure path.
+    defs = copy.deepcopy(build_schema()["$defs"])
+    defs["TunnelStatus"]["properties"]["url"]["default"] = "https://example"
+    violations = _non_go_zero_default_fields(defs, WORKER_INPUT_LOCAL_EXEMPT)
+    assert ("TunnelStatus", "url", "https://example") in violations
+
+
+def test_non_go_zero_default_silenced_only_by_the_exemption() -> None:
+    # TS-03-03: the SAME synthetic non-Go-zero default injected on an EXEMPT def (WorkerEnvConfig)
+    # is NOT reported while the exemption holds — proving the exempt scoping is real, not a
+    # blanket pass; drop the exemption and the identical default IS reported (so it is the
+    # exemption, not a scanning gap, that silences it).
+    defs = copy.deepcopy(build_schema()["$defs"])
+    defs["WorkerEnvConfig"]["properties"]["cwd"]["default"] = "proj"
+    assert _non_go_zero_default_fields(defs, WORKER_INPUT_LOCAL_EXEMPT) == []
+    without = {k: v for k, v in WORKER_INPUT_LOCAL_EXEMPT.items() if k != "WorkerEnvConfig"}
+    assert ("WorkerEnvConfig", "cwd", "proj") in _non_go_zero_default_fields(defs, without)
+
+
+# --- CN-06: minimal / absent-optional fixture emission (slice 061) ----------------------
+
+
+def _assert_no_present_null_or_empty_list(node: Any, ctx: str) -> None:
+    """Assert no leaf is a present-null and no list is empty — the shapes Go's pointer /
+    empty-slice omitempty would DROP on the remarshal, breaking the minimal round-trip's
+    byte-equality. An empty object is allowed: an all-optional model's minimal fixture is
+    legitimately {}."""
+    if isinstance(node, dict):
+        for value in node.values():
+            assert value is not None, f"present-null in {ctx}"
+            _assert_no_present_null_or_empty_list(value, ctx)
+    elif isinstance(node, list):
+        assert node != [], f"empty list in {ctx}"
+        for item in node:
+            _assert_no_present_null_or_empty_list(item, ctx)
+
+
+def test_minimal_fixture_models_mirror_full_fixture_models() -> None:
+    # TS-05-01: one minimal instance per full-fixture key (21<->21) — uniform coverage.
+    assert set(MINIMAL_FIXTURE_MODELS) == set(FIXTURE_MODELS)
+    assert len(MINIMAL_FIXTURE_MODELS) == 21
+
+
+def test_minimal_fixtures_written_one_per_model(tmp_path: Path) -> None:
+    # TS-05-01: write_artifacts emits exactly one testdata/minimal/<WireName>.json per key.
+    write_artifacts(tmp_path)
+    emitted = sorted(p.stem for p in (tmp_path / "testdata" / "minimal").glob("*.json"))
+    assert emitted == sorted(FIXTURE_MODELS)
+
+
+def test_minimal_fixtures_sorted_compact_and_drop_absent_optionals() -> None:
+    # TS-05-02: every minimal fixture ends with a trailing newline, is sorted-key + compact (a
+    # re-dump reproduces it), and OMITS absent optionals + empty-default lists (no present-null,
+    # no empty list) so it matches the Go pointer/omitempty drop and round-trips byte-stable.
+    for wire_name, raw in build_minimal_fixtures().items():
+        assert raw.endswith(b"\n"), wire_name
+        body = raw.rstrip(b"\n")
+        assert b", " not in body and b": " not in body, wire_name
+        parsed = json.loads(body)
+        assert json.dumps(parsed, sort_keys=True, separators=(",", ":")).encode() == body
+        _assert_no_present_null_or_empty_list(parsed, wire_name)
+
+
+def test_minimal_tunnel_status_is_inactive_state_only() -> None:
+    # TS-05-03: the runtime-common inactive-tunnel minimal shape is exactly {"state":"inactive"}
+    # with url / verificationUri / userCode / expiresAt ABSENT (omitted, not present-null).
+    assert json.loads(build_minimal_fixtures()["TunnelStatus"]) == {"state": "inactive"}
+
+
+def test_minimal_fixtures_exempt_from_no_zero_values_guard() -> None:
+    # TS-05-04: the minimal set is deliberately EXEMPT from _assert_no_zero_values — an
+    # all-optional model's minimal fixture is legitimately {} (WorkerPreamble), a zero-ish shape
+    # that guard rejects. Prove the exemption is load-bearing: the {} minimal WOULD trip it, so
+    # the minimal-set tests are kept separate from the full-fixture no-zero test.
+    minimal = build_minimal_fixtures()
+    assert json.loads(minimal["WorkerPreamble"]) == {}
+    with pytest.raises(AssertionError):
+        _assert_no_zero_values(json.loads(minimal["WorkerPreamble"]), "WorkerPreamble")

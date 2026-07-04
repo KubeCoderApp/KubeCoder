@@ -19,11 +19,12 @@ class ProblemType(StrEnum):
     not_found = "not-found"
     validation_error = "validation-error"
     namespace_not_whitelisted = "namespace-not-whitelisted"
-    no_config = "no-config"
     admission_blocked = "admission-blocked"
     conflict = "conflict"
+    name_conflict = "name-conflict"
     restart_required = "restart-required"
     worker_unreachable = "worker-unreachable"
+    github_unreachable = "github-unreachable"
     capability_unavailable = "capability-unavailable"
     internal = "internal"
 

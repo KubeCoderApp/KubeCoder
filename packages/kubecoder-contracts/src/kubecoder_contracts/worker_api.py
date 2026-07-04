@@ -10,6 +10,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
+from .session import SessionState
 from .setup_status import SetupStatus
 
 
@@ -57,7 +58,7 @@ class ReadyzReport(CamelModel):
 
 class ClaudeCodeStatus(CamelModel):
     enabled: bool
-    session_state: str  # running | stopped
+    session_state: SessionState  # running | stopped
     tmux_session: str | None = None
     session_id: str | None = None  # captured via the SessionStart hook (D041)
     resumed_from: str | None = None  # null on a fresh session

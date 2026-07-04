@@ -1,0 +1,1 @@
+{"command":"apt-get install -y openjdk-8-jdk","name":"apt-install","status":"succeeded"}

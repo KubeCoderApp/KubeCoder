@@ -263,6 +263,73 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     ),
 }
 
+# Required-fields-only (minimal / absent-optional) instances mirroring FIXTURE_MODELS
+# key-for-key. Each carries ONLY its required fields; every optional / defaulted field is left
+# at its default so `exclude_none=True, exclude_defaults=True` OMITS it (never present-null,
+# never an empty-default list) — the shape that matches the Go pointer/omitempty + empty-slice
+# drop and round-trips byte-stable (the worker's WK-01 Go remarshal). A model whose fields are
+# all required yields a minimal fixture identical to a required-only build (uniform coverage).
+MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
+    "ReadyStep": ReadyStep(name="clone", status=StepStatus.in_progress),
+    "ReadyzReport": ReadyzReport(ready=True, phase="ready"),
+    "ClaudeCodeStatus": ClaudeCodeStatus(enabled=True, session_state=SessionState.running),
+    # The inactive-tunnel runtime-common shape: only the required `state`, no url/userCode/etc.
+    "TunnelStatus": TunnelStatus(state=TunnelState.inactive),
+    "WorkerStatus": WorkerStatus(
+        env_id="ns-proj-abc123",
+        phase="ready",
+        claude_code=ClaudeCodeStatus(enabled=True, session_state=SessionState.running),
+        code_tunnel=TunnelStatus(state=TunnelState.inactive),
+    ),
+    "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
+    "WorkerCodeTunnel": WorkerCodeTunnel(tunnel_name="ns-proj-abc123"),
+    "WorkerClaudeCode": WorkerClaudeCode(),
+    "WorkerPreamble": WorkerPreamble(),
+    "WorkerEnvConfig": WorkerEnvConfig(
+        env_id="ns-proj-abc123",
+        cwd="proj",
+        github=WorkerGithub(level=GithubLevel.rw),
+    ),
+    "SetupStep": SetupStep(
+        name="apt-install",
+        command="apt-get install -y openjdk-8-jdk",
+        status=SetupStepStatus.succeeded,
+    ),
+    "SetupStatus": SetupStatus(overall=SetupStepStatus.succeeded),
+    "Problem": Problem(
+        type=ProblemType.capability_unavailable.value,
+        title="Capability unavailable",
+        status=409,
+    ),
+    "SessionEntry": SessionEntry(
+        name="claude",
+        session_id="sess-abc123",
+        cwd="proj",
+        last_activity_at=_DT,  # type: ignore[arg-type]
+        status=SessionRegistryStatus.was_running,
+    ),
+    "RuntimeState": RuntimeState(),
+    "SessionView": SessionView(
+        name="claude",
+        state=SessionState.running,
+        cwd="proj",
+        last_activity_at=_DT,  # type: ignore[arg-type]
+    ),
+    "SessionListResponse": SessionListResponse(),
+    "SessionOpResult": SessionOpResult(
+        name="claude-2",
+        state=SessionState.running,
+        session_id="sess-new",
+    ),
+    "SessionStartRequest": SessionStartRequest(),
+    "SessionCwdsResponse": SessionCwdsResponse(),
+    # The payload-less status-changed poke: env_id + kind only (message/session_name absent).
+    "AgentNotificationForward": AgentNotificationForward(
+        env_id="ns-proj-abc123",
+        kind=NotificationKind.status_changed,
+    ),
+}
+
 
 def build_schema() -> dict[str, object]:
     """Build the normalized JSON Schema (the D067 projection) in memory.
@@ -298,6 +365,25 @@ def build_fixtures() -> dict[str, bytes]:
     fixtures: dict[str, bytes] = {}
     for wire_name, instance in FIXTURE_MODELS.items():
         payload = instance.model_dump(by_alias=True, mode="json")
+        text = json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
+        fixtures[wire_name] = text.encode("utf-8")
+    return fixtures
+
+
+def build_minimal_fixtures() -> dict[str, bytes]:
+    """Build the minimal / absent-optional wire fixtures (one per worker contract model).
+
+    Pure: mirrors ``build_fixtures`` but serializes each required-fields-only instance with
+    ``exclude_none=True, exclude_defaults=True`` so every absent optional and empty-default
+    list is OMITTED (not present-null) — the shape a Go pointer/omitempty + empty-slice drop
+    round-trips byte-stable (the worker's WK-01 remarshal). Same sorted-key + compact +
+    trailing-newline discipline as the full fixtures.
+    """
+    fixtures: dict[str, bytes] = {}
+    for wire_name, instance in MINIMAL_FIXTURE_MODELS.items():
+        payload = instance.model_dump(
+            by_alias=True, mode="json", exclude_none=True, exclude_defaults=True
+        )
         text = json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
         fixtures[wire_name] = text.encode("utf-8")
     return fixtures
@@ -351,8 +437,9 @@ def build_tool_defs_embed_go() -> bytes:
 def write_artifacts(output_dir: Path) -> None:
     """Write the normalized schema + golden fixtures + tool-defs artifact into ``output_dir``.
 
-    The schema lands at ``<output_dir>/contracts.schema.json``, the fixtures at
-    ``<output_dir>/testdata/<wireName>.json``, the MCP tool definitions at
+    The schema lands at ``<output_dir>/contracts.schema.json``, the fully-populated fixtures
+    at ``<output_dir>/testdata/<wireName>.json``, the minimal / absent-optional fixtures at
+    ``<output_dir>/testdata/minimal/<wireName>.json``, the MCP tool definitions at
     ``<output_dir>/tooldefs.json``, and the generated Go embed shim that re-exports those
     bytes at ``<output_dir>/tooldefs_gen.go``. Each is serialized with sorted keys + a
     trailing newline so re-emission is byte-identical (the gate's invariant).
@@ -368,6 +455,14 @@ def write_artifacts(output_dir: Path) -> None:
     testdata_dir.mkdir(parents=True, exist_ok=True)
     for wire_name, payload in build_fixtures().items():
         (testdata_dir / f"{wire_name}.json").write_bytes(payload)
+
+    # The minimal / absent-optional golden fixtures land in a `minimal/` subdir. The existing
+    # Go round-trip skips non-`.json` dir entries, so this subdir does not perturb the current
+    # pass until the worker (WK-01) wires the second, minimal-projection round-trip.
+    minimal_dir = testdata_dir / "minimal"
+    minimal_dir.mkdir(parents=True, exist_ok=True)
+    for wire_name, payload in build_minimal_fixtures().items():
+        (minimal_dir / f"{wire_name}.json").write_bytes(payload)
 
 
 def default_output_dir() -> Path:
