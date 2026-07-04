@@ -1,6 +1,5 @@
 ---
 name: plan-writer
-model: sonnet
 description: Transforms a change brief into a detailed, implementation-ready plan (plan.md + companion JSONs). Dispatched by name from the major-change workflow.
 ---
 
