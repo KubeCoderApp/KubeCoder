@@ -42,7 +42,27 @@ Every external effect is an injectable seam — the localhost client, the progra
 the tmux-attach exec, and a TTY detector — so the ordering/keymap/empty-list/Esc/no-TTY logic is fully
 unit-tested without a real terminal, tmux, or network. Entries render two lines (the best-effort
 summary or name, plus cwd and relative last-activity), most-recently-active first, with synthetic
-`Start new session` / `Exit` rows.
+`Start new session` / `Exit` rows. Both `pickerModel.View` and the launch-folder `folderModel.View`
+render with a blank line above and below the frame (WK-05/#120).
+
+The TTY detector (`isTTY`, `internal/sessioncli/seams.go`) is a REAL terminal check
+(`term.IsTerminal(int(os.Stdin.Fd()))`, mirroring `internal/cexec`'s `detectTerm`) — not the older
+`os.ModeCharDevice` idiom, which misclassified `/dev/null` (a character device, but not a terminal)
+as interactive. `kc session create </dev/null` (and `reconnect </dev/null`) now correctly takes the
+no-TTY fallback instead of constructing (and crashing) a Bubble Tea program; a real terminal and a
+genuine pipe/regular-file redirect keep their existing classification.
+
+**Reconnecting hides already-attached sessions (WK-01/#98).** Reconnecting to a session that already
+has a tmux client attached from another terminal is not useful, so `reconnectPicker` queries the
+local tmux server ONCE per invocation (`Deps.AttachedSessions`, a new seam wired to a real
+`tmux list-sessions -F "#{session_name}\t#{session_attached}"` query in production) and filters that
+set out of the list before building ANY of the three views it produces: the default cwd-scoped view,
+the Ctrl+A all-folders view (rebuilt in-model from the SAME filtered basis, `pickerModel.resp`), and
+the no-TTY print list. A query error fails **open** (shows every session, hides none) rather than
+shrinking or emptying the picker; filtering out every session falls through to the existing
+no-candidates `[Exit, Start new session]` pair, Exit pre-selected — never a dead end. `SmartSession`'s
+`runningInCwd` counter and its exactly-1-running auto-open branch are untouched by this filter (they
+run before `reconnectPicker` is ever called).
 
 ## The launch-folder picker on the create paths (D104)
 
@@ -66,8 +86,13 @@ launch cwd reaches the create **instead of** the verbatim pwd.
 - **Fallbacks, never a dead end.** No candidates → create in the pwd directly (no picker). A
   candidate-fetch error → create in the pwd with a **visible stderr warning** (never hard-fail). No TTY
   → skip the picker and create in the pwd (a non-interactive create still works — distinct from the
-  reconnect picker's print-and-exit-1). Esc/Ctrl+C (or a runner failure) **cancels** the create: exit
-  0, no session started.
+  reconnect picker's print-and-exit-1). Esc/Ctrl+C **cancels** the create: exit 0, no session started.
+  A `RunPicker` construction/runtime failure (the cancelreader/epoll class) is **NOT** treated as a
+  cancel (WK-04/#103): it degrades to a pwd-create — `Client.Start` runs with the pwd, exit 0, with a
+  distinct visible stderr warning — the same "never dead-end" outcome as the other fallbacks above.
+  This is the create/folder picker ONLY: the reconnect picker's own `RunPicker` failure is unchanged —
+  it still prints `"picker error:"` and exits 1 (an honest non-zero surface, not a silent dead end; a
+  reconnect silently becoming a fresh create would be surprising).
 
 ## The `--cwd <path>` flag (WK-05)
 

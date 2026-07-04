@@ -16,12 +16,15 @@ import (
 
 // cdTarget parses the `cd <dir>` target out of the inner `bash -lc 'export … && cd <dir> && exec …'`
 // command of the captured tmux launch spec. It returns "" if the spec or cd token is absent.
+//
+// The inner command sits at innerOf's FIXED index (7), not the trailing element — WK-02 appends the
+// tmux title-passthrough config after it (see claude_test.go's innerOf, the shared extraction site).
 func cdTarget(t *testing.T, spec wexec.Spec) string {
 	t.Helper()
 	if len(spec.Args) == 0 {
 		t.Fatalf("captured spec has no args")
 	}
-	inner := spec.Args[len(spec.Args)-1]
+	inner := innerOf(spec.Args)
 	for _, seg := range strings.Split(inner, "&&") {
 		seg = strings.TrimSpace(seg)
 		if rest, ok := strings.CutPrefix(seg, "cd "); ok {

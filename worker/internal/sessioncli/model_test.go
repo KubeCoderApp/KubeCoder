@@ -136,20 +136,25 @@ func TestViewSelectedRowStyleAndMetadata(t *testing.T) {
 	m := modelWith(entries)                         // cursor 0 -> b selected
 	out := m.View()
 
+	// lines[0] is the WK-05 leading blank padding line (TrimRight only strips TRAILING newlines, so
+	// the leading pad survives the split) — every prior index below is bumped by exactly 1.
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	// First line is b's title (selected): chevron + accent + bold.
-	if !strings.Contains(lines[0], chevron) {
-		t.Errorf("selected title line %q must carry the chevron %q", lines[0], chevron)
+	if lines[0] != "" {
+		t.Errorf("lines[0] = %q, want a blank leading padding line (WK-05)", lines[0])
 	}
-	if !strings.Contains(lines[0], "\x1b[") {
-		t.Errorf("selected title line %q must carry styling (bold/accent ANSI)", lines[0])
+	// lines[1] is b's title (selected): chevron + accent + bold.
+	if !strings.Contains(lines[1], chevron) {
+		t.Errorf("selected title line %q must carry the chevron %q", lines[1], chevron)
 	}
-	if !strings.Contains(lines[0], "b") {
-		t.Errorf("selected title line %q must show the session title b", lines[0])
+	if !strings.Contains(lines[1], "\x1b[") {
+		t.Errorf("selected title line %q must carry styling (bold/accent ANSI)", lines[1])
 	}
-	// Second line is b's metadata: humanized last-activity (b is newer = 0h ago at fixedNow ->
+	if !strings.Contains(lines[1], "b") {
+		t.Errorf("selected title line %q must show the session title b", lines[1])
+	}
+	// lines[2] is b's metadata: humanized last-activity (b is newer = 0h ago at fixedNow ->
 	// "just now"? b's LastActivity is 2026-06-19T12:00, fixedNow 2026-06-20T12:00 = 1 day ago) and cwd.
-	meta := lines[1]
+	meta := lines[2]
 	if !strings.Contains(meta, " · ") {
 		t.Errorf("metadata line %q must be ` · `-joined", meta)
 	}
@@ -167,8 +172,8 @@ func TestViewSelectedRowStyleAndMetadata(t *testing.T) {
 		t.Errorf("stored cwd = %q, want the absolute %q (display is non-destructive)", entries[0].cwd, testPwd)
 	}
 
-	// An unselected row (a, lines[3]) indents under the chevron and carries no chevron rune.
-	unselected := lines[3]
+	// An unselected row (a, lines[4]) indents under the chevron and carries no chevron rune.
+	unselected := lines[4]
 	if strings.Contains(unselected, strings.TrimSpace(chevron)) {
 		t.Errorf("unselected title line %q must NOT carry the chevron rune", unselected)
 	}
@@ -187,21 +192,39 @@ func TestViewSyntheticSingleLine(t *testing.T) {
 	out := m.View()
 
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	// Two synthetic rows separated by a blank line, then the one-line Ctrl+A footer => 4 lines.
-	if len(lines) != 4 {
-		t.Fatalf("synthetic view lines = %d (%q), want 4 (two single-line rows + a blank separator + the footer)", len(lines), lines)
+	// The WK-05 leading blank padding line, then two synthetic rows separated by a blank line, then
+	// the one-line Ctrl+A footer => 5 lines (every prior index bumped by exactly 1).
+	if len(lines) != 5 {
+		t.Fatalf("synthetic view lines = %d (%q), want 5 (leading pad + two single-line rows + a blank separator + the footer)", len(lines), lines)
 	}
-	if !strings.Contains(lines[0], exitLabel) {
-		t.Errorf("line 0 = %q, want the Exit row", lines[0])
+	if lines[0] != "" {
+		t.Errorf("line 0 = %q, want a blank leading padding line (WK-05)", lines[0])
 	}
-	if lines[1] != "" {
-		t.Errorf("line 1 = %q, want a blank separator", lines[1])
+	if !strings.Contains(lines[1], exitLabel) {
+		t.Errorf("line 1 = %q, want the Exit row", lines[1])
 	}
-	if !strings.Contains(lines[2], startNewLabel) {
-		t.Errorf("line 2 = %q, want the Start row", lines[2])
+	if lines[2] != "" {
+		t.Errorf("line 2 = %q, want a blank separator", lines[2])
 	}
-	if !strings.Contains(lines[3], "ctrl+a") {
-		t.Errorf("line 3 = %q, want the Ctrl+A toggle footer", lines[3])
+	if !strings.Contains(lines[3], startNewLabel) {
+		t.Errorf("line 3 = %q, want the Start row", lines[3])
+	}
+	if !strings.Contains(lines[4], "ctrl+a") {
+		t.Errorf("line 4 = %q, want the Ctrl+A toggle footer", lines[4])
+	}
+}
+
+// TS-04-01 (WK-05/#120): View()'s RAW (untrimmed) output carries a leading blank line and a
+// trailing blank line — a trimmed-and-split test (like the two above) would silently absorb the
+// trailing pad, so this test asserts on the raw string directly.
+func TestViewHasTopAndBottomPadding(t *testing.T) {
+	m := modelWith(buildEntries(twoSessions(), testPwd))
+	out := m.View()
+	if !strings.HasPrefix(out, "\n") {
+		t.Errorf("View() = %q, want a leading blank line", out)
+	}
+	if !strings.HasSuffix(out, "\n\n") {
+		t.Errorf("View() = %q, want a trailing blank line after the footer's own newline", out)
 	}
 }
 

@@ -44,3 +44,35 @@ unattended resume — a bare `--continue` would need a TTY or guess — so a non
 falls back to a **fresh** launch keeping the slot (D049). Only a genuinely failing fresh launch raises
 (failing setup → `/readyz` not ready, the correct loud failure). A missing launch dir degrades to a
 fallback (D091, see [../cwd-resolution.md](../cwd-resolution.md)).
+
+## tmux title passthrough (WK-02/#99)
+
+`BuildClaudeCommand` chains two extra tmux commands onto the SAME `new-session` invocation, appended
+after `titlePassthroughArgs(name)` as standalone `;`-separated argv tokens (tmux's own multi-command
+separator — the launch runs with `wexec.Spec.Shell` false, so the literal `;` reaches tmux directly,
+exactly like `tmux cmd1 \; cmd2` typed at a shell, with no shell involved here to need the backslash):
+
+```
+tmux new-session -d -s <name> bash -lc <inner> \
+  ; set-option -t =<name> set-titles on \
+  ; set-option -t =<name> set-titles-string "#T"
+```
+
+`set-titles on` alone is **not** sufficient: it makes tmux set the outer terminal's title from
+`set-titles-string`, whose default is tmux's own `#S:#I:#W` (session:window) format — not the running
+program's title. Pointing `set-titles-string` at `#T` (the pane-title format token, populated from the
+OSC/`ESC]2;` title-setting escape Claude Code emits) is what makes the attached terminal show Claude's
+own title. Both options are set **per-session**, targeted via `session.TmuxTarget`'s exact-match
+`=<name>` form (the same convention documented in
+[../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md)), never `-g`/global — so a
+session-scoped set overrides whatever an operator's `~/.tmux.conf` set as the server-wide default at
+tmux-server start (precedence, not file-load order), and configuring `claude-2`'s title options can
+never cross-match a differently-named session `claude` via tmux's prefix matching (#39). tmux's own
+sequential command execution within one invocation guarantees `set-option` never runs before
+`new-session` creates the session — no Go-level synchronization is involved. Because the tail is
+appended, `BuildClaudeCommand`'s inner `bash -lc` command sits at the FIXED argv index 7, not the
+trailing element.
+
+The on-screen result (the attached terminal actually showing Claude's title) is LV-01 — a real tmux +
+a real terminal validated live, not sandbox-testable; the test suite only asserts the emitted argv
+shape.

@@ -44,7 +44,8 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [setup/advisory.md](setup/advisory.md) — the advisory apt + `setup:` phase that never gates readiness.
 - [setup/github-auth.md](setup/github-auth.md) — git identity + the token-gated credential store.
 - [setup/claude-launch.md](setup/claude-launch.md) — unattended-launch config, the SessionStart hook
-  that POSTs a started-session report, and the resume→survival→fresh launch dance.
+  that POSTs a started-session report, the resume→survival→fresh launch dance, and the tmux
+  title-passthrough config chained onto the launch invocation.
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded CLAUDE.md template
   and its byte-stable goldens.
 

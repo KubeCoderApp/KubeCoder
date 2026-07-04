@@ -51,6 +51,8 @@ SIGTERM flip behind it. Its primitives are reused by both surface ③ and the MC
 
 ## Exact-match tmux targeting
 
-Every tmux `-t` site (has-session, kill, attach) uses `TmuxTarget(name)` = `"=" + name`. The leading
-`=` disables tmux's prefix matching, so an op on `claude` never accidentally crosses `claude-2` (#39).
-This single helper is shared by the manager and the attach CLI.
+Every tmux `-t` site (has-session, kill, attach, and the launch-time title-passthrough `set-option`
+calls, WK-02/#99) uses `TmuxTarget(name)` = `"=" + name`. The leading `=` disables tmux's prefix
+matching, so an op on `claude` never accidentally crosses `claude-2` (#39). This single helper is
+shared by the manager, the attach CLI, and `BuildClaudeCommand` (see
+[../setup/claude-launch.md](../setup/claude-launch.md)).

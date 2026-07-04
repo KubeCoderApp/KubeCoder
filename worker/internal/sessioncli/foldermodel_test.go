@@ -209,3 +209,16 @@ func TestFolderModelViewFooterAndRows(t *testing.T) {
 		t.Errorf("View() = %q, want the candidate rows + the current-folder row rendered", view)
 	}
 }
+
+// TS-04-04 (WK-05/#120): View()'s RAW (untrimmed) output carries a leading blank line and a
+// trailing blank line, mirroring pickerModel.View.
+func TestFolderModelViewHasTopAndBottomPadding(t *testing.T) {
+	entries, cursor := buildFolderEntries([]string{"KubeCoder/worker", "KubeCoder"}, "/work/Other")
+	out := newFolderModel(entries, cursor).View()
+	if !strings.HasPrefix(out, "\n") {
+		t.Errorf("View() = %q, want a leading blank line", out)
+	}
+	if !strings.HasSuffix(out, "\n\n") {
+		t.Errorf("View() = %q, want a trailing blank line after the footer's own newline", out)
+	}
+}

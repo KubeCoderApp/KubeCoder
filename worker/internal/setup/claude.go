@@ -235,11 +235,37 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 	return nil
 }
 
+// titlePassthroughArgs builds the tmux argv TAIL that configures per-session title passthrough for
+// name (WK-02/#99): `set-titles on` alone leaves `set-titles-string` at tmux's own default
+// (`#S:#I:#W`, the session:window format) — tmux's OWN label, not the running program's. Pointing
+// `set-titles-string` at `#T` (the pane-title format token, populated from the OSC/`ESC]2;`
+// title-setting sequence Claude Code emits) is what makes the outer terminal show Claude's actual
+// title. Both options are chained onto the SAME tmux invocation that creates the session via a bare
+// ";" argv token (tmux's own multi-command separator — wexec.Spec.Shell is false for this call, so
+// the literal ";" reaches tmux directly, exactly like `tmux cmd1 \; cmd2` typed at a shell, with no
+// shell involved here to need the backslash); tmux's sequential command execution within one
+// invocation guarantees `set-option` never runs before `new-session` creates the session. Both are
+// targeted per-session via session.TmuxTarget's exact-match "=<name>" form (never `-g`/global), so a
+// session-scoped set overrides whatever an operator's ~/.tmux.conf set as the server-wide default at
+// tmux-server start — this is what "holds regardless of any operator ~/.tmux.conf" means concretely
+// (precedence, not file-load order), and the exact-match form keeps configuring `claude-2` from ever
+// crossing a differently-named session `claude` via tmux's prefix matching (#39).
+func titlePassthroughArgs(name string) []string {
+	target := session.TmuxTarget(name)
+	return []string{
+		";", "set-option", "-t", target, "set-titles", "on",
+		";", "set-option", "-t", target, "set-titles-string", "#T",
+	}
+}
+
 // BuildClaudeCommand builds the tmux command that launches (or resumes) the named Claude
 // session in the resolved absolute cwd. The cwd is the launch cd target used VERBATIM (no
 // WorkRoot join — the manager resolved it; D081). The session name is both the tmux session name
 // and the value the inner command exports as $KUBECODER_SESSION_NAME, so each session's hook keys
 // its started-session report by its own name regardless of the tmux server's global environment.
+// The returned argv also chains the tmux title-passthrough config (titlePassthroughArgs, WK-02) onto
+// the SAME invocation, so <inner> sits at the FIXED index 7 (tmux=0, new-session=1, -d=2, -s=3,
+// name=4, bash=5, -lc=6, inner=7) rather than the trailing element.
 func BuildClaudeCommand(name, sessionID, cwd string) []string {
 	claude := "claude --dangerously-skip-permissions"
 	if sessionID != "" {
@@ -247,5 +273,6 @@ func BuildClaudeCommand(name, sessionID, cwd string) []string {
 	}
 	inner := fmt.Sprintf("export %s=%s && cd %s && exec %s",
 		session.EnvVarSessionName, shellQuote(name), shellQuote(cwd), claude)
-	return []string{"tmux", "new-session", "-d", "-s", name, "bash", "-lc", inner}
+	cmd := []string{"tmux", "new-session", "-d", "-s", name, "bash", "-lc", inner}
+	return append(cmd, titlePassthroughArgs(name)...)
 }

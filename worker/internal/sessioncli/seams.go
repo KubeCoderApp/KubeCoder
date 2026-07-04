@@ -3,9 +3,11 @@ package sessioncli
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"golang.org/x/term"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -32,10 +34,11 @@ func NewDeps(transport Transport) Deps {
 			// quit BEFORE Attach execs (which replaces the process image on success).
 			return tea.NewProgram(m, tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 		},
-		Out:    os.Stdout,
-		Err:    os.Stderr,
-		Attach: attachTmux,
-		IsTTY:  isTTY,
+		Out:              os.Stdout,
+		Err:              os.Stderr,
+		Attach:           attachTmux,
+		IsTTY:            isTTY,
+		AttachedSessions: queryAttachedSessions,
 	}
 }
 
@@ -51,14 +54,13 @@ func NewDepsWithCwd(transport Transport, cwd string, cwdSet bool) Deps {
 	return d
 }
 
-// isTTY reports whether stdin is a real terminal, the stdlib idiom: a character device has the
-// os.ModeCharDevice bit set.
+// isTTY reports whether stdin is a REAL terminal (WK-03), the same term.IsTerminal check already
+// used at internal/cexec/seams.go:83. The prior os.ModeCharDevice idiom mis-classified /dev/null as
+// interactive (it IS a character device but not a terminal), silently dead-ending a piped
+// `kc session create </dev/null`; term.IsTerminal correctly reports false for it while a real
+// terminal / a genuine pipe or regular-file redirect keep their existing classification.
 func isTTY() bool {
-	info, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(os.Stdin.Fd()))
 }
 
 // attachArgv builds the EXACT-match `tmux attach` argv for a session name. tmux PREFIX-matches a
@@ -78,4 +80,46 @@ func attachTmux(name string) error {
 		return err
 	}
 	return syscall.Exec(bin, attachArgv(name), os.Environ())
+}
+
+// attachedListArgv builds the argv for the attached-session query (WK-01): tmux prints one
+// "<name>\t<attached-client-count>" line per session. Pure so it is unit-testable without exec.
+func attachedListArgv() []string {
+	return []string{"tmux", "list-sessions", "-F", "#{session_name}\t#{session_attached}"}
+}
+
+// parseAttachedSessions parses attachedListArgv's tab-separated output into a name->attached set: a
+// line whose count is a non-empty value other than "0" marks that name true. Blank or malformed
+// lines (no tab) are skipped defensively rather than panicking on a short strings.Cut. An EMPTY
+// count field is treated as NOT attached (never a hide): `#{session_attached}` never renders empty
+// in practice, but should a malformed line ever produce one, the fail-open intent (WK-01) says leave
+// the session visible rather than hide it on data we could not read.
+func parseAttachedSessions(output string) map[string]bool {
+	attached := make(map[string]bool)
+	for _, line := range strings.Split(output, "\n") {
+		if line == "" {
+			continue
+		}
+		name, count, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if count != "" && count != "0" {
+			attached[name] = true
+		}
+	}
+	return attached
+}
+
+// queryAttachedSessions is the production AttachedSessions seam (WK-01, LV-01): it runs
+// attachedListArgv() and parses its output. A non-nil error (tmux absent from PATH, no tmux server
+// running, etc.) is returned verbatim so the caller (filterAttached) fails OPEN — it never turns a
+// query failure into an empty/shrunk picker.
+func queryAttachedSessions() (map[string]bool, error) {
+	argv := attachedListArgv()
+	out, err := exec.Command(argv[0], argv[1:]...).Output()
+	if err != nil {
+		return nil, err
+	}
+	return parseAttachedSessions(string(out)), nil
 }

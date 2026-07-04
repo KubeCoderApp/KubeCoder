@@ -69,6 +69,13 @@ type Deps struct {
 	// IsTTY reports whether a real terminal is attached. The picker prints-and-exits-non-zero
 	// when there is no TTY (and never constructs the tea.Program without a terminal).
 	IsTTY func() bool
+	// AttachedSessions queries the local tmux server for the set of session names that currently
+	// have >=1 client attached (name -> true; absent/false = not attached), WK-01/#98. It is
+	// UNRELATED to the test-only recordAttach helper (which records what THIS process attaches
+	// to) — this seam queries what OTHER terminals already have attached. Queried once per
+	// reconnectPicker call. A non-nil error means "unknown"; filterAttached then fails OPEN
+	// (treats it as an empty set / filters nothing) rather than shrinking or emptying the picker.
+	AttachedSessions func() (map[string]bool, error)
 	// LaunchCwd / LaunchCwdSet carry the `--cwd <path>` override (slice 050, WK-05). When
 	// LaunchCwdSet is true the create funnel forces LaunchCwd as the launch cwd VERBATIM (no CLI
 	// validation) and skips the launch-folder picker for EVERY create in the invocation; presence is
@@ -182,7 +189,16 @@ func runningInCwd(resp contracts.SessionListResponse, pwd string) []contracts.Se
 // reconnectPicker runs the cwd-scoped picker over an already-fetched list and routes the chosen
 // entry through the transport. Ctrl+A in the picker toggles to the all-folders view (WK-14). With no
 // TTY it keeps today's print-list-exit-1 fallback (the ≥2/picker branch, Q5).
+//
+// filterAttached runs FIRST, before anything else — hiding already-attached sessions (WK-01/#98) —
+// so the filtered resp is the single shared basis for every path that materializes a list below: the
+// default cwd-scoped view AND the no-TTY print list (both built from entries/buildEntries(resp, ...)
+// here), and the Ctrl+A all-folders rebuild (via newPickerModel(resp, ...)'s stored .resp field,
+// which pickerModel.Update reads for buildAllFolderEntries — see model.go). If filtering empties
+// resp.Sessions, entriesFromViews already returns the existing no-candidates [Exit, Start new
+// session] pair, so the picker never dead-ends.
 func reconnectPicker(d Deps, resp contracts.SessionListResponse) int {
+	resp = filterAttached(d, resp)
 	entries := buildEntries(resp, d.Pwd)
 
 	// No TTY: print the cwd-scoped list (name + hint) without attaching and exit non-zero so the
@@ -208,6 +224,27 @@ func reconnectPicker(d Deps, resp contracts.SessionListResponse) int {
 		return 0 // Esc / ctrl+c (or no choice) — exit without attaching
 	}
 	return activate(d, *pm.chosen)
+}
+
+// filterAttached hides every session with a currently-attached tmux client from resp (WK-01/#98):
+// reconnecting to an already-attached session is not useful. It calls d.AttachedSessions() ONCE; on
+// an error, or a nil/empty result, it returns resp UNCHANGED (fail open — showing every session IS
+// the correct behavior when attachment could not be determined, never a shrunk or emptied picker).
+// Otherwise it returns a NEW SessionListResponse whose Sessions is resp.Sessions with every session
+// whose name is attached removed, preserving order.
+func filterAttached(d Deps, resp contracts.SessionListResponse) contracts.SessionListResponse {
+	attached, err := d.AttachedSessions()
+	if err != nil || len(attached) == 0 {
+		return resp
+	}
+	kept := make([]contracts.SessionView, 0, len(resp.Sessions))
+	for _, v := range resp.Sessions {
+		if !attached[v.Name] {
+			kept = append(kept, v)
+		}
+	}
+	resp.Sessions = kept
+	return resp
 }
 
 // noTTYHint builds the one-line hint printed beside a session in the no-TTY fallback: its cwd
@@ -303,8 +340,9 @@ func activate(d Deps, e entry) int {
 //   - fetch error (Q4): create in pwd with a VISIBLE stderr warning (never hard-fail a create);
 //   - no candidates (WK-06): create in pwd directly (no dead-end picker);
 //   - no TTY (Q2): skip the picker and create in pwd (a non-interactive create still works);
-//   - otherwise: run the folder picker; the chosen row's launchCwd is the create cwd (WK-02), and
-//     Esc/Ctrl+C (or a runner error) cancels the create.
+//   - otherwise: run the folder picker; the chosen row's launchCwd is the create cwd (WK-02); a
+//     clean Esc/Ctrl+C cancels the create, but a RunPicker construction/runtime error (WK-04/#103)
+//     degrades to a pwd-create instead — see below.
 func resolveLaunchCwd(d Deps) (cwd string, cancelled bool) {
 	if d.LaunchCwdSet {
 		return d.LaunchCwd, false
@@ -325,8 +363,14 @@ func resolveLaunchCwd(d Deps) (cwd string, cancelled bool) {
 	entries, cursor := buildFolderEntries(cands, d.Pwd)
 	final, err := d.RunPicker(newFolderModel(entries, cursor))
 	if err != nil {
-		fmt.Fprintln(d.Err, "picker error:", err)
-		return "", true // treat a runner failure as a cancel (no create), like Esc
+		// WK-04/#103: a RunPicker construction/runtime failure (the cancelreader/epoll class) is
+		// NOT a genuine cancel — degrade to a pwd-create (like the fetch-error/no-candidates/no-TTY
+		// fallbacks above) instead of silently swallowing it and starting nothing. This branch is
+		// textually distinct from reconnectPicker's OWN d.RunPicker error branch (cli.go above),
+		// which is untouched and stays exit 1 with "picker error:" — the two are deliberately NOT
+		// unified (REQ-13).
+		fmt.Fprintln(d.Err, "warning: launch-folder picker failed, creating in the current folder:", err)
+		return d.Pwd, false
 	}
 	fm := final.(folderModel)
 	if fm.quit || fm.chosen == nil {

@@ -117,9 +117,11 @@ func (m folderModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View renders each folderEntry single-line with the accent chevron on the selected row and a single
 // dim footer surfacing the cancel key (Q3). Scroll indicators appear on overflow. Each render returns
-// an independent full frame (Bubble Tea diffs and repaints in place).
+// an independent full frame (Bubble Tea diffs and repaints in place). The frame carries a leading and
+// a trailing blank line (WK-05/#120), matching pickerModel.View.
 func (m folderModel) View() string {
 	var b strings.Builder
+	b.WriteString("\n")
 
 	top, bottom := m.window()
 	if top > 0 {
@@ -135,6 +137,7 @@ func (m folderModel) View() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(m.styles.meta.Render(m.footer()))
+	b.WriteString("\n")
 	b.WriteString("\n")
 	return b.String()
 }
@@ -162,9 +165,10 @@ func (m folderModel) window() (int, int) {
 	if m.height <= 0 {
 		return 0, n
 	}
-	// Budget one row per entry, reserving rows for the two scroll indicators + the footer. Always
-	// show at least one entry.
-	visible := m.height - 3
+	// Budget one row per entry, reserving rows for the two scroll indicators + the footer + the two
+	// WK-05 top/bottom padding blank lines (View always emits both, unconditionally). Always show at
+	// least one entry.
+	visible := m.height - 5
 	if visible < 1 {
 		visible = 1
 	}

@@ -123,9 +123,11 @@ func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View renders the two-line entries (Claude resume-session style) for the visible window, with
 // scroll indicators on overflow. Each render returns an independent full frame (Bubble Tea's
-// renderer diffs and repaints in place — never appended).
+// renderer diffs and repaints in place — never appended). The frame carries a leading and a
+// trailing blank line (WK-05/#120) so the screen has breathing room above/below the content.
 func (m pickerModel) View() string {
 	var b strings.Builder
+	b.WriteString("\n")
 
 	top, bottom := m.window()
 	if top > 0 {
@@ -146,6 +148,7 @@ func (m pickerModel) View() string {
 	// A single dim footer surfaces the Ctrl+A all-folders toggle (otherwise invisible, WK-14) and
 	// its current state. It reuses the muted metadata style and is the only footer line.
 	b.WriteString(m.styles.meta.Render(m.footer()))
+	b.WriteString("\n")
 	b.WriteString("\n")
 	return b.String()
 }
@@ -190,9 +193,11 @@ func (m pickerModel) window() (int, int) {
 		return 0, n
 	}
 	// Budget ~3 rows per entry (title + metadata + separator), reserving rows for the two scroll
-	// indicators. Always show at least one entry.
+	// indicators plus the two WK-05 top/bottom padding blank lines (View always emits both,
+	// unconditionally, so they must come out of the same budget as the indicators). Always show at
+	// least one entry.
 	per := 3
-	visible := (m.height - 2) / per
+	visible := (m.height - 4) / per
 	if visible < 1 {
 		visible = 1
 	}

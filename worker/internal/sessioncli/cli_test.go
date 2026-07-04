@@ -3,6 +3,8 @@ package sessioncli
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -141,19 +143,28 @@ func twoDirSessions() contracts.SessionListResponse {
 	}}
 }
 
+// noAttachedSessions is the default fake AttachedSessions seam: an empty set (no attached clients),
+// nil error — the neutral no-op basis every test that does not exercise the WK-01 filter builds on.
+// It is UNRELATED to recordAttach (the test-only attach RECORDER) — this fakes the tmux attached-
+// session QUERY the picker filters against (plan-review Minor 1).
+func noAttachedSessions() (map[string]bool, error) {
+	return map[string]bool{}, nil
+}
+
 // baseDeps builds Deps with the given client + a scripted picker runner, recording attaches and
 // capturing stdout/stderr, scoped to the same-dir twoSessions() pwd (testPwd) so both rows survive
 // the filter.
 func baseDeps(client *fakeClient, attached *[]string, tty bool, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	d := Deps{
-		Pwd:       testPwd,
-		Client:    client,
-		RunPicker: scriptedRunner(keys...),
-		Out:       &out,
-		Err:       &errb,
-		Attach:    recordAttach(attached, nil),
-		IsTTY:     func() bool { return tty },
+		Pwd:              testPwd,
+		Client:           client,
+		RunPicker:        scriptedRunner(keys...),
+		Out:              &out,
+		Err:              &errb,
+		Attach:           recordAttach(attached, nil),
+		IsTTY:            func() bool { return tty },
+		AttachedSessions: noAttachedSessions,
 	}
 	return d, &out, &errb
 }
@@ -264,10 +275,11 @@ func TestPickerNoTTYPrints(t *testing.T) {
 			t.Fatal("RunPicker must NOT be called without a TTY")
 			return nil, nil
 		},
-		Out:    &out,
-		Err:    &errb,
-		Attach: recordAttach(&attached, nil),
-		IsTTY:  func() bool { return false },
+		Out:              &out,
+		Err:              &errb,
+		Attach:           recordAttach(&attached, nil),
+		IsTTY:            func() bool { return false },
+		AttachedSessions: noAttachedSessions,
 	}
 	if code := Reconnect(d); code == 0 {
 		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
@@ -310,6 +322,215 @@ func TestPickerNoTTYEmpty(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), startNewLabel) {
 		t.Errorf("no-TTY empty output %q should still list the Start row", out.String())
+	}
+}
+
+// --- slice 067: the reconnect picker's attached-session filter (WK-01/#98) ---
+
+// TS-01-01: the default cwd-scoped view hides an attached session; Enter attaches the survivor.
+func TestPickerHidesAttachedDefaultView(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions()}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true, "enter")
+	d.AttachedSessions = func() (map[string]bool, error) {
+		return map[string]bool{"b": true}, nil
+	}
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(attached) != 1 || attached[0] != "a" {
+		t.Fatalf("attached = %v, want [a] (b is hidden, already attached elsewhere)", attached)
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0", client.startCalls)
+	}
+}
+
+// TS-01-02: the Ctrl+A all-folders rebuild ALSO hides an attached session — proving the filter
+// reaches pickerModel.resp (the Ctrl+A rebuild's basis), not just the default view. Without the
+// filter reaching there, in-b (sorted newest-first) would land at cursor 0 instead of in-a.
+func TestPickerCtrlAHidesAttachedCrossFolder(t *testing.T) {
+	client := &fakeClient{listResp: twoDirSessions()}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true, "ctrl+a", "enter")
+	d.Pwd = "/work/a"
+	d.AttachedSessions = func() (map[string]bool, error) {
+		return map[string]bool{"in-b": true}, nil
+	}
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "in-a" {
+		t.Fatalf("OpenExisting calls = %v, want [in-a] (in-b hidden even after Ctrl+A expands)", client.openCalls)
+	}
+}
+
+// TS-01-03: the no-TTY print-list branch hides an attached session too.
+func TestPickerNoTTYHidesAttached(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions()}
+	var attached []string
+	d, out, _ := baseDeps(client, &attached, false)
+	d.AttachedSessions = func() (map[string]bool, error) {
+		return map[string]bool{"b": true}, nil
+	}
+	if code := Reconnect(d); code == 0 {
+		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
+	}
+	printed := out.String()
+	if !strings.Contains(printed, "a\t") {
+		t.Errorf("no-TTY output %q must still list a", printed)
+	}
+	if strings.Contains(printed, "b\t") {
+		t.Errorf("no-TTY output %q must NOT list the attached session b", printed)
+	}
+}
+
+// TS-01-04: an AttachedSessions query error fails OPEN — every session is shown, identical to the
+// unfiltered baseline (TestPickerFirstPreselectedEnterAttaches).
+func TestPickerAttachedQueryErrorFailsOpen(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions()}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true, "enter")
+	d.AttachedSessions = func() (map[string]bool, error) {
+		return nil, fmt.Errorf("tmux not found")
+	}
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(attached) != 1 || attached[0] != "b" {
+		t.Fatalf("attached = %v, want [b] (fail-open: unfiltered, b pre-selected as most-recent)", attached)
+	}
+}
+
+// TS-01-05: filtering out every session falls through to the existing no-candidates [Exit, Start
+// new session] pair (Exit pre-selected) — never a dead end.
+func TestPickerAllAttachedFallsThroughToExitStartNew(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions()}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true, "enter")
+	d.AttachedSessions = func() (map[string]bool, error) {
+		return map[string]bool{"a": true, "b": true}, nil
+	}
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(attached) != 0 {
+		t.Fatalf("attached = %v, want none (Exit pre-selected, Enter closes doing nothing)", attached)
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0", client.startCalls)
+	}
+}
+
+// TS-01-06: filterAttached removes only the named sessions and preserves order.
+func TestFilterAttachedRemovesOnlyNamedKeepsOrder(t *testing.T) {
+	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "a", Cwd: testPwd},
+		{Name: "b", Cwd: testPwd},
+		{Name: "c", Cwd: testPwd},
+	}}
+	d := Deps{AttachedSessions: func() (map[string]bool, error) {
+		return map[string]bool{"b": true}, nil
+	}}
+	got := filterAttached(d, resp)
+	if len(got.Sessions) != 2 || got.Sessions[0].Name != "a" || got.Sessions[1].Name != "c" {
+		t.Fatalf("filterAttached = %+v, want [a, c] (b removed, order preserved)", got.Sessions)
+	}
+}
+
+// TS-01-07: a filterAttached error leaves resp unchanged (fail open, in isolation from Reconnect).
+func TestFilterAttachedErrorReturnsUnchanged(t *testing.T) {
+	resp := twoSessions()
+	d := Deps{AttachedSessions: func() (map[string]bool, error) {
+		return nil, fmt.Errorf("boom")
+	}}
+	got := filterAttached(d, resp)
+	if len(got.Sessions) != len(resp.Sessions) {
+		t.Fatalf("filterAttached = %+v, want unchanged %+v", got.Sessions, resp.Sessions)
+	}
+	for i := range resp.Sessions {
+		if got.Sessions[i].Name != resp.Sessions[i].Name {
+			t.Fatalf("filterAttached reordered/changed sessions: got %+v, want %+v", got.Sessions, resp.Sessions)
+		}
+	}
+}
+
+// TS-01-08: parseAttachedSessions marks only non-zero counts attached and skips malformed/blank lines.
+func TestParseAttachedSessionsMixedAndMalformed(t *testing.T) {
+	// An empty count field ("empty-count\t") must NOT mark the session attached — the fail-open
+	// intent leaves a session visible when its attachment could not be read (never a hide).
+	out := "claude\t1\nclaude-2\t0\n\nmalformed-line\nempty-count\t\nclaude-3\t2\n"
+	got := parseAttachedSessions(out)
+	want := map[string]bool{"claude": true, "claude-3": true}
+	if len(got) != len(want) {
+		t.Fatalf("parseAttachedSessions(%q) = %v, want %v", out, got, want)
+	}
+	for name, v := range want {
+		if got[name] != v {
+			t.Errorf("parseAttachedSessions(%q)[%q] = %v, want %v", out, name, got[name], v)
+		}
+	}
+	if got["claude-2"] {
+		t.Errorf("parseAttachedSessions(%q) must NOT mark a zero-count session attached", out)
+	}
+	if got["empty-count"] {
+		t.Errorf("parseAttachedSessions(%q) must NOT mark an empty-count session attached (fail open)", out)
+	}
+}
+
+// TS-01-09: attachedListArgv returns the exact pure argv (no exec performed).
+func TestAttachedListArgvExact(t *testing.T) {
+	got := attachedListArgv()
+	want := []string{"tmux", "list-sessions", "-F", "#{session_name}\t#{session_attached}"}
+	if len(got) != len(want) {
+		t.Fatalf("attachedListArgv() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("attachedListArgv() = %v, want %v", got, want)
+		}
+	}
+}
+
+// --- slice 067: isTTY real-terminal detection (WK-03/#103) ---
+
+// TS-02-01: /dev/null is a character device but NOT a terminal — isTTY() must report false (the
+// pre-fix os.ModeCharDevice check would have reported true).
+func TestIsTTYDevNullIsNotATerminal(t *testing.T) {
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatalf("open /dev/null: %v", err)
+	}
+	defer f.Close()
+
+	orig := os.Stdin
+	os.Stdin = f
+	defer func() { os.Stdin = orig }()
+
+	if isTTY() {
+		t.Error("isTTY() = true for /dev/null, want false (a character device, but not a terminal)")
+	}
+}
+
+// TS-02-02: a regular file redirect is not a terminal — the same classification as before the fix
+// (a regression guard proving pipes/regular-file redirects are unaffected).
+func TestIsTTYRegularFileIsNotATerminal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stdin.txt")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
+		t.Fatalf("write temp file: %v", err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open temp file: %v", err)
+	}
+	defer f.Close()
+
+	orig := os.Stdin
+	os.Stdin = f
+	defer func() { os.Stdin = orig }()
+
+	if isTTY() {
+		t.Error("isTTY() = true for a regular file, want false (regression guard)")
 	}
 }
 
@@ -470,10 +691,11 @@ func TestPickerNoTTYFiltersToPwd(t *testing.T) {
 			t.Fatal("RunPicker must NOT be called without a TTY")
 			return nil, nil
 		},
-		Out:    &out,
-		Err:    &errb,
-		Attach: recordAttach(&attached, nil),
-		IsTTY:  func() bool { return false },
+		Out:              &out,
+		Err:              &errb,
+		Attach:           recordAttach(&attached, nil),
+		IsTTY:            func() bool { return false },
+		AttachedSessions: noAttachedSessions,
 	}
 	if code := Reconnect(d); code == 0 {
 		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
@@ -543,14 +765,15 @@ func stoppedView(name, cwd string, at time.Time) contracts.SessionView {
 func smartDeps(client *fakeClient, attached *[]string, transport Transport, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	d := Deps{
-		Pwd:       testPwd,
-		Client:    client,
-		Transport: transport,
-		RunPicker: scriptedRunner(keys...),
-		Out:       &out,
-		Err:       &errb,
-		Attach:    recordAttach(attached, nil),
-		IsTTY:     func() bool { return true },
+		Pwd:              testPwd,
+		Client:           client,
+		Transport:        transport,
+		RunPicker:        scriptedRunner(keys...),
+		Out:              &out,
+		Err:              &errb,
+		Attach:           recordAttach(attached, nil),
+		IsTTY:            func() bool { return true },
+		AttachedSessions: noAttachedSessions,
 	}
 	return d, &out, &errb
 }
@@ -990,10 +1213,14 @@ func TestCreateFolderPickerCancel(t *testing.T) {
 	}
 }
 
-// TS-03-D (reviewer Minor D): a RunPicker error is treated as a cancel — no Start, exit 0, a "picker
-// error" line on d.Err.
-func TestCreateFolderPickerRunnerErrorTreatedAsCancel(t *testing.T) {
-	client := &fakeClient{cwds: []string{"KubeCoder"}}
+// TS-03-01 (WK-04 inversion, #103): a RunPicker construction/runtime error on the create/folder
+// picker DEGRADES TO A PWD-CREATE — Start IS called, with the pwd, exit 0, a visible stderr warning
+// distinct from the reconnect picker's own "picker error:" line (that text now belongs solely to
+// reconnectPicker's separate call site — TestReconnectPickerRunnerErrorStillExitsOne below). This is
+// the inverted form of the old TestCreateFolderPickerRunnerErrorTreatedAsCancel (which asserted the
+// pre-WK-04 cancel behavior); REQ-11/REQ-13 lock the two paths as deliberately different outcomes.
+func TestCreateFolderPickerRunnerErrorDegradesToPwdCreate(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
 	var attached []string
 	var out, errb bytes.Buffer
 	d := Deps{
@@ -1008,13 +1235,50 @@ func TestCreateFolderPickerRunnerErrorTreatedAsCancel(t *testing.T) {
 		IsTTY:  func() bool { return true },
 	}
 	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0 (runner error treated as cancel)", code)
+		t.Fatalf("exit = %d, want 0 (picker-error fallback creates in the pwd)", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Other" {
+		t.Fatalf("start cwds = %v, want [/work/Other] (a picker runtime error degrades to a pwd-create)", client.startCwds)
+	}
+	if strings.Contains(errb.String(), "picker error:") {
+		t.Errorf("stderr = %q, must NOT carry the reconnect picker's distinct 'picker error:' text", errb.String())
+	}
+	if !strings.Contains(errb.String(), "warning") || !strings.Contains(errb.String(), "tty exploded") {
+		t.Errorf("stderr = %q, want a visible warning naming the runner error", errb.String())
+	}
+}
+
+// TS-03-03 (WK-04 regression guard, REQ-13): the RECONNECT picker's OWN RunPicker error is UNCHANGED
+// by WK-04 — it still prints "picker error:" and exits 1, with zero Start calls and zero attaches,
+// proving the create-path pwd-create fallback above did not leak into reconnectPicker's separate
+// call site.
+func TestReconnectPickerRunnerErrorStillExitsOne(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions()}
+	var attached []string
+	var out, errb bytes.Buffer
+	d := Deps{
+		Pwd:    testPwd,
+		Client: client,
+		RunPicker: func(tea.Model) (tea.Model, error) {
+			return nil, fmt.Errorf("tty exploded")
+		},
+		Out:              &out,
+		Err:              &errb,
+		Attach:           recordAttach(&attached, nil),
+		IsTTY:            func() bool { return true },
+		AttachedSessions: noAttachedSessions,
+	}
+	if code := Reconnect(d); code != 1 {
+		t.Fatalf("exit = %d, want 1 (the reconnect picker's own runner error is unchanged)", code)
+	}
+	if !strings.Contains(errb.String(), "picker error:") {
+		t.Errorf("stderr = %q, want the unchanged 'picker error:' line", errb.String())
 	}
 	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0 (a runner error must not start a session)", client.startCalls)
+		t.Errorf("Start called %d times, want 0", client.startCalls)
 	}
-	if !strings.Contains(errb.String(), "picker error") {
-		t.Errorf("stderr = %q, want a 'picker error' line", errb.String())
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none", attached)
 	}
 }
 
@@ -1099,13 +1363,14 @@ func TestReconnectStartNewRunsFolderPicker(t *testing.T) {
 		}
 	}
 	d := Deps{
-		Pwd:       testPwd, // a candidate? no — testPwd=/work/proj is not in cwds, so a current-folder row appears too
-		Client:    client,
-		RunPicker: runner,
-		Out:       &out,
-		Err:       &errb,
-		Attach:    recordAttach(&attached, nil),
-		IsTTY:     func() bool { return true },
+		Pwd:              testPwd, // a candidate? no — testPwd=/work/proj is not in cwds, so a current-folder row appears too
+		Client:           client,
+		RunPicker:        runner,
+		Out:              &out,
+		Err:              &errb,
+		Attach:           recordAttach(&attached, nil),
+		IsTTY:            func() bool { return true },
+		AttachedSessions: noAttachedSessions,
 	}
 	if code := Reconnect(d); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
