@@ -232,6 +232,17 @@ For every external surface the plan touches:
    still surface "zero results parsed from non-empty input" (at minimum a warning log) — otherwise a
    wrong format assumption becomes an invisible production no-op.
 
+## Cross-component wiring — trace the pair
+
+When the change produces a signal or value another component consumes (an event, a status file, a
+poke, a projection, an env var), or consumes one: the plan names **both sides** with `file:line` —
+every producer site and every consumer site — and states what exercises the **joined pair** (a
+test, a probe, or an explicit live-verification item). A defect-history audit found 10 of 35
+escaped-to-live defects were one-sided wiring: a value produced but never consumed, a consumer
+wired to 1 of 3 producers, each side green against a fake of the other. Enumerate producers/
+consumers exhaustively by grep, not recall — "wired to the producer" is a claim about ALL
+producers.
+
 ## Method
 
 1. **Research-first.** Scan the repo and docs before asking questions; quote file/line evidence for every claim.

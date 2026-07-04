@@ -147,6 +147,8 @@ Structure:
 
 Write `acceptance_criteria.json` with specific, testable conditions. Each criterion should be verifiable by a test, code review, spec inspection — or, where it depends on a program outside the codebase accepting or emitting something (tmux, git, docker, a CLI the code shells out to), by **executing the real tool in the sandbox**. Call that dependency out in the criterion's wording ("real tmux accepts …", "parses real `git … --porcelain` output") so the run seeds a probe expectation instead of an argv-assertion bar; unit tests fake these seams, so a criterion that only reads as "the code emits X" can pass green and still break live (slice 067). If the tool genuinely cannot run in the sandbox (an image build, a human-visible rendering), say so explicitly — that criterion is deploy-owed live verification, and naming it now is what makes the run treat it as an owed check rather than a discovered break.
 
+**A slice that fixes a live-observed symptom must carry a criterion to re-verify the original symptom live after deploy.** A fix that passes its own new tests while the live symptom persists has shipped before (slice 031's staleness fix — the poke fired but a 15s ticker upstream kept the projection stale for minutes); the criterion is "the reported symptom no longer reproduces", not "the new mechanism behaves as designed".
+
 ```json
 {
   "criteria": [

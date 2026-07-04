@@ -50,6 +50,11 @@ orchestrator's call, not yours. A transcript audit found verifiers never fail it
 criterion drift ("functionally equivalent for real toolchains") is exactly how; treat the urge to
 write those words as the signal to stop and mark `uncertain`.
 
+**Cross-component entries need both sides.** For an entry about a signal one component produces and
+another consumes, evidence must cite producer AND consumer `file:line` — and check the producer
+enumeration is exhaustive (grep for siblings): a consumer wired to 1 of 3 producers has shipped
+before and read as delivered from either side alone.
+
 Save the updated `verification.json` back to the slice directory.
 
 ## Scope

@@ -73,6 +73,10 @@ Stress-test the plan by targeting failure modes:
   renders differently than assumed (a target syntax invalid for that subcommand, a separator the
   tool rewrites, a version-dependent format token); a parser of tool output whose fixtures are
   imagined rather than captured from the real tool.
+- **One-sided wiring** — a produced signal/value (event, status file, poke, projection field) with
+  no consumer on the other side, or a consumer wired to a subset of its producers; each side tests
+  green against a fake of the other. Trace the pair: every producer site, every consumer site
+  (`file:line` both sides, enumerated by grep), and what exercises them joined.
 - **Reconcile vs. cluster** — derived state read from `env-id`-labelled Kubernetes objects driving a write or delete (a filtered selector that deletes the wrong pods).
 - **Event emission** — events missing an explicit target, or diverging from `../KubeCoderSpecs/api/controller-events.md`.
 - **Contract drift** — a wire-shape change not mirrored in the shared `kubecoder-contracts` package and the markdown contract under `../KubeCoderSpecs/api/`.

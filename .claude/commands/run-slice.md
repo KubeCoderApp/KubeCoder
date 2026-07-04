@@ -149,7 +149,10 @@ probe — the change workflows and dev agents mandate probe evidence for every e
 regressions in slice 067. Reserve live-check (LV) residuals for genuinely un-probeable effects: a
 human eyeballing rendered output, a real cluster rollout, an image build the sandbox can't run. When
 you DO accept an LV residual, log it as a Triage card **at acceptance time** (a named, deploy-owed
-check — like card #145), not after a break. Expect agents to **stop and escalate** when their
+check — like card #145), not after a break. And when the slice fixes a live-observed symptom, the
+deploy-owed check is always "the original symptom no longer reproduces live" — a fix-slice has
+shipped green while the live symptom persisted (031), because only the new mechanism was verified,
+never the original repro. Expect agents to **stop and escalate** when their
 change targets a tool the sandbox lacks — that stop is correct behavior; answer it by descoping or
 by explicitly accepting the deploy-owed check, never by telling them to proceed on faked tests.
 
