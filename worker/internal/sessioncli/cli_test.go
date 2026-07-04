@@ -455,13 +455,17 @@ func TestFilterAttachedErrorReturnsUnchanged(t *testing.T) {
 	}
 }
 
-// TS-01-08: parseAttachedSessions marks only non-zero counts attached and skips malformed/blank lines.
-func TestParseAttachedSessionsMixedAndMalformed(t *testing.T) {
-	// An empty count field ("empty-count\t") must NOT mark the session attached — the fail-open
-	// intent leaves a session visible when its attachment could not be read (never a hide).
-	out := "claude\t1\nclaude-2\t0\n\nmalformed-line\nempty-count\t\nclaude-3\t2\n"
+// TS-01-08: parseAttachedSessions treats every non-blank line as an attached session name — the
+// shape real tmux 3.5a actually emits for `list-clients -F "#{client_session}"` (one bare name per
+// attached client, no separator). This is the hotfix's regression coverage for the original defect:
+// real tmux does NOT preserve a literal tab in `-F` output (it renders as `_`), so a bare-name line
+// like "claude" with no tab must still be parsed as attached rather than skipped.
+func TestParseAttachedSessionsBareNameLines(t *testing.T) {
+	// Two clients attached to "claude" (duplicate lines coalesce into one set entry), one client
+	// attached to "foo", and a trailing blank line from the final newline (must be skipped).
+	out := "claude\nclaude\nfoo\n"
 	got := parseAttachedSessions(out)
-	want := map[string]bool{"claude": true, "claude-3": true}
+	want := map[string]bool{"claude": true, "foo": true}
 	if len(got) != len(want) {
 		t.Fatalf("parseAttachedSessions(%q) = %v, want %v", out, got, want)
 	}
@@ -470,18 +474,33 @@ func TestParseAttachedSessionsMixedAndMalformed(t *testing.T) {
 			t.Errorf("parseAttachedSessions(%q)[%q] = %v, want %v", out, name, got[name], v)
 		}
 	}
-	if got["claude-2"] {
-		t.Errorf("parseAttachedSessions(%q) must NOT mark a zero-count session attached", out)
-	}
-	if got["empty-count"] {
-		t.Errorf("parseAttachedSessions(%q) must NOT mark an empty-count session attached (fail open)", out)
+}
+
+// TS-01-08b: no attached clients at all (real tmux emits empty output, not a zero-count line) must
+// parse to an empty map, not a map containing an empty-string key.
+func TestParseAttachedSessionsEmptyOutput(t *testing.T) {
+	got := parseAttachedSessions("")
+	if len(got) != 0 {
+		t.Fatalf("parseAttachedSessions(\"\") = %v, want empty map", got)
 	}
 }
 
-// TS-01-09: attachedListArgv returns the exact pure argv (no exec performed).
+// TS-01-08c: a single client on a single session — the minimal real-tmux shape (one bare name, no
+// trailing content). This is the exact case the original tab-based parser silently dropped in
+// production (real tmux renders the tab as "_", so strings.Cut found no tab and skipped the line).
+func TestParseAttachedSessionsSingleBareName(t *testing.T) {
+	got := parseAttachedSessions("claude\n")
+	if len(got) != 1 || !got["claude"] {
+		t.Fatalf("parseAttachedSessions(\"claude\\n\") = %v, want {claude: true}", got)
+	}
+}
+
+// TS-01-09: attachedListArgv returns the exact pure argv (no exec performed) — the hotfixed
+// `list-clients -F "#{client_session}"` form, chosen because it has no separator or count field for
+// a tmux rendering quirk to defeat.
 func TestAttachedListArgvExact(t *testing.T) {
 	got := attachedListArgv()
-	want := []string{"tmux", "list-sessions", "-F", "#{session_name}\t#{session_attached}"}
+	want := []string{"tmux", "list-clients", "-F", "#{client_session}"}
 	if len(got) != len(want) {
 		t.Fatalf("attachedListArgv() = %v, want %v", got, want)
 	}

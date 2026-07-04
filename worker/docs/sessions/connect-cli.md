@@ -55,7 +55,9 @@ genuine pipe/regular-file redirect keep their existing classification.
 **Reconnecting hides already-attached sessions (WK-01/#98).** Reconnecting to a session that already
 has a tmux client attached from another terminal is not useful, so `reconnectPicker` queries the
 local tmux server ONCE per invocation (`Deps.AttachedSessions`, a new seam wired to a real
-`tmux list-sessions -F "#{session_name}\t#{session_attached}"` query in production) and filters that
+`tmux list-clients -F "#{client_session}"` query in production — one bare session name per attached
+client; tmux does not preserve a literal tab in `-F` output, which is why this bare-name
+`list-clients` query is used instead of a tab-separated `list-sessions` one) and filters that
 set out of the list before building ANY of the three views it produces: the default cwd-scoped view,
 the Ctrl+A all-folders view (rebuilt in-model from the SAME filtered basis, `pickerModel.resp`), and
 the no-TTY print list. A query error fails **open** (shows every session, hides none) rather than

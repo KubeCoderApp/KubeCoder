@@ -82,31 +82,30 @@ func attachTmux(name string) error {
 	return syscall.Exec(bin, attachArgv(name), os.Environ())
 }
 
-// attachedListArgv builds the argv for the attached-session query (WK-01): tmux prints one
-// "<name>\t<attached-client-count>" line per session. Pure so it is unit-testable without exec.
+// attachedListArgv builds the argv for the attached-session query (WK-01, hotfixed post-slice-067
+// per the WK-01 tmux-query hotfix brief): tmux prints one "<session-name>" line per attached CLIENT
+// (not per session), via `#{client_session}`. A session with two clients simply appears twice; a
+// session with no client never appears. This form was chosen over the original
+// `list-sessions -F "#{session_name}\t#{session_attached}"` because real tmux 3.5a does not preserve
+// a literal tab in `-F` output (it renders as `_`), which made the tab-based parse a permanent
+// no-op in production. Pure so it is unit-testable without exec.
 func attachedListArgv() []string {
-	return []string{"tmux", "list-sessions", "-F", "#{session_name}\t#{session_attached}"}
+	return []string{"tmux", "list-clients", "-F", "#{client_session}"}
 }
 
-// parseAttachedSessions parses attachedListArgv's tab-separated output into a name->attached set: a
-// line whose count is a non-empty value other than "0" marks that name true. Blank or malformed
-// lines (no tab) are skipped defensively rather than panicking on a short strings.Cut. An EMPTY
-// count field is treated as NOT attached (never a hide): `#{session_attached}` never renders empty
-// in practice, but should a malformed line ever produce one, the fail-open intent (WK-01) says leave
-// the session visible rather than hide it on data we could not read.
+// parseAttachedSessions parses attachedListArgv's output into a name->attached set: every non-blank
+// line IS an attached session name (one line per attached client), so it is added to the set with
+// value true. Duplicate lines from multiple clients on the same session simply coalesce into one map
+// entry. Blank lines (including the trailing newline's empty tail) are skipped. Unlike the prior
+// tab-separated `list-sessions` form, there is no separator or count field to parse — and therefore
+// no way for a rendering quirk to defeat the parse.
 func parseAttachedSessions(output string) map[string]bool {
 	attached := make(map[string]bool)
 	for _, line := range strings.Split(output, "\n") {
 		if line == "" {
 			continue
 		}
-		name, count, ok := strings.Cut(line, "\t")
-		if !ok {
-			continue
-		}
-		if count != "" && count != "0" {
-			attached[name] = true
-		}
+		attached[line] = true
 	}
 	return attached
 }
