@@ -46,6 +46,10 @@ type Notifier interface {
 	Subscribe() chan contracts.AgentNotificationForward
 	Unsubscribe(ch chan contracts.AgentNotificationForward)
 	SubscriberCount() int
+	// ShutdownC returns the hub's shutdown-broadcast channel: the SSE notification handler selects
+	// on it so a worker shutdown ends the parked stream promptly (http.Server.Shutdown does not
+	// cancel in-flight request contexts). A nil channel blocks forever in select (never drains).
+	ShutdownC() <-chan struct{}
 }
 
 // OpenSignaler is the OPEN-SESSION hub surface (D103): the seam shared by the session manager
@@ -61,6 +65,10 @@ type OpenSignaler interface {
 	Subscribe() chan opensession.Signal
 	Unsubscribe(ch chan opensession.Signal)
 	SubscriberCount() int
+	// ShutdownC returns the hub's shutdown-broadcast channel: the open-events SSE handler selects on
+	// it so a worker shutdown ends the parked stream promptly (parity with Notifier). A nil channel
+	// blocks forever in select (never drains).
+	ShutdownC() <-chan struct{}
 }
 
 // CwdLister is the launch-cwd discovery surface (D104): the seam both candidate endpoints

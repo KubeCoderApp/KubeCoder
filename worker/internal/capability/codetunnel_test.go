@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,12 +41,17 @@ func TestParsesDeviceLoginThenActive(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: home, WorkRoot: work, VscodeData: data})
 	tunnel := NewCodeTunnel(cfg)
 
+	// handleLine is now identity-gated (WK-05): set a current proc and pass it, so the parsed
+	// transitions apply (setIfCurrent sees this proc as current).
+	p := &fakeProc{alive: true}
+	tunnel.setProc(p)
+
 	// The worker links the per-pod token.json onto the shared login before spawning.
 	if err := tunnel.linkSharedAuth(); err != nil {
 		t.Fatalf("linkSharedAuth: %v", err)
 	}
 
-	tunnel.handleLine("To grant access to the server, please log into " +
+	tunnel.handleLine(p, "To grant access to the server, please log into "+
 		"https://github.com/login/device and use code ABCD-1234")
 	st := tunnel.Status()
 	if st.State != contracts.TunnelStateLoginRequired {
@@ -63,7 +70,7 @@ func TestParsesDeviceLoginThenActive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tunnel.handleLine(activeBanner("ns-proj-abc123"))
+	tunnel.handleLine(p, activeBanner("ns-proj-abc123"))
 	st = tunnel.Status()
 	if st.State != contracts.TunnelStateActive {
 		t.Fatalf("state = %q, want active", st.State)
@@ -460,6 +467,150 @@ func TestStartSettleLoopReturnsStartingAfterWindow(t *testing.T) {
 	}
 	if secondSpawn != 1 {
 		t.Errorf("spawn called %d times, want exactly 1", secondSpawn)
+	}
+}
+
+// recordingProc is a tunnelProc that records Terminate/Kill so a Stop test can prove it terminated
+// the EXACT spawned process. It is safe for concurrent use (running() reads it while a Start races).
+type recordingProc struct {
+	mu         sync.Mutex
+	alive      bool
+	stdout     io.Reader
+	terminates int
+	kills      int
+}
+
+func (p *recordingProc) Stdout() io.Reader {
+	if p.stdout != nil {
+		return p.stdout
+	}
+	return strings.NewReader("")
+}
+func (p *recordingProc) Running() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.alive
+}
+func (p *recordingProc) Terminate() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.terminates++
+	p.alive = false
+	return nil
+}
+func (p *recordingProc) Kill() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.kills++
+	p.alive = false
+	return nil
+}
+func (p *recordingProc) Wait(_ time.Duration) bool { return true }
+func (p *recordingProc) terminateCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.terminates
+}
+
+// TS-04-01 (WK-04): two overlapping Start()s spawn `code tunnel` EXACTLY once (the op-lock serializes
+// the running-check -> spawn -> setProc sequence), getProc holds that single proc, and a following
+// Stop() Terminates that exact proc (no orphan). Run under -race.
+func TestTwoConcurrentStartsSpawnOnceAndStopTerminates(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
+
+	var spawnCount int32
+	var pmu sync.Mutex
+	var spawned *recordingProc
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		atomic.AddInt32(&spawnCount, 1)
+		p := &recordingProc{alive: true, stdout: blockingStdout(t)}
+		pmu.Lock()
+		spawned = p
+		pmu.Unlock()
+		return p, nil
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for i := 0; i < 2; i++ {
+		go func() { defer wg.Done(); tunnel.Start() }()
+	}
+	wg.Wait()
+
+	if got := atomic.LoadInt32(&spawnCount); got != 1 {
+		t.Fatalf("spawn called %d times, want exactly 1 (overlapping Starts must not double-spawn)", got)
+	}
+	pmu.Lock()
+	want := spawned
+	pmu.Unlock()
+	if got := tunnel.getProc(); got != want {
+		t.Fatalf("getProc() = %p, want the single spawned proc %p (no orphan)", got, want)
+	}
+
+	tunnel.Stop()
+	if got := tunnel.getProc(); got != nil {
+		t.Errorf("getProc() after Stop = %p, want nil", got)
+	}
+	if got := want.terminateCount(); got != 1 {
+		t.Errorf("Terminate called %d times on the spawned proc, want 1 (Stop terminates the live proc)", got)
+	}
+}
+
+// TS-04-02 (WK-05): a stale reader hitting EOF after a newer proc is current does NOT flip the
+// tunnel to inactive — the EOF flip is identity-gated (t.proc == proc), so the current proc's status
+// is preserved.
+func TestStaleReaderEOFDoesNotClobber(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	proc1 := &fakeProc{} // stale; its stdout is instant EOF
+	proc2 := &fakeProc{alive: true}
+	tunnel.setProc(proc2)
+	url := "vscode://vscode-remote/tunnel+ns-proj-abc123/work/proj"
+	tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
+
+	tunnel.readOutput(proc1) // runs to EOF; its inactive flip must be a no-op (proc2 is current)
+
+	if st := tunnel.Status(); st.State != contracts.TunnelStateActive {
+		t.Errorf("state = %q, want active (a stale reader's EOF must not clobber the current proc)", st.State)
+	}
+}
+
+// TS-04-03 (WK-05): handleLine's active/login sets are identity-gated too — a stale proc's banner
+// does not change the status, while the current proc's banner flips it to active.
+func TestStaleHandleLineDoesNotClobber(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	proc1 := &fakeProc{} // stale
+	proc2 := &fakeProc{alive: true}
+	tunnel.setProc(proc2)
+	tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateStarting})
+
+	tunnel.handleLine(proc1, activeBanner("ns-proj-abc123"))
+	if st := tunnel.Status(); st.State != contracts.TunnelStateStarting {
+		t.Errorf("state = %q, want starting (a stale handleLine must not change status)", st.State)
+	}
+
+	tunnel.handleLine(proc2, activeBanner("ns-proj-abc123"))
+	if st := tunnel.Status(); st.State != contracts.TunnelStateActive {
+		t.Errorf("state = %q, want active (the current proc's banner flips to active)", st.State)
+	}
+}
+
+// TS-04-04 (WK-05): the CURRENT proc's EOF still flips the tunnel to inactive — the normal exit path
+// (identity matches) marks the tunnel down.
+func TestCurrentReaderEOFFlipsInactive(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
+	tunnel := NewCodeTunnel(cfg)
+	proc := &fakeProc{} // stdout is instant EOF
+	tunnel.setProc(proc)
+	tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateStarting})
+
+	tunnel.readOutput(proc) // EOF; identity matches -> flips to inactive
+
+	if st := tunnel.Status(); st.State != contracts.TunnelStateInactive {
+		t.Errorf("state = %q, want inactive (the current proc's EOF marks the tunnel down)", st.State)
 	}
 }
 

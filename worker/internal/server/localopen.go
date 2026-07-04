@@ -41,10 +41,16 @@ func openEventsHandler(rt *runtime.Runtime) http.HandlerFunc {
 		defer ticker.Stop()
 
 		ctx := r.Context()
+		shutdownC := rt.OpenSession.ShutdownC()
 		for {
 			select {
 			case <-ctx.Done():
 				slog.Info("open-session subscriber disconnected")
+				return
+			case <-shutdownC:
+				// Worker shutdown broadcast: end the parked stream so graceful shutdown drains it
+				// (parity with /notifications; http.Server.Shutdown does not cancel this request's context).
+				slog.Info("open-session subscriber draining on shutdown")
 				return
 			case s := <-sub:
 				payload, err := json.Marshal(s)

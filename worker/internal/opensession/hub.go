@@ -36,11 +36,21 @@ type Signal struct {
 type Hub struct {
 	mu          sync.Mutex
 	subscribers map[chan Signal]struct{}
+
+	// shutdown is the worker-shutdown broadcast the open-events SSE handler selects on: closing it
+	// ends every parked GET /local/sessions/events handler promptly (http.Server.Shutdown does NOT
+	// cancel in-flight request contexts, so the long-lived stream needs its own drain signal). once
+	// makes the close idempotent. This mirrors notify.Hub exactly (structural twin).
+	shutdown chan struct{}
+	once     sync.Once
 }
 
 // New builds an empty Hub with no subscribers.
 func New() *Hub {
-	return &Hub{subscribers: map[chan Signal]struct{}{}}
+	return &Hub{
+		subscribers: map[chan Signal]struct{}{},
+		shutdown:    make(chan struct{}),
+	}
 }
 
 // Subscribe registers a new subscriber and returns its buffered channel. The SSE handler reads from
@@ -86,4 +96,17 @@ func (h *Hub) SubscriberCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.subscribers)
+}
+
+// Shutdown broadcasts the worker-shutdown signal by closing the shutdown channel, ending every
+// parked open-events SSE handler's ShutdownC() select arm. It is idempotent (sync.Once) so a second
+// call — or a call racing another — never panics on a double close.
+func (h *Hub) Shutdown() {
+	h.once.Do(func() { close(h.shutdown) })
+}
+
+// ShutdownC returns the receive end of the shutdown-broadcast channel the SSE handler selects on. A
+// receive succeeds (the zero value, on a closed channel) once Shutdown has been called.
+func (h *Hub) ShutdownC() <-chan struct{} {
+	return h.shutdown
 }

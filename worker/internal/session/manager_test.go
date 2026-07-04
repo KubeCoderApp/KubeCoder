@@ -858,3 +858,92 @@ func TestStateMachineRaceFree(t *testing.T) { // TS-04-06 (run under -race)
 	cancel()
 	wg.Wait()
 }
+
+// TS-05-01 (WK-06): a status=running entry sampled dead lock-free but ALIVE by the in-lock reap
+// (a Clear/Start relaunch went live in the gap) survives — reapDead's in-lock TmuxAlive re-check
+// sees it alive and skips the delete.
+func TestReapDeadSkipsAliveSession(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
+	}})
+	// The lock-free monitor sample saw it dead, but a relaunch went live before the reap: set it
+	// alive so the IN-LOCK TmuxAlive re-check inside reapDead sees it alive and skips deletion.
+	l.setAlive("claude", true)
+
+	if err := m.reapDead("claude"); err != nil {
+		t.Fatalf("reapDead: %v", err)
+	}
+	if len(ReadRegistry().Sessions) != 1 {
+		t.Errorf("an alive session must survive reap (in-lock TmuxAlive re-check, WK-06)")
+	}
+}
+
+// TS-05-02 (WK-07): an unclean-shutdown registry (status=running / no tmux) is NOT reaped by
+// RunMonitor until RestoreAll opens the gate; after RestoreAll restores the entries alive, a
+// subsequent tick does not reap the now-alive entries either.
+func TestMonitorGatedUntilRestoreAll(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	// Unclean-shutdown state: status=running entries with NO live tmux. An ungated monitor tick would
+	// reap these into an empty registry before restore could bring them back — the whole WK-07 hazard.
+	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: "claude", SessionId: "sess-1", Cwd: "/work/proj", Status: contracts.SessionRegistryStatusRunning},
+		{Name: "claude-2", SessionId: "sess-2", Cwd: "/work/proj", Status: contracts.SessionRegistryStatusRunning},
+	}})
+
+	// The gate is not open before RestoreAll, so RunMonitor parks on it and never reaps.
+	select {
+	case <-m.restoreGate:
+		t.Fatal("restore gate open before RestoreAll ran — the monitor could reap not-yet-restored entries")
+	default:
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go m.RunMonitor(ctx)
+
+	// A parked monitor does nothing; the dead status=running entries survive the wait.
+	time.Sleep(50 * time.Millisecond)
+	if got := len(ReadRegistry().Sessions); got != 2 {
+		t.Fatalf("registry = %d entries, want 2 (a gated monitor must not reap before RestoreAll, WK-07)", got)
+	}
+
+	// RestoreAll restores the entries (LaunchSession makes them alive) and opens the gate on success.
+	if err := m.RestoreAll(); err != nil {
+		t.Fatalf("RestoreAll: %v", err)
+	}
+	select {
+	case <-m.restoreGate:
+	default:
+		t.Fatal("restore gate not open after a successful RestoreAll (WK-07)")
+	}
+
+	// The restored entries are alive now; a subsequent tick (driven directly, deterministically) does
+	// not reap them — the in-lock TmuxAlive re-check skips a live session.
+	m.monitorTick()
+	if got := len(ReadRegistry().Sessions); got != 2 {
+		t.Errorf("registry = %d entries after restore+tick, want 2 (alive entries are not reaped)", got)
+	}
+}
+
+// TS-05-03 (WK-07): RunMonitor blocked on the restore gate (RestoreAll never called) returns
+// promptly when ctx is cancelled — the gate wait selects on ctx.Done(), so there is no goroutine
+// leak at shutdown before the gate ever opens.
+func TestMonitorGateCtxCancelUnblocks(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.RunMonitor(ctx); close(done) }()
+
+	// RunMonitor is parked on the gate (RestoreAll never opened it); cancelling ctx must unblock it.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunMonitor did not return on ctx cancel while gated (goroutine leak, WK-07)")
+	}
+}

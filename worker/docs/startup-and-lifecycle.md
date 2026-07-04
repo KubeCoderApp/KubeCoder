@@ -53,11 +53,16 @@ listener is observed at startup rather than silently swallowed until shutdown.
 There is **no pod preStop hook**. Teardown is a `signal.Notify` handler on SIGTERM/SIGINT inside
 `serveLoop`. On the signal the worker, in order: stops the background context (so the monitor
 quiesces first, before the flip), flips every running session to `was-running` and persists the
-registry (see [sessions/status-machine.md](sessions/status-machine.md)), gracefully `Shutdown`s all
-three servers within a 10s timeout, and **finally** unregisters the dev tunnel — `code tunnel
-unregister`, best-effort and bounded at 5s, last in the sequence so it can never block or fail the
-rest (D123; see [capabilities/code-tunnel.md](capabilities/code-tunnel.md)). The kubelet's default 30s
-grace is ample for the sub-second registry persist, draining in-flight requests, and the bounded
-unregister, which is why a SIGTERM handler is sufficient and a preStop hook is unnecessary. (A fatal
-listener bind/serve failure returns from `serveLoop` *before* this teardown, so neither the flip nor
-the unregister runs on that path.)
+registry (see [sessions/status-machine.md](sessions/status-machine.md)), **broadcasts a shutdown
+signal on both SSE hubs so the two long-lived stream handlers (`/notifications` and
+`/local/sessions/events`) end promptly** — a plain `http.Server.Shutdown` does **not** cancel their
+in-flight request contexts, so without this drain the first `Shutdown` would block on a parked
+handler for the full grace window — then gracefully `Shutdown`s each of the three servers with **its
+own** `context.WithTimeout` deadline (so the localhost and MCP listeners never inherit an
+already-expired context from the control listener's `Shutdown`), and **finally** unregisters the dev
+tunnel — `code tunnel unregister`, best-effort and bounded at 5s, last in the sequence so it can
+never block or fail the rest (D123; see [capabilities/code-tunnel.md](capabilities/code-tunnel.md)).
+The kubelet's default 30s grace is ample for the sub-second registry persist, the SSE drain, and the
+bounded unregister, which is why a SIGTERM handler is sufficient and a preStop hook is unnecessary. (A
+fatal listener bind/serve failure returns from `serveLoop` *before* this teardown, so neither the
+flip nor the unregister runs on that path.)

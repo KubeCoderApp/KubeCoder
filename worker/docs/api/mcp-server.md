@@ -27,3 +27,14 @@ imported from the contracts package — their names, descriptions, and input sch
 A tool call performs **no local action and decides nothing** — it forwards onto the notification hub
 (see [notifications.md](notifications.md)) for the controller to act on, keeping the worker a pure
 server (D002).
+
+The tool **result is honest about delivery**. After validating its arguments, each tool reads whether
+a controller subscriber is connected (the hub's `SubscriberCount() > 0` at emit time — the same
+non-atomic deliverability read the open-session channel uses, D103), always attempts the best-effort
+forward, then returns **success** when a subscriber was connected and a **tool error** ("not
+delivered … retry") when none was — so a forward dropped into an empty hub (the controller-reconnect
+window) surfaces to the agent as a retryable failure instead of a false success. The full-channel
+drop (a live subscriber whose buffer is full) is **not** detected, and the tool **schema is
+unchanged** — only the undelivered-path result text/`IsError` differs. Validation errors
+(missing/empty message; no resolvable calling session) still short-circuit before this step and
+forward nothing.

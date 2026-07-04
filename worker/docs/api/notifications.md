@@ -21,6 +21,17 @@ no subscriber (or a full subscriber channel) the forward is dropped, and `Forwar
 producer on a slow or absent consumer. The hub decides nothing — a producer forwards, the controller
 acts.
 
+The hub also carries a **shutdown broadcast**: on the worker's graceful teardown (see
+[../startup-and-lifecycle.md](../startup-and-lifecycle.md)) `Shutdown` closes it and the parked
+`/notifications` SSE handler ends promptly and unsubscribes — a plain `http.Server.Shutdown` does not
+cancel the handler's request context, so the stream needs this in-process drain signal.
+
+Because there is no replay, a forward produced while **no subscriber is connected** is silently
+dropped. The MCP tool producers make that outcome **honest** rather than silent: when the hub reports
+zero subscribers at emit time the tool still attempts the (best-effort) forward but returns an error
+result telling the agent delivery did not happen and to retry (see [mcp-server.md](mcp-server.md)); a
+forward with a subscriber present returns success.
+
 ## What flows over it
 
 - **`status-changed` pokes** — a payload-less `AgentNotificationForward{Kind: status-changed}` that is

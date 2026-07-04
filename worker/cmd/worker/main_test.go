@@ -120,7 +120,7 @@ func TestServeLoopGracefulShutdown(t *testing.T) {
 	unregister := func() { rec.record("unregister") }
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, unregister) }()
+	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}, unregister) }()
 
 	// Give serveLoop time to install its signal handler + start serving, then deliver SIGTERM
 	// to this process — serveLoop's signal.Notify intercepts it (it does not kill the test).
@@ -175,7 +175,7 @@ func TestServeLoopUnregisterErrorDoesNotAbortTeardown(t *testing.T) {
 	unregister := func() { rec.record("unregister-errored") }
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, unregister) }()
+	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}, unregister) }()
 
 	time.Sleep(50 * time.Millisecond)
 	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
@@ -213,7 +213,9 @@ func TestServeLoopLocalListenerFailureFatal(t *testing.T) {
 	unregister := func() { unregisters++ }
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, unregister) }()
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, unregister)
+	}()
 
 	select {
 	case err := <-done:
@@ -242,7 +244,9 @@ func TestServeLoopSurfaceListenerFailureFatal(t *testing.T) {
 	mcpSrv := newFakeServer()
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}) }()
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+	}()
 
 	select {
 	case err := <-done:
@@ -265,7 +269,9 @@ func TestServeLoopMCPListenerFailureFatal(t *testing.T) {
 	mcpSrv := &fakeServer{serveErr: bindErr, shutdownCh: make(chan struct{})}
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}) }()
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+	}()
 
 	select {
 	case err := <-done:
@@ -280,4 +286,156 @@ func TestServeLoopMCPListenerFailureFatal(t *testing.T) {
 	}
 	_ = srv.Shutdown(context.Background())
 	_ = localSrv.Shutdown(context.Background())
+}
+
+// drainGatedServer models a held-open SSE stream: its Shutdown BLOCKS until the drain trigger has
+// fired (closed `drained`), so serveLoop only completes if it calls drain() BEFORE the Shutdowns.
+// The existing instant-return fakes hide the bug this proves (the drain path is actually exercised).
+type drainGatedServer struct {
+	drained    chan struct{}
+	shutdownCh chan struct{}
+
+	mu            sync.Mutex
+	shutdownCalls int
+}
+
+func newDrainGatedServer(drained chan struct{}) *drainGatedServer {
+	return &drainGatedServer{drained: drained, shutdownCh: make(chan struct{})}
+}
+
+func (f *drainGatedServer) ListenAndServe() error {
+	<-f.shutdownCh // block until Shutdown closes it
+	return http.ErrServerClosed
+}
+
+func (f *drainGatedServer) Shutdown(ctx context.Context) error {
+	f.mu.Lock()
+	f.shutdownCalls++
+	f.mu.Unlock()
+	// Block until the stream is drained (or the deadline fires) — models Shutdown waiting on a parked
+	// handler that only ends once the hub broadcast (drain) closes it. If serveLoop called Shutdown
+	// BEFORE drain, this would block until the 10s ctx deadline and the test's 2s guard would fire.
+	select {
+	case <-f.drained:
+	case <-ctx.Done():
+	}
+	select {
+	case <-f.shutdownCh:
+	default:
+		close(f.shutdownCh)
+	}
+	return nil
+}
+
+// TS-01-01 (WK-03): a fake httpServer whose Shutdown blocks until the drain trigger fires proves
+// serveLoop calls drain() BEFORE the Shutdowns — the blocking Shutdown then completes and serveLoop
+// returns nil promptly (well under the 2s guard).
+func TestServeLoopDrainsHeldOpenStreamBeforeShutdown(t *testing.T) {
+	drained := make(chan struct{})
+	srv := newDrainGatedServer(drained)
+	localSrv := newFakeServer()
+	mcpSrv := newFakeServer()
+	// Production wires drain to broadcast shutdown on both hubs; here it unblocks the held-open
+	// Shutdown, standing in for the hub close that ends the parked SSE handler.
+	drain := func() { close(drained) }
+
+	done := make(chan error, 1)
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, drain, func() {})
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serveLoop returned %v, want nil (drain ran before the blocking Shutdown)", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveLoop did not return — drain did not run before the held-open Shutdown")
+	}
+	if got := srv.shutdownCalls; got != 1 {
+		t.Errorf("held-open server Shutdown called %d times, want 1", got)
+	}
+}
+
+// capturingServer records the context passed to its Shutdown so the WK-02 test can assert each of
+// the three listeners gets its OWN context.WithTimeout (a distinct object with a future deadline).
+type capturingServer struct {
+	shutdownCh chan struct{}
+
+	mu  sync.Mutex
+	ctx context.Context
+}
+
+func newCapturingServer() *capturingServer { return &capturingServer{shutdownCh: make(chan struct{})} }
+
+func (f *capturingServer) ListenAndServe() error {
+	<-f.shutdownCh
+	return http.ErrServerClosed
+}
+
+func (f *capturingServer) Shutdown(ctx context.Context) error {
+	f.mu.Lock()
+	f.ctx = ctx
+	f.mu.Unlock()
+	select {
+	case <-f.shutdownCh:
+	default:
+		close(f.shutdownCh)
+	}
+	return nil
+}
+
+func (f *capturingServer) capturedCtx() context.Context {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ctx
+}
+
+// TS-01-02 (WK-02): each of the three Shutdown calls receives its OWN context.WithTimeout — the
+// three captured contexts are pairwise DISTINCT (not one shared object) and each has a deadline in
+// the future. Deterministic: it asserts the context objects, not any wall-clock timing.
+func TestServeLoopEachShutdownGetsOwnDeadline(t *testing.T) {
+	srv := newCapturingServer()
+	localSrv := newCapturingServer()
+	mcpSrv := newCapturingServer()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serveLoop returned %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveLoop did not return after SIGTERM")
+	}
+
+	ctxs := []context.Context{srv.capturedCtx(), localSrv.capturedCtx(), mcpSrv.capturedCtx()}
+	for i, c := range ctxs {
+		if c == nil {
+			t.Fatalf("server %d captured no Shutdown context", i)
+		}
+		dl, ok := c.Deadline()
+		if !ok {
+			t.Errorf("server %d Shutdown ctx has no deadline, want context.WithTimeout", i)
+		} else if !dl.After(time.Now()) {
+			t.Errorf("server %d Shutdown ctx deadline %v is not in the future", i, dl)
+		}
+	}
+	// Pairwise DISTINCT objects: a single shared ctx would compare == across the three servers.
+	if ctxs[0] == ctxs[1] || ctxs[0] == ctxs[2] || ctxs[1] == ctxs[2] {
+		t.Errorf("Shutdown contexts are not pairwise distinct — each server must get its OWN context.WithTimeout")
+	}
 }

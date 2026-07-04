@@ -253,6 +253,10 @@ func (f *FakeNotifier) SubscriberCount() int {
 	return len(f.subscribers)
 }
 
+// ShutdownC satisfies runtime.Notifier's widened shutdown-drain seam. The fake returns nil (a nil
+// channel blocks forever in select, i.e. never drains) — tests that exercise the drain use a real hub.
+func (f *FakeNotifier) ShutdownC() <-chan struct{} { return nil }
+
 // ForwardsSnapshot returns a copy of the recorded forwards (safe to read concurrently).
 func (f *FakeNotifier) ForwardsSnapshot() []contracts.AgentNotificationForward {
 	f.mu.Lock()
@@ -312,6 +316,10 @@ func (f *FakeOpenSignaler) SubscriberCount() int {
 	defer f.mu.Unlock()
 	return len(f.subscribers)
 }
+
+// ShutdownC satisfies runtime.OpenSignaler's widened shutdown-drain seam. The fake returns nil (a nil
+// channel blocks forever in select, i.e. never drains) — tests that exercise the drain use a real hub.
+func (f *FakeOpenSignaler) ShutdownC() <-chan struct{} { return nil }
 
 // ForwardsSnapshot returns a copy of the recorded signals (safe to read concurrently).
 func (f *FakeOpenSignaler) ForwardsSnapshot() []opensession.Signal {

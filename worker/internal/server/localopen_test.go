@@ -116,6 +116,24 @@ func TestLocalEventsUnsubscribesOnDisconnect(t *testing.T) {
 	waitForOpenSubscribers(t, hub, 0)
 }
 
+// TS-02-02 (WK-01): a worker shutdown broadcast (hub.Shutdown) ends the parked open-events handler
+// and it unsubscribes (SubscriberCount -> 0), WITHOUT the client disconnecting — parity with
+// /notifications' drain.
+func TestLocalEventsDrainsOnShutdown(t *testing.T) {
+	rt, hub := openRuntime(&internaltest.FakeSessions{})
+	srv := httptest.NewServer(server.NewLocal(rt))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // the client stays connected; the drain is what ends the handler
+	resp := connectOpenStream(t, srv.URL, ctx)
+	defer resp.Body.Close()
+
+	waitForOpenSubscribers(t, hub, 1)
+	hub.Shutdown()
+	waitForOpenSubscribers(t, hub, 0)
+}
+
 // TS-02-04: the SSE route answers with NO Authorization header (the bind is the boundary, D071).
 func TestLocalEventsUnauthenticated(t *testing.T) {
 	rt, _ := openRuntime(&internaltest.FakeSessions{})

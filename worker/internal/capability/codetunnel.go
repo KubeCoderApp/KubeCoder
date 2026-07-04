@@ -81,7 +81,14 @@ func (c *realTunnelClock) sleep(seconds float64) {
 // no env can resurrect a stale copy. Only the login is shared; the tunnel identity, lock, and
 // host-token stay per-pod.
 type CodeTunnel struct {
-	cfg    *config.Config
+	cfg *config.Config
+	// opMu serializes the Start/Stop OPERATIONS (running-check -> spawn -> setProc -> set(starting) ->
+	// start-reader for Start; the terminate/wait/kill sequence for Stop) so two overlapping Starts
+	// cannot both spawn `code tunnel` or orphan the first process, and a Stop cannot interleave with a
+	// Start's spawn. It is DISTINCT from t.mu (the short field guard). Lock order is always opMu -> mu
+	// (mu never acquires opMu), so there is no deadlock; opMu is RELEASED before Start's passive ~4s
+	// poll so a concurrent Stop is not blocked the full window.
+	opMu   sync.Mutex
 	mu     sync.Mutex
 	status contracts.TunnelStatus
 	proc   tunnelProc
@@ -157,6 +164,21 @@ func (t *CodeTunnel) set(status contracts.TunnelStatus) {
 	// Fire the freshness poke AFTER the status is set, under t.mu, so a re-reading controller always
 	// observes the just-set transition (WK-08). Best-effort + non-blocking, so firing under the lock
 	// (including from the readOutput goroutine) never stalls the tunnel.
+	t.statusSignal()
+}
+
+// setIfCurrent writes status ONLY while proc is still the current process (t.proc == proc), so a
+// stale/crashed process's reader can never clobber a newer process's status (WK-05). The identity
+// check and the write are one atomic critical section under t.mu, so no swap (a Start's setProc or a
+// Stop's setProc(nil)) can slip between them. It is the sole write path for readOutput's
+// EOF-flip and handleLine's active/login sets (the async status reader). On a mismatch it is a no-op.
+func (t *CodeTunnel) setIfCurrent(proc tunnelProc, status contracts.TunnelStatus) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.proc != proc {
+		return
+	}
+	t.status = status
 	t.statusSignal()
 }
 
@@ -284,38 +306,17 @@ func (t *CodeTunnel) running() bool {
 }
 
 // Start links the per-pod login onto the shared-home token, spawns the tunnel, and watches for an
-// immediate login prompt or URL before answering. A re-entry guard returns the current status
-// without spawning a second process when one is already alive.
+// immediate login prompt or URL before answering. startProc serializes the running-check -> spawn ->
+// setProc -> set(starting) -> start-reader sequence under opMu (a re-entry guard returns the current
+// status without spawning a second process when one is already alive; a spawn failure returns
+// inactive), then releases opMu BEFORE the passive poll so a concurrent Stop is not blocked ~4s.
 func (t *CodeTunnel) Start() contracts.TunnelStatus {
-	if t.running() {
+	if !t.startProc() {
 		return t.Status()
 	}
 
-	if err := t.linkSharedAuth(); err != nil {
-		slog.Error("link tunnel auth failed; continuing", "error", err)
-	}
-	// Resolve the image-shipped extension vsix and gate the argv on its presence (read synchronously
-	// by osSpawn on this same goroutine within this Start() call — no mutex; see the vsixPath/
-	// vsixPresent field comment). No runtime write — the vsix rides read-only in the image.
-	t.vsixPath, t.vsixPresent = resolveVsix()
-	if t.vsixPresent {
-		slog.Info("found extension vsix", "path", t.vsixPath)
-	} else {
-		slog.Warn("no extension vsix found; skipping --install-extension — run scripts/package-extension.sh")
-	}
-	name := t.TunnelName()
-	slog.Info("starting tunnel", "name", name)
-	proc, err := t.spawn(name, t.tunnelEnv())
-	if err != nil {
-		t.set(contracts.TunnelStatus{State: contracts.TunnelStateInactive})
-		slog.Error("tunnel spawn failed", "error", err)
-		return t.Status()
-	}
-	t.setProc(proc)
-	t.set(contracts.TunnelStatus{State: contracts.TunnelStateStarting})
-	go t.readOutput(proc)
-
-	// Give it a moment to surface an immediate login prompt or URL before answering.
+	// Give it a moment to surface an immediate login prompt or URL before answering. opMu is already
+	// released (by startProc's defer), so an overlapping Stop can proceed during this window.
 	clk := t.newClock()
 	deadline := clk.monotonic() + startupWaitSeconds
 	for clk.monotonic() < deadline {
@@ -328,6 +329,51 @@ func (t *CodeTunnel) Start() contracts.TunnelStatus {
 	return t.Status()
 }
 
+// startProc runs the serialized spawn sequence under opMu and reports whether a NEW process was
+// started (true) or the call short-circuited (false: already running, or the spawn failed). Both
+// false returns funnel to Start's `return t.Status()`, matching today's semantics (guard returns the
+// current status; spawn-fail returns the just-set inactive). opMu is held across running-check ->
+// linkSharedAuth -> resolveVsix -> spawn -> setProc -> set(starting) -> start-reader and released on
+// return (before Start's poll), so two overlapping Starts cannot both spawn and the reader is started
+// for the process that setProc just recorded.
+func (t *CodeTunnel) startProc() bool {
+	t.opMu.Lock()
+	defer t.opMu.Unlock()
+
+	if t.running() {
+		return false
+	}
+
+	if err := t.linkSharedAuth(); err != nil {
+		slog.Error("link tunnel auth failed; continuing", "error", err)
+	}
+	// Resolve the image-shipped extension vsix and gate the argv on its presence (read synchronously
+	// by osSpawn on this same goroutine within this call — no mutex; see the vsixPath/vsixPresent
+	// field comment). No runtime write — the vsix rides read-only in the image.
+	t.vsixPath, t.vsixPresent = resolveVsix()
+	if t.vsixPresent {
+		slog.Info("found extension vsix", "path", t.vsixPath)
+	} else {
+		slog.Warn("no extension vsix found; skipping --install-extension — run scripts/package-extension.sh")
+	}
+	name := t.TunnelName()
+	slog.Info("starting tunnel", "name", name)
+	proc, err := t.spawn(name, t.tunnelEnv())
+	if err != nil {
+		t.set(contracts.TunnelStatus{State: contracts.TunnelStateInactive})
+		slog.Error("tunnel spawn failed", "error", err)
+		return false
+	}
+	t.setProc(proc)
+	t.set(contracts.TunnelStatus{State: contracts.TunnelStateStarting})
+	go t.readOutput(proc)
+	return true
+}
+
+// readOutput parses proc's merged stdout and drives the tunnel status, but ONLY while proc is still
+// the current process (all its writes go through setIfCurrent(proc, …)), so a stale/crashed process's
+// reader can never clobber a newer process's status (WK-05). On EOF (process exit) it flips to
+// inactive iff proc is still current; a Stop that already swapped proc to nil makes the flip a no-op.
 func (t *CodeTunnel) readOutput(proc tunnelProc) {
 	reader := bufio.NewReader(proc.Stdout())
 	for {
@@ -336,26 +382,25 @@ func (t *CodeTunnel) readOutput(proc tunnelProc) {
 			line := strings.TrimRight(raw, " \t\r\n")
 			if line != "" {
 				slog.Info("tunnel output", "line", line)
-				t.handleLine(line)
+				t.handleLine(proc, line)
 			}
 		}
 		if err != nil {
 			break
 		}
 	}
-	// process exited
-	if t.Status().State != contracts.TunnelStateInactive {
-		t.set(contracts.TunnelStatus{State: contracts.TunnelStateInactive})
-	}
+	// process exited: flip to inactive only if this is still the current process (identity-gated).
+	t.setIfCurrent(proc, contracts.TunnelStatus{State: contracts.TunnelStateInactive})
 	slog.Info("tunnel process exited")
 }
 
-func (t *CodeTunnel) handleLine(line string) {
+func (t *CodeTunnel) handleLine(proc tunnelProc, line string) {
 	// The `  ➜  Tunnel:   <name>` banner line means the tunnel registered (D088): build the
 	// deep link independently from the tunnel name + the workspace rule — NEVER from the web URL.
+	// Routed through setIfCurrent so a stale reader's banner never clobbers a successor (WK-05).
 	if tunnelUpRe.MatchString(line) {
 		url := t.deepLink()
-		t.set(contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
+		t.setIfCurrent(proc, contracts.TunnelStatus{State: contracts.TunnelStateActive, Url: &url})
 		return
 	}
 
@@ -364,7 +409,7 @@ func (t *CodeTunnel) handleLine(line string) {
 	if uri != nil && code != nil {
 		verificationURI := uri[1]
 		userCode := code[1]
-		t.set(contracts.TunnelStatus{
+		t.setIfCurrent(proc, contracts.TunnelStatus{
 			State:           contracts.TunnelStateLoginRequired,
 			VerificationUri: &verificationURI,
 			UserCode:        &userCode,
@@ -410,8 +455,14 @@ func singleWorkspaceFile(dir string) string {
 	return found
 }
 
-// Stop terminates the tunnel process (kill after 5s) and returns to inactive. Idempotent.
+// Stop terminates the tunnel process (kill after 5s) and returns to inactive. Idempotent. It takes
+// opMu (the same op-lock Start holds) so it serializes against an in-flight Start's spawn sequence
+// (WK-04); t.mu is still never held across Wait/Terminate/Kill (getProc/setProc take only the short
+// field guard). setProc(nil) BEFORE the reader's EOF flip makes that stale flip a no-op (WK-05).
 func (t *CodeTunnel) Stop() {
+	t.opMu.Lock()
+	defer t.opMu.Unlock()
+
 	proc := t.getProc()
 	if proc != nil && proc.Running() {
 		_ = proc.Terminate()

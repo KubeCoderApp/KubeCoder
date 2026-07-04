@@ -145,6 +145,34 @@ func TestNotificationsUnsubscribesOnDisconnect(t *testing.T) {
 	})
 }
 
+// TS-02-01 (WK-01): a worker shutdown broadcast (hub.Shutdown) ends the parked SSE handler and it
+// unsubscribes (SubscriberCount -> 0), WITHOUT the client disconnecting — the additive fourth
+// select arm fires. This is the visible fix for the shutdown that never drained the stream.
+func TestNotificationsDrainsOnShutdown(t *testing.T) {
+	rt, hub := sseRuntime(t)
+	srv := httptest.NewServer(server.New(rt))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // the client stays connected; the drain is what ends the handler
+	req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+"/notifications", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+authToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer resp.Body.Close()
+
+	waitForSubscribers(t, hub, 1)
+	// No client-side disconnect — the worker broadcasts shutdown on the hub.
+	hub.Shutdown()
+	// The handler's shutdown arm fires: it returns and its deferred Unsubscribe runs.
+	waitForSubscribers(t, hub, 0)
+}
+
 func waitForSubscribers(t *testing.T, hub *notify.Hub, want int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

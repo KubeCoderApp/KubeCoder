@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,6 +77,18 @@ func callTool(t *testing.T, cs *mcpsdk.ClientSession, name string, args any) *mc
 		t.Fatalf("CallTool(%s): %v", name, err)
 	}
 	return res
+}
+
+// resultText concatenates a tool result's text content (for asserting the undelivered result's
+// retry message).
+func resultText(res *mcpsdk.CallToolResult) string {
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcpsdk.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
 }
 
 // TS-01-01 / TS-01-02 / CN-01: the advertised tools are exactly the two canonical defs, with
@@ -154,15 +167,16 @@ func TestAdvertisedToolsMatchContractsDefs(t *testing.T) {
 	}
 }
 
-// TS-02-01: notification forwards {kind:notification, envId, message} and returns success; the
-// message body is carried verbatim and sessionName stays nil.
+// TS-07-01: notification forwards {kind:notification, envId, message} and, with a subscriber
+// present, returns success (delivered); the message body is carried verbatim and sessionName stays nil.
 func TestNotificationForwards(t *testing.T) {
 	rt, fn := wiredRuntime(t)
+	fn.Subscribe() // a controller subscriber is connected -> delivered -> success
 	cs := connect(t, rt, nil)
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "hi <b>there</b>"})
 	if res.IsError {
-		t.Fatalf("notification returned IsError, want success: %+v", res)
+		t.Fatalf("notification returned IsError, want success (subscriber present): %+v", res)
 	}
 
 	forwards := fn.ForwardsSnapshot()
@@ -184,23 +198,29 @@ func TestNotificationForwards(t *testing.T) {
 	}
 }
 
-// TS-02-02: notification still returns success when no subscriber is connected (best-effort).
-func TestNotificationBestEffortNoSubscriber(t *testing.T) {
+// TS-07-02 (WK-09): notification with ZERO subscribers returns an HONEST IsError telling the agent
+// delivery did not happen / to retry — but the forward is STILL attempted best-effort (one recorded).
+func TestNotificationUndeliveredNoSubscriber(t *testing.T) {
 	rt, fn := wiredRuntime(t)
-	cs := connect(t, rt, nil)
+	cs := connect(t, rt, nil) // no subscriber connected
 
-	res := callTool(t, cs, "notification", map[string]any{"message": "still ok"})
-	if res.IsError {
-		t.Fatalf("notification returned IsError with no subscriber, want success")
+	res := callTool(t, cs, "notification", map[string]any{"message": "still forwarded"})
+	if !res.IsError {
+		t.Fatalf("notification with no subscriber returned success, want IsError (undelivered)")
+	}
+	if !strings.Contains(resultText(res), "retry") {
+		t.Errorf("undelivered result should tell the agent to retry: %q", resultText(res))
 	}
 	if got := len(fn.ForwardsSnapshot()); got != 1 {
-		t.Errorf("forwards = %d, want 1 (forward attempted even with no subscriber)", got)
+		t.Errorf("forwards = %d, want 1 (forward still attempted best-effort even undelivered)", got)
 	}
 }
 
-// TS-02-03: notification does not require the session header — it succeeds without it.
+// TS-02-03: notification does not require the session header — it succeeds without it (a subscriber
+// is connected so the delivered path returns success; the point is the missing header is not an error).
 func TestNotificationDoesNotRequireSessionHeader(t *testing.T) {
 	rt, fn := wiredRuntime(t)
+	fn.Subscribe()            // subscriber present so the success assertion holds
 	cs := connect(t, rt, nil) // no header injected
 
 	res := callTool(t, cs, "notification", map[string]any{"message": "no header needed"})
@@ -239,16 +259,18 @@ func TestNotificationMissingOrEmptyMessageErrors(t *testing.T) {
 	}
 }
 
-// TS-03-01: clear forwards {kind:clear, envId, sessionName} read from the per-request header
-// (under the shared HeaderSessionName constant); message stays nil.
+// TS-07-03: clear forwards {kind:clear, envId, sessionName} read from the per-request header (under
+// the shared HeaderSessionName constant) and, with a subscriber present, returns success; message
+// stays nil.
 func TestClearForwardsSessionFromHeader(t *testing.T) {
 	rt, fn := wiredRuntime(t)
+	fn.Subscribe() // a controller subscriber is connected -> delivered -> success
 	headers := http.Header{HeaderSessionName: []string{"claude-2"}}
 	cs := connect(t, rt, headers)
 
 	res := callTool(t, cs, "clear", map[string]any{})
 	if res.IsError {
-		t.Fatalf("clear returned IsError, want success: %+v", res)
+		t.Fatalf("clear returned IsError, want success (subscriber present): %+v", res)
 	}
 
 	forwards := fn.ForwardsSnapshot()
@@ -267,6 +289,29 @@ func TestClearForwardsSessionFromHeader(t *testing.T) {
 	}
 	if f.Message != nil {
 		t.Errorf("message = %v, want nil", f.Message)
+	}
+}
+
+// TS-07-04 (WK-09): clear with the session header but ZERO subscribers returns an HONEST IsError
+// ('...retry'); the clear forward is still attempted best-effort (one recorded, carrying the session).
+func TestClearUndeliveredNoSubscriber(t *testing.T) {
+	rt, fn := wiredRuntime(t)
+	headers := http.Header{HeaderSessionName: []string{"claude-2"}}
+	cs := connect(t, rt, headers) // no subscriber connected
+
+	res := callTool(t, cs, "clear", map[string]any{})
+	if !res.IsError {
+		t.Fatalf("clear with no subscriber returned success, want IsError (undelivered)")
+	}
+	if !strings.Contains(resultText(res), "retry") {
+		t.Errorf("undelivered clear result should tell the agent to retry: %q", resultText(res))
+	}
+	forwards := fn.ForwardsSnapshot()
+	if len(forwards) != 1 {
+		t.Fatalf("forwards = %d, want 1 (clear forward still attempted best-effort)", len(forwards))
+	}
+	if forwards[0].Kind != contracts.NotificationKindClear || forwards[0].SessionName == nil || *forwards[0].SessionName != "claude-2" {
+		t.Errorf("forward = %+v, want a clear carrying session claude-2", forwards[0])
 	}
 }
 

@@ -12,11 +12,23 @@ way to tell the two apart once tmux is gone (D069), and it is what makes restore
   [../startup-and-lifecycle.md](../startup-and-lifecycle.md)), and it is a `signal.Notify` handler,
   not a pod preStop hook.
 - **The reaper** (`RunMonitor`) — on a 3s tick the monitor samples tmux liveness **lock-free** for
-  every tracked session, then for each session found dead does a status **re-check-and-delete as one
-  atomic critical section** (`reapDead`): it removes the entry **only if its persisted status is still
-  `running`**. A `was-running` entry is never reaped — even if it was sampled running lock-free — because
-  the in-lock re-read sees the SIGTERM flip. That in-lock re-check is the real guard; stopping the
-  monitor first on shutdown is belt-and-braces.
+  every tracked session, then for each session found dead does a **re-check-and-delete as one atomic
+  critical section** (`reapDead`). Inside the lock it re-checks **both** the persisted status **and**
+  tmux liveness before deleting: it removes the entry only if its persisted status is still `running`
+  **and** it is not (re-)alive in tmux. A `was-running` entry is never reaped — even if it was sampled
+  running lock-free — because the in-lock re-read sees the SIGTERM flip; and a `Clear`/`Start`
+  relaunch that went live between the lock-free dead-sample and the reap survives, because the in-lock
+  liveness re-check sees it alive. Those in-lock re-checks are the real guard; stopping the monitor
+  first on shutdown is belt-and-braces.
+
+  The reaper also does **not** run until **`RestoreAll` has completed successfully**: `RunMonitor`
+  waits on a manager-owned gate (closed when `RestoreAll` returns nil) before its first reaping tick,
+  so an unclean-shutdown registry (`running` entries with no live tmux — see
+  [registry-and-tmux.md](registry-and-tmux.md)) survives to be **restored** rather than reaped into an
+  empty registry on the first tick. The gate wait is selectable against context cancellation, so a
+  shutdown before the gate ever opens leaks no goroutine. A **failed** restore does not open the gate
+  (an idle reaper in a not-Ready, being-recreated pod is acceptable; its registry was never
+  restore-seeded, so nothing accumulates).
 
 ## How status surfaces
 

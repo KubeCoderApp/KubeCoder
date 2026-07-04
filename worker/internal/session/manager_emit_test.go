@@ -27,6 +27,7 @@ func (f *fakeOpenSignaler) Forward(s opensession.Signal) {
 
 func (f *fakeOpenSignaler) Subscribe() chan opensession.Signal     { return make(chan opensession.Signal) }
 func (f *fakeOpenSignaler) Unsubscribe(ch chan opensession.Signal) {}
+func (f *fakeOpenSignaler) ShutdownC() <-chan struct{}             { return nil }
 
 func (f *fakeOpenSignaler) SubscriberCount() int {
 	f.mu.Lock()

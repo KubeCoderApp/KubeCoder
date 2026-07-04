@@ -34,11 +34,14 @@ func toolOK(msg string) *mcpsdk.CallToolResult {
 }
 
 // notificationHandler is the notification tool: a facade that forwards
-// {kind:notification, envId, message} on the hub and returns accepted/forwarded. It performs no
+// {kind:notification, envId, message} on the hub and returns an HONEST result. It performs no
 // local action and sends no Telegram message — the controller acts on the forward. It unmarshals
 // and validates message itself (the served schema is not auto-enforced on this path); a
 // missing/empty/whitespace-only message returns a tool error and forwards nothing. It does NOT
-// require the session header.
+// require the session header. After validation it reads whether a subscriber is connected
+// (SubscriberCount() > 0 at emit time, mirroring session.emitOpenSignal's accepted non-atomic read,
+// D103), forwards best-effort regardless, then returns toolOK when delivered / toolError("…retry")
+// when the forward could not be delivered (no controller subscriber) so the agent knows to retry.
 func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 	return func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		var args notificationArgs
@@ -52,22 +55,28 @@ func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			return toolError("message is required"), nil
 		}
 
+		delivered := rt.Notifier.SubscriberCount() > 0
 		rt.Notifier.Forward(contracts.AgentNotificationForward{
 			EnvId:   rt.Config.Env.EnvId,
 			Kind:    contracts.NotificationKindNotification,
 			Message: &message,
 		})
+		if !delivered {
+			return toolError("notification not delivered: no controller subscriber connected; retry"), nil
+		}
 		return toolOK("notification forwarded"), nil
 	}
 }
 
 // clearHandler is the clear tool: a facade that forwards {kind:clear, envId, sessionName} on the
-// hub and returns accepted/forwarded. It kills/relaunches nothing — the controller drives the
+// hub and returns an HONEST result. It kills/relaunches nothing — the controller drives the
 // actual clear over surface ③. The calling session is read server-side from the per-request HTTP
 // header under the shared HeaderSessionName constant (Claude expands ${KUBECODER_SESSION_NAME:-}
 // into it). The clear tool takes no arguments. A clear with no resolvable session name (header
 // absent/empty/whitespace) returns a tool error and forwards nothing — never a clear with an
-// empty target.
+// empty target. After validation it reads whether a subscriber is connected (mirroring the
+// notification tool / emitOpenSignal), forwards best-effort regardless, then returns toolOK when
+// delivered / toolError("…retry") when no controller subscriber is connected so the agent retries.
 func clearHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 	return func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
 		name := ""
@@ -78,11 +87,15 @@ func clearHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 			return toolError("no resolvable calling session"), nil
 		}
 
+		delivered := rt.Notifier.SubscriberCount() > 0
 		rt.Notifier.Forward(contracts.AgentNotificationForward{
 			EnvId:       rt.Config.Env.EnvId,
 			Kind:        contracts.NotificationKindClear,
 			SessionName: &name,
 		})
+		if !delivered {
+			return toolError("clear not delivered: no controller subscriber connected; retry"), nil
+		}
 		return toolOK("clear forwarded"), nil
 	}
 }

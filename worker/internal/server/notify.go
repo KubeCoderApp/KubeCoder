@@ -44,10 +44,16 @@ func notifyHandler(rt *runtime.Runtime) http.HandlerFunc {
 		defer ticker.Stop()
 
 		ctx := r.Context()
+		shutdownC := rt.Notifier.ShutdownC()
 		for {
 			select {
 			case <-ctx.Done():
 				slog.Info("notification subscriber disconnected")
+				return
+			case <-shutdownC:
+				// Worker shutdown broadcast: end the parked stream so graceful shutdown drains it
+				// (http.Server.Shutdown does not cancel this request's context).
+				slog.Info("notification subscriber draining on shutdown")
 				return
 			case f := <-sub:
 				payload, err := json.Marshal(f)

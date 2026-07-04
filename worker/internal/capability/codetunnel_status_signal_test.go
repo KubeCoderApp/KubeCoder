@@ -52,10 +52,13 @@ func TestTunnelSpawnFailureFiresStatusSignal(t *testing.T) {
 func TestTunnelLoginRequiredFiresStatusSignal(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
 	tunnel := NewCodeTunnel(cfg)
+	// handleLine is identity-gated (WK-05): set a current proc so the parsed transition applies.
+	p := &fakeProc{alive: true}
+	tunnel.setProc(p)
 	fires := 0
 	tunnel.statusSignal = func() { fires++ }
 
-	tunnel.handleLine("To grant access to the server, please log into " +
+	tunnel.handleLine(p, "To grant access to the server, please log into "+
 		"https://github.com/login/device and use code ABCD-1234")
 	if st := tunnel.Status(); st.State != contracts.TunnelStateLoginRequired {
 		t.Fatalf("state = %q, want login_required", st.State)
@@ -70,10 +73,13 @@ func TestTunnelActiveFiresStatusSignal(t *testing.T) {
 	root := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, WorkRoot: root})
 	tunnel := NewCodeTunnel(cfg)
+	// handleLine is identity-gated (WK-05): set a current proc so the parsed transition applies.
+	p := &fakeProc{alive: true}
+	tunnel.setProc(p)
 	fires := 0
 	tunnel.statusSignal = func() { fires++ }
 
-	tunnel.handleLine(activeBanner("ns-proj-abc123"))
+	tunnel.handleLine(p, activeBanner("ns-proj-abc123"))
 	if st := tunnel.Status(); st.State != contracts.TunnelStateActive {
 		t.Fatalf("state = %q, want active", st.State)
 	}
@@ -88,6 +94,9 @@ func TestTunnelActiveFiresStatusSignal(t *testing.T) {
 func TestTunnelProcessExitFiresStatusSignalFromReaderGoroutine(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
 	tunnel := NewCodeTunnel(cfg)
+	// The reader is identity-gated (WK-05): set this proc as current so its EOF flip applies.
+	p := &fakeProc{alive: false}
+	tunnel.setProc(p)
 	// A non-inactive starting state so the reader's EOF branch performs a real →inactive set().
 	tunnel.set(contracts.TunnelStatus{State: contracts.TunnelStateStarting})
 
@@ -99,7 +108,7 @@ func TestTunnelProcessExitFiresStatusSignalFromReaderGoroutine(t *testing.T) {
 	// from a goroutine while holding the lock must not deadlock or panic (WK-09).
 	done := make(chan struct{})
 	go func() {
-		tunnel.readOutput(&fakeProc{alive: false})
+		tunnel.readOutput(p)
 		close(done)
 	}()
 
@@ -141,11 +150,14 @@ func TestTunnelStatusSignalFiresAfterStateObservable(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, WorkRoot: root})
 	tunnel := NewCodeTunnel(cfg)
 	var atFire contracts.TunnelState
+	// handleLine is identity-gated (WK-05): set a current proc so the parsed transition applies.
+	p := &fakeProc{alive: true}
+	tunnel.setProc(p)
 	// Read the private field directly (no Status()/re-lock — the mutex is non-reentrant and would
 	// deadlock). handleLine runs on this goroutine, so this read is race-free.
 	tunnel.statusSignal = func() { atFire = tunnel.status.State }
 
-	tunnel.handleLine(activeBanner("ns-proj-abc123"))
+	tunnel.handleLine(p, activeBanner("ns-proj-abc123"))
 	if atFire != contracts.TunnelStateActive {
 		t.Errorf("state at fire time = %q, want active already set (WK-08)", atFire)
 	}

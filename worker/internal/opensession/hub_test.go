@@ -103,6 +103,40 @@ func TestOpenHubForwardAfterUnsubscribe(t *testing.T) {
 	}
 }
 
+// TS-03-01 (WK-01): Shutdown closes ShutdownC (receivable), is idempotent (a second call does not
+// panic, sync.Once), and does not disturb Forward/SubscriberCount.
+func TestOpenHubShutdownBroadcastIdempotent(t *testing.T) {
+	h := New()
+
+	select {
+	case <-h.ShutdownC():
+		t.Fatal("ShutdownC receivable before Shutdown")
+	default:
+	}
+
+	h.Shutdown()
+	select {
+	case <-h.ShutdownC():
+	case <-time.After(time.Second):
+		t.Fatal("ShutdownC not receivable after Shutdown")
+	}
+
+	// Idempotent: a second Shutdown must not panic on a double close.
+	h.Shutdown()
+
+	sub := h.Subscribe()
+	defer h.Unsubscribe(sub)
+	if h.SubscriberCount() != 1 {
+		t.Fatalf("SubscriberCount = %d, want 1", h.SubscriberCount())
+	}
+	h.Forward(sampleSignal())
+	select {
+	case <-sub:
+	case <-time.After(time.Second):
+		t.Fatal("subscriber received nothing after Shutdown")
+	}
+}
+
 // TS-01-05: concurrent Subscribe/Unsubscribe/Forward is race-clean (run under -race).
 func TestOpenHubConcurrentRaceClean(t *testing.T) {
 	h := New()

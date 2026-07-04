@@ -3,6 +3,7 @@ package session
 import (
 	"bufio"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,11 +31,17 @@ type summarizer interface {
 // text (the summary is a short hint, not the transcript dumped wholesale — §11 security).
 const summaryMaxLen = 200
 
+// summaryTailBytes bounds how much of the transcript the summarizer reads: only the last ~N KB.
+// It is sized generously so the last-good record of a normal transcript is comfortably inside the
+// window, yet a multi-MB transcript never triggers a full-file scan. The read is bounded by this
+// constant regardless of the file's total size.
+const summaryTailBytes = 128 * 1024
+
 // transcriptSummarizer is the production summarizer: it locates Claude's transcript at
 // <Home>/.claude/projects/<encoded-cwd>/<sessionId>.jsonl (D041 — transcripts are keyed by the
 // ABSOLUTE cwd Claude launches from) and derives a short hint from the tail of the file. It is
-// best-effort: any miss returns nil. No new dependency, no expensive scan — it reads only the one
-// transcript file and walks its records.
+// best-effort: any miss returns nil. No new dependency and no full-file scan — it reads only the
+// last summaryTailBytes of the one transcript file and parses the records in that bounded window.
 //
 // The registry stores the canonical ABSOLUTE cwd (D081) — the same absolute path Claude launches
 // from and keys its transcript dir off (D041) — so the summarizer encodes the recorded cwd
@@ -67,11 +74,14 @@ func encodeCwd(cwd string) string {
 	return r.Replace(cwd)
 }
 
-// Summarize reads the tail of the located transcript and returns the last good /resume-style
-// hint, or nil on any miss. It TOLERATES a partial/truncated final line: the SessionStart hook
-// (or Claude) may be appending to the .jsonl while the worker reads it, so an unparseable
-// trailing line is skipped and the parse falls back to the last good record. It never errors
-// and never panics.
+// Summarize reads only the last summaryTailBytes of the located transcript and returns the last
+// good /resume-style hint, or nil on any miss. When the file exceeds the window it seeks to
+// size-window and drops the (likely partial) leading line so the parse starts on a record boundary;
+// a file within the window is read from the start. It then parses forward keeping the last good
+// hint. It TOLERATES a partial/truncated final line: the SessionStart hook (or Claude) may be
+// appending to the .jsonl while the worker reads it, so an unparseable trailing line is skipped and
+// the parse falls back to the last good record. Because the read is bounded by summaryTailBytes, the
+// cost is bounded regardless of the transcript's total size. It never errors and never panics.
 func (s *transcriptSummarizer) Summarize(name, sessionId, cwd string) *string {
 	if sessionId == "" {
 		return nil
@@ -82,24 +92,44 @@ func (s *transcriptSummarizer) Summarize(name, sessionId, cwd string) *string {
 	}
 	defer f.Close()
 
-	// Walk every line keeping the last successfully-parsed hint. A transcript is a handful of
-	// lines per session; this is an O(N) scan of one small file, not a directory scan. The
-	// final line may be a half-written record (concurrent append) — json.Unmarshal simply
-	// fails on it and we skip it, keeping the last good hint.
-	var best *string
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	// When the file is larger than the window, read only the tail: seek to size-window and drop the
+	// partial leading line (we landed mid-record). A file within the window is read whole from 0.
+	truncatedLeading := false
+	if info.Size() > summaryTailBytes {
+		if _, err := f.Seek(info.Size()-summaryTailBytes, io.SeekStart); err != nil {
+			return nil
 		}
-		if hint := hintFromRecord(line); hint != nil {
-			best = hint
+		truncatedLeading = true
+	}
+
+	reader := bufio.NewReader(f)
+	if truncatedLeading {
+		// Drop the partial leading line so parsing starts on a record boundary. If the window holds
+		// no newline at all (one giant line), there is no complete record -> a miss.
+		if _, err := reader.ReadString('\n'); err != nil {
+			return nil
 		}
 	}
-	// A scanner error (e.g. a line longer than the buffer) is a miss, not a failure: fall back
-	// to whatever we parsed before it.
+
+	// Parse forward keeping the last successfully-parsed hint. ReadString returns the final
+	// newline-less line together with io.EOF, so a half-written trailing record (concurrent append)
+	// is still handed to hintFromRecord once — which fails to parse it and we keep the last good hint.
+	var best *string
+	for {
+		raw, err := reader.ReadString('\n')
+		if line := strings.TrimSpace(raw); line != "" {
+			if hint := hintFromRecord(line); hint != nil {
+				best = hint
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
 	return best
 }
 

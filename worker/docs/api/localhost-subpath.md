@@ -16,10 +16,12 @@ no second registry/tmux implementation.
 ## The routes
 
 - `GET /local/sessions` — the **summary-enriched** session list. Identical to the surface-③ list
-  except each view may carry a best-effort `/resume`-style summary (read from the session's transcript
-  tail); ordered most-recently-active first so the picker renders in order from one call. The
-  surface-③ `GET /sessions` deliberately omits the summary (it never calls the summarizer), so the
-  pod-IP list stays summary-absent.
+  except each view may carry a best-effort `/resume`-style summary read from a **bounded tail window**
+  of the session's transcript (only the last ~128 KB, so the cost is bounded regardless of transcript
+  size); the summarize runs **off** the manager mutex (from a snapshot taken under the lock). Ordered
+  most-recently-active first so the picker renders in order from one call. The surface-③
+  `GET /sessions` deliberately omits the summary (it never calls the summarizer), so the pod-IP list
+  stays summary-absent.
 - `POST /local/sessions` — start a fresh session in the request body's **cwd** (the TUI's pwd) and
   return its identity **plus `deliverable`**. The body is decoded **forgivingly**: an
   empty/absent/malformed body yields cwd `""` (default to the env cwd), never a 4xx — the localhost
@@ -51,7 +53,9 @@ no second registry/tmux implementation.
   and `cwd` (the session name + its resolved absolute cwd). Unauthenticated like every `/local/*`
   route (the bind is the boundary), so a request against the surface-③ pod-IP mux is 404. The stream
   is **best-effort with no replay** (parity with `/notifications`); on a no-flusher writer it is 500,
-  and a client disconnect (request ctx done) makes the handler return and unsubscribe.
+  a client disconnect (request ctx done) makes the handler return and unsubscribe, and a **worker
+  shutdown broadcast** likewise ends the handler promptly (the open-session hub's drain, parity with
+  `/notifications`; see [../startup-and-lifecycle.md](../startup-and-lifecycle.md)).
 - `GET /local/sessions/cwds` — the **launch-cwd candidate list** (the folders carrying a tracked
   `CLAUDE.md` across the configured repos), the **same** list as surface-③ `GET /sessions/cwds` from
   the same discoverer (D104). Unauthenticated like every `/local/*` route (the bind is the boundary),

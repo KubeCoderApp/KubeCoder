@@ -17,8 +17,15 @@ parsing the CLI's output lines:
 - a device URL + user code means **login_required** (surfaced for the operator to complete);
 - process exit returns it to **inactive**.
 
-`Start` is re-entrant-safe (a live tunnel short-circuits) and `Stop` is idempotent (terminate, then
-kill after 5s). On a clean worker shutdown the tunnel is also **unregistered** (see below).
+`Start` and `Stop` are serialized behind a dedicated **op-lock** (distinct from the short field
+guard). `Start` holds it across the running-check → spawn → record-process → mark-`starting` →
+start-reader sequence and **releases it before** the passive ~4s poll, so two overlapping `Start`s
+spawn `code tunnel` exactly once (the second sees the live process and short-circuits) and can never
+orphan the first, while `Stop` takes the same op-lock (terminate, then kill after 5s; idempotent).
+The asynchronous status reader is **identity-gated**: it writes the reported status only while its
+process is still the current one, so a stale or crashed process's reader can never clobber a newer
+process's status (both the EOF→inactive flip and the parsed active / login-required transitions are
+gated). On a clean worker shutdown the tunnel is also **unregistered** (see below).
 
 ## The deep-link URL (D088)
 

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -183,6 +184,63 @@ func TestSummarizerClipRuneSafe(t *testing.T) {
 	}
 	if strings.ContainsRune(*got, utf8.RuneError) {
 		t.Fatalf("clipped hint contains a replacement char: %q", *got)
+	}
+}
+
+// fullScanHint is a REFERENCE implementation: it walks EVERY line of the file keeping the last good
+// hint. TS-06-01 compares the bounded tail read against it to prove the bounded read yields the same
+// hint a full scan would (non-tautological — it is a distinct implementation from the code under test).
+func fullScanHint(t *testing.T, path string) *string {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var best *string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if hint := hintFromRecord(line); hint != nil {
+			best = hint
+		}
+	}
+	return best
+}
+
+// TS-06-01 (WK-08): a multi-MB transcript — filler valid records well beyond the tail window plus a
+// distinctive last-good record at the end (within the window) — yields the SAME hint the bounded
+// tail read produces as a full scan would. Proves the bounded read is correct for the realistic case
+// and never walks the whole file.
+func TestSummarizerLargeTranscriptMatchesFullScan(t *testing.T) {
+	s, home := newTestSummarizer(t)
+
+	var b strings.Builder
+	filler := `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"filler turn"}]}}` + "\n"
+	// ~2 MB of filler, far beyond summaryTailBytes (128 KB), so a full scan and a tail read differ in
+	// how much they read — but must agree on the final record's hint.
+	for b.Len() < 2*1024*1024 {
+		b.WriteString(filler)
+	}
+	const want = "the distinctive final turn"
+	b.WriteString(`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"` + want + `"}]}}` + "\n")
+	path := writeTranscriptAt(t, home, testAbsCwd, "sess-1", b.String())
+
+	got := s.Summarize("claude", "sess-1", testAbsCwd)
+	if got == nil {
+		t.Fatal("Summarize large transcript = nil, want the final record's hint")
+	}
+	if *got != want {
+		t.Fatalf("bounded-read hint = %q, want %q (the last-good record within the tail window)", *got, want)
+	}
+	// The bounded tail read agrees with a reference full scan of the same file.
+	ref := fullScanHint(t, path)
+	if ref == nil || *ref != *got {
+		t.Fatalf("bounded-read hint %q != full-scan hint %v (the tail read must match a full scan)", *got, ref)
 	}
 }
 

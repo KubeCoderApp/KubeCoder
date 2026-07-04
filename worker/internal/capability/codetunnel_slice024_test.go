@@ -199,14 +199,18 @@ func TestActiveStatusCarriesDeepLinkAndNoWebURL(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// handleLine is identity-gated (WK-05): set a current proc so the parsed transition applies.
+	p := &fakeProc{alive: true}
+	tunnel.setProc(p)
+
 	// The real v1.125.1 banner: the web `Open:` line must NOT flip the tunnel active...
-	tunnel.handleLine("  ➜  Open:  https://vscode.dev/tunnel/kubecoder-9a4617")
+	tunnel.handleLine(p, "  ➜  Open:  https://vscode.dev/tunnel/kubecoder-9a4617")
 	if tunnel.Status().State == contracts.TunnelStateActive {
 		t.Fatalf("web-URL line must NOT mark the tunnel active (no web-URL scrape)")
 	}
 
 	// ...only the `Tunnel:` banner line does.
-	tunnel.handleLine("  ➜  Tunnel:   kubecoder-9a4617")
+	tunnel.handleLine(p, "  ➜  Tunnel:   kubecoder-9a4617")
 	st := tunnel.Status()
 	if st.State != contracts.TunnelStateActive {
 		t.Fatalf("state = %q, want active on the banner line", st.State)
@@ -316,7 +320,11 @@ func TestTwoEnvsDoNotShareTunnelID(t *testing.T) {
 	if err := envB.linkSharedAuth(); err != nil {
 		t.Fatalf("env B linkSharedAuth: %v", err)
 	}
-	envA.handleLine(activeBanner("kubecoder-A"))
+	// handleLine is identity-gated (WK-05): set env A's current proc so reaching active still issues
+	// no writeback (the assertion below is that the shared login is untouched).
+	pA := &fakeProc{alive: true}
+	envA.setProc(pA)
+	envA.handleLine(pA, activeBanner("kubecoder-A"))
 
 	// Both reference the SAME shared login (login shared by reference, device login skipped).
 	sharedTarget := filepath.Join(shared, "token.json")
