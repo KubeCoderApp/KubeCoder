@@ -244,17 +244,24 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 // ";" argv token (tmux's own multi-command separator — wexec.Spec.Shell is false for this call, so
 // the literal ";" reaches tmux directly, exactly like `tmux cmd1 \; cmd2` typed at a shell, with no
 // shell involved here to need the backslash); tmux's sequential command execution within one
-// invocation guarantees `set-option` never runs before `new-session` creates the session. Both are
-// targeted per-session via session.TmuxTarget's exact-match "=<name>" form (never `-g`/global), so a
-// session-scoped set overrides whatever an operator's ~/.tmux.conf set as the server-wide default at
-// tmux-server start — this is what "holds regardless of any operator ~/.tmux.conf" means concretely
-// (precedence, not file-load order), and the exact-match form keeps configuring `claude-2` from ever
-// crossing a differently-named session `claude` via tmux's prefix matching (#39).
+// invocation guarantees `set-option` never runs before `new-session` creates the session.
+//
+// Both are targeted at the PLAIN exact session name — NEVER session.TmuxTarget's "=<name>"
+// exact-match form, and never `-g`/global (hotfix, live-verified against tmux 3.5a): real tmux's
+// `set-option -t` REJECTS the "=" prefix ("no such session: =<name>", exit 1) — that prefix is
+// honoured only by the session-lookup commands (has-session/kill-session/attach), never by
+// set-option — and because these commands are chained onto the same invocation, that rejection
+// failed the WHOLE `new-session` invocation, so every launch 500'd even though the session had
+// already been created. The plain name is still safe against tmux's prefix-matching (#39): the
+// session was just created by the preceding `new-session -s <name>`, so an exact-name match
+// resolves to it and cannot cross to a same-prefix sibling like `<name>-2` — no "=" prefix is
+// needed (or accepted here) to get that exactness. A session-scoped set still overrides whatever an
+// operator's ~/.tmux.conf set as the server-wide default at tmux-server start — this is what "holds
+// regardless of any operator ~/.tmux.conf" means concretely (precedence, not file-load order).
 func titlePassthroughArgs(name string) []string {
-	target := session.TmuxTarget(name)
 	return []string{
-		";", "set-option", "-t", target, "set-titles", "on",
-		";", "set-option", "-t", target, "set-titles-string", "#T",
+		";", "set-option", "-t", name, "set-titles", "on",
+		";", "set-option", "-t", name, "set-titles-string", "#T",
 	}
 }
 

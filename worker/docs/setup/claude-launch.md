@@ -54,23 +54,29 @@ exactly like `tmux cmd1 \; cmd2` typed at a shell, with no shell involved here t
 
 ```
 tmux new-session -d -s <name> bash -lc <inner> \
-  ; set-option -t =<name> set-titles on \
-  ; set-option -t =<name> set-titles-string "#T"
+  ; set-option -t <name> set-titles on \
+  ; set-option -t <name> set-titles-string "#T"
 ```
 
 `set-titles on` alone is **not** sufficient: it makes tmux set the outer terminal's title from
 `set-titles-string`, whose default is tmux's own `#S:#I:#W` (session:window) format — not the running
 program's title. Pointing `set-titles-string` at `#T` (the pane-title format token, populated from the
 OSC/`ESC]2;` title-setting escape Claude Code emits) is what makes the attached terminal show Claude's
-own title. Both options are set **per-session**, targeted via `session.TmuxTarget`'s exact-match
-`=<name>` form (the same convention documented in
-[../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md)), never `-g`/global — so a
-session-scoped set overrides whatever an operator's `~/.tmux.conf` set as the server-wide default at
-tmux-server start (precedence, not file-load order), and configuring `claude-2`'s title options can
-never cross-match a differently-named session `claude` via tmux's prefix matching (#39). tmux's own
-sequential command execution within one invocation guarantees `set-option` never runs before
-`new-session` creates the session — no Go-level synchronization is involved. Because the tail is
-appended, `BuildClaudeCommand`'s inner `bash -lc` command sits at the FIXED argv index 7, not the
+own title. Both options are set **per-session**, targeted by the **plain exact session name** — NOT
+`session.TmuxTarget`'s `=<name>` exact-match form used elsewhere (see
+[../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md)) and never `-g`/global: real
+tmux's `set-option -t` **rejects** the `=` exact-match prefix (`no such session: =<name>`, exit 1) —
+that prefix is honoured only by the session-lookup commands (has-session/kill-session/attach), never
+by `set-option` — and because these commands are chained onto the same invocation, that rejection
+failed the whole `new-session` invocation, 500ing every session launch (a hotfixed, live-verified
+prod regression on tmux 3.5a). The plain name is still safe against tmux's prefix-matching (#39):
+the session was just created by the preceding `new-session -s <name>`, so an exact-name match
+resolves to it and cannot cross to a same-prefix sibling like `claude-2` — no `=` prefix is needed
+(or accepted) to get that exactness here. A session-scoped set still overrides whatever an operator's
+`~/.tmux.conf` set as the server-wide default at tmux-server start (precedence, not file-load order).
+tmux's own sequential command execution within one invocation guarantees `set-option` never runs
+before `new-session` creates the session — no Go-level synchronization is involved. Because the tail
+is appended, `BuildClaudeCommand`'s inner `bash -lc` command sits at the FIXED argv index 7, not the
 trailing element.
 
 The on-screen result (the attached terminal actually showing Claude's title) is LV-01 — a real tmux +

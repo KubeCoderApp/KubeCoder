@@ -368,18 +368,22 @@ func TestBuildClaudeCommandExportsSessionName(t *testing.T) { // WK-02
 	}
 }
 
-// TS-05-01 (WK-02/#99): BuildClaudeCommand chains the tmux title-passthrough config onto the SAME
-// invocation, as standalone ";"-separated argv tokens (not embedded in the bash -lc string): both
-// `set-option -t =<name> set-titles on` and `set-option -t =<name> set-titles-string #T`, so the
-// attached terminal shows Claude's own (pane/OSC) title, not tmux's default session:window label.
+// TS-05-01 (WK-02/#99, hotfixed): BuildClaudeCommand chains the tmux title-passthrough config onto
+// the SAME invocation, as standalone ";"-separated argv tokens (not embedded in the bash -lc
+// string): both `set-option -t <name> set-titles on` and `set-option -t <name> set-titles-string #T`,
+// so the attached terminal shows Claude's own (pane/OSC) title, not tmux's default session:window
+// label. The "-t" target is the PLAIN exact session name, never session.TmuxTarget's "=<name>"
+// exact-match token — real tmux's `set-option -t` rejects the "=" prefix and fails the whole chained
+// invocation (live-verified against tmux 3.5a), so a regression back to the "=<name>" form would
+// break every session launch in prod even though this assertion runs only against a fake runner.
 func TestBuildClaudeCommandEmitsTitlePassthrough(t *testing.T) {
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
 	cmd := BuildClaudeCommand("claude-2", "", cfg.LaunchCwd())
 
 	want := []string{
 		"tmux", "new-session", "-d", "-s", "claude-2", "bash", "-lc", innerOf(cmd),
-		";", "set-option", "-t", "=claude-2", "set-titles", "on",
-		";", "set-option", "-t", "=claude-2", "set-titles-string", "#T",
+		";", "set-option", "-t", "claude-2", "set-titles", "on",
+		";", "set-option", "-t", "claude-2", "set-titles-string", "#T",
 	}
 	if len(cmd) != len(want) {
 		t.Fatalf("cmd len = %d, want %d\ncmd  = %v\nwant = %v", len(cmd), len(want), cmd, want)
@@ -393,6 +397,14 @@ func TestBuildClaudeCommandEmitsTitlePassthrough(t *testing.T) {
 	// reach tmux as their own argv commands after the bare ";" separator.
 	if strings.Contains(innerOf(cmd), "set-titles") {
 		t.Errorf("inner bash -lc command must NOT carry the tmux title config: %q", innerOf(cmd))
+	}
+	// Regression guard: the "-t" targets must be the plain exact session name, never tmux's "="
+	// exact-match token — real tmux's set-option rejects "=<name>" and fails the whole chained
+	// invocation (the live-verified prod regression this brief fixes).
+	for i, tok := range cmd {
+		if tok == "-t" && i+1 < len(cmd) && strings.HasPrefix(cmd[i+1], "=") {
+			t.Errorf("cmd[%d] targets %q via tmux's \"=\" exact-match form, which real set-option rejects: %v", i+1, cmd[i+1], cmd)
+		}
 	}
 }
 
