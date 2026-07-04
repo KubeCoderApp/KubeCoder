@@ -43,6 +43,11 @@ if TYPE_CHECKING:
 # reads it verbatim). Distinct from the control token's ``controlToken`` key.
 SELF_ACTION_TOKEN_KEY = "selfActionToken"
 
+# The Secret key holding the per-env control token (locked contract name). This slice introduces
+# the shared control-token reader below and uses it in bring-up (token reuse); slice 064 converges
+# the four duplicated ``_control_token`` call sites (sessions/tunnel/rename/notifications) onto it.
+CONTROL_TOKEN_KEY = "controlToken"
+
 # The self-actions surface ① ships. Express the whitelist as data so each new self-action is a
 # single added entry — the route declares its self-action and the guard authorizes an env principal
 # only on a member of this set for its own env (default-deny). ``rename`` joins ``sync`` (052).
@@ -103,6 +108,25 @@ def read_self_action_token(k8s: K8sClient, env_id: str) -> str | None:
     except Exception:  # noqa: BLE001 — any read-back failure fails closed (unrecognized → 401)
         return None
     raw = (getattr(secret, "data", None) or {}).get(SELF_ACTION_TOKEN_KEY) if secret else None
+    if not raw:
+        return None
+    try:
+        return base64.b64decode(raw).decode("utf-8")
+    except Exception:  # noqa: BLE001 — an undecodable stored value is treated as unresolvable
+        return None
+
+
+def read_control_token(k8s: K8sClient, env_id: str) -> str | None:
+    """The env's stored control token from its ``{env_id}-control`` Secret, or ``None`` when the
+    Secret/key is absent **or any read-back fails** (fail-closed, mirroring
+    :func:`read_self_action_token`). Introduced here (slice 062) and used by bring-up's
+    token-stable re-drive; slice 064 converges the four duplicated ``_control_token`` call sites
+    onto this single reader."""
+    try:
+        secret = k8s.get_secret(naming.control_secret_name(env_id))
+    except Exception:  # noqa: BLE001 — any read-back failure fails closed (unresolvable → None)
+        return None
+    raw = (getattr(secret, "data", None) or {}).get(CONTROL_TOKEN_KEY) if secret else None
     if not raw:
         return None
     try:

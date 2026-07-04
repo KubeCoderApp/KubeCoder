@@ -31,6 +31,7 @@ import shutil
 from pathlib import Path
 
 from .config import ControllerConfig
+from .metadata import METADATA_FILENAME
 from .podcomposer import SIDECARS_SUBDIR
 
 logger = logging.getLogger(__name__)
@@ -148,5 +149,27 @@ class StorageManager:
         logger.info("wiped state dir for env %s", env_id)
 
     def remove_env(self, env_id: str) -> None:
-        """``rm -rf`` the env folder (the shared home is untouched — it is durable ZFS)."""
-        shutil.rmtree(self.env_dir(env_id), ignore_errors=True)
+        """Durably remove the env folder (the shared home is untouched — it is durable ZFS),
+        removing ``metadata.json`` **last** (slice 062, D131).
+
+        Every child except ``metadata.json`` is removed **without** ``ignore_errors`` — a partial
+        removal raises, so teardown records it as an error and (because ``metadata.json`` is still
+        present) the env stays resumable. Only once the folder is otherwise empty is
+        ``metadata.json`` unlinked and the directory removed, so a crash mid-removal always leaves
+        either ``metadata.json`` (delete-resume) or a metadata-less remnant (the orphan sweep
+        reaps it). Tolerates a missing folder, so it is idempotent for delete-resume and reused by
+        the sweep on a metadata-less orphan (which just falls through the metadata step)."""
+        env_dir = self.env_dir(env_id)
+        if not env_dir.exists():
+            return
+        for child in env_dir.iterdir():
+            if child.name == METADATA_FILENAME:
+                continue  # removed last, below
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)  # raises on failure — NOT swallowed
+            else:
+                child.unlink()
+        metadata_file = env_dir / METADATA_FILENAME
+        if metadata_file.exists():
+            metadata_file.unlink()
+        env_dir.rmdir()

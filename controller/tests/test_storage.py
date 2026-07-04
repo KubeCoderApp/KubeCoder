@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+import kubecoder_controller.storage as storage_mod
 from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.storage import StorageManager
 
@@ -135,6 +138,47 @@ def test_remove_env(tmp_path: Path) -> None:
     mgr.remove_env("env-1")
     assert not base.exists()
     mgr.remove_env("env-1")  # idempotent
+
+
+def test_remove_env_removes_metadata_last_then_the_dir(tmp_path: Path) -> None:
+    # TS-05-03 (slice 062, D131): a normal env folder with metadata.json plus work/ and sidecar
+    # children → all children removed, metadata.json removed, then the empty dir; a missing env_dir
+    # is tolerated (idempotent for delete-resume + the sweep).
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [".cache"], ["postgres"])
+    base = tmp_path / "env-1"
+    (base / "metadata.json").write_text("{}", encoding="utf-8")
+    (base / "work" / "checkout").mkdir(parents=True)
+    (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
+
+    mgr.remove_env("env-1")
+
+    assert not base.exists()  # children + metadata.json + the now-empty dir all removed
+    mgr.remove_env("env-1")  # missing env_dir tolerated (idempotent)
+
+
+def test_remove_env_partial_child_failure_raises_keeping_metadata(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # TS-05-02 (slice 062, D131): a non-metadata child whose removal fails (rmtree raises) is NOT
+    # swallowed — remove_env raises, and because metadata.json is removed LAST it (and the folder)
+    # remain present, so the env stays resumable (no ignore_errors=True).
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [".cache"], [])
+    base = tmp_path / "env-1"
+    (base / "metadata.json").write_text("{}", encoding="utf-8")
+    (base / "work" / "checkout").mkdir(parents=True)
+
+    def boom(_path: Path) -> None:
+        raise OSError("rmtree failed")
+
+    monkeypatch.setattr(storage_mod.shutil, "rmtree", boom)
+
+    with pytest.raises(OSError, match="rmtree failed"):
+        mgr.remove_env("env-1")
+
+    assert (base / "metadata.json").is_file()  # metadata.json survives (removed last)
+    assert base.is_dir()  # the folder is still present → resumable
 
 
 def test_reset_work_preserves_home_and_sidecars(tmp_path: Path) -> None:

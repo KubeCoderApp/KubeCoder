@@ -1,0 +1,153 @@
+"""The per-env lifecycle gate — serializes the synchronous lifecycle ops against the async
+bring-up/teardown pool (slice 062, D127).
+
+Every mutating lifecycle operation is split (``environment_service.py``): a synchronous
+validate + record half on the API thread, and an async bring-up/teardown half on a shared
+``ThreadPoolExecutor``. Nothing keys the pool work to an env-id, so two jobs for one env can
+land on two pool threads and race the synchronous half. The gate is the ordering primitive
+between the two halves (Option D of ``design_lifecycle_serialization.md``):
+
+- a per-env **generation** counter — cooperative cancellation. create/start/reset capture the
+  generation at *submit* time; stop/kill/delete bump it (``supersede``); a bring-up applies /
+  creates only while its captured generation is still current (checked at three safe points).
+- a short per-env **critical-section lock** — makes the in-memory generation compare/bump
+  atomic. It guards ONLY that; per the §6.6 lock-ordering rule it is NEVER held across a
+  ``MetadataStore`` write, a ``reconcile``, a ``delete_pod``, or any k8s/IO.
+- a single per-env **job slot** — a mutex held for a whole async job so at most one bring-up
+  OR teardown runs per env (I2). Unlike the short lock it is *meant* to be held across slow
+  work, so §6.6 does not apply to it; stop/kill never touch it (I4 — they never wait on the
+  pool, preserving the D111 escape hatch).
+
+The gate is **in-memory and private to** ``EnvironmentService`` (not a DI'd singleton). Recovery is
+handed only the read-only :meth:`in_flight` query. Entries are created lazily and pruned on a
+successful teardown (:meth:`discard`).
+
+**Registry-lock scope (implementation pitfall).** ``_registry_lock`` guards only the dict
+operations (find-or-create, prune). Each method takes it, looks up (or lazily creates) the
+entry into a **local variable**, releases it, then operates on that local entry's ``lock`` /
+``slot`` — so one env's in-flight job never serialises another env's gate ops behind the single
+registry lock, and the blocking ``slot.acquire()`` in :meth:`job` never holds it. Because each
+method holds a **local reference** to the entry, a concurrent :meth:`discard` that removes the
+entry from the dict is harmless — the in-flight job keeps operating on (and releasing) the same
+entry object it captured.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+
+class JobKind(StrEnum):
+    """The kind of async job holding an env's job slot."""
+
+    bringup = "bringup"
+    teardown = "teardown"
+
+
+class SafePoint(StrEnum):
+    """The three points at which a bring-up re-checks its captured generation (§5.3)."""
+
+    before_apply = "before_apply"  # before the object-apply block (nothing applied on abort)
+    before_pod = "before_pod"  # immediately before create_pod (objects applied, no pod)
+    after_pod = "after_pod"  # immediately after create_pod (compensating delete on abort)
+
+
+@dataclass
+class _EnvEntry:
+    generation: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    slot: threading.Lock = field(default_factory=threading.Lock)
+    in_flight: tuple[JobKind, int] | None = None
+
+
+class EnvGate:
+    """A per-env-id registry of generation / short lock / single job slot. All methods are fast
+    and in-memory except the blocking ``slot`` acquire in :meth:`job`."""
+
+    def __init__(self) -> None:
+        self._registry_lock = threading.Lock()
+        self._entries: dict[str, _EnvEntry] = {}
+        # Seam 1 (design §7): an injectable hook fired at each safe point with NO lock held, so a
+        # test can run a competing op there deterministically. Default None (no-op).
+        self.on_safe_point: Callable[[SafePoint, str], None] | None = None
+
+    def _entry(self, env_id: str) -> _EnvEntry:
+        """Find-or-create the entry under the registry lock; return the local reference. The
+        registry lock is released before the caller touches the entry's per-env lock/slot."""
+        with self._registry_lock:
+            entry = self._entries.get(env_id)
+            if entry is None:
+                entry = _EnvEntry()
+                self._entries[env_id] = entry
+            return entry
+
+    def current(self, env_id: str) -> int:
+        """The env's current generation (lazily creating the entry). Captured at *submit* time by
+        the op scheduling a bring-up (create/start/reset)."""
+        entry = self._entry(env_id)
+        with entry.lock:
+            return entry.generation
+
+    def supersede(self, env_id: str) -> None:
+        """Bump the env's generation (lazily creating the entry) — cancels any in-flight bring-up
+        at its next safe point. Called by stop/kill/delete before their pod mutation."""
+        entry = self._entry(env_id)
+        with entry.lock:
+            entry.generation += 1
+
+    def is_current(self, env_id: str, gen: int, safe_point: SafePoint) -> bool:
+        """Fire the safe-point hook (NO lock held), then under the short lock report whether
+        ``gen`` is still the env's current generation. Called by ``_bring_up`` at its three safe
+        points; ``False`` means the bring-up was superseded and must abort."""
+        hook = self.on_safe_point
+        if hook is not None:
+            hook(safe_point, env_id)
+        entry = self._entry(env_id)
+        with entry.lock:
+            return gen == entry.generation
+
+    @contextmanager
+    def job(self, env_id: str, kind: JobKind) -> Iterator[int]:
+        """Hold the env's job slot for the duration of an async job (blocks until any prior job for
+        the same env releases it — I2). Records ``in_flight`` while held; ``yield``s the current
+        generation. The entry is captured locally on acquire, so a concurrent :meth:`discard`
+        (prune on a successful teardown) is benign."""
+        entry = self._entry(env_id)
+        entry.slot.acquire()
+        try:
+            with entry.lock:
+                entry.in_flight = (kind, entry.generation)
+                gen = entry.generation
+            yield gen
+        finally:
+            with entry.lock:
+                entry.in_flight = None
+            entry.slot.release()
+
+    def in_flight(self, env_id: str) -> JobKind | None:
+        """The kind of the job currently holding the env's slot, or ``None``. Read-only — the
+        query recovery consults (via ``EnvironmentService.job_in_flight``) to skip an env with a
+        live bring-up and to make delete-resume idempotent."""
+        entry = self._entry(env_id)
+        with entry.lock:
+            return entry.in_flight[0] if entry.in_flight is not None else None
+
+    def generation(self, env_id: str) -> int:
+        """Introspection (seam 3): peek the generation WITHOUT lazily creating an entry (an
+        never-seen env reads 0)."""
+        with self._registry_lock:
+            entry = self._entries.get(env_id)
+        if entry is None:
+            return 0
+        with entry.lock:
+            return entry.generation
+
+    def discard(self, env_id: str) -> None:
+        """Prune the entry (on a successful teardown). Env-ids are unique, so this never drops a
+        live entry; an in-flight job that captured the entry locally keeps using it."""
+        with self._registry_lock:
+            self._entries.pop(env_id, None)

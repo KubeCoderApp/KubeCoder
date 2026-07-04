@@ -134,6 +134,33 @@ def test_create_pod_reraises_original_409_on_timeout() -> None:
     assert "being deleted" in (exc.value.body or "")
 
 
+# --- wait_for_pod_gone (slice 062, TS-06): the public pod-gone wait teardown reuses ----
+
+
+def test_wait_for_pod_gone_returns_true_when_pod_clears() -> None:
+    # TS-06-01: a present pod that clears within the cap (linger polls tick it down) → True once
+    # get_pod returns None. linger=2 → present for one poll, then gone on the next.
+    core = FakeCoreV1(linger_delete_polls=2)
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
+    core.delete_namespaced_pod("env-pod", "ns")  # marks it Terminating for two read polls
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    assert client.wait_for_pod_gone("env-pod") is True
+
+
+def test_wait_for_pod_gone_returns_false_on_timeout() -> None:
+    # TS-06-02: a pod that never clears (always present) → False at the cap, with the clock seam
+    # advancing past POD_DELETE_WAIT_SECONDS and the sleep seam a no-op (instant + deterministic).
+    clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
+
+    class Core:
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            return {"metadata": {"name": name}}  # always present (stuck Terminating)
+
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
+    assert client.wait_for_pod_gone("env-pod") is False
+
+
 # --- create_pod idempotency through the shared FakeCoreV1 (slice 023, D7) --------------
 
 

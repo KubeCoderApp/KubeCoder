@@ -6,10 +6,18 @@ an env pod.
 
 ## Secrets by reference
 
-- The **per-env control-token Secret** holds only the control token (`stringData.controlToken`); the
-  composer mints it at bring-up and the pod reads it by `secretKeyRef`. This is the one secret the
-  controller materialises per env — superseding the earlier "re-materialise the whole per-env secret
-  each start" approach (D018).
+- The **per-env control-token Secret** (`{env-id}-control`) holds the control token
+  (`stringData.controlToken`) and the surface-① self-action token (`selfActionToken`); the pod reads
+  each by `secretKeyRef`. This is the one secret the controller materialises per env — superseding the
+  earlier "re-materialise the whole per-env secret each start" approach (D018).
+- **The tokens are stable for the env's lifetime (D128).** A bring-up **reuses** the existing tokens
+  rather than rotating: it reads them back from the Secret (the control token via the shared
+  `read_control_token` reader in `auth.py`, the self-action token via `read_self_action_token`) and
+  reuses them, minting fresh **only** when the Secret is absent (a first create). Reuse-on-re-drive is
+  what keeps a kept pod valid: the pod resolves its `secretKeyRef`s once at container start, so a
+  re-drive that rotated the Secret under a pod the `create_pod` AlreadyExists no-op left in place would
+  401 every controller→worker and self-action call. The re-drive re-applies the *same* values, so there
+  is no desync. See [provisioning.md](../lifecycle/provisioning.md).
 - **`GH_TOKEN`** (by the manifest's github level) and the manifest's **named secrets** are projected as
   env vars by `secretKeyRef` from the **ESO catalog Secret** (named by `catalog_secret_name`) — by
   reference, never read into the controller. To add a secret, add it to the catalog and name it in the

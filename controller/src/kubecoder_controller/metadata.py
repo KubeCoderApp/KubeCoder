@@ -114,6 +114,21 @@ class MetadataStore:
         ]
         return ids
 
+    def orphan_env_dirs(self) -> list[Path]:
+        """Child dirs under the share that carry **no** ``metadata.json`` — the inverse of
+        :meth:`list_env_ids`, excluding the system subdir (which legitimately has no metadata and
+        must never be reaped). The candidate set for the orphan-folder sweep (slice 062, D131): a
+        remnant left by a teardown interrupted after ``metadata.json`` was removed."""
+        if not self._root.is_dir():
+            return []
+        return [
+            child
+            for child in sorted(self._root.iterdir())
+            if child.is_dir()
+            and child.name != SYSTEM_SUBDIR
+            and not (child / METADATA_FILENAME).is_file()
+        ]
+
     def read(self, env_id: str) -> EnvMetadata | None:
         path = self.metadata_path(env_id)
         if not path.is_file():

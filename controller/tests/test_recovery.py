@@ -11,19 +11,23 @@ reference for the daemon-loop SHAPE only.
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from kubecoder_contracts import EnvStatus, EventType
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
+from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.recovery import GRACE, RecoveryLoop, RecoveryService
+from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
 
-from .conftest import FakeCoreV1, make_context, write_env
+from .conftest import FakeCoreV1, make_context, storage_aligned_config, write_env
 
 REPO = "pvginkel/DesignAssistant"
 BASE = datetime(2026, 6, 21, 12, 0, 0, tzinfo=UTC)
@@ -54,18 +58,42 @@ class CaptureEmitter:
         self.events.append(envelope)
 
 
+class _StubEnvService:
+    """A light stand-in for ``EnvironmentService`` exposing only the two surfaces recovery uses:
+    the read-only in-flight query and the delete-resume action. ``job_in_flight`` returns whatever
+    the test seeds in ``in_flight`` (default None → not in flight); ``resume_delete`` records the
+    dispatched env-ids so a unit test can assert delete-resume fired without a real teardown."""
+
+    def __init__(self) -> None:
+        self.resumed: list[str] = []
+        self.in_flight: dict[str, JobKind | None] = {}
+
+    def job_in_flight(self, env_id: str) -> JobKind | None:
+        return self.in_flight.get(env_id)
+
+    def resume_delete(self, env_id: str) -> None:
+        self.resumed.append(env_id)
+
+
 def _build(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> tuple[RecoveryService, LiveCache, EnvironmentStore, CaptureEmitter, FakeClock]:
-    """A RecoveryService over real metadata store + cache + reconciler with a capturing
-    emitter and an injected datetime clock (defaults to BASE)."""
+) -> tuple[
+    RecoveryService, LiveCache, EnvironmentStore, CaptureEmitter, FakeClock, _StubEnvService
+]:
+    """A RecoveryService over real metadata store + cache + reconciler + storage with a capturing
+    emitter, a light env-service stub (records resume-delete dispatches), and an injected datetime
+    clock (defaults to BASE)."""
     cache = LiveCache()
     store = EnvironmentStore(config, settings, metadata_store, cache, WorkerStatusCache())
     emitter = CaptureEmitter()
     reconciler = EventReconciler(store, metadata_store, emitter)
     clock = FakeClock()
-    recovery = RecoveryService(metadata_store, cache, reconciler, clock=clock)
-    return recovery, cache, store, emitter, clock
+    storage = StorageManager(storage_aligned_config(config, metadata_store.root))
+    env_service = _StubEnvService()
+    recovery = RecoveryService(
+        metadata_store, cache, reconciler, storage=storage, env_service=env_service, clock=clock
+    )
+    return recovery, cache, store, emitter, clock, env_service
 
 
 def _ready_pod() -> LivePod:
@@ -96,7 +124,7 @@ def test_within_grace_is_not_stuck(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-01-01: op=start, no pod, no error, op_set_at exactly GRACE-1s old → NOT stuck.
-    recovery, _cache, store, emitter, _clock = _build(config, settings, metadata_store)
+    recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-grace",
@@ -116,7 +144,7 @@ def test_at_grace_boundary_is_stuck(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-01-02: op=start, no pod, no error, op_set_at exactly GRACE old (boundary) → stuck.
-    recovery, _cache, store, _emitter, _clock = _build(config, settings, metadata_store)
+    recovery, _cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-boundary",
@@ -137,7 +165,7 @@ def test_create_past_grace_records_clear_error(
 ) -> None:
     # TS-01-03: op=create, no pod, no error, past grace → error recorded with a clear cause +
     # the env derives error + status_reason carries the detail + an environment.error emits.
-    recovery, _cache, store, emitter, _clock = _build(config, settings, metadata_store)
+    recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-create",
@@ -164,7 +192,7 @@ def test_already_errored_env_is_skipped_no_thrash(
 ) -> None:
     # TS-01-04: an env recovered on a prior pass (last_error set) is already error → skipped on
     # every subsequent pass, with no second set_error and no re-emit (D2 no anti-thrash needed).
-    recovery, _cache, store, emitter, _clock = _build(config, settings, metadata_store)
+    recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
         "env-errored",
@@ -189,8 +217,10 @@ def test_already_errored_env_is_skipped_no_thrash(
 def test_representative_mix_only_stuck_env_recovered(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-01-05: a mix of envs — only the genuinely stuck one gets set_error; all others untouched.
-    recovery, cache, store, emitter, _clock = _build(config, settings, metadata_store)
+    # TS-01-05 / TS-04-04: a mix of envs — only the genuinely stuck one gets set_error; the
+    # op=delete env is dispatched to delete-resume (not left untouched, slice 062); all others
+    # untouched.
+    recovery, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
 
     # running env (op=start/create with a ready pod)
     write_env(metadata_store, "env-running", REPO, op=EnvOp.create,
@@ -222,6 +252,8 @@ def test_representative_mix_only_stuck_env_recovered(
     error_events = [e for e in emitter.events if e.type == EventType.error]
     assert len(error_events) == 1
     assert error_events[0].env_id == "env-stuck"
+    # the op=delete env was dispatched to delete-resume (and ONLY it — no set_error on it)
+    assert env_service.resumed == ["env-deleting"]
 
 
 def test_iterates_uncached_env_folders(
@@ -229,7 +261,7 @@ def test_iterates_uncached_env_folders(
 ) -> None:
     # TS-01-06: an env never seen by the watch (no cache entry at all — the #60 create-before-
     # Service case) is iterated via list_env_ids() and recovered.
-    recovery, cache, store, _emitter, _clock = _build(config, settings, metadata_store)
+    recovery, cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(metadata_store, "env-uncached", REPO, op=EnvOp.create,
               op_set_at=BASE - timedelta(seconds=GRACE + 10))
     # a cached, healthy env coexists so the pass is not trivially single-env
@@ -251,7 +283,7 @@ def test_loop_tick_reaches_recover_stuck(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-02-01: the directly-callable _tick_once reaches recover_stuck and recovers a stuck env.
-    recovery, _cache, store, _emitter, _clock = _build(config, settings, metadata_store)
+    recovery, _cache, store, _emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(metadata_store, "env-loop", REPO, op=EnvOp.create,
               op_set_at=BASE - timedelta(seconds=GRACE + 10))
     loop = RecoveryLoop(recovery)
@@ -310,10 +342,111 @@ def test_loop_stop_exits_thread_cleanly(
 ) -> None:
     # TS-02-03: stop() sets the _stop Event so the daemon thread exits cleanly (no lingering
     # thread), mirroring the watch shutdown contract.
-    recovery, _cache, _store, _emitter, _clock = _build(config, settings, metadata_store)
+    recovery, _cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store)
     loop = RecoveryLoop(recovery, tick=0.01)
     loop.start()
     loop.stop()
     loop._thread.join(timeout=2.0)
     assert loop._stop.is_set()
     assert not loop._thread.is_alive()
+
+
+# --- TS-04: in-flight skip, delete-resume, orphan-folder sweep (slice 062) --------------
+
+
+def _set_mtime(path: Any, when: datetime) -> None:
+    ts = when.timestamp()
+    os.utime(path, (ts, ts))
+
+
+def test_recovery_skips_env_with_bringup_in_flight(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-01 (CT-A11): recovery + env_service share the gate (make_context). A create past grace
+    # with no pod is NOT flagged error while the test holds the env's bring-up job slot (seam 3);
+    # once the slot is released, a second pass DOES record the error — proving the skip was the
+    # in-flight guard, additional to the 300s grace (RD-2).
+    write_env(metadata_store, "env-inflight", REPO, op=EnvOp.create,
+              op_set_at=BASE - timedelta(seconds=GRACE + 60))
+    context = make_context(config, settings, metadata_store, recovery_clock=FakeClock())
+
+    with context.env_service.gate.job("env-inflight", JobKind.bringup):
+        context.recovery.recover_stuck()
+        assert metadata_store.read("env-inflight").last_error is None  # skipped (in flight)
+        assert context.store.get("env-inflight").status != EnvStatus.error
+
+    context.recovery.recover_stuck()  # no longer in flight → the guard no longer skips it
+    assert metadata_store.read("env-inflight").last_error is not None
+    assert context.store.get("env-inflight").status == EnvStatus.error
+
+
+def test_delete_resume_completes_interrupted_teardown(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-02 (CT-A10): an op=delete on disk (an interrupted teardown) plus its per-env objects
+    # present in the fake, no teardown in flight → recover_stuck resumes the teardown: the objects
+    # + LB Service are deleted, the folder removed, and environment.deleted emitted. Idempotent.
+    env_id = "env-resume"
+    write_env(metadata_store, env_id, REPO, op=EnvOp.delete,
+              op_set_at=BASE - timedelta(seconds=10))
+    core = FakeCoreV1()
+    # Seed the per-env objects a real teardown must reap.
+    core.pods_named[env_id] = {"metadata": {"name": env_id}}
+    core.services_named[env_id] = {"metadata": {"name": env_id}}
+    core.secrets[f"{env_id}-control"] = SimpleNamespace(data={})
+    core.config_maps[f"{env_id}-env"] = {"metadata": {"name": f"{env_id}-env"}}
+    core.service_accounts[f"kc-env-{env_id}"] = {"metadata": {"name": f"kc-env-{env_id}"}}
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
+    )
+    emitted: list[Any] = []
+    context.emitter.emit = lambda envelope: emitted.append(envelope)  # type: ignore[method-assign]
+    assert metadata_store.env_dir(env_id).exists()
+
+    context.recovery.recover_stuck()  # the startup-kick path resumes the teardown (InlineExecutor)
+
+    # Name-exact reap proof: each seeded object is gone from its own store, so the teardown
+    # deleted it by its real name — not merely "some object of that kind" (FakeCoreV1 records the
+    # kind in `deleted` even when the named object was absent, so a kind-set check would pass on a
+    # name mismatch).
+    assert env_id not in core.pods_named
+    assert env_id not in core.services_named  # the LB Service was released
+    assert f"{env_id}-control" not in core.secrets
+    assert f"{env_id}-env" not in core.config_maps
+    assert f"kc-env-{env_id}" not in core.service_accounts
+    assert not metadata_store.env_dir(env_id).exists()  # the folder was removed
+    assert EventType.deleted in [e.type for e in emitted]
+
+    context.recovery.recover_stuck()  # idempotent: no op=delete left on disk → nothing to resume
+
+
+def test_orphan_folder_sweep_reaps_only_aged_metadata_less_dirs(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-04-03 (CT-A13): with an injected recovery clock at T, only a metadata-less subtree older
+    # than GRACE (off the directory mtime, RD-3) is swept; a fresh metadata-less subtree, a
+    # metadata-bearing env, and the system/ folder all survive.
+    root = metadata_store.root
+    root.mkdir(parents=True, exist_ok=True)
+    # An AGED orphan (no metadata.json) → reaped.
+    old = root / "orphan-old"
+    (old / "work").mkdir(parents=True)
+    _set_mtime(old, BASE - timedelta(seconds=GRACE + 60))
+    # A FRESH orphan (no metadata.json) → survives (younger than GRACE).
+    fresh = root / "orphan-fresh"
+    fresh.mkdir()
+    _set_mtime(fresh, BASE - timedelta(seconds=GRACE - 60))
+    # A normal env WITH metadata.json → never an orphan candidate.
+    write_env(metadata_store, "env-normal", REPO, op=EnvOp.create, op_set_at=BASE)
+    # The system subdir (legitimately metadata-less) → never swept.
+    system = root / "system"
+    system.mkdir()
+    _set_mtime(system, BASE - timedelta(seconds=GRACE + 600))
+
+    context = make_context(config, settings, metadata_store, recovery_clock=FakeClock(BASE))
+    context.recovery.recover_stuck()
+
+    assert not old.exists()  # aged metadata-less subtree reaped
+    assert fresh.exists()  # fresh metadata-less subtree survives (age-gate)
+    assert metadata_store.env_dir("env-normal").exists()  # metadata-bearing env survives
+    assert system.exists()  # system/ is excluded from the sweep

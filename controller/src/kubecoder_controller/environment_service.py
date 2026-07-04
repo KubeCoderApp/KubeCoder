@@ -8,16 +8,24 @@ drives convergence to ``running`` and the event reconciler emits the terminal ev
 - **create** — validate (namespace whitelist → admission gate), write ``metadata.json``
   (op=create), schedule bring-up. Bring-up clones the repos (D045), drops in a default
   manifest if absent (D060), composes the per-env objects (PodComposer) and applies them.
-- **start** — re-check admission, rotate the control token, recompose + recreate the pod
-  (Claude ``--resume``). Reuses the same bring-up (a fresh token + a present checkout that is
-  never pulled — D045).
+- **start** — re-check admission, recompose + recreate the pod (Claude ``--resume``). Reuses the
+  same bring-up, which **reuses** the env's existing control + self-action tokens against a present
+  Secret (minting fresh only on a first create — D128) and a present checkout that is never pulled
+  (D045), so a kept (AlreadyExists no-op) pod's ``secretKeyRef``s stay valid.
 - **stop** — delete the pod; keep the folder, Service, and LB IP. The watch sees the pod go
   and derives ``stopped``.
 - **reset** — wipe only ``work/`` then re-run the same bring-up under the same env-id (stopped
   envs only, reuses ``EnvOp.start``). ``metadata.json``, the service-data subfolders, and the
   shared ZFS home survive; the wiped checkout is re-cloned (slice 030).
-- **delete** — tear down pod → Service (releases the LB IP + DNS) → Secret/ConfigMap → the
-  env's ZFS folder (``rm -rf``). The shared ZFS home is untouched (D061).
+- **delete** — tear down pod (waiting for it to be actually gone before touching the folder) →
+  Service (releases the LB IP + DNS) → Secret/ConfigMap → the env's ZFS folder, with
+  ``metadata.json`` removed **last** so an interrupted teardown stays resumable (D131). The shared
+  ZFS home is untouched (D061).
+
+The six lifecycle ops are serialized against the async bring-up/teardown pool by a per-env
+:class:`~kubecoder_controller.env_gate.EnvGate` (owned + private here, D127): stop/kill/delete
+``supersede`` an in-flight bring-up (which aborts at its next safe point), and a bring-up/teardown
+holds the env's single job slot for its whole run (at most one async job per env).
 
 A pre-pod bring-up/teardown failure is recorded on ``metadata.json`` (no pod exists to read a
 Failed phase from) so status derives ``error`` and the env is retained for inspection.
@@ -41,9 +49,10 @@ from kubecoder_contracts import (
 )
 
 from . import naming
-from .auth import make_self_action_token
+from .auth import make_self_action_token, read_control_token, read_self_action_token
 from .capacity import CapacityService
 from .config import ControllerConfig, Settings
+from .env_gate import EnvGate, JobKind, SafePoint
 from .errors import ProblemException
 from .gitclient import GitClient, github_repo_url
 from .k8s import K8sClient
@@ -98,6 +107,14 @@ class EnvironmentService:
         self._store = store
         self._events = events
         self._executor = executor
+        # The per-env lifecycle gate (D127) — in-memory, owned + private (not injected). Recovery
+        # is handed only the read-only in-flight query via :meth:`job_in_flight`.
+        self._gate = EnvGate()
+
+    @property
+    def gate(self) -> EnvGate:
+        """Read-only accessor for the lifecycle gate (the recovery wiring + the test seams)."""
+        return self._gate
 
     # --- create ------------------------------------------------------------------------
 
@@ -113,7 +130,8 @@ class EnvironmentService:
         self._meta.record_recent(repo)
         self._events.reconcile(env_id)  # best-effort environment.provisioning
         env = self._require_env(env_id)  # snapshot before the async bring-up mutates state
-        self._executor.submit(self._bring_up, env_id, repo)
+        gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
+        self._executor.submit(self._bring_up, env_id, repo, gen)
         return env
 
     # --- stop --------------------------------------------------------------------------
@@ -126,6 +144,9 @@ class EnvironmentService:
             raise self._not_found(env_id)
         if meta.op == EnvOp.delete:
             raise self._conflict(env_id, "environment is being deleted")
+        # Supersede any in-flight bring-up (it aborts at its next safe point) BEFORE the op write.
+        # stop takes only the gate's short lock — it never waits on the job slot (I4/D111).
+        self._gate.supersede(env_id)
         self._meta.set_op(env_id, EnvOp.stop)
         self._k8s.delete_pod(naming.pod_name(env_id))
         self._events.reconcile(env_id)
@@ -145,6 +166,8 @@ class EnvironmentService:
             raise self._not_found(env_id)
         if meta.op == EnvOp.delete:
             raise self._conflict(env_id, "environment is being deleted")
+        # As stop: supersede an in-flight bring-up (short lock only, never the job slot — I4/D111).
+        self._gate.supersede(env_id)
         self._meta.set_op(env_id, EnvOp.stop)
         self._k8s.force_delete_pod(naming.pod_name(env_id))
         self._events.reconcile(env_id)
@@ -153,8 +176,8 @@ class EnvironmentService:
     # --- start -------------------------------------------------------------------------
 
     def start(self, env_id: str) -> Environment:
-        """Re-check admission, then schedule a recompose + recreate (fresh control token).
-        Idempotent (``running`` → ``200``)."""
+        """Re-check admission, then schedule a recompose + recreate reusing the env's existing
+        control + self-action tokens (D128). Idempotent (``running`` → ``200``)."""
         env = self._store.get(env_id)
         if env is None:
             raise self._not_found(env_id)
@@ -167,7 +190,8 @@ class EnvironmentService:
         self._meta.set_op(env_id, EnvOp.start)
         self._events.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async recompose
-        self._executor.submit(self._bring_up, env_id, env.repo)
+        gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
+        self._executor.submit(self._bring_up, env_id, env.repo, gen)
         return starting
 
     # --- reset -------------------------------------------------------------------------
@@ -198,7 +222,8 @@ class EnvironmentService:
         self._events.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async wipe + recompose
         logger.info("env %s reset: wiping work and re-driving bring-up", env_id)
-        self._executor.submit(self._bring_up, env_id, env.repo, reset=True)
+        gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
+        self._executor.submit(self._bring_up, env_id, env.repo, gen, reset=True)
         return starting
 
     # --- delete ------------------------------------------------------------------------
@@ -208,6 +233,9 @@ class EnvironmentService:
         meta = self._meta.read(env_id)
         if meta is None:
             raise self._not_found(env_id)
+        # Supersede any in-flight bring-up (it aborts at its next safe point) BEFORE the op write;
+        # the teardown below then waits out the bring-up on the job slot (I2) before reaping.
+        self._gate.supersede(env_id)
         self._meta.set_op(env_id, EnvOp.delete)
         self._events.reconcile(env_id)
         deleting = self._require_env(env_id)  # snapshot before the async teardown removes it
@@ -218,8 +246,13 @@ class EnvironmentService:
 
     # --- async execution ---------------------------------------------------------------
 
-    def _bring_up(self, env_id: str, repo: str, reset: bool = False) -> None:
+    def _bring_up(self, env_id: str, repo: str, generation: int, reset: bool = False) -> None:
         """Clone → read/ensure manifest → compose → apply (create + start + reset share this).
+
+        Runs holding the env's job slot (``gate.job``), so a bring-up and a teardown never mutate
+        the env's objects concurrently (I2). ``generation`` is the value captured at *submit* time;
+        the bring-up re-checks it against the gate at three safe points and aborts (applying /
+        creating nothing further) if a stop/kill/delete has superseded it since (I3).
 
         When ``reset`` is True, wipe ``work/`` first (the reset path, slice 030) — done inside
         this error-protected region so a wipe failure is recorded as ``error`` like any other
@@ -227,130 +260,223 @@ class EnvironmentService:
 
         Catches everything: a failure here has no pod to read a Failed phase from, so it is
         recorded on metadata.json (→ status ``error``) and emitted as ``environment.error``."""
-        try:
-            if reset:
-                self._storage.reset_work(env_id)
-                # Wipe the worker-private state dir too (D099 / slice 044) — BEFORE any ensure_env
-                # below recreates + chowns it fresh, so a reset starts the worker's state clean.
-                self._storage.reset_state(env_id)
-            self._storage.ensure_system_home()
-            # Pre-clone: provision only work/ (the clone needs a landing dir); the manifest isn't
-            # read yet, so home/ + sidecars/ are provisioned post-manifest below.
-            self._storage.ensure_env(env_id, [], [])
+        with self._gate.job(env_id, JobKind.bringup):
+            try:
+                if reset:
+                    self._storage.reset_work(env_id)
+                    # Wipe the worker-private state dir too (D099 / slice 044) — BEFORE any
+                    # ensure_env below recreates + chowns it fresh, so a reset starts the worker's
+                    # state clean.
+                    self._storage.reset_state(env_id)
+                self._storage.ensure_system_home()
+                # Pre-clone: provision only work/ (the clone needs a landing dir); the manifest
+                # isn't read yet, so home/ + sidecars/ are provisioned post-manifest below.
+                self._storage.ensure_env(env_id, [], [])
 
-            work_root = self._storage.work_dir(env_id)
-            primary_dest = repo_checkout_dir(work_root, repo)
-            cloned = self._git.clone_if_absent(github_repo_url(repo), primary_dest)
+                work_root = self._storage.work_dir(env_id)
+                primary_dest = repo_checkout_dir(work_root, repo)
+                cloned = self._git.clone_if_absent(github_repo_url(repo), primary_dest)
 
-            manifest = ensure_manifest(
-                manifest_path(primary_dest), repo, self._config.default_manifest
-            )
-            # The default branch may carry only a redirection (`ref: <branch>`): on a *fresh*
-            # clone, switch to that branch and re-read the real manifest from it (D027). Only on
-            # a fresh clone — a re-bring-up leaves the operator's in-flight checkout alone (D045).
-            if cloned and manifest.ref:
-                self._git.checkout(primary_dest, manifest.ref)
                 manifest = ensure_manifest(
                     manifest_path(primary_dest), repo, self._config.default_manifest
                 )
-            # cwd is optional in the manifest (a redirection file omits it); default it to the
-            # repo's own directory name — where Claude launches in the common case (D041).
-            if manifest.cwd is None:
-                manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
+                # The default branch may carry only a redirection (`ref: <branch>`): on a *fresh*
+                # clone, switch to that branch and re-read the real manifest from it (D027). Only on
+                # a fresh clone — a re-bring-up leaves the operator's in-flight checkout alone
+                # (D045).
+                if cloned and manifest.ref:
+                    self._git.checkout(primary_dest, manifest.ref)
+                    manifest = ensure_manifest(
+                        manifest_path(primary_dest), repo, self._config.default_manifest
+                    )
+                # cwd is optional in the manifest (a redirection file omits it); default it to the
+                # repo's own directory name — where Claude launches in the common case (D041).
+                if manifest.cwd is None:
+                    manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
 
-            # Validate home_overlays (and resolve toolchain selectors) BEFORE provisioning so a
-            # rejected entry — or an unknown toolchain ``use`` — raises ManifestInvalid (→
-            # environment.error) without ever mkdir'ing a stray home/<bad> dir on disk (D096/D115).
-            validate_home_overlays(manifest, self._config)
-            self._storage.ensure_env(
-                env_id,
-                persistent_overlay_dirs(manifest, self._config),
-                self._service_subfolders(manifest),
-            )
+                # Validate home_overlays (and resolve toolchain selectors) BEFORE provisioning so a
+                # rejected entry — or an unknown toolchain ``use`` — raises ManifestInvalid (→
+                # environment.error) without ever mkdir'ing a stray home/<bad> dir (D096/D115).
+                validate_home_overlays(manifest, self._config)
+                self._storage.ensure_env(
+                    env_id,
+                    persistent_overlay_dirs(manifest, self._config),
+                    self._service_subfolders(manifest),
+                )
 
-            for extra in manifest.repos:
-                self._git.clone_if_absent(extra.url, work_root / extra.path, ref=extra.ref)
+                for extra in manifest.repos:
+                    self._git.clone_if_absent(extra.url, work_root / extra.path, ref=extra.ref)
 
-            # The controller (root) created /work + cloned as root; the env pod runs as the
-            # home uid and must write under /work, so hand the work tree to it (D056/D061).
-            self._storage.chown_env_work(env_id)
+                # The controller (root) created /work + cloned as root; the env pod runs as the
+                # home uid and must write under /work, so hand the work tree to it (D056/D061).
+                self._storage.chown_env_work(env_id)
 
+                # Safe point 1 (before the object-apply block): abort applying NOTHING if a
+                # stop/kill/delete superseded us during the slow clone/manifest/chown region.
+                if not self._gate.is_current(env_id, generation, SafePoint.before_apply):
+                    logger.warning("env %s bring-up superseded before apply; aborting", env_id)
+                    return
+
+                control_token, self_action_token = self._resolve_tokens(env_id)
+                # The durable display name (slice 052): always unset at create, but a persisted
+                # name is delivered on every start/reset (create/start/reset share _bring_up), so
+                # read it fresh here. The record exists by bring-up time (written before any
+                # bring-up).
+                meta = self._meta.read(env_id)
+                composed = self._composer.compose(
+                    env_id,
+                    repo,
+                    manifest,
+                    control_token,
+                    self_action_token,
+                    meta.name if meta else None,
+                )
+                self._k8s.apply_config_map(composed.config_map)
+                self._k8s.apply_secret(composed.secret)
+                # The per-env exec RBAC trio must exist before the pod (which references the SA by
+                # name); apply SA -> Role -> RoleBinding (D077).
+                self._k8s.apply_service_account(composed.service_account)
+                self._k8s.apply_role(composed.role)
+                self._k8s.apply_role_binding(composed.role_binding)
+                if composed.service is not None:  # port-less envs get no Service (PodComposer)
+                    # Reconcile the Service in place: create when absent, else update its ports to
+                    # the composed set while preserving the allocated LB IP / clusterIP (D8) — so a
+                    # /start or full-sync restart applies ports/expose deltas without a delete.
+                    self._k8s.create_service(composed.service)
+
+                # Safe point 2 (immediately before create_pod): narrows the window in which a
+                # supersede can slip between the decision and the pod actually existing.
+                if not self._gate.is_current(env_id, generation, SafePoint.before_pod):
+                    logger.warning("env %s bring-up superseded before pod; aborting", env_id)
+                    return
+                self._k8s.create_pod(composed.pod)
+                # Safe point 3 (immediately after create_pod): if superseded during the create,
+                # delete the pod we just created (the I1 compensating delete) so no pod outlives a
+                # stop/delete.
+                if not self._gate.is_current(env_id, generation, SafePoint.after_pod):
+                    logger.warning(
+                        "env %s bring-up superseded after pod; issuing compensating delete", env_id
+                    )
+                    self._k8s.delete_pod(naming.pod_name(env_id))
+                    return
+
+                # Converge the per-port HTTPS-offload front Services to exactly the env's currently-
+                # offloaded ports (slice 026, D086). UNCONDITIONAL — outside the service-not-None
+                # block above — so a port-less env (composed.service is None, front_services == [])
+                # that dropped its last offloaded port still runs straggler cleanup (desired=[]
+                # deletes all). A no-op for envs that never offloaded a port.
+                self._k8s.reconcile_front_services(env_id, composed.front_services)
+                self._events.reconcile(env_id)
+                self._clear_error_on_success(env_id)
+                logger.info("env %s composed and applied", env_id)
+            except ManifestInvalid as exc:
+                logger.warning("env %s has an invalid manifest: %s", env_id, exc)
+                self._record_error(
+                    env_id,
+                    ProblemType.validation_error,
+                    ".kubecoder/config.yaml is invalid",
+                    str(exc),
+                )
+            except Exception as exc:  # noqa: BLE001 — any bring-up failure → recorded error state
+                logger.exception("env %s bring-up failed", env_id)
+                self._record_error(
+                    env_id, ProblemType.internal, "environment bring-up failed", str(exc)
+                )
+
+    def _resolve_tokens(self, env_id: str) -> tuple[str, str]:
+        """The env's (control token, self-action token) for compose — **reused** from a present
+        Secret, minted fresh only when the Secret is absent (first create, D128/C-1). Reading them
+        back before compose means a re-drive re-applies the *same* values (idempotent), so a kept
+        (AlreadyExists no-op) pod's ``secretKeyRef``s stay valid — no 401 desync (R-002). Both
+        reads are k8s *reads* outside any gate lock."""
+        control_token = read_control_token(self._k8s, env_id)
+        if control_token is None:  # Secret absent → first create → mint
             control_token = secrets.token_urlsafe(CONTROL_TOKEN_BYTES)
-            # A second, distinct per-env credential: the surface-① self-action token, prefixed with
-            # the env-id so the guard can resolve which env's Secret to read (slice 039, D102).
+        # A second, distinct per-env credential: the surface-① self-action token, prefixed with the
+        # env-id so the guard can resolve which env's Secret to read (slice 039, D102).
+        self_action_token = read_self_action_token(self._k8s, env_id)
+        if self_action_token is None:
             self_action_token = make_self_action_token(
                 env_id, secrets.token_urlsafe(SELF_ACTION_TOKEN_BYTES)
             )
-            # The durable display name (slice 052): always unset at create, but a persisted name is
-            # delivered on every start/reset (create/start/reset share _bring_up), so read it fresh
-            # from metadata here. The record exists by bring-up time (written before any bring-up).
-            meta = self._meta.read(env_id)
-            composed = self._composer.compose(
-                env_id,
-                repo,
-                manifest,
-                control_token,
-                self_action_token,
-                meta.name if meta else None,
-            )
-            self._k8s.apply_config_map(composed.config_map)
-            self._k8s.apply_secret(composed.secret)
-            # The per-env exec RBAC trio must exist before the pod (which references the SA by
-            # name); apply SA -> Role -> RoleBinding (D077).
-            self._k8s.apply_service_account(composed.service_account)
-            self._k8s.apply_role(composed.role)
-            self._k8s.apply_role_binding(composed.role_binding)
-            if composed.service is not None:  # port-less envs get no Service (PodComposer)
-                # Reconcile the Service in place: create when absent, else update its ports to
-                # the composed set while preserving the allocated LB IP / clusterIP (D8) — so a
-                # /start or full-sync restart applies ports/expose deltas without a delete.
-                self._k8s.create_service(composed.service)
-            self._k8s.create_pod(composed.pod)
-            # Converge the per-port HTTPS-offload front Services to exactly the env's currently-
-            # offloaded ports (slice 026, D086). UNCONDITIONAL — outside the service-not-None
-            # block above — so a port-less env (composed.service is None, front_services == [])
-            # that dropped its last offloaded port still runs straggler cleanup (desired=[] deletes
-            # all). A no-op for envs that never offloaded a port.
-            self._k8s.reconcile_front_services(env_id, composed.front_services)
-            self._events.reconcile(env_id)
-            logger.info("env %s composed and applied", env_id)
-        except ManifestInvalid as exc:
-            logger.warning("env %s has an invalid manifest: %s", env_id, exc)
-            self._record_error(
-                env_id, ProblemType.validation_error, ".kubecoder/config.yaml is invalid", str(exc)
-            )
-        except Exception as exc:  # noqa: BLE001 — any bring-up failure → recorded error state
-            logger.exception("env %s bring-up failed", env_id)
-            self._record_error(
-                env_id, ProblemType.internal, "environment bring-up failed", str(exc)
-            )
+        return control_token, self_action_token
+
+    def _clear_error_on_success(self, env_id: str) -> None:
+        """On a successful bring-up, drop any recorded error so a recovery-recorded error can't
+        outlive a now-Ready pod (R-005 → status converges ``running``, not ``error``). Gated on the
+        read so the happy path (no prior error) adds no metadata write — RE-A1 byte-for-byte."""
+        meta = self._meta.read(env_id)
+        if meta is not None and meta.last_error is not None:
+            try:
+                self._meta.clear_error(env_id)
+            except KeyError:  # folder raced away — nothing to clear
+                return
+
+    def job_in_flight(self, env_id: str) -> JobKind | None:
+        """The kind of the async job (bring-up | teardown) currently running for ``env_id``, or
+        ``None``. The read-only in-flight query recovery consults (skip a stuck-bring-up env whose
+        bring-up is live; make delete-resume idempotent)."""
+        return self._gate.in_flight(env_id)
+
+    def resume_delete(self, env_id: str) -> None:
+        """Re-submit a teardown for an env found ``op=delete`` on disk (startup delete-resume,
+        R-004 — wired into ``recover_stuck``). Idempotent: a no-op when the env is gone / not
+        ``op=delete``, or when any job is already in flight for it (the job slot serialises any
+        slip-through; a rare double ``environment.deleted`` is at-least-once-tolerated, D025)."""
+        meta = self._meta.read(env_id)
+        if meta is None or meta.op != EnvOp.delete:
+            return
+        if self._gate.in_flight(env_id) is not None:
+            return  # a teardown is already running — nothing to resume
+        logger.info("env %s delete-resume: re-submitting teardown", env_id)
+        self._executor.submit(self._teardown, env_id, meta.repo, meta.name)
 
     def _teardown(self, env_id: str, repo: str, name: str | None) -> None:
         """Delete every per-env object + the ZFS folder, then emit ``environment.deleted``.
 
+        Runs holding the env's job slot (``gate.job``) for its whole run, so no bring-up can be
+        re-applying the objects underneath it (I2). Waits for the pod to actually be gone before
+        removing the folder (R-003), and ``remove_env`` removes ``metadata.json`` last, so a
+        failure before the folder is gone is a recorded error with the env still resumable. On the
+        success path the gate entry is pruned (``discard``).
+
         ``name`` is the display name captured at delete-request time and carried through here
         (the env folder — and its metadata.json — is gone by ``emit_deleted`` time; slice 052)."""
-        try:
-            self._k8s.delete_pod(naming.pod_name(env_id))
-            self._k8s.delete_service(naming.service_name(env_id))  # releases LB IP + DNS
-            # The per-port HTTPS-offload front Services have generated names, so delete them by
-            # marker — delete_front_services enumerates exactly this env's set (slice 026, CT-06).
-            self._k8s.delete_front_services(env_id)
-            self._k8s.delete_secret(naming.control_secret_name(env_id))
-            self._k8s.delete_config_map(naming.env_config_map_name(env_id))
-            # The per-env exec RBAC trio (D077): delete RoleBinding -> Role -> SA (mirror-reverse
-            # of bring-up), 404-tolerant like the existing per-env deletes.
-            self._k8s.delete_role_binding(naming.env_role_binding_name(env_id))
-            self._k8s.delete_role(naming.env_role_name(env_id))
-            self._k8s.delete_service_account(naming.env_sa_name(env_id))
-            self._storage.remove_env(env_id)  # rm -rf; the shared home is untouched (D061)
-            self._events.emit_deleted(env_id, repo, name)
-            logger.info("env %s deleted", env_id)
-        except Exception as exc:  # noqa: BLE001 — a teardown failure is recorded, not raised
-            logger.exception("env %s teardown failed", env_id)
-            self._record_error(
-                env_id, ProblemType.internal, "environment teardown failed", str(exc)
-            )
+        with self._gate.job(env_id, JobKind.teardown):
+            try:
+                self._teardown_locked(env_id, repo, name)
+                self._gate.discard(env_id)  # success only — prune the now-deleted env's gate entry
+            except Exception as exc:  # noqa: BLE001 — a teardown failure is recorded, not raised
+                logger.exception("env %s teardown failed", env_id)
+                self._record_error(
+                    env_id, ProblemType.internal, "environment teardown failed", str(exc)
+                )
+
+    def _teardown_locked(self, env_id: str, repo: str, name: str | None) -> None:
+        """The ordered teardown body, run under the job slot (see :meth:`_teardown`)."""
+        pod_name = naming.pod_name(env_id)
+        self._k8s.delete_pod(pod_name)
+        # Wait for the pod to be actually gone before removing the folder — the worker's SIGTERM
+        # handler may still be writing into state/ during the termination grace (R-003). On a
+        # timeout, raise so the folder is NOT removed and the env stays resumable (delete-resume).
+        if not self._k8s.wait_for_pod_gone(pod_name):
+            raise RuntimeError(f"pod {pod_name} still terminating; deferring teardown")
+        self._k8s.delete_service(naming.service_name(env_id))  # releases LB IP + DNS
+        # The per-port HTTPS-offload front Services have generated names, so delete them by
+        # marker — delete_front_services enumerates exactly this env's set (slice 026, CT-06).
+        self._k8s.delete_front_services(env_id)
+        self._k8s.delete_secret(naming.control_secret_name(env_id))
+        self._k8s.delete_config_map(naming.env_config_map_name(env_id))
+        # The per-env exec RBAC trio (D077): delete RoleBinding -> Role -> SA (mirror-reverse
+        # of bring-up), 404-tolerant like the existing per-env deletes.
+        self._k8s.delete_role_binding(naming.env_role_binding_name(env_id))
+        self._k8s.delete_role(naming.env_role_name(env_id))
+        self._k8s.delete_service_account(naming.env_sa_name(env_id))
+        # remove_env removes metadata.json LAST (D131), so a crash before it is gone leaves the env
+        # resumable; the shared home is untouched (D061).
+        self._storage.remove_env(env_id)
+        self._events.emit_deleted(env_id, repo, name)
+        logger.info("env %s deleted", env_id)
 
     # --- helpers -----------------------------------------------------------------------
 

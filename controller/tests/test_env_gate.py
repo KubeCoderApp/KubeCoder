@@ -1,0 +1,133 @@
+"""Unit tests for the per-env lifecycle gate (slice 062, D127; design §5.1-5.3, §7 seam 3).
+
+Direct ``EnvGate`` construction (no context). The job-slot mutual-exclusion test uses a REAL
+small ``ThreadPoolExecutor`` + ``threading.Event`` (C-2: no new fakes of controlled components).
+"""
+
+from __future__ import annotations
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+from kubecoder_controller.env_gate import EnvGate, JobKind, SafePoint
+
+ENV = "env-aaa111"
+
+
+def test_current_defaults_to_zero_and_supersede_bumps() -> None:
+    # TS-01-01: a never-seen env reads 0 (lazily creating the entry); a supersede bumps it to 1.
+    gate = EnvGate()
+    assert gate.current(ENV) == 0
+    gate.supersede(ENV)
+    assert gate.current(ENV) == 1
+    gate.supersede(ENV)
+    assert gate.current(ENV) == 2
+
+
+def test_generation_peek_does_not_create_entry() -> None:
+    # Seam 3: generation() introspects WITHOUT lazily creating (a never-seen env reads 0).
+    gate = EnvGate()
+    assert gate.generation("never-seen") == 0
+    assert gate.current(ENV) == 0  # current DOES create
+    gate.supersede(ENV)
+    assert gate.generation(ENV) == 1  # then it reflects the live generation
+
+
+def test_is_current_fires_hook_then_compares() -> None:
+    # TS-01-02: the safe-point hook fires first (with no lock held); a supersede inside it advances
+    # the generation past the captured one, so is_current returns False.
+    gate = EnvGate()
+    fired: list[tuple[SafePoint, str]] = []
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        fired.append((safe_point, env_id))
+        gate.supersede(env_id)  # takes the short lock (no reentrancy — the hook runs unlocked)
+
+    gate.on_safe_point = hook
+    gen = gate.current(ENV)  # 0
+    assert gate.is_current(ENV, gen, SafePoint.before_pod) is False  # hook bumped past gen
+    assert fired == [(SafePoint.before_pod, ENV)]
+
+
+def test_is_current_true_when_generation_unchanged() -> None:
+    gate = EnvGate()
+    seen: list[SafePoint] = []
+    gate.on_safe_point = lambda safe_point, _env: seen.append(safe_point)
+    gen = gate.current(ENV)
+    assert gate.is_current(ENV, gen, SafePoint.after_pod) is True  # no supersede → still current
+    assert seen == [SafePoint.after_pod]
+
+
+def test_job_slot_is_mutually_exclusive_and_reports_in_flight() -> None:
+    # TS-01-03: two real threads both entering job(env, bringup). Thread A holds the slot parked on
+    # an Event; thread B blocks until A exits (mutual exclusion). in_flight reports bringup while a
+    # job holds the slot and None once both release.
+    gate = EnvGate()
+    a_holds = threading.Event()
+    release_a = threading.Event()
+    b_entered = threading.Event()
+    order: list[str] = []
+
+    def job_a() -> None:
+        with gate.job(ENV, JobKind.bringup):
+            order.append("a-enter")
+            a_holds.set()
+            release_a.wait(timeout=5)
+            order.append("a-exit")
+
+    def job_b() -> None:
+        assert a_holds.wait(timeout=5)  # start only after A holds the slot
+        b_entered.set()
+        with gate.job(ENV, JobKind.bringup):
+            order.append("b-enter")
+
+    assert gate.in_flight(ENV) is None
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_a = pool.submit(job_a)
+        fut_b = pool.submit(job_b)
+        assert a_holds.wait(timeout=5)
+        assert b_entered.wait(timeout=5)
+        # B is blocked on the slot while A holds it — B has not entered its job body.
+        assert not fut_b.done()
+        assert order == ["a-enter"]
+        assert gate.in_flight(ENV) == JobKind.bringup  # A holds the slot
+
+        release_a.set()  # let A exit; B then acquires the slot and runs
+        fut_a.result(timeout=5)
+        fut_b.result(timeout=5)
+
+    assert order == ["a-enter", "a-exit", "b-enter"]  # serialized, never overlapping
+    assert gate.in_flight(ENV) is None  # both released
+
+
+def test_job_yields_current_generation() -> None:
+    gate = EnvGate()
+    gate.supersede(ENV)  # generation → 1
+    with gate.job(ENV, JobKind.teardown) as gen:
+        assert gen == 1
+        assert gate.in_flight(ENV) == JobKind.teardown
+
+
+def test_discard_prunes_the_entry() -> None:
+    # TS-01-04: discard on the success path prunes the entry (in_flight None; a fresh current()
+    # re-creates at 0).
+    gate = EnvGate()
+    gate.supersede(ENV)
+    gate.supersede(ENV)
+    assert gate.current(ENV) == 2
+    gate.discard(ENV)
+    assert gate.in_flight(ENV) is None
+    assert gate.generation(ENV) == 0  # pruned → introspection sees a fresh 0
+    assert gate.current(ENV) == 0  # re-created fresh
+
+
+def test_discard_during_job_is_benign() -> None:
+    # The job contextmanager captures the entry locally, so a discard firing mid-job (the teardown
+    # success path prunes inside its own job block) still releases the slot cleanly.
+    gate = EnvGate()
+    with gate.job(ENV, JobKind.teardown):
+        gate.discard(ENV)  # prune while the slot is held
+    # a subsequent job for the same (re-created) env-id acquires cleanly — no leaked/held slot
+    with gate.job(ENV, JobKind.bringup) as gen:
+        assert gen == 0
+    assert gate.in_flight(ENV) is None

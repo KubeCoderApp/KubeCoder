@@ -11,7 +11,8 @@ the terminal event.
 - **create** — validate repo format → namespace whitelist → [admission](admission.md); write
   `metadata.json` (`op=create`), record the recent, schedule the bring-up.
 - **start** — re-check admission (excluding the env's own slot), clear any recorded error, set
-  `op=start`, schedule the same bring-up with a fresh control token. Idempotent (`running` → 200).
+  `op=start`, schedule the same bring-up, which reuses the env's existing control + self-action tokens
+  (D128, [provisioning.md](provisioning.md)). Idempotent (`running` → 200).
 - **stop** — set `op=stop` and delete the pod; the folder, Service, and LB IP are kept. The watch sees
   the pod go and derives `stopped`. Refused while the env is being deleted.
 - **kill** — the force escape hatch: set `op=stop` and **force-delete** the pod (immediate, zero

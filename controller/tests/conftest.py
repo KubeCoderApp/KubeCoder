@@ -648,7 +648,14 @@ def make_context(
     recovery_kwargs: dict[str, Any] = {}
     if recovery_clock is not None:
         recovery_kwargs["clock"] = recovery_clock
-    recovery = RecoveryService(metadata_store, cache, reconciler, **recovery_kwargs)
+    recovery = RecoveryService(
+        metadata_store,
+        cache,
+        reconciler,
+        storage=storage,
+        env_service=env_service,
+        **recovery_kwargs,
+    )
     recovery_loop = RecoveryLoop(recovery)
 
     return ControllerContext(

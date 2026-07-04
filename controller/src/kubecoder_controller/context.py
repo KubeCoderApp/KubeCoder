@@ -170,7 +170,9 @@ def build_context(
 
     # 023 — the stuck-env recovery backstop: a startup kick (after the watch warms the cache)
     # plus a periodic daemon, both wired into the app lifespan.
-    recovery = RecoveryService(metadata_store, cache, reconciler)
+    recovery = RecoveryService(
+        metadata_store, cache, reconciler, storage=storage, env_service=env_service
+    )
     recovery_loop = RecoveryLoop(recovery)
 
     return ControllerContext(

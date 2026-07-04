@@ -43,7 +43,11 @@ linked files. Plan-writers survey this index to build the required-reading list 
 - **[lifecycle/operations.md](lifecycle/operations.md)** — create/start/stop/delete/reset: validate-sync
   → 202 → async, and record-don't-raise failures.
 - **[lifecycle/provisioning.md](lifecycle/provisioning.md)** — bring-up internals: the controller clones
-  (D045), the default manifest (D060) + `ref:` redirect (D064), compose + apply order.
+  (D045), the default manifest (D060) + `ref:` redirect (D064), compose + apply order, token-stable
+  re-drive (D128).
+- **[lifecycle/gate.md](lifecycle/gate.md)** — the per-env lifecycle gate (D127): generation + short
+  lock + single job slot, the three safe points + compensating delete, stop/kill short-lock-only, and
+  the §6.6 lock-ordering rule.
 - **[lifecycle/sync.md](lifecycle/sync.md)** — light-touch sync (D090, never pull/delete), the restart
   fingerprint, and the safe/partial/full mode gate.
 - **[lifecycle/recovery.md](lifecycle/recovery.md)** — stuck-env self-heal: detect an interrupted

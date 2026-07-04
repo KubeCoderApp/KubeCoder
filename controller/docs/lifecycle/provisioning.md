@@ -36,10 +36,26 @@ read-via-GitHub / shallow-peek approaches (D005/D032) are superseded by this clo
 
 ## Compose and apply
 
-After the clones, the controller chowns the work tree to the home uid (it ran as root), mints a fresh
-control token, composes the per-env objects ([pod-composition.md](../kubernetes/pod-composition.md)),
-and applies them in dependency order: ConfigMap → Secret → the exec RBAC trio (SA → Role → RoleBinding,
-which the pod references by name) → the Service (reconciled in place, preserving the LB IP) → the Pod →
-the HTTPS-offload front Services. All applies are idempotent so a Retry re-drives cleanly (see
-[imperative-client.md](../kubernetes/imperative-client.md)). Teardown deletes the same objects in
-reverse, releasing the LB IP, then `rm -rf`s the env folder (the shared home untouched).
+After the clones, the controller chowns the work tree to the home uid (it ran as root), resolves the
+env's control + self-action tokens, composes the per-env objects
+([pod-composition.md](../kubernetes/pod-composition.md)), and applies them in dependency order:
+ConfigMap → Secret → the exec RBAC trio (SA → Role → RoleBinding, which the pod references by name) →
+the Service (reconciled in place, preserving the LB IP) → the Pod → the HTTPS-offload front Services.
+All applies are idempotent so a Retry re-drives cleanly (see
+[imperative-client.md](../kubernetes/imperative-client.md)). The apply block runs holding the env's
+lifecycle-gate job slot and only while the bring-up's captured generation is still current — see
+[gate.md](gate.md).
+
+**Token-stable re-drive (D128).** The two per-env credentials are **reused**, not rotated: the bring-up
+reads the current control token (via the shared `read_control_token` reader) and self-action token back
+from the `{env-id}-control` Secret and reuses them, minting fresh **only** when the Secret is absent (a
+first create). A re-drive therefore re-applies the *same* values (idempotent), so a kept pod — one the
+`create_pod` AlreadyExists no-op left in place — keeps valid `secretKeyRef`s and its
+controller→worker/self-action calls never 401. See
+[secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md).
+
+Teardown runs holding the same job slot, deletes the objects in reverse (releasing the LB IP), **waits
+for the pod to actually be gone** before touching the folder, then removes the env folder with
+`metadata.json` **last** — so an interrupted teardown always leaves either `metadata.json` (the env is
+still listed `deleting` and resumed at startup) or a metadata-less remnant (the orphan sweep reaps it).
+The shared home is untouched. See [recovery.md](recovery.md).

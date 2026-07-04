@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from kubecoder_contracts import EnvStatus, EventType, ProblemType
+from kubecoder_contracts import EnvStatus, ErrorInfo, EventType, ProblemType
 from kubecoder_controller import naming
+from kubecoder_controller.auth import read_control_token, read_self_action_token
 from kubecoder_controller.capacity import CapacityService
 from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.env_gate import JobKind, SafePoint
 from kubecoder_controller.environment_service import EnvironmentService
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.events import EventReconciler
@@ -31,6 +36,13 @@ from .conftest import (
 )
 
 REPO = "pvginkel/DesignAssistant"
+
+# A manifest with one port so the object-apply block creates a main Service — the seam-2
+# orphan-reaping tests park at before_pod (objects applied) and assert the teardown reaps it.
+_PORTED_MANIFEST = {
+    "cwd": "DesignAssistant",
+    "ports": [{"name": "web", "port": 5000, "type": "http"}],
+}
 
 
 class FakeEmitter:
@@ -89,7 +101,9 @@ class WritingGit:
 
 
 class Harness:
-    def __init__(self, tmp_path: Path, git: Any, core: FakeCoreV1) -> None:
+    def __init__(
+        self, tmp_path: Path, git: Any, core: FakeCoreV1, executor: Any = None
+    ) -> None:
         config = storage_aligned_config(ControllerConfig.model_validate(SAMPLE_CONFIG), tmp_path)
         settings = Settings(
             config_path=tmp_path / "c.yaml",
@@ -102,7 +116,9 @@ class Harness:
         self.config = config
         self.core = core
         self.rbac = FakeRbacV1()
-        self.k8s = K8sClient("kubecoder-prd", core, self.rbac)
+        # sleep=no-op so the teardown pod-gone wait (and any create_pod terminating-retry) runs
+        # instantly against FakeCoreV1's linger mode — mirrors make_context + every test_k8s test.
+        self.k8s = K8sClient("kubecoder-prd", core, self.rbac, sleep=lambda _s: None)
         self.cache = LiveCache()
         self.worker_status_cache = WorkerStatusCache()
         self.meta = MetadataStore(tmp_path)
@@ -111,6 +127,9 @@ class Harness:
         )
         self.emitter = FakeEmitter()
         self.reconciler = EventReconciler(self.store, self.meta, self.emitter)
+        # InlineExecutor (synchronous) for the plain path + the seam-1 hook tests; a real
+        # ThreadPoolExecutor is threaded in for the genuinely-concurrent seam-2 tests (C-2).
+        self.executor = executor or InlineExecutor()
         self.service = EnvironmentService(
             config=config,
             settings=settings,
@@ -122,15 +141,17 @@ class Harness:
             capacity=CapacityService(config, settings, self.store, self.k8s),
             store=self.store,
             events=self.reconciler,
-            executor=InlineExecutor(),
+            executor=self.executor,
         )
 
     def types(self) -> list[EventType]:
         return [e.type for e in self.emitter.events]
 
 
-def _harness(tmp_path: Path, *, git: Any = None, core: FakeCoreV1 | None = None) -> Harness:
-    return Harness(tmp_path, git or WritingGit(), core or FakeCoreV1())
+def _harness(
+    tmp_path: Path, *, git: Any = None, core: FakeCoreV1 | None = None, executor: Any = None
+) -> Harness:
+    return Harness(tmp_path, git or WritingGit(), core or FakeCoreV1(), executor)
 
 
 # --- create validation -----------------------------------------------------------------
@@ -570,7 +591,10 @@ def test_kill_unknown_env_is_404(tmp_path: Path) -> None:
     assert exc.value.problem.status == 404
 
 
-def test_start_rotates_token_and_recreates_pod(tmp_path: Path) -> None:
+def test_start_reuses_token_against_existing_pod(tmp_path: Path) -> None:
+    # RD-1 / CT-A8 (D128): a re-drive against a present Secret REUSES the control token (no
+    # rotation), and the pod is KEPT via the AlreadyExists no-op (not recreated) — so a kept pod's
+    # secretKeyRef stays valid (R-002). This is the clean-rename of the old rotate-token test.
     h = _harness(tmp_path)
     env = h.service.create(REPO)
     first_token = h.core.secrets[f"{env.env_id}-control"].data["controlToken"]
@@ -581,8 +605,8 @@ def test_start_rotates_token_and_recreates_pod(tmp_path: Path) -> None:
     assert h.meta.read(env.env_id).op == EnvOp.start
     assert result.status == EnvStatus.starting
     second_token = h.core.secrets[f"{env.env_id}-control"].data["controlToken"]
-    assert second_token != first_token  # fresh control token on start (R13)
-    assert env.env_id in h.core.pods_named
+    assert second_token == first_token  # reused control token on re-drive (no rotation, D128)
+    assert env.env_id in h.core.pods_named  # kept via the AlreadyExists no-op
 
 
 def test_start_is_idempotent_when_running(tmp_path: Path) -> None:
@@ -1081,3 +1105,382 @@ def test_rebring_up_port_less_after_offload_off_deletes_straggler(tmp_path: Path
 
     assert front not in h.core.services_named  # straggler deleted even though env is port-less
     assert ("service", front) in h.core.deleted
+
+
+# --- lifecycle gate: seam-1 safe-point interleavings (slice 062; CT-A1/A2/A6/A12) ------
+
+
+def test_bringup_superseded_at_before_apply_applies_nothing(tmp_path: Path) -> None:
+    # TS-02-01 (CT-A6): a competing stop fired at SafePoint.before_apply supersedes the bring-up,
+    # which aborts having applied NO Kubernetes objects (op=stop).
+    h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST))
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        if safe_point == SafePoint.before_apply:
+            h.service.gate.supersede(env_id)  # a competing stop (short-lock only, never the slot)
+            h.meta.set_op(env_id, EnvOp.stop)
+
+    h.service.gate.on_safe_point = hook
+    env = h.service.create(REPO)
+    env_id = env.env_id
+
+    assert f"{env_id}-env" not in h.core.config_maps
+    assert f"{env_id}-control" not in h.core.secrets
+    assert f"kc-env-{env_id}" not in h.core.service_accounts
+    assert f"kc-env-{env_id}" not in h.rbac.roles
+    assert f"kc-env-{env_id}" not in h.rbac.role_bindings
+    assert env_id not in h.core.services_named
+    assert env_id not in h.core.pods_named
+    assert h.meta.read(env_id).op == EnvOp.stop
+
+
+def test_bringup_superseded_at_before_pod_creates_no_pod(tmp_path: Path) -> None:
+    # TS-02-02 (CT-A1): a competing stop fired at SafePoint.before_pod (objects already applied)
+    # aborts before create_pod → no pod; op=stop derives stopped, never a live pod under op=stop.
+    h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST))
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        if safe_point == SafePoint.before_pod:
+            h.service.gate.supersede(env_id)
+            h.meta.set_op(env_id, EnvOp.stop)
+
+    h.service.gate.on_safe_point = hook
+    env = h.service.create(REPO)
+    env_id = env.env_id
+
+    assert f"{env_id}-control" in h.core.secrets  # the object block DID run before the abort
+    assert env_id not in h.core.pods_named  # no pod created
+    assert h.meta.read(env_id).op == EnvOp.stop
+    assert h.store.get(env_id).status == EnvStatus.stopped  # not stuck stopping
+
+
+def test_bringup_superseded_after_pod_issues_compensating_delete(tmp_path: Path) -> None:
+    # TS-02-03 (CT-A2): a competing stop fired at SafePoint.after_pod (WITHOUT deleting the pod)
+    # makes the bring-up's post-create check issue the compensating delete of the just-created pod.
+    h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST))
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        if safe_point == SafePoint.after_pod:
+            h.service.gate.supersede(env_id)  # supersede + op only — the hook does NOT delete
+            h.meta.set_op(env_id, EnvOp.stop)
+
+    h.service.gate.on_safe_point = hook
+    env = h.service.create(REPO)
+    env_id = env.env_id
+
+    assert ("pod", env_id) in h.core.deleted  # the compensating delete fired
+    assert h.core.deleted.count(("pod", env_id)) == 1  # deleted ONLY by the bring-up
+    assert env_id not in h.core.pods_named  # the just-created pod was removed
+    assert h.meta.read(env_id).op == EnvOp.stop
+    assert h.store.get(env_id).status == EnvStatus.stopped
+
+
+def test_bringup_clears_recovery_error_on_success(tmp_path: Path) -> None:
+    # TS-02-07 (CT-A12): a recovery-recorded error landing DURING an in-flight bring-up (set at
+    # after_pod, still current — NO supersede) is dropped by the bring-up's clear-on-success, so
+    # the env converges running, not error. This cannot arise on a plain path (start() clears the
+    # error synchronously BEFORE the bring-up), so it needs the seam-1 injection.
+    h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST))
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        if safe_point == SafePoint.after_pod:  # still current — no supersede
+            h.meta.set_error(
+                env_id,
+                ErrorInfo(type="internal", title="recovery boom", detail="x",
+                          time=datetime.now(UTC)),
+            )
+
+    h.service.gate.on_safe_point = hook
+    env = h.service.create(REPO)
+    env_id = env.env_id
+
+    assert h.meta.read(env_id).last_error is None  # clear-on-success dropped the injected error
+    _running(h, env_id)  # seed a ready pod so status derives running
+    assert h.store.get(env_id).status == EnvStatus.running  # not error
+
+
+# --- lifecycle gate: seam-2 genuinely-concurrent interleavings (CT-A3/A4/A5 + double-start) -
+
+
+def test_delete_during_bringup_reaps_applied_objects(tmp_path: Path) -> None:
+    # TS-02-04 (CT-A3): a real ThreadPoolExecutor. The bring-up parks at before_pod holding the
+    # slot with the Secret/Service/RBAC/ConfigMap applied (no pod). A superseding delete submits a
+    # teardown that blocks on the slot; once the bring-up aborts and frees the slot, the teardown
+    # reaps the applied objects and removes the folder — the real R-001 orphan-reaping under I2.
+    core = FakeCoreV1()
+    executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST), core=core, executor=executor)
+        park = threading.Event()
+        reached = threading.Event()
+
+        def hook(safe_point: SafePoint, _env_id: str) -> None:
+            if safe_point == SafePoint.before_pod:
+                reached.set()
+                park.wait(timeout=5)
+
+        h.service.gate.on_safe_point = hook
+
+        env = h.service.create(REPO)  # bring-up runs async on the pool
+        env_id = env.env_id
+        assert reached.wait(timeout=5)  # parked at before_pod: objects applied, no pod
+        assert f"{env_id}-control" in core.secrets
+        assert env_id in core.services_named
+        assert env_id not in core.pods_named
+
+        h.service.delete(env_id)  # supersede + submit teardown (blocks on the slot)
+        park.set()  # release the bring-up → it aborts, frees the slot; the teardown then reaps
+        executor.shutdown(wait=True)
+
+        assert f"{env_id}-control" not in core.secrets  # the applied objects were reaped
+        assert f"{env_id}-env" not in core.config_maps
+        assert f"kc-env-{env_id}" not in core.service_accounts
+        assert env_id not in core.services_named
+        assert env_id not in core.pods_named  # never a running pod
+        assert not h.meta.env_dir(env_id).exists()  # the folder was removed
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_kill_returns_without_waiting_on_parked_bringup(tmp_path: Path) -> None:
+    # TS-02-05 (CT-A4): while a bring-up is parked holding the slot (in_flight=bringup), kill
+    # returns promptly — it takes only the short lock and never waits on the job slot/pool (I4).
+    core = FakeCoreV1()
+    executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST), core=core, executor=executor)
+        park = threading.Event()
+        reached = threading.Event()
+
+        def hook(safe_point: SafePoint, _env_id: str) -> None:
+            if safe_point == SafePoint.before_pod:
+                reached.set()
+                park.wait(timeout=5)
+
+        h.service.gate.on_safe_point = hook
+
+        env = h.service.create(REPO)
+        env_id = env.env_id
+        assert reached.wait(timeout=5)  # bring-up parked, holding the slot
+        assert h.service.job_in_flight(env_id) == JobKind.bringup
+
+        result = h.service.kill(env_id)  # must NOT block on the pool
+
+        # kill returned WHILE the bring-up is still parked (in_flight still bringup) → never waited
+        assert h.service.job_in_flight(env_id) == JobKind.bringup
+        assert h.meta.read(env_id).op == EnvOp.stop  # kill recorded op=stop
+        assert result.status in (EnvStatus.stopping, EnvStatus.stopped)
+
+        park.set()  # let the (now-superseded) bring-up abort cleanly
+        executor.shutdown(wait=True)
+        assert env_id not in core.pods_named  # superseded → no pod left behind
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_delete_teardown_waits_out_the_bringup_slot(tmp_path: Path) -> None:
+    # TS-02-06 (CT-A5, the CT-A3 join): while the bring-up is parked at before_pod holding the
+    # slot, the superseding delete's teardown is BLOCKED on the slot — it has not begun reaping
+    # (at most one job at a time). Once the bring-up frees the slot, the teardown reaps.
+    core = FakeCoreV1()
+    executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST), core=core, executor=executor)
+        park = threading.Event()
+        reached = threading.Event()
+        teardown_started = threading.Event()
+
+        def hook(safe_point: SafePoint, _env_id: str) -> None:
+            if safe_point == SafePoint.before_pod:
+                reached.set()
+                park.wait(timeout=5)
+
+        h.service.gate.on_safe_point = hook
+
+        original_delete_secret = h.k8s.delete_secret
+
+        def delete_secret_spy(name: str) -> None:  # a teardown-only op → marks reaping start
+            teardown_started.set()
+            original_delete_secret(name)
+
+        h.k8s.delete_secret = delete_secret_spy  # type: ignore[method-assign]
+
+        env = h.service.create(REPO)
+        env_id = env.env_id
+        assert reached.wait(timeout=5)  # bring-up parked holding the slot
+
+        h.service.delete(env_id)  # supersede + submit teardown (must block on the slot)
+        # the teardown has NOT begun reaping while the bring-up holds the slot
+        assert not teardown_started.wait(timeout=0.3)
+        assert f"{env_id}-control" in core.secrets  # objects still present (not yet reaped)
+
+        park.set()  # release the bring-up → it frees the slot; the teardown then acquires + reaps
+        executor.shutdown(wait=True)
+
+        assert teardown_started.is_set()  # the teardown eventually ran
+        assert f"{env_id}-control" not in core.secrets
+        assert env_id not in core.services_named
+        assert not h.meta.env_dir(env_id).exists()
+    finally:
+        executor.shutdown(wait=True)
+
+
+def test_double_start_serializes_on_job_slot_with_token_reuse(tmp_path: Path) -> None:
+    # TS-02-08 (design §7 / C-2): two concurrent /start bring-ups on a real pool serialize on the
+    # single job slot (never overlap in the apply region), and with token reuse the control Secret
+    # still holds ONE consistent controlToken; neither bring-up lands the env in error.
+    core = FakeCoreV1()
+    executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        h = _harness(tmp_path, git=WritingGit(_PORTED_MANIFEST), core=core, executor=executor)
+        # Establish the env + its control Secret synchronously (InlineExecutor) so the re-drive has
+        # a present Secret to reuse; then switch to the real pool for the two concurrent starts.
+        h.service._executor = InlineExecutor()
+        env = h.service.create(REPO)
+        env_id = env.env_id
+        first_token = core.secrets[f"{env_id}-control"].data["controlToken"]
+        h.meta.set_op(env_id, EnvOp.stop)  # so start() proceeds
+        h.service._executor = executor  # real pool for the two concurrent /start bring-ups
+
+        in_region = 0
+        max_in_region = 0
+        region_lock = threading.Lock()
+        first_parked = threading.Event()
+        release = threading.Event()
+
+        def hook(safe_point: SafePoint, _env_id: str) -> None:
+            nonlocal in_region, max_in_region
+            if safe_point == SafePoint.before_apply:
+                with region_lock:
+                    in_region += 1
+                    max_in_region = max(max_in_region, in_region)
+                if not first_parked.is_set():
+                    first_parked.set()
+                    release.wait(timeout=5)  # park the FIRST so the second must wait on the slot
+                with region_lock:
+                    in_region -= 1
+
+        h.service.gate.on_safe_point = hook
+
+        h.service.start(env_id)  # submits bring-up #1
+        h.service.start(env_id)  # submits bring-up #2
+        assert first_parked.wait(timeout=5)  # #1 entered the apply region and parked
+        # #2 is blocked on the slot: it cannot have entered the apply region.
+        assert not release.wait(timeout=0.3)
+        with region_lock:
+            assert in_region == 1  # only ONE bring-up in the apply region at a time
+
+        release.set()
+        executor.shutdown(wait=True)
+
+        assert max_in_region == 1  # the two bring-ups never overlapped (serialized on the slot)
+        # token reuse kept the Secret consistent — one controlToken, unchanged from the first mint
+        assert core.secrets[f"{env_id}-control"].data["controlToken"] == first_token
+        refreshed = h.store.get(env_id)
+        assert refreshed.status != EnvStatus.error
+        assert refreshed.last_error is None
+    finally:
+        executor.shutdown(wait=True)
+
+
+# --- token-stable re-drive: the reader path (slice 062; CT-A7) --------------------------
+
+
+def test_redrive_readers_return_the_pods_original_tokens(tmp_path: Path) -> None:
+    # TS-03-02 (CT-A7, C-1): after a re-drive against an already-exists pod (create_pod a no-op),
+    # the SHARED readers return the exact tokens the pod was started with — pinned to the read
+    # path, so the consuming-service auth path stays valid (no 401 desync).
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    control_before = read_control_token(h.k8s, env_id)
+    self_action_before = read_self_action_token(h.k8s, env_id)
+    assert control_before is not None and self_action_before is not None
+
+    # a live (already-exists) pod: create_pod is a no-op on re-drive, so the pod keeps its original
+    # secretKeyRef values (they resolve once at container start).
+    h.core.pods_named[env_id] = {"metadata": {"name": env_id}, "marker": "original"}
+    h.meta.set_op(env_id, EnvOp.stop)
+
+    h.service.start(env_id)  # re-drive
+
+    assert h.core.pods_named[env_id]["marker"] == "original"  # pod kept (AlreadyExists no-op)
+    assert read_control_token(h.k8s, env_id) == control_before  # reader returns the original token
+    assert read_self_action_token(h.k8s, env_id) == self_action_before
+
+
+def test_first_create_mints_then_redrive_reuses(tmp_path: Path) -> None:
+    # TS-03-01 (CT-A8): first create mints (Secret absent), a re-drive reuses (Secret present) —
+    # both tokens stable across the re-drive.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    minted_control = read_control_token(h.k8s, env_id)
+    minted_self_action = read_self_action_token(h.k8s, env_id)
+    assert minted_control is not None and minted_self_action is not None
+    h.meta.set_op(env_id, EnvOp.stop)
+
+    h.service.start(env_id)  # re-drive
+
+    assert read_control_token(h.k8s, env_id) == minted_control  # reused, not rotated
+    assert read_self_action_token(h.k8s, env_id) == minted_self_action
+
+
+# --- teardown durability: pod-gone wait + metadata-last (slice 062; CT-A9) --------------
+
+
+def test_teardown_waits_for_pod_gone_before_removing_folder(tmp_path: Path) -> None:
+    # TS-05-01 (CT-A9): with a pod that lingers Terminating (linger_delete_polls>0), the teardown
+    # does NOT remove the env folder until wait_for_pod_gone confirms the pod is gone — asserted
+    # layout-agnostically via meta.env_dir + a timeline of the two operations.
+    core = FakeCoreV1(linger_delete_polls=2)
+    h = _harness(tmp_path, core=core)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    env_dir = h.meta.env_dir(env_id)
+    assert env_dir.is_dir()
+
+    timeline: list[str] = []
+    original_wait = h.k8s.wait_for_pod_gone
+
+    def wait_spy(name: str) -> bool:
+        result = original_wait(name)
+        timeline.append(f"pod-gone={result}")
+        return result
+
+    h.k8s.wait_for_pod_gone = wait_spy  # type: ignore[method-assign]
+
+    original_remove = h.service._storage.remove_env
+
+    def remove_spy(eid: str) -> None:
+        # at removal time the pod must already be gone AND the folder must still exist
+        exists = h.meta.env_dir(eid).exists()
+        timeline.append(f"remove(exists={exists},pod={eid in core.pods_named})")
+        original_remove(eid)
+
+    h.service._storage.remove_env = remove_spy  # type: ignore[method-assign]
+
+    h.service.delete(env_id)
+
+    assert timeline == ["pod-gone=True", "remove(exists=True,pod=False)"]
+    assert not env_dir.exists()  # removed only after the pod cleared
+
+
+def test_teardown_pod_wont_terminate_records_error_keeps_folder(tmp_path: Path) -> None:
+    # TS-05-01 sibling: a pod that never terminates makes wait_for_pod_gone return False → teardown
+    # records an error and keeps the folder (metadata.json present → resumable next pass).
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    env_dir = h.meta.env_dir(env_id)
+
+    h.k8s.wait_for_pod_gone = lambda _name: False  # type: ignore[method-assign]
+
+    h.service.delete(env_id)
+
+    refreshed = h.store.get(env_id)
+    assert refreshed is not None
+    assert refreshed.last_error is not None  # recorded, not swallowed
+    assert refreshed.last_error.type == "internal"
+    assert env_dir.exists()  # folder kept → resumable
+    assert h.meta.read(env_id) is not None

@@ -310,22 +310,26 @@ class K8sClient:
                 return
             if not _is_being_deleted_conflict(exc):
                 raise
-            self._wait_for_pod_gone(name, deadline_exc=exc)
+            if not self.wait_for_pod_gone(name):
+                raise exc  # still terminating at the cap → propagate → _bring_up → error
         self.core_v1.create_namespaced_pod(self.namespace, body=body, **self._timeout())
 
-    def _wait_for_pod_gone(self, name: str, *, deadline_exc: Exception) -> None:
+    def wait_for_pod_gone(self, name: str) -> bool:
         """Poll ``get_pod`` until the same-named (Terminating) pod is gone, capped at
-        ``POD_DELETE_WAIT_SECONDS``. Re-raises the triggering 409 if the cap is hit."""
+        ``POD_DELETE_WAIT_SECONDS``. Returns ``True`` once it is gone within the cap, ``False`` if
+        the cap is hit while it is still present. Used both by :meth:`create_pod` (recreate-after-
+        terminate) and by teardown (wait-before-remove-folder — R-003)."""
         start = self._clock()
         while self.get_pod(name) is not None:
             if self._clock() - start >= POD_DELETE_WAIT_SECONDS:
                 logger.error(
-                    "pod %s still terminating after %.0fs; giving up on recreate",
+                    "pod %s still terminating after %.0fs; giving up on the wait",
                     name,
                     POD_DELETE_WAIT_SECONDS,
                 )
-                raise deadline_exc
+                return False
             self._sleep(POD_DELETE_POLL_SECONDS)
+        return True
 
     def delete_front_services(self, env_id: str) -> None:
         """Delete all of the env's HTTPS-offload front Services by marker (slice 026, CT-06):

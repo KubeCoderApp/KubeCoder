@@ -322,6 +322,59 @@ def test_is_env_id_shaped_rejects_invalid_prefixes(bad: str) -> None:
     assert not is_env_id_shaped(bad)
 
 
+# --- slice 062: the shared control-token reader (CT-A14 existence + fail-closed shape) ---
+
+
+def _seed_control_secret(core: FakeCoreV1, env_id: str, token: str) -> None:
+    """Seed the env's ``{env_id}-control`` Secret with a base64-encoded ``controlToken`` — the
+    round-trip shape FakeCoreV1 stores (stringData → base64 data)."""
+    from types import SimpleNamespace
+
+    existing = getattr(core.secrets.get(f"{env_id}-control"), "data", None) or {}
+    data = dict(existing)
+    data["controlToken"] = base64.b64encode(token.encode()).decode()
+    core.secrets[f"{env_id}-control"] = SimpleNamespace(data=data)
+
+
+def _k8s(core: FakeCoreV1) -> Any:
+    from kubecoder_controller.k8s import K8sClient
+
+    from .conftest import FakeRbacV1
+
+    return K8sClient("kubecoder-prd", core, FakeRbacV1())
+
+
+def test_read_control_token_present_returns_decoded() -> None:
+    # TS-03-03: a present control Secret → the decoded controlToken (base64 round-trip).
+    from kubecoder_controller.auth import read_control_token
+
+    core = FakeCoreV1()
+    _seed_control_secret(core, ENV_ID, "the-control-token")
+    assert read_control_token(_k8s(core), ENV_ID) == "the-control-token"
+
+
+def test_read_control_token_absent_returns_none() -> None:
+    # TS-03-03: no Secret (and a Secret missing the key) → None.
+    from types import SimpleNamespace
+
+    from kubecoder_controller.auth import read_control_token
+
+    core = FakeCoreV1()
+    assert read_control_token(_k8s(core), ENV_ID) is None
+    core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(data={"selfActionToken": "x"})
+    assert read_control_token(_k8s(core), ENV_ID) is None  # key absent → None
+
+
+def test_read_control_token_read_failure_fails_closed() -> None:
+    # TS-03-03: a Secret read that raises a NON-404 fails closed to None (never a surfaced 500) —
+    # mirrors read_self_action_token.
+    from kubecoder_controller.auth import read_control_token
+
+    core = _RaisingSecretCoreV1()
+    assert read_control_token(_k8s(core), ENV_ID) is None
+    assert core.secret_reads == [f"{ENV_ID}-control"]  # the read WAS attempted, then failed closed
+
+
 # --- CT-10: rename joins the self-action whitelist (own-env allowed, cross-env refused) --
 
 

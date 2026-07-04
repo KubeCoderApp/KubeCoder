@@ -22,12 +22,18 @@ import logging
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from kubecoder_contracts import ErrorInfo, ProblemType
 
+from .env_gate import JobKind
 from .events import EventReconciler
 from .live import LiveCache
 from .metadata import EnvMetadata, EnvOp, MetadataStore
+from .storage import StorageManager
+
+if TYPE_CHECKING:
+    from .environment_service import EnvironmentService
 
 logger = logging.getLogger(__name__)
 
@@ -54,12 +60,19 @@ class RecoveryService:
         metadata_store: MetadataStore,
         cache: LiveCache,
         events: EventReconciler,
+        storage: StorageManager,
+        env_service: EnvironmentService,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._meta = metadata_store
         self._cache = cache
         self._events = events
+        # The storage manager drives the orphan-folder sweep's removal (slice 062, D131).
+        self._storage = storage
+        # The environment service exposes the gate's read-only in-flight query (skip a live
+        # bring-up) + the delete-resume action (re-submit an interrupted teardown).
+        self._env_service = env_service
         # Wall-clock seam (injected for tests): the grace compare measures ``clock() -
         # op_set_at``, both wall-clock datetimes, so a persisted anchor and the clock share one
         # timebase (D1). NOT monotonic — that is the watch's staleness seam, a different shape.
@@ -77,11 +90,20 @@ class RecoveryService:
                 self._recover_one(env_id, now)
             except Exception:  # noqa: BLE001 — one env's failure must not abort the pass
                 logger.exception("recovery pass failed for env %s", env_id)
+        self._sweep_orphans(now)
 
     def _recover_one(self, env_id: str, now: datetime) -> None:
         meta = self._meta.read(env_id)
         if meta is None:
             return  # raced a delete
+        if meta.op == EnvOp.delete:
+            # An ``op=delete`` on disk is an interrupted teardown (a process death mid-delete — and
+            # every deploy restarts the controller): resume it so the objects + LB IP are freed and
+            # the folder removed, without operator action (R-004). Idempotent + not grace-gated (an
+            # on-disk delete is already interrupted, not in-flight); the in-flight skip lives in
+            # ``resume_delete``.
+            self._env_service.resume_delete(env_id)
+            return
         if not self._is_stuck(meta, now):
             return
         elapsed = (now - meta.op_set_at).total_seconds()
@@ -109,14 +131,38 @@ class RecoveryService:
         self._events.reconcile(env_id)
 
     def _is_stuck(self, meta: EnvMetadata, now: datetime) -> bool:
-        """A bring-up is stuck iff op is create/start, no recorded error, no live pod, and the
-        grace window (measured from ``op_set_at``) has elapsed."""
+        """A bring-up is stuck iff op is create/start, no recorded error, no live pod, the grace
+        window (measured from ``op_set_at``) has elapsed, AND no bring-up is actually in flight for
+        it. The in-flight guard (RD-2) is *additional* to the 300s grace: a legitimately slow
+        (>300s pre-pod) bring-up still holds the job slot, so the gate reports it in-flight and it
+        is never flagged ``error`` at the source (R-005)."""
         return (
             meta.op in _BRINGUP_OPS
             and meta.last_error is None
             and self._cache.get_pod(meta.env_id) is None
             and (now - meta.op_set_at).total_seconds() >= GRACE
+            and self._env_service.job_in_flight(meta.env_id) != JobKind.bringup
         )
+
+    def _sweep_orphans(self, now: datetime) -> None:
+        """Reap an env subtree carrying **no** ``metadata.json`` once it is older than ``GRACE``
+        (the backstop for a teardown interrupted after ``metadata.json`` was removed, R-003/D131).
+
+        Age is measured off the subtree **directory mtime** — no new tunable (RD-3) — so a
+        just-starting create (whose ``metadata.json`` is written before the folder, sub-millisecond
+        window) is never reaped, and the system subdir is excluded by ``orphan_env_dirs``. One
+        folder's failure never aborts the sweep; ``remove_env`` raises (not silent) so a partial
+        reap is logged."""
+        for path in self._meta.orphan_env_dirs():
+            try:
+                age = now.timestamp() - path.stat().st_mtime
+                if age >= GRACE:
+                    self._storage.remove_env(path.name)
+                    logger.warning(
+                        "swept orphan env folder %s (%.0fs old, no metadata.json)", path.name, age
+                    )
+            except Exception:  # noqa: BLE001 — one folder's failure never aborts the sweep
+                logger.exception("orphan sweep failed for %s", path)
 
 
 class RecoveryLoop:
