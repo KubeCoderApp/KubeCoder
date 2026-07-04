@@ -61,10 +61,13 @@ over.
   `InlineExecutor` that makes async bring-up/teardown deterministic.
 - **Policy note** (root
   [`docs/conventions/real-implementation-testing.md`](../docs/conventions/real-implementation-testing.md)):
-  fake only what we don't control. `FakeCoreV1` fakes controlled infrastructure (our cluster) — an
-  accepted legacy exception until the operator decides the real-k8s testing approach (arch-design
-  pending, tracked on the Triage board). Maintaining it for new reconcile surface is fine while the
-  exception stands; introducing NEW fakes of other controlled components is not.
+  fake only what we don't control. For k8s the **accepted approach (operator, 2026-07-04)** is:
+  `FakeCoreV1` backs the unit suite, and behavior against the **real cluster is verified live** —
+  the cluster is available to you via the sandbox kubeconfigs and live tests are expected, not
+  optional, for changes whose k8s behavior a fake can't prove (scheduling, deletion timing,
+  admission). This compromise is settled — don't stall or re-litigate it per slice (a structured
+  real-k8s suite tier is parked as Triage #148). Maintaining `FakeCoreV1` for new reconcile surface
+  is fine; introducing NEW fakes of other controlled components is not.
 
 ## Code quality
 

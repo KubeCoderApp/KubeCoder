@@ -70,9 +70,12 @@ suite does **today**. Divergences are tracked as Triage cards and close through 
   servers, scratch repos). CI's `golang:1.24-bookworm` stage must install tmux as part of the same
   migration. Until that slice lands, the external-surface probe rule (dev-agent definitions) is the
   interim floor: probe the real binary ad hoc, shape fixtures from captured output.
-- **controller** — `FakeCoreV1` stands in for the k8s API. Kubernetes is controlled infrastructure;
-  the testing approach (real dev-namespace, kind, envtest, or a justified exception) is an
-  architecture decision the operator must make (`/arch-design`), not a per-slice call.
+- **controller** — the **accepted approach (operator ruling, 2026-07-04)**: `FakeCoreV1` backs the
+  unit suite, and the **real cluster is available to agents and used for live tests** (the
+  kubeconfigs in the sandbox; disruptive actions are fine pre-production — see root `CLAUDE.md`).
+  This compromise is settled policy for now — do not stall controller work on it, and do not
+  re-litigate it per slice. A structured real-k8s suite tier (envtest/kind/vcluster/…) is parked
+  exploration the operator may pick up later (Triage #148); it is explicitly **non-blocking**.
 - **bot** — closest to policy: the real PTB pipeline runs with only the network transport recorded
   (Telegram is external — correct). Its `FakeController` fakes a component we control; migrating to
   the real controller app in-process is the remaining gap.
