@@ -132,6 +132,15 @@ The chart delivers a ConfigMap named by `buildScript`; the composer adds it as a
 `build-script-<use>` with `defaultMode: 0o755` (executable — the samba `SAMBA_CONFIG_MODE`
 precedent), subPath-mounted read-only at `/usr/local/bin/build.sh` (ConfigMap key `build.sh`).
 
+`build.sh` itself survives kaniko's `--cleanup` because it is a subPath **mount** (like the busybox
+share), but its **shebang interpreter must also live on a `--cleanup`-surviving mount** — the chart's
+`build.sh` uses `#!/busybox/sh`, not `#!/bin/sh`. `/bin/sh` sits on the ephemeral root filesystem that
+`--cleanup` deletes, so a `#!/bin/sh` shebang makes the *second* `cexec kaniko build.sh` in a pod fail
+with the interpreter missing (the kernel reports the script itself as "not found", exit 127); `#!/busybox/sh`
+resolves against the durable busybox share and keeps repeated builds working. This is the same
+"anchor everything a repeat build touches on a durable mount" rule as the `workingDir` and busybox-share
+choices above (chart-side; `charts/kubecoder/files/kaniko/build.sh`).
+
 ### Init ordering + reserved names
 
 Each isolated build tool's `<use>-busybox-share` init is placed **immediately before that tool's
