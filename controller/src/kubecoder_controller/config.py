@@ -141,6 +141,16 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     parity knobs an inline tool has: an ``argv`` exec-prefix the worker's ``cexec`` prepends to a
     remote command, and a ``/dev/shm`` ``emptyDir`` sizeLimit. Both default absent (``None``);
     ``ConfigModel`` auto-aliases them to ``activationWrapper`` / ``shmSize``.
+
+    ``shell`` + ``skip_parity_checks`` are operator-curated **run properties** (D144), delivered to
+    the worker's ``cexec`` on the off-wire tool-activation channel (podcomposer
+    ``_tool_activation_map``): the login shell ``cexec`` runs the remote command under (a
+    near-scratch build image may ship only ``sh``), and whether ``cexec`` suppresses its advisory
+    passwd/HOME parity warnings (busybox has no ``getent``). ``build_script`` +
+    ``busybox_share_image`` are the two **isolated-build-tool** fields (D144): present together they
+    flip the toolchain from the D117 parity shape to the ``/work``-only kaniko shape (a root build
+    tool with a chart-delivered ``build.sh`` + a busybox share); see the isolated composition in
+    ``podcomposer`` / ``docs/kubernetes/build-toolchains.md``.
     """
 
     container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit + command validated
@@ -154,6 +164,22 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     # sidecar's ``/dev/shm`` (Chromium/Playwright outgrow the 64 MB default). Absent (None) is the
     # default (no oversized mount). Mirrors ``ManifestTool.shm_size``.
     shm_size: str | None = None
+    # The login shell ``cexec`` runs this toolchain's remote command under (D144), delivered onward
+    # on the off-wire tool-activation channel. Default ``"bash"``; the literal is kept in LOCKSTEP
+    # with ``podcomposer.DEFAULT_TOOL_SHELL`` (the inline-tool fold default) — same duplication
+    # posture as ``_SHM_QUANTITY``. A blank/whitespace-only value refuses startup (see below).
+    shell: str = "bash"
+    # When true, ``cexec`` omits its advisory passwd/HOME parity warnings for this toolchain (D144)
+    # — a near-scratch build image (busybox) has no ``getent``/passwd entry, so the warning is a
+    # false alarm. Default off; delivered onward on the tool-activation channel.
+    skip_parity_checks: bool = False
+    # The isolated-build-tool pair (D144): a chart ConfigMap name whose ``build.sh`` key is mounted
+    # read-only + executable at ``/usr/local/bin/build.sh``, and the image whose busybox is copied
+    # into the shared ``/busybox`` volume. Present TOGETHER they mark the toolchain isolated (the
+    # ``/work``-only kaniko shape replaces the D117 parity shape); declaring exactly one refuses
+    # startup (see below). Both absent (the default) leaves the parity path untouched (RE-01).
+    build_script: str | None = None
+    busybox_share_image: str | None = None
 
     @model_validator(mode="after")
     def _validate_toolchain(self) -> ToolchainConfig:
@@ -200,6 +226,23 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
                         f"toolchain container.env entry {item!r} must be a mapping carrying a "
                         "non-empty string 'name'"
                     )
+        # A blank/whitespace-only ``shell`` is a config error (not a synonym for the "bash"
+        # default): ``cexec`` would run the remote command under an empty login shell. Fail loud at
+        # startup, like the shmSize/activationWrapper guards.
+        if not self.shell.strip():
+            raise ValueError(
+                "toolchain shell must be a non-empty login-shell name (e.g. 'bash' or 'sh')"
+            )
+        # The isolated-build-tool pair (D144) is all-or-nothing: declaring exactly one of
+        # ``buildScript`` / ``busyboxShareImage`` without the other is an incompletely-declared
+        # isolated tool. Both present flips the toolchain to the /work-only kaniko shape; both
+        # absent is a normal parity toolchain. Reject the half-declared case at startup.
+        if (self.build_script is None) != (self.busybox_share_image is None):
+            raise ValueError(
+                "toolchain isolated-build-tool fields buildScript and busyboxShareImage must be "
+                "declared together (both present flips the toolchain to the /work-only build "
+                "shape; declaring one without the other is an incompletely-declared isolated tool)"
+            )
         return self
 
 

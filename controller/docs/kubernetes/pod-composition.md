@@ -17,15 +17,20 @@ packages, the setup commands, the effective kube-write grants, and the control p
 (`repo_dir_name`), so it can never drift from the on-disk checkout. This is the declarative half of
 the controller→worker contract; the HTTP control API is the other half.
 
-The same ConfigMap carries a **second data key** `tool-activation.json` (D117) — a sibling raw-JSON
-file, deliberately **not** a `WorkerEnvConfig` field, so it stays off the Go-codegen closure and the
-CI contracts drift gate. It is the per-tool activation-wrapper map the worker's `cexec` reads: a flat
-`{<container-name>: [<argv0>, …]}` object with one entry per inline tool / selected toolchain that
-**declares** an `activationWrapper`, keyed by the exact k8s container name (`cexec` targets an inline
-tool by `.name`, a toolchain by its selector `.use`). A no-wrapper tool contributes **no** entry; the
-key is **always present** and is `{}` when nothing declares a wrapper. It is mounted (with `env.json`)
-at `/etc/kubecoder`, and the dev container carries `KUBECODER_TOOL_ACTIVATION_JSON=/etc/kubecoder/
-tool-activation.json` (a plain value var paralleling `KUBECODER_ENV_JSON`) pointing at it.
+The same ConfigMap carries a **second data key** `tool-activation.json` (D117/D144) — a sibling
+raw-JSON file, deliberately **not** a `WorkerEnvConfig` field, so it stays off the Go-codegen closure
+and the CI contracts drift gate. It is the per-tool activation map the worker's `cexec` reads, keyed
+by the exact k8s container name (`cexec` targets an inline tool by `.name`, a toolchain by its
+selector `.use`). Its per-tool value is an **object** `{shell, skipParityChecks, activationWrapper?}`
+written for **every** inline tool / selected toolchain (not just wrapper-declaring ones): `shell` +
+`skipParityChecks` are **always** present (the run properties, defaulting to `bash` / `false`), and
+`activationWrapper` appears **only** when the tool declares a wrapper (omitted entirely otherwise —
+never `null`, never `[]`). The key is **always present** and is `{}` **only** when the manifest
+declares no tools. It is mounted (with `env.json`) at `/etc/kubecoder`, and the dev container carries
+`KUBECODER_TOOL_ACTIVATION_JSON=/etc/kubecoder/tool-activation.json` (a plain value var paralleling
+`KUBECODER_ENV_JSON`) pointing at it. The `shell`/`skipParityChecks` run properties and the isolated
+`/work`-only build-tool shape that reuses this channel are in
+[build-toolchains.md](build-toolchains.md) (D144).
 
 ## The Pod
 
@@ -221,3 +226,8 @@ churns a spurious `tools` delta on the next sync ([sync.md](../lifecycle/sync.md
 `tool.env` still fingerprints. The new fixed volume names (`shared-tmp`, `run-user`) and the
 `shm-<container>` names are disjoint from every other pod volume (`home-*`, `svc-*`, the base names) by
 construction, so no admission guard is needed.
+
+A catalog toolchain that declares both `buildScript` and `busyboxShareImage` is an **isolated build
+tool** (D144): it composes a root `/work`-only kaniko shape **instead of** this parity stack — none
+of the home stack, `HOME`, shared `/tmp`//run/user, kubeconfig, catalog secret, or `/dev/shm`. See
+[build-toolchains.md](build-toolchains.md).

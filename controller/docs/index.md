@@ -63,6 +63,9 @@ linked files. Plan-writers survey this index to build the required-reading list 
 - **[kubernetes/pod-composition.md](kubernetes/pod-composition.md)** — composing the per-env objects:
   the shared home + overlays + ImageVolume, placement, the dev container, and service/tool sidecars
   (D029/D030/D078).
+- **[kubernetes/build-toolchains.md](kubernetes/build-toolchains.md)** — the `shell`/`skipParityChecks`
+  run properties, the per-tool tool-activation object, and the isolated `/work`-only build-tool
+  (kaniko) shape that replaces D117 parity (D144).
 - **[kubernetes/secrets-and-kubeconfig.md](kubernetes/secrets-and-kubeconfig.md)** — ESO-projected
   secrets by reference (D031) and the kubeconfig file projections + write grants (D085).
 - **[kubernetes/exec-rbac.md](kubernetes/exec-rbac.md)** — the per-env exec SA/Role/RoleBinding scoped

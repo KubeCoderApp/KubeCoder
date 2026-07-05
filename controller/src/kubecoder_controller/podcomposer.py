@@ -129,14 +129,24 @@ ETC_CLAUDE_CODE_MOUNT_PATH = "/etc/claude-code"
 SHARED_TMP_VOLUME = "shared-tmp"
 RUN_USER_VOLUME = "run-user"
 
-# The env-config ConfigMap's SECOND data key (D117): the per-tool activation-wrapper map the
-# worker's ``cexec`` reads (a flat ``{container-name: argv}`` object; ``{}`` when none). It is a
-# sibling raw-JSON file, NOT a ``WorkerEnvConfig`` field, so it stays off the Go-codegen closure +
-# the CI contracts drift gate. Mounted at ``TOOL_ACTIVATION_MOUNT_PATH`` (the same ``env-config``
-# volume already at ``/etc/kubecoder``) and pointed at by the dev-container
-# ``KUBECODER_TOOL_ACTIVATION_JSON`` env var, paralleling ``KUBECODER_ENV_JSON``.
+# The env-config ConfigMap's SECOND data key (D117/D144): the per-tool activation map the worker's
+# ``cexec`` reads. Its per-tool value is an OBJECT ``{"shell":…, "skipParityChecks":…,
+# "activationWrapper":[…]?}`` — ``shell``/``skipParityChecks`` ALWAYS present (the run properties),
+# ``activationWrapper`` present only when the tool declares a wrapper — written for EVERY tool
+# (``{}`` only when the manifest declares no tools). It is a sibling raw-JSON file, NOT a
+# ``WorkerEnvConfig`` field, so it stays off the Go-codegen closure + the CI contracts drift gate.
+# Mounted at ``TOOL_ACTIVATION_MOUNT_PATH`` (the same ``env-config`` volume already at
+# ``/etc/kubecoder``) and pointed at by the dev-container ``KUBECODER_TOOL_ACTIVATION_JSON`` env
+# var, paralleling ``KUBECODER_ENV_JSON``.
 TOOL_ACTIVATION_CONFIG_KEY = "tool-activation.json"
 TOOL_ACTIVATION_MOUNT_PATH = f"/etc/kubecoder/{TOOL_ACTIVATION_CONFIG_KEY}"
+
+# The default login shell for a tool/toolchain that does not curate one (D144), emitted on the
+# tool-activation channel above. Inline ``ManifestTool`` entries have no shell field, so they fold
+# to this; a ``ToolchainConfig`` defaults its own ``shell`` field to the same literal. Kept in
+# LOCKSTEP with ``config.ToolchainConfig.shell``'s default — same duplication posture as the
+# ``_SHM_QUANTITY`` regex (a shared literal, not an import, with a keep-in-sync note).
+DEFAULT_TOOL_SHELL = "bash"
 
 # Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116):
 # ``.npm-global`` moved to the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS), so no
@@ -227,6 +237,27 @@ SAMBA_INIT_DIR = "/docker-entrypoint-init.d"
 # script **executable** — load-bearing, because the samba image entrypoint execs ``$f`` directly
 # under ``set -e``, so a non-executable script aborts the entrypoint before ``smbd`` binds 445.
 SAMBA_CONFIG_MODE = 0o755
+
+# The isolated build-tool composition (D144): a catalog toolchain declaring BOTH ``build_script``
+# and ``busybox_share_image`` composes a ``/work``-only kaniko shape INSTEAD of the D117 parity
+# shape (see ``docs/kubernetes/build-toolchains.md``). The kaniko sidecar runs as **root** (from the
+# raw container's ``securityContext``, chart-supplied) and mounts EXACTLY ``/work`` + a busybox
+# share (read-only) + the chart-delivered ``build.sh`` — no home stack, no kubeconfig, no catalog
+# secret, no shared ``/tmp``//run/user, no ``/dev/shm``. A run-to-completion busybox share-init
+# populates the shared ``/busybox`` emptyDir before Ready.
+BUILD_TOOL_BUSYBOX_MOUNT_PATH = "/busybox"
+# The busybox share-init's LOCKED copy recipe (verbatim — grounded against real busybox 1.35.0): the
+# glob needs a shell to expand, and busybox:musl's default shell is ``sh``.
+BUILD_TOOL_BUSYBOX_COPY_COMMAND = ["sh", "-c", "cp -a /bin/* /busybox"]
+# The run-to-completion busybox share-init copies ``/bin/*`` into the shared ``/busybox`` volume as
+# root (like ``_home_seed_init``), so the copy preserves ownership.
+BUILD_TOOL_BUSYBOX_SHARE_SUFFIX = "-busybox-share"
+# The build-script ConfigMap's ``build.sh`` key, subPath-mounted read-only + executable at
+# ``/usr/local/bin/build.sh``. ``defaultMode`` 0o755 makes it executable (the samba precedent —
+# ``SAMBA_CONFIG_MODE``).
+BUILD_SCRIPT_CONFIG_KEY = "build.sh"
+BUILD_SCRIPT_MOUNT_PATH = "/usr/local/bin/build.sh"
+BUILD_SCRIPT_CONFIG_MODE = 0o755
 
 
 @dataclass(frozen=True)
@@ -493,9 +524,9 @@ class PodComposer:
         env_json = self._worker_env(env_id, repo, manifest, profile).model_dump_json(
             by_alias=True
         )
-        # The activation-wrapper map rides alongside env.json as a sibling raw-JSON data key
-        # (D117/A2), NOT a WorkerEnvConfig field, so it stays off the Go-codegen closure. Always
-        # present ({} when nothing declares a wrapper).
+        # The per-tool activation map rides alongside env.json as a sibling raw-JSON data key
+        # (D117/D144/A2), NOT a WorkerEnvConfig field, so it stays off the Go-codegen closure.
+        # Always present ({} only when the manifest declares no tools).
         return {
             "apiVersion": "v1",
             "kind": "ConfigMap",
@@ -506,18 +537,26 @@ class PodComposer:
             },
         }
 
-    def _tool_activation_map(self, manifest: Manifest) -> dict[str, list[str]]:
-        """The per-tool activation-wrapper map (D117/A2): one entry per inline tool / selected
-        toolchain that DECLARES an ``activation_wrapper``, keyed by the k8s container name the
-        worker's ``cexec`` targets — an inline ``ManifestTool`` by ``.name``, a toolchain selector
-        by ``.use`` (the same effective-name convention ``_normalized_tools`` / the tool-sidecars
-        annotation use). A no-wrapper tool contributes NO entry (not an empty-list entry). Always a
-        dict (``{}`` when nothing declares one)."""
-        return {
-            name: wrapper
-            for name, wrapper, _shm in _tool_parity_entries(manifest, self._config)
-            if wrapper is not None
-        }
+    def _tool_activation_map(self, manifest: Manifest) -> dict[str, dict[str, Any]]:
+        """The per-tool activation map (D117/D144/A2, IC-02): one OBJECT per inline tool / selected
+        toolchain, keyed by the k8s container name the worker's ``cexec`` targets — an inline
+        ``ManifestTool`` by ``.name``, a toolchain selector by ``.use`` (the same effective-name
+        convention ``_normalized_tools`` / the tool-sidecars annotation use). Every entry ALWAYS
+        carries ``shell`` + ``skipParityChecks`` (the run properties, defaulting to
+        ``DEFAULT_TOOL_SHELL`` / ``False``); ``activationWrapper`` is added ONLY when the tool
+        declares one (omitted entirely otherwise — never ``null``, never ``[]``). Written for EVERY
+        tool (not just wrapper-declaring ones); the whole map is ``{}`` only when the manifest
+        declares no tools. The channel-object keys mirror the catalog authoring keys 1:1."""
+        activation: dict[str, dict[str, Any]] = {}
+        for entry in _tool_parity_entries(manifest, self._config):
+            value: dict[str, Any] = {
+                "shell": entry.shell,
+                "skipParityChecks": entry.skip_parity_checks,
+            }
+            if entry.activation_wrapper is not None:
+                value["activationWrapper"] = entry.activation_wrapper
+            activation[entry.name] = value
+        return activation
 
     # --- per-env control-token Secret --------------------------------------------------
 
@@ -633,7 +672,13 @@ class PodComposer:
         self, env_id: str, manifest: Manifest, profile: ProfileConfig, name: str | None
     ) -> dict[str, Any]:
         uid = self._config.storage.home_uid
-        self._reject_reserved_tool_names(manifest, profile)
+        # Resolve the toolchain selectors ONCE (raising ManifestInvalid on an unknown ``use``)
+        # up front, before any config.toolchains[...] dereference in the emission loop AND before
+        # the reserved-name guard (which needs the resolved catalog to reserve each SELECTED
+        # isolated build tool's derived share-init name — D144). A bad selector is a clean
+        # ManifestInvalid, never a KeyError/500 (D115).
+        selected = dict(_selected_toolchains(manifest, self._config))
+        self._reject_reserved_tool_names(manifest, profile, selected)
         # Reject an unrealizable home_overlays entry (and an unknown toolchain ``use``) at the
         # compose seam so the SYNC path (which composes a candidate but never calls ensure_env)
         # surfaces it as a 422 (D096/D115). The CREATE path also calls this earlier in _bring_up,
@@ -644,10 +689,6 @@ class PodComposer:
         # create path fails before ensure_env clones. Runs BEFORE _normalized_shared_repos is read
         # in _volumes/_dev_mounts/the annotation, so those never see an unparseable url.
         validate_shared_repos(manifest, self._config)
-        # Resolve the toolchain selectors ONCE (raising ManifestInvalid on an unknown ``use``)
-        # before any config.toolchains[...] dereference in the emission loop, so a bad selector is
-        # a clean ManifestInvalid, never a KeyError/500 (D115).
-        selected = dict(_selected_toolchains(manifest, self._config))
         init_containers = [
             self._service_sidecar(name) for name, _ in _normalized_services(manifest)
         ]
@@ -658,6 +699,13 @@ class PodComposer:
                 )
             else:
                 init_containers.append(self._tool_sidecar(manifest, entry))
+        # The busybox share-init for each SELECTED isolated build tool (D144), appended AFTER the
+        # tool/toolchain sidecars and BEFORE samba/home-seed (home-seed stays the always-last init).
+        # Each is a run-to-completion root ``cp`` init that populates the shared ``/busybox``
+        # emptyDir the kaniko sidecar mounts read-only. In selector order. Gated on selection.
+        for use, toolchain in selected.items():
+            if _is_isolated_build_tool(toolchain):
+                init_containers.append(self._busybox_share_init(use, toolchain))
         # The Samba /work sidecar (D139), gated on the config block: appended AFTER the service/tool
         # sidecars and BEFORE home-seed so home-seed stays the always-last init container.
         if self._config.samba is not None:
@@ -713,8 +761,13 @@ class PodComposer:
             },
         }
 
-    def _reject_reserved_tool_names(self, manifest: Manifest, profile: ProfileConfig) -> None:
-        """A tool name must not collide with a controller-emitted container name (CT-04).
+    def _reject_reserved_tool_names(
+        self,
+        manifest: Manifest,
+        profile: ProfileConfig,
+        selected: dict[str, ToolchainConfig],
+    ) -> None:
+        """A tool name must not collide with a controller-emitted container name (CT-04/CT-08).
 
         The reserved set is *derived* from the names the composer actually emits: the profile's
         dev container name (read via ``.get("name")`` — ``main_container`` is an unvalidated dict
@@ -735,6 +788,17 @@ class PodComposer:
         # init containers named ``samba`` — rejected opaquely at apply, not as ManifestInvalid.
         if self._config.samba is not None:
             reserved.add(SAMBA_CONTAINER_NAME)
+        # Each SELECTED isolated build tool emits a synthesized ``<use>-busybox-share`` init
+        # container (D144); reserve that derived name — the same reserve-when-emitted parallel as
+        # samba — so a foreign tool cannot shadow it and compose two identically-named init
+        # containers (rejected opaquely at apply otherwise). Gated on selection, so a tool named
+        # like it still composes where the isolated toolchain is not selected. The kaniko sidecar's
+        # OWN name (= ``use``) is NOT reserved: its effective name IS ``use``, so reserving it would
+        # reject the very selector that emits it — a self-collision. That name is already protected
+        # by the contract layer's cross-form tool-name dedup.
+        for use, toolchain in selected.items():
+            if _is_isolated_build_tool(toolchain):
+                reserved.add(_busybox_share_init_name(use))
         for name, _expose, _is_selector in _normalized_tools(manifest):
             if name in reserved:
                 raise ManifestInvalid(
@@ -974,6 +1038,22 @@ class PodComposer:
                     },
                 }
             )
+        # Each SELECTED isolated build tool (D144) contributes two volumes: the shared busybox
+        # emptyDir (populated read-write by the share-init, mounted read-only into the kaniko
+        # sidecar) and the ``build.sh`` ConfigMap volume (defaultMode 0o755 makes it executable —
+        # the samba SAMBA_CONFIG_MODE precedent). Gated on selection, like the sidecar/init above.
+        for use, toolchain in _selected_toolchains(manifest, self._config):
+            if _is_isolated_build_tool(toolchain):
+                volumes.append({"name": _busybox_share_volume(use), "emptyDir": {}})
+                volumes.append(
+                    {
+                        "name": _build_script_volume(use),
+                        "configMap": {
+                            "name": toolchain.build_script,
+                            "defaultMode": BUILD_SCRIPT_CONFIG_MODE,
+                        },
+                    }
+                )
         # Each enabled service with a data path hostPath-mounts its env subfolder so the
         # service's data outlives a pod restart/stop-start (R9 layout; D029). The host-side
         # subfolder lives under the ``sidecars/`` level (D096); the in-container mount path
@@ -1041,15 +1121,17 @@ class PodComposer:
         """One ``medium: Memory`` emptyDir per tool/toolchain that declares ``shm_size`` (D117),
         named ``shm-<container>`` with the declared ``sizeLimit``. Inline ``ManifestTool`` keyed by
         ``.name``, toolchain by selector ``.use``; a no-shm tool contributes nothing (the kubelet's
-        64 MB ``/dev/shm`` default stands). The ``shm-`` prefix over already-unique container names
-        keeps the name disjoint from every other pod volume."""
+        64 MB ``/dev/shm`` default stands). An isolated build tool (D144) is skipped even if it
+        somehow set ``shm_size`` — its ``/work``-only shape emits no ``/dev/shm``. The ``shm-``
+        prefix over already-unique container names keeps the name disjoint from every other pod
+        volume."""
         return [
             {
-                "name": _shm_volume(name),
-                "emptyDir": {"medium": "Memory", "sizeLimit": shm_size},
+                "name": _shm_volume(entry.name),
+                "emptyDir": {"medium": "Memory", "sizeLimit": entry.shm_size},
             }
-            for name, _wrapper, shm_size in _tool_parity_entries(manifest, self._config)
-            if shm_size is not None
+            for entry in _tool_parity_entries(manifest, self._config)
+            if entry.shm_size is not None and not entry.is_isolated
         ]
 
     def _home_seed_init(self, profile: ProfileConfig) -> dict[str, Any]:
@@ -1215,7 +1297,13 @@ class PodComposer:
         onto the raw dict's env. The raw dict carries ``image``/``command``/``args``/``env``/
         ``resources``/``tty`` verbatim (the explicit keep-alive ``command`` is startup-guaranteed
         present — config.assert_memory_limits); the composer injects NO ``cat``/``tty`` default.
-        Inherits the pod-level uid (no per-container ``runAsUser``)."""
+        Inherits the pod-level uid (no per-container ``runAsUser``).
+
+        An **isolated build tool** (D144 — ``build_script`` + ``busybox_share_image`` both set)
+        takes the ``/work``-only kaniko path instead (``_build_tool_sidecar``): none of the D117
+        parity stack, no HOME merge."""
+        if _is_isolated_build_tool(toolchain):
+            return self._build_tool_sidecar(name, toolchain)
         container = dict(toolchain.container)
         container["name"] = name  # overwrite — the raw dict may omit/differ
         container["restartPolicy"] = "Always"  # native sidecar
@@ -1226,6 +1314,69 @@ class PodComposer:
         )
         container["env"] = self._sidecar_env_with_home(list(container.get("env", [])))
         return container
+
+    def _build_tool_sidecar(self, name: str, toolchain: ToolchainConfig) -> dict[str, Any]:
+        """An isolated build-tool (kaniko) sidecar (D144) — the ``/work``-only shape a catalog
+        toolchain declaring both ``build_script`` + ``busybox_share_image`` composes INSTEAD of the
+        D117 parity shape (see ``docs/kubernetes/build-toolchains.md``).
+
+        Copies the raw catalog ``container`` dict exactly as the parity path does (so
+        ``image``/``command``/``args``/``env``/``resources``/``securityContext`` pass through
+        VERBATIM), overwrites ``name``, and sets ``restartPolicy: Always`` (a keep-alive native
+        sidecar). Then it DIVERGES from parity:
+
+        - **Root** comes from the raw dict's ``securityContext.runAsUser: 0`` (chart-supplied,
+          HC-01) — the composer invents NO uid field, as samba/home-seed rely on the raw dict.
+        - **Env is untouched** — the catalog env passes through verbatim, with NO controller HOME
+          injection (unlike ``_sidecar_env_with_home``) — CT-05.
+        - **Mounts are set to EXACTLY three**, dropping any raw-declared ``volumeMounts`` (strict
+          ``/work``-only isolation, the samba "mounts ONLY {work, config}" precedent): ``/work``,
+          the busybox share read-only at ``/busybox``, and the ``build.sh`` ConfigMap subPath
+          read-only at ``/usr/local/bin/build.sh``. NO home stack, NO shared ``/tmp``//run/user, NO
+          kubeconfig, NO catalog secret, NO ``/dev/shm``."""
+        container = dict(toolchain.container)
+        container["name"] = name  # overwrite — the raw dict may omit/differ
+        container["restartPolicy"] = "Always"  # keep-alive native sidecar
+        container["volumeMounts"] = [
+            {"name": "work", "mountPath": "/work"},
+            {
+                "name": _busybox_share_volume(name),
+                "mountPath": BUILD_TOOL_BUSYBOX_MOUNT_PATH,
+                "readOnly": True,
+            },
+            {
+                "name": _build_script_volume(name),
+                "mountPath": BUILD_SCRIPT_MOUNT_PATH,
+                "subPath": BUILD_SCRIPT_CONFIG_KEY,
+                "readOnly": True,
+            },
+        ]
+        return container
+
+    def _busybox_share_init(self, name: str, toolchain: ToolchainConfig) -> dict[str, Any]:
+        """The run-to-completion busybox share-init for an isolated build tool (D144), mirroring
+        ``_home_seed_init``'s root-``cp`` shape: it runs the configured ``busybox_share_image`` as
+        root and copies its ``/bin/*`` into the shared ``/busybox`` emptyDir (mounted read-write
+        here, read-only in the kaniko sidecar), so ``cexec kaniko`` finds ``/busybox`` populated. NO
+        ``restartPolicy`` key → a run-to-completion init container, NOT a native sidecar, so it
+        finishes before the pod is Ready. The copy recipe is LOCKED verbatim (the glob needs a shell
+        to expand; busybox:musl's default shell is ``sh``)."""
+        return {
+            "name": _busybox_share_init_name(name),
+            "image": toolchain.busybox_share_image,
+            # Run as root so ``cp -a`` preserves ownership onto the shared emptyDir (the home-seed
+            # precedent). The pods/exec API cannot set a uid; this raw securityContext overrides the
+            # pod-level env uid.
+            "securityContext": {"runAsUser": 0},
+            "command": list(BUILD_TOOL_BUSYBOX_COPY_COMMAND),
+            "volumeMounts": [
+                # Read-write (no readOnly key) — the init WRITES the busybox tree into the share.
+                {
+                    "name": _busybox_share_volume(name),
+                    "mountPath": BUILD_TOOL_BUSYBOX_MOUNT_PATH,
+                }
+            ],
+        }
 
     # --- per-env exec RBAC (D077) ------------------------------------------------------
 
@@ -1449,24 +1600,62 @@ def _selected_toolchains(
     return selected
 
 
+@dataclass(frozen=True)
+class _ToolParityEntry:
+    """One ``tools`` entry resolved to the attributes the parity/activation/shm folds share (D117/
+    D144), keyed by the effective container name ``cexec`` targets (inline by ``.name``, toolchain
+    by selector ``.use``): the activation wrapper argv (``None`` = no wrapper), the ``/dev/shm``
+    ``sizeLimit`` (``None`` = none), the login ``shell`` + ``skip_parity_checks`` run properties
+    delivered on the tool-activation channel, and whether the toolchain is an isolated build tool
+    (which suppresses the ``/dev/shm`` mount even if ``shm_size`` were set)."""
+
+    name: str
+    activation_wrapper: list[str] | None
+    shm_size: str | None
+    shell: str
+    skip_parity_checks: bool
+    is_isolated: bool
+
+
 def _tool_parity_entries(
     manifest: Manifest, config: ControllerConfig
-) -> list[tuple[str, list[str] | None, str | None]]:
-    """Resolve every ``tools`` entry once against the catalog to its parity attributes:
-    ``(effective_name, activation_wrapper, shm_size)`` (D117). An inline ``ManifestTool``
-    contributes ``(.name, .activation_wrapper, .shm_size)``; a ``ToolchainSelector`` contributes
-    ``(.use, catalog.activation_wrapper, catalog.shm_size)`` resolved via ``_selected_toolchains``
-    (so the unknown-``use`` rejection fires here too, and ``selected[use]`` never KeyErrors). The
-    single fold both ``_tool_activation_map`` and ``_shm_volumes`` consume — keyed by the same
-    effective name ``cexec`` targets — in ``tools`` declaration order."""
+) -> list[_ToolParityEntry]:
+    """Resolve every ``tools`` entry once against the catalog to a :class:`_ToolParityEntry`
+    (D117/D144). An inline ``ManifestTool`` contributes its ``.name``/``.activation_wrapper``/
+    ``.shm_size`` with the DEFAULT run properties (``shell=DEFAULT_TOOL_SHELL``, ``skip=False``, not
+    isolated — an inline tool has no catalog run properties, RE-01); a ``ToolchainSelector``
+    contributes its ``.use`` + the resolved ``ToolchainConfig``'s attributes, resolved via
+    ``_selected_toolchains`` (so the unknown-``use`` rejection fires here too, and ``selected[use]``
+    never KeyErrors). The single fold ``_tool_activation_map`` and ``_shm_volumes`` consume — keyed
+    by the same effective name ``cexec`` targets — in ``tools`` declaration order."""
     selected = dict(_selected_toolchains(manifest, config))
-    entries: list[tuple[str, list[str] | None, str | None]] = []
+    entries: list[_ToolParityEntry] = []
     for entry in manifest.tools:
         if isinstance(entry, ToolchainSelector):
             toolchain = selected[entry.use]
-            entries.append((entry.use, toolchain.activation_wrapper, toolchain.shm_size))
+            entries.append(
+                _ToolParityEntry(
+                    name=entry.use,
+                    activation_wrapper=toolchain.activation_wrapper,
+                    shm_size=toolchain.shm_size,
+                    shell=toolchain.shell,
+                    skip_parity_checks=toolchain.skip_parity_checks,
+                    is_isolated=_is_isolated_build_tool(toolchain),
+                )
+            )
         else:
-            entries.append((entry.name, entry.activation_wrapper, entry.shm_size))
+            entries.append(
+                _ToolParityEntry(
+                    name=entry.name,
+                    activation_wrapper=entry.activation_wrapper,
+                    shm_size=entry.shm_size,
+                    # Inline tools carry no catalog run properties, so they fold to the defaults —
+                    # DEFAULT_TOOL_SHELL is kept in lockstep with ToolchainConfig.shell's default.
+                    shell=DEFAULT_TOOL_SHELL,
+                    skip_parity_checks=False,
+                    is_isolated=False,
+                )
+            )
     return entries
 
 
@@ -1494,6 +1683,34 @@ def _shm_volume(name: str) -> str:
     (``shm-<container>``, D117); disjoint from ``home-``/``svc-`` and the fixed base names since it
     derives from an already-unique container name."""
     return f"shm-{name}"
+
+
+def _is_isolated_build_tool(toolchain: ToolchainConfig) -> bool:
+    """Whether a catalog toolchain is an isolated build tool (D144): it declares BOTH
+    ``build_script`` and ``busybox_share_image``. ``config._validate_toolchain`` rejects a
+    half-declared pair at startup, so this flag is never ambiguous — an isolated toolchain always
+    carries both fields, or config load fails."""
+    return toolchain.build_script is not None and toolchain.busybox_share_image is not None
+
+
+def _busybox_share_volume(name: str) -> str:
+    """The shared busybox emptyDir volume name for an isolated build tool (``busybox-<use>``, D144);
+    disjoint from ``home-``/``svc-``/``shm-`` and the fixed base names since it derives from an
+    already-unique toolchain ``use``."""
+    return f"busybox-{name}"
+
+
+def _build_script_volume(name: str) -> str:
+    """The ``build.sh`` ConfigMap volume name for an isolated build tool (``build-script-<use>``,
+    D144); disjoint from every other pod volume prefix by the same ``use``-uniqueness argument."""
+    return f"build-script-{name}"
+
+
+def _busybox_share_init_name(name: str) -> str:
+    """The synthesized busybox share-init container name for an isolated build tool
+    (``<use>-busybox-share``, D144). Derived from ``use`` so two isolated build tools cannot
+    collide; reserved (only when the toolchain is selected) against a foreign tool name."""
+    return f"{name}{BUILD_TOOL_BUSYBOX_SHARE_SUFFIX}"
 
 
 def _host_path(name: str, path: str) -> dict[str, Any]:

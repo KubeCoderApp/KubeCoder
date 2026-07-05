@@ -68,6 +68,29 @@ must be a positive Kubernetes quantity — a number optionally suffixed `Ki/Mi/G
 `ValidationError` → `load_config` `ConfigError` → startup refusal, the same fail-loud posture as the
 memory-limit guard.
 
+`ToolchainConfig` carries four more **catalog-only** fields (D144, all four **not** on the repo
+`ToolchainSelector`), documented in full with the composition they drive in
+[build-toolchains.md](../kubernetes/build-toolchains.md):
+
+- **`shell`** (`str`, default `"bash"`) and **`skipParityChecks`** (`bool`, default `false`) — the
+  operator-curated **run properties** delivered to the worker's `cexec` on the off-wire
+  tool-activation channel ([pod-composition.md](../kubernetes/pod-composition.md)): the login shell
+  `cexec` runs the remote command under (a near-scratch build image ships only `sh`), and whether
+  `cexec` suppresses its advisory passwd/HOME parity warnings (busybox has no `getent`). The `"bash"`
+  default literal is kept in lockstep with `podcomposer.DEFAULT_TOOL_SHELL` (the inline-tool fold
+  default), the same duplication posture as the `shmSize` regex.
+- **`buildScript`** (`str | None`, ConfigMap name) and **`busyboxShareImage`** (`str | None`, image
+  ref) — the **isolated-build-tool** pair. Present **together** they flip the toolchain from the
+  D117 tool-container-parity shape to the isolated `/work`-only kaniko shape (a root build tool with
+  a chart-delivered `build.sh` + a busybox share, dropping the whole home/parity stack); both absent
+  (the default) leaves the parity path untouched.
+
+Two more startup validators extend `_validate_toolchain`, fail-loud like the above: a
+blank/whitespace-only `shell` refuses startup, and declaring exactly **one** of
+`{buildScript, busyboxShareImage}` without the other (an incompletely-declared isolated tool) refuses
+startup. The isolated toolchain **container** stays in the `assert_memory_limits` loop unchanged, so
+it is still guarded for `resources.limits.memory` + an explicit `command`.
+
 ## Operational settings
 
 `Settings` is read from the pod **environment** (not the file): the surface-① API token, the

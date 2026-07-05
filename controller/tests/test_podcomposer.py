@@ -7,7 +7,7 @@ import pytest
 
 from kubecoder_contracts import Manifest
 from kubecoder_controller import naming
-from kubecoder_controller.config import ControllerConfig
+from kubecoder_controller.config import ControllerConfig, ToolchainConfig
 from kubecoder_controller.constants import (
     LABEL_ENV_ID,
     LABEL_FRONT_SERVICE,
@@ -18,6 +18,7 @@ from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.layout import shared_repo_rel_path
 from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import (
+    DEFAULT_TOOL_SHELL,
     RUN_USER_VOLUME,
     SHARED_REPOS_ANNOTATION,
     SHARED_TMP_VOLUME,
@@ -29,8 +30,18 @@ from kubecoder_controller.podcomposer import (
     validate_home_overlays,
     validate_shared_repos,
 )
+from kubecoder_controller.restart_fingerprint import (
+    compute_restart_deltas,
+    fingerprint,
+    fingerprint_from_composed,
+)
 
-from .conftest import SAMBA_CONFIG_BLOCK, SAMPLE_CONFIG, SAMPLE_MANIFEST
+from .conftest import (
+    KANIKO_TOOLCHAIN_BLOCK,
+    SAMBA_CONFIG_BLOCK,
+    SAMPLE_CONFIG,
+    SAMPLE_MANIFEST,
+)
 
 ENV_ID = "pvginkel-designassistant-abc123"
 # The env's nested on-disk storage root <slug>/envs/<hash> (D122): env-id "…-abc123" splits to
@@ -1327,9 +1338,12 @@ def _activation_map(composed) -> dict:
     return json.loads(composed.config_map["data"][TOOL_ACTIVATION_CONFIG_KEY])
 
 
-def test_activation_map_keyed_by_container_name() -> None:
-    # TS-06-01: an inline tool declaring activationWrapper + a {use: esp-idf} toolchain whose
-    # catalog declares a wrapper → the map is keyed by container name (inline .name, toolchain use).
+def test_activation_map_object_keyed_by_container_name_with_wrappers() -> None:
+    # TS-02-02 (CT-03, slice 073 object form): an inline tool declaring activationWrapper + a
+    # {use: esp-idf} toolchain whose catalog declares a wrapper → each value is the per-tool OBJECT
+    # {shell, skipParityChecks, activationWrapper}, keyed by container name (inline .name, toolchain
+    # use). Every entry ALWAYS carries shell + skipParityChecks (defaults here); activationWrapper
+    # is present because both declare one.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["toolchains"]["esp-idf"]["activationWrapper"] = ["/opt/esp/export.sh"]
     tool = {**_TOOL_RENAMED, "activationWrapper": ["/opt/tool/env.sh", "--quiet"]}
@@ -1337,28 +1351,68 @@ def test_activation_map_keyed_by_container_name() -> None:
         {**SAMPLE_MANIFEST, "tools": [tool, {"use": "esp-idf"}]}, config_dict=config_dict
     )
     assert _activation_map(composed) == {
-        "esp-idf-tool": ["/opt/tool/env.sh", "--quiet"],
-        "esp-idf": ["/opt/esp/export.sh"],
+        "esp-idf-tool": {
+            "shell": "bash",
+            "skipParityChecks": False,
+            "activationWrapper": ["/opt/tool/env.sh", "--quiet"],
+        },
+        "esp-idf": {
+            "shell": "bash",
+            "skipParityChecks": False,
+            "activationWrapper": ["/opt/esp/export.sh"],
+        },
     }
 
 
-def test_activation_map_omits_no_wrapper_tool() -> None:
-    # TS-06-02: a tool that declares NO wrapper contributes NO entry (not an empty-list entry).
+def test_activation_map_omits_wrapper_key_but_keeps_defaults_object() -> None:
+    # TS-02-01 (CT-03, semantics INVERTED by the clean break): a tool that declares NO wrapper still
+    # gets an OBJECT — the defaults {shell, skipParityChecks} — with the activationWrapper key
+    # OMITTED entirely (not null, not []). The wrapper-declaring toolchain carries the wrapper key.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["toolchains"]["esp-idf"]["activationWrapper"] = ["/opt/esp/export.sh"]
     composed = _compose_manifest(
         {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}, config_dict=config_dict
     )
-    # esp-idf-tool declares no wrapper → absent; esp-idf (toolchain) has one → present
-    assert _activation_map(composed) == {"esp-idf": ["/opt/esp/export.sh"]}
+    activation = _activation_map(composed)
+    # the no-wrapper inline tool gets a defaults object with NO activationWrapper key
+    assert activation["esp-idf-tool"] == {"shell": "bash", "skipParityChecks": False}
+    assert "activationWrapper" not in activation["esp-idf-tool"]
+    # the toolchain that declares a wrapper carries it alongside the defaults
+    assert activation["esp-idf"] == {
+        "shell": "bash",
+        "skipParityChecks": False,
+        "activationWrapper": ["/opt/esp/export.sh"],
+    }
 
 
-def test_activation_map_is_empty_object_when_none_declared() -> None:
-    # TS-06-03: with nothing declaring a wrapper — and with a no-tools manifest — the key is ALWAYS
-    # present and equals {}.
+def test_activation_map_is_empty_object_only_when_no_tools_declared() -> None:
+    # TS-02-04 (CT-03, semantics INVERTED): a no-wrapper TOOL now yields an object (not an empty
+    # map); the whole map is {} ONLY when the manifest declares no tools.
     with_tool = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
-    assert _activation_map(with_tool) == {}
+    assert _activation_map(with_tool) == {"esp-idf": {"shell": "bash", "skipParityChecks": False}}
+    # a no-tools manifest → the key is ALWAYS present and equals {}
     assert _compose().config_map["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
+
+
+def test_activation_map_run_properties_reach_channel() -> None:
+    # TS-02-03 (CT-03): a catalog toolchain with shell='sh' + skipParityChecks=true selected → its
+    # channel object carries those run properties verbatim (the isolated-kaniko properties reach
+    # cexec). No activationWrapper key (none declared).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["shell"] = "sh"
+    config_dict["toolchains"]["esp-idf"]["skipParityChecks"] = True
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    assert _activation_map(composed) == {"esp-idf": {"shell": "sh", "skipParityChecks": True}}
+
+
+def test_default_tool_shell_stays_in_lockstep_with_config_default() -> None:
+    # The "bash" default is duplicated by design (same posture as _SHM_QUANTITY): the fold default
+    # podcomposer.DEFAULT_TOOL_SHELL (for inline tools, which carry no catalog shell) must equal the
+    # ToolchainConfig.shell field default — an all-defaults toolchain and an inline tool MUST
+    # resolve to the identical channel shell (RE-01). Guard the lockstep the comments promise.
+    assert DEFAULT_TOOL_SHELL == ToolchainConfig.model_fields["shell"].default
 
 
 def test_dev_env_points_at_tool_activation_json() -> None:
@@ -1460,15 +1514,17 @@ def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
 
 
 def test_inline_tool_no_new_fields_composes_with_parity_and_no_shm() -> None:
-    # TS-07-03: an inline ManifestTool with neither activationWrapper nor shmSize composes with the
-    # parity stack, no /dev/shm mount, and no tool-activation.json entry.
+    # TS-07-03 (slice 073 clean break): an inline ManifestTool with neither activationWrapper nor
+    # shmSize composes with the parity stack and no /dev/shm mount; its tool-activation entry is the
+    # defaults object (shell bash, skipParityChecks false, NO activationWrapper key) — every tool
+    # now gets an object, not just wrapper-declaring ones.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
     sidecar = _sidecar(composed, "esp-idf")
     mounts = _mounts_map(sidecar)
     assert mounts[SHARED_TMP_VOLUME] == "/tmp"
     assert not any(m["mountPath"] == "/dev/shm" for m in sidecar["volumeMounts"])
     assert not any(v["name"].startswith("shm-") for v in composed.pod["spec"]["volumes"])
-    assert _activation_map(composed) == {}
+    assert _activation_map(composed) == {"esp-idf": {"shell": "bash", "skipParityChecks": False}}
 
 
 # --- new pod volume-name uniqueness (REQ-14; TS-08) ------------------------------------
@@ -2386,3 +2442,247 @@ def test_shared_repo_and_tool_annotations_coexist() -> None:
     ann = pod["metadata"]["annotations"]
     assert ann[TOOL_SIDECARS_ANNOTATION] == "esp-idf"
     assert ann[SHARED_REPOS_ANNOTATION] == "libs/thing=netide-thing"
+
+# --- slice 073: isolated build-tool (kaniko) composition (CT-04..CT-08, RE-01) ---------
+#     KANIKO_TOOLCHAIN_BLOCK is kept OUT of SAMPLE_CONFIG (conftest FM-03); kaniko tests opt in
+#     through _compose_kaniko, mirroring _compose_samba.
+
+
+CATALOG_SECRET = "kubecoder-secret-catalog"
+
+
+def _kaniko_config_dict(**toolchain_overrides) -> dict:
+    """SAMPLE_CONFIG whose toolchain catalog gains the isolated kaniko build tool (D144), with any
+    given keys overridden on the kaniko catalog entry."""
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["kaniko"] = {
+        **copy.deepcopy(KANIKO_TOOLCHAIN_BLOCK),
+        **toolchain_overrides,
+    }
+    return config_dict
+
+
+def _compose_kaniko(manifest_dict=None, *, config_dict=None):
+    """Compose against the kaniko-augmented catalog (D144), mirroring _compose_samba. Defaults to a
+    {use: kaniko} manifest that SELECTS the isolated build tool."""
+    cfg = config_dict if config_dict is not None else _kaniko_config_dict()
+    config = ControllerConfig.model_validate(cfg)
+    manifest = Manifest.model_validate(
+        manifest_dict
+        if manifest_dict is not None
+        else {**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}]}
+    )
+    composer = PodComposer(config, "kubecoder-prd", CATALOG_SECRET)
+    return composer.compose(
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+    )
+
+
+# --- TS-03: the isolated kaniko sidecar ------------------------------------------------
+
+
+def test_kaniko_sidecar_root_image_command_restartpolicy() -> None:
+    # TS-03-01 (CT-04): a {use: kaniko} selector composes a sidecar with the catalog image verbatim,
+    # the explicit keep-alive command, restartPolicy Always (a keep-alive native sidecar), and
+    # securityContext {runAsUser:0} sourced from the RAW container securityContext — not a
+    # controller-set uid.
+    sidecar = _sidecar(_compose_kaniko(), "kaniko")
+    assert sidecar["image"] == "gcr.io/kaniko-project/executor:debug"
+    assert sidecar["command"] == ["sleep", "infinity"]
+    assert sidecar["restartPolicy"] == "Always"
+    assert sidecar["securityContext"] == {"runAsUser": 0}
+
+
+def test_kaniko_sidecar_mounts_exactly_work_busybox_build_script() -> None:
+    # TS-03-02 (CT-04/CT-07): the kaniko sidecar's mount-name set is EXACTLY {work, busybox-kaniko,
+    # build-script-kaniko} — /work; the busybox share read-only at /busybox; the build.sh subPath
+    # read-only at /usr/local/bin/build.sh — disjoint from every parity / dev-only / shared-runtime
+    # name.
+    sidecar = _sidecar(_compose_kaniko(), "kaniko")
+    mounts = {m["name"]: m for m in sidecar["volumeMounts"]}
+    assert set(mounts) == {"work", "busybox-kaniko", "build-script-kaniko"}
+    assert mounts["work"] == {"name": "work", "mountPath": "/work"}
+    assert mounts["busybox-kaniko"] == {
+        "name": "busybox-kaniko",
+        "mountPath": "/busybox",
+        "readOnly": True,
+    }
+    assert mounts["build-script-kaniko"] == {
+        "name": "build-script-kaniko",
+        "mountPath": "/usr/local/bin/build.sh",
+        "subPath": "build.sh",
+        "readOnly": True,
+    }
+    names = set(mounts)
+    assert names.isdisjoint(_DEV_ONLY_MOUNTS)  # no worker/env-config/state/run-kubecoder
+    assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS)  # no shared /tmp or /run/user
+    assert not any(n.startswith("home") for n in names)  # no home base / home-* overlay
+    assert not any(n.startswith("shm-") for n in names)  # no /dev/shm volume
+    assert "kubeconfig" not in names
+
+
+def test_kaniko_sidecar_env_verbatim_with_path_no_home() -> None:
+    # TS-03-03 (CT-04/CT-05): the kaniko sidecar's env is the catalog env VERBATIM (carries the
+    # catalog-supplied PATH the controller does NOT synthesize), with NO controller HOME injection
+    # (unlike a parity sidecar's _sidecar_env_with_home merge).
+    sidecar = _sidecar(_compose_kaniko(), "kaniko")
+    assert sidecar["env"] == [{"name": "PATH", "value": "/usr/local/bin:/kaniko:/busybox"}]
+    assert not any(e["name"] == "HOME" for e in sidecar["env"])
+
+
+def test_kaniko_sidecar_no_shm_even_when_shm_size_set() -> None:
+    # TS-03-04 (CT-04): an isolated kaniko toolchain that ALSO sets shmSize composes NO shm-kaniko
+    # volume and NO /dev/shm mount on the sidecar — the isolated path emits no /dev/shm.
+    composed = _compose_kaniko(config_dict=_kaniko_config_dict(shmSize="512Mi"))
+    vol_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
+    assert "shm-kaniko" not in vol_names
+    sidecar = _sidecar(composed, "kaniko")
+    assert not any(m["mountPath"] == "/dev/shm" for m in sidecar["volumeMounts"])
+    assert not any(m["name"].startswith("shm-") for m in sidecar["volumeMounts"])
+
+
+def test_kaniko_sidecar_no_parity_or_secret_leakage() -> None:
+    # TS-03-05 (CT-04/CT-05): no parity leakage into the kaniko sidecar — no home base/overlay, no
+    # shared /tmp or /run/user, no kubeconfig, no envFrom, no GH_TOKEN / secretKeyRef env.
+    sidecar = _sidecar(_compose_kaniko(), "kaniko")
+    names = {m["name"] for m in sidecar["volumeMounts"]}
+    assert not any(n.startswith("home") for n in names)
+    assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS)
+    assert "kubeconfig" not in names
+    assert "envFrom" not in sidecar
+    env_names = {e["name"] for e in sidecar["env"]}
+    assert "GH_TOKEN" not in env_names
+    assert not any("valueFrom" in e for e in sidecar["env"])  # no catalog secretKeyRef
+
+
+def test_kaniko_sidecar_drops_raw_declared_volume_mounts() -> None:
+    # TS-03 edge (CT-04, §8): a raw-declared volumeMount on the kaniko catalog container is DROPPED
+    # (strict /work-only isolation — the isolated path sets volumeMounts to EXACTLY the three,
+    # unlike the parity path which prepends raw-declared mounts).
+    cfg = _kaniko_config_dict()
+    cfg["toolchains"]["kaniko"]["container"]["volumeMounts"] = [
+        {"name": "work", "mountPath": "/custom"}
+    ]
+    composed = _compose_kaniko(config_dict=cfg)
+    mounts = {m["name"]: m for m in _sidecar(composed, "kaniko")["volumeMounts"]}
+    assert set(mounts) == {"work", "busybox-kaniko", "build-script-kaniko"}
+    assert mounts["work"] == {"name": "work", "mountPath": "/work"}  # /custom dropped
+
+
+# --- TS-04: the busybox share-init + the shared volume + the build-script ConfigMap volume ----
+
+
+def test_kaniko_busybox_share_init_shape() -> None:
+    # TS-04-01 (CT-06): the share-init 'kaniko-busybox-share' carries the busyboxShareImage,
+    # securityContext {runAsUser:0}, the LOCKED cp recipe, and NO restartPolicy key (a
+    # run-to-completion init, NOT a native sidecar).
+    init = _sidecar(_compose_kaniko(), "kaniko-busybox-share")
+    assert init["image"] == "busybox:musl"
+    assert init["securityContext"] == {"runAsUser": 0}
+    assert init["command"] == ["sh", "-c", "cp -a /bin/* /busybox"]
+    assert "restartPolicy" not in init
+
+
+def test_kaniko_busybox_share_volume_rw_init_ro_sidecar() -> None:
+    # TS-04-02 (CT-06): the share-init mounts busybox-kaniko at /busybox read-WRITE (no readOnly
+    # key); the pod volume is a plain emptyDir; the kaniko sidecar mounts the SAME volume read-only
+    # at /busybox.
+    composed = _compose_kaniko()
+    init = _sidecar(composed, "kaniko-busybox-share")
+    assert init["volumeMounts"] == [{"name": "busybox-kaniko", "mountPath": "/busybox"}]
+    vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+    assert vols["busybox-kaniko"] == {"name": "busybox-kaniko", "emptyDir": {}}
+    sidecar_mounts = {m["name"]: m for m in _sidecar(composed, "kaniko")["volumeMounts"]}
+    assert sidecar_mounts["busybox-kaniko"] == {
+        "name": "busybox-kaniko",
+        "mountPath": "/busybox",
+        "readOnly": True,
+    }
+
+
+def test_kaniko_busybox_share_before_home_seed() -> None:
+    # TS-04-03 (CT-06): the share-init appears among the inits AFTER the kaniko sidecar and BEFORE
+    # home-seed, which stays the last init container.
+    init_names = [c["name"] for c in _compose_kaniko().pod["spec"]["initContainers"]]
+    assert init_names[-1] == "home-seed"
+    assert init_names.index("kaniko-busybox-share") < init_names.index("home-seed")
+    assert init_names.index("kaniko-busybox-share") > init_names.index("kaniko")
+
+
+def test_kaniko_build_script_configmap_volume_executable() -> None:
+    # TS-04-04 (CT-07): the build-script ConfigMap named by buildScript is a volume
+    # build-script-kaniko with defaultMode 0o755 (executable, = decimal 493).
+    vols = {v["name"]: v for v in _compose_kaniko().pod["spec"]["volumes"]}
+    assert vols["build-script-kaniko"] == {
+        "name": "build-script-kaniko",
+        "configMap": {"name": "kubecoder-kaniko-build", "defaultMode": 0o755},
+    }
+    assert vols["build-script-kaniko"]["configMap"]["defaultMode"] == 493
+
+
+def test_kaniko_nothing_emitted_when_not_selected() -> None:
+    # TS-04-05 (RE-01/CT-06): kaniko IS in the catalog but the manifest does NOT select it — NO
+    # *-busybox-share init, NO busybox-* volume, NO build-script-* volume; nothing new appears.
+    composed = _compose_kaniko(manifest_dict=SAMPLE_MANIFEST)  # no tools
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert not any(n.endswith("-busybox-share") for n in init_names)
+    assert init_names == {"minio", "postgres", "home-seed"}
+    vol_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
+    assert not any(n.startswith("busybox-") for n in vol_names)
+    assert not any(n.startswith("build-script-") for n in vol_names)
+
+
+# --- TS-05: reserved-name guard + gating + fingerprint stability -----------------------
+
+
+def test_kaniko_share_init_name_collision_rejected_when_selected() -> None:
+    # TS-05-01 (CT-08): kaniko selected AND an inline tool named 'kaniko-busybox-share' collides
+    # with the controller-emitted share-init name → ManifestInvalid.
+    manifest = {
+        **SAMPLE_MANIFEST,
+        "tools": [{"use": "kaniko"}, {**_TOOL, "name": "kaniko-busybox-share"}],
+    }
+    with pytest.raises(ManifestInvalid):
+        _compose_kaniko(manifest)
+
+
+def test_kaniko_share_init_name_accepted_when_not_selected() -> None:
+    # TS-05-02 (CT-08): a tool named 'kaniko-busybox-share' composes cleanly when the kaniko
+    # toolchain is NOT selected (reserved only when the isolated toolchain is selected) — a sidecar
+    # named 'kaniko-busybox-share' exists.
+    composed = _compose_kaniko(
+        manifest_dict={**SAMPLE_MANIFEST, "tools": [{**_TOOL, "name": "kaniko-busybox-share"}]}
+    )
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "kaniko-busybox-share" in init_names
+
+
+def test_kaniko_selector_alone_no_self_collision() -> None:
+    # TS-05-03 (CT-08): a {use: kaniko} selector alone composes cleanly — the kaniko sidecar name
+    # (= use) is NOT reserved against its own selector (no self-collision); both the sidecar and its
+    # share-init appear.
+    init_names = {c["name"] for c in _compose_kaniko().pod["spec"]["initContainers"]}
+    assert "kaniko" in init_names
+    assert "kaniko-busybox-share" in init_names
+
+
+def test_kaniko_env_fingerprint_stable() -> None:
+    # TS-05-04 (RE-01): an isolated kaniko env's composed candidate and running-side fingerprint
+    # match — the unannotated share-init rides in the services member deterministically (like
+    # samba), so it churns no perpetual restart-needed delta.
+    composed = _compose_kaniko()
+    running = fingerprint(
+        composed.pod, composed.service, catalog_secret_name=CATALOG_SECRET, dev_container_name="dev"
+    )
+    candidate = fingerprint_from_composed(composed, catalog_secret_name=CATALOG_SECRET)
+    assert compute_restart_deltas(running, candidate) == []
+
+
+# --- RE-01: a bash toolchain's channel entry resolves to the defaults object -----------
+
+
+def test_bash_toolchain_channel_entry_is_defaults_object() -> None:
+    # TS-02-05 (RE-01): a manifest selecting the stock esp-idf bash toolchain (no new fields) → its
+    # channel entry resolves to EXACTLY the defaults object.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
+    assert _activation_map(composed) == {"esp-idf": {"shell": "bash", "skipParityChecks": False}}
