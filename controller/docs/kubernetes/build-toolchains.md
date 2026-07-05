@@ -123,8 +123,14 @@ precedent), subPath-mounted read-only at `/usr/local/bin/build.sh` (ConfigMap ke
 
 ### Init ordering + reserved names
 
-The share-init is appended among the init containers **after** the tool/toolchain sidecars and
-**before** samba/home-seed (home-seed stays always-last). The reserved-tool-name guard reserves
+Each isolated build tool's `<use>-busybox-share` init is placed **immediately before that tool's
+native sidecar** in `initContainers`, so `/busybox` is populated before the native sidecar's `sleep`
+runs. This ordering is **load-bearing for native-sidecar startup**: the kaniko sidecar
+(`restartPolicy: Always`) runs its `sleep` out of the share-populated `/busybox`, and Kubernetes
+requires each native sidecar to reach *Started* before the next init runs — emit the share-init
+*after* the sidecar and the sidecar can never start (its `sleep` isn't on PATH yet), so the share-init
+never runs either: a deadlock. The share-init(s) still precede samba/home-seed (home-seed stays
+always-last). The reserved-tool-name guard reserves
 **only** the derived `<use>-busybox-share` name, and **only when the isolated toolchain is
 selected** (the samba reserve-when-emitted parallel); a colliding tool name is `ManifestInvalid`. The
 kaniko sidecar's own name (`= use`) is deliberately **not** reserved — its effective name *is* `use`,

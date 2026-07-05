@@ -694,18 +694,20 @@ class PodComposer:
         ]
         for entry in manifest.tools:
             if isinstance(entry, ToolchainSelector):
+                toolchain = selected[entry.use]
+                # An isolated build tool's native sidecar (``restartPolicy: Always``) runs its
+                # ``sleep`` out of the share-populated ``/busybox``; k8s requires each native
+                # sidecar to reach *Started* before the NEXT init runs, so the run-to-completion
+                # ``<use>-busybox-share`` init that populates ``/busybox`` MUST be emitted
+                # immediately BEFORE the sidecar it feeds — otherwise the sidecar can never Start
+                # and the share-init never runs (deadlock). Gated on selection; in selector order.
+                if _is_isolated_build_tool(toolchain):
+                    init_containers.append(self._busybox_share_init(entry.use, toolchain))
                 init_containers.append(
-                    self._toolchain_sidecar(manifest, entry.use, selected[entry.use])
+                    self._toolchain_sidecar(manifest, entry.use, toolchain)
                 )
             else:
                 init_containers.append(self._tool_sidecar(manifest, entry))
-        # The busybox share-init for each SELECTED isolated build tool (D144), appended AFTER the
-        # tool/toolchain sidecars and BEFORE samba/home-seed (home-seed stays the always-last init).
-        # Each is a run-to-completion root ``cp`` init that populates the shared ``/busybox``
-        # emptyDir the kaniko sidecar mounts read-only. In selector order. Gated on selection.
-        for use, toolchain in selected.items():
-            if _is_isolated_build_tool(toolchain):
-                init_containers.append(self._busybox_share_init(use, toolchain))
         # The Samba /work sidecar (D139), gated on the config block: appended AFTER the service/tool
         # sidecars and BEFORE home-seed so home-seed stays the always-last init container.
         if self._config.samba is not None:
