@@ -27,7 +27,9 @@ overlays on the env pod and provisions their on-share backing (see the controlle
   `~/.claude.json` (the operator's MCP config), `.vscode-cli-shared`, the shell dotfiles, and the
   git identity/credentials. **`~/.gitconfig` and `~/.git-credentials` are deliberately shared across
   every env** — an operator-accepted trade-off (cross-env credential visibility, and a small startup
-  git-lock contention window), not an oversight. A future reader should not "fix" it.
+  git-lock contention window), not an oversight. A future reader should not "fix" it. `~/.claude`
+  itself stays shared too — its `settings.json`, the SessionStart hook, and `record_session.sh` live
+  here — but the **per-env Claude preamble is no longer a shared-home file** (see below).
 - **Per-pod ephemeral** (`emptyDir`) — `.npm-global` (image-seeded so an image bump takes effect)
   and `.vscode-cli-data` (the VS Code tunnel's per-pod working copy). `.local` is a Kubernetes
   ImageVolume mounting the local-home image's root directly — distributed by the kubelet, not seeded.
@@ -38,6 +40,19 @@ overlays on the env pod and provisions their on-share backing (see the controlle
   `.npm`), and survives a pod restart / stop→start. A repo author extends this tier with the
   `homeOverlays` manifest key; the controller rejects an entry that collides with a non-persistent
   tier or whose derived volume name isn't a valid Kubernetes label.
+
+### The per-env Claude preamble is container-local, not shared (D137)
+
+The per-env Claude preamble — the `CLAUDE.md` the worker renders from the env's manifest facts, which
+Claude Code loads as memory for every session — is **not** a shared-home file. It is rendered to
+`/etc/claude-code/CLAUDE.md`, Claude Code's system-level memory path, on a **per-pod, unshared** mount:
+re-rendered from the manifest on every start and never visible to another environment. It was
+previously rendered into `~/.claude/CLAUDE.md` in the one shared home, so every env saw every other
+env's preamble (cross-env preamble pollution); the container-local path ends that. Only the **per-env preamble** relocates — `~/.claude`
+itself (its `settings.json`, the SessionStart hook, `record_session.sh`) remains shared. The controller
+provides the writable location the worker renders into: a per-pod ephemeral `emptyDir` at
+`/etc/claude-code`, mounted only on the dev container (the mount mechanism is in the controller
+[pod composition](../../controller/docs/kubernetes/pod-composition.md) doc).
 
 ## No archival
 

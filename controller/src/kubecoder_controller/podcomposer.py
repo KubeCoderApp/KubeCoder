@@ -103,6 +103,16 @@ GITHUB_CATALOG_KEY = {GithubLevel.rw: "github-rw"}
 RUN_KUBECODER_VOLUME_NAME = "run-kubecoder"
 RUN_KUBECODER_MOUNT_PATH = "/run/kubecoder"
 
+# A per-pod ephemeral emptyDir mounted at /etc/claude-code on the dev container, where the worker
+# renders the per-env Claude preamble (CLAUDE.md) as Claude Code's system-level memory (D137).
+# Per-pod + unshared: the preamble is per-env and re-rendered every start, so it must never leak
+# between envs or persist across pods. /etc/claude-code is outside $HOME (and /etc is root-owned,
+# but the pod-level fsGroup = env uid makes the emptyDir group-writable), so it is a standalone
+# emptyDir + fixed-literal mount mirroring /run/kubecoder — NOT routed through _overlay_volume /
+# HOME_OVERLAY_DIRS. Dev-container-only: Claude runs only there, so no tool/service sidecar gets it.
+ETC_CLAUDE_CODE_VOLUME_NAME = "etc-claude-code"
+ETC_CLAUDE_CODE_MOUNT_PATH = "/etc/claude-code"
+
 # Shared per-pod runtime scratch mounted into the dev container AND every tool sidecar (D117), so a
 # unix socket / runtime path (VS Code IPC, a /tmp build artefact, an X/wayland socket) made in one
 # is reachable from the other — a tool sidecar shares the dev container's /tmp + /run/user/<uid>
@@ -110,7 +120,7 @@ RUN_KUBECODER_MOUNT_PATH = "/run/kubecoder"
 # runs as uid ``storage.home_uid`` under ``fsGroup``, so no mode/chmod is needed, and no TMPDIR/
 # XDG_RUNTIME_DIR env var is set (mounts only). Service sidecars + init containers get neither. The
 # fixed names are disjoint from every other pod volume (worker/env-config/work/state/run-kubecoder/
-# home/home-*/svc-*/kubeconfig/shm-*).
+# etc-claude-code/home/home-*/svc-*/kubeconfig/shm-*).
 SHARED_TMP_VOLUME = "shared-tmp"
 RUN_USER_VOLUME = "run-user"
 
@@ -194,7 +204,7 @@ SAMBA_CONTAINER_NAME = "samba"
 SAMBA_PORT = 445
 SAMBA_PORT_NAME = "samba"
 # One configMap volume serves both subPath mounts. The name is disjoint from every other pod volume
-# (worker/env-config/work/state/run-kubecoder/home/home-*/svc-*/kubeconfig/shm-*).
+# (worker/env-config/work/state/run-kubecoder/etc-claude-code/home/home-*/svc-*/kubeconfig/shm-*).
 SAMBA_CONFIG_VOLUME = "samba-config"
 SAMBA_SMB_CONF_KEY = "smb.conf"
 SAMBA_SMB_CONF_PATH = "/etc/samba/smb.conf"
@@ -758,6 +768,12 @@ class PodComposer:
             # /run/kubecoder/env-name (the dev container is non-root and /run is root-owned).
             # Dev-container-only, writable, no subPath — like ``state``. The volume is in _volumes.
             {"name": RUN_KUBECODER_VOLUME_NAME, "mountPath": RUN_KUBECODER_MOUNT_PATH},
+            # A per-pod writable emptyDir at /etc/claude-code (D137), where the worker renders the
+            # per-env Claude preamble as Claude Code's system-level memory (/etc/claude-code/
+            # CLAUDE.md). /etc is root-owned and the dev container is non-root, so the worker needs
+            # this writable mount. Dev-container-only, writable, no subPath — like /run/kubecoder.
+            # The volume is in _volumes.
+            {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "mountPath": ETC_CLAUDE_CODE_MOUNT_PATH},
         ]
         return base + self._home_stack_mounts(manifest) + self._shared_runtime_mounts()
 
@@ -827,6 +843,11 @@ class PodComposer:
             # A per-pod writable emptyDir for the worker's /run/kubecoder/env-name (slice 052),
             # mounted at RUN_KUBECODER_MOUNT_PATH on the dev container only (see _dev_mounts).
             {"name": RUN_KUBECODER_VOLUME_NAME, "emptyDir": {}},
+            # A per-pod ephemeral emptyDir where the worker renders the per-env Claude preamble as
+            # Claude Code's system-level memory at /etc/claude-code/CLAUDE.md (D137), mounted at
+            # ETC_CLAUDE_CODE_MOUNT_PATH on the dev container only (see _dev_mounts). Per-pod +
+            # unshared, mirroring run-kubecoder — the preamble is per-env, re-rendered every start.
+            {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "emptyDir": {}},
             # Shared per-pod /tmp + /run/user/<uid> scratch (D117/A5), mounted into the dev
             # container AND every tool sidecar (see _shared_runtime_mounts). Plain emptyDirs — no
             # medium, sizeLimit, or mode (every container runs as uid home_uid under fsGroup).

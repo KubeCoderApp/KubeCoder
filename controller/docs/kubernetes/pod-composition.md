@@ -55,6 +55,17 @@ The dev container also hostPath-mounts the env's **worker-private state** dir `<
 (the session registry `runtime-state.json`) there; the controller provisions and chowns the dir but
 never reads its contents (see [storage-and-metadata.md](../state/storage-and-metadata.md)).
 
+The dev container additionally carries a **per-pod ephemeral `emptyDir` at `/etc/claude-code`** (D137,
+writable, no `subPath`, dev-container-only), where the worker renders the per-env Claude preamble as
+Claude Code's system-level memory (`/etc/claude-code/CLAUDE.md`). It is a standalone `emptyDir` +
+fixed-literal mount mirroring the `/run/kubecoder` worker-scratch mount — the path is outside `$HOME`,
+so it is **not** routed through the home-overlay machinery below. Being a per-pod `emptyDir` makes it
+unshared and re-created empty every start, so the preamble never leaks between environments; `/etc` is
+root-owned and the container runs non-root, so the writable mount (group-writable via the pod's
+`fsGroup` = env uid, so no image change or chmod is needed) is what lets the worker render there. Only
+the dev container mounts it — Claude runs only there, so no tool or service sidecar gets it. See
+[shared home](../../../docs/platform/shared-home.md) for why the preamble moved out of the shared home.
+
 The init containers run in order: the catalog **service sidecars** (D029, native `restartPolicy:
 Always`), the manifest **tool sidecars** (D078 — both inline tools and selected catalog toolchains,
 see below), and a **home-seed** init.

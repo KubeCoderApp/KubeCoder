@@ -483,6 +483,41 @@ def test_run_kubecoder_mounted_only_on_dev_container() -> None:
         assert all(m["name"] != "run-kubecoder" for m in container.get("volumeMounts", []))
 
 
+# --- slice 068 (D137): per-pod writable /etc/claude-code emptyDir + dev-container mount -------
+
+
+def test_etc_claude_code_volume_is_emptydir() -> None:
+    # A volume named 'etc-claude-code' is a per-pod emptyDir (so the worker can render the per-env
+    # Claude preamble at /etc/claude-code/CLAUDE.md despite the dev container being non-root and
+    # /etc being root-owned); it is unshared per-pod, never a hostPath.
+    pod = _compose().pod
+    vols = {v["name"]: v for v in pod["spec"]["volumes"]}
+    assert vols["etc-claude-code"]["emptyDir"] == {}
+    assert "hostPath" not in vols["etc-claude-code"]
+
+
+def test_etc_claude_code_mounted_on_dev_container_at_fixed_path() -> None:
+    # The dev container mounts 'etc-claude-code' at the fixed literal /etc/claude-code — writable
+    # (no readOnly), no subPath.
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    mount = next(m for m in dev["volumeMounts"] if m["name"] == "etc-claude-code")
+    assert mount == {"name": "etc-claude-code", "mountPath": "/etc/claude-code"}
+    assert "readOnly" not in mount  # writable
+    assert "subPath" not in mount
+
+
+def test_etc_claude_code_mounted_only_on_dev_container() -> None:
+    # /etc/claude-code is the dev container's only — no init/service/tool sidecar mounts it.
+    pod = _compose().pod
+    dev = pod["spec"]["containers"][0]
+    assert any(m["name"] == "etc-claude-code" for m in dev["volumeMounts"])
+    for container in pod["spec"].get("initContainers", []):
+        assert all(m["name"] != "etc-claude-code" for m in container.get("volumeMounts", []))
+    for container in pod["spec"]["containers"][1:]:
+        assert all(m["name"] != "etc-claude-code" for m in container.get("volumeMounts", []))
+
+
 def test_kubecoder_status_file_env_var_removed() -> None:
     # TS-07-03 (CT-07): KUBECODER_STATUS_FILE is gone — no state-dir env var is delivered (the
     # worker hard-codes /var/lib/kubecoder-worker; the halves stay decoupled).
@@ -959,7 +994,7 @@ def test_github_none_omits_gh_token() -> None:
 
 # The dev-container-exclusive base mounts + the two shared-runtime mounts a tool sidecar
 # never/always carries, used to isolate the shared home-stack subset for parity comparison.
-_DEV_ONLY_MOUNTS = {"worker", "env-config", "state", "run-kubecoder"}
+_DEV_ONLY_MOUNTS = {"worker", "env-config", "state", "run-kubecoder", "etc-claude-code"}
 _SHARED_RUNTIME_MOUNTS = {SHARED_TMP_VOLUME, RUN_USER_VOLUME}
 
 
@@ -1398,6 +1433,7 @@ def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
         ("work", "/work"),
         ("state", "/var/lib/kubecoder-worker"),
         ("run-kubecoder", "/run/kubecoder"),
+        ("etc-claude-code", "/etc/claude-code"),
         ("home", "/home/ubuntu"),
         ("home-local", "/home/ubuntu/.local"),
         ("home-vscode-cli-data", "/home/ubuntu/.vscode-cli-data"),
