@@ -96,13 +96,23 @@ func baseDeps(rec *recordedExec) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	return d, &out, &errb
 }
 
-// activation is a test helper Activation seam returning the given JSON map bytes with ok=true.
-func activation(m map[string][]string) func() ([]byte, bool) {
+// activation is a test helper Activation seam returning the given object-form JSON map bytes with
+// ok=true — the IC-02 per-tool object form ({shell, skipParityChecks, activationWrapper}). Well-formed
+// cases marshal through activationEntry; the exact controller key spelling is anchored separately by
+// TestActivationKeySpellingAnchor with verbatim JSON literals.
+func activation(m map[string]activationEntry) func() ([]byte, bool) {
 	data, err := json.Marshal(m)
 	if err != nil {
 		panic(err)
 	}
 	return func() ([]byte, bool) { return data, true }
+}
+
+// wrapperActivation is a convenience for the wrapper-only tests: a single-container object entry
+// declaring just the activation-wrapper argv (shell left empty → normalizes to bash, skip-parity
+// off) — so the migrated wrapper tests keep their byte-for-byte bash bodies.
+func wrapperActivation(container string, argv ...string) func() ([]byte, bool) {
+	return activation(map[string]activationEntry{container: {ActivationWrapper: argv}})
 }
 
 // --- TS-02: PTY decision matrix ---
@@ -785,16 +795,17 @@ func TestWatchTerminatingSignalDonePathSkipsCleanup(t *testing.T) {
 	}
 }
 
-// --- TS-03: activation-map read + parse (Activation seam, parseActivation, resolveWrapper) ---
+// --- TS-02: activation-map read + parse (Activation seam, parseActivation, resolveActivation) ---
 
 func TestParseActivation(t *testing.T) {
-	// present
-	m, err := parseActivation([]byte(`{"esp-idf":["/opt/esp/entrypoint.sh","--x"]}`))
+	// present object value carrying all three fields
+	m, err := parseActivation([]byte(`{"esp-idf":{"shell":"bash","skipParityChecks":false,"activationWrapper":["/opt/esp/entrypoint.sh","--x"]}}`))
 	if err != nil {
 		t.Fatalf("parseActivation(present) err = %v", err)
 	}
-	if !reflect.DeepEqual(m["esp-idf"], []string{"/opt/esp/entrypoint.sh", "--x"}) {
-		t.Errorf("parseActivation = %v, want the esp-idf argv", m)
+	got := m["esp-idf"]
+	if got.Shell != "bash" || got.SkipParityChecks || !reflect.DeepEqual(got.ActivationWrapper, []string{"/opt/esp/entrypoint.sh", "--x"}) {
+		t.Errorf("parseActivation = %+v, want the esp-idf object", got)
 	}
 	// empty object → empty map, no error
 	if m, err := parseActivation([]byte(`{}`)); err != nil || len(m) != 0 {
@@ -808,35 +819,58 @@ func TestParseActivation(t *testing.T) {
 	if _, err := parseActivation([]byte(``)); err == nil {
 		t.Error("parseActivation(empty) err = nil, want a parse error (0-byte file is a controller bug)")
 	}
+	// TS-02-07: an OLD array-form per-tool value now fails to parse (clean break, no dual-format).
+	if _, err := parseActivation([]byte(`{"esp-idf":["/opt/esp/entrypoint.sh"]}`)); err == nil {
+		t.Error("parseActivation(old array form) err = nil, want a type error (clean break)")
+	}
 }
 
-func TestResolveWrapper(t *testing.T) {
+// TS-02: resolveActivation reads the widened per-tool object value and normalizes it to a defaulted
+// toolActivation (shell/skip/wrapper), with all-defaults on an absent key/file and a malformed/array
+// value surfaced as an error.
+func TestResolveActivation(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 
-	// TS-03-01: present key → its argv.
-	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
-	if w, err := resolveWrapper(d, "esp-idf"); err != nil || !reflect.DeepEqual(w, []string{"/opt/esp/entrypoint.sh"}) {
-		t.Errorf("resolveWrapper(present) = (%v, %v), want the argv", w, err)
+	// TS-02-01: present object with shell/skip/wrapper → resolved verbatim.
+	d.Activation = activation(map[string]activationEntry{
+		"kaniko": {Shell: "sh", SkipParityChecks: true, ActivationWrapper: []string{"/w"}},
+	})
+	if act, err := resolveActivation(d, "kaniko"); err != nil ||
+		act.Shell != "sh" || !act.SkipParityChecks || !reflect.DeepEqual(act.Wrapper, []string{"/w"}) {
+		t.Errorf("resolveActivation(present) = (%+v, %v), want {sh true [/w]}", act, err)
 	}
-	// TS-03-02: missing key → nil.
-	if w, err := resolveWrapper(d, "other"); err != nil || w != nil {
-		t.Errorf("resolveWrapper(missing key) = (%v, %v), want (nil, nil)", w, err)
+
+	// TS-02-02: present object with an empty/zero-value shell → shell normalizes to bash (skip/nil kept).
+	d.Activation = activation(map[string]activationEntry{"kaniko": {SkipParityChecks: true}})
+	if act, err := resolveActivation(d, "kaniko"); err != nil ||
+		act.Shell != "bash" || !act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(empty shell) = (%+v, %v), want {bash true nil}", act, err)
 	}
-	// TS-03-02: empty map → nil.
-	d.Activation = activation(map[string][]string{})
-	if w, err := resolveWrapper(d, "esp-idf"); err != nil || w != nil {
-		t.Errorf("resolveWrapper({}) = (%v, %v), want (nil, nil)", w, err)
+
+	// TS-02-03: present map without the target container key → all-defaults, no error.
+	if act, err := resolveActivation(d, "other"); err != nil ||
+		act.Shell != "bash" || act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(missing key) = (%+v, %v), want all-defaults", act, err)
 	}
-	// TS-03-03: absent/unreadable (ok=false) → nil, proceed (A4).
+
+	// TS-02-04: absent/unreadable file (ok=false) → all-defaults, no error, proceed (A4).
 	d.Activation = absentActivation
-	if w, err := resolveWrapper(d, "esp-idf"); err != nil || w != nil {
-		t.Errorf("resolveWrapper(absent) = (%v, %v), want (nil, nil)", w, err)
+	if act, err := resolveActivation(d, "kaniko"); err != nil ||
+		act.Shell != "bash" || act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(absent) = (%+v, %v), want all-defaults", act, err)
 	}
-	// malformed → error.
+
+	// malformed present file → error.
 	d.Activation = func() ([]byte, bool) { return []byte(`{bad`), true }
-	if _, err := resolveWrapper(d, "esp-idf"); err == nil {
-		t.Error("resolveWrapper(malformed) err = nil, want a parse error")
+	if _, err := resolveActivation(d, "kaniko"); err == nil {
+		t.Error("resolveActivation(malformed) err = nil, want a parse error")
+	}
+
+	// TS-02-07: an old array-form value → error (clean break, no dual-format tolerance).
+	d.Activation = func() ([]byte, bool) { return []byte(`{"esp-idf":["/w"]}`), true }
+	if _, err := resolveActivation(d, "esp-idf"); err == nil {
+		t.Error("resolveActivation(old array form) err = nil, want a type error (clean break)")
 	}
 }
 
@@ -872,6 +906,23 @@ func TestRunEmptyActivationFileIsSetupError(t *testing.T) {
 	}
 }
 
+// TS-02-07: an OLD array-form per-tool value is a setup error (255) via Run — the clean break has no
+// dual-format tolerance, so a stale controller value fails loud rather than silently mis-parsing.
+func TestRunOldArrayFormActivationIsSetupError(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Activation = func() ([]byte, bool) { return []byte(`{"esp-idf":["/opt/esp/entrypoint.sh"]}`), true }
+	if code := Run(d, []string{"esp-idf", "ls"}); code != exitSetup {
+		t.Fatalf("Run = %d, want %d for an old array-form activation value", code, exitSetup)
+	}
+	if rec.called {
+		t.Error("exec seam was called despite an old array-form activation value")
+	}
+	if !strings.Contains(errb.String(), "tool-activation") {
+		t.Errorf("stderr = %q, want a malformed-activation message", errb.String())
+	}
+}
+
 // --- TS-04: activation-wrapper prepend (assembleBody / wrapperPrefix) ---
 
 // TS-04-01: the wrapper is prepended AFTER the exports and the cd, before the command.
@@ -880,7 +931,7 @@ func TestBodyWrapperCommandForm(t *testing.T) {
 	d, _, _ := baseDeps(rec)
 	d.Pwd = "/work/proj"
 	d.Env = map[string]string{"TERM": "xterm"}
-	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	d.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
@@ -897,7 +948,7 @@ func TestBodyWrapperPerElementQuoting(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 	d.Pwd = "/work/proj"
-	d.Activation = activation(map[string][]string{"esp-idf": {"my wrapper", "--flag", "a'b"}})
+	d.Activation = wrapperActivation("esp-idf", "my wrapper", "--flag", "a'b")
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
@@ -915,7 +966,7 @@ func TestBodyWrapperScriptForm(t *testing.T) {
 	d, _, _ := baseDeps(rec)
 	d.Pwd = "/work/proj"
 	d.Stdin = strings.NewReader("echo hi\nidf.py build\n")
-	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	d.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
 	if code := Run(d, []string{"esp-idf", "-s"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
@@ -1001,39 +1052,56 @@ func TestParseProbe(t *testing.T) {
 	}
 }
 
-// TS-05-03..07: interpretPreflight warn/hard-error policy.
+// TS-05-03..07 + TS-03-01..03: interpretPreflight warn/hard-error policy, including the skip-parity gate.
 func TestInterpretPreflight(t *testing.T) {
 	wrapper := []string{"/opt/esp/entrypoint.sh"}
 
 	// TS-05-03: no passwd → warn, no hard error.
-	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: false}, nil, "esp-idf"); len(w) != 1 || h != "" {
+	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: false}, nil, "esp-idf", false); len(w) != 1 || h != "" {
 		t.Errorf("passwd-missing = (%v, %q), want one warning + no hard error", w, h)
 	} else if !strings.Contains(w[0], "I have no name!") || !strings.Contains(w[0], "esp-idf") {
 		t.Errorf("passwd warning = %q, want the 'I have no name!' + container guidance", w[0])
 	}
 
 	// TS-05-04: HOME bad → warn, no hard error.
-	if w, h := interpretPreflight(preflightResult{homeChecked: true, homeOK: false}, nil, "esp-idf"); len(w) != 1 || h != "" {
+	if w, h := interpretPreflight(preflightResult{homeChecked: true, homeOK: false}, nil, "esp-idf", false); len(w) != 1 || h != "" {
 		t.Errorf("home-bad = (%v, %q), want one warning + no hard error", w, h)
 	} else if !strings.Contains(w[0], "HOME") {
 		t.Errorf("home warning = %q, want a HOME message", w[0])
 	}
 
 	// TS-05-05: wrapper missing AND declared → hard error naming wrapper + tool, no warnings.
-	if w, h := interpretPreflight(preflightResult{wrapperChecked: true, wrapperOK: false}, wrapper, "esp-idf"); len(w) != 0 || h == "" {
+	if w, h := interpretPreflight(preflightResult{wrapperChecked: true, wrapperOK: false}, wrapper, "esp-idf", false); len(w) != 0 || h == "" {
 		t.Errorf("wrapper-missing declared = (%v, %q), want no warnings + a hard error", w, h)
 	} else if !strings.Contains(h, "/opt/esp/entrypoint.sh") || !strings.Contains(h, "esp-idf") {
 		t.Errorf("hard error = %q, want it to name the wrapper + the tool", h)
 	}
 
 	// TS-05-06: wrapper missing but NONE declared → no hard error.
-	if _, h := interpretPreflight(preflightResult{wrapperChecked: true, wrapperOK: false}, nil, "esp-idf"); h != "" {
+	if _, h := interpretPreflight(preflightResult{wrapperChecked: true, wrapperOK: false}, nil, "esp-idf", false); h != "" {
 		t.Errorf("wrapper-missing undeclared hard error = %q, want none", h)
 	}
 
 	// TS-05-07: all ok → nothing.
-	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: true, homeChecked: true, homeOK: true, wrapperChecked: true, wrapperOK: true}, wrapper, "esp-idf"); len(w) != 0 || h != "" {
+	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: true, homeChecked: true, homeOK: true, wrapperChecked: true, wrapperOK: true}, wrapper, "esp-idf", false); len(w) != 0 || h != "" {
 		t.Errorf("all-ok = (%v, %q), want nothing", w, h)
+	}
+
+	// TS-03-01: skip-parity with passwd missing AND home bad → BOTH warnings muted, no hard error.
+	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: false, homeChecked: true, homeOK: false}, nil, "kaniko", true); len(w) != 0 || h != "" {
+		t.Errorf("skip-parity passwd+home bad = (%v, %q), want no warnings + no hard error", w, h)
+	}
+
+	// TS-03-02: WITHOUT skip-parity the same probe emits BOTH warnings (the muting is what changes).
+	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: false, homeChecked: true, homeOK: false}, nil, "kaniko", false); len(w) != 2 || h != "" {
+		t.Errorf("no-skip passwd+home bad = (%v, %q), want two warnings + no hard error", w, h)
+	}
+
+	// TS-03-03: skip-parity does NOT mute the declared-wrapper hard error (still fires, still names it).
+	if w, h := interpretPreflight(preflightResult{passwdChecked: true, passwdOK: false, homeChecked: true, homeOK: false, wrapperChecked: true, wrapperOK: false}, wrapper, "kaniko", true); len(w) != 0 || h == "" {
+		t.Errorf("skip-parity wrapper-missing = (%v, %q), want no warnings + the hard error still fires", w, h)
+	} else if !strings.Contains(h, "/opt/esp/entrypoint.sh") || !strings.Contains(h, "kaniko") {
+		t.Errorf("hard error = %q, want it to name the wrapper + the tool even under skip-parity", h)
 	}
 }
 
@@ -1080,7 +1148,7 @@ func TestPreflightHomeWarns(t *testing.T) {
 func TestPreflightWrapperHardError(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, errb := baseDeps(rec)
-	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	d.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
 	d.Probe = func(context.Context, ProbeRequest) (string, error) {
 		return "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper missing\n", nil
 	}
@@ -1147,7 +1215,7 @@ func TestPreflightProbeErrorIsAdvisory(t *testing.T) {
 	// Minor-4: a declared wrapper + probe failure → the warning states the wrapper was NOT verified.
 	rec2 := &recordedExec{}
 	d2, _, errb2 := baseDeps(rec2)
-	d2.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	d2.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
 	d2.Probe = func(context.Context, ProbeRequest) (string, error) {
 		return "", fmt.Errorf("dial tcp: connection refused")
 	}
@@ -1170,7 +1238,7 @@ func TestPreflightProbeRequestShape(t *testing.T) {
 	d, _, _ := baseDeps(rec)
 	d.Probe = rp.run
 	d.Env = map[string]string{"TERM": "xterm"}
-	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	d.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
 	}
@@ -1207,7 +1275,7 @@ func TestPreflightHardErrorStopsBeforeExec(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 	d.Probe = rp.run
-	d.Activation = activation(map[string][]string{"esp-idf": {"/opt/esp/entrypoint.sh"}})
+	d.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != exitSetup {
 		t.Fatalf("Run = %d, want %d", code, exitSetup)
 	}
@@ -1249,14 +1317,231 @@ func TestPreflightTimeoutIsAdvisory(t *testing.T) {
 	}
 }
 
+// --- TS-01: per-tool shell threading at all three sites ---
+
+// TS-01-01: with an empty shell field the command form stays `bash -lc` byte-for-byte (an explicit
+// entry is present for the container, so this also proves a present entry defaults the shell to bash).
+func TestShellThreadingDefaultBash(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Pwd = "/work/proj"
+	d.Activation = activation(map[string]activationEntry{"esp-idf": {}})
+	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	want := []string{"bash", "-lc", "cd '/work/proj' && idf.py build"}
+	if !reflect.DeepEqual(rec.plan.Command, want) {
+		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
+	}
+}
+
+// TS-01-02: a tool declaring shell "sh" runs the command form under `sh -lc`; the body (exports/cd/
+// command) is otherwise byte-for-byte unchanged (the shell token is literal, only Command[0] differs).
+func TestShellThreadingCommandFormSh(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+	d.Pwd = "/work/proj"
+	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh"}})
+	if code := Run(d, []string{"kaniko", "build.sh", "--context=/work/x"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	want := []string{"sh", "-lc", "cd '/work/proj' && build.sh --context=/work/x"}
+	if !reflect.DeepEqual(rec.plan.Command, want) {
+		t.Errorf("plan.Command = %v, want %v", rec.plan.Command, want)
+	}
+}
+
+// TS-01-03 / TS-01-04: the inner -s+wrapper shell token is the resolved shell, written literally and
+// unquoted (non-login). `sh` when declared; `bash` (byte-for-byte with today) by default.
+func TestShellThreadingInnerScriptShell(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		entry activationEntry
+		shell string
+	}{
+		{"sh declared", activationEntry{Shell: "sh", ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}, "sh"},
+		{"bash default", activationEntry{ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}, "bash"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := &recordedExec{}
+			d, _, _ := baseDeps(rec)
+			d.Pwd = "/work/proj"
+			d.Stdin = strings.NewReader("echo hi\nidf.py build\n")
+			d.Activation = activation(map[string]activationEntry{"esp-idf": c.entry})
+			if code := Run(d, []string{"esp-idf", "-s"}); code != 0 {
+				t.Fatalf("Run = %d, want 0", code)
+			}
+			body := bodyOfShell(t, rec.plan, c.shell)
+			want := "cd '/work/proj' && '/opt/esp/entrypoint.sh' " + c.shell + " -s <<'" + heredocSentinel + "'\necho hi\nidf.py build\n\n" + heredocSentinel
+			if body != want {
+				t.Errorf("body = %q\nwant %q", body, want)
+			}
+		})
+	}
+}
+
+// TS-01-05 / TS-01-06: the preflight probe runs under the resolved shell too — `sh` when declared,
+// `bash` by default; the probe body content is unchanged.
+func TestShellThreadingProbeCommand(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		entry activationEntry
+		shell string
+	}{
+		{"sh declared", activationEntry{Shell: "sh"}, "sh"},
+		{"bash default", activationEntry{}, "bash"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rp := &recordedProbe{out: "CEXEC_PF passwd ok\nCEXEC_PF home ok\n"}
+			rec := &recordedExec{}
+			d, _, _ := baseDeps(rec)
+			d.Probe = rp.run
+			d.Activation = activation(map[string]activationEntry{"kaniko": c.entry})
+			if code := Run(d, []string{"kaniko", "build.sh"}); code != 0 {
+				t.Fatalf("Run = %d, want 0", code)
+			}
+			if !rp.called {
+				t.Fatal("probe seam was not called")
+			}
+			if len(rp.req.Command) != 3 || rp.req.Command[0] != c.shell || rp.req.Command[1] != "-lc" {
+				t.Errorf("probe Command = %v, want [%s -lc <body>]", rp.req.Command, c.shell)
+			}
+			// probe body is unchanged (the passwd + home sentinels are still emitted).
+			body := rp.req.Command[2]
+			if !strings.Contains(body, "CEXEC_PF passwd") || !strings.Contains(body, "CEXEC_PF home") {
+				t.Errorf("probe body = %q, want the unchanged passwd + home checks", body)
+			}
+		})
+	}
+}
+
+// --- TS-03: skip-parity via Run (Probe seam integration) ---
+
+// TS-03-04: a skip-parity tool suppresses BOTH parity warnings; the command still runs and the probe
+// round-trip still ran (skip-parity mutes warnings, it does not skip the probe).
+func TestRunSkipParitySuppressesWarnings(t *testing.T) {
+	rp := &recordedProbe{out: "CEXEC_PF passwd missing\nCEXEC_PF home bad\n"}
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Probe = rp.run
+	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh", SkipParityChecks: true}})
+	if code := Run(d, []string{"kaniko", "build.sh"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	if !rec.called {
+		t.Error("exec seam was NOT called for a skip-parity tool")
+	}
+	if !rp.called {
+		t.Error("probe round-trip did NOT run for a skip-parity tool (it still must, for wrapper verification)")
+	}
+	if strings.Contains(errb.String(), "I have no name!") || strings.Contains(errb.String(), "HOME is unset") {
+		t.Errorf("stderr = %q, want NO parity warnings under skip-parity", errb.String())
+	}
+}
+
+// TS-03-06: a NON-skip-parity tool still emits both parity warnings (regression guard that the
+// default path is unchanged).
+func TestRunNonSkipParityStillWarns(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "CEXEC_PF passwd missing\nCEXEC_PF home bad\n", nil
+	}
+	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh", SkipParityChecks: false}})
+	if code := Run(d, []string{"kaniko", "build.sh"}); code != 0 {
+		t.Fatalf("Run = %d, want 0", code)
+	}
+	if !strings.Contains(errb.String(), "I have no name!") || !strings.Contains(errb.String(), "HOME is unset") {
+		t.Errorf("stderr = %q, want BOTH parity warnings without skip-parity", errb.String())
+	}
+}
+
+// TS-03-05: skip-parity does NOT mute the advisory probe-transport-failure warning.
+func TestRunSkipParityProbeFailureStillAdvises(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh", SkipParityChecks: true, ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}})
+	d.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "", fmt.Errorf("dial tcp: connection refused")
+	}
+	if code := Run(d, []string{"kaniko", "build.sh"}); code != 0 {
+		t.Fatalf("Run = %d, want 0 (advisory probe failure)", code)
+	}
+	if !rec.called {
+		t.Error("exec seam was NOT called after an advisory probe failure under skip-parity")
+	}
+	if !strings.Contains(errb.String(), "preflight probe could not run") || !strings.Contains(errb.String(), "NOT verified") {
+		t.Errorf("stderr = %q, want the advisory probe-failure warning even under skip-parity", errb.String())
+	}
+}
+
+// TS-03-03 (via Run): skip-parity does NOT mute the declared-wrapper hard error, and the parity
+// warnings stay suppressed even as the hard error fires (exit 255, no real exec).
+func TestRunSkipParityWrapperHardErrorFires(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, errb := baseDeps(rec)
+	d.Activation = activation(map[string]activationEntry{"kaniko": {Shell: "sh", SkipParityChecks: true, ActivationWrapper: []string{"/opt/esp/entrypoint.sh"}}})
+	d.Probe = func(context.Context, ProbeRequest) (string, error) {
+		return "CEXEC_PF passwd missing\nCEXEC_PF home bad\nCEXEC_PF wrapper missing\n", nil
+	}
+	if code := Run(d, []string{"kaniko", "build.sh"}); code != exitSetup {
+		t.Fatalf("Run = %d, want %d (wrapper hard error not muted by skip-parity)", code, exitSetup)
+	}
+	if rec.called {
+		t.Error("exec seam was called despite a declared-wrapper hard error under skip-parity")
+	}
+	if strings.Contains(errb.String(), "I have no name!") || strings.Contains(errb.String(), "HOME is unset") {
+		t.Errorf("stderr = %q, want the parity warnings suppressed even as the hard error fires", errb.String())
+	}
+	if !strings.Contains(errb.String(), "/opt/esp/entrypoint.sh") || !strings.Contains(errb.String(), "kaniko") {
+		t.Errorf("stderr = %q, want the wrapper hard error naming wrapper + tool", errb.String())
+	}
+}
+
+// --- TS-04: IC-02 exact-key-spelling anchor (verbatim JSON literals) ---
+
+// TS-04-01/02: cexec reads the EXACT controller key spellings shell / skipParityChecks /
+// activationWrapper — proven by feeding resolveActivation raw JSON literals (NOT a Go-struct marshal,
+// which would hide a key-spelling drift). This is the joined-contract anchor for the off-wire IC-02
+// pair whose producer (controller) lives in a different module.
+func TestActivationKeySpellingAnchor(t *testing.T) {
+	rec := &recordedExec{}
+	d, _, _ := baseDeps(rec)
+
+	// TS-04-01: the `shell` + `skipParityChecks` keys.
+	d.Activation = func() ([]byte, bool) {
+		return []byte(`{"kaniko":{"shell":"sh","skipParityChecks":true}}`), true
+	}
+	if act, err := resolveActivation(d, "kaniko"); err != nil ||
+		act.Shell != "sh" || !act.SkipParityChecks || act.Wrapper != nil {
+		t.Errorf("resolveActivation(kaniko literal) = (%+v, %v), want {sh true nil} — exact keys shell/skipParityChecks", act, err)
+	}
+
+	// TS-04-02: the `activationWrapper` key.
+	d.Activation = func() ([]byte, bool) {
+		return []byte(`{"esp-idf":{"shell":"bash","activationWrapper":["/opt/esp/entrypoint.sh"]}}`), true
+	}
+	if act, err := resolveActivation(d, "esp-idf"); err != nil ||
+		act.Shell != "bash" || act.SkipParityChecks || !reflect.DeepEqual(act.Wrapper, []string{"/opt/esp/entrypoint.sh"}) {
+		t.Errorf("resolveActivation(esp-idf literal) = (%+v, %v), want {bash false [/opt/esp/entrypoint.sh]} — exact key activationWrapper", act, err)
+	}
+}
+
 // --- helpers ---
 
-// bodyOf extracts the `bash -lc` body (the third Command element) from a plan, failing if the
-// command shape is wrong.
+// bodyOf extracts the `bash -lc` body (the third Command element) from a plan, asserting the default
+// bash shell — the byte-for-byte parity guard every existing no-wrapper/bash test relies on.
 func bodyOf(t *testing.T, plan ExecPlan) string {
 	t.Helper()
-	if len(plan.Command) != 3 || plan.Command[0] != "bash" || plan.Command[1] != "-lc" {
-		t.Fatalf("plan.Command = %v, want [bash -lc <body>]", plan.Command)
+	return bodyOfShell(t, plan, "bash")
+}
+
+// bodyOfShell extracts the `<shell> -lc` body (the third Command element) from a plan, asserting the
+// resolved per-tool login shell and the -lc form.
+func bodyOfShell(t *testing.T, plan ExecPlan, shell string) string {
+	t.Helper()
+	if len(plan.Command) != 3 || plan.Command[0] != shell || plan.Command[1] != "-lc" {
+		t.Fatalf("plan.Command = %v, want [%s -lc <body>]", plan.Command, shell)
 	}
 	return plan.Command[2]
 }

@@ -52,13 +52,22 @@ manifest is: **reference a general base image by its upstream source, not by `re
 does exist, but it is the operator's *own* debian base — usable, but it is their image, not a Docker
 Hub mirror.)
 
-### A `cexec` tool-sidecar target image must carry `bash`
+### A `cexec` tool-sidecar target image must carry the toolchain's declared shell
 
 The most common place this bites is choosing an image for a manifest tool sidecar, because a sidecar
-is a [`cexec`](../../worker/docs/cexec.md) target. `cexec` runs the remote command through the tool
-image's **login shell** — it assembles a `bash -lc` body and execs it in the sibling container. So a
-tool image with only `ash`/`sh` (plain `busybox`/`alpine`) **cannot be a `cexec` target even once
-pulled** — pick a bash-carrying image (debian/ubuntu-based, or the dev image). Beyond the shell,
-`cexec`'s on-connect preflight also *warns* when the target uid has no passwd entry (the
-`I have no name!` case), nudging toward an Ubuntu-based image — so a too-minimal tool image degrades
-the experience past just the missing shell.
+is a [`cexec`](../../worker/docs/cexec.md) target. `cexec` runs the remote command through the tool's
+**per-tool login shell** — it assembles a `<shell> -lc` body and execs it in the sibling container.
+That shell is a per-toolchain run property that **defaults to `bash`**, so by default the target image
+must carry `bash`: a `bash`-less image (plain `busybox`/`alpine`, only `ash`/`sh`) **cannot be a
+`cexec` target** unless the toolchain says otherwise — pick a bash-carrying image (debian/ubuntu-based,
+or the dev image), *or* declare the shell the image does have.
+
+A near-scratch image **can** be a `cexec` target when its toolchain declares `shell: sh` (slice 073 /
+IC-02): `cexec` then assembles an `sh -lc` body and the busybox/`sh`-only image works. The kaniko build
+toolchain does exactly this. Such an image also typically has no `getent`/passwd entry and a minimal
+`HOME`, which `cexec`'s on-connect preflight would otherwise *warn* about (the `I have no name!` case,
+unwritable `HOME`) — so the same toolchains set **`skipParityChecks: true`** to mute those
+false-positive warnings. (The declared-activation-wrapper hard error is never muted; a broken wrapper
+still fails loud.) In short: match the declared `shell` to what the image actually carries — `bash` by
+default, `sh` for a near-scratch toolchain — and use `skipParityChecks` when the minimal image's
+missing passwd/`HOME` are expected.

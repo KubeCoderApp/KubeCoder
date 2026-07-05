@@ -20,11 +20,13 @@ Flags:
   -s  read the script body from stdin (mutually exclusive with a command).
   --  terminate cexec's flags so a remote command may start with a dash.
 
-Everything after the container is passed to the remote login shell (bash -lc) VERBATIM. The cwd is
-mirrored, and the dev container's environment is mirrored into the tool image minus a curated
-denylist (PATH and other bookkeeping, k8s service-links, toolchain-poisoning vars). When the target
-declares an activation wrapper it is prepended to the command, and a cheap on-connect preflight warns
-on parity gaps (no passwd entry, unwritable HOME) and fails when a declared wrapper can't be run.`
+Everything after the container is passed to the tool's per-tool login shell (default bash; a
+near-scratch image may declare sh) as "<shell> -lc …" VERBATIM. The cwd is mirrored, and the dev
+container's environment is mirrored into the tool image minus a curated denylist (PATH and other
+bookkeeping, k8s service-links, toolchain-poisoning vars). When the target declares an activation
+wrapper it is prepended to the command, and a cheap on-connect preflight warns on parity gaps (no
+passwd entry, unwritable HOME — muted for a tool that declares skip-parity) and fails when a declared
+wrapper can't be run.`
 
 // Usage returns cexec's usage/help text — the single shared source for the cobra command's
 // Long/usage and the leading-help short-circuit (Q2).

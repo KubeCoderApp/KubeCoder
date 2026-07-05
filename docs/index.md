@@ -42,7 +42,8 @@ doc. Read the entry for the area you're working in.
   per-pod overlays, no CephFS and no history archival.
 - [platform/cluster-quirks.md](platform/cluster-quirks.md) — two prd-cluster gotchas that constrain
   pod/image authoring: ImageVolume `subPath` is silently ignored, and `registry:5000` holds only the
-  operator's own images (a `cexec` sidecar target needs `bash`).
+  operator's own images (a `cexec` sidecar target must carry its toolchain's declared shell — `bash`
+  by default, `sh` for a near-scratch toolchain).
 - [platform/samba-work-share.md](platform/samba-work-share.md) — the controller-composed Samba
   `/work` sidecar (D139): env-pod infrastructure, not a catalog service; runs as root; the
   shareProcessNamespace + GH_TOKEN/control-token + smbd-pre-auth-RCE exposure and the LAN-narrow
