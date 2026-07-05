@@ -9,6 +9,7 @@ from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     CapacityEnvironment,
     CapacityView,
+    DeadWeightKind,
     Endpoints,
     EnvStatus,
     ErrorInfo,
@@ -28,6 +29,7 @@ from kubecoder_contracts import (
 )
 
 from .conftest import (
+    deadweight_copy,
     make_env,
     make_session,
     make_sync_result,
@@ -576,6 +578,73 @@ def test_agent_notification_scoping_label_is_resolved() -> None:  # TS-02-06
     assert _flat_data(named) == [cb(render.CB_ENV, "e-1")]  # Open still keyed on env_id
     unnamed = render.agent_notification("e-1", "e-1", "build done")
     assert "<b>e-1</b>" in unnamed.text
+
+
+# --- slice 058: dead-weight repo-copy notification --------------------------------------
+
+
+def test_deadweight_notification_has_one_delete_per_copy_indexed() -> None:
+    env = make_env(
+        "e-1",
+        status=EnvStatus.running,
+        name="My Env",
+        dead_weight_copies=[
+            deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a"),
+            deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b"),
+        ],
+    )
+    msg = render.deadweight_notification(env)
+    # one Delete control per reported copy, addressed by INDEX, labelled by the copy's repo
+    assert _flat_data(msg) == [
+        cb2(render.CB_DEADWEIGHT, "e-1", "0"),
+        cb2(render.CB_DEADWEIGHT, "e-1", "1"),
+    ]
+    assert _flat_text(msg) == ["Delete pvginkel/A", "Delete pvginkel/B"]
+    # the body names each copy (repo display identity) and where it is (location); heads with label
+    assert "My Env" in msg.text
+    assert "pvginkel/A" in msg.text and "loc-a" in msg.text
+    assert "pvginkel/B" in msg.text and "loc-b" in msg.text
+    # dedicated verbs — never env-detail nav (which would re-track/orphan the detail card)
+    assert cb(render.CB_ENV, "e-1") not in _flat_data(msg)
+
+
+def test_deadweight_notification_empty_is_terminal_cleaned_no_button() -> None:
+    # Re-rendered after the last cleanup: a terminal 'cleaned' line, NO button (no env-detail nav).
+    msg = render.deadweight_notification(make_env("e-1", status=EnvStatus.running, name="My Env"))
+    assert msg.buttons == []
+    assert "My Env" in msg.text
+    assert "cleaned up" in msg.text.lower()
+
+
+def test_deadweight_notification_escapes_operator_strings() -> None:
+    env = make_env(
+        "e-1",
+        status=EnvStatus.running,
+        dead_weight_copies=[deadweight_copy(repo="a<b>&", location="p<a>th")],
+    )
+    msg = render.deadweight_notification(env)
+    assert "a&lt;b&gt;&amp;" in msg.text  # repo HTML-escaped in the body
+    assert "p&lt;a&gt;th" in msg.text  # location HTML-escaped in the body
+
+
+def test_deadweight_confirm_names_copy_and_routes_back_to_notification() -> None:
+    copy = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/Shared", "loc-shared")
+    msg = render.deadweight_confirm("e-1", "0", copy)
+    # Yes, delete affirmative addressed by index; « Back re-renders the notification (NOT CB_ENV)
+    assert _flat_text(msg) == ["Yes, delete", "« Back"]
+    assert cb2(render.CB_DEADWEIGHT_OK, "e-1", "0") in _flat_data(msg)
+    assert cb(render.CB_DEADWEIGHT_BACK, "e-1") in _flat_data(msg)
+    assert cb(render.CB_ENV, "e-1") not in _flat_data(msg)
+    # body names exactly which copy (repo) and where it is (location)
+    assert "pvginkel/Shared" in msg.text
+    assert "loc-shared" in msg.text
+
+
+def test_deadweight_gone_is_terminal_no_button() -> None:
+    msg = render.deadweight_gone("My Env")
+    assert msg.buttons == []
+    assert "My Env" in msg.text
+    assert "already been cleaned" in msg.text.lower()
 
 
 def test_sync_views_head_with_label() -> None:  # TS-02-07
@@ -1293,6 +1362,7 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.sync_result_view(
             "e-1", "e-1", make_sync_result(repos=[synced_repo()])
         ),  # sync-result back
+        render.deadweight_confirm("e-1", "0", deadweight_copy()),  # dead-weight confirm cancel
         render.capacity_view(
             CapacityView(
                 node="srvk8s4",
@@ -1336,6 +1406,11 @@ def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
             render.sync_result_view("e-1", "e-1", make_sync_result(repos=[synced_repo()])),
             cb(render.CB_ENV, "e-1"),
         ),
+        # the dead-weight confirm's « Back re-renders the notification (its OWN verb), NOT env nav
+        (
+            render.deadweight_confirm("e-1", "0", deadweight_copy()),
+            cb(render.CB_DEADWEIGHT_BACK, "e-1"),
+        ),
     ]
     for msg, target in cases:
         back = next(b for row in msg.buttons for b in row if b.text == "« Back")
@@ -1378,6 +1453,14 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
                 restart_needed=[RestartDeltaField.secrets],
             ),
         ),
+        render.deadweight_notification(
+            make_env(
+                "e-1",
+                status=EnvStatus.running,
+                dead_weight_copies=[deadweight_copy(repo="pvginkel/A")],
+            )
+        ),  # slice 058: Delete <repo> buttons are plain text
+        render.deadweight_confirm("e-1", "0", deadweight_copy()),  # Yes, delete / « Back plain text
     ]
     for msg in keyboards:
         for label in _flat_text(msg):

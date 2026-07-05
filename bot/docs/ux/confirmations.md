@@ -19,6 +19,7 @@ detail — see [navigation.md](navigation.md)):
 | Stop a session                 | `Yes, stop`      | `session_stop_confirm`  |
 | Clear a session                | `Yes, clear`     | `session_clear_confirm` |
 | Create from a fuzzy match      | `Yes, create`    | `repo_create_confirm`   |
+| Delete a dead-weight repo copy | `Yes, delete`    | `deadweight_confirm`    |
 
 The **body copy** is part of the language, not boilerplate: it names exactly what the action does so
 the operator is not surprised. `delete_confirm` enumerates what is removed (pod, env storage, LB IP,
@@ -59,6 +60,28 @@ a restart is needed and what is changing (the humanized manifest field classes),
 `Sync + restart`, `Sync only (no restart)`, and `« Back` (abort). It mirrors the delete-confirm
 keyboard style but is three single-button rows — the only env keyboard exempt from the
 single-row-limit rule in [button-rows.md](button-rows.md). (Acceptance BT-02, slice 006.)
+
+### The dead-weight repo-copy notification (slice 058)
+
+When an env **starts via the controller** and its snapshot reports one or more dead-weight repo copies
+(shadowed / orphaned leftovers), the bot posts a **standalone notification** — a fresh, untracked
+broadcast (`deadweight_notification`, driven from `events.py` on the `environment.started` event),
+distinct from the tracked env-detail card so it never re-tracks or orphans it. It carries **one Delete
+control per reported copy**, each labelled `Delete <repo>` and addressed by its **index** into the
+snapshot's `dead_weight_copies` — the copy's on-disk `location` is an unbounded path, too big for the
+≤64-byte `callback_data`, so only the index rides it and the `{kind, location}` pair is **re-resolved
+off a fresh GET at action time** (never a stale snapshot). An empty report → no notification, and the
+notification fires on `started` only (not the handler `/start` response, which would double-fire).
+
+A Delete tap runs the standard two-verb confirm split into `deadweight_confirm`, whose body names
+**exactly which copy and where** (its `repo` display identity + its `location`) behind `Yes, delete`.
+Its `« Back` re-renders the **notification** in place (its own `CB_DEADWEIGHT_BACK` verb), **not**
+env-detail nav (see [navigation.md](navigation.md)). After a successful cleanup the notification
+re-renders in place from the returned env — dropping the just-deleted copy's control, and, when none
+remain, showing a terminal "cleaned" line with **no** button. An out-of-range / already-cleaned index
+(a copy cleaned under a concurrent action) renders a terminal "already cleaned" line rather than
+crashing; the controller's `409` (target no longer dead weight / stale) renders inline via the refusal
+path below.
 
 ### The rename capture (not a confirm)
 

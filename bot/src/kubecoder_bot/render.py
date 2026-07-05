@@ -20,6 +20,7 @@ from telegram import InlineKeyboardButton, ReplyKeyboardMarkup
 
 from kubecoder_contracts import (
     CapacityView,
+    DeadWeightCopy,
     Environment,
     EnvStatus,
     Problem,
@@ -64,6 +65,14 @@ CB_SYNC_RESTART = "syncr"  # syncr:<envId> — sync + restart (full-sync)
 CB_SYNC_ONLY = "synco"  # synco:<envId> — sync only, no restart (partial-sync)
 CB_RENAME = "ren"  # ren:<envId> — open the rename free-text capture prompt
 CB_RENAME_CLEAR = "renclr"  # renclr:<envId> — clear the display name (rename with an empty name)
+# The dead-weight repo-copy notification (slice 058). Dedicated verbs — never CB_ENV env-detail nav
+# (the standalone notification must not re-track/orphan the detail card). Each reported copy is
+# addressed by its INDEX into ``Environment.dead_weight_copies`` (the on-disk location is an
+# unbounded path — too big for the ≤64-byte callback_data), re-resolved off a fresh GET at action
+# time.
+CB_DEADWEIGHT = "dw"  # dw:<envId>:<index> — ask to confirm deleting the indexed dead-weight copy
+CB_DEADWEIGHT_OK = "dwok"  # dwok:<envId>:<index> — confirmed cleanup of the indexed copy
+CB_DEADWEIGHT_BACK = "dwbk"  # dwbk:<envId> — back from the confirm → re-render the notification
 CB_NOP = "nop"
 
 
@@ -653,6 +662,66 @@ def agent_notification(env_id: str, label: str, message: str) -> RenderedMessage
     return RenderedMessage(
         f"<b>{esc(label)}</b>\n{message}",
         [[button("Open", cb(CB_ENV, env_id))]],
+    )
+
+
+# --- dead-weight repo copies (slice 058) ------------------------------------------------
+
+
+def deadweight_notification(env: Environment) -> RenderedMessage:
+    """The standalone dead-weight-copies notification (slice 058) — broadcast fresh when an env
+    starts carrying ≥1 reported dead-weight repo copy, and re-rendered in place after each cleanup.
+    Distinct from the tracked env-detail card, so it carries its OWN callback verbs, never
+    :data:`CB_ENV` env-detail nav (which would re-track/orphan that card).
+
+    One Delete control per reported copy, each addressed by its INDEX into
+    ``env.dead_weight_copies`` — the copy's on-disk ``location`` is an unbounded path, too big for
+    the ≤64-byte ``callback_data``, so only the index rides it (re-resolved off a fresh GET at
+    action time). The button label distinguishes the copy by its ``repo`` display identity.
+
+    When no copies remain (re-rendered after the last cleanup) it becomes a terminal 'cleaned' line
+    with NO button — an env-detail nav button would re-track the detail card."""
+    label = display_label(env)
+    copies = env.dead_weight_copies
+    if not copies:
+        return RenderedMessage(f"Dead-weight repo copies for <b>{esc(label)}</b> — all cleaned up.")
+    lines = [
+        f"<b>Dead-weight repo copies</b> for <b>{esc(label)}</b>",
+        "These repo copies are left over and no longer used — delete any you don't need:",
+    ]
+    rows: list[list[InlineKeyboardButton]] = []
+    for i, copy in enumerate(copies):
+        lines.append(f"• <b>{esc(copy.repo)}</b> — <code>{esc(copy.location)}</code>")
+        rows.append([button(f"Delete {copy.repo}", cb2(CB_DEADWEIGHT, env.env_id, str(i)))])
+    return RenderedMessage("\n".join(lines), rows)
+
+
+def deadweight_confirm(env_id: str, index: str, copy: DeadWeightCopy) -> RenderedMessage:
+    """Confirm deleting one dead-weight repo copy (slice 058). Names exactly which copy (its
+    ``repo`` display identity) and where it is (its ``location``) so the operator is not surprised —
+    the affirmative follows the ``Yes, <verb>`` pattern (``Yes, delete``). The copy is addressed by
+    its ``index`` into the notification's ``dead_weight_copies`` (re-resolved off a fresh GET at
+    cleanup time). ``« Back`` routes back to the notification (re-render it in place via
+    :data:`CB_DEADWEIGHT_BACK`), NOT env-detail nav."""
+    text = (
+        f"Delete dead-weight copy <b>{esc(copy.repo)}</b>?\n"
+        f"This removes <code>{esc(copy.location)}</code>."
+    )
+    buttons = [
+        [
+            button("Yes, delete", cb2(CB_DEADWEIGHT_OK, env_id, index)),
+            button("« Back", cb(CB_DEADWEIGHT_BACK, env_id)),
+        ]
+    ]
+    return RenderedMessage(text, buttons)
+
+
+def deadweight_gone(label: str) -> RenderedMessage:
+    """The terminal 'already cleaned' state (slice 058): the dead-weight copy the operator tapped is
+    no longer reported (already cleaned, or its index shifted under a concurrent cleanup). No button
+    — a terminal line with no env-detail nav (which would re-track/orphan the detail card)."""
+    return RenderedMessage(
+        f"That dead-weight copy for <b>{esc(label)}</b> has already been cleaned up."
     )
 
 

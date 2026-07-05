@@ -72,6 +72,7 @@ same `« Back` label but point at a different target. Where the back control goe
 | Sessions list + session confirms  | that env's detail         |
 | Launch-folder picker              | the Sessions list         |
 | Sync dialog / sync result         | that env's detail         |
+| Dead-weight delete confirm        | the notification (re-render) |
 
 The back control is always the **last** button in a keyboard, and rides the bottom row beside another
 control rather than sitting alone wherever a view allows it — see [button-rows.md](button-rows.md) for

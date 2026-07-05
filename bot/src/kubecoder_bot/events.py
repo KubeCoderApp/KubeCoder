@@ -82,6 +82,14 @@ class EventRenderer:
             broadcast=True,
             silent=envelope.type != EventType.error,
         )
+        # Dead-weight repo copies surface on a controller-driven resume only (slice 058, C1):
+        # ``environment.started`` fires on every completed resume (manual AND auto-start), so this
+        # gives one notification per start without double-firing (the handler /start response does
+        # NOT surface it). It is a SECOND, standalone fresh broadcast — distinct from the detail
+        # card edited above — carrying one Delete control per reported copy. An empty report → no
+        # notification.
+        if envelope.type == EventType.started and env.dead_weight_copies:
+            await self._broadcast_fresh(render.deadweight_notification(env))
 
     async def _render_event(
         self, env_id: str, rendered: RenderedMessage, *, broadcast: bool, silent: bool = False

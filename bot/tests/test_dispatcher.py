@@ -13,6 +13,7 @@ import pytest
 from kubecoder_bot import render
 from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
+    DeadWeightKind,
     EnvStatus,
     EventType,
     RestartDeltaField,
@@ -29,6 +30,7 @@ from .conftest import (
     RecordingRequest,
     admission_error,
     agent_notification_event,
+    deadweight_copy,
     deleted_event,
     drive,
     event,
@@ -39,6 +41,7 @@ from .conftest import (
     make_sync_result,
     name_conflict_error,
     ready_env,
+    repo_cleanup_conflict_error,
     repo_item,
     restart_required_error,
     scored,
@@ -1997,5 +2000,198 @@ def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> Non
         text = d.rec.last_text()
         assert "My Env" in text  # the named env's label in its capacity row
         assert "e-2" in text  # the env absent from the list falls back to its env_id
+
+    drive(controller, body)
+
+
+# --- slice 058: dead-weight repo-copy notification + cleanup (C1..C4) --------------------
+
+
+def test_started_event_with_deadweight_broadcasts_notification(controller) -> None:  # C1
+    # A started event whose Environment reports ≥1 dead-weight copy: the existing detail-card edit
+    # is UNCHANGED (edits the tracked message), and a SECOND, separate fresh message — the
+    # standalone notification — carries one Delete control per reported copy.
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 77)
+        env = make_env(
+            "e-1",
+            status=EnvStatus.running,
+            dead_weight_copies=[deadweight_copy(repo="pvginkel/Shared", location="loc-shared")],
+        )
+        await d.event(event(EventType.started, env))
+        # the existing started detail-card render is unchanged (edited in place on the tracked msg)
+        edits = d.rec.of("editMessageText")
+        assert edits[-1]["message_id"] == 77
+        assert "Resumed" in edits[-1]["text"]
+        # a SECOND, standalone fresh message: the notification with a per-copy Delete control
+        sends = d.rec.of("sendMessage")
+        assert len(sends) == 1
+        rows = (sends[0]["reply_markup"] or {}).get("inline_keyboard", [])
+        data = [b["callback_data"] for row in rows for b in row if "callback_data" in b]
+        assert data == [cb2(render.CB_DEADWEIGHT, "e-1", "0")]
+        assert "Delete pvginkel/Shared" in [b["text"] for row in rows for b in row]
+        assert "loc-shared" in sends[0]["text"]  # the body names where the copy is
+        # the notification is untracked (a fresh broadcast) — only the detail card stays tracked
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]
+
+    drive(controller, body)
+
+
+def test_started_event_without_deadweight_no_notification(controller) -> None:  # C1 (BT-03)
+    # An empty dead-weight report → no notification (only the tracked detail edit).
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 77)
+        await d.event(event(EventType.started, make_env("e-1", status=EnvStatus.running)))
+        assert d.rec.of("sendMessage") == []  # no standalone notification produced
+
+    drive(controller, body)
+
+
+def test_deadweight_not_surfaced_on_other_event_types(controller) -> None:  # C1
+    # The notification fires on `started` ONLY — a `ready` event carrying copies produces none.
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 77)
+        env = make_env(
+            "e-1", status=EnvStatus.running, dead_weight_copies=[deadweight_copy()]
+        )
+        await d.event(event(EventType.ready, env))
+        assert d.rec.of("sendMessage") == []  # ready-with-copies → still no notification
+
+    drive(controller, body)
+
+
+def test_deadweight_delete_shows_confirm_naming_copy_no_cleanup(controller) -> None:  # C2/C4
+    # Tapping a Delete control re-resolves the copy off a FRESH GET and shows the confirm dialog
+    # (Yes, delete + « Back → the notification), calling NO cleanup yet.
+    copy = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/Shared", "shared/envs/x/work/Shared")
+    controller.by_id = {
+        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[copy])
+    }
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_DEADWEIGHT, "e-1", "0"), message_id=90)
+        assert ("get_environment", "e-1") in controller.calls  # re-resolved off a fresh GET
+        assert not any(c[0] == "cleanup_repo" for c in controller.calls)  # nothing deleted yet
+        data = d.rec.last_callback_data()
+        assert cb2(render.CB_DEADWEIGHT_OK, "e-1", "0") in data  # affirmative
+        assert cb(render.CB_DEADWEIGHT_BACK, "e-1") in data  # « Back → notification, not CB_ENV
+        assert cb(render.CB_ENV, "e-1") not in data
+        text = d.rec.last_text()
+        assert "pvginkel/Shared" in text  # names which copy
+        assert "shared/envs/x/work/Shared" in text  # names where it is
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 90  # rendered in place
+
+    drive(controller, body)
+
+
+def test_deadweight_cleanup_deletes_correct_copy_and_rerenders(controller) -> None:  # C2/C3
+    # Yes, delete on index 1 → cleanup called with the index-1 copy's kind + location (re-resolved
+    # from a fresh GET), then the notification re-renders in place dropping the deleted copy.
+    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
+    c1 = deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b")
+    controller.by_id = {
+        "e-1": make_env("e-1", status=EnvStatus.running, dead_weight_copies=[c0, c1])
+    }
+    controller.cleanup_returns = make_env(
+        "e-1", status=EnvStatus.running, dead_weight_copies=[c0]
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "1"), message_id=90)
+        # cleanup called for the CORRECT copy: index-1's kind + location, re-resolved off the GET
+        assert ("cleanup_repo", "e-1", DeadWeightKind.orphaned, "loc-b") in controller.calls
+        # re-rendered in place; the surviving copy keeps a (re-indexed) Delete control
+        edit = d.rec.of("editMessageText")[-1]
+        assert edit["message_id"] == 90
+        assert cb2(render.CB_DEADWEIGHT, "e-1", "0") in d.rec.last_callback_data()
+        assert "pvginkel/A" in edit["text"]  # surviving copy shown
+        assert "pvginkel/B" not in edit["text"]  # deleted copy dropped
+
+    drive(controller, body)
+
+
+def test_deadweight_cleanup_last_copy_shows_terminal_no_button(controller) -> None:  # C3
+    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
+    controller.by_id = {
+        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[c0])
+    }
+    controller.cleanup_returns = make_env(
+        "e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[]
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "0"), message_id=90)
+        assert ("cleanup_repo", "e-1", DeadWeightKind.shadowed, "loc-a") in controller.calls
+        edit = d.rec.of("editMessageText")[-1]
+        assert edit["message_id"] == 90
+        assert d.rec.last_callback_data() == []  # terminal — no button (no env-detail nav)
+        assert "cleaned up" in edit["text"].lower()
+
+    drive(controller, body)
+
+
+def test_deadweight_confirm_out_of_range_index_graceful(controller) -> None:  # C2
+    # A Delete tap for an index no longer present (already cleaned / concurrent shift) renders the
+    # terminal 'already cleaned' state — never IndexError, never a cleanup call.
+    controller.by_id = {
+        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[])
+    }
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_DEADWEIGHT, "e-1", "3"), message_id=90)
+        assert ("get_environment", "e-1") in controller.calls
+        assert not any(c[0] == "cleanup_repo" for c in controller.calls)
+        assert d.rec.last_callback_data() == []  # terminal, no button
+        assert "already been cleaned" in d.rec.last_text().lower()
+
+    drive(controller, body)
+
+
+def test_deadweight_cleanup_out_of_range_index_calls_nothing(controller) -> None:  # C2
+    # A Yes, delete tap for an out-of-range index re-resolves off the GET, finds nothing, and calls
+    # NO cleanup — the terminal 'already cleaned' state, not a crash.
+    controller.by_id = {
+        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[])
+    }
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "0"), message_id=90)
+        assert not any(c[0] == "cleanup_repo" for c in controller.calls)
+        assert "already been cleaned" in d.rec.last_text().lower()
+
+    drive(controller, body)
+
+
+def test_deadweight_confirm_back_rerenders_notification(controller) -> None:  # C4
+    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
+    controller.by_id = {
+        "e-1": make_env("e-1", status=EnvStatus.running, dead_weight_copies=[c0])
+    }
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_DEADWEIGHT_BACK, "e-1"), message_id=90)
+        assert ("get_environment", "e-1") in controller.calls  # re-rendered off a fresh GET
+        edit = d.rec.of("editMessageText")[-1]
+        assert edit["message_id"] == 90  # re-rendered in place
+        assert cb2(render.CB_DEADWEIGHT, "e-1", "0") in d.rec.last_callback_data()  # back to Delete
+
+    drive(controller, body)
+
+
+def test_deadweight_cleanup_409_renders_refusal_inline(controller) -> None:  # C2 (refusal path)
+    # A 409 (target no longer dead weight / stale) propagates to the outer _refuse and renders
+    # inline as a fresh message; the notification stays put (no in-place re-render on the failure).
+    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
+    controller.by_id = {
+        "e-1": make_env("e-1", status=EnvStatus.running, dead_weight_copies=[c0])
+    }
+    controller.raise_on["cleanup_repo"] = repo_cleanup_conflict_error()
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "0"), message_id=90)
+        assert ("cleanup_repo", "e-1", DeadWeightKind.shadowed, "loc-a") in controller.calls
+        refusal = d.rec.of("sendMessage")[-1]  # inline refusal is a FRESH send
+        assert "Not dead weight" in refusal["text"]
+        assert d.rec.of("editMessageText") == []  # no in-place re-render on the failure
 
     drive(controller, body)

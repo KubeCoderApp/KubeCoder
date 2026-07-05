@@ -535,6 +535,14 @@ async def _dispatch_callback(
         await _sync_restart(context, chat_id, message_id, arg)
     elif verb == render.CB_SYNC_ONLY:
         await _sync_only(context, chat_id, message_id, arg)
+    elif verb == render.CB_DEADWEIGHT:  # confirm only — GET to re-resolve the copy, no cleanup call
+        env_id, _, idx_str = arg.partition(":")
+        await _deadweight_confirm(context, chat_id, message_id, env_id, idx_str)
+    elif verb == render.CB_DEADWEIGHT_OK:
+        env_id, _, idx_str = arg.partition(":")
+        await _deadweight_cleanup(context, chat_id, message_id, env_id, idx_str)
+    elif verb == render.CB_DEADWEIGHT_BACK:
+        await _deadweight_back(context, chat_id, message_id, arg)
     # render.CB_NOP / render.CB_REPO / unknown verbs: nothing to do (already acked).
 
 
@@ -806,6 +814,72 @@ async def _sync_only(
     await send_or_edit(
         context.bot, chat_id, render.sync_result_view(env_id, label, result), message_id
     )
+
+
+# --- dead-weight repo copies (slice 058) ------------------------------------------------
+
+
+def _deadweight_copy(env, idx_str: str):
+    """Resolve the ``DeadWeightCopy`` the index-addressed control points at off a FRESH env
+    snapshot, or ``None`` if the index is out of range / already cleaned (never IndexError). The
+    location path is unbounded, so only the index rides the ``callback_data`` and the copy is
+    re-resolved here at action time — mirrors ``_candidate`` / ``_cwd_candidate``."""
+    copies = env.dead_weight_copies
+    try:
+        return copies[int(idx_str)]
+    except (ValueError, IndexError):
+        return None
+
+
+async def _deadweight_confirm(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, idx_str: str
+) -> None:
+    """Tap a Delete control on the dead-weight notification → render the confirm dialog in place.
+    The copy is re-resolved by its index off a FRESH GET (never a stale snapshot); an out-of-range
+    / already-cleaned index renders the terminal 'already cleaned' state instead of the confirm."""
+    env = await _controller(context).get_environment(env_id)
+    copy = _deadweight_copy(env, idx_str)
+    if copy is None:
+        await send_or_edit(
+            context.bot, chat_id, render.deadweight_gone(render.display_label(env)), message_id
+        )
+        return
+    await send_or_edit(
+        context.bot, chat_id, render.deadweight_confirm(env_id, idx_str, copy), message_id
+    )
+
+
+async def _deadweight_cleanup(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, idx_str: str
+) -> None:
+    """The confirmed Yes, delete (the ``dwok:`` tap): re-resolve ``{kind, location}`` by index off a
+    FRESH GET (never a stale snapshot), call the cleanup action, then re-render the notification in
+    place from the returned env — dropping the just-deleted control (and showing the terminal
+    'cleaned' line when none remain). An out-of-range / already-cleaned index renders the terminal
+    'already cleaned' state and calls nothing; a controller refusal (409 not-dead-weight / stale)
+    propagates to the outer ``_refuse``, rendered inline."""
+    controller = _controller(context)
+    env = await controller.get_environment(env_id)
+    copy = _deadweight_copy(env, idx_str)
+    if copy is None:
+        await send_or_edit(
+            context.bot, chat_id, render.deadweight_gone(render.display_label(env)), message_id
+        )
+        return
+    updated = await controller.cleanup_repo(env_id, copy.kind, copy.location)
+    await send_or_edit(
+        context.bot, chat_id, render.deadweight_notification(updated), message_id
+    )
+
+
+async def _deadweight_back(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
+) -> None:
+    """The confirm dialog's « Back (the ``dwbk:`` tap): re-render the notification in place from a
+    fresh GET, back to the per-copy Delete controls (or the terminal 'cleaned' line if a concurrent
+    cleanup emptied the report)."""
+    env = await _controller(context).get_environment(env_id)
+    await send_or_edit(context.bot, chat_id, render.deadweight_notification(env), message_id)
 
 
 # --- capacity ---------------------------------------------------------------------------

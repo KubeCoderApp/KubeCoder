@@ -6,7 +6,7 @@ import json
 import httpx
 
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
-from kubecoder_contracts import EnvStatus, SyncMode
+from kubecoder_contracts import DeadWeightKind, EnvStatus, SyncMode
 
 
 def _client(handler) -> ControllerClient:
@@ -198,6 +198,52 @@ def test_rename_name_conflict_raises_controller_error() -> None:  # TS-04-03
     except ControllerError as exc:
         assert exc.status == 409
         assert exc.problem.type == "name-conflict"
+
+
+def test_cleanup_repo_posts_route_body_returns_env() -> None:  # slice 058 (EP-01)
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        # the updated snapshot no longer reports the cleaned copy
+        body = {**_env_json("e-1", status="running"), "deadWeightCopies": []}
+        return httpx.Response(200, json=body)
+
+    env = asyncio.run(
+        _client(handler).cleanup_repo(
+            "e-1", DeadWeightKind.shadowed, "pvginkel/shared/envs/a3efb1/work/Shared"
+        )
+    )
+
+    assert seen["method"] == "POST"
+    assert seen["url"] == "http://controller:8080/environments/e-1/repos/cleanup"
+    assert seen["auth"] == "Bearer api-token"
+    # the {kind, location} pair is round-tripped verbatim under its wire names
+    assert seen["body"] == {
+        "kind": "shadowed",
+        "location": "pvginkel/shared/envs/a3efb1/work/Shared",
+    }
+    assert env.env_id == "e-1"
+    assert env.dead_weight_copies == []
+
+
+def test_cleanup_repo_409_not_dead_weight_raises() -> None:  # slice 058 (stale / not dead weight)
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"type": "conflict", "title": "Not dead weight", "status": 409},
+            headers={"content-type": "application/problem+json"},
+        )
+
+    try:
+        asyncio.run(_client(handler).cleanup_repo("e-1", DeadWeightKind.orphaned, "loc"))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "conflict"
 
 
 def test_list_environments_passes_filters_and_parses_items() -> None:

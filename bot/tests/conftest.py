@@ -45,6 +45,8 @@ from kubecoder_contracts import (
     Capabilities,
     ClaudeCodeCapability,
     CodeTunnelCapability,
+    DeadWeightCopy,
+    DeadWeightKind,
     Endpoints,
     Environment,
     EnvironmentDeletedData,
@@ -305,6 +307,7 @@ def make_env(
     ports: list[Port] | None = None,
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
+    dead_weight_copies: list[DeadWeightCopy] | None = None,
 ) -> Environment:
     return Environment(
         env_id=env_id,
@@ -322,9 +325,19 @@ def make_env(
         endpoints=Endpoints(dns_name=f"{env_id}.home", loadBalancerIP="10.2.1.37"),
         memory_limit="8Gi",
         storage=Storage(env_folder=f"/zfs/{env_id}"),
+        dead_weight_copies=dead_weight_copies if dead_weight_copies is not None else [],
         created_at=datetime(2026, 6, 16, 18, 24, 55, tzinfo=UTC),
         updated_at=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
     )
+
+
+def deadweight_copy(
+    kind: DeadWeightKind = DeadWeightKind.shadowed,
+    repo: str = "pvginkel/Shared",
+    location: str = "pvginkel/shared/envs/a3efb1/work/Shared",
+) -> DeadWeightCopy:
+    """One reported dead-weight repo copy (slice 058) for the notification/cleanup tests."""
+    return DeadWeightCopy(kind=kind, repo=repo, location=location)
 
 
 def ready_env(env_id: str = "pvginkel-designassistant-a3efb1") -> Environment:
@@ -447,6 +460,18 @@ def name_conflict_error() -> ControllerError:
     return ControllerError(409, problem)
 
 
+def repo_cleanup_conflict_error() -> ControllerError:
+    """A ``409`` the controller returns when the cleanup target is no longer dead weight / stale
+    (slice 058) — rendered inline via the generic refusal path (not special-cased)."""
+    problem = Problem(
+        type="conflict",
+        title="Not dead weight",
+        status=409,
+        detail="that copy is no longer dead weight",
+    )
+    return ControllerError(409, problem)
+
+
 def make_sync_result(
     *,
     mode: SyncMode = SyncMode.safe_sync,
@@ -508,6 +533,8 @@ class FakeController:
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
         self.sync_result: SyncResult | None = None
+        # The env cleanup_repo returns (the updated snapshot with the cleaned copy dropped).
+        self.cleanup_returns: Environment | None = None
         # The env rename_environment returns; defaults to echoing the requested name (see below).
         self.rename_returns: Environment | None = None
         self.raise_on: dict[str, ControllerError] = {}
@@ -631,6 +658,15 @@ class FakeController:
             raise self.raise_on["sync_environment"]
         assert self.sync_result is not None
         return self.sync_result
+
+    async def cleanup_repo(
+        self, env_id: str, kind: DeadWeightKind, location: str
+    ) -> Environment:
+        self.calls.append(("cleanup_repo", env_id, kind, location))
+        if "cleanup_repo" in self.raise_on:
+            raise self.raise_on["cleanup_repo"]
+        assert self.cleanup_returns is not None
+        return self.cleanup_returns
 
     async def capacity(self) -> Any:
         self._guard("capacity")

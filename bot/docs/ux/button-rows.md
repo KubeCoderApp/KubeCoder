@@ -71,6 +71,13 @@ Refresh would be redundant chrome.
   single-button row per candidate (labelled with the candidate's `/work`-relative path, addressed by
   its index), then `[« Back]` (→ the Sessions list). Like the sync dialog it is not an env-detail
   keyboard, so the single-button-row invariant does not apply.
+- **Dead-weight notification** (`deadweight_notification`, slice 058): the standalone notification
+  posted when an env starts carrying dead-weight repo copies — **one single-button row per reported
+  copy**, each labelled `Delete <repo>` and addressed by the copy's index. It is a fresh, untracked
+  broadcast, not an env-detail keyboard, so the single-button-row invariant does not apply; when no
+  copies remain it re-renders to a terminal, button-less "cleaned" line. Its confirm
+  (`deadweight_confirm`) is one two-button row `[Yes, delete, « Back]`, with `« Back` re-rendering the
+  notification (see [confirmations.md](confirmations.md)).
 - **The action bar** (`action_keyboard`) is a **`ReplyKeyboardMarkup`**, not an inline keyboard — a
   single row `[Create] [Envs] [Capacity]` shown in the compose area, persistent across messages
   (`is_persistent` + `resize_keyboard`). Being a reply keyboard, it is **exempt from the inline
