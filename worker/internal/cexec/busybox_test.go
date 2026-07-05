@@ -28,6 +28,18 @@ import (
 // environment. Those semantics live on the faked-probe unit tests (TestInterpretPreflight and the
 // TS-03 Run tests). The assertions below are shaped from real captured output, re-confirmed in the
 // sandbox on 2026-07-05 (see plan.md's External-surface probe log).
+//
+// PATH resolution (WK-04 CI fix): the assertions that `build.sh` resolves on PATH model the REAL
+// kaniko:debug env — build.sh resolves because its directory is on the PATH the LOGIN shell ends up
+// with, NOT because an ambient injected PATH happened to survive the login profile. busybox `ash -l`
+// sources /etc/profile FIRST then $HOME/.profile LAST, so runLC stages a $HOME/.profile (the test
+// controls HOME) that FIRST resets PATH — mirroring the Debian golang:1.24-bookworm /etc/profile that
+// clobbered the injected env PATH in CI build #139 — THEN prepends the stub-tool dir (mirroring
+// /usr/local/bin/build.sh on the container PATH). The spawned command's ambient PATH deliberately
+// EXCLUDES that dir (ambientPATH), so build.sh is resolvable ONLY via the PATH the profile
+// establishes. That way the "login profile clobbers PATH, then the build-tool dir is re-established"
+// path is walked on EVERY run — sandbox and CI alike, regardless of the host /etc/profile (the
+// sandbox's has no PATH line) — so the test cannot false-green the way build #139 did.
 
 const (
 	busyboxURL = "https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox"
@@ -43,8 +55,9 @@ const (
 // provisionBusybox downloads the pinned static busybox into t.TempDir(), verifies its sha256, makes it
 // executable, and stages a self-contained bin directory: the busybox binary, a `sh` symlink to it (so
 // argv[0] is `sh`, faithful to a container's /bin/sh → busybox), plus stub `build.sh` and `wrap.sh`
-// helpers. It returns the path to the `sh` symlink and the bin directory (put on PATH so the inner
-// PATH-resolved `sh` in the wrapper heredoc form is ALSO busybox). Any download or checksum failure is
+// helpers. It returns the path to the `sh` symlink and the bin directory (established on PATH by the
+// login profile runLC stages, so the inner PATH-resolved `sh` in the wrapper heredoc form is ALSO
+// busybox). Any download or checksum failure is
 // a HARD test failure (t.Fatal) — never t.Skip: the test must actually run wherever the suite runs.
 func provisionBusybox(t *testing.T) (shPath, binDir string) {
 	t.Helper()
@@ -92,18 +105,75 @@ func writeStub(t *testing.T, path, body string) {
 	}
 }
 
-// runLC runs `<sh> -lc <body>` with binDir prepended to PATH, requiring rc==0 and returning combined
-// stdout+stderr. This is the exact outer invocation cexec's real exec seam performs (Command =
-// [<shell>, -lc, <body>]), only against a locally spawned busybox instead of the faked k8s exec.
+// debianResetPATH is the PATH the Debian golang:1.24-bookworm /etc/profile sets — it RESETS PATH,
+// which is what clobbered the injected env PATH in CI build #139. The test's own $HOME/.profile
+// replays this reset FIRST (it deliberately EXCLUDES binDir) so the reset-then-restore path is walked
+// on every run, regardless of the host /etc/profile.
+const debianResetPATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// ambientPATH is the PATH handed to the spawned busybox `sh -lc` command. It deliberately EXCLUDES
+// binDir, so `build.sh` is resolvable ONLY via the PATH the login profile establishes — never via an
+// ambient injected PATH surviving the login profile (the false-green root cause of CI build #139).
+const ambientPATH = "/usr/bin:/bin"
+
+// runLC runs `<sh> -lc <body>` as a LOGIN shell against a private HOME whose $HOME/.profile
+// establishes binDir on PATH, requiring rc==0 and returning combined stdout+stderr. This is the exact
+// outer invocation cexec's real exec seam performs (Command = [<shell>, -lc, <body>]), only against a
+// locally spawned busybox instead of the faked k8s exec. The child env sets HOME and PATH explicitly
+// (ambientPATH, which excludes binDir), so `build.sh` resolves solely through the profile — faithful
+// to the real kaniko:debug env where build.sh sits on the login shell's PATH, and robust to a
+// PATH-resetting login profile.
 func runLC(t *testing.T, shPath, binDir, body string) string {
 	t.Helper()
+	home := t.TempDir()
+	writeProfile(t, home, binDir)
 	cmd := exec.Command(shPath, "-lc", body)
-	cmd.Env = append(os.Environ(), "PATH="+binDir+":"+os.Getenv("PATH"))
+	cmd.Env = childEnv(map[string]string{"HOME": home, "PATH": ambientPATH})
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("busybox `sh -lc <body>` failed: %v\nbody=%q\noutput=%q", err, body, out)
 	}
 	return string(out)
+}
+
+// writeProfile stages the login shell's $HOME/.profile so that build.sh resolves the way it does in
+// the real kaniko:debug env: via the PATH the login shell ends up with, NOT via an ambient injected
+// PATH that happened to survive. busybox `ash -l` sources /etc/profile FIRST then $HOME/.profile LAST,
+// so this file wins over any /etc/profile PATH reset. It RESETS PATH first (mirroring the Debian
+// /etc/profile that clobbered CI build #139) THEN prepends binDir (mirroring /usr/local/bin/build.sh
+// on the container PATH), both exported — so the reset-then-restore path is walked on EVERY run,
+// sandbox and CI alike, and the test cannot false-green on a benign host /etc/profile.
+func writeProfile(t *testing.T, home, binDir string) {
+	t.Helper()
+	// binDir is single-quoted so a TMPDIR with a space or shell metacharacter can't misparse the
+	// line; $PATH stays outside the quotes so it still expands. debianResetPATH is a constant literal,
+	// so its line needs no quoting.
+	profile := "PATH=" + debianResetPATH + "\nexport PATH\n" +
+		"PATH='" + binDir + "':$PATH\nexport PATH\n"
+	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte(profile), 0o644); err != nil {
+		t.Fatalf("writing .profile: %v", err)
+	}
+}
+
+// childEnv returns os.Environ() with the given keys set to the given values, dropping any pre-existing
+// entry for those keys first — so the override is unambiguous rather than relying on duplicate-key
+// last-wins precedence when appending to os.Environ().
+func childEnv(overrides map[string]string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		key := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			key = kv[:i]
+		}
+		if _, ok := overrides[key]; ok {
+			continue
+		}
+		env = append(env, kv)
+	}
+	for k, v := range overrides {
+		env = append(env, k+"="+v)
+	}
+	return env
 }
 
 // TS-05-01: the login command form — assembleBody's `cd '<t>' && build.sh --context=/work/x` under
