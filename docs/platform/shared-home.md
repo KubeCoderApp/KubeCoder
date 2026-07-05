@@ -16,6 +16,16 @@ machine, one home.
 - An env's working files live under its own folder keyed by `env-id` (see
   [no-database.md](../conventions/no-database.md) for the key); the home is the durable, shared part.
 
+The pool root is organized **per project** (D122): it holds one `<slug>/` dir for every project that
+has an env (plus `system/`), and each `<slug>/` nests env-**unique** `envs/<hash>/` folders alongside
+env-**shared** `repos/<repo-slug>/` clones. `<slug>, <hash>` is the slug/suffix split of the env-id;
+the env-id (the Kubernetes object/label/DNS name) is unchanged — only the on-disk path nests. A repo a
+manifest marks `shared` is cloned once into the project's `repos/` and hostPath-mounted into every env
+of the project, so a project's environments share one working tree; the per-env storage under
+`envs/<hash>/` (work, state, the home overlays, the sidecar data) stays env-unique. See the
+controller's [storage layout](../../controller/docs/state/storage-and-metadata.md) for the shared-repo
+clone/GC/dead-weight model and the enumeration rework.
+
 ### Three home tiers
 
 The single `/home/<user>` mount is split into three tiers (D096); the controller composes them as

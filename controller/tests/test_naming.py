@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from kubecoder_controller import naming
 
 
@@ -16,6 +18,32 @@ def test_new_env_id_shape() -> None:
     # DNS-label-safe and within the 63-char cap
     assert len(env_id) <= 63
     assert re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", env_id)
+
+
+# --- env-id identity split (slice 058, D122) --------------------------------------------
+
+
+def test_split_env_id_splits_on_last_dash() -> None:
+    # TS-01-02: <slug>-<hash> split at the LAST '-' (a multi-dash slug keeps its dashes).
+    assert naming.split_env_id("pvginkel-designassistant-abc123") == (
+        "pvginkel-designassistant",
+        "abc123",
+    )
+    assert naming.split_env_id("ns-repo-a1b2c3") == ("ns-repo", "a1b2c3")
+
+
+def test_split_env_id_rejects_missing_dash() -> None:
+    with pytest.raises(ValueError, match="not of the form"):
+        naming.split_env_id("nodash")
+
+
+def test_is_valid_env_id() -> None:
+    assert naming.is_valid_env_id("ns-repo-a1b2c3")
+    assert naming.is_valid_env_id("e-1")
+    assert not naming.is_valid_env_id("nodash")
+    assert not naming.is_valid_env_id("-trailing")
+    assert not naming.is_valid_env_id("leading-")
+    assert not naming.is_valid_env_id("")
 
 
 def test_derived_names() -> None:

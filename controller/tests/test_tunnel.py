@@ -12,11 +12,10 @@ from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
-from kubecoder_controller.store import EnvironmentStore
 from kubecoder_controller.tunnel import TunnelService
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import FakeCoreV1, write_env
+from .conftest import FakeCoreV1, make_store, write_env
 
 ENV_ID = "pvginkel-da-abc123"
 TOKEN = "control-token-xyz"
@@ -63,7 +62,7 @@ def _service(
         core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(
             data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
         )
-    store = EnvironmentStore(config, settings, meta, cache, WorkerStatusCache())
+    store = make_store(config, settings, meta, cache, WorkerStatusCache())
     return TunnelService(store, cache, K8sClient("kubecoder-prd", core, None), worker)
 
 

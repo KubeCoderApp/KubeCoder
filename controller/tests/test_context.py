@@ -98,3 +98,47 @@ def test_worker_status_cache_is_single_shared_instance(
     shared = context.worker_status_cache
     assert context.store._worker_status_cache is shared
     assert context.notifications._worker_status_cache is shared
+
+
+# --- slice 058: dead-weight detector + cleanup + shared-repo GC wiring (TS-12) ----------
+
+
+def test_build_context_wires_slice_058_services(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-12-01: the store carries a DeadWeightDetector; the cleanup service + the GC loop are on
+    # the context — driven through the REAL composition root.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.dead_weight import DeadWeightDetector
+    from kubecoder_controller.k8s import K8sClient
+    from kubecoder_controller.repo_cleanup_service import RepoCleanupService
+    from kubecoder_controller.shared_repo_gc import SharedRepoGCLoop
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1())
+    context = build_context(settings, config, k8s)
+
+    assert isinstance(context.store._detector, DeadWeightDetector)
+    assert isinstance(context.repo_cleanup_service, RepoCleanupService)
+    assert isinstance(context.shared_repo_gc_loop, SharedRepoGCLoop)
+
+
+def test_lifespan_starts_and_stops_shared_repo_gc(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-12-02: the wired lifespan runs a startup GC due-check kick and starts/stops the GC loop,
+    # mirroring the recovery loop.
+    from fastapi.testclient import TestClient
+
+    from kubecoder_controller.app import create_app
+
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    calls: list[str] = []
+    context.shared_repo_gc.run_gc_pass = lambda: calls.append("kick")  # type: ignore[method-assign]
+    context.shared_repo_gc_loop.start = lambda: calls.append("start")  # type: ignore[method-assign]
+    context.shared_repo_gc_loop.stop = lambda: calls.append("stop")  # type: ignore[method-assign]
+
+    with TestClient(create_app(context)):
+        assert "kick" in calls  # startup due-check kick ran
+        assert "start" in calls  # the periodic loop was started
+        assert calls.index("kick") < calls.index("start")  # kick before the loop
+    assert "stop" in calls  # loop stopped on lifespan exit

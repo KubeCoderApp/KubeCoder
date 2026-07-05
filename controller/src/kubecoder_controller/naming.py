@@ -34,6 +34,31 @@ def new_env_id(repo: str) -> str:
     return f"{slugify(repo)}-{secrets.token_hex(3)}"
 
 
+def is_valid_env_id(env_id: str) -> bool:
+    """Whether ``env_id`` is a well-formed ``<slug>-<hash>`` (a ``-`` with non-empty halves).
+
+    A lookup for a malformed id — one that can never name a real env (every ``new_env_id`` carries a
+    ``-<6hex>`` suffix) — is treated as *not-found* rather than a 500 at the on-disk layout
+    derivation: :meth:`MetadataStore.read` short-circuits to ``None`` so ``GET`` of a bogus env-id
+    stays a clean 404."""
+    slug, sep, hash_ = env_id.rpartition("-")
+    return bool(sep and slug and hash_)
+
+
+def split_env_id(env_id: str) -> tuple[str, str]:
+    """Split an env-id ``<slug>-<6hex>`` into its ``(slug, hash)`` at the LAST ``-``.
+
+    The single identity split the on-disk layout derivation (``layout.py``) consumes: the slug
+    scopes the per-project ``<slug>/`` dir (shared ``repos/`` + env-unique ``envs/<hash>/``) and
+    the hash is the env's leaf. An env-id is always ``<slug>-<6hex>`` (``new_env_id``), so the
+    ``rsplit`` always yields two parts; a malformed id with no ``-`` is a programming error and
+    raises ``ValueError`` on the unpack rather than silently mis-nesting."""
+    slug, _, hash_ = env_id.rpartition("-")
+    if not slug or not hash_:
+        raise ValueError(f"env-id {env_id!r} is not of the form <slug>-<hash>")
+    return slug, hash_
+
+
 # Per-env object names — all derived from the env-id so they correlate (the env-id label is
 # the join key, but predictable names keep get/delete simple).
 def pod_name(env_id: str) -> str:

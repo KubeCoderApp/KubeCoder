@@ -707,3 +707,69 @@ def test_legacy_worker_app_pod_triggers_one_time_services_delta() -> None:
     assert ("worker-app", ()) not in candidate_fp.services
     # → a one-time services restart delta vs the fresh candidate
     assert compute_restart_deltas(running_fp, candidate_fp) == [RestartDeltaField.services]
+
+
+# --- slice 058: the shared_repos member (TS-06, CT-09/RE-01, M2) ------------------------
+
+_SHARED = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
+_TOOL_FP = {
+    "name": "esp-idf",
+    "image": "registry:5000/esp-idf:latest",
+    "resources": {"limits": {"memory": "1Gi"}},
+}
+
+
+def test_adding_shared_repo_reports_shared_repos() -> None:
+    # TS-06-01: running (no shared) vs candidate that ADDS a shared repo → [shared_repos].
+    running = _compose()
+    candidate = _compose({"repos": [_SHARED]})
+    assert _deltas(running, candidate) == [RestartDeltaField.shared_repos]
+
+
+def test_removing_or_toggling_shared_repo_reports_shared_repos() -> None:
+    # TS-06-02: running WITH a shared repo vs candidate that REMOVES it, or TOGGLES it to
+    # non-shared → a shared_repos delta both ways.
+    running = _compose({"repos": [_SHARED]})
+    removed = _compose()
+    toggled = _compose({"repos": [{**_SHARED, "shared": False}]})
+    assert _deltas(running, removed) == [RestartDeltaField.shared_repos]
+    assert _deltas(running, toggled) == [RestartDeltaField.shared_repos]
+
+
+def test_identical_shared_set_reports_no_shared_repos() -> None:
+    # TS-06-03: an unchanged shared set on both sides → no shared_repos delta.
+    running = _compose({"repos": [_SHARED]})
+    candidate = _compose({"repos": [_SHARED]})
+    assert RestartDeltaField.shared_repos not in _deltas(running, candidate)
+
+
+def test_ordinary_extra_change_reports_no_shared_repos() -> None:
+    # TS-06-04 (RE-01): adding/removing an ORDINARY extra never touches the annotation → no delta.
+    running = _compose()
+    candidate = _compose(
+        {"repos": [{"url": "https://github.com/pvginkel/Lib.git", "path": "Lib"}]}
+    )
+    assert RestartDeltaField.shared_repos not in _deltas(running, candidate)
+
+
+def test_no_annotation_both_sides_reports_no_shared_repos() -> None:
+    # TS-06-05: a pod with no shared-repos annotation vs a candidate with no shared repos →
+    # empty==empty, no spurious first-sync restart.
+    running = _compose()
+    candidate = _compose()
+    assert _running_fp(running).shared_repos == frozenset()
+    assert _deltas(running, candidate) == []
+
+
+def test_shared_toggle_keeps_tools_classified_and_only_shared_differs() -> None:
+    # TS-06-06 (M2): a pod with BOTH a tool sidecar and a shared repo, vs a candidate that only
+    # toggles the shared repo → the tools member is intact on both sides (the tool is NOT
+    # misclassified into services) and the ONLY delta is shared_repos.
+    running = _compose({"tools": [_TOOL_FP], "repos": [_SHARED]})
+    candidate = _compose({"tools": [_TOOL_FP], "repos": [{**_SHARED, "shared": False}]})
+    running_fp = _running_fp(running)
+    candidate_fp = _candidate_fp(candidate)
+    # tools intact on both sides (not lost to the services classification)
+    assert len(running_fp.tools) == 1 and running_fp.tools == candidate_fp.tools
+    assert running_fp.services == candidate_fp.services  # the tool never leaked into services
+    assert compute_restart_deltas(running_fp, candidate_fp) == [RestartDeltaField.shared_repos]

@@ -1,0 +1,143 @@
+"""DeadWeightDetector — detect + report the dead-weight repo copies the shared-repo model can
+leave on disk (slice 058, D122).
+
+Two kinds (contracts ``DeadWeightKind``):
+
+- **shadowed** (per-env): a per-env checkout still at ``<slug>/envs/<hash>/work/<path>`` for a repo
+  the env now marks ``shared`` (hidden under the ``/work/<path>`` overmount in the running pod).
+- **orphaned** (project-wide): a shared clone still at ``<slug>/repos/<repo-slug>`` that **no** env
+  of the project marks ``shared``.
+
+Neither is auto-deleted — the report drives the bot's Delete offer + the EP-01 cleanup action, and
+EP-01 is the only deletion path (CT-13).
+
+**Fail-safe shared-union (M1).** :meth:`build_index` computes the project's shared-repo union ONCE
+per request. A sibling env's manifest can be transiently unreadable — most acutely a sibling
+mid-``reset``, whose ``work/`` (incl. its ``.kubecoder/config.yaml``) is wiped over a multi-second
+window. If that narrowed the union, a clone the sibling STILL shares would be reported orphaned and
+become EP-01-deletable → data loss. So any unreadable/invalid/absent sibling manifest sets that
+project's ``complete = False``, which SUPPRESSES all orphaned detection (and, via EP-01's re-detect,
+all orphaned deletion) for the project — a read failure can only ever KEEP a clone, never delete
+one. ``complete`` starts True and only ever flips False. Shadowed (per-env) is unaffected.
+
+**Per-env fault isolation (Q5).** :meth:`detect` is wrapped so any failure degrades THIS reporting
+env's list to ``[]`` (never blanks/crashes the whole snapshot/list) — separate from and additional
+to the union-completeness flag above.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+from kubecoder_contracts import DeadWeightCopy, DeadWeightKind, Manifest
+
+from . import naming
+from .gitclient import parse_github_repo, repo_slug
+from .manifest_reader import load_manifest_or_none
+from .metadata import EnvMetadata, MetadataStore
+from .storage import StorageManager
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ProjectShare:
+    """One project's shared-repo union (M1): the shared clones every env of the project declares,
+    plus a completeness flag. ``shared`` maps ``repo_slug -> url``; ``complete`` is False iff ANY
+    env of the project has an unreadable/invalid/absent (or unparseable-url) manifest — which
+    suppresses orphaned detection for the whole project."""
+
+    shared: dict[str, str] = field(default_factory=dict)
+    complete: bool = True
+
+
+class DeadWeightDetector:
+    def __init__(self, metadata_store: MetadataStore, storage: StorageManager) -> None:
+        self._meta = metadata_store
+        self._storage = storage
+
+    def build_index(self, env_ids: list[str]) -> dict[str, ProjectShare]:
+        """The per-project shared-union over ``env_ids`` (computed ONCE per request, Q5). Groups by
+        slug; for each env reads its manifest and unions each ``shared`` extra's
+        ``repo_slug -> url`` into that slug's set. A read failure — missing meta, an
+        unreadable/invalid/absent manifest, or an unparseable shared url — sets that slug's
+        ``complete = False`` (M1 fail-safe) and NEVER narrows ``shared``."""
+        index: dict[str, ProjectShare] = {}
+        for env_id in env_ids:
+            slug, _hash = naming.split_env_id(env_id)
+            share = index.setdefault(slug, ProjectShare())
+            meta = self._meta.read(env_id)
+            manifest = (
+                load_manifest_or_none(self._storage.work_dir(env_id), meta.repo)
+                if meta is not None
+                else None
+            )
+            if manifest is None:
+                share.complete = False  # unreadable/invalid/absent sibling → widen uncertainty
+                continue
+            for extra in manifest.repos:
+                if not extra.shared:
+                    continue
+                try:
+                    share.shared[repo_slug(extra.url)] = extra.url
+                except ValueError:
+                    # An unparseable shared url on disk: mark the union incomplete rather than
+                    # silently drop a repo that may still be shared (fail safe).
+                    share.complete = False
+        return index
+
+    def detect(
+        self,
+        env_id: str,
+        meta: EnvMetadata,
+        manifest: Manifest | None,
+        index: dict[str, ProjectShare],
+    ) -> list[DeadWeightCopy]:
+        """This env's dead-weight copies, fault-isolated (Q5): any failure degrades to ``[]``.
+
+        ``meta`` is accepted for symmetry with the store's gathered inputs (the detection reads the
+        env's ``work/`` + the project ``repos/`` off disk, not ``meta``)."""
+        try:
+            return self._detect(env_id, manifest, index)
+        except Exception:  # noqa: BLE001 — Q5: one env's failure degrades only its own list
+            logger.warning("dead-weight detection failed for env %s; reporting none", env_id)
+            return []
+
+    def _detect(
+        self, env_id: str, manifest: Manifest | None, index: dict[str, ProjectShare]
+    ) -> list[DeadWeightCopy]:
+        copies: list[DeadWeightCopy] = []
+        slug, _hash = naming.split_env_id(env_id)
+        # A slug absent from the index (should not happen — the index is built over this env's
+        # project) is treated as incomplete: no orphaned reported (fail safe).
+        share = index.get(slug) or ProjectShare(complete=False)
+
+        # shadowed (per-env, always): a leftover work/<path>/.git for a repo THIS env marks shared.
+        work_root = self._storage.work_dir(env_id)
+        if manifest is not None:
+            for extra in manifest.repos:
+                if extra.shared and (work_root / extra.path / ".git").is_dir():
+                    copies.append(
+                        DeadWeightCopy(
+                            kind=DeadWeightKind.shadowed,
+                            repo=parse_github_repo(extra.url),
+                            location=extra.path,
+                        )
+                    )
+
+        # orphaned (project-wide, gated on the M1 completeness flag): a repos/<repo-slug> clone no
+        # env of the project marks shared. When the union is incomplete, NONE is reported.
+        if share.complete:
+            repos_root = self._storage.shared_repos_root(env_id)
+            if repos_root.is_dir():
+                for clone in sorted(repos_root.iterdir()):
+                    if clone.is_dir() and clone.name not in share.shared:
+                        copies.append(
+                            DeadWeightCopy(
+                                kind=DeadWeightKind.orphaned,
+                                repo=clone.name,
+                                location=clone.name,
+                            )
+                        )
+        return copies

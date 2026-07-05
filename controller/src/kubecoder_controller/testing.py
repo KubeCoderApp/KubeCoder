@@ -37,10 +37,12 @@ from kubecoder_contracts import (
 from .app import create_app
 from .config import ControllerConfig, Settings
 from .context import ControllerContext
+from .dead_weight import DeadWeightDetector
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
 from .metadata import EnvOp, MetadataStore, new_metadata
 from .repos import RepoService
+from .storage import StorageManager
 from .store import EnvironmentStore
 from .watch import WatchLoop
 
@@ -498,21 +500,41 @@ class InlineExecutor:
 
 
 class RecordingGit:
-    """A :class:`GitClient`-shaped stub that records clone/checkout/sync requests without
+    """A :class:`GitClient`-shaped stub that records clone/checkout/sync/gc requests without
     touching git. ``sync_repo`` is the light-touch shim: a target whose checkout dir-name
     last-segment is in ``absent`` is treated as a missing checkout → cloned (recorded in
     ``syncs``, returns True); every other target is a present checkout, left untouched and
     returning False (no record). With no ``absent`` set every target is present, so a plain
-    sync clones nothing — the present-primary-plus-extras common case."""
+    sync clones nothing — the present-primary-plus-extras common case.
 
-    def __init__(self, absent: set[str] | None = None) -> None:
+    ``disable_auto_gc``/``gc`` record their targets (in ``gc_disabled``/``gcs``) so a test can
+    assert the shared-repo lifecycle (gc.auto=0 at clone; weekly ``git gc``) at the runner seam
+    without shelling real git (slice 058).
+
+    ``materialize=True`` makes ``clone_if_absent`` model true clone-if-absent semantics — it
+    creates ``dest/.git`` and returns False when the checkout is already present (used by the
+    shared-repo dedup / no-op tests, CT-02/CT-04). Default False keeps today's always-clone,
+    never-touch-disk behaviour every existing test relies on."""
+
+    def __init__(
+        self, absent: set[str] | None = None, *, materialize: bool = False
+    ) -> None:
         self.clones: list[tuple[str, str, str | None]] = []
         self.checkouts: list[tuple[str, str]] = []
         # The (url, dest, ref) of every sync_repo target that was cloned (absent on disk).
         self.syncs: list[tuple[str, str, str | None]] = []
+        # The dests passed to disable_auto_gc / gc (slice 058, shared-repo GC).
+        self.gc_disabled: list[str] = []
+        self.gcs: list[str] = []
         self._absent = absent or set()
+        self._materialize = materialize
 
     def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
+        if self._materialize:
+            git_dir = Path(str(dest)) / ".git"
+            if git_dir.is_dir():
+                return False  # present checkout — clone-if-absent no-op (D045)
+            git_dir.mkdir(parents=True, exist_ok=True)
         self.clones.append((url, str(dest), ref))
         return True
 
@@ -525,12 +547,35 @@ class RecordingGit:
         self.syncs.append((url, str(dest), ref))
         return True
 
+    def disable_auto_gc(self, dest: Any) -> None:
+        self.gc_disabled.append(str(dest))
+
+    def gc(self, dest: Any) -> None:
+        self.gcs.append(str(dest))
+
 
 def storage_aligned_config(config: ControllerConfig, root: Path) -> ControllerConfig:
     """A copy of ``config`` whose ZFS mount path points at ``root`` (a temp dir), so the
     StorageManager + MetadataStore write to the same place during tests."""
     storage = config.storage.model_copy(update={"zfs_mount_path": str(root)})
     return config.model_copy(update={"storage": storage})
+
+
+def make_store(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    cache: LiveCache,
+    worker_status_cache: WorkerStatusCache,
+) -> EnvironmentStore:
+    """Build an :class:`EnvironmentStore` + its :class:`DeadWeightDetector`, both wired at the
+    metadata store's root (slice 058). The config is storage-aligned so the detector's
+    ``StorageManager`` stats the same tree the store projects, matching :func:`make_context`."""
+    aligned = storage_aligned_config(config, metadata_store.root)
+    detector = DeadWeightDetector(metadata_store, StorageManager(aligned))
+    return EnvironmentStore(
+        aligned, settings, metadata_store, cache, worker_status_cache, detector
+    )
 
 
 def make_context(
@@ -549,13 +594,16 @@ def make_context(
     recovery_clock: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
+    from kubecoder_controller.dead_weight import DeadWeightDetector
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.events import EventEmitter, EventReconciler
     from kubecoder_controller.notifications import NotificationSubscriptionManager
     from kubecoder_controller.podcomposer import PodComposer
     from kubecoder_controller.recovery import RecoveryLoop, RecoveryService
     from kubecoder_controller.rename_service import RenameService
+    from kubecoder_controller.repo_cleanup_service import RepoCleanupService
     from kubecoder_controller.sessions import SessionService
+    from kubecoder_controller.shared_repo_gc import SharedRepoGCLoop, SharedRepoGCService
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.sync_service import SyncService
     from kubecoder_controller.tunnel import TunnelService
@@ -569,7 +617,11 @@ def make_context(
     k8s = K8sClient(settings.namespace, core, rbac, sleep=lambda _seconds: None)
     cache = LiveCache()
     worker_status_cache = WorkerStatusCache()
-    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache)
+    storage = StorageManager(config)
+    detector = DeadWeightDetector(metadata_store, storage)
+    store = EnvironmentStore(
+        config, settings, metadata_store, cache, worker_status_cache, detector
+    )
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)
 
@@ -585,7 +637,6 @@ def make_context(
     if exit_fn is not None:
         watch_kwargs["exit_fn"] = exit_fn
     executor = InlineExecutor()
-    storage = StorageManager(config)
     composer = PodComposer(config, settings.namespace, settings.catalog_secret_name)
     git_client = git or RecordingGit()
     env_service = EnvironmentService(
@@ -659,6 +710,16 @@ def make_context(
     )
     recovery_loop = RecoveryLoop(recovery)
 
+    # 058 — the dead-weight cleanup action (EP-01) + the weekly shared-repo GC.
+    repo_cleanup_service = RepoCleanupService(
+        metadata_store=metadata_store,
+        store=store,
+        storage=storage,
+        detector=detector,
+    )
+    shared_repo_gc = SharedRepoGCService(storage, git_client)
+    shared_repo_gc_loop = SharedRepoGCLoop(shared_repo_gc)
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -672,6 +733,9 @@ def make_context(
         watch=watch,
         recovery=recovery,
         recovery_loop=recovery_loop,
+        repo_cleanup_service=repo_cleanup_service,
+        shared_repo_gc=shared_repo_gc,
+        shared_repo_gc_loop=shared_repo_gc_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,

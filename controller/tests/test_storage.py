@@ -19,7 +19,7 @@ def _manager(tmp_path: Path) -> StorageManager:
 def test_ensure_env_creates_tree(tmp_path: Path) -> None:
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], ["postgres", "minio"])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     assert (base / "work").is_dir()
     # service data now lives under the sidecars/ parent (D096), not the bare env folder
     assert (base / "sidecars" / "postgres").is_dir()
@@ -35,7 +35,7 @@ def test_ensure_env_creates_home_and_sidecars(tmp_path: Path) -> None:
     # no-op without root, so the call never raises).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".cache", ".npm", ".gradle"], ["postgres"])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     assert (base / "work").is_dir()
     assert (base / "home" / ".cache").is_dir()
     assert (base / "home" / ".npm").is_dir()
@@ -48,7 +48,7 @@ def test_ensure_env_provisions_npm_global_and_toolchain_overlays(tmp_path: Path)
     # and any toolchain overlay dir under <env-id>/home/<dir>, driven by the widened overlay list.
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".cache", ".npm-global", ".espressif"], [])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     assert (base / "home" / ".npm-global").is_dir()
     assert (base / "home" / ".espressif").is_dir()
     assert (base / "home" / ".cache").is_dir()
@@ -59,7 +59,7 @@ def test_reset_work_preserves_npm_global(tmp_path: Path) -> None:
     # re-tiered .npm-global (and the toolchain overlays + sidecars/).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".npm-global", ".espressif"], ["postgres"])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     (base / "work" / "checkout").mkdir(parents=True)
     (base / "home" / ".npm-global" / "blob").write_text("n", encoding="utf-8")
     (base / "home" / ".espressif" / "tc").write_text("e", encoding="utf-8")
@@ -76,7 +76,7 @@ def test_reset_work_preserves_npm_global(tmp_path: Path) -> None:
 def test_ensure_env_idempotent_preserves_checkout(tmp_path: Path) -> None:
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], [])
-    marker = tmp_path / "env-1" / "work" / "repo" / ".git"
+    marker = tmp_path / "env" / "envs" / "1" / "work" / "repo" / ".git"
     marker.mkdir(parents=True)
     mgr.ensure_env("env-1", [], [])  # re-running must not wipe an existing checkout
     assert marker.is_dir()
@@ -93,7 +93,7 @@ def test_ensure_env_idempotent_preserves_overlays_and_sidecars(
     monkeypatch.setattr(mgr, "_chown_to_home_uid", lambda path: chowned.append(path))
 
     mgr.ensure_env("env-1", [".cache"], ["postgres"])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     # the freshly-created home/.cache + sidecars/postgres were chowned on first run
     assert base / "home" / ".cache" in chowned
     assert base / "sidecars" / "postgres" in chowned
@@ -122,7 +122,7 @@ def test_chown_env_work_is_safe_and_recursive(tmp_path: Path) -> None:
     # the call must never raise and must walk the whole work tree incl. the clone.
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], [])
-    checkout = tmp_path / "env-1" / "work" / "Animals"
+    checkout = tmp_path / "env" / "envs" / "1" / "work" / "Animals"
     checkout.mkdir(parents=True)
     (checkout / "file.txt").write_text("x", encoding="utf-8")
     mgr.chown_env_work("env-1")  # no raise
@@ -133,7 +133,7 @@ def test_remove_env(tmp_path: Path) -> None:
     # TS-04-04: remove_env rm -rf's the whole env folder, incl. home/ + sidecars/; idempotent.
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".cache"], ["postgres"])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     assert (base / "home" / ".cache").is_dir() and (base / "sidecars" / "postgres").is_dir()
     mgr.remove_env("env-1")
     assert not base.exists()
@@ -146,7 +146,7 @@ def test_remove_env_removes_metadata_last_then_the_dir(tmp_path: Path) -> None:
     # is tolerated (idempotent for delete-resume + the sweep).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".cache"], ["postgres"])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     (base / "metadata.json").write_text("{}", encoding="utf-8")
     (base / "work" / "checkout").mkdir(parents=True)
     (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
@@ -165,7 +165,7 @@ def test_remove_env_partial_child_failure_raises_keeping_metadata(
     # remain present, so the env stays resumable (no ignore_errors=True).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".cache"], [])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     (base / "metadata.json").write_text("{}", encoding="utf-8")
     (base / "work" / "checkout").mkdir(parents=True)
 
@@ -188,7 +188,7 @@ def test_reset_work_preserves_home_and_sidecars(tmp_path: Path) -> None:
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".cache"], ["postgres"])
     mgr.ensure_system_home()
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     # a checkout file under work/, a sibling metadata.json, a persistent-overlay file, a service
     # subfolder file, a shared-home file
     (base / "work" / "DesignAssistant").mkdir(parents=True)
@@ -221,7 +221,7 @@ def test_state_dir_created_and_chowned_at_create(tmp_path: Path, monkeypatch) ->
     chowned: list[Path] = []
     monkeypatch.setattr(mgr, "_chown_to_home_uid", lambda path: chowned.append(path))
     mgr.ensure_env("env-1", [], [])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     assert (base / "state").is_dir()
     assert base / "state" in chowned  # freshly created → chowned once
 
@@ -231,7 +231,7 @@ def test_state_dir_preserved_across_restart(tmp_path: Path, monkeypatch) -> None
     # create-once never re-chowns or wipes a present dir.
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], [])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
 
     chowned: list[Path] = []
@@ -246,7 +246,7 @@ def test_reset_state_wipes_and_recreates(tmp_path: Path) -> None:
     # TS-06-03 (CT-08): reset_state empties + recreates the state dir (the file is gone).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], [])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
 
     mgr.reset_state("env-1")
@@ -261,7 +261,7 @@ def test_reset_state_leaves_work_and_overlays(tmp_path: Path) -> None:
     # sidecars/ intact (the parallel to reset_work's 'ONLY work/' contract).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [".cache"], ["postgres"])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     (base / "work" / "checkout").mkdir(parents=True)
     (base / "home" / ".cache" / "blob").write_text("c", encoding="utf-8")
     (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
@@ -280,7 +280,7 @@ def test_remove_env_removes_state_dir(tmp_path: Path) -> None:
     # change — confirms the existing rm -rf already covers it).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], [])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
     assert (base / "state").is_dir()
     mgr.remove_env("env-1")
@@ -293,7 +293,7 @@ def test_reset_work_preserves_state_dir(tmp_path: Path) -> None:
     # reset_state that clears it).
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], [])
-    base = tmp_path / "env-1"
+    base = tmp_path / "env" / "envs" / "1"
     (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
     (base / "work" / "checkout").mkdir(parents=True)
 
@@ -301,3 +301,150 @@ def test_reset_work_preserves_state_dir(tmp_path: Path) -> None:
 
     assert not (base / "work" / "checkout").exists()  # work wiped
     assert (base / "state" / "worker.db").read_text(encoding="utf-8") == "priv"  # state survives
+
+
+# --- slice 058: nested layout + shared-repo clone pool (TS-03, D122) --------------------
+
+
+def test_ensure_env_provisions_nested_and_not_flat(tmp_path: Path) -> None:
+    # TS-03-01 (CT-17/CT-20/REQ-STATE): the env tree lands under <slug>/envs/<hash>, NOT at the
+    # flat <env-id>.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("proj-a1b2c3", [".cache"], ["postgres"])
+    nested = tmp_path / "proj" / "envs" / "a1b2c3"
+    assert (nested / "work").is_dir()
+    assert (nested / "state").is_dir()
+    assert (nested / "home" / ".cache").is_dir()
+    assert (nested / "sidecars" / "postgres").is_dir()
+    assert not (tmp_path / "proj-a1b2c3").exists()  # never the flat path
+
+
+def test_reset_work_leaves_shared_clone(tmp_path: Path) -> None:
+    # TS-03-02 (CT-07): reset wipes only <slug>/envs/<hash>/work; the project's shared clone under
+    # <slug>/repos/ is untouched (it lives outside the env folder).
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("proj-a1b2c3", [], [])
+    clone = mgr.shared_repo_dir("proj-a1b2c3", "netide-thing")
+    (clone / ".git").mkdir(parents=True)
+    (clone / "file.txt").write_text("shared", encoding="utf-8")
+    (mgr.work_dir("proj-a1b2c3") / "checkout").mkdir(parents=True)
+
+    mgr.reset_work("proj-a1b2c3")
+
+    assert not (mgr.work_dir("proj-a1b2c3") / "checkout").exists()  # work wiped
+    assert (clone / "file.txt").read_text(encoding="utf-8") == "shared"  # clone survives
+
+
+def test_remove_env_leaves_shared_clone_parent_and_sibling(tmp_path: Path) -> None:
+    # TS-03-03 (CT-08): delete removes only <slug>/envs/<hash>/; the shared repos/, the <slug>/
+    # parent, and a sibling env of the same project all survive.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("proj-a1b2c3", [], [])
+    mgr.ensure_env("proj-b4c5d6", [], [])  # sibling env, same project slug
+    clone = mgr.shared_repo_dir("proj-a1b2c3", "netide-thing")
+    (clone / ".git").mkdir(parents=True)
+
+    mgr.remove_env("proj-a1b2c3")
+
+    assert not (tmp_path / "proj" / "envs" / "a1b2c3").exists()  # only this env removed
+    assert (tmp_path / "proj").is_dir()  # the <slug>/ parent survives
+    assert clone.is_dir()  # the shared clone survives
+    assert (tmp_path / "proj" / "envs" / "b4c5d6").is_dir()  # the sibling env survives
+
+
+def test_iter_all_shared_clones(tmp_path: Path) -> None:
+    # TS-03-05: yields each <slug>/repos/<repo-slug> holding .git across projects; skips system/
+    # and a repos/ child without .git.
+    mgr = _manager(tmp_path)
+    a = mgr.shared_repo_dir("proja-a1b2c3", "repo-one")
+    b = mgr.shared_repo_dir("projb-b4c5d6", "repo-two")
+    (a / ".git").mkdir(parents=True)
+    (b / ".git").mkdir(parents=True)
+    # a repos/ child that is NOT a git checkout → skipped
+    (mgr.shared_repos_root("proja-a1b2c3") / "not-a-clone").mkdir(parents=True)
+    # a system/ dir must never be walked
+    (tmp_path / "system" / "home").mkdir(parents=True)
+
+    clones = set(mgr.iter_all_shared_clones())
+
+    assert clones == {a, b}
+
+
+def test_remove_shadowed_copy_deletes_only_the_target(tmp_path: Path) -> None:
+    # TS-03-06 (shadowed): remove_shadowed_copy deletes only work/<location>, leaving siblings.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("proj-a1b2c3", [], [])
+    work = mgr.work_dir("proj-a1b2c3")
+    (work / "Extra" / ".git").mkdir(parents=True)
+    (work / "Keep").mkdir(parents=True)
+
+    mgr.remove_shadowed_copy("proj-a1b2c3", "Extra")
+
+    assert not (work / "Extra").exists()
+    assert (work / "Keep").exists()  # sibling untouched
+
+
+def test_remove_shadowed_copy_allows_interior_slash(tmp_path: Path) -> None:
+    # TS-09-08 (m4): a multi-segment location a/b (ExtraRepo.path) is accepted and deletes exactly
+    # work/a/b.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("proj-a1b2c3", [], [])
+    work = mgr.work_dir("proj-a1b2c3")
+    (work / "a" / "b" / ".git").mkdir(parents=True)
+
+    mgr.remove_shadowed_copy("proj-a1b2c3", "a/b")
+
+    assert not (work / "a" / "b").exists()
+    assert (work / "a").is_dir()  # only the b leaf removed
+
+
+def test_remove_orphaned_shared_repo_deletes_only_the_clone(tmp_path: Path) -> None:
+    # TS-03-06 (orphaned): remove_orphaned_shared_repo deletes only repos/<slug>, leaving siblings.
+    mgr = _manager(tmp_path)
+    gone = mgr.shared_repo_dir("proj-a1b2c3", "gone")
+    keep = mgr.shared_repo_dir("proj-a1b2c3", "keep")
+    (gone / ".git").mkdir(parents=True)
+    (keep / ".git").mkdir(parents=True)
+
+    mgr.remove_orphaned_shared_repo("proj-a1b2c3", "gone")
+
+    assert not gone.exists()
+    assert keep.is_dir()  # sibling clone untouched
+
+
+def test_bounded_delete_refuses_symlink_escape(tmp_path: Path) -> None:
+    # TS-09-08 (m4): a location that resolves outside the expected parent (via a symlink) is
+    # refused BEFORE any rmtree — the resolve()+is_relative_to guard.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("proj-a1b2c3", [], [])
+    work = mgr.work_dir("proj-a1b2c3")
+    outside = tmp_path / "outside"
+    (outside / "precious").mkdir(parents=True)
+    (work / "escape").symlink_to(outside)
+
+    with pytest.raises(ValueError, match="not strictly inside"):
+        mgr.remove_shadowed_copy("proj-a1b2c3", "escape/precious")
+
+    assert (outside / "precious").exists()  # nothing outside work/ was deleted
+
+
+def test_bounded_delete_refuses_the_parent_itself(tmp_path: Path) -> None:
+    # Defense in depth: a location resolving to the expected parent (e.g. '.') is refused, so the
+    # whole work/ (or repos/) root can never be wiped by a stray/empty location.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("proj-a1b2c3", [], [])
+    (mgr.work_dir("proj-a1b2c3") / "keep").mkdir()
+    with pytest.raises(ValueError, match="not strictly inside"):
+        mgr.remove_shadowed_copy("proj-a1b2c3", ".")
+    assert (mgr.work_dir("proj-a1b2c3") / "keep").exists()  # work/ intact
+
+
+def test_chown_shared_repo_is_safe_and_recursive(tmp_path: Path) -> None:
+    # Without root the chown to the home uid is a logged no-op; the call never raises and walks the
+    # whole clone (incl. the repos-nested target, which chown_env_work never reaches).
+    mgr = _manager(tmp_path)
+    clone = mgr.shared_repo_dir("proj-a1b2c3", "netide-thing")
+    (clone / ".git").mkdir(parents=True)
+    (clone / "file.txt").write_text("x", encoding="utf-8")
+    mgr.chown_shared_repo("proj-a1b2c3", "netide-thing")  # no raise
+    mgr.chown_shared_repo("proj-a1b2c3", "absent")  # absent clone → no raise

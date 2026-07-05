@@ -14,7 +14,7 @@ from kubecoder_controller.events import EventEmitter, EventReconciler
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 
-from .conftest import seed_worker_status, write_env
+from .conftest import make_store, seed_worker_status, write_env
 
 # --- EventReconciler (status-transition → event) ---------------------------------------
 
@@ -28,11 +28,10 @@ class CaptureEmitter:
 
 
 def _reconciler(config: ControllerConfig, settings: Settings, meta: MetadataStore):
-    from kubecoder_controller.store import EnvironmentStore
 
     cache = LiveCache()
     worker_status_cache = WorkerStatusCache()
-    store = EnvironmentStore(config, settings, meta, cache, worker_status_cache)
+    store = make_store(config, settings, meta, cache, worker_status_cache)
     emitter = CaptureEmitter()
     return EventReconciler(store, meta, emitter), cache, worker_status_cache, emitter
 
@@ -850,10 +849,9 @@ def test_deliver_keeps_unset_optional_as_null_key(
 ) -> None:
     # A stopped env (op=stop, no pod) has pod=None — under the old exclude_none the "pod" key
     # would have been dropped; it must now be present-but-null, matching the REST surface.
-    from kubecoder_controller.store import EnvironmentStore
 
     cache = LiveCache()
-    store = EnvironmentStore(config, settings, metadata_store, cache, WorkerStatusCache())
+    store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
     write_env(metadata_store, "e-null", "pvginkel/DA", op=EnvOp.stop)
     env = store.get("e-null")
     assert env is not None and env.pod is None

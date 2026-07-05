@@ -80,6 +80,19 @@ def read_manifest(path: Path) -> Manifest:
         ) from exc
 
 
+def load_manifest_or_none(work_root: Path, repo: str) -> Manifest | None:
+    """Read the on-disk manifest from an env's ``work/`` checkout, or ``None`` when it is absent OR
+    malformed — the store-projection fault-isolation shape (a missing OR invalid on-disk manifest
+    degrades to a None-manifest projection rather than raising, D045). The single reader the store
+    projection AND the dead-weight detector's shared-union share (slice 058): the detector treats a
+    ``None`` here as an unreadable sibling that sets the project union ``complete = False`` (M1)."""
+    path = manifest_path(repo_checkout_dir(work_root, repo))
+    try:
+        return read_manifest(path)
+    except (ManifestNotFound, ManifestInvalid):
+        return None
+
+
 def build_default_manifest(repo: str, default: DefaultManifestConfig) -> Manifest:
     """A sensible default manifest for a repo with no ``.kubecoder/config.yaml``: launch in
     the repo's own directory, the configured trust level + profile, nothing else."""

@@ -18,7 +18,7 @@ from kubecoder_controller.live import LiveCache, LivePod, LiveService, WorkerSta
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore, _port_url
 
-from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, seed_worker_status, write_env
+from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, make_store, seed_worker_status, write_env
 
 
 def _store(
@@ -26,7 +26,7 @@ def _store(
 ) -> tuple[EnvironmentStore, LiveCache, WorkerStatusCache]:
     cache = LiveCache()
     worker_status_cache = WorkerStatusCache()
-    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache)
+    store = make_store(config, settings, metadata_store, cache, worker_status_cache)
     return store, cache, worker_status_cache
 
 
@@ -61,7 +61,8 @@ def test_reconstructs_running_environment(
     assert env.ref == "develop"
     assert env.profile == "claude-dev"
     assert env.memory_limit == "8Gi"
-    assert env.storage.env_folder == f"/zpool-dev/{env_id}"
+    # RE-04: the env_folder read-model value nests under <slug>/envs/<hash> (D122); wire shape same.
+    assert env.storage.env_folder == "/zpool-dev/pvginkel-designassistant/envs/abc123"
 
     assert env.pod is not None and env.pod.ready and env.pod.node_name == "srvk8s4"
 
@@ -868,3 +869,91 @@ def test_code_tunnel_state_defaults_to_inactive_without_worker(
     assert env.capabilities.code_tunnel.state is TunnelState.inactive
     dumped = json.loads(env.model_dump_json(by_alias=True))
     assert dumped["capabilities"]["codeTunnel"]["state"] == "inactive"
+
+
+# --- slice 058: dead_weight_copies injection (TS-08, CT-10/CT-11/Q5, D122) --------------
+
+_SHARED_REPO = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
+
+
+def _project_root(metadata_store, env_id):
+    return metadata_store.env_dir(env_id).parent.parent  # <root>/<slug>
+
+
+def test_get_reports_shadowed_copy(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-01 (CT-10): store.get carries the shadowed dead-weight copy on the snapshot.
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED_REPO]})
+    (metadata_store.env_dir("proj-a1b2c3") / "work" / "libs" / "thing" / ".git").mkdir(parents=True)
+    store, _c, _w = _store(config, settings, metadata_store)
+
+    env = store.get("proj-a1b2c3")
+
+    assert [(c.kind.value, c.location) for c in env.dead_weight_copies] == [
+        ("shadowed", "libs/thing")
+    ]
+
+
+def test_list_reports_orphaned_on_every_project_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-02 (CT-11/Q5): an orphaned clone no env of the project marks shared is reported on
+    # EVERY env of the project (a project resource has no per-env attribution).
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    write_env(metadata_store, "proj-b4c5d6", "ns/Repo", manifest={"repos": []})
+    (_project_root(metadata_store, "proj-a1b2c3") / "repos" / "netide-thing" / ".git").mkdir(
+        parents=True
+    )
+    store, _c, _w = _store(config, settings, metadata_store)
+
+    envs = {e.env_id: e for e in store.list()}
+
+    for env_id in ("proj-a1b2c3", "proj-b4c5d6"):
+        assert [(c.kind.value, c.location) for c in envs[env_id].dead_weight_copies] == [
+            ("orphaned", "netide-thing")
+        ]
+
+
+def test_list_builds_shared_union_once(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-05 (Q5): the shared-union is built ONCE per list request, not once per env.
+    for i in range(4):
+        write_env(metadata_store, f"proj-env{i:02d}0", "ns/Repo", manifest={"repos": []})
+    store, _c, _w = _store(config, settings, metadata_store)
+    calls = {"n": 0}
+    original = store._detector.build_index
+
+    def counting(env_ids):
+        calls["n"] += 1
+        return original(env_ids)
+
+    store._detector.build_index = counting  # type: ignore[method-assign]
+
+    store.list()
+
+    assert calls["n"] == 1  # exactly one union build for the whole list
+
+
+def test_list_fault_isolated_per_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-08-04 (Q5): a corrupt on-disk manifest degrades only THAT env's dead_weight_copies to []
+    # and never blanks/crashes the list; a healthy env's shadowed copy is still reported.
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED_REPO]})
+    (metadata_store.env_dir("proj-a1b2c3") / "work" / "libs" / "thing" / ".git").mkdir(parents=True)
+    # A sibling env with a corrupt manifest → its manifest read fails (projected degraded).
+    write_env(metadata_store, "proj-b4c5d6", "ns/Repo")
+    bad = metadata_store.env_dir("proj-b4c5d6") / "work" / "Repo" / ".kubecoder" / "config.yaml"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("this: is: not valid: [", encoding="utf-8")
+    store, _c, _w = _store(config, settings, metadata_store)
+
+    envs = {e.env_id: e for e in store.list()}
+
+    assert len(envs) == 2  # the list is intact
+    assert [c.location for c in envs["proj-b4c5d6"].dead_weight_copies] == []  # corrupt env → []
+    # NOTE: proj-b's unreadable manifest makes the project union incomplete, so orphaned is
+    # suppressed project-wide — but the shadowed copy (per-env) is still reported for the healthy A.
+    assert [c.kind.value for c in envs["proj-a1b2c3"].dead_weight_copies] == ["shadowed"]

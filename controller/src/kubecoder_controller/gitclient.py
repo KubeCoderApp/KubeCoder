@@ -27,9 +27,14 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+from .naming import slugify
+
 logger = logging.getLogger(__name__)
 
 GITHUB_HTTPS_PREFIX = "https://"
+# The only host+scheme a shared extra-repo URL may take (Q3): the clone path embeds a github.com
+# PAT (works only for github.com HTTPS), so extra-repo URLs are effectively github.com HTTPS.
+GITHUB_HTTPS_HOST_PREFIX = "https://github.com/"
 
 
 class GitError(Exception):
@@ -39,6 +44,39 @@ class GitError(Exception):
 def github_repo_url(repo: str) -> str:
     """The clean clone URL for an ``owner/Name`` reference."""
     return f"{GITHUB_HTTPS_PREFIX}github.com/{repo}.git"
+
+
+def parse_github_repo(url: str) -> str:
+    """Parse a GitHub HTTPS clone URL to its ``owner/Name`` (Q3: GitHub-HTTPS only — the inverse of
+    :func:`github_repo_url`).
+
+    Accepts ``https://github.com/<owner>/<Name>`` with an optional ``.git`` suffix and an optional
+    trailing ``/``. Raises :class:`ValueError` on any other host/scheme/SSH form, or a URL that does
+    not yield exactly two non-empty ``owner``/``Name`` segments — surfaced as ``ManifestInvalid`` by
+    ``validate_shared_repos``. Deliberately NOT a general multi-host/SSH parser."""
+    if not url.startswith(GITHUB_HTTPS_HOST_PREFIX):
+        raise ValueError(
+            f"shared repo url {url!r} must be a github.com HTTPS url "
+            "(https://github.com/<owner>/<Name>)"
+        )
+    rest = url[len(GITHUB_HTTPS_HOST_PREFIX) :].strip("/")
+    if rest.endswith(".git"):
+        rest = rest[: -len(".git")]
+    parts = rest.split("/")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise ValueError(
+            f"shared repo url {url!r} does not parse to a clean owner/Name"
+        )
+    return f"{parts[0]}/{parts[1]}"
+
+
+def repo_slug(url: str) -> str:
+    """The dedup slug for a shared repo: ``slugify(parse_github_repo(url))`` (CT-02/CT-03). The
+    SINGLE derivation the clone side (``storage.shared_repo_dir``), the mount side
+    (``podcomposer``), the annotation, and the detector all call, so a shared clone's dir and its
+    hostPath mount cannot drift (m4). Raises :class:`ValueError` (via :func:`parse_github_repo`) on
+    an unparseable url."""
+    return slugify(parse_github_repo(url))
 
 
 def _label(cmd: list[str]) -> str:
@@ -90,6 +128,23 @@ class GitClient:
         self._run(["git", "-C", str(dest), "remote", "set-url", "origin", url])
         logger.info("cloned %s into %s", url, dest)
         return True
+
+    def disable_auto_gc(self, dest: Path) -> None:
+        """Set the clone's LOCAL ``gc.auto=0`` (``git -C <dest> config gc.auto 0``) so in-pod git
+        never auto-GCs a shared clone under concurrent multi-env access (CT-14). Run once at clone
+        time; the controller GCs the shared clones weekly instead (:mod:`shared_repo_gc`)."""
+        self._run(["git", "-C", str(dest), "config", "gc.auto", "0"])
+        logger.info("disabled auto-gc on shared clone %s", dest)
+
+    def gc(self, dest: Path) -> None:
+        """Run ``git gc`` on a shared clone (``dest`` is an absolute path).
+
+        The controller runs as root over a ``home_uid``-owned clone, so a bare ``git gc`` fails
+        with 'detected dubious ownership' (probe-confirmed). ``-c safe.directory=<abs clone path>``
+        — scoped to the EXACT path, NOT ``'*'`` — suppresses that refusal (REQ-GC-OWN)."""
+        abs_dest = str(dest)
+        self._run(["git", "-c", f"safe.directory={abs_dest}", "-C", abs_dest, "gc"])
+        logger.info("ran git gc on shared clone %s", abs_dest)
 
     def checkout(self, dest: Path, ref: str) -> None:
         """Switch an existing clone to ``ref`` (no fetch/pull — D045). Used to follow a

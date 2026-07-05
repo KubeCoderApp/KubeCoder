@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from kubecoder_contracts import ErrorInfo, ProblemType
 
+from . import layout
 from .env_gate import JobKind
 from .events import EventReconciler
 from .live import LiveCache
@@ -145,21 +146,27 @@ class RecoveryService:
         )
 
     def _sweep_orphans(self, now: datetime) -> None:
-        """Reap an env subtree carrying **no** ``metadata.json`` once it is older than ``GRACE``
-        (the backstop for a teardown interrupted after ``metadata.json`` was removed, R-003/D131).
+        """Reap a nested env subtree ``<slug>/envs/<hash>`` carrying **no** ``metadata.json`` once
+        it is older than ``GRACE`` (the backstop for a teardown interrupted after ``metadata.json``
+        was removed, R-003/D131). Under the nested layout (D122) the candidate is the env-leaf dir,
+        so the env-id is reconstructed via :func:`layout.env_id_from_env_path` (``path.name`` alone
+        is only the ``<hash>``); ``remove_env`` then removes exactly ``<slug>/envs/<hash>/``, never
+        the ``<slug>/`` parent or its ``repos/`` sibling (an empty ``<slug>/`` shell is left in
+        place, Q1b).
 
         Age is measured off the subtree **directory mtime** — no new tunable (RD-3) — so a
         just-starting create (whose ``metadata.json`` is written before the folder, sub-millisecond
-        window) is never reaped, and the system subdir is excluded by ``orphan_env_dirs``. One
-        folder's failure never aborts the sweep; ``remove_env`` raises (not silent) so a partial
-        reap is logged."""
+        window) is never reaped, and ``system/`` + a ``repos/`` sibling are excluded by
+        ``orphan_env_dirs``. One folder's failure never aborts the sweep; ``remove_env`` raises (not
+        silent) so a partial reap is logged."""
         for path in self._meta.orphan_env_dirs():
             try:
                 age = now.timestamp() - path.stat().st_mtime
                 if age >= GRACE:
-                    self._storage.remove_env(path.name)
+                    env_id = layout.env_id_from_env_path(path)
+                    self._storage.remove_env(env_id)
                     logger.warning(
-                        "swept orphan env folder %s (%.0fs old, no metadata.json)", path.name, age
+                        "swept orphan env folder %s (%.0fs old, no metadata.json)", env_id, age
                     )
             except Exception:  # noqa: BLE001 — one folder's failure never aborts the sweep
                 logger.exception("orphan sweep failed for %s", path)

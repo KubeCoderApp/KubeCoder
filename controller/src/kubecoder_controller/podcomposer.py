@@ -23,8 +23,12 @@ for the controller model:
   symlink), and ``share/extension.vsix`` (D095 — the extension is an image file referenced
   read-only, not Go-embedded). The dev container's PATH leads with ``/opt/kubecoder/bin`` so
   ``worker``, ``cexec``, and ``kc`` all resolve.
-- **hostPath**, not a PVC — env pods mount subdirs of ``<zfsHostPath>/<env-id>`` directly
-  (D050/R9), so they are not auto-pinned by a PVC; placement is stamped explicitly.
+- **hostPath**, not a PVC — env pods mount subdirs of ``<zfsHostPath>/<slug>/envs/<hash>``
+  directly (D050/R9/D122), so they are not auto-pinned by a PVC; placement is stamped explicitly.
+  A repo marked ``shared`` is cloned once per project at ``<zfsHostPath>/<slug>/repos/<repo-slug>``
+  and hostPath-overmounted into the dev container at ``/work/<path>`` over the per-env work volume,
+  so every env of the project shares one working tree (D122); the shared-repo mount set is stamped
+  on the pod as the ``SHARED_REPOS_ANNOTATION`` the restart fingerprint reads.
 - **``secretKeyRef``** for ``GH_TOKEN`` (catalog ``github-rw`` by level) and
   the manifest's named secrets — projected by reference from the ESO catalog (D031).
 - **placement** (nodeAffinity storage+performance + the performance toleration) and
@@ -75,9 +79,10 @@ from kubecoder_contracts import (
     WorkerPreamble,
 )
 
-from . import naming
+from . import layout, naming
 from .config import ControllerConfig, ProfileConfig, ToolchainConfig
 from .constants import env_labels, front_service_labels
+from .gitclient import repo_slug
 from .manifest_reader import ManifestInvalid, repo_dir_name
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
@@ -179,6 +184,14 @@ HOME_SEED_NAME = "home-seed"
 # it from both the running pod and the composed candidate to tell tool sidecars apart from
 # catalog-service sidecars (both are non-fixed init containers). Omitted when there are no tools.
 TOOL_SIDECARS_ANNOTATION = "kubecoder.local/tool-sidecars"
+
+# Controller-internal pod annotation (NOT a wire contract): the shared-repo mounts composed into
+# this pod (D122, slice 058), sorted comma-joined ``"<mount path>=<repo-slug>"`` pairs. The restart
+# fingerprint reads it from both the running pod and the composed candidate so an add/remove/toggle
+# of a shared repo (which changes the pod's mount set) yields a ``shared_repos`` restart delta.
+# Omitted when there are no shared repos. Classification is by this annotation — NOT by a volume
+# name prefix — because a ``shared-`` prefix would false-match SHARED_TMP_VOLUME.
+SHARED_REPOS_ANNOTATION = "kubecoder.local/shared-repos"
 
 # Kubeconfig file-projection (D085): each catalog key is projected as its own Secret volume
 # (selecting exactly that key) + a subPath dev-container volumeMount that lands it as a FILE
@@ -362,6 +375,48 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
             )
         seen_dirname.add(overlay)
         seen_vol[vol] = f"{source} home overlay {overlay!r}"
+
+
+def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
+    """Reject a shared-repo set the controller can't realize (CT-03), a free-standing admission
+    guard mirroring :func:`validate_home_overlays`: run inside ``_pod`` (the sync path composes a
+    candidate but never provisions) AND from ``_bring_up`` *before* ``storage.ensure_env`` clones
+    anything (the create path). Raises :class:`ManifestInvalid`, surfacing as sync ``422`` / create
+    ``environment.error`` like the other admission guards. ``config`` is accepted for signature
+    parity with the other guards (both are called at the same two seams); the checks need only the
+    urls.
+
+    For each ``shared`` extra: parse its url to ``owner/Name`` (github-HTTPS-only, Q3) and derive
+    the repo-slug via the SINGLE :func:`gitclient.repo_slug` source; reject an unparseable url or a
+    derived slug that is not a valid DNS-1123 label (e.g. an empty slug). Then reject two shared
+    repos deriving the same repo-slug (a dedup collision on different urls → one clone folder for
+    two repos) or claiming the same mount ``path`` (first-collision-wins, like
+    :func:`_reject_colliding_service_ports`)."""
+    seen_slug: dict[str, str] = {}  # repo-slug -> the url that first derived it
+    seen_path: set[str] = set()
+    for extra in manifest.repos:
+        if not extra.shared:
+            continue
+        try:
+            slug = repo_slug(extra.url)
+        except ValueError as exc:
+            raise ManifestInvalid(str(exc)) from exc
+        if not (len(slug) <= 63 and _DNS1123_LABEL.match(slug)):
+            raise ManifestInvalid(
+                f"shared repo url {extra.url!r} derives an unsafe clone folder name {slug!r} "
+                "(must be a DNS-1123 label: lowercase alphanumerics and '-', ≤63 chars)"
+            )
+        if slug in seen_slug:
+            raise ManifestInvalid(
+                f"shared repo url {extra.url!r} derives the clone folder {slug!r}, already "
+                f"derived by {seen_slug[slug]!r} — two shared repos cannot share one clone folder"
+            )
+        if extra.path in seen_path:
+            raise ManifestInvalid(
+                f"shared repo mount path {extra.path!r} is claimed by more than one shared repo"
+            )
+        seen_slug[slug] = extra.url
+        seen_path.add(extra.path)
 
 
 class PodComposer:
@@ -584,6 +639,11 @@ class PodComposer:
         # surfaces it as a 422 (D096/D115). The CREATE path also calls this earlier in _bring_up,
         # before provisioning — calling the pure validator twice is harmless.
         validate_home_overlays(manifest, self._config)
+        # Reject an unrealizable shared-repo url/slug (unparseable url, unsafe slug, duplicate
+        # slug/path) at the same compose seam (D122), so the sync path surfaces it as a 422 and the
+        # create path fails before ensure_env clones. Runs BEFORE _normalized_shared_repos is read
+        # in _volumes/_dev_mounts/the annotation, so those never see an unparseable url.
+        validate_shared_repos(manifest, self._config)
         # Resolve the toolchain selectors ONCE (raising ManifestInvalid on an unknown ``use``)
         # before any config.toolchains[...] dereference in the emission loop, so a bad selector is
         # a clean ManifestInvalid, never a KeyError/500 (D115).
@@ -604,15 +664,28 @@ class PodComposer:
             init_containers.append(self._samba_sidecar())
         init_containers.append(self._home_seed_init(profile))
         meta = self._meta(naming.pod_name(env_id), env_id)
+        # M2 (D122): BOTH controller-internal pod annotations go into ONE merged dict, each key
+        # inserted only when its list is non-empty. A second whole-dict re-assign would clobber the
+        # tools key (→ _tool_names ∅ → a tool misclassified as a catalog sidecar → silent
+        # restart-fingerprint corruption), so build a single ``annotations`` dict and set
+        # meta["annotations"] at most once, keeping the empty-annotations case (no key at all).
+        annotations: dict[str, str] = {}
         if manifest.tools:
             # Self-identify the tool sidecars so the restart fingerprint can tell them apart
             # from catalog-service sidecars (both are non-fixed init containers — D6). Built from
             # EFFECTIVE names (a selector's ``use``); omitted entirely when there are no tools.
-            meta["annotations"] = {
-                TOOL_SIDECARS_ANNOTATION: ",".join(
-                    name for name, _, _ in _normalized_tools(manifest)
-                )
-            }
+            annotations[TOOL_SIDECARS_ANNOTATION] = ",".join(
+                name for name, _, _ in _normalized_tools(manifest)
+            )
+        shared_repos = self._normalized_shared_repos(manifest)
+        if shared_repos:
+            # Self-identify the shared-repo mounts so the restart fingerprint gains a shared_repos
+            # member (D122): sorted ``"<mount path>=<repo-slug>"`` pairs, read order-independently.
+            annotations[SHARED_REPOS_ANNOTATION] = ",".join(
+                sorted(f"{path}={slug}" for path, slug, _url, _ref in shared_repos)
+            )
+        if annotations:
+            meta["annotations"] = annotations
         return {
             "apiVersion": "v1",
             "kind": "Pod",
@@ -775,7 +848,37 @@ class PodComposer:
             # The volume is in _volumes.
             {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "mountPath": ETC_CLAUDE_CODE_MOUNT_PATH},
         ]
-        return base + self._home_stack_mounts(manifest) + self._shared_runtime_mounts()
+        return (
+            base
+            + self._home_stack_mounts(manifest)
+            + self._shared_runtime_mounts()
+            + self._shared_repo_mounts(manifest)
+        )
+
+    def _normalized_shared_repos(
+        self, manifest: Manifest
+    ) -> list[tuple[str, str, str, str | None]]:
+        """Each ``shared`` extra as ``(mount_path, repo_slug, url, ref)`` (D122). ``repo_slug`` is
+        the SINGLE :func:`gitclient.repo_slug` derivation (m4), so the composed hostPath (via
+        ``layout.shared_repo_rel_path``) equals ``storage.shared_repo_dir`` for the same url and the
+        clone the pod mounts is exactly the one the controller populated. Assumes the urls already
+        validated — ``validate_shared_repos`` runs first in ``_pod`` — so ``repo_slug`` never raises
+        here on the compose paths."""
+        return [
+            (extra.path, repo_slug(extra.url), extra.url, extra.ref)
+            for extra in manifest.repos
+            if extra.shared
+        ]
+
+    def _shared_repo_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
+        """Overmount each shared clone at ``/work/<path>`` on the DEV container only (D122), over
+        the per-env ``work`` hostPath — the operator-chosen manifest ``path`` becomes visible as the
+        project's ONE shared working tree. The volume (hostPath ``<host>/<slug>/repos/<repo-slug>``)
+        is added by :meth:`_volumes`; the clone is populated before the pod starts (CT-06)."""
+        return [
+            {"name": _shared_repo_volume(slug), "mountPath": f"/work/{path}"}
+            for path, slug, _url, _ref in self._normalized_shared_repos(manifest)
+        ]
 
     def _home_stack_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
         """The shared home base + its overlay stack, in the exact order the dev container mounts it,
@@ -827,7 +930,9 @@ class PodComposer:
 
     def _volumes(self, env_id: str, manifest: Manifest) -> list[dict[str, Any]]:
         host = self._config.storage.zfs_host_path
-        env_root = f"{host}/{env_id}"
+        # The env's nested storage root ``<host>/<slug>/envs/<hash>`` — the SAME layout derivation
+        # storage provisions, so the pod's hostPaths and the provisioned dirs cannot drift (D122).
+        env_root = f"{host}/{layout.env_rel_path(env_id)}"
         volumes = [
             # The worker ship image as a k8s ImageVolume (the kubelet distributes its root; D121),
             # mounted read-only at /opt/kubecoder. Only ``reference`` is set, mirroring the
@@ -912,6 +1017,19 @@ class PodComposer:
                         "items": [{"key": proj.catalog_key, "path": proj.basename}],
                     },
                 }
+            )
+        # Shared-repo hostPath volumes (D122): each shared extra mounts the project's ONE clone at
+        # ``<host>/<slug>/repos/<repo-slug>`` (sibling of envs/, NOT under this env's work/) into
+        # the dev container at /work/<path> (see _shared_repo_mounts), overmounting the per-env work
+        # volume. The name is ``sharedrepo-<repo-slug>`` (NOT a ``shared-`` prefix — that would
+        # false-match SHARED_TMP_VOLUME in the fingerprint). Same layout derivation as
+        # storage.shared_repo_dir, so the mount source is exactly what the controller cloned (m4).
+        for _path, slug, _url, _ref in self._normalized_shared_repos(manifest):
+            volumes.append(
+                _host_path(
+                    _shared_repo_volume(slug),
+                    f"{host}/{layout.shared_repo_rel_path(env_id, slug)}",
+                )
             )
         # One ``medium: Memory`` emptyDir per tool/toolchain that declares ``shm_size`` (D117),
         # mounted at /dev/shm on ONLY that sidecar (see _sidecar_parity_mounts). Additive + pod-
@@ -1360,6 +1478,15 @@ def _overlay_volume(dirname: str) -> str:
 def _svc_volume(name: str) -> str:
     """The hostPath volume name for a service's persistent data subfolder (``svc-postgres``)."""
     return f"svc-{name}"
+
+
+def _shared_repo_volume(repo_slug: str) -> str:
+    """The hostPath volume name for a shared clone (``sharedrepo-<repo-slug>``, D122). Deliberately
+    NOT a ``shared-`` prefix — that would false-match ``SHARED_TMP_VOLUME`` (``shared-tmp``) in a
+    name-based classification; shared repos are classified via ``SHARED_REPOS_ANNOTATION`` instead.
+    The slug is a validated DNS-1123 label ≤50 chars, so ``sharedrepo-<slug>`` is a valid ≤63
+    volume name."""
+    return f"sharedrepo-{repo_slug}"
 
 
 def _shm_volume(name: str) -> str:

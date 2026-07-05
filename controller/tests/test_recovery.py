@@ -27,7 +27,7 @@ from kubecoder_controller.recovery import GRACE, RecoveryLoop, RecoveryService
 from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
 
-from .conftest import FakeCoreV1, make_context, storage_aligned_config, write_env
+from .conftest import FakeCoreV1, make_context, make_store, storage_aligned_config, write_env
 
 REPO = "pvginkel/DesignAssistant"
 BASE = datetime(2026, 6, 21, 12, 0, 0, tzinfo=UTC)
@@ -84,7 +84,7 @@ def _build(
     emitter, a light env-service stub (records resume-delete dispatches), and an injected datetime
     clock (defaults to BASE)."""
     cache = LiveCache()
-    store = EnvironmentStore(config, settings, metadata_store, cache, WorkerStatusCache())
+    store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
     emitter = CaptureEmitter()
     reconciler = EventReconciler(store, metadata_store, emitter)
     clock = FakeClock()
@@ -423,18 +423,23 @@ def test_delete_resume_completes_interrupted_teardown(
 def test_orphan_folder_sweep_reaps_only_aged_metadata_less_dirs(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-04-03 (CT-A13): with an injected recovery clock at T, only a metadata-less subtree older
-    # than GRACE (off the directory mtime, RD-3) is swept; a fresh metadata-less subtree, a
-    # metadata-bearing env, and the system/ folder all survive.
+    # TS-11-01/02/03 (CT-A13, Q1): under the nested layout (D122) a candidate is a metadata-less
+    # <slug>/envs/<hash> subtree — with an injected recovery clock at T, only one older than GRACE
+    # (off the directory mtime, RD-3) is swept, reconstructing the env-id from the nested path; the
+    # <slug>/ parent, a repos/ sibling, a fresh nested orphan, a metadata-bearing env, and system/
+    # all survive, and an empty <slug>/ shell is left in place (Q1b).
     root = metadata_store.root
     root.mkdir(parents=True, exist_ok=True)
-    # An AGED orphan (no metadata.json) → reaped.
-    old = root / "orphan-old"
+    # An AGED nested orphan <slug>/envs/<hash> (no metadata.json) → reaped (only the <hash> leaf).
+    old = root / "proj-old" / "envs" / "aaaaaa"
     (old / "work").mkdir(parents=True)
     _set_mtime(old, BASE - timedelta(seconds=GRACE + 60))
-    # A FRESH orphan (no metadata.json) → survives (younger than GRACE).
-    fresh = root / "orphan-fresh"
-    fresh.mkdir()
+    # Its project's shared repos/ clone → a project resource, NEVER touched by the sweep (Q1).
+    old_repo = root / "proj-old" / "repos" / "netide-thing" / ".git"
+    old_repo.mkdir(parents=True)
+    # A FRESH nested orphan → survives (younger than GRACE).
+    fresh = root / "proj-fresh" / "envs" / "bbbbbb"
+    fresh.mkdir(parents=True)
     _set_mtime(fresh, BASE - timedelta(seconds=GRACE - 60))
     # A normal env WITH metadata.json → never an orphan candidate.
     write_env(metadata_store, "env-normal", REPO, op=EnvOp.create, op_set_at=BASE)
@@ -446,7 +451,9 @@ def test_orphan_folder_sweep_reaps_only_aged_metadata_less_dirs(
     context = make_context(config, settings, metadata_store, recovery_clock=FakeClock(BASE))
     context.recovery.recover_stuck()
 
-    assert not old.exists()  # aged metadata-less subtree reaped
+    assert not old.exists()  # aged metadata-less nested env dir reaped (env-id proj-old-aaaaaa)
+    assert (root / "proj-old").is_dir()  # the <slug>/ parent shell is LEFT in place (Q1b)
+    assert old_repo.exists()  # the project's shared clone survives (never a sweep target, Q1)
     assert fresh.exists()  # fresh metadata-less subtree survives (age-gate)
     assert metadata_store.env_dir("env-normal").exists()  # metadata-bearing env survives
     assert system.exists()  # system/ is excluded from the sweep

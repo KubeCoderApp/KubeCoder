@@ -23,8 +23,8 @@ def test_write_read_roundtrip(tmp_path: Path) -> None:
 
 def test_metadata_json_is_camelcase(tmp_path: Path) -> None:
     store = MetadataStore(tmp_path)
-    store.write(new_metadata("e1", "ns/Repo"))
-    text = store.metadata_path("e1").read_text(encoding="utf-8")
+    store.write(new_metadata("e-1", "ns/Repo"))
+    text = store.metadata_path("e-1").read_text(encoding="utf-8")
     assert '"envId"' in text and '"createdAt"' in text
 
 
@@ -43,10 +43,10 @@ def test_list_env_ids_skips_non_env_dirs(tmp_path: Path) -> None:
 
 def test_set_op(tmp_path: Path) -> None:
     store = MetadataStore(tmp_path)
-    store.write(new_metadata("e1", "ns/Repo"))
-    updated = store.set_op("e1", EnvOp.stop)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    updated = store.set_op("e-1", EnvOp.stop)
     assert updated.op == EnvOp.stop
-    assert store.read("e1").op == EnvOp.stop
+    assert store.read("e-1").op == EnvOp.stop
     with pytest.raises(KeyError):
         store.set_op("ghost", EnvOp.stop)
 
@@ -56,7 +56,7 @@ def test_set_op(tmp_path: Path) -> None:
 
 def test_new_metadata_stamps_op_set_at(tmp_path: Path) -> None:
     # TS-03-01: new_metadata stamps op_set_at (≈ now, alongside created_at).
-    meta = new_metadata("e1", "ns/Repo")
+    meta = new_metadata("e-1", "ns/Repo")
     assert meta.op_set_at is not None
     assert meta.op_set_at == meta.created_at
 
@@ -66,15 +66,15 @@ def test_set_op_refreshes_op_set_at_not_created_at(tmp_path: Path) -> None:
     # legitimate /start resets the grace window.
     store = MetadataStore(tmp_path)
     t0 = datetime(2020, 1, 1, tzinfo=UTC)
-    base = new_metadata("e1", "ns/Repo")
+    base = new_metadata("e-1", "ns/Repo")
     store.write(base.model_copy(update={"created_at": t0, "op_set_at": t0}))
 
-    updated = store.set_op("e1", EnvOp.start)
+    updated = store.set_op("e-1", EnvOp.start)
 
     assert updated.op == EnvOp.start
     assert updated.created_at == t0  # created_at never re-stamped
     assert updated.op_set_at > t0  # op_set_at refreshed to ≈now
-    reloaded = store.read("e1")
+    reloaded = store.read("e-1")
     assert reloaded.op_set_at == updated.op_set_at and reloaded.created_at == t0
 
 
@@ -112,22 +112,22 @@ def test_op_set_at_does_not_leak_onto_the_wire_environment() -> None:
 
 def test_new_metadata_leaves_name_unset(tmp_path: Path) -> None:
     # TS-01-04: name is always unset at create (new_metadata never sets it).
-    meta = new_metadata("e1", "ns/Repo")
+    meta = new_metadata("e-1", "ns/Repo")
     assert meta.name is None
 
 
 def test_set_name_sets_trimmed_value(tmp_path: Path) -> None:
     # TS-01-02: set_name(env_id, "my-env") persists name == "my-env" and leaves op/op_set_at alone.
     store = MetadataStore(tmp_path)
-    store.write(new_metadata("e1", "ns/Repo"))
-    before = store.read("e1")
+    store.write(new_metadata("e-1", "ns/Repo"))
+    before = store.read("e-1")
 
-    updated = store.set_name("e1", "my-env")
+    updated = store.set_name("e-1", "my-env")
 
     assert updated.name == "my-env"
     assert updated.op == before.op
     assert updated.op_set_at == before.op_set_at
-    reloaded = store.read("e1")
+    reloaded = store.read("e-1")
     assert reloaded.name == "my-env"
     assert reloaded.op_set_at == before.op_set_at
 
@@ -135,13 +135,13 @@ def test_set_name_sets_trimmed_value(tmp_path: Path) -> None:
 def test_set_name_clears_to_none(tmp_path: Path) -> None:
     # TS-01-03: set_name(env_id, None) clears a previously-set name back to None.
     store = MetadataStore(tmp_path)
-    store.write(new_metadata("e1", "ns/Repo"))
-    store.set_name("e1", "my-env")
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.set_name("e-1", "my-env")
 
-    updated = store.set_name("e1", None)
+    updated = store.set_name("e-1", None)
 
     assert updated.name is None
-    assert store.read("e1").name is None
+    assert store.read("e-1").name is None
 
 
 def test_set_name_unknown_env_raises_keyerror(tmp_path: Path) -> None:
@@ -178,11 +178,11 @@ def test_name_round_trips_through_write_read(tmp_path: Path) -> None:
     # TS-01-02 (persistence): a name set via set_name survives a re-read off disk verbatim, even
     # with interior spaces.
     store = MetadataStore(tmp_path)
-    store.write(new_metadata("e1", "ns/Repo"))
-    store.set_name("e1", "My Env Name")
-    text = store.metadata_path("e1").read_text(encoding="utf-8")
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.set_name("e-1", "My Env Name")
+    text = store.metadata_path("e-1").read_text(encoding="utf-8")
     assert '"name": "My Env Name"' in text
-    assert store.read("e1").name == "My Env Name"
+    assert store.read("e-1").name == "My Env Name"
 
 
 def test_recents_mru_dedup_and_cap(tmp_path: Path) -> None:
@@ -198,3 +198,47 @@ def test_recents_mru_dedup_and_cap(tmp_path: Path) -> None:
 
 def test_recents_empty_when_absent(tmp_path: Path) -> None:
     assert MetadataStore(tmp_path).recents() == []
+
+
+# --- slice 058: nested list_env_ids + orphan_env_dirs (TS-04, D122) ---------------------
+
+
+def _write_nested_env(store: MetadataStore, env_id: str) -> None:
+    store.write(new_metadata(env_id, "ns/Repo"))
+
+
+def test_list_env_ids_walks_nested_tree_and_skips_repos_and_envless(tmp_path: Path) -> None:
+    # TS-04-01 (CT-18/CT-15): two envs across two slugs are enumerated; system/, a <slug> with only
+    # repos/ (no envs/), and a repos/ sibling are all skipped.
+    store = MetadataStore(tmp_path)
+    _write_nested_env(store, "proja-a1b2c3")  # -> proja/envs/a1b2c3/metadata.json
+    _write_nested_env(store, "projb-b4c5d6")  # -> projb/envs/b4c5d6/metadata.json
+    # a project dir with ONLY repos/ (no envs/) — must be skipped, not enumerated as an env
+    (tmp_path / "projc" / "repos" / "some-repo" / ".git").mkdir(parents=True)
+    # a repos/ sibling under an enumerated project — must not be walked as an env
+    (tmp_path / "proja" / "repos" / "shared" / ".git").mkdir(parents=True)
+    store.record_recent("ns/Repo")  # creates system/
+
+    assert store.list_env_ids() == ["proja-a1b2c3", "projb-b4c5d6"]
+
+
+def test_orphan_env_dirs_returns_only_nested_metadata_less_envs(tmp_path: Path) -> None:
+    # TS-04-02 (Q1): a metadata-less <slug>/envs/<hash> is a candidate; a live env, the <slug>/
+    # parent, and repos/ are never returned.
+    store = MetadataStore(tmp_path)
+    _write_nested_env(store, "proj-live00")  # a live env (has metadata.json)
+    orphan = tmp_path / "proj" / "envs" / "dead00"  # metadata-less nested env
+    (orphan / "work").mkdir(parents=True)
+    (tmp_path / "proj" / "repos" / "shared" / ".git").mkdir(parents=True)  # a project resource
+
+    result = store.orphan_env_dirs()
+
+    assert result == [orphan]  # only the metadata-less env leaf; never <slug>/ or repos/
+
+
+def test_orphan_env_dirs_excludes_system_and_envless_slug(tmp_path: Path) -> None:
+    # CT-21/CT-15: system/ and a <slug> without envs/ (only repos/) are never orphan candidates.
+    store = MetadataStore(tmp_path)
+    (tmp_path / "system" / "home").mkdir(parents=True)
+    (tmp_path / "onlyrepos" / "repos" / "r" / ".git").mkdir(parents=True)
+    assert store.orphan_env_dirs() == []

@@ -1,0 +1,140 @@
+"""TS-08 — DeadWeightDetector: shadowed (per-env) + orphaned (project-wide) + the M1 fail-safe
+shared-union (slice 058, D122, CT-10/CT-11/Q2/Q5)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from kubecoder_contracts import DeadWeightKind
+from kubecoder_controller.config import ControllerConfig
+from kubecoder_controller.dead_weight import DeadWeightDetector
+from kubecoder_controller.manifest_reader import load_manifest_or_none
+from kubecoder_controller.metadata import MetadataStore
+from kubecoder_controller.storage import StorageManager
+
+from .conftest import SAMPLE_CONFIG, write_env
+
+# repo_slug(_URL) -> netide-thing; parse_github_repo(_URL) -> netide/Thing
+_URL = "https://github.com/netide/Thing.git"
+_SHARED = {"url": _URL, "path": "libs/thing", "shared": True}
+
+
+def _setup(tmp_path: Path) -> tuple[DeadWeightDetector, MetadataStore, StorageManager]:
+    config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "storage": {**SAMPLE_CONFIG["storage"], "zfsMountPath": str(tmp_path)}}
+    )
+    meta = MetadataStore(tmp_path)
+    storage = StorageManager(config)
+    return DeadWeightDetector(meta, storage), meta, storage
+
+
+def _detect(detector, meta_store, storage, env_id, env_ids):
+    meta = meta_store.read(env_id)
+    manifest = load_manifest_or_none(storage.work_dir(env_id), meta.repo)
+    index = detector.build_index(env_ids)
+    return detector.detect(env_id, meta, manifest, index)
+
+
+def test_shadowed_reported_for_now_shared_repo(tmp_path: Path) -> None:
+    # TS-08-01 (CT-10): a leftover work/<path>/.git for a now-shared repo → shadowed copy.
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
+    (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
+
+    copies = _detect(detector, meta, storage, "proj-a1b2c3", ["proj-a1b2c3"])
+
+    assert len(copies) == 1
+    c = copies[0]
+    assert c.kind == DeadWeightKind.shadowed
+    assert c.repo == "netide/Thing"  # parsed owner/Name
+    assert c.location == "libs/thing"
+
+
+def test_shadowed_absent_when_no_checkout(tmp_path: Path) -> None:
+    # A now-shared repo with NO leftover work/ checkout is not shadowed.
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
+    copies = _detect(detector, meta, storage, "proj-a1b2c3", ["proj-a1b2c3"])
+    assert copies == []
+
+
+def test_orphaned_reported_when_no_env_shares_it(tmp_path: Path) -> None:
+    # TS-08-02 (CT-11): a repos/<repo-slug> clone that no project env marks shared → orphaned copy.
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})  # shares nothing
+    (storage.shared_repo_dir("proj-a1b2c3", "netide-thing") / ".git").mkdir(parents=True)
+
+    copies = _detect(detector, meta, storage, "proj-a1b2c3", ["proj-a1b2c3"])
+
+    assert len(copies) == 1
+    assert copies[0].kind == DeadWeightKind.orphaned
+    assert copies[0].repo == "netide-thing"
+    assert copies[0].location == "netide-thing"
+
+
+def test_orphaned_not_reported_when_a_sibling_still_shares_it(tmp_path: Path) -> None:
+    # TS-08-03 (Q2): a clone a SIBLING env still marks shared is NOT orphaned (project-wide union).
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})  # this env shares nothing
+    write_env(meta, "proj-b4c5d6", "ns/Repo", manifest={"repos": [_SHARED]})  # sibling shares R
+    (storage.shared_repo_dir("proj-a1b2c3", "netide-thing") / ".git").mkdir(parents=True)
+
+    copies = _detect(
+        detector, meta, storage, "proj-a1b2c3", ["proj-a1b2c3", "proj-b4c5d6"]
+    )
+
+    assert copies == []  # a sibling still shares it → never orphaned
+
+
+def test_m1_incomplete_union_suppresses_orphaned(tmp_path: Path) -> None:
+    # TS-08-06 (M1): A and B both share R; B's manifest is transiently unreadable (mid-reset:
+    # work/ wiped) → the union for the project is complete=False → R is NOT reported orphaned for A
+    # (fail safe). Contrast: with B readable and R dropped, R IS reported orphaned.
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})  # A shares nothing right now
+    write_env(meta, "proj-b4c5d6", "ns/Repo", manifest={"repos": [_SHARED]})  # B still shares R
+    (storage.shared_repo_dir("proj-a1b2c3", "netide-thing") / ".git").mkdir(parents=True)
+
+    # Simulate B mid-reset: its work/ (incl. .kubecoder/config.yaml) is wiped → manifest unreadable.
+    import shutil
+
+    shutil.rmtree(storage.work_dir("proj-b4c5d6"))
+
+    index = detector.build_index(["proj-a1b2c3", "proj-b4c5d6"])
+    assert index["proj"].complete is False  # an unreadable sibling widens uncertainty
+    a_meta = meta.read("proj-a1b2c3")
+    a_manifest = load_manifest_or_none(storage.work_dir("proj-a1b2c3"), a_meta.repo)
+    assert detector.detect("proj-a1b2c3", a_meta, a_manifest, index) == []  # orphaned suppressed
+
+    # Contrast: B readable but R dropped from B's manifest → the clone IS orphaned.
+    write_env(meta, "proj-b4c5d6", "ns/Repo", manifest={"repos": []})
+    index2 = detector.build_index(["proj-a1b2c3", "proj-b4c5d6"])
+    assert index2["proj"].complete is True
+    copies = detector.detect("proj-a1b2c3", a_meta, a_manifest, index2)
+    assert [c.kind for c in copies] == [DeadWeightKind.orphaned]
+
+
+def test_build_index_unions_shared_and_stays_complete_when_all_readable(tmp_path: Path) -> None:
+    detector, meta, _storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
+    write_env(meta, "proj-b4c5d6", "ns/Repo", manifest={"repos": []})
+    index = detector.build_index(["proj-a1b2c3", "proj-b4c5d6"])
+    assert index["proj"].complete is True
+    assert index["proj"].shared == {"netide-thing": _URL}
+
+
+def test_detect_fault_isolated_to_empty_on_failure(tmp_path: Path) -> None:
+    # Q5: a detection failure (here a stat that blows up) degrades THIS env's own list to []
+    # rather than raising, so one env can never crash the whole snapshot/list.
+    detector, meta, storage = _setup(tmp_path)
+    write_env(meta, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
+    (storage.work_dir("proj-a1b2c3") / "libs" / "thing" / ".git").mkdir(parents=True)
+    a_meta = meta.read("proj-a1b2c3")
+    a_manifest = load_manifest_or_none(storage.work_dir("proj-a1b2c3"), a_meta.repo)
+    index = detector.build_index(["proj-a1b2c3"])  # built before the fault is injected
+
+    def boom(_env_id: str) -> Path:
+        raise RuntimeError("stat blew up")
+
+    detector._storage.work_dir = boom  # type: ignore[method-assign]
+    assert detector.detect("proj-a1b2c3", a_meta, a_manifest, index) == []

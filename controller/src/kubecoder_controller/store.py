@@ -30,6 +30,7 @@ from kubecoder_contracts import (
     Capabilities,
     ClaudeCodeCapability,
     CodeTunnelCapability,
+    DeadWeightCopy,
     Endpoints,
     Environment,
     EnvStatus,
@@ -48,8 +49,9 @@ from kubecoder_contracts import (
     WorkerStatus,
 )
 
-from . import naming
+from . import layout, naming
 from .config import ControllerConfig, Settings, profile_memory_limit
+from .dead_weight import DeadWeightDetector, ProjectShare
 from .live import LiveCache, LivePod, LiveService, WorkerStatusCache
 from .manifest_reader import (
     ManifestInvalid,
@@ -149,6 +151,7 @@ class EnvironmentBuilder:
         pod: LivePod | None,
         service: LiveService | None,
         worker_status: WorkerStatus | None,
+        dead_weight_copies: list[DeadWeightCopy],
     ) -> Environment:
         status = derive_status(meta.op, pod, errored=meta.last_error is not None)
         profile_name = (manifest.profile if manifest else None) or self._config.default_profile
@@ -235,7 +238,12 @@ class EnvironmentBuilder:
             ports=ports,
             endpoints=Endpoints(dns_name=dns_name, load_balancer_ip=lb_ip),
             memory_limit=memory_limit,
-            storage=Storage(env_folder=f"{self._config.storage.zfs_host_path}/{meta.env_id}"),
+            storage=Storage(
+                env_folder=(
+                    f"{self._config.storage.zfs_host_path}/{layout.env_rel_path(meta.env_id)}"
+                )
+            ),
+            dead_weight_copies=dead_weight_copies,
             created_at=meta.created_at,
             updated_at=updated_at,
             status_reason=_curated_status_reason(meta, pod, status),
@@ -301,11 +309,13 @@ class EnvironmentStore:
         metadata_store: MetadataStore,
         cache: LiveCache,
         worker_status_cache: WorkerStatusCache,
+        detector: DeadWeightDetector,
     ) -> None:
         self._builder = EnvironmentBuilder(config, settings)
         self._meta = metadata_store
         self._cache = cache
         self._worker_status_cache = worker_status_cache
+        self._detector = detector
 
     def _load_manifest(self, env_id: str, meta: EnvMetadata) -> Manifest | None:
         work_root = self._meta.env_dir(env_id) / "work"
@@ -318,25 +328,47 @@ class EnvironmentStore:
             logger.warning("env %s has an invalid on-disk manifest; projecting degraded", env_id)
             return None
 
-    def get(self, env_id: str) -> Environment | None:
+    def _project_env_ids(self, env_id: str) -> list[str]:
+        """Every env-id of ``env_id``'s project (same ``<slug>``) — the scope of the shared-repo
+        union a single ``get`` builds. O(envs); negligible at homelab scale (Q5)."""
+        slug, _hash = naming.split_env_id(env_id)
+        return [
+            eid for eid in self._meta.list_env_ids() if naming.split_env_id(eid)[0] == slug
+        ]
+
+    def get(
+        self, env_id: str, index: dict[str, ProjectShare] | None = None
+    ) -> Environment | None:
+        """Project one ``Environment``. ``index`` is the pre-built project shared-union (passed by
+        :meth:`list` so it is computed ONCE across all envs, Q5); when ``None`` (a single get) it is
+        built over this env's project. The detected dead-weight copies are gathered here (impure)
+        and passed into the pure builder."""
         meta = self._meta.read(env_id)
         if meta is None:
             return None
         manifest = self._load_manifest(env_id, meta)
+        if index is None:
+            index = self._detector.build_index(self._project_env_ids(env_id))
+        dead_weight_copies = self._detector.detect(env_id, meta, manifest, index)
         return self._builder.build(
             meta,
             manifest,
             self._cache.get_pod(env_id),
             self._cache.get_service(env_id),
             self._worker_status_cache.get(env_id),
+            dead_weight_copies,
         )
 
     def list(
         self, status: EnvStatus | None = None, repo: str | None = None
     ) -> list[Environment]:
+        # Build the per-project shared-union ONCE across every env (Q5: the list stays O(envs), not
+        # O(envs²)); each get reuses it for its own project's slug.
+        env_ids = self._meta.list_env_ids()
+        index = self._detector.build_index(env_ids)
         envs: list[Environment] = []
-        for env_id in self._meta.list_env_ids():
-            env = self.get(env_id)
+        for env_id in env_ids:
+            env = self.get(env_id, index=index)
             if env is None:
                 continue
             if status is not None and env.status != status:

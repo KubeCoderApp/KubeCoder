@@ -7,15 +7,19 @@ live pod/service state — derives ``status`` (status.py). The env's *shape* is 
 here; it is read from the on-disk ``.kubecoder/config.yaml`` on every reconstitution
 (D045, manifest_reader.py).
 
-Layout on the share::
+Layout on the share (D122, slice 058 — env folders nest under a per-project ``<slug>/`` dir)::
 
-    <zfs>/<env-id>/metadata.json
-    <zfs>/<env-id>/work/...            # checkouts (the manifest lives in the primary repo)
-    <zfs>/<env-id>/<service subfolder>/ ...   # capability/service subfolders (StorageManager, 3b)
-    <zfs>/system/recents.json          # the repo MRU (no ConfigMap — D046/D061)
+    <zfs>/<slug>/envs/<hash>/metadata.json
+    <zfs>/<slug>/envs/<hash>/work/...          # checkouts (the manifest lives in the primary repo)
+    <zfs>/<slug>/envs/<hash>/<service subfolder>/ ...  # capability/service subfolders (StorageMgr)
+    <zfs>/<slug>/repos/<repo-slug>/...         # env-shared clones, NOT envs (StorageManager, D122)
+    <zfs>/system/recents.json                  # the repo MRU (no ConfigMap — D046/D061)
 
 The shared home lives at ``<zfs>/system/home`` (StorageManager); all system/shared state
-sits under ``<zfs>/system/`` so the pool root holds only env folders (D061).
+sits under ``<zfs>/system/`` (D061). The pool root holds per-project ``<slug>/`` dirs plus
+``system/``; a ``<slug>/`` dir carries no ``metadata.json`` of its own, and neither does its
+``repos/`` sibling, so enumeration (:meth:`list_env_ids`) walks two levels down to the
+``envs/<hash>/metadata.json`` and never mistakes a ``<slug>/`` parent or ``repos/`` for an env.
 
 Writes are atomic (tmp + rename) so a concurrent read never sees a partial file.
 """
@@ -32,6 +36,7 @@ from pydantic.alias_generators import to_camel
 
 from kubecoder_contracts import ErrorInfo
 
+from . import layout, naming
 from .config import SYSTEM_SUBDIR
 
 METADATA_FILENAME = "metadata.json"
@@ -97,39 +102,55 @@ class MetadataStore:
     # --- env folders -------------------------------------------------------------------
 
     def env_dir(self, env_id: str) -> Path:
-        return self._root / env_id
+        return self._root / layout.env_rel_path(env_id)
 
     def metadata_path(self, env_id: str) -> Path:
         return self.env_dir(env_id) / METADATA_FILENAME
 
     def list_env_ids(self) -> list[str]:
-        """Env-ids of every folder that holds a ``metadata.json`` (the control folder and
-        any stray directories without metadata are skipped)."""
+        """Env-ids of every nested env folder ``<slug>/envs/<hash>`` that holds a ``metadata.json``
+        (D122). Walks two levels: each non-``system`` pool-root ``<slug>/`` dir with an ``envs/``
+        child, then each ``envs/<hash>`` dir carrying ``metadata.json`` → ``<slug>-<hash>``. A
+        ``<slug>/`` without ``envs/``, the ``repos/`` sibling, and ``system/`` are all skipped."""
         if not self._root.is_dir():
             return []
-        ids = [
-            child.name
-            for child in sorted(self._root.iterdir())
-            if child.is_dir() and (child / METADATA_FILENAME).is_file()
-        ]
-        return ids
+        ids: list[str] = []
+        for project in self._root.iterdir():
+            if not project.is_dir() or project.name == SYSTEM_SUBDIR:
+                continue
+            envs_root = project / layout.ENVS_SUBDIR
+            if not envs_root.is_dir():
+                continue  # a <slug> without envs/ (e.g. only repos/) is not an env home
+            for env in envs_root.iterdir():
+                if env.is_dir() and (env / METADATA_FILENAME).is_file():
+                    ids.append(f"{project.name}-{env.name}")
+        return sorted(ids)
 
     def orphan_env_dirs(self) -> list[Path]:
-        """Child dirs under the share that carry **no** ``metadata.json`` — the inverse of
-        :meth:`list_env_ids`, excluding the system subdir (which legitimately has no metadata and
-        must never be reaped). The candidate set for the orphan-folder sweep (slice 062, D131): a
-        remnant left by a teardown interrupted after ``metadata.json`` was removed."""
+        """Nested env dirs ``<slug>/envs/<hash>`` that carry **no** ``metadata.json`` — the inverse
+        of :meth:`list_env_ids` at the env-leaf level. NEVER a ``<slug>/`` parent or a ``repos/``
+        sibling (a project resource must never be reaped, Q1). The candidate set for the
+        orphan-folder sweep (slice 062, D131): a remnant left by a teardown interrupted after
+        ``metadata.json`` was removed. ``system/`` and an ``envs/``-less ``<slug>`` are excluded."""
         if not self._root.is_dir():
             return []
-        return [
-            child
-            for child in sorted(self._root.iterdir())
-            if child.is_dir()
-            and child.name != SYSTEM_SUBDIR
-            and not (child / METADATA_FILENAME).is_file()
-        ]
+        orphans: list[Path] = []
+        for project in sorted(self._root.iterdir()):
+            if not project.is_dir() or project.name == SYSTEM_SUBDIR:
+                continue
+            envs_root = project / layout.ENVS_SUBDIR
+            if not envs_root.is_dir():
+                continue
+            for env in sorted(envs_root.iterdir()):
+                if env.is_dir() and not (env / METADATA_FILENAME).is_file():
+                    orphans.append(env)
+        return orphans
 
     def read(self, env_id: str) -> EnvMetadata | None:
+        # A malformed env-id (no ``<slug>-<hash>`` split) can never name a real env, so it is
+        # not-found rather than a 500 at the layout derivation (a bogus GET stays a clean 404).
+        if not naming.is_valid_env_id(env_id):
+            return None
         path = self.metadata_path(env_id)
         if not path.is_file():
             return None

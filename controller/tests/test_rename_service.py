@@ -27,10 +27,9 @@ from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.rename_service import RenameService
-from kubecoder_controller.store import EnvironmentStore
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import FakeCoreV1, write_env
+from .conftest import FakeCoreV1, make_store, write_env
 
 ENV_ID = "pvginkel-da-abc123"
 OTHER_ENV_ID = "netide-thing-def456"
@@ -69,7 +68,7 @@ def _service(
 ) -> RenameService:
     core = core or FakeCoreV1()
     cache = cache or LiveCache()
-    store = EnvironmentStore(config, settings, meta, cache, WorkerStatusCache())
+    store = make_store(config, settings, meta, cache, WorkerStatusCache())
     k8s = K8sClient("kubecoder-prd", core, None)
     return RenameService(meta, store, cache, k8s, worker or FakeWorker())
 
@@ -173,11 +172,11 @@ def test_uniqueness_casefold_conflict_against_env_id(
 ) -> None:
     # TS-06-05: collision against another env's ENV_ID (its display label when it has no name).
     write_env(metadata_store, ENV_ID, "pvginkel/DA")
-    write_env(metadata_store, "shared", "netide/Thing")  # no name → its label is its env_id
+    write_env(metadata_store, "shared-env", "netide/Thing")  # no name → its label is its env_id
     svc = _service(config, settings, metadata_store)
 
     with pytest.raises(ProblemException) as exc:
-        svc.validate_and_persist(ENV_ID, "SHARED")
+        svc.validate_and_persist(ENV_ID, "SHARED-ENV")
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "name-conflict"
     assert metadata_store.read(ENV_ID).name is None
@@ -206,7 +205,7 @@ def test_clear_always_allowed_even_vs_collision(
     # TS-06-07: a clear skips the uniqueness check entirely — allowed even when another env's label
     # would collide with a (cleared) value.
     write_env(metadata_store, ENV_ID, "pvginkel/DA")
-    write_env(metadata_store, "taken", "netide/Thing")
+    write_env(metadata_store, "taken-env", "netide/Thing")
     svc = _service(config, settings, metadata_store)
 
     env = svc.validate_and_persist(ENV_ID, "")

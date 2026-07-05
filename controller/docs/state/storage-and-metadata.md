@@ -8,23 +8,65 @@ on-share layout and the `metadata.json` record.
 ## The pool layout
 
 The controller mounts the share at `storage.zfsMountPath` (e.g. `/zfs`) and owns the tree
-(`storage.py`, `config.py`):
+(`storage.py`, `config.py`, `layout.py`). The pool root holds one **per-project `<slug>/` dir** for
+every project that has an env (plus `system/`), each nesting env-**unique** `envs/<hash>/` folders
+and env-**shared** `repos/<repo-slug>/` clones (D122):
 
 ```
-<zfs>/<env-id>/metadata.json
-<zfs>/<env-id>/work/...            # the repo checkouts (the manifest lives in the primary repo)
-<zfs>/<env-id>/home/<dir>/...      # one dir per per-env persistent home overlay (D096)
-<zfs>/<env-id>/sidecars/<subfolder>/...   # each catalog service's persistent data (D096)
-<zfs>/<env-id>/state/...           # the worker daemon's private per-env state (D099)
-<zfs>/system/home                 # the one shared home, mounted on every env pod
-<zfs>/system/recents.json         # the repo MRU
+<zfs>/<slug>/envs/<hash>/metadata.json
+<zfs>/<slug>/envs/<hash>/work/...        # the repo checkouts (the manifest lives in the primary repo)
+<zfs>/<slug>/envs/<hash>/home/<dir>/...  # one dir per per-env persistent home overlay (D096)
+<zfs>/<slug>/envs/<hash>/sidecars/<subfolder>/...   # each catalog service's persistent data (D096)
+<zfs>/<slug>/envs/<hash>/state/...       # the worker daemon's private per-env state (D099)
+<zfs>/<slug>/repos/<repo-slug>/...       # one shared clone per shared-repo URL (D122)
+<zfs>/system/home                        # the one shared home, mounted on every env pod
+<zfs>/system/recents.json                # the repo MRU
 ```
 
-`<env-id>/state/` is the worker daemon's **private** per-env state (D099): the controller provisions,
+`<slug>, <hash>` is exactly `naming.split_env_id(env_id)` — the slug half of the env-id (which scopes
+the project) and its random `<6hex>` suffix. **The env-id is unchanged**: it is still the Kubernetes
+object / label / DNS name; only the on-disk path nests (so any pre-existing flat `<env-id>/` folder
+from an earlier live test is orphaned by the new derivation — a one-time **manual** delete, no
+migration code, and it is inert in the meantime since it has no `envs/` child). The single
+`<slug>/envs/<hash>` derivation lives once in `layout.py` and is reused at every path site (storage,
+metadata, the pod hostPaths, the read-model `env_folder`), so the dirs the controller provisions and
+the dirs the pod mounts cannot drift.
+
+`envs/<hash>/state/` is the worker daemon's **private** per-env state (D099): the controller provisions,
 chowns, and lifecycle-manages it and hostPath-mounts it into the dev container at
 `/var/lib/kubecoder-worker`, but **never reads or writes its contents** — the worker is the sole
 reader/writer (its session registry `runtime-state.json` lives there). Everything system-wide lives
-under `<zfs>/system/` so the pool root holds only env folders (D061).
+under `<zfs>/system/`, and the amended pool-root invariant is that the root holds per-project `<slug>/`
+dirs plus `system/` (D061/D122).
+
+## Shared project repos (D122)
+
+A manifest extra-repo marked `shared: true` is cloned **once** into `<slug>/repos/<repo-slug>` — a
+sibling of the project's `envs/`, **not** inside any env's `work/` — and hostPath-mounted into every
+env of the project (see [pod-composition](../kubernetes/pod-composition.md)), so the project's
+environments share one working tree. The clone folder is deduplicated by a slug derived from the repo
+URL (`gitclient.repo_slug` — GitHub-HTTPS-only, `owner/Name` → `slugify`), so the same URL referenced
+by multiple envs (regardless of each env's chosen mount `path`) resolves to one folder; an
+unparseable URL or an unsafe/duplicate slug is rejected at admission (`ManifestInvalid`). Clone-if-
+absent holds (D045): a present shared checkout is never pulled/fetched/reset. Because a shared clone
+lives outside every env folder, a **reset** (wipes only `envs/<hash>/work/`) and a **delete** (removes
+only `envs/<hash>/`, never the `<slug>/` parent or its `repos/`) leave it intact by construction. A
+shared clone is created with `gc.auto=0` (so in-pod git never auto-GCs it under concurrent multi-env
+access) and the controller runs a **weekly, due-based** `git gc` against it from a per-clone last-GC
+marker (`shared_repo_gc.py`; see [recovery](../lifecycle/recovery.md) for the daemon-loop shape).
+
+The shared-repo model can leave two kinds of **dead-weight copy** on disk, which the controller
+detects and reports on the env snapshot (`dead_weight_copies`) for the operator to clean up — never
+auto-deleted (removal is only via the `POST /environments/{envId}/repos/cleanup` action):
+
+- **shadowed** (per-env): a leftover checkout at `envs/<hash>/work/<path>` for a repo the env now
+  marks shared (hidden under the `/work/<path>` overmount in the running pod).
+- **orphaned** (project-wide): a shared clone at `repos/<repo-slug>` that **no** env of the project
+  marks shared. Detection is project-wide and **fails safe** — the project's shared-repo union is
+  computed once per request, and if any env's manifest is transiently unreadable (e.g. a sibling
+  mid-reset, whose `work/` is wiped) the union is marked incomplete and **all** orphaned detection +
+  deletion is suppressed for the project, so a clone another env still shares is never reported
+  orphaned nor deletable (it self-heals when the manifest is readable again).
 
 The env folder carries the durable counterparts of the three home tiers
 ([shared-home](../../../docs/platform/shared-home.md)): the **per-env persistent** overlays back
@@ -44,8 +86,21 @@ CT-07). It also chowns the work tree to the home uid after the root-running cont
 (`chown_env_work` — see [provisioning.md](../lifecycle/provisioning.md)). On a **reset** it wipes
 `work/` **and** `state/` (`reset_work` + `reset_state` — a fresh start has no sessions to restore;
 `metadata.json`, `home/`, and `sidecars/` all survive, D090/D096); a **restart** (stop→start)
-preserves `state/` so the worker can restore its sessions (D069); and a **delete** `rm -rf`s the whole
-env folder (`remove_env`) — the shared home is never touched.
+preserves `state/` so the worker can restore its sessions (D069); and a **delete** removes only the
+env's `envs/<hash>/` folder (`remove_env`) — never the `<slug>/` parent, its `repos/` clones, or a
+sibling env, and the shared home is never touched. An `rm` that empties the last env of a project
+leaves an empty `<slug>/` shell in place (it is not garbage-collected).
+
+## Enumerating envs under the nested layout
+
+`metadata.json` now sits two levels down, so `MetadataStore.list_env_ids()` walks each non-`system`
+pool-root `<slug>/` dir that has an `envs/` child and yields `<slug>-<hash>` for every
+`envs/<hash>/metadata.json` — skipping `system/`, a `<slug>/` with only `repos/` (no `envs/`), and the
+`repos/` sibling, so a project resource is never mistaken for an env. The recovery orphan sweep
+(`orphan_env_dirs` + `_sweep_orphans`, see [recovery](../lifecycle/recovery.md)) is reworked for the
+nesting: it reaps only a metadata-less `envs/<hash>/` remnant (reconstructing the env-id from the
+nested path via `layout.env_id_from_env_path`, since the leaf name alone is just `<hash>`), and never
+a `<slug>/` parent or a `repos/` sibling.
 
 ## metadata.json
 

@@ -50,7 +50,7 @@ by an init container) and D095 (the VS Code session-restore extension is an imag
 read-only, not Go-embedded). Nothing is staged or written at runtime — there is no `worker`-staging
 init container.
 
-The dev container also hostPath-mounts the env's **worker-private state** dir `<env-id>/state` at
+The dev container also hostPath-mounts the env's **worker-private state** dir `state/` at
 `/var/lib/kubecoder-worker` (D099, writable, no `subPath`) — the worker resolves its durable state
 (the session registry `runtime-state.json`) there; the controller provisions and chowns the dir but
 never reads its contents (see [storage-and-metadata.md](../state/storage-and-metadata.md)).
@@ -65,6 +65,34 @@ root-owned and the container runs non-root, so the writable mount (group-writabl
 `fsGroup` = env uid, so no image change or chmod is needed) is what lets the worker render there. Only
 the dev container mounts it — Claude runs only there, so no tool or service sidecar gets it. See
 [shared home](../../../docs/platform/shared-home.md) for why the preamble moved out of the shared home.
+
+Every per-env hostPath (`work`, `state`, the `home/<dir>` overlays, the `sidecars/<subfolder>` data
+mounts) resolves under the env's **nested** node-side root `<zfsHostPath>/<slug>/envs/<hash>` (D122) —
+the same single `layout.env_rel_path` derivation storage provisions with, so the mounted and
+provisioned dirs cannot drift. The env-id is unchanged; only the on-disk path nests (see
+[storage-and-metadata.md](../state/storage-and-metadata.md)).
+
+### Shared-repo overmounts (D122)
+
+A manifest extra-repo marked `shared: true` is cloned once per project at
+`<zfsHostPath>/<slug>/repos/<repo-slug>` (a sibling of `envs/`, **not** under this env's `work/`) and
+hostPath-mounted into the **dev container** at `/work/<path>` — an **overmount** on top of the per-env
+`work` volume — so every env of the project shares one working tree. The volume is named
+`sharedrepo-<repo-slug>` (deliberately **not** a `shared-` prefix, which would false-match the
+`shared-tmp` runtime volume); `<repo-slug>` is the single `gitclient.repo_slug` derivation the clone
+side also uses, so the mount source is exactly the folder the controller populated. The clone is
+fully populated (cloned + chowned + `gc.auto=0`) before the pod that mounts it starts (bring-up clones
+all extras before `create_pod`). An ordinary (non-shared) extra is unchanged — it clones in place
+under `work/<path>` and gets no overmount. The clone/GC/dead-weight model is in
+[storage-and-metadata.md](../state/storage-and-metadata.md).
+
+Because a shared repo changes the pod's **mount set**, an add/remove/toggle is **restart-required**:
+the composer stamps the sorted `"<mount path>=<repo-slug>"` pairs on a controller-internal pod
+annotation (`kubecoder.local/shared-repos`), and the restart fingerprint reads it as a `shared_repos`
+member (an ordinary extra-repo change still yields no delta — see [sync.md](../lifecycle/sync.md)).
+This annotation is written into the **same** merged `annotations` dict as the `tool-sidecars` key
+(each key inserted only when non-empty), so an env carrying both a tool sidecar and a shared repo
+keeps both keys — neither clobbers the other, which would otherwise corrupt the tools classification.
 
 The init containers run in order: the catalog **service sidecars** (D029, native `restartPolicy:
 Always`), the manifest **tool sidecars** (D078 — both inline tools and selected catalog toolchains,
@@ -119,11 +147,11 @@ layers as overlays (D096):
 - **Per-env persistent** (`hostPath`) — the system list `.cache`/`.npm`/`.vscode-cli-servers`/
   `.vscode-server`/`.vscode-remote-containers`/`.npm-global` unioned-and-deduplicated with the
   manifest's `homeOverlays` **and every selected toolchain's `home_overlays`** (D115), each backed by a
-  durable per-env dir at `<env-id>/home/<dir>`, mounted at `$HOME/<dir>`, starting empty and surviving a
-  restart. The dedup is by exact dirname, in order system → manifest → toolchain. The same list
-  (`persistent_overlay_dirs`) drives both the pod volumes/mounts and the host-side mkdir+chown
-  (`storage.ensure_env`), so they can't drift. `.cache`/`.npm` live here, and `.npm-global` is now
-  per-env durable too (D116 — it was a per-pod emptyDir, now a hostPath under `<env-id>/home/.npm-global`
+  durable per-env dir at `home/<dir>` (under the nested env root), mounted at `$HOME/<dir>`, starting
+  empty and surviving a restart. The dedup is by exact dirname, in order system → manifest → toolchain.
+  The same list (`persistent_overlay_dirs`) drives both the pod volumes/mounts and the host-side
+  mkdir+chown (`storage.ensure_env`), so they can't drift. `.cache`/`.npm` live here, and `.npm-global`
+  is now per-env durable too (D116 — it was a per-pod emptyDir, now a hostPath under `home/.npm-global`
   that survives restart/stop→start). An overlay entry (manifest or toolchain) is rejected
   (`ManifestInvalid` → sync `422` / create `environment.error`) if a different-dotting entry derives the
   same `home-<dir>` volume (a manifest-vs-toolchain collision names both sources), if it collides with a
@@ -133,8 +161,8 @@ layers as overlays (D096):
 ## Sidecars
 
 Catalog **service sidecars** are raw Kubernetes container specs from the config (D029); an enabled
-service with a `dataPath` hostPath-mounts its env subfolder (at `<env-id>/sidecars/<subfolder>` on the
-share — the in-container `dataPath` is unchanged, D096) so its data survives a restart, and the catalog
+service with a `dataPath` hostPath-mounts its env subfolder (at `sidecars/<subfolder>` under the
+nested env root — the in-container `dataPath` is unchanged, D096) so its data survives a restart, and the catalog
 ships Postgres/OpenSearch/MinIO/RabbitMQ with per-env persistence via `dataPath` (D065 — the catalog
 *shape* is [config-model.md](../config/config-model.md)). Service sidecars get **none** of the
 tool-container parity below — no home overlays, no `HOME`, no shared `/tmp` or `/run/user`, no

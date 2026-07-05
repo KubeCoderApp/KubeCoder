@@ -45,9 +45,10 @@ from kubecoder_contracts import GithubLevel, PortType
 
 DEFAULT_CONFIG_PATH = "/etc/kubecoder/controller.yaml"
 
-# Pool layout (D061): env folders sit at `<zfs>/<env-id>`; everything system-wide lives
-# under `<zfs>/system/` (the shared home at `<zfs>/system/home`, the recents MRU). Keeping
-# the pool root tidy means a stray `system/` dir is trivially distinguished from env folders.
+# Pool layout (D061/D122): the pool root holds one per-project `<slug>/` dir (each nesting
+# env-unique `envs/<hash>/` + env-shared `repos/<repo-slug>/`) plus `system/` (the shared home
+# at `<zfs>/system/home`, the recents MRU). Keeping all system/shared state under `system/`
+# means a `<slug>/` project dir is trivially distinguished from it.
 SYSTEM_SUBDIR = "system"
 HOME_SUBDIR = "home"
 
@@ -223,11 +224,13 @@ class PlacementConfig(ConfigModel):
 
 class StorageConfig(ConfigModel):
     # Where the controller mounts the ZFS env-storage share (it owns the env folders +
-    # each metadata.json there). Env folders live at `<zfs>/<env-id>`; everything
-    # shared/system-wide lives under `<zfs>/system/` (the shared home, the recents MRU).
+    # each metadata.json there). Env folders live at `<zfs>/<slug>/envs/<hash>` and shared
+    # clones at `<zfs>/<slug>/repos/<repo-slug>` (D122); everything shared/system-wide lives
+    # under `<zfs>/system/` (the shared home, the recents MRU).
     zfs_mount_path: str = "/zfs"
-    # The same dataset's path on the node — env pods hostPath-mount their subfolder from
-    # here (env pods use hostPath subdirs, not a PVC — D050/R9).
+    # The same dataset's path on the node — env pods hostPath-mount their subfolder (under
+    # `<zfs-host>/<slug>/envs/<hash>`) from here (env pods use hostPath subdirs, not a PVC —
+    # D050/R9).
     zfs_host_path: str
     # The single ZFS home shared by every env pod (D061): `<zfs>/system/home`, owned
     # `<home_uid>:<home_uid>`, mounted at `/home/<home_user>`. Holds the one shared

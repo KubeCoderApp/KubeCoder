@@ -1,20 +1,32 @@
-"""StorageManager — the env's folders on the mounted ZFS share (R9/D046/D061/D096).
+"""StorageManager — the env's folders on the mounted ZFS share (R9/D046/D061/D096/D122).
 
 The controller mounts the share at ``storage.zfsMountPath`` (e.g. ``/zfs``) and owns each
-env's folder tree there::
+project's folder tree there. The pool root holds one **per-project ``<slug>/`` dir** (plus the
+``system/`` dir — D061), each nesting env-UNIQUE ``envs/<hash>/`` folders and env-SHARED
+``repos/<repo-slug>/`` clones (D122, slice 058)::
 
-    <zfs>/<env-id>/metadata.json        # durable identity (op, timestamps)
-    <zfs>/<env-id>/work/...             # the cloned checkout (mounted at /work)
-    <zfs>/<env-id>/home/<dir>/...       # one dir per per-env persistent home overlay (D096)
-    <zfs>/<env-id>/sidecars/<subfolder> # each catalog service's persistent data (D096)
-    <zfs>/<env-id>/state                # worker-private state (D099 / slice 044)
+    <zfs>/<slug>/envs/<hash>/metadata.json        # durable identity (op, timestamps)
+    <zfs>/<slug>/envs/<hash>/work/...             # the cloned checkout (mounted at /work)
+    <zfs>/<slug>/envs/<hash>/home/<dir>/...       # one dir per per-env persistent home overlay
+    <zfs>/<slug>/envs/<hash>/sidecars/<subfolder> # each catalog service's persistent data (D096)
+    <zfs>/<slug>/envs/<hash>/state                # worker-private state (D099 / slice 044)
+    <zfs>/<slug>/repos/<repo-slug>/...            # one shared clone per shared-repo URL (D122)
+
+``<slug>, <hash>`` is exactly ``naming.split_env_id(env_id)``; the env-id (the k8s
+object/label/DNS name) is UNCHANGED — only the on-disk path nests. Every ``env_dir`` derivation
+routes through :func:`layout.env_rel_path` so provisioned + mounted dirs cannot drift (CT-20).
+
+A shared clone (``repos/<repo-slug>``) is a **project** resource: it is cloned once and mounted
+into every env of the project, so a reset (wipes only ``envs/<hash>/work``) and a delete (removes
+only ``envs/<hash>/``, never the ``<slug>/`` parent or ``repos/``) leave it intact by construction
+(CT-07/CT-08).
 
 ``state/`` is the worker's private state directory (D099 / slice 044): the controller owns its
 *lifecycle* — created + chowned (uid 1000) at create via the create-once primitive (so a restart
 preserves it), wiped on reset (:meth:`reset_state`), removed on delete with the env folder — but
 never reads or writes its *contents*. Env pods hostPath-mount the *node* paths
-``<zfsHostPath>/<env-id>/{work, home/*, sidecars/*, state}`` — D050; the dev container mounts
-``state`` at ``/var/lib/kubecoder-worker``. On delete, the whole env folder is removed.
+``<zfsHostPath>/<slug>/envs/<hash>/{work, home/*, sidecars/*, state}`` — D050; the dev container
+mounts ``state`` at ``/var/lib/kubecoder-worker``. On delete, the whole env folder is removed.
 
 There is **no per-env ``claude/`` dir and no ``_shared`` dirs** any more (D061): the
 claude.ai identity, ``~/.claude``, and ``~/.claude.json`` all live in the single shared ZFS
@@ -28,9 +40,11 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
-from .config import ControllerConfig
+from . import layout
+from .config import SYSTEM_SUBDIR, ControllerConfig
 from .metadata import METADATA_FILENAME
 from .podcomposer import SIDECARS_SUBDIR
 
@@ -47,16 +61,95 @@ ENV_HOME_SUBDIR = "home"
 STATE_DIRNAME = "state"
 
 
+class RepoPathEscape(ValueError):
+    """A bounded dead-weight delete target does not resolve strictly inside its expected parent
+    (a crafted/symlinked ``location`` escaping ``work/`` or ``repos/``). A ``ValueError`` subclass
+    so the storage guard reads as a value error, but a distinct type the EP-01 cleanup service
+    catches to map to a clean ``409`` (a state conflict — the on-disk symlink state — not a 500)."""
+
+
 class StorageManager:
     def __init__(self, config: ControllerConfig) -> None:
         self._config = config
         self._root = Path(config.storage.zfs_mount_path)
 
     def env_dir(self, env_id: str) -> Path:
-        return self._root / env_id
+        return self._root / layout.env_rel_path(env_id)
 
     def work_dir(self, env_id: str) -> Path:
         return self.env_dir(env_id) / WORK_DIRNAME
+
+    # --- shared-repo clone pool (D122, slice 058) --------------------------------------
+
+    def shared_repos_root(self, env_id: str) -> Path:
+        """The project's shared-clone root ``<slug>/repos`` (sibling of ``envs/``)."""
+        return self._root / layout.repos_rel_path(env_id)
+
+    def shared_repo_dir(self, env_id: str, repo_slug: str) -> Path:
+        """One shared clone ``<slug>/repos/<repo-slug>`` — the clone target + mount source."""
+        return self._root / layout.shared_repo_rel_path(env_id, repo_slug)
+
+    def chown_shared_repo(self, env_id: str, repo_slug: str) -> None:
+        """Recursively chown a freshly-cloned shared clone to the home uid so the env pod (running
+        as that uid) can write it. NOT :meth:`chown_env_work`, which only walks ``envs/<hash>/work``
+        and never reaches ``repos/`` — a shared clone lives outside ``work/`` (D122). Tolerates a
+        non-root controller (logs instead of failing) so tests don't need root."""
+        uid = self._config.storage.home_uid
+        clone = self.shared_repo_dir(env_id, repo_slug)
+        if not clone.exists():
+            return
+        try:
+            os.chown(clone, uid, uid)
+            for path in clone.rglob("*"):
+                os.chown(path, uid, uid, follow_symlinks=False)
+        except OSError as exc:
+            logger.warning(
+                "chown of shared clone %s to uid %d failed: %s", clone, uid, exc
+            )
+
+    def iter_all_shared_clones(self) -> Iterator[Path]:
+        """Every shared clone on the share: for each non-``system`` pool-root ``<slug>/`` dir, each
+        ``repos/<repo-slug>`` child holding a ``.git`` dir. Skips ``system/`` and any ``repos/``
+        child that is not a git checkout. The GC pass iterates this (slice 058, Task 7)."""
+        if not self._root.is_dir():
+            return
+        for project in sorted(self._root.iterdir()):
+            if not project.is_dir() or project.name == SYSTEM_SUBDIR:
+                continue
+            repos = project / layout.REPOS_SUBDIR
+            if not repos.is_dir():
+                continue
+            for clone in sorted(repos.iterdir()):
+                if clone.is_dir() and (clone / ".git").is_dir():
+                    yield clone
+
+    def remove_shadowed_copy(self, env_id: str, location: str) -> None:
+        """Delete a shadowed checkout at ``<slug>/envs/<hash>/work/<location>`` (EP-01). The
+        symlink-escape guard resolves the target and asserts it stays within this env's ``work/``
+        BEFORE any rmtree, so a crafted/symlinked ``location`` cannot escape (m4). ``location`` may
+        carry interior ``/`` (``ExtraRepo.path`` may be ``a/b``); the guard permits that."""
+        self._bounded_rmtree(self.work_dir(env_id), location)
+
+    def remove_orphaned_shared_repo(self, env_id: str, location: str) -> None:
+        """Delete an orphaned shared clone at ``<slug>/repos/<location>`` (EP-01). Same
+        resolve()+is_relative_to symlink-escape guard as :meth:`remove_shadowed_copy`, bounding the
+        delete within the project's ``repos/`` (m4)."""
+        self._bounded_rmtree(self.shared_repos_root(env_id), location)
+
+    @staticmethod
+    def _bounded_rmtree(expected_parent: Path, location: str) -> None:
+        """``rmtree`` ``expected_parent/location`` only after proving it resolves **strictly
+        inside** ``expected_parent`` (symlink-escape guard, m4). Rejects a target that escapes OR
+        that resolves to ``expected_parent`` itself (so a ``.``/empty location can never wipe the
+        whole ``work/`` or ``repos/`` root). ``ignore_errors`` tolerates a path a concurrent op
+        already removed."""
+        parent = expected_parent.resolve()
+        resolved = (expected_parent / location).resolve()
+        if resolved == parent or not resolved.is_relative_to(parent):
+            raise RepoPathEscape(
+                f"refusing to delete {location!r}: not strictly inside {expected_parent}"
+            )
+        shutil.rmtree(resolved, ignore_errors=True)
 
     def ensure_system_home(self) -> None:
         """Create the shared ZFS home ``<zfs>/system/home`` (idempotent). The operator

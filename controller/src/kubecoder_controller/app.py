@@ -31,6 +31,7 @@ from kubecoder_contracts import (
     ProblemType,
     ProfileItem,
     RenameEnvironmentRequest,
+    RepoCleanupRequest,
     RepoSort,
     SessionCwdsResponse,
     SessionListResponse,
@@ -73,6 +74,11 @@ def create_app(context: ControllerContext) -> FastAPI:
         # pre-warm pass can't mass-error healthy running envs.
         await anyio.to_thread.run_sync(context.recovery.recover_stuck)
         context.recovery_loop.start()
+        # 058 — the weekly shared-repo GC: a one-shot startup due-check kick (after the watch warms,
+        # so the share is mounted) then the periodic daemon, mirroring recovery. The due-based
+        # marker makes the kick a no-op for any clone GC'd within the week (Q6).
+        await anyio.to_thread.run_sync(context.shared_repo_gc.run_gc_pass)
+        context.shared_repo_gc_loop.start()
         # The cache is now warm, so the running set is derivable: dial every already-running env.
         if context.notifications is not None:
             await context.notifications.start()
@@ -81,6 +87,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         finally:
             context.watch.stop()
             context.recovery_loop.stop()
+            context.shared_repo_gc_loop.stop()
             if context.notifications is not None:
                 await context.notifications.stop()
             if context.emitter is not None:
@@ -200,6 +207,18 @@ def create_app(context: ControllerContext) -> FastAPI:
     ) -> SyncResult:
         # The whole orchestration is blocking (git + disk + k8s), so it runs off the loop.
         return await anyio.to_thread.run_sync(context.sync_service.sync, env_id, body.mode)
+
+    @app.post(
+        "/environments/{env_id}/repos/cleanup",
+        response_model=Environment,
+        dependencies=operator_only,
+    )
+    async def cleanup_repos(env_id: str, body: RepoCleanupRequest) -> Environment:
+        # EP-01 (slice 058): delete exactly one reported dead-weight repo copy and return the
+        # updated snapshot. Blocking (disk stat + rmtree), so it runs off the event loop.
+        return await anyio.to_thread.run_sync(
+            context.repo_cleanup_service.cleanup, env_id, body
+        )
 
     @app.post(
         "/environments/{env_id}/rename", response_model=Environment, dependencies=rename_auth

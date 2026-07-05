@@ -49,7 +49,7 @@ from . import naming
 from .config import ControllerConfig
 from .environment_service import EnvironmentService
 from .errors import ProblemException
-from .gitclient import GitClient, github_repo_url
+from .gitclient import GitClient, github_repo_url, repo_slug
 from .k8s import K8sClient
 from .manifest_reader import (
     ManifestInvalid,
@@ -220,22 +220,48 @@ class SyncService:
     ) -> list[RepoSyncResult]:
         """Reconcile the on-disk repos to the freshly-re-read manifest: clone a newly-declared
         missing extra, leave every present checkout exactly as-is (never pull, never delete —
-        D045/D090). Reports only the repos it cloned; a present/untouched repo is omitted."""
+        D045/D090). Reports only the repos it cloned; a present/untouched repo is omitted.
+
+        A ``shared`` extra clones ONCE into the project pool ``<slug>/repos/<repo-slug>`` (NOT
+        work/) — deduped by the url-derived slug (D122) — reported keyed by its ``/work`` MOUNT path
+        (D7, exactly like a non-shared extra); a fresh shared clone gets gc.auto=0 + a recursive
+        chown to the env uid (it lives outside work/, so chown_env_work never reaches it, m3)."""
         work_root = self._storage.work_dir(env_id)
         primary_path = repo_checkout_dir(work_root, repo).name
-        targets = [(primary_path, github_repo_url(repo), None)]
-        targets += [(extra.path, extra.url, extra.ref) for extra in manifest.repos]
+        # primary + non-shared extras land under work/<path>; shared extras route to the pool below.
+        work_targets = [(primary_path, github_repo_url(repo), None)]
+        work_targets += [
+            (extra.path, extra.url, extra.ref)
+            for extra in manifest.repos
+            if not extra.shared
+        ]
 
         results: list[RepoSyncResult] = []
-        for path, url, ref in targets:
+        work_cloned = False
+        for path, url, ref in work_targets:
             if self._git.sync_repo(url, work_root / path, ref):
+                results.append(RepoSyncResult(path=path, outcome=RepoSyncOutcome.cloned))
+                work_cloned = True
+
+        for extra in manifest.repos:
+            if not extra.shared:
+                continue
+            slug = repo_slug(extra.url)
+            dest = self._storage.shared_repo_dir(env_id, slug)
+            if self._git.sync_repo(extra.url, dest, extra.ref):
+                self._git.disable_auto_gc(dest)
+                self._storage.chown_shared_repo(env_id, slug)
+                # Keyed by the /work mount path (D7), like a non-shared extra; a present clone is
+                # omitted (light touch).
                 results.append(
-                    RepoSyncResult(path=path, outcome=RepoSyncOutcome.cloned)
+                    RepoSyncResult(path=extra.path, outcome=RepoSyncOutcome.cloned)
                 )
-        # A sync-cloned extra is root-owned (the controller runs as root); hand the work tree
-        # to the env uid so the pod can write it, the same way `_bring_up` does. Gate on a
-        # clone having happened so a clone-less sync doesn't re-walk an already-env-owned tree.
-        if results:
+
+        # A sync-cloned work-tree extra is root-owned (the controller runs as root); hand the work
+        # tree to the env uid so the pod can write it, the same way `_bring_up` does. Gate on a WORK
+        # clone (a shared clone is chowned via chown_shared_repo above; chown_env_work only walks
+        # work/ and never reaches repos/).
+        if work_cloned:
             self._storage.chown_env_work(env_id)
         return results
 

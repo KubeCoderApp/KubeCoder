@@ -14,9 +14,12 @@ from kubecoder_controller.constants import (
     LABEL_MANAGED_BY,
     env_labels,
 )
+from kubecoder_controller.gitclient import repo_slug
+from kubecoder_controller.layout import shared_repo_rel_path
 from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import (
     RUN_USER_VOLUME,
+    SHARED_REPOS_ANNOTATION,
     SHARED_TMP_VOLUME,
     TOOL_ACTIVATION_CONFIG_KEY,
     TOOL_SIDECARS_ANNOTATION,
@@ -24,11 +27,15 @@ from kubecoder_controller.podcomposer import (
     persistent_overlay_dirs,
     short_tunnel_name,
     validate_home_overlays,
+    validate_shared_repos,
 )
 
 from .conftest import SAMBA_CONFIG_BLOCK, SAMPLE_CONFIG, SAMPLE_MANIFEST
 
 ENV_ID = "pvginkel-designassistant-abc123"
+# The env's nested on-disk storage root <slug>/envs/<hash> (D122): env-id "…-abc123" splits to
+# slug "pvginkel-designassistant" + hash "abc123", so every per-env hostPath resolves under it.
+ENV_REL = "pvginkel-designassistant/envs/abc123"
 
 # A minimal valid tool declaration (the slice-016 contract applies command=["cat"]/tty=True and
 # enforces resources.limits.memory).
@@ -313,7 +320,7 @@ def test_service_data_under_sidecars() -> None:
     vols = {v["name"]: v for v in pod["spec"]["volumes"]}
 
     # postgres (dataPath set) — hostPath volume under sidecars/ + a matching volumeMount
-    assert vols["svc-postgres"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/sidecars/postgres"
+    assert vols["svc-postgres"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/sidecars/postgres"
     pg_mounts = {m["name"]: m["mountPath"] for m in inits["postgres"]["volumeMounts"]}
     assert pg_mounts["svc-postgres"] == "/var/lib/postgresql/data"  # in-container path unchanged
 
@@ -423,7 +430,7 @@ def test_state_volume_is_hostpath_under_env_root() -> None:
     # type DirectoryOrCreate.
     pod = _compose().pod
     vols = {v["name"]: v for v in pod["spec"]["volumes"]}
-    assert vols["state"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/state"
+    assert vols["state"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/state"
     assert vols["state"]["hostPath"]["type"] == "DirectoryOrCreate"
 
 
@@ -629,7 +636,7 @@ def test_tz_projected_into_dev_container_only() -> None:
 def test_pod_volumes_hostpaths() -> None:
     pod = _compose().pod
     vols = {v["name"]: v for v in pod["spec"]["volumes"]}
-    assert vols["work"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/work"
+    assert vols["work"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/work"
     # the shared home is one folder under <zfs-host>/system, NOT per-env
     assert vols["home"]["hostPath"]["path"] == "/zpool-dev/system/home"
     # .local is a k8s ImageVolume mounting the local-home image's root (no subPath)
@@ -639,7 +646,7 @@ def test_pod_volumes_hostpaths() -> None:
     )
     # .npm-global is now a per-env persistent hostPath (D116); .vscode-cli-data stays a per-pod
     # emptyDir.
-    assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.npm-global"
+    assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.npm-global"
     assert "emptyDir" not in vols["home-npm-global"]
     assert vols["home-vscode-cli-data"]["emptyDir"] == {}
     # the worker is now a k8s ImageVolume (reference == images.worker), not a worker-app emptyDir
@@ -713,7 +720,7 @@ def test_persistent_overlays_default_system_list() -> None:
     mounts = _dev_mounts(composed)
     for dirname in _SYSTEM_OVERLAYS:
         vol = f"home-{dirname.lstrip('.')}"
-        assert vols[vol]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/{dirname}"
+        assert vols[vol]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/{dirname}"
         assert vols[vol]["hostPath"]["type"] == "DirectoryOrCreate"
         assert "emptyDir" not in vols[vol]
         assert mounts[vol] == f"/home/ubuntu/{dirname}"
@@ -728,7 +735,7 @@ def test_persistent_overlays_union_manifest() -> None:
     mounts = _dev_mounts(composed)
     for dirname in (".gradle", ".nuget"):
         vol = f"home-{dirname.lstrip('.')}"
-        assert vols[vol]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/{dirname}"
+        assert vols[vol]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/{dirname}"
         assert mounts[vol] == f"/home/ubuntu/{dirname}"
     # order is system-first then manifest declaration order
     persistent = [
@@ -787,7 +794,7 @@ def test_ephemeral_overlay_is_vscode_data_only() -> None:
     vols = _vols(composed)
     assert vols["home-vscode-cli-data"]["emptyDir"] == {}
     assert "emptyDir" not in vols["home-npm-global"]
-    assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.npm-global"
+    assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.npm-global"
     assert "emptyDir" not in vols["home-cache"] and "hostPath" in vols["home-cache"]
     assert "emptyDir" not in vols["home-npm"] and "hostPath" in vols["home-npm"]
     assert "image" in vols["home-local"]
@@ -814,7 +821,7 @@ def test_persistent_overlay_backing_path_stable() -> None:
     second = _compose()
     p1 = {v["name"]: v for v in first.pod["spec"]["volumes"]}["home-cache"]
     p2 = {v["name"]: v for v in second.pod["spec"]["volumes"]}["home-cache"]
-    assert p1["hostPath"]["path"] == p2["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.cache"
+    assert p1["hostPath"]["path"] == p2["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.cache"
 
 
 def test_vscode_cli_servers_persistent_and_writable() -> None:
@@ -825,7 +832,7 @@ def test_vscode_cli_servers_persistent_and_writable() -> None:
     vols = _vols(composed)
     mounts = _dev_mounts(composed)
     assert vols["home-vscode-cli-servers"]["hostPath"]["path"] == (
-        f"/zpool-dev/{ENV_ID}/home/.vscode-cli-servers"
+        f"/zpool-dev/{ENV_REL}/home/.vscode-cli-servers"
     )
     assert mounts["home-vscode-cli-servers"] == "/home/ubuntu/.vscode-cli-servers"
 
@@ -840,7 +847,7 @@ def test_accept_npm_global_home_overlay_dedup() -> None:
     composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".npm-global"]})
     npm_vols = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-npm-global"]
     assert len(npm_vols) == 1
-    assert npm_vols[0]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.npm-global"
+    assert npm_vols[0]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.npm-global"
     dev = composed.pod["spec"]["containers"][0]
     npm_mounts = [m for m in dev["volumeMounts"] if m["name"] == "home-npm-global"]
     assert len(npm_mounts) == 1
@@ -1495,7 +1502,7 @@ def test_toolchain_home_overlays_join_persistent_tier() -> None:
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
     vols = _vols(composed)
     mounts = _dev_mounts(composed)
-    assert vols["home-espressif"]["hostPath"]["path"] == f"/zpool-dev/{ENV_ID}/home/.espressif"
+    assert vols["home-espressif"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.espressif"
     assert mounts["home-espressif"] == "/home/ubuntu/.espressif"
     # ordering: the toolchain overlay lands AFTER the system list + any manifest overlays
     persistent = [
@@ -2289,3 +2296,93 @@ def test_no_samba_when_absent() -> None:
     assert "samba" not in port_names
     vol_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
     assert "samba-config" not in vol_names
+
+
+# --- slice 058: shared-repo overmount + annotation + admission guard (TS-05, D122) -------
+
+_SHARED = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
+
+
+def test_shared_repo_hostpath_and_overmount() -> None:
+    # TS-05-01/02 (CT-05/CT-02, m4): a shared extra composes a 'sharedrepo-<slug>' hostPath volume
+    # at <slug>/repos/<repo-slug> (a sibling of envs/, NOT under this env's folder) and a
+    # dev-container overmount at /work/<path>; the composed hostPath equals the node form of
+    # storage's shared_repo_dir for the same url (single-source slug, m4).
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "repos": [_SHARED]})
+    vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
+    slug = repo_slug(_SHARED["url"])  # netide-thing
+    assert slug == "netide-thing"
+    host_path = vols[f"sharedrepo-{slug}"]["hostPath"]["path"]
+    assert host_path == f"/zpool-dev/pvginkel-designassistant/repos/{slug}"
+    # producer/consumer join: the composed hostPath is the node form of storage's shared_repo_dir.
+    assert host_path == f"/zpool-dev/{shared_repo_rel_path(ENV_ID, slug)}"
+    # the dev container overmounts it at /work/<path>
+    assert _dev_mounts(composed)[f"sharedrepo-{slug}"] == "/work/libs/thing"
+
+
+def test_shared_repo_annotation_sorted() -> None:
+    # TS-05-03: the pod carries SHARED_REPOS_ANNOTATION = sorted '<path>=<repo-slug>' pairs.
+    second = {"url": "https://github.com/pvginkel/Alpha.git", "path": "a", "shared": True}
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "repos": [_SHARED, second]}).pod
+    assert pod["metadata"]["annotations"][SHARED_REPOS_ANNOTATION] == (
+        "a=pvginkel-alpha,libs/thing=netide-thing"  # sorted by the "<path>=<slug>" string
+    )
+
+
+def test_no_shared_repos_no_volume_mount_or_annotation() -> None:
+    # TS-05-05 (RE-01): an ordinary (non-shared) extra composes no sharedrepo-* volume/mount and no
+    # annotation; it still lands under work/ via the normal path (no overmount).
+    ordinary = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing"}
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "repos": [ordinary]})
+    assert not any(v["name"].startswith("sharedrepo-") for v in composed.pod["spec"]["volumes"])
+    assert not any(n.startswith("sharedrepo-") for n in _dev_mounts(composed))
+    assert SHARED_REPOS_ANNOTATION not in (composed.pod["metadata"].get("annotations") or {})
+
+
+def test_validate_shared_repos_rejects_unparseable_url() -> None:
+    # TS-05-04 (CT-03): a non-github/SSH shared url is rejected at admission (ManifestInvalid).
+    manifest = Manifest.model_validate(
+        {
+            **SAMPLE_MANIFEST,
+            "repos": [{"url": "git@github.com:o/r.git", "path": "x", "shared": True}],
+        }
+    )
+    with pytest.raises(ManifestInvalid):
+        validate_shared_repos(manifest, ControllerConfig.model_validate(SAMPLE_CONFIG))
+
+
+def test_validate_shared_repos_rejects_duplicate_slug_and_path() -> None:
+    # TS-05-04 (CT-03): two shared repos deriving the same slug, OR claiming the same path, are
+    # rejected.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    dup_slug = Manifest.model_validate(
+        {
+            **SAMPLE_MANIFEST,
+            "repos": [
+                {"url": "https://github.com/netide/Thing.git", "path": "one", "shared": True},
+                {"url": "https://github.com/netide/Thing", "path": "two", "shared": True},
+            ],
+        }
+    )
+    with pytest.raises(ManifestInvalid, match="clone folder"):
+        validate_shared_repos(dup_slug, config)
+    dup_path = Manifest.model_validate(
+        {
+            **SAMPLE_MANIFEST,
+            "repos": [
+                {"url": "https://github.com/netide/Thing.git", "path": "same", "shared": True},
+                {"url": "https://github.com/pvginkel/Alpha.git", "path": "same", "shared": True},
+            ],
+        }
+    )
+    with pytest.raises(ManifestInvalid, match="mount path"):
+        validate_shared_repos(dup_path, config)
+
+
+def test_shared_repo_and_tool_annotations_coexist() -> None:
+    # TS-05-06 (M2): a manifest with BOTH a tool sidecar AND a shared repo carries BOTH annotation
+    # keys in one merged dict — neither clobbers the other (each independently omitted when empty).
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL], "repos": [_SHARED]}).pod
+    ann = pod["metadata"]["annotations"]
+    assert ann[TOOL_SIDECARS_ANNOTATION] == "esp-idf"
+    assert ann[SHARED_REPOS_ANNOTATION] == "libs/thing=netide-thing"

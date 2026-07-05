@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_controller.gitclient import GitClient, github_repo_url
+from kubecoder_controller.gitclient import (
+    GitClient,
+    github_repo_url,
+    parse_github_repo,
+    repo_slug,
+)
 
 
 class Recorder:
@@ -35,6 +40,74 @@ def test_github_repo_url() -> None:
     assert github_repo_url("pvginkel/DesignAssistant") == (
         "https://github.com/pvginkel/DesignAssistant.git"
     )
+
+
+# --- shared-repo URL→owner/Name parser + slug (slice 058, Q3/CT-02/CT-03) ---------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/Owner/Repo",
+        "https://github.com/Owner/Repo.git",
+        "https://github.com/Owner/Repo/",
+    ],
+)
+def test_parse_github_repo_accepts_https_forms(url: str) -> None:
+    # TS-02-01: bare / .git / trailing-slash all parse to owner/Name.
+    assert parse_github_repo(url) == "Owner/Repo"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "git@github.com:Owner/Repo.git",  # SSH
+        "https://gitlab.com/Owner/Repo",  # non-github host
+        "https://github.com/Owner",  # missing Name
+        "https://github.com/Owner/Repo/extra",  # too many segments
+        "http://github.com/Owner/Repo",  # non-https scheme
+        "not a url",
+    ],
+)
+def test_parse_github_repo_rejects_non_github_https(url: str) -> None:
+    # TS-02-02: a non-github/SSH/malformed url raises (surfaced as ManifestInvalid upstream).
+    with pytest.raises(ValueError):  # noqa: PT011 — message shape is not load-bearing here
+        parse_github_repo(url)
+
+
+def test_repo_slug_dedups_by_url_independent_of_mount_path() -> None:
+    # TS-02-03 (CT-02): one url → one slug, regardless of any env's chosen mount path.
+    assert repo_slug("https://github.com/pvginkel/DesignAssistant.git") == (
+        "pvginkel-designassistant"
+    )
+    # .git / trailing-slash forms of the SAME url derive the SAME slug (the dedup key).
+    assert repo_slug("https://github.com/pvginkel/DesignAssistant") == repo_slug(
+        "https://github.com/pvginkel/DesignAssistant/"
+    )
+
+
+# --- shared-repo gc helpers (slice 058, Task 7 / REQ-GC-OWN) ----------------------------
+
+
+def test_disable_auto_gc_sets_local_gc_auto_zero(tmp_path: Path) -> None:
+    # TS-02-04: argv 'git -C <dest> config gc.auto 0' (probe-verified to set local gc.auto=0).
+    rec = Recorder()
+    dest = tmp_path / "clone"
+    GitClient("tok", run=rec).disable_auto_gc(dest)
+    assert rec.cmds == [["git", "-C", str(dest), "config", "gc.auto", "0"]]
+
+
+def test_gc_scopes_safe_directory_to_the_exact_clone_path(tmp_path: Path) -> None:
+    # TS-02-05: argv 'git -c safe.directory=<abs dest> -C <dest> gc' — the dubious-ownership
+    # mitigation is scoped to the EXACT path, NOT '*' (probe-verified).
+    rec = Recorder()
+    dest = tmp_path / "clone"
+    GitClient("tok", run=rec).gc(dest)
+    assert rec.cmds == [
+        ["git", "-c", f"safe.directory={dest}", "-C", str(dest), "gc"]
+    ]
+    # never the wildcard scope
+    assert "safe.directory=*" not in rec.cmds[0]
 
 
 def test_clone_injects_token_then_resets_remote(tmp_path: Path) -> None:

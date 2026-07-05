@@ -1028,3 +1028,89 @@ def test_rename_running_push_failure_still_200(
     assert resp.status_code == 200
     assert resp.json()["name"] == "live"
     assert worker.calls == [("10.0.0.5", "control-tok", "live")]  # the push WAS attempted
+
+
+# --- EP-01 repo cleanup route (slice 058, TS-09, D122) ----------------------------------
+
+_EP01_SHARED = {
+    "url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True,
+}
+
+
+def _ep01_client(config, settings, metadata_store) -> TestClient:
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    return TestClient(create_app(context))
+
+
+def test_ep01_deletes_shadowed_copy_and_returns_updated_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-09-01: POST cleanup {shadowed, path} → 200 with the updated Environment (copy gone).
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_EP01_SHARED]})
+    copy = metadata_store.env_dir("proj-a1b2c3") / "work" / "libs" / "thing"
+    (copy / ".git").mkdir(parents=True)
+    client = _ep01_client(config, settings, metadata_store)
+
+    resp = client.post(
+        "/environments/proj-a1b2c3/repos/cleanup",
+        headers=AUTH,
+        json={"kind": "shadowed", "location": "libs/thing"},
+    )
+
+    assert resp.status_code == 200
+    assert resp.json()["deadWeightCopies"] == []
+    assert not copy.exists()
+
+
+def test_ep01_requires_operator_token(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    client = _ep01_client(config, settings, metadata_store)
+    resp = client.post(
+        "/environments/proj-a1b2c3/repos/cleanup",
+        json={"kind": "shadowed", "location": "x"},
+    )
+    assert resp.status_code == 401  # operator_only route
+
+
+def test_ep01_unknown_env_is_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-09-05: unknown env → 404.
+    client = _ep01_client(config, settings, metadata_store)
+    resp = client.post(
+        "/environments/ghost-abc123/repos/cleanup",
+        headers=AUTH,
+        json={"kind": "shadowed", "location": "x"},
+    )
+    assert resp.status_code == 404
+
+
+def test_ep01_bad_kind_is_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-09-05: a structurally malformed body (bad kind) → 422 (pydantic → problem+json).
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    client = _ep01_client(config, settings, metadata_store)
+    resp = client.post(
+        "/environments/proj-a1b2c3/repos/cleanup",
+        headers=AUTH,
+        json={"kind": "bogus", "location": "x"},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["type"] == "validation-error"
+
+
+def test_ep01_stale_target_is_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-09-04: a well-formed target that is not a currently-reported copy → 409.
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    client = _ep01_client(config, settings, metadata_store)
+    resp = client.post(
+        "/environments/proj-a1b2c3/repos/cleanup",
+        headers=AUTH,
+        json={"kind": "orphaned", "location": "ghost-slug"},
+    )
+    assert resp.status_code == 409

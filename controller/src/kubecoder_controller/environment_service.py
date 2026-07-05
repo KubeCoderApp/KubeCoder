@@ -54,7 +54,7 @@ from .capacity import CapacityService
 from .config import ControllerConfig, Settings
 from .env_gate import EnvGate, JobKind, SafePoint
 from .errors import ProblemException
-from .gitclient import GitClient, github_repo_url
+from .gitclient import GitClient, github_repo_url, repo_slug
 from .k8s import K8sClient
 from .manifest_reader import (
     ManifestInvalid,
@@ -64,7 +64,12 @@ from .manifest_reader import (
     repo_dir_name,
 )
 from .metadata import EnvOp, MetadataStore, new_metadata
-from .podcomposer import PodComposer, persistent_overlay_dirs, validate_home_overlays
+from .podcomposer import (
+    PodComposer,
+    persistent_overlay_dirs,
+    validate_home_overlays,
+    validate_shared_repos,
+)
 from .storage import StorageManager
 from .store import EnvironmentStore
 
@@ -294,10 +299,12 @@ class EnvironmentService:
                 if manifest.cwd is None:
                     manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
 
-                # Validate home_overlays (and resolve toolchain selectors) BEFORE provisioning so a
-                # rejected entry — or an unknown toolchain ``use`` — raises ManifestInvalid (→
-                # environment.error) without ever mkdir'ing a stray home/<bad> dir (D096/D115).
+                # Validate home_overlays + shared repos (and resolve toolchain selectors) BEFORE
+                # provisioning so a rejected entry — an unknown toolchain ``use``, or an
+                # unparseable/unsafe shared-repo url — raises ManifestInvalid (→ environment.error)
+                # without ever mkdir'ing a stray dir or cloning anything (D096/D115/D122).
                 validate_home_overlays(manifest, self._config)
+                validate_shared_repos(manifest, self._config)
                 self._storage.ensure_env(
                     env_id,
                     persistent_overlay_dirs(manifest, self._config),
@@ -305,7 +312,22 @@ class EnvironmentService:
                 )
 
                 for extra in manifest.repos:
-                    self._git.clone_if_absent(extra.url, work_root / extra.path, ref=extra.ref)
+                    if extra.shared:
+                        # A shared repo clones ONCE into the project pool at
+                        # <slug>/repos/<repo-slug> (NOT this env's work/), deduped by the
+                        # url-derived slug (D122). Clone-if-absent is preserved, so a second env of
+                        # the project (or a re-bring-up) is a no-op. A fresh clone gets gc.auto=0
+                        # (in-pod auto-gc off) + a recursive chown to the env uid (it lives outside
+                        # work/, so chown_env_work never reaches it).
+                        slug = repo_slug(extra.url)
+                        dest = self._storage.shared_repo_dir(env_id, slug)
+                        if self._git.clone_if_absent(extra.url, dest, ref=extra.ref):
+                            self._git.disable_auto_gc(dest)
+                            self._storage.chown_shared_repo(env_id, slug)
+                    else:
+                        self._git.clone_if_absent(
+                            extra.url, work_root / extra.path, ref=extra.ref
+                        )
 
                 # The controller (root) created /work + cloned as root; the env pod runs as the
                 # home uid and must write under /work, so hand the work tree to it (D056/D061).

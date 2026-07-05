@@ -5,14 +5,15 @@ candidate and the running pod (+Service) to one small, fixed *restart fingerprin
 comparing member-by-member. The deltas are the set of differing field classes.
 
 One extractor (:func:`fingerprint`) runs identically over each side's ``(pod, service)`` pair,
-yielding exactly seven members (the only fields a manifest edit can change that require a pod
-restart) — the original six plus a ``tools`` member for manifest tool sidecars (slice 023, D6).
-Everything else — repo content, ``cwd``, ``ref``, ``setup``, ``preamble``, the extra-repo list,
-``packages`` — is **not** read, so a non-composition edit yields an empty delta by construction
-(CT-05).
+yielding exactly eight members (the only fields a manifest edit can change that require a pod
+restart) — the original six, a ``tools`` member for manifest tool sidecars (slice 023, D6), and a
+``shared_repos`` member for the shared-repo mount set (slice 058, D122). Everything else — repo
+content, ``cwd``, ``ref``, ``setup``, ``preamble``, the *ordinary* extra-repo list, ``packages`` —
+is **not** read, so a non-composition edit (incl. an ordinary extra add/remove) yields an empty
+delta by construction (CT-05/RE-01).
 
-**Noise discipline (D1):** only the seven explicit scalar/sorted members are compared — never a
-deep pod-dict diff. k8s-applied defaults outside the seven fields are ignored by construction;
+**Noise discipline (D1):** only the eight explicit scalar/sorted members are compared — never a
+deep pod-dict diff. k8s-applied defaults outside the eight fields are ignored by construction;
 within a field, scalars are compared (port *number*, parsed memory bytes, normalized cpu
 millicores) and every list is sorted.
 
@@ -21,6 +22,13 @@ sidecars are both non-fixed init containers, so the composer stamps a controller
 annotation (``kubecoder.local/tool-sidecars``) listing the tool names. The fingerprint reads
 that set from both sides (order-independently) so tools land in the ``tools`` member and never
 in ``services``.
+
+**Shared-repo mount set (slice 058, D122):** a shared repo changes the pod's mount set (it adds a
+hostPath overmount at ``/work/<path>``), so an add/remove/toggle must restart. The composer stamps
+the sorted ``"<path>=<repo-slug>"`` pairs on a second controller-internal pod annotation
+(``kubecoder.local/shared-repos``), read here from both sides (order-independently) as the
+``shared_repos`` member. An ordinary (non-shared) extra never touches the annotation → no delta
+(RE-01); empty==empty for a pre-slice pod (no spurious first-sync restart).
 
 **Value-based resources (D2):** every resource quantity is normalized before compare — memory
 via :func:`~kubecoder_controller.quantity.parse_quantity` (bytes), cpu via
@@ -40,7 +48,12 @@ from typing import Any
 from kubecoder_contracts import RestartDeltaField
 
 from .live import _get
-from .podcomposer import CONTROL_PORT, TOOL_SIDECARS_ANNOTATION, ComposedEnv
+from .podcomposer import (
+    CONTROL_PORT,
+    SHARED_REPOS_ANNOTATION,
+    TOOL_SIDECARS_ANNOTATION,
+    ComposedEnv,
+)
 
 CONTROL_PORT_NAME = "control"
 CONTROL_TOKEN_ENV_VAR = "KUBECODER_CONTROL_TOKEN"
@@ -72,8 +85,9 @@ _ToolContent = tuple[
 
 @dataclass(frozen=True)
 class RestartFingerprint:
-    """The seven restart-needed members of a pod (+Service), value-normalized + sorted: the
-    original six plus ``tools`` for manifest tool sidecars (slice 023, D6)."""
+    """The eight restart-needed members of a pod (+Service), value-normalized + sorted: the
+    original six, ``tools`` for manifest tool sidecars (slice 023, D6), and ``shared_repos`` for
+    the shared-repo mount set (slice 058, D122)."""
 
     profile: tuple[str | None, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]]
     memory: int | None
@@ -82,6 +96,7 @@ class RestartFingerprint:
     secrets: tuple[tuple[str, str], ...]
     github: str | None
     tools: tuple[tuple[str, _ToolContent], ...]
+    shared_repos: frozenset[str]
 
 
 def _as_dict(obj: Any) -> Any:
@@ -225,6 +240,18 @@ def _tool_names(pod: Any) -> frozenset[str]:
     return frozenset(name for name in raw.split(",") if name)
 
 
+def _shared_repos(pod: Any) -> frozenset[str]:
+    """The set of shared-repo mount pairs (``"<path>=<repo-slug>"``) this pod carries via the
+    ``kubecoder.local/shared-repos`` annotation (slice 058, D122). Read order-independently from
+    both shapes (model object ``annotations`` / dict); empty for a pod with no shared repos (or one
+    composed before the annotation existed — empty==empty, so no spurious first-sync restart)."""
+    annotations = _get(pod, "metadata", "annotations") or {}
+    raw = annotations.get(SHARED_REPOS_ANNOTATION) if isinstance(annotations, dict) else None
+    if not raw:
+        return frozenset()
+    return frozenset(pair for pair in raw.split(",") if pair)
+
+
 def _init_containers(pod: Any) -> list[Any]:
     return _get(pod, "spec", "initContainers") or _get(pod, "spec", "init_containers") or []
 
@@ -344,6 +371,7 @@ def fingerprint(
         secrets=_secrets(container, catalog_secret_name),
         github=_github(container, catalog_secret_name),
         tools=_tools(pod, tool_names),
+        shared_repos=_shared_repos(pod),
     )
 
 
@@ -375,4 +403,6 @@ def compute_restart_deltas(
         deltas.append(RestartDeltaField.memory)
     if running.tools != candidate.tools:
         deltas.append(RestartDeltaField.tools)
+    if running.shared_repos != candidate.shared_repos:
+        deltas.append(RestartDeltaField.shared_repos)
     return sorted(deltas)

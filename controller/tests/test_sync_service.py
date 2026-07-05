@@ -656,3 +656,72 @@ def test_safe_sync_blocked_by_real_delta_applies_no_front_service_change(
     assert git.syncs == []  # nothing pulled
     assert front not in core.services_named  # no front Service created
     assert ("pod", ENV_ID) not in core.deleted
+
+
+# --- slice 058: shared-repo sync routing + restart delta (TS-07-05, CT-09/CT-01, D122) --
+
+_SHARED = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
+
+
+def test_safe_sync_add_shared_repo_is_409_restart_required(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-05 (CT-09): on-disk ADDS a shared repo the running pod lacks → safe-sync 409
+    # restart-required carrying shared-repos; nothing cloned, no pod delete.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["repos"] = [_SHARED]
+    git = RecordingGit()
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST, git=git
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+    assert RestartDeltaField.shared_repos in exc.value.problem.restartNeeded
+    assert git.syncs == []  # detect-before-pull: nothing cloned
+    assert ("pod", ENV_ID) not in core.deleted
+
+
+def test_full_sync_shared_repo_recreates(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-05 (CT-09): full-sync with a shared-repo delta initiates a stop→start recreate.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["repos"] = [_SHARED]
+    git = RecordingGit()
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST, git=git
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    assert result.mode == SyncMode.full_sync
+    assert result.restart_performed is True
+    assert RestartDeltaField.shared_repos in result.restart_needed
+    assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
+
+
+def test_sync_clones_absent_shared_repo_into_pool(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-07-01 (sync side): a shared repo present in both running + on-disk (no delta) but whose
+    # clone is absent → cloned into <slug>/repos/<repo-slug> with disable_auto_gc, reported keyed by
+    # its /work MOUNT path (D7).
+    both = copy.deepcopy(SAMPLE_MANIFEST)
+    both["repos"] = [_SHARED]
+    git = RecordingGit(absent={"netide-thing"})  # the shared clone dir is missing → cloned
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=both, running_manifest=both, git=git
+    )
+    shared_dest = str(context.sync_service._storage.shared_repo_dir(ENV_ID, "netide-thing"))
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.restart_needed == []  # same shared set on both sides → no restart
+    assert shared_dest in [d for _u, d, _r in git.syncs]  # cloned into the pool
+    assert git.gc_disabled == [shared_dest]  # gc.auto=0 on the fresh shared clone
+    # reported keyed by the /work mount path, not the repo-slug
+    assert [r.path for r in result.repos if r.outcome == RepoSyncOutcome.cloned] == ["libs/thing"]

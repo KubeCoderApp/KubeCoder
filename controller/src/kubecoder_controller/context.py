@@ -13,6 +13,7 @@ import httpx
 
 from .capacity import CapacityService
 from .config import ControllerConfig, Settings
+from .dead_weight import DeadWeightDetector
 from .environment_service import EnvironmentService
 from .events import EventEmitter, EventReconciler
 from .gitclient import GitClient
@@ -23,8 +24,10 @@ from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .podcomposer import PodComposer
 from .recovery import RecoveryLoop, RecoveryService
 from .rename_service import RenameService
+from .repo_cleanup_service import RepoCleanupService
 from .repos import GithubRepoFetcher, RepoService
 from .sessions import SessionService
+from .shared_repo_gc import SharedRepoGCLoop, SharedRepoGCService
 from .storage import StorageManager
 from .store import EnvironmentStore
 from .sync_service import SyncService
@@ -51,6 +54,9 @@ class ControllerContext:
     watch: WatchLoop
     recovery: RecoveryService
     recovery_loop: RecoveryLoop
+    repo_cleanup_service: RepoCleanupService
+    shared_repo_gc: SharedRepoGCService
+    shared_repo_gc_loop: SharedRepoGCLoop
     env_service: EnvironmentService | None = None
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
@@ -89,7 +95,13 @@ def build_context(
     # instance shared by both so the projection reads exactly what the SSE path writes (D044).
     worker_status_cache = WorkerStatusCache()
     metadata_store = MetadataStore(Path(config.storage.zfs_mount_path))
-    store = EnvironmentStore(config, settings, metadata_store, cache, worker_status_cache)
+    storage = StorageManager(config)
+    # 058 — the dead-weight detector (shared-repo model): injected into the store so every
+    # projection carries dead_weight_copies, and reused by the cleanup service (fail-safe union).
+    detector = DeadWeightDetector(metadata_store, storage)
+    store = EnvironmentStore(
+        config, settings, metadata_store, cache, worker_status_cache, detector
+    )
 
     http_client = httpx.AsyncClient(
         base_url=config.github.api_base_url, timeout=GITHUB_TIMEOUT_SECONDS
@@ -107,7 +119,6 @@ def build_context(
     executor: Executor = ThreadPoolExecutor(
         max_workers=BRINGUP_WORKERS, thread_name_prefix="env-bringup"
     )
-    storage = StorageManager(config)
     composer = PodComposer(config, settings.namespace, settings.catalog_secret_name)
     git = GitClient(settings.github_token)
     env_service = EnvironmentService(
@@ -175,6 +186,17 @@ def build_context(
     )
     recovery_loop = RecoveryLoop(recovery)
 
+    # 058 — the operator-driven dead-weight cleanup action (EP-01) + the weekly shared-repo GC
+    # (due-based, wired as a startup kick + periodic daemon in the app lifespan, like recovery).
+    repo_cleanup_service = RepoCleanupService(
+        metadata_store=metadata_store,
+        store=store,
+        storage=storage,
+        detector=detector,
+    )
+    shared_repo_gc = SharedRepoGCService(storage, git)
+    shared_repo_gc_loop = SharedRepoGCLoop(shared_repo_gc)
+
     return ControllerContext(
         settings=settings,
         config=config,
@@ -188,6 +210,9 @@ def build_context(
         watch=watch,
         recovery=recovery,
         recovery_loop=recovery_loop,
+        repo_cleanup_service=repo_cleanup_service,
+        shared_repo_gc=shared_repo_gc,
+        shared_repo_gc_loop=shared_repo_gc_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,

@@ -25,13 +25,13 @@ from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.podcomposer import PodComposer
 from kubecoder_controller.storage import StorageManager
-from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
     SAMPLE_CONFIG,
     FakeCoreV1,
     FakeRbacV1,
     InlineExecutor,
+    make_store,
     storage_aligned_config,
 )
 
@@ -77,20 +77,31 @@ class WritingGit:
         *,
         fail: bool = False,
         checkout_manifest: Any = None,
+        materialize: bool = False,
     ) -> None:
         self.clones: list[tuple[str, str, str | None]] = []
         self.checkouts: list[tuple[str, str]] = []
+        # The dests passed to disable_auto_gc / gc (slice 058 shared-repo lifecycle).
+        self.gc_disabled: list[str] = []
+        self.gcs: list[str] = []
         self._manifest = primary_manifest
         self._checkout_manifest = checkout_manifest
         self._fail = fail
         self._first = True
+        # When True, model true clone-if-absent presence: create dest/.git on a clone and return
+        # False (no-op, not recorded) when it already exists — used by the shared-repo dedup test.
+        self._materialize = materialize
 
     def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
+        if self._materialize and (Path(str(dest)) / ".git").is_dir():
+            return False  # present checkout — clone-if-absent no-op (D045)
         self.clones.append((url, str(dest), ref))
         if self._fail:
             raise GitError("clone exploded")
         if self._first and self._manifest is not None:
             _write_manifest(dest, self._manifest)
+        if self._materialize:
+            (Path(str(dest)) / ".git").mkdir(parents=True, exist_ok=True)
         self._first = False
         return True
 
@@ -98,6 +109,12 @@ class WritingGit:
         self.checkouts.append((str(dest), ref))
         if self._checkout_manifest is not None:
             _write_manifest(dest, self._checkout_manifest)
+
+    def disable_auto_gc(self, dest: Any) -> None:
+        self.gc_disabled.append(str(dest))
+
+    def gc(self, dest: Any) -> None:
+        self.gcs.append(str(dest))
 
 
 class Harness:
@@ -122,7 +139,7 @@ class Harness:
         self.cache = LiveCache()
         self.worker_status_cache = WorkerStatusCache()
         self.meta = MetadataStore(tmp_path)
-        self.store = EnvironmentStore(
+        self.store = make_store(
             config, settings, self.meta, self.cache, self.worker_status_cache
         )
         self.emitter = FakeEmitter()
@@ -1484,3 +1501,69 @@ def test_teardown_pod_wont_terminate_records_error_keeps_folder(tmp_path: Path) 
     assert refreshed.last_error.type == "internal"
     assert env_dir.exists()  # folder kept → resumable
     assert h.meta.read(env_id) is not None
+
+
+# --- slice 058: shared-repo clone routing (TS-07, CT-01/CT-02/CT-04/CT-06, D122) --------
+
+_SHARED_EXTRA = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
+_ORDINARY_EXTRA = {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib"}
+
+
+def test_bring_up_routes_shared_to_repos_and_ordinary_to_work(tmp_path: Path) -> None:
+    # TS-07-01 (CT-01/CT-06/RE-01): a shared extra clones into <slug>/repos/<repo-slug> (NOT work/)
+    # with disable_auto_gc; an ordinary extra still clones into work/<path>.
+    manifest = {"cwd": "DesignAssistant", "repos": [_SHARED_EXTRA, _ORDINARY_EXTRA]}
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    storage = StorageManager(h.config)
+    shared_dest = str(storage.shared_repo_dir(env_id, "netide-thing"))
+    ordinary_dest = str(storage.work_dir(env_id) / "Lib")
+
+    cloned_dests = [dest for _url, dest, _ref in git.clones]
+    assert shared_dest in cloned_dests  # shared → repos/
+    assert ordinary_dest in cloned_dests  # ordinary → work/
+    # the shared clone is NOT under this env's work/
+    assert str(storage.work_dir(env_id)) not in shared_dest
+    # gc.auto=0 was set on the fresh shared clone (CT-14), never on the ordinary work clone
+    assert git.gc_disabled == [shared_dest]
+    # no error recorded
+    assert h.store.get(env_id).status != EnvStatus.error
+
+
+def test_shared_repo_deduped_per_project_second_clone_is_noop(tmp_path: Path) -> None:
+    # TS-07-02 (CT-02/CT-04): two envs of ONE project both marking one URL shared resolve to ONE
+    # shared folder; the second bring-up's clone-if-absent is a no-op.
+    manifest = {"cwd": "DesignAssistant", "repos": [_SHARED_EXTRA]}
+    git = WritingGit(manifest, materialize=True)
+    h = _harness(tmp_path, git=git)
+
+    env_a = h.service.create(REPO)
+    env_b = h.service.create(REPO)  # same repo → same slug, different hash
+    storage = StorageManager(h.config)
+    shared_a = storage.shared_repo_dir(env_a.env_id, "netide-thing")
+    shared_b = storage.shared_repo_dir(env_b.env_id, "netide-thing")
+
+    assert shared_a == shared_b  # one folder for the whole project
+    # exactly ONE clone recorded to that shared folder (the second was a clone-if-absent no-op)
+    shared_clones = [d for _u, d, _r in git.clones if d == str(shared_a)]
+    assert shared_clones == [str(shared_a)]
+
+
+def test_unsafe_shared_url_records_error_before_provision(tmp_path: Path) -> None:
+    # TS-07-04 (CT-03): an unparseable shared url fails validate_shared_repos BEFORE any clone/pod
+    # → recorded environment.error (validation_error), no pod.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "repos": [{"url": "git@github.com:o/r.git", "path": "x", "shared": True}],
+    }
+    git = WritingGit(manifest)
+    h = _harness(tmp_path, git=git)
+
+    env = h.service.create(REPO)
+    refreshed = h.store.get(env.env_id)
+    assert refreshed.status == EnvStatus.error
+    assert refreshed.last_error.type == ProblemType.validation_error
+    assert env.env_id not in h.core.pods_named  # no pod applied
