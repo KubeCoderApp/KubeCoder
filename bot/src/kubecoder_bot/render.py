@@ -28,6 +28,7 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStepStatus,
     SyncResult,
+    TunnelState,
     TunnelStatus,
 )
 
@@ -424,7 +425,7 @@ def _tunnel_control(env: Environment) -> InlineKeyboardButton:
     "Start tunnel" callback button carrying :data:`CB_TUNNEL`. Gated on tunnel state only —
     unconditional on a running env, never gated on ``code_tunnel.enabled``."""
     tunnel = env.capabilities.code_tunnel
-    if tunnel.state == "active" and tunnel.url:
+    if tunnel.state == TunnelState.active and tunnel.url:
         return url_button("Open tunnel", tunnel.url)
     return button("Start tunnel", cb(CB_TUNNEL, env.env_id))
 

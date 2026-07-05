@@ -21,5 +21,14 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/kubecoder_bot"]
 
+[dependency-groups]
+# CN-08: the bot's cross-app drift test drives the real controller ASGI app in-process via
+# `kubecoder_controller.testing.build_controller_app`, so the controller is a test/dev-only
+# dependency (never a runtime one — the bot only ever talks to the controller over HTTP).
+dev = [
+    "kubecoder-controller",
+]
+
 [tool.uv.sources]
 kubecoder-contracts = { workspace = true }
+kubecoder-controller = { workspace = true }

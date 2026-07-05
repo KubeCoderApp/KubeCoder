@@ -1,0 +1,269 @@
+"""CN-08 — surface-① cross-app drift test, hosted in the bot.
+
+Drives the bot's **real** :class:`~kubecoder_bot.controller_client.ControllerClient` against the
+**real** controller FastAPI app in-process (both members of one uv workspace), over an httpx
+``ASGITransport``. Every ``ControllerClient`` method is exercised so its surface-① route + HTTP
+method + status is asserted against the actual handler — a one-sided route/method/status rename on
+either side fails here, which ``test_controller_client.py`` (which mocks the transport) structurally
+cannot catch. That client-side request-shaping + error-translation coverage stays in full; this test
+is purely additive.
+
+The controller ships :func:`kubecoder_controller.testing.build_controller_app` in ``src`` for
+exactly this: Mode B (``root=tmp_path``) synthesizes store + config + settings with api_token
+``test-token``. The six worker-proxied methods (tunnel + sessions) reach the worker over surface
+③, which is absent in-process, so their controller service methods are stubbed at ``built.context``
+— the same targeted seam the controller's own api tests use (never a new fake class).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+
+from kubecoder_bot.controller_client import ControllerClient, ControllerError
+from kubecoder_contracts import (
+    EnvStatus,
+    RepoItem,
+    SessionCwdsResponse,
+    SessionListResponse,
+    SessionOpResult,
+    SessionState,
+    SessionView,
+    SyncMode,
+    TunnelState,
+    TunnelStatus,
+)
+from kubecoder_controller.metadata import EnvOp
+from kubecoder_controller.testing import SAMPLE_MANIFEST, build_controller_app, write_env
+
+BASE = "http://testserver"
+TOKEN = "test-token"
+ENV_ID = "pvginkel-da-abc"
+REPO = "pvginkel/DesignAssistant"
+
+
+def _drive(built, body):
+    """Run ``body(client)`` with the bot's real ControllerClient wrapping the real controller app
+    in-process (httpx ASGITransport). Mirrors the async driving style of test_controller_client."""
+
+    async def _main():
+        transport = httpx.ASGITransport(app=built.app)
+        async with httpx.AsyncClient(transport=transport, base_url=BASE) as http:
+            client = ControllerClient(http, BASE, TOKEN)
+            return await body(client)
+
+    return asyncio.run(_main())
+
+
+# --- environments -----------------------------------------------------------------------
+
+
+def test_list_environments_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    envs = _drive(built, lambda c: c.list_environments())
+    assert [e.repo for e in envs] == [REPO]
+    # the status filter is a real query param the handler honours (a stopped filter excludes it)
+    stopped = _drive(built, lambda c: c.list_environments(status=EnvStatus.stopped))
+    assert stopped == []
+
+
+def test_get_environment_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    env = _drive(built, lambda c: c.get_environment(ENV_ID))
+    assert env.env_id == ENV_ID and env.repo == REPO
+
+
+def test_create_environment_round_trip(tmp_path: Path) -> None:
+    # POST /environments → 202; the whitelisted namespace pvginkel is admitted and the async
+    # bring-up runs inline against the in-memory k8s fake.
+    built = build_controller_app(root=tmp_path)
+    env = _drive(built, lambda c: c.create_environment("pvginkel/NewThing"))
+    assert env.repo == "pvginkel/NewThing"
+    assert env.status == EnvStatus.provisioning
+
+
+def test_stop_environment_round_trip(tmp_path: Path) -> None:
+    # An already-stopped env (op=stop, no pod) → 200 stopped — a clean 2xx with an Environment body.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    env = _drive(built, lambda c: c.stop_environment(ENV_ID))
+    assert env.status == EnvStatus.stopped
+
+
+def test_kill_environment_round_trip(tmp_path: Path) -> None:
+    # A pod-less env → idempotent 200 no-op (stopped) — a clean 2xx round-trip through the route.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    env = _drive(built, lambda c: c.kill_environment(ENV_ID))
+    assert env.status == EnvStatus.stopped
+
+
+def test_start_environment_round_trip(tmp_path: Path) -> None:
+    # A stopped env → 202 starting, the pod recreated inline.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    env = _drive(built, lambda c: c.start_environment(ENV_ID))
+    assert env.status == EnvStatus.starting
+
+
+def test_reset_environment_round_trip(tmp_path: Path) -> None:
+    # A stopped env → 202 starting (bring-up against a wiped work/).
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    env = _drive(built, lambda c: c.reset_environment(ENV_ID))
+    assert env.status == EnvStatus.starting
+
+
+def test_rename_environment_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    env = _drive(built, lambda c: c.rename_environment(ENV_ID, "My Env"))
+    assert env.name == "My Env"
+
+
+def test_delete_environment_round_trip(tmp_path: Path) -> None:
+    # A present env → 202 deleting (teardown runs inline); the client returns the Environment body.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    env = _drive(built, lambda c: c.delete_environment(ENV_ID))
+    assert env is not None and env.status == EnvStatus.deleting
+
+
+def test_sync_environment_refusal_status_round_trip(tmp_path: Path) -> None:
+    # sync's clean 2xx requires a composed running pod (worker-independent but heavy); the
+    # documented refusal is achievable and just as decisive for drift: a known env with no pod →
+    # 409 conflict. A route/method rename would surface as 404/405 (or a synthesized `internal`
+    # from the fallback), never this 409.
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    try:
+        _drive(built, lambda c: c.sync_environment(ENV_ID, SyncMode.safe_sync))
+        raise AssertionError("expected ControllerError (409 conflict — env not running)")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "conflict"
+
+
+# --- code-tunnel (worker-proxied — service stubbed at built.context) ---------------------
+
+
+def test_start_tunnel_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+
+    async def _start(_env_id: str) -> TunnelStatus:
+        return TunnelStatus(state=TunnelState.active, url="vscode://vscode-remote/tunnel+abc/work")
+
+    built.context.tunnel_service.start = _start
+    status = _drive(built, lambda c: c.start_tunnel(ENV_ID))
+    assert status.state == TunnelState.active
+    # the route rewrites the raw vscode:// deep link to the surfaced https link (D089)
+    assert status.url is not None and status.url.startswith("https://")
+
+
+# --- sessions (worker-proxied — service stubbed at built.context) -----------------------
+
+
+def test_list_sessions_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+
+    async def _list(_env_id: str) -> SessionListResponse:
+        return SessionListResponse(
+            sessions=[
+                SessionView(
+                    name="claude",
+                    state=SessionState.running,
+                    cwd="DesignAssistant",
+                    last_activity_at=datetime(2026, 6, 16, 18, 40, tzinfo=UTC),
+                )
+            ]
+        )
+
+    built.context.session_service.list = _list
+    sessions = _drive(built, lambda c: c.list_sessions(ENV_ID))
+    assert [s.name for s in sessions] == ["claude"]
+
+
+def test_list_session_cwds_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+
+    async def _cwds(_env_id: str) -> SessionCwdsResponse:
+        return SessionCwdsResponse(cwds=["DesignAssistant", "DesignAssistant/docs"])
+
+    built.context.session_service.list_cwds = _cwds
+    cwds = _drive(built, lambda c: c.list_session_cwds(ENV_ID))
+    assert cwds == ["DesignAssistant", "DesignAssistant/docs"]
+
+
+def test_start_session_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    seen: dict[str, str | None] = {}
+
+    async def _start(_env_id: str, cwd: str | None = None) -> SessionOpResult:
+        seen["cwd"] = cwd
+        return SessionOpResult(name="claude-2", state=SessionState.running, session_id="8c1f")
+
+    built.context.session_service.start = _start
+    result = _drive(built, lambda c: c.start_session(ENV_ID, cwd="DesignAssistant/docs"))
+    assert result.name == "claude-2" and result.session_id == "8c1f"
+    # the chosen cwd forwards verbatim through the route to the service
+    assert seen["cwd"] == "DesignAssistant/docs"
+
+
+def test_stop_session_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+    seen: dict[str, str] = {}
+
+    async def _stop(_env_id: str, name: str) -> None:
+        seen["name"] = name
+
+    built.context.session_service.stop = _stop
+    assert _drive(built, lambda c: c.stop_session(ENV_ID, "claude-2")) is None  # 204 → None
+    assert seen["name"] == "claude-2"
+
+
+def test_clear_session_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    write_env(built.metadata_store, ENV_ID, REPO, manifest=SAMPLE_MANIFEST)
+
+    async def _clear(_env_id: str, _name: str) -> SessionOpResult:
+        return SessionOpResult(name="claude", state=SessionState.running, session_id="9d2a")
+
+    built.context.session_service.clear = _clear
+    result = _drive(built, lambda c: c.clear_session(ENV_ID, "claude"))
+    assert result.name == "claude" and result.session_id == "9d2a"
+
+
+# --- repos + capacity -------------------------------------------------------------------
+
+
+def test_recent_repos_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    built.metadata_store.record_recent(REPO)
+    recents = _drive(built, lambda c: c.recent_repos())
+    assert [r.repo for r in recents] == [REPO]
+
+
+def test_search_repos_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(
+        root=tmp_path,
+        repo_items=[RepoItem(repo=REPO, namespace="pvginkel", name="DesignAssistant")],
+    )
+    items = _drive(built, lambda c: c.search_repos("designassistant"))
+    assert [i.repo for i in items] == [REPO]
+    assert items[0].distance == 0
+
+
+def test_capacity_round_trip(tmp_path: Path) -> None:
+    built = build_controller_app(root=tmp_path)
+    view = _drive(built, lambda c: c.capacity())
+    assert view.node == "srvk8s4"

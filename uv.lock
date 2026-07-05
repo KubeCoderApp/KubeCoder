@@ -493,6 +493,11 @@ dependencies = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "kubecoder-controller" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
@@ -501,6 +506,9 @@ requires-dist = [
     { name = "python-telegram-bot", extras = ["rate-limiter"], specifier = ">=22,<23" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
+
+[package.metadata.requires-dev]
+dev = [{ name = "kubecoder-controller", editable = "controller" }]
 
 [[package]]
 name = "kubecoder-contracts"

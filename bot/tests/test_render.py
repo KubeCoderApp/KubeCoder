@@ -210,6 +210,21 @@ def test_running_detail_active_tunnel_without_url_falls_back_to_start() -> None:
     assert rows[0][0].url is None
 
 
+@pytest.mark.parametrize(
+    "tunnel_state", [TunnelState.inactive, TunnelState.starting, TunnelState.login_required]
+)
+def test_running_detail_non_active_tunnel_renders_start(tunnel_state: TunnelState) -> None:  # BT-01
+    # Enum-member comparison (slice 061): every non-active tunnel state (inactive / starting /
+    # login_required) renders the "Start tunnel" callback control — unchanged from the raw-string
+    # comparison. Together with the two active-state tests above this covers every valid
+    # TunnelState through _tunnel_control / env_detail.
+    env = make_env("e-1", status=EnvStatus.running, tunnel_state=tunnel_state.value)
+    rows = render.env_detail(env).buttons
+    assert rows[0][0].text == "Start tunnel"
+    assert rows[0][0].callback_data == cb(render.CB_TUNNEL, "e-1")
+    assert rows[0][0].url is None
+
+
 def test_standalone_tunnel_screen_and_dropped_controls_are_gone() -> None:  # BT-03
     # The standalone tunnel screen renderer and the stop/refresh tunnel verbs are deleted
     # clean (no tombstones).
