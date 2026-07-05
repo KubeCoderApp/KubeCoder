@@ -2162,6 +2162,29 @@ def test_deadweight_cleanup_out_of_range_index_calls_nothing(controller) -> None
     drive(controller, body)
 
 
+def test_deadweight_negative_in_range_index_lands_terminal(controller) -> None:  # C2
+    # A negative-but-in-range index ("-1") must NOT resolve via Python negative indexing to a real
+    # copy — both the confirm (dw:) and the Yes, delete (dwok:) paths land in the terminal 'already
+    # cleaned' state, and the cleanup path calls NO cleanup (never deletes the last-reported copy).
+    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
+    c1 = deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b")
+    controller.by_id = {
+        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[c0, c1])
+    }
+
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_DEADWEIGHT, "e-1", "-1"), message_id=90)
+        assert not any(c[0] == "cleanup_repo" for c in controller.calls)
+        assert d.rec.last_callback_data() == []  # terminal, no button
+        assert "already been cleaned" in d.rec.last_text().lower()
+
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "-1"), message_id=90)
+        assert not any(c[0] == "cleanup_repo" for c in controller.calls)  # nothing deleted
+        assert "already been cleaned" in d.rec.last_text().lower()
+
+    drive(controller, body)
+
+
 def test_deadweight_confirm_back_rerenders_notification(controller) -> None:  # C4
     c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
     controller.by_id = {

@@ -826,9 +826,10 @@ def _deadweight_copy(env, idx_str: str):
     re-resolved here at action time — mirrors ``_candidate`` / ``_cwd_candidate``."""
     copies = env.dead_weight_copies
     try:
-        return copies[int(idx_str)]
-    except (ValueError, IndexError):
+        i = int(idx_str)
+    except ValueError:
         return None
+    return copies[i] if 0 <= i < len(copies) else None
 
 
 async def _deadweight_confirm(
