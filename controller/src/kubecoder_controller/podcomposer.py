@@ -1335,10 +1335,21 @@ class PodComposer:
           ``/work``-only isolation, the samba "mounts ONLY {work, config}" precedent): ``/work``,
           the busybox share read-only at ``/busybox``, and the ``build.sh`` ConfigMap subPath
           read-only at ``/usr/local/bin/build.sh``. NO home stack, NO shared ``/tmp``//run/user, NO
-          kubeconfig, NO catalog secret, NO ``/dev/shm``."""
+          kubeconfig, NO catalog secret, NO ``/dev/shm``.
+        - **``workingDir`` is fixed to ``/work``** (a durable mounted path), overriding any
+          catalog-declared ``workingDir`` — NOT the parity path's conditional passthrough. Without
+          it the sidecar inherits the kaniko image's ``/workspace`` WORKDIR on the ephemeral root
+          fs, which kaniko's ``--cleanup`` deletes; the pods/exec API chdirs into the configured
+          ``workingDir`` before running anything, so a deleted cwd breaks every subsequent
+          ``cexec kaniko`` (exit 125). ``/work`` is one of the three mounts and survives
+          ``--cleanup`` as a non-root mount, mirroring the operator's Jenkins pod-template
+          (workingDir on a mounted volume)."""
         container = dict(toolchain.container)
         container["name"] = name  # overwrite — the raw dict may omit/differ
         container["restartPolicy"] = "Always"  # keep-alive native sidecar
+        # Fix the default cwd to a durable mounted path (overwrite, not passthrough): the inherited
+        # image WORKDIR /workspace lives on the root fs kaniko's --cleanup deletes.
+        container["workingDir"] = "/work"
         container["volumeMounts"] = [
             {"name": "work", "mountPath": "/work"},
             {

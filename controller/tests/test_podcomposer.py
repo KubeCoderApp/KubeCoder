@@ -2569,6 +2569,29 @@ def test_kaniko_sidecar_drops_raw_declared_volume_mounts() -> None:
     assert mounts["work"] == {"name": "work", "mountPath": "/work"}  # /custom dropped
 
 
+def test_kaniko_sidecar_working_dir_is_work_a_mounted_path() -> None:
+    # TS-03 (Triage #164): the isolated kaniko sidecar sets workingDir to /work — a durable, always
+    # mounted path — so the pods/exec default cwd is not the image-inherited /workspace WORKDIR on
+    # the ephemeral root fs that kaniko's --cleanup deletes. /work is among the sidecar's mounts
+    # (the property that makes the cwd survive --cleanup). (Runtime survival is deploy-owed; this
+    # asserts only the composed spec.)
+    sidecar = _sidecar(_compose_kaniko(), "kaniko")
+    assert sidecar["workingDir"] == "/work"
+    mount_paths = {m["mountPath"] for m in sidecar["volumeMounts"]}
+    assert "/work" in mount_paths
+
+
+def test_kaniko_sidecar_working_dir_overrides_catalog_working_dir() -> None:
+    # TS-03 (Triage #164): the isolated path FIXES workingDir to /work deterministically — a catalog
+    # container that declares its own workingDir (e.g. the image's /workspace) STILL composes to
+    # /work on the isolated sidecar. This pins the fix as an unconditional override, not a
+    # passthrough (mirroring how name/restartPolicy/volumeMounts are overwritten on this path).
+    cfg = _kaniko_config_dict()
+    cfg["toolchains"]["kaniko"]["container"]["workingDir"] = "/workspace"
+    composed = _compose_kaniko(config_dict=cfg)
+    assert _sidecar(composed, "kaniko")["workingDir"] == "/work"
+
+
 # --- TS-04: the busybox share-init + the shared volume + the build-script ConfigMap volume ----
 
 

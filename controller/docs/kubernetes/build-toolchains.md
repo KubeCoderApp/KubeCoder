@@ -90,6 +90,17 @@ from parity:
   path prepends them to the parity stack; the isolated path sets `volumeMounts` to exactly the three
   above, so a catalog-declared mount is **silently ignored** — the strict `/work`-only isolation is
   the intended property, and the chart entry declares none (the samba precedent).
+- **`workingDir` is fixed to `/work`** — a durable, always-mounted path — *overriding* any
+  `workingDir` the catalog container declared (a deterministic override on the isolated path, not the
+  parity path's conditional passthrough). Without it the sidecar inherits the kaniko image's
+  `WORKDIR /workspace`, which lives on the **ephemeral root filesystem**. The first build's kaniko
+  `--cleanup` deletes that root fs (including `/workspace`), and because the pods/exec API `chdir`s
+  into the container's configured `workingDir` **before** running anything, every subsequent
+  `cexec kaniko` then fails at the OCI-runtime level (`chdir to cwd ("/workspace") … no such file or
+  directory`, exit 125). Anchoring the cwd on `/work` — one of the three mounts, a non-root mount
+  kaniko's `--cleanup` leaves intact — keeps the exec default cwd alive across repeated builds in the
+  same pod. This mirrors the operator's proven Jenkins kaniko pod-template, whose kaniko container
+  sets `workingDir` on a mounted workspace volume for the same reason.
 
 It is a keep-alive native sidecar (`restartPolicy: Always`, an explicit `sleep infinity` command);
 its `resources.limits.memory` + explicit `command` are enforced by the existing startup memory guard,
