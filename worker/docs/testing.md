@@ -69,7 +69,17 @@ external effect is faked through an injectable seam:
   `running()` re-entry guard and the settle/poll loop are tested via an injectable `spawner` seam +
   `fakeTunnelClock`.
 - **filesystem** — `writer_test.go` asserts the atomic write leaves no `.tmp` leftover and that the
-  run loop swallows a write error.
+  run loop swallows a write error. `claudeconfig_test.go` exercises the `~/.claude.json` lock + atomic
+  write for real under `t.TempDir()`: the **filesystem and the worker's own mkdir lock are controlled
+  components** (root `docs/conventions/real-implementation-testing.md`), so held/stale-lock cases
+  manipulate the lock dir **directly on disk** (`os.Mkdir` a held lock, `os.Chtimes` to backdate its
+  mtime for a stale takeover) rather than a fake-Claude goroutine, and lock mechanics run against the
+  unexported `acquireClaudeLock` with a **tiny threaded `lockOpts`** budget (near-zero backoff) for
+  speed + determinism. Assert: no `.tmp*` leftover and **0600** after an atomic write; a corrupt
+  existing `~/.claude.json` leaves the bytes **byte-for-byte unchanged** (skip, never `{}`-rewrite);
+  `settings.json` is still written while the `~/.claude.json` lock dir is held (not lock-gated); and
+  N concurrent seeds under `-race` yield valid JSON with every pre-existing key preserved. The
+  worker-vs-live-Claude interlock is a deploy-owed check (the v2.1.201 disassembly is the probe).
 - **byte-fidelity goldens** — `render_test.go` asserts the rendered `CLAUDE.md` (from the single
   embedded Go `text/template`, D054) is byte-equal to the committed `testdata/*.golden`;
   `claude_test.go` asserts the `SessionStart` hook script is byte-equal to its golden. Edit the
@@ -77,8 +87,13 @@ external effect is faked through an injectable seam:
   goldens with `go test ./internal/claudemd -run TestGoldenByteEqual -update`, which rewrites
   `testdata/*.golden` from the current render.
 
-When a step reads/writes config (`~/.claude/CLAUDE.md`, `settings.json`, `.claude.json`,
-session record), point `Home` at `t.TempDir()` and assert on the file the step produced.
+When a step reads/writes config (`settings.json`, `.claude.json`, session record), point `Home` at
+`t.TempDir()` and assert on the file the step produced. The per-env `CLAUDE.md` now renders to
+`Config.ManagedClaudeMdDir` (`/etc/claude-code/CLAUDE.md`), so **every test that drives
+`RenderAndInstallClaude` MUST inject a `t.TempDir()` `ManagedClaudeMdDir` via `SettingsOpts`** — the
+render `MkdirAll`s that dir unconditionally and `MakeConfig` defaults it to the real `/etc/claude-code`,
+which is not writable under the uid-1000 CI golang stage (an un-overridden render test is red in CI,
+and would silently pollute `/etc/claude-code` if run as root).
 
 ## What "covered" means
 

@@ -45,6 +45,13 @@ type SettingsOpts struct {
 	// Empty => the real default (envname.DefaultPath), since MakeConfig builds the Config literal
 	// directly and so does NOT inherit config.Load's default.
 	EnvNamePath string
+	// ManagedClaudeMdDir OVERRIDES the produced Config's ManagedClaudeMdDir field (the container-local
+	// CLAUDE.md render dir). Empty => the real default (config.DefaultManagedClaudeMdDir =
+	// "/etc/claude-code"), mirroring EnvNamePath. TRAP: because the default is the real path and
+	// RenderAndInstallClaude unconditionally MkdirAll's it, EVERY test that drives RenderAndInstallClaude
+	// MUST set this to a t.TempDir() path — otherwise MkdirAll("/etc/claude-code") is permission-denied
+	// under the uid-1000 CI golang stage (green as root, red in CI).
+	ManagedClaudeMdDir string
 }
 
 // MakeConfig builds a Config mirroring conftest._make_settings defaults.
@@ -71,6 +78,12 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 	if envNamePath == "" {
 		envNamePath = envname.DefaultPath
 	}
+	// Same for ManagedClaudeMdDir: the real /etc/claude-code default unless a test overrides it (which
+	// every RenderAndInstallClaude-driving test MUST do — see the SettingsOpts field note).
+	managedClaudeMdDir := opts.ManagedClaudeMdDir
+	if managedClaudeMdDir == "" {
+		managedClaudeMdDir = config.DefaultManagedClaudeMdDir
+	}
 
 	env := contracts.WorkerEnvConfig{
 		EnvId:       "ns-proj-abc123",
@@ -86,15 +99,16 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 	}
 
 	return &config.Config{
-		Env:           env,
-		ControlToken:  token,
-		ControlPort:   9000,
-		Home:          opts.Home,
-		WorkRoot:      opts.WorkRoot,
-		GhToken:       "gh-token",
-		VscodeDataDir: opts.VscodeData,
-		EnvName:       opts.EnvName,
-		EnvNamePath:   envNamePath,
+		Env:                env,
+		ControlToken:       token,
+		ControlPort:        9000,
+		Home:               opts.Home,
+		WorkRoot:           opts.WorkRoot,
+		GhToken:            "gh-token",
+		VscodeDataDir:      opts.VscodeData,
+		EnvName:            opts.EnvName,
+		EnvNamePath:        envNamePath,
+		ManagedClaudeMdDir: managedClaudeMdDir,
 	}
 }
 

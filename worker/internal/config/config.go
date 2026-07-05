@@ -35,6 +35,13 @@ const (
 	VscodeServerDirname = ".vscode-cli-servers"
 	// DefaultHome is the fallback home when HOME is unset.
 	DefaultHome = "/root"
+	// DefaultManagedClaudeMdDir is Claude Code's Linux Managed-memory directory: the per-env
+	// preamble renders to <dir>/CLAUDE.md and Claude loads it as system/enterprise (Managed) memory
+	// for every session (D137). This is an undocumented Claude Code internal (its policy-dir getter
+	// K0() returns "/etc/claude-code" on Linux), validated against v2.1.201 — re-verify on a Claude
+	// Code upgrade. The controller mounts a per-pod, unshared emptyDir here so the render is
+	// container-local and never a shared-home file.
+	DefaultManagedClaudeMdDir = "/etc/claude-code"
 )
 
 // Config is the fully-resolved runtime input: the mounted contract + the pod env bits.
@@ -64,6 +71,11 @@ type Config struct {
 	// surface-③ POST /env-name route, and the `worker env rename` poll all read THIS field so they
 	// agree byte-for-byte. Tests override it to a t.TempDir() path.
 	EnvNamePath string
+	// ManagedClaudeMdDir is the container-local directory the per-env CLAUDE.md renders into
+	// (<dir>/CLAUDE.md), Claude Code's Linux Managed-memory path (D137). Like EnvNamePath it is a
+	// plain field defaulted in Load to a single-literal-source const (DefaultManagedClaudeMdDir =
+	// "/etc/claude-code"); the render reads THIS field so tests override it to a t.TempDir() path.
+	ManagedClaudeMdDir string
 }
 
 // ResolveLaunchCwd is the SINGLE cwd-normalization rule applied at BOTH resolution seams
@@ -162,17 +174,18 @@ func Load(environ map[string]string) (*Config, error) {
 	}
 
 	return &Config{
-		Env:             env,
-		ControlToken:    environ["KUBECODER_CONTROL_TOKEN"],
-		ControlPort:     controlPort,
-		Home:            home,
-		WorkRoot:        workRoot,
-		GhToken:         environ["GH_TOKEN"],
-		SelfActionToken: environ["KUBECODER_ENV_TOKEN"],
-		ControllerURL:   environ["KUBECODER_CONTROLLER_URL"],
-		VscodeDataDir:   environ["VSCODE_CLI_DATA_DIR"],
-		EnvName:         environ["KUBECODER_ENVIRONMENT_NAME"],
-		EnvNamePath:     envname.DefaultPath,
+		Env:                env,
+		ControlToken:       environ["KUBECODER_CONTROL_TOKEN"],
+		ControlPort:        controlPort,
+		Home:               home,
+		WorkRoot:           workRoot,
+		GhToken:            environ["GH_TOKEN"],
+		SelfActionToken:    environ["KUBECODER_ENV_TOKEN"],
+		ControllerURL:      environ["KUBECODER_CONTROLLER_URL"],
+		VscodeDataDir:      environ["VSCODE_CLI_DATA_DIR"],
+		EnvName:            environ["KUBECODER_ENVIRONMENT_NAME"],
+		EnvNamePath:        envname.DefaultPath,
+		ManagedClaudeMdDir: DefaultManagedClaudeMdDir,
 	}, nil
 }
 

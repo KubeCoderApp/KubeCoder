@@ -34,7 +34,13 @@ code matches it.
 - Prefer a small struct over a `map[string]any` for structured in-process state. The two JSON
   *merge* sites (`settings.json`, `~/.claude.json`) deliberately use `map[string]any`
   (unmarshal → mutate → remarshal) to preserve every unrelated operator/MCP key — that is the
-  one place a map is correct.
+  one place a map is correct. The two sites **share one atomic-write primitive** (`atomicWriteJSON`:
+  temp + fsync + rename, symlink-through, caller-chosen mode) but **diverge in discipline**:
+  `~/.claude.json` is locked-atomic and best-effort (it interoperates with Claude Code's directory
+  lock and skips-without-clobbering on corruption — see
+  [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md)), while
+  `settings.json` is unlocked and permissive (Claude holds no lock on it; a parse error regenerates
+  from scratch). Only `~/.claude.json` carries the lock + re-read-and-merge + best-effort wrapper.
 
 ## Error handling
 

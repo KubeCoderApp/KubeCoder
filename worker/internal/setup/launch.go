@@ -113,12 +113,12 @@ func (l *Launcher) LaunchSession(name, sessionID, cwd string) error {
 	}
 
 	// V21: seed the per-project trust flags for the CHOSEN launch cwd before launching so a
-	// session in a non-default cwd never stalls at Claude's folder-trust dialog. Best-effort: a
-	// write failure is logged and the launch continues (the default cwd is already seeded by
-	// SeedLauncherConfig at setup time; the trust seed is an unattended-launch convenience).
-	if err := SeedProjectTrust(l.cfg, launchDir); err != nil {
-		slog.Warn("failed to seed project trust; launching anyway", "cwd", launchDir, "error", err)
-	}
+	// session in a non-default cwd never stalls at Claude's folder-trust dialog. Best-effort by
+	// construction (D138): SeedProjectTrust routes through the locked-atomic merge helper, which logs
+	// its own contention/corrupt/write failures and never blocks the launch (the default cwd is
+	// already seeded by SeedLauncherConfig at setup time; the trust seed is an unattended-launch
+	// convenience).
+	SeedProjectTrust(l.cfg, launchDir)
 
 	if sessionID != "" {
 		slog.Info("launching Claude in tmux", "session", name, "mode", "resume", "cwd", launchDir)

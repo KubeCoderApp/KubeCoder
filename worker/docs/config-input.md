@@ -33,6 +33,13 @@ by the surface-③ `POST /env-name` route (see [api/surface-3.md](api/surface-3.
 plain `Config` field rather than a fixed literal so the startup write, the route, and the `worker env
 rename` propagation-wait poll read one value (and tests point it at a temp dir).
 
+`Config.ManagedClaudeMdDir` is the sibling seam for the per-env `CLAUDE.md` render dir (Claude Code's
+container-local Managed-memory path): like `EnvNamePath` it is a plain `Config` field defaulted to a
+single-literal-source const (`config.DefaultManagedClaudeMdDir = "/etc/claude-code"`) that the render
+reads, so it points at one value in production and a `t.TempDir()` under test (see
+[setup/claude-md-template.md](setup/claude-md-template.md)). It is a container-local mount, not a
+delivered env var.
+
 The worker's **private state dir** (where `runtime-state.json` lives) is **not** in this overlay: it is
 a **fixed literal path** `/var/lib/kubecoder-worker` the controller provisions and mounts, not a
 delivered env var (see [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md)). The worker no

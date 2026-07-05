@@ -24,8 +24,11 @@ overlays on the env pod and provisions their on-share backing (see the controlle
 [pod composition](../../controller/docs/kubernetes/pod-composition.md) docs):
 
 - **Shared** — the one ZFS home itself. Anything not overlaid resolves here: `~/.claude`,
-  `~/.claude.json` (the operator's MCP config), `.vscode-cli-shared`, the shell dotfiles, and the
-  git identity/credentials. **`~/.gitconfig` and `~/.git-credentials` are deliberately shared across
+  `~/.claude.json` (the operator's MCP config — the worker's writes to it are locked, atomic, and
+  merge-only-worker-keys so they interoperate with Claude Code's own directory lock rather than
+  clobber, D138; see the worker's
+  [`~/.claude.json` write discipline](../../worker/docs/setup/claude-json-write-discipline.md)),
+  `.vscode-cli-shared`, the shell dotfiles, and the git identity/credentials. **`~/.gitconfig` and `~/.git-credentials` are deliberately shared across
   every env** — an operator-accepted trade-off (cross-env credential visibility, and a small startup
   git-lock contention window), not an oversight. A future reader should not "fix" it. `~/.claude`
   itself stays shared too — its `settings.json`, the SessionStart hook, and `record_session.sh` live

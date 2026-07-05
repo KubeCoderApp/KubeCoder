@@ -11,8 +11,20 @@ launcher (`internal/setup/launch.go`) starts it in tmux.
 home means an overwrite would clobber, D061). It sets the onboarding/theme/startup flags, seeds the
 per-project **trust flags** for the launch cwd so a session never stalls at the folder-trust dialog,
 and registers the loopback MCP server (see [../api/mcp-server.md](../api/mcp-server.md)).
+`SeedProjectTrust` does the same trust-flag merge for a chosen launch cwd at launch time.
+
+Both `~/.claude.json` sites route through **one reusable locked-atomic merge helper**
+(`mergeClaudeConfig`) that interoperates with Claude Code's own directory lock on the shared home and
+is **best-effort** — a lock-contention, corrupt-file, or write failure is logged and skipped, never
+gating `/readyz` and never failing a launch, because the merge is idempotent and self-heals on the next
+start/launch (D138). The full contract — the literal-path lock, 10 s staleness by lock-dir mtime,
+worker-retries/Claude-doesn't, the atomic 0600 write-through-symlink, and the failure arms — is in
+[claude-json-write-discipline.md](claude-json-write-discipline.md).
+
 `writeClaudeSettings` writes `~/.claude/settings.json` with the `SessionStart` hook and the
-skip-dangerous-permissions flag.
+skip-dangerous-permissions flag. It shares the same **unlocked** atomic-write primitive (temp + fsync +
+rename, at 0644) but is deliberately **not** lock-gated: Claude Code holds no lock on `settings.json`
+(D138 scope), so it keeps a permissive read and regenerates on a parse error.
 
 ## The SessionStart hook (D041)
 

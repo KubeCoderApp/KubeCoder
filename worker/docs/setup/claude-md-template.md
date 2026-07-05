@@ -1,8 +1,17 @@
 # The CLAUDE.md template
 
-The in-pod Claude's `~/.claude/CLAUDE.md` preamble is rendered from **one editable template** with
-capability conditionals, not from a set of snippets combined in code (D054, superseding the earlier
+The in-pod Claude's per-env preamble is rendered from **one editable template** with capability
+conditionals, not from a set of snippets combined in code (D054, superseding the earlier
 snippets-in-the-app approach). The operator maintains the single template; the worker fills it.
+
+It renders to the **container-local Managed-memory path `/etc/claude-code/CLAUDE.md`** (D137, formerly
+`~/.claude/CLAUDE.md` on the shared home): Claude Code loads that path as system/enterprise memory for
+every session, and the per-pod, unshared `emptyDir` mount there ends the cross-env preamble pollution
+the shared home caused. The render target is an **injectable `Config` path seam**
+(`Config.ManagedClaudeMdDir`, defaulted to the `/etc/claude-code` const, overridden to a `t.TempDir()`
+in tests — mirroring `EnvNamePath`, see [../config-input.md](../config-input.md)); the caller
+(`setup.RenderAndInstallClaude`) `MkdirAll`s it defensively and writes `CLAUDE.md` there. Only the
+per-env preamble relocated — `~/.claude/settings.json` and the SessionStart hook stay under `~/.claude`.
 
 `internal/claudemd` owns it: a single `text/template` source embedded in the binary via `//go:embed`
 (`templates/CLAUDE.md.tmpl` — the same embed-asset convention reused by the

@@ -14,19 +14,29 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
+// TS-01: the per-env CLAUDE.md renders to the injected Managed-memory dir (D137), NOT into the shared
+// home — the defensive MkdirAll creates a not-yet-existing managed dir, and nothing lands at
+// Home/.claude/CLAUDE.md. The env-agnostic hook (0755) + settings.json still land under Home/.claude.
 func TestRenderWritesClaudeMdHookAndSettings(t *testing.T) {
 	home := t.TempDir()
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	// A not-yet-existing subpath so the assertion also proves the defensive MkdirAll (M1: every
+	// RenderAndInstallClaude-driving test injects a t.TempDir() ManagedClaudeMdDir).
+	managedDir := filepath.Join(t.TempDir(), "etc", "claude-code")
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: managedDir})
 	if err := RenderAndInstallClaude(cfg); err != nil {
 		t.Fatalf("RenderAndInstallClaude: %v", err)
 	}
 
-	md, err := os.ReadFile(filepath.Join(home, ".claude", "CLAUDE.md"))
+	md, err := os.ReadFile(filepath.Join(managedDir, "CLAUDE.md"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("CLAUDE.md not at managed dir: %v", err)
 	}
 	if !strings.Contains(string(md), cfg.Env.EnvId) {
 		t.Errorf("CLAUDE.md missing env id")
+	}
+	// TS-01: nothing is written under the shared home's ~/.claude/CLAUDE.md anymore.
+	if _, err := os.Stat(filepath.Join(home, ".claude", "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Errorf("shared-home CLAUDE.md must not exist; os.Stat err = %v", err)
 	}
 
 	hookPath := filepath.Join(home, ".claude", "kubecoder", "record_session.sh")
@@ -61,7 +71,9 @@ func TestRenderMergesExistingSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	// M1: this test also drives RenderAndInstallClaude, so it MUST inject a t.TempDir() managed dir
+	// (otherwise the unconditional MkdirAll("/etc/claude-code") is permission-denied under uid-1000).
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home, ManagedClaudeMdDir: t.TempDir()})
 	if err := RenderAndInstallClaude(cfg); err != nil {
 		t.Fatalf("RenderAndInstallClaude: %v", err)
 	}
@@ -78,9 +90,7 @@ func TestRenderMergesExistingSettings(t *testing.T) {
 func TestSeedLauncherConfigWritesUnattendedFlags(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home}) // cwd "proj" -> /work/proj
-	if err := SeedLauncherConfig(cfg); err != nil {
-		t.Fatalf("SeedLauncherConfig: %v", err)
-	}
+	SeedLauncherConfig(cfg)
 	data := readJSON(t, filepath.Join(home, ".claude.json"))
 	if data["hasCompletedOnboarding"] != true {
 		t.Errorf("hasCompletedOnboarding = %v", data["hasCompletedOnboarding"])
@@ -104,9 +114,7 @@ func TestSeedLauncherConfigMergesExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
-	if err := SeedLauncherConfig(cfg); err != nil {
-		t.Fatalf("SeedLauncherConfig: %v", err)
-	}
+	SeedLauncherConfig(cfg)
 	data := readJSON(t, filepath.Join(home, ".claude.json"))
 	if data["installMethod"] != "native" {
 		t.Errorf("installMethod not preserved: %v", data["installMethod"])
@@ -151,9 +159,7 @@ func TestSeedLauncherConfigMergesMCPServer(t *testing.T) {
 	}
 
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
-	if err := SeedLauncherConfig(cfg); err != nil {
-		t.Fatalf("SeedLauncherConfig: %v", err)
-	}
+	SeedLauncherConfig(cfg)
 
 	data := readJSON(t, filepath.Join(home, ".claude.json"))
 
@@ -187,16 +193,12 @@ func TestSeedLauncherConfigMergesMCPServer(t *testing.T) {
 func TestSeedLauncherConfigMCPIdempotent(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
-	if err := SeedLauncherConfig(cfg); err != nil {
-		t.Fatalf("first SeedLauncherConfig: %v", err)
-	}
+	SeedLauncherConfig(cfg)
 	first, err := os.ReadFile(filepath.Join(home, ".claude.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := SeedLauncherConfig(cfg); err != nil {
-		t.Fatalf("second SeedLauncherConfig: %v", err)
-	}
+	SeedLauncherConfig(cfg)
 	second, err := os.ReadFile(filepath.Join(home, ".claude.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -211,9 +213,7 @@ func TestSeedLauncherConfigMCPIdempotent(t *testing.T) {
 func TestSeedLauncherConfigMCPCreatedWhenAbsent(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
-	if err := SeedLauncherConfig(cfg); err != nil {
-		t.Fatalf("SeedLauncherConfig: %v", err)
-	}
+	SeedLauncherConfig(cfg)
 	data := readJSON(t, filepath.Join(home, ".claude.json"))
 	if data["hasCompletedOnboarding"] != true {
 		t.Errorf("launcher flag missing: hasCompletedOnboarding = %v", data["hasCompletedOnboarding"])
@@ -230,9 +230,7 @@ func TestSeedLauncherConfigMCPCreatedWhenAbsent(t *testing.T) {
 func TestSeedLauncherConfigMCPHeaderKeyIsSharedConstant(t *testing.T) {
 	home := t.TempDir()
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
-	if err := SeedLauncherConfig(cfg); err != nil {
-		t.Fatalf("SeedLauncherConfig: %v", err)
-	}
+	SeedLauncherConfig(cfg)
 	data := readJSON(t, filepath.Join(home, ".claude.json"))
 	headers := workerMCPEntry(t, data)["headers"].(map[string]any)
 	if _, ok := headers[mcp.HeaderSessionName]; !ok {
@@ -497,9 +495,7 @@ func TestSeedProjectTrustMergesAndPreserves(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
-	if err := SeedProjectTrust(cfg, "/home/me"); err != nil {
-		t.Fatalf("SeedProjectTrust: %v", err)
-	}
+	SeedProjectTrust(cfg, "/home/me")
 	data := readJSON(t, filepath.Join(home, ".claude.json"))
 	if data["customKey"] != "keep-me" {
 		t.Errorf("customKey not preserved: %v", data["customKey"])

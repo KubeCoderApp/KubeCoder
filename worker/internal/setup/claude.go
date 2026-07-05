@@ -94,33 +94,20 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 	}
 }
 
-// readJSONObject reads path into a map, swallowing not-found / parse errors into an empty
-// object (matching the Python json.JSONDecodeError handling).
-func readJSONObject(path string) map[string]any {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return map[string]any{}
-	}
-	var m map[string]any
-	if err := json.Unmarshal(data, &m); err != nil || m == nil {
-		return map[string]any{}
-	}
-	return m
-}
-
-func writeJSONObject(path string, data map[string]any) error {
-	out, err := json.MarshalIndent(data, "", "  ")
-	if err != nil {
-		return err
-	}
-	out = append(out, '\n')
-	return os.WriteFile(path, out, 0o644)
-}
-
 // writeClaudeSettings writes ~/.claude/settings.json: the SessionStart hook (D041) + the
-// skipDangerousModePermissionPrompt flag, merging into any existing settings.
+// skipDangerousModePermissionPrompt flag, merging into any existing settings. It routes through the
+// shared UNLOCKED atomicWriteJSON primitive at 0644 and keeps a PERMISSIVE read: settings.json is
+// worker-owned idempotent content and, unlike ~/.claude.json, Claude Code holds NO lock on it (D138
+// scope — the interop lock is ~/.claude.json-only), so a parse error simply regenerates from scratch
+// and the write never acquires the Claude lock.
 func writeClaudeSettings(settingsPath, hookPath string) error {
-	data := readJSONObject(settingsPath)
+	data := map[string]any{}
+	if b, err := os.ReadFile(settingsPath); err == nil {
+		// Permissive: a parse error (or a `null` body) regenerates from an empty object.
+		if err := json.Unmarshal(b, &data); err != nil || data == nil {
+			data = map[string]any{}
+		}
+	}
 	hooks, ok := data["hooks"].(map[string]any)
 	if !ok {
 		hooks = map[string]any{}
@@ -134,34 +121,27 @@ func writeClaudeSettings(settingsPath, hookPath string) error {
 		},
 	}
 	data["skipDangerousModePermissionPrompt"] = true
-	return writeJSONObject(settingsPath, data)
+	return atomicWriteJSON(settingsPath, data, 0o644)
 }
 
-// SeedLauncherConfig merges the unattended-launch flags into ~/.claude.json so Claude
-// launches fully unattended (D041), preserving the operator's MCP config + every existing
-// entry (D061). It is a per-start merge, never an overwrite.
-func SeedLauncherConfig(cfg *config.Config) error {
-	path := filepath.Join(cfg.Home, ".claude.json")
-	data := readJSONObject(path)
-
-	data["hasCompletedOnboarding"] = true
-	if _, ok := data["theme"]; !ok {
-		data["theme"] = "dark"
-	}
-	startups, ok := data["numStartups"].(float64)
-	if !ok || startups < 1 {
-		data["numStartups"] = 1
-	}
-
-	seedProjectTrustInto(data, cfg.LaunchCwd())
-
-	mergeMCPServer(data)
-
-	if err := writeJSONObject(path, data); err != nil {
-		return err
-	}
-	slog.Info("seeded launcher config for unattended launch", "path", path)
-	return nil
+// SeedLauncherConfig merges the unattended-launch flags into ~/.claude.json so Claude launches fully
+// unattended (D041), preserving the operator's MCP config + every existing entry (D061). It is a
+// per-start merge, never an overwrite, routed through the best-effort locked-atomic mergeClaudeConfig
+// helper (D138): a lock-contention/corrupt/write failure is logged and skipped, never gating /readyz —
+// the merge is idempotent and self-heals on the next start.
+func SeedLauncherConfig(cfg *config.Config) {
+	mergeClaudeConfig(cfg, defaultLockOpts, func(data map[string]any) {
+		data["hasCompletedOnboarding"] = true
+		if _, ok := data["theme"]; !ok {
+			data["theme"] = "dark"
+		}
+		startups, ok := data["numStartups"].(float64)
+		if !ok || startups < 1 {
+			data["numStartups"] = 1
+		}
+		seedProjectTrustInto(data, cfg.LaunchCwd())
+		mergeMCPServer(data)
+	})
 }
 
 // seedProjectTrustInto folds the per-project trust flags (hasTrustDialogAccepted +
@@ -186,26 +166,24 @@ func seedProjectTrustInto(data map[string]any, cwd string) {
 
 // SeedProjectTrust merges the per-project trust flags for a chosen absolute launch cwd into
 // ~/.claude.json so a session launched in that cwd never stalls at Claude's folder-trust dialog
-// (V21). It is an idempotent read-modify-write merge mirroring SeedLauncherConfig, preserving
-// every other key (the map[string]any merge-site rule). It is keyed by the cwd the manager passes
-// down so the seam stays entirely in the setup package — the session package never imports setup.
-func SeedProjectTrust(cfg *config.Config, cwd string) error {
-	path := filepath.Join(cfg.Home, ".claude.json")
-	data := readJSONObject(path)
-	seedProjectTrustInto(data, cwd)
-	if err := writeJSONObject(path, data); err != nil {
-		return err
-	}
-	slog.Info("seeded project trust", "cwd", cwd)
-	return nil
+// (V21). It is an idempotent merge mirroring SeedLauncherConfig, routed through the same best-effort
+// locked-atomic mergeClaudeConfig helper (D138) — preserving every other key (the map[string]any
+// merge-site rule). It is keyed by the cwd the manager passes down so the seam stays entirely in the
+// setup package (the session package never imports setup), and is best-effort: a failure is logged
+// and the launch continues.
+func SeedProjectTrust(cfg *config.Config, cwd string) {
+	mergeClaudeConfig(cfg, defaultLockOpts, func(data map[string]any) {
+		seedProjectTrustInto(data, cwd)
+	})
 }
 
-// RenderAndInstallClaude seeds the launcher config, renders ~/.claude/CLAUDE.md, writes the
-// SessionStart hook script (0755), and merges settings.json.
+// RenderAndInstallClaude seeds the launcher config (best-effort — D138), renders the per-env preamble
+// to the container-local Managed-memory path /etc/claude-code/CLAUDE.md (D137), writes the SessionStart
+// hook script (0755) under ~/.claude, and merges ~/.claude/settings.json. The seed is best-effort and
+// never gates readiness; the render/hook/settings writes still gate /readyz (worker-owned pod-local
+// writes).
 func RenderAndInstallClaude(cfg *config.Config) error {
-	if err := SeedLauncherConfig(cfg); err != nil {
-		return err
-	}
+	SeedLauncherConfig(cfg)
 
 	claudeDir := filepath.Join(cfg.Home, ".claude")
 	if err := os.MkdirAll(filepath.Join(claudeDir, "kubecoder"), 0o755); err != nil {
@@ -216,7 +194,12 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(claudeDir, "CLAUDE.md"), []byte(rendered), 0o644); err != nil {
+	// Relocate the per-env preamble off the shared home to Claude's container-local Managed-memory
+	// dir (D137). MkdirAll is defensive — the controller mounts a per-pod emptyDir here at runtime.
+	if err := os.MkdirAll(cfg.ManagedClaudeMdDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(cfg.ManagedClaudeMdDir, "CLAUDE.md"), []byte(rendered), 0o644); err != nil {
 		return err
 	}
 
@@ -231,7 +214,7 @@ func RenderAndInstallClaude(cfg *config.Config) error {
 	if err := writeClaudeSettings(filepath.Join(claudeDir, "settings.json"), hookPath); err != nil {
 		return err
 	}
-	slog.Info("rendered CLAUDE.md + wrote settings", "dir", claudeDir)
+	slog.Info("rendered CLAUDE.md + wrote settings", "claudeMdDir", cfg.ManagedClaudeMdDir, "claudeDir", claudeDir)
 	return nil
 }
 

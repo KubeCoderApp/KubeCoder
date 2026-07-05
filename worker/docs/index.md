@@ -47,6 +47,8 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
   that POSTs a started-session report, and the resume→survival→fresh launch dance.
 - [setup/claude-md-template.md](setup/claude-md-template.md) — the single embedded CLAUDE.md template
   and its byte-stable goldens.
+- [setup/claude-json-write-discipline.md](setup/claude-json-write-discipline.md) — the locked-atomic
+  merge-preserving `~/.claude.json` writes that interoperate with Claude Code's directory lock (D138).
 
 ## Sessions (`sessions/`)
 
