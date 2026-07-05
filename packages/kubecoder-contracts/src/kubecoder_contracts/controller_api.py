@@ -11,7 +11,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
-from .environment import EnvStatus
+from .environment import DeadWeightKind, EnvStatus
 
 
 class ListResponse[T](CamelModel):
@@ -24,6 +24,13 @@ class CreateEnvironmentRequest(CamelModel):
 
 class RenameEnvironmentRequest(CamelModel):
     name: str  # the new display name; empty string is a valid clear (controller trims/validates)
+
+
+class RepoCleanupRequest(CamelModel):
+    """Selects which reported dead-weight repo copy to delete (EP-01)."""
+
+    kind: DeadWeightKind
+    location: str  # the on-disk locator from the reported DeadWeightCopy, round-tripped verbatim
 
 
 class RepoSort(StrEnum):

@@ -38,6 +38,9 @@ class ExtraRepo(ManifestBase):
     url: str
     path: str  # cloned into /work/<path>
     ref: str | None = None
+    # mount from the shared clone pool instead of a per-env checkout; single word -> no alias
+    # (cf. `tools`/`tty`); controller-consumed only, not projected to the worker
+    shared: bool = False
 
 
 class ServiceSelector(ManifestBase):

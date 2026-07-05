@@ -47,6 +47,21 @@ class GithubLevel(StrEnum):
     rw = "rw"
 
 
+class DeadWeightKind(StrEnum):
+    """What kind of dead-weight repo copy the controller detected."""
+
+    shadowed = "shadowed"  # a per-env checkout left behind after the repo became shared
+    orphaned = "orphaned"  # a shared clone left behind after the repo became non-shared
+
+
+class DeadWeightCopy(CamelModel):
+    """One dead-weight repo copy reported on the env status snapshot (operator-cleanable)."""
+
+    kind: DeadWeightKind
+    repo: str  # free-form controller-authored display identity for the copy
+    location: str  # controller-authored on-disk locator the cleanup action consumes
+
+
 class PodRestart(CamelModel):
     """Why a running pod involuntarily restarted (slice 007, #14).
 
@@ -155,6 +170,9 @@ class Environment(CamelModel):
 
     memory_limit: str  # k8s quantity, from the main-container YAML (D030)
     storage: Storage
+
+    # dead-weight repo copies the controller detected on disk; [] when there are none
+    dead_weight_copies: list[DeadWeightCopy] = Field(default_factory=list)
 
     created_at: datetime
     updated_at: datetime

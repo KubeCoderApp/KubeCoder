@@ -16,6 +16,8 @@ from kubecoder_contracts import (
     ClaudeCodeCapability,
     ClaudeCodeStatus,
     CodeTunnelCapability,
+    DeadWeightCopy,
+    DeadWeightKind,
     Endpoints,
     Environment,
     EnvironmentDeletedData,
@@ -23,6 +25,7 @@ from kubecoder_contracts import (
     EventEnvelope,
     EventType,
     ExposedPort,
+    ExtraRepo,
     GithubCapability,
     GithubLevel,
     Manifest,
@@ -36,6 +39,7 @@ from kubecoder_contracts import (
     PortType,
     ProblemType,
     RenameEnvironmentRequest,
+    RepoCleanupRequest,
     RepoSyncOutcome,
     RepoSyncResult,
     RestartDeltaField,
@@ -1695,6 +1699,25 @@ def test_restart_delta_field_has_tools_value() -> None:
     assert parsed.restart_needed == [RestartDeltaField.tools]
 
 
+def test_restart_delta_field_has_shared_repos_value() -> None:
+    # SC-03 (slice 058): the new `shared-repos` restart-delta class exists with the hyphenated
+    # value 'shared-repos', is distinct from every other member, and round-trips through a
+    # SyncResult carrying it.
+    assert RestartDeltaField.shared_repos == "shared-repos"
+    assert RestartDeltaField.shared_repos.value == "shared-repos"
+    assert RestartDeltaField.shared_repos is not RestartDeltaField.tools
+    values = [m.value for m in RestartDeltaField]
+    assert values.count("shared-repos") == 1
+    result = SyncResult(
+        mode=SyncMode.safe_sync,
+        restart_needed=[RestartDeltaField.shared_repos, RestartDeltaField.tools],
+    )
+    wire = result.model_dump(by_alias=True)
+    assert wire["restartNeeded"] == ["shared-repos", "tools"]
+    parsed = SyncResult.model_validate(wire)
+    assert parsed.restart_needed == [RestartDeltaField.shared_repos, RestartDeltaField.tools]
+
+
 def test_sync_result_round_trips_from_camel_case() -> None:
     result = SyncResult(mode=SyncMode.partial_sync)
     parsed = SyncResult.model_validate(result.model_dump(by_alias=True))
@@ -1821,3 +1844,99 @@ def test_capability_state_sample_helpers_still_construct_with_raw_slugs() -> Non
     status = _sample_worker_status()
     assert status.claude_code.session_state is SessionState.running
     assert status.model_dump(by_alias=True)["claudeCode"]["sessionState"] == "running"
+
+
+# --- shared project repos: shared flag + dead-weight report + cleanup (slice 058) --------
+
+
+def test_extra_repo_shared_absent_defaults_false() -> None:
+    # SC-01: an extra repo without the `shared` key defaults to not-shared (single-word plain
+    # key, no camelCase alias — cf. `tools`/`tty`).
+    repo = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "path": "Lib"})
+    assert repo.shared is False
+    assert repo.model_dump(by_alias=True)["shared"] is False
+
+
+@pytest.mark.parametrize(("value", "expected"), [(True, True), (False, False)])
+def test_extra_repo_shared_explicit_value(value: bool, expected: bool) -> None:
+    # SC-01: an explicit `shared: true` / `shared: false` parses to the given bool.
+    repo = ExtraRepo.model_validate(
+        {"url": "https://github.com/pvginkel/Lib", "path": "Lib", "shared": value}
+    )
+    assert repo.shared is expected
+    wire = repo.model_dump(by_alias=True)
+    assert wire["shared"] is expected
+    # plain single-word key, no alias — proven directly (ManifestBase has no alias_generator),
+    # not via the wire key (to_camel("shared") == "shared" would hide an alias if one existed)
+    assert ExtraRepo.model_fields["shared"].alias is None
+    assert ExtraRepo.model_validate(wire) == repo
+
+
+def test_manifest_repos_parse_identically_regardless_of_shared() -> None:
+    # SC-01: a manifest parses identically whether `shared` is absent, true, or false — absent
+    # and false both yield shared == False; true yields True. All three parse successfully.
+    absent = Manifest.model_validate({"repos": [{"url": "u", "path": "Lib"}]})
+    false = Manifest.model_validate({"repos": [{"url": "u", "path": "Lib", "shared": False}]})
+    true = Manifest.model_validate({"repos": [{"url": "u", "path": "Lib", "shared": True}]})
+    assert absent.repos[0].shared is False
+    assert false.repos[0].shared is False
+    assert true.repos[0].shared is True
+
+
+@pytest.mark.parametrize("kind", [DeadWeightKind.shadowed, DeadWeightKind.orphaned])
+def test_dead_weight_copy_round_trips_camel_case(kind: DeadWeightKind) -> None:
+    # SC-02: a DeadWeightCopy of each kind round-trips snake_case <-> camelCase (the wire keys
+    # match the deadWeightCopies entries) and re-validates from the camelCase JSON.
+    copy = DeadWeightCopy(kind=kind, repo="Lib", location="/zpool-dev/slug/work/Lib")
+    wire = copy.model_dump(by_alias=True)
+    assert wire == {"kind": kind.value, "repo": "Lib", "location": "/zpool-dev/slug/work/Lib"}
+    assert DeadWeightCopy.model_validate(wire) == copy
+
+
+def test_dead_weight_kind_values() -> None:
+    # SC-02: the two dead-weight kinds carry their expected wire values.
+    assert DeadWeightKind.shadowed.value == "shadowed"
+    assert DeadWeightKind.orphaned.value == "orphaned"
+
+
+def test_repo_cleanup_request_round_trips_camel_case() -> None:
+    # SC-04 / EP-01: the cleanup request body carries { kind, location } and round-trips
+    # camelCase <-> snake_case (validate from camelCase JSON, dump by_alias).
+    req = RepoCleanupRequest.model_validate(
+        {"kind": "orphaned", "location": "/zpool-dev/slug/repos/lib"}
+    )
+    assert req.kind is DeadWeightKind.orphaned
+    assert req.location == "/zpool-dev/slug/repos/lib"
+    wire = req.model_dump(by_alias=True)
+    assert wire == {"kind": "orphaned", "location": "/zpool-dev/slug/repos/lib"}
+    assert RepoCleanupRequest.model_validate(wire) == req
+
+
+def test_environment_dead_weight_copies_default_empty() -> None:
+    # SC-02: dead_weight_copies defaults to an empty list and serialises as a present `[]`
+    # (matching the services/ports pattern — always present, never omitted).
+    env = _sample_environment()
+    assert env.dead_weight_copies == []
+    wire = env.model_dump(by_alias=True)
+    assert wire["deadWeightCopies"] == []
+    assert Environment.model_validate(wire) == env
+
+
+def test_environment_dead_weight_copies_populated_round_trips() -> None:
+    # SC-02: a populated dead-weight report rides the Environment snapshot and round-trips
+    # camelCase both ways under the `deadWeightCopies` wire key.
+    env = _sample_environment()
+    env.dead_weight_copies = [
+        DeadWeightCopy(
+            kind=DeadWeightKind.shadowed, repo="Lib", location="/zpool-dev/slug/work/Lib"
+        ),
+        DeadWeightCopy(
+            kind=DeadWeightKind.orphaned, repo="lib", location="/zpool-dev/slug/repos/lib"
+        ),
+    ]
+    wire = env.model_dump(by_alias=True)
+    assert wire["deadWeightCopies"] == [
+        {"kind": "shadowed", "repo": "Lib", "location": "/zpool-dev/slug/work/Lib"},
+        {"kind": "orphaned", "repo": "lib", "location": "/zpool-dev/slug/repos/lib"},
+    ]
+    assert Environment.model_validate(wire) == env
