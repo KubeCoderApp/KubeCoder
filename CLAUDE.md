@@ -105,11 +105,6 @@ append-only log — see [`../KubeCoderSpecs/handovers/seed_documentation_set.md`
 
 - **Never bypass the change workflow.** Dev agents always use `/major-change` or
   `/minor-change`. If an agent can't make progress, the slice is too large — tell the user.
-- **Keep the root `.claude/agents/` dev-agent copies.** The four dev agents (code-writer/reviewer,
-  plan-writer/reviewer) live both per-subproject and at the repo root. The root copies are
-  load-bearing: cross-repo image slices (DockerImages / HelmCharts) dispatch `/major-change` at
-  `--project root` cwd, where only root agents are discoverable. Subproject dispatches use their
-  closer copy (closest-to-cwd precedence), so the root copies don't interfere — don't delete them.
 - **Briefs describe outcomes, not implementation.** Every explicit request becomes an
   acceptance criterion. No code, pseudocode, or symbol names in briefs.
 - **Never dismiss test failures as flaky.** The suite is green before every slice; a
