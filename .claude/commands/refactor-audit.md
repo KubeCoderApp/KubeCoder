@@ -1,3 +1,7 @@
+---
+description: Analyze codebase structural health (code-health tool + targeted review) and recommend grouped refactoring work for /triage.
+---
+
 # Refactor Audit
 
 Analyze the codebase for structural health issues and recommend refactoring slices. Uses the `code-health` tool output as a starting point, then does targeted code review to produce grounded, grouped recommendations.

@@ -1,3 +1,7 @@
+---
+description: Scan a subproject for duplicated patterns and reinvented utilities, producing a prioritized backlog for /triage.
+---
+
 # Quality Improver
 
 Scan a subproject for duplicated patterns and reinvented utilities, producing a prioritized backlog for `/triage`. Argument: `<subproject> [--since <git-ref> | --last <N>]`.

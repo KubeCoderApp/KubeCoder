@@ -1,34 +1,39 @@
+---
+description: Group a batch of findings, bugs, or requests into grounded slice folders (slice.md under slices/NNN_slug/) — the required input to /plan-slice. Does not plan slices.
+---
+
 # Triage
 
-Turn a batch of findings, requests, and issue-tracker items into grounded **change-request
-bundles** — self-contained work packages the slice writer picks up later. Argument (optional):
-path to a findings document (e.g., `tmp/uat_testing.md`).
+Turn a batch of findings, requests, and issue-tracker items into grounded **slice folders** —
+self-contained change requests under `../KubeCoderSpecs/slices/NNN_slug/`, the input to
+`/plan-slice`. Argument (optional): path to a findings document (e.g., `tmp/uat_testing.md`).
 
 The input can be a UAT run, a list of bugs, a change-request dump, chat discussion, or any
 unstructured collection of issues. Triage understands it, groups it by subject, and writes one
-bundle per group. **Triage does not write slices** — that is the slice writer's job, in a
+slice per group. **Triage does not plan slices** — the task breakdown is `/plan-slice`'s job, in a
 separate, deliberate act.
 
-## Triage is mandatory — and it stops at the bundle
+## Triage is mandatory — and it stops at the slice request
 
-- **Every change that will become a slice goes through triage first.** This is a hard rule. The
-  bundle is the required input to `/write-slice`; there is no slicing without one.
-- **Triage does not start `/write-slice` itself.** When the bundles are written, stop. The
-  operator picks a bundle up later — usually in a fresh session — and runs `/write-slice` then.
-  Do not assume the operator will action every bundle immediately.
+- **Every change goes through triage first.** This is a hard rule. The slice folder's `slice.md`
+  is the required input to `/plan-slice`; there is no planning without one.
+- **Triage does not start `/plan-slice` itself.** When the slices are written, stop. The operator
+  picks a slice up later — usually in a fresh session — and runs `/plan-slice` then. Do not assume
+  the operator will action every slice immediately.
 - **The one exception is operator-initiated — never your own judgement.** Only when the **operator
-  explicitly asks** you to carry straight on into `/write-slice` in the same session may you do so,
+  explicitly asks** you to carry straight on into `/plan-slice` in the same session may you do so,
   and only if you also agree the request is a single isolated, genuinely minimal change (a clear bug
   fix, a cosmetic fix, an impactful-but-honestly-straightforward change). You never decide this on
-  your own: absent an explicit operator request, you stop at the bundle, full stop. If the operator
-  asks but you judge the change is not minimal, say so. Even when you do proceed, the bundle is still
-  produced, the full slice-writing process still applies, and you **never** do this from a sub-agent.
+  your own: absent an explicit operator request, you stop at the slice, full stop. If the operator
+  asks but you judge the change is not minimal, say so. Even when you do proceed, `slice.md` is
+  still produced, the full planning process still applies, and you **never** do this from a
+  sub-agent.
 
 ## What this skill does
 
 You are the orchestrator. You do not write application code, and you do not design the
-implementation — you produce work packages that the slice writer (and, downstream, the dev
-agents) execute.
+implementation — you produce work packages that the planner (and, downstream, the dev agents)
+execute.
 
 ## Procedure
 
@@ -48,7 +53,7 @@ with:
 - Its source (findings-document reference, issue-tracker id, or both).
 
 This document is scratch — it exists to drive the clarification loop and is **deleted at the end
-of triage** (Phase 7), once all information has been absorbed into the bundles.
+of triage** (Phase 7), once all information has been absorbed into the slices.
 
 **1c. Clarify until you fully understand every item.** For every item that is vague, missing
 information, or that simply needs research before it can be understood, add a **QUESTION** marker.
@@ -61,13 +66,13 @@ whether it is a rough sketch for inspiration or a considered surface.** The two 
 page but demand opposite treatment: a sketch you may reshape freely; a considered surface you carry
 through as a spec (Phase 5). Don't assume — ask.
 
-**Do not group items into bundles yet.** Phase 1 is about understanding individual items, not
+**Do not group items into slices yet.** Phase 1 is about understanding individual items, not
 deciding how they cluster.
 
 ### Phase 2: Ground enough to understand
 
 Research items only to the depth needed to *understand* them — not to design or implement them.
-The deep, file:line grounding that briefs depend on is the **slice writer's** job, not triage's.
+The deep, file:line grounding that task plans depend on is the **planner's** job, not triage's.
 
 - For an item whose meaning or feasibility is unclear, read the relevant code (use `Explore`
   sub-agents in parallel for groups of related items) until you understand what is actually being
@@ -75,7 +80,7 @@ The deep, file:line grounding that briefs depend on is the **slice writer's** jo
 - Record findings back into the triage working document, and raise follow-up **QUESTION** markers
   where the code contradicts the reported behaviour or the request is ambiguous.
 - If an item genuinely required research to understand, capture that research as a separate
-  document — it becomes an attachment in the item's bundle (Phase 5).
+  document — it becomes an attachment in the item's slice folder (Phase 5).
 
 A concrete goal of this phase is to gather enough information that you can group the items **with
 confidence** in Phase 4 — you have to understand what each item really is before you can judge what
@@ -88,7 +93,7 @@ Iterate follow-up questions with the operator until resolved or explicitly defer
 Identify items that should not become slice work:
 
 - **Already implemented, or a duplicate** → **archive the card** (leave a short comment saying why).
-  It never reaches a bundle.
+  It never reaches a slice.
 - **Pure discussion / no actionable work** → flag for the operator.
 - **Infrastructure or tooling work that bypasses the dev-agent slice workflow** (e.g. orchestrator
   tooling, chart-only ops) → note it for the operator; it is handled outside slices.
@@ -97,100 +102,110 @@ Present the separation to the operator for confirmation before grouping.
 
 ### Phase 4: Group into logical categories
 
-Group the remaining items into **change requests**. Follow these rules:
+Group the remaining items into **slices**. Follow these rules:
 
-- **Group by related subject**, not by slice boundaries. You are deciding what work is *about the
-  same thing*, not authoring slices. The slice writer decides slice boundaries later.
+- **Group by related subject.** You are deciding what work is *about the same thing*; the planner
+  decides the task breakdown later.
 - **Do not use the number of API surfaces or applications touched as a grouping metric.**
   Delivering a feature end-to-end and correct matters more than limiting development complexity.
-- **Favor larger groups.** It is easier for the slice writer to split one bundle into two slices
-  than to notice adjacent work that was scattered across separate bundles and never came into
-  view. When in doubt, group together.
+- **Favor larger groups, sized with the task model in mind.** A slice executes as 2–4 (max 5)
+  independently testable, project-local tasks. A group that would plan to more than that is fine —
+  raise it with the operator and split it into two slices here. It is easier to split now than to
+  notice adjacent work scattered across separate slices later; when in doubt, group together.
 - **Sanity-check against under-grouping.** Before finalizing, glance at the areas/files each item
   touches (from Phase 2's grounding): items that hit the same area or the same file almost certainly
-  belong together. Over-grouping is cheap for the slice writer to split; *scattering* related work
-  across separate bundles is the expensive miss — that is the one to catch here.
+  belong together. Over-grouping is cheap to split; *scattering* related work across separate
+  slices is the expensive miss — that is the one to catch here.
 
-### Phase 5: Write the change-request bundles
+### Phase 5: Write the slices
 
-For each group, create a bundle under `../KubeCoderSpecs/change_requests/<snake_case_slug>/`. The
-`change_requests/` folder sits next to `slices/`; bundles persist there until the operator actions
-them (do not assume immediate action).
+For each group, allocate a slice number and create the slice folder:
 
-Each bundle contains:
+```bash
+N=$(../KubeCoderSpecs/scripts/allocate-next-slice.sh)   # prints e.g. 074
+mkdir ../KubeCoderSpecs/slices/${N}_<snake_case_slug>
+```
 
-- **`change_request.md`** — a self-contained write-up of the change request. It must absorb **all**
-  the relevant material so the slice writer can work from the bundle alone:
+(The allocator is flock-guarded so concurrent sessions never collide; a burned number is a harmless
+gap. Follow-up work to an existing slice takes a letter suffix — `087b` — not a fresh number.)
+Slices persist there until the operator actions them (do not assume immediate action); a slice
+that has no `tasks/` folder yet is awaiting `/plan-slice`.
+
+Each slice folder contains:
+
+- **`slice.md`** — a self-contained write-up of the change request. It must absorb **all**
+  the relevant material so the planner can work from the slice alone:
   - A one-line summary, then the detail of what is being requested and why.
   - **Abstracts of every referenced artifact** — the relevant content of findings-document
     sections, issue-tracker cards, and chat discussion, pulled in (not just linked).
   - **Operator-provided API/spec definitions are carried through as specs.** When the operator hands
     you an API or interface definition (tool signatures, endpoint shapes, schemas, wire contracts),
-    preserve it **in the bundle** at signature-level fidelity — named operations, parameters and
-    defaults, return shapes, enums. The slice writer usually works from the bundle alone, in a fresh
+    preserve it **in `slice.md`** at signature-level fidelity — named operations, parameters and
+    defaults, return shapes, enums. The planner usually works from the slice alone, in a fresh
     session that never saw the chat, so a surface that lives only in the conversation is lost to
-    them. You **may evolve or improve it** during triage — a cleaner version in the bundle is welcome,
+    them. You **may evolve or improve it** during triage — a cleaner version in the slice is welcome,
     and you should fold in any simplifications the operator agreed while clarifying — but the guardrail
-    is that the slice writer must not end up building a **substantially different** API than the one
+    is that the planner must not end up building a **substantially different** API than the one
     the operator specified. Mark the **deltas** from the operator's original for provenance. (This is
     absorbing the operator's own spec, not authoring a new contract — see "Don't design" below.)
-  - The **Q&A** you did with the operator during clarification, captured so the slice writer
+  - The **Q&A** you did with the operator during clarification, captured so the planner
     inherits that understanding.
   - **References to the issue-tracker items** that belong to this change request (by id).
 - **Attachments (optional)** — any research document you produced in Phase 2, and any pre-existing
   prior work that informs the request. If a relevant document already lives in `handovers/` (a
-  prior design or proposal), **move it into the bundle** so the slice writer has it in one place.
+  prior design or proposal), **move it into the slice folder** so the planner has it in one place.
 
-Your job here is to *bundle and absorb existing material* into a form the slice writer can focus
-on — not to invent design, write acceptance criteria, or propose an implementation.
+Finally, add the slice to the **Pending** section of `../KubeCoderSpecs/README.md` as a single
+line matching the existing entries — `- **NNN** — <short title>: <one-clause summary> (#refs)` —
+and commit the slice folder to the specs repo (stage files by name).
+
+Your job here is to *absorb existing material* into a form the planner can focus on — not to
+invent design, write acceptance criteria, or propose an implementation.
 
 ### Phase 6: Update the issue tracker
 
 The Triage cards are just collected thoughts and ideas — they have no standalone value once a slice
-forms. For each `KubeCoder` card that was folded into a bundle:
+exists. For each `KubeCoder` card that was folded into a slice:
 
-- Keep the `KubeCoder` owner tag and nothing else — the model drops type and area labels.
-- Rewrite the card description only where it is too thin to recognise later — enough that the bundle
-  stands on its own. Don't over-format; these cards are short-lived.
-- Move the card from **Inbox** to **Accepted** — grouped into a change request, not yet sliced.
-
-These are temporary **source cards**: when `/write-slice` forms a slice from the bundle it
-**archives the source cards and opens a single card on the Kanban board (To Do) that represents the
-slice** (which then flows **To Do → In Progress → Done**). The only cards you archive yourself here
-are the already-implemented / duplicate ones separated out in Phase 3 — never the ones bound for a
-bundle. Items the operator wants parked rather than sliced go to **Later**; ones rejected outright go
-to **Won't Do**.
+- **Create one card on the Kanban board (To Do) per slice you wrote** — title `[NNN] <slice
+  title>`, the `KubeCoder` label and no other, a short highlights summary (not a restatement), a
+  pointer to the slice folder, and the source-card ids it subsumes. That card flows **To Do → In
+  Progress → Done** through `/run-slice`.
+- **Archive the source cards** the slice subsumes — their content now lives in `slice.md`. Also
+  archive the already-implemented / duplicate ones separated out in Phase 3 (with a short comment
+  saying why). Items the operator wants parked rather than sliced go to **Later**; ones rejected
+  outright go to **Won't Do**.
 
 ### Phase 7: Finish
 
 **7a. Delete the transient triage working document.** All information must by now live in the
-bundles — the operator should be able to delete the triage scratch doc with nothing lost. If
+slices — the operator should be able to delete the triage scratch doc with nothing lost. If
 anything would be lost, it has not been absorbed yet; fix that before deleting.
 
 **7b. Notify the operator:**
 
 ```bash
-python3 scripts/send_message.py --title "Triage complete" "N items triaged into M change-request bundles under ../KubeCoderSpecs/change_requests/. Run /write-slice on a bundle when ready."
+python3 scripts/send_message.py --title "Triage complete" "N items triaged into M slices under ../KubeCoderSpecs/slices/. Run /plan-slice on a slice when ready."
 ```
 
-Then stop. Do not start `/write-slice` (except under the narrow interactive minimal-change
+Then stop. Do not start `/plan-slice` (except under the narrow interactive minimal-change
 exception at the top of this skill).
 
 ## Key principles
 
 - **Ground only to understand.** Read enough code to understand and de-risk each item. Leave the
-  deep file:line grounding to the slice writer — doing it twice wastes effort and goes stale.
-- **Don't write slices, don't design.** Triage's output is grouped, absorbed work packages. No
-  acceptance criteria, no briefs, no *new* API contracts, no implementation proposals. (Preserving an
-  API the operator *hands* you is not designing — see the next principle.)
+  deep file:line grounding to the planner — doing it twice wastes effort and goes stale.
+- **Don't plan, don't design.** Triage's output is grouped, absorbed change requests. No task
+  breakdowns, no acceptance criteria, no *new* API contracts, no implementation proposals.
+  (Preserving an API the operator *hands* you is not designing — see the next principle.)
 - **Treat operator-provided specs as specs.** An API or interface the operator gives you (tool
   signatures, endpoint shapes, schemas — any API service) is source material, not a prompt to
-  redesign. Preserve it in the bundle at signature-level fidelity; evolving or simplifying it is fine
+  redesign. Preserve it in `slice.md` at signature-level fidelity; evolving or simplifying it is fine
   and expected (record the deltas), but substituting a substantially different surface is not. If you
   can't tell whether it's a sketch or a considered surface, ask (Phase 1c).
 - **Favor larger groups.** Splitting later is cheap; missing adjacent work is expensive.
 - **Iterate with the operator.** Ambiguous items get a QUESTION and a conversation, not a guess.
-- **All information must have a home in the bundle.** When triage is done, the triage working
-  document is deleted and every fact lives in a `change_request.md` or its attachments.
+- **All information must have a home in the slice.** When triage is done, the triage working
+  document is deleted and every fact lives in a `slice.md` or its attachments.
 - **Don't write application code.** If the operator asks for an ad hoc code change, push back and
-  route it through a bundle (or, if it truly qualifies, the interactive minimal-change exception).
+  route it through a slice (or, if it truly qualifies, the interactive minimal-change exception).

@@ -1,3 +1,7 @@
+---
+description: Sub-session worker for /quality-improver: scan one subproject for duplication and produce a ranked JSON backlog plus a markdown summary.
+---
+
 # Quality Issue Finder
 
 Scan this subproject for duplicated patterns and reinvented utilities. Produce a ranked JSON backlog and a human-readable markdown summary.
