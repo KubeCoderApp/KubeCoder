@@ -55,6 +55,12 @@ information, or that simply needs research before it can be understood, add a **
 Present the document to the operator and iterate until every item is understood. Understanding the
 request fully is the whole point of this phase — do not guess.
 
+When an item hands you an **API or interface definition** — tool signatures, endpoint shapes, a
+schema, a wire contract, anything with named operations, parameters, and return shapes — **ask
+whether it is a rough sketch for inspiration or a considered surface.** The two look alike on the
+page but demand opposite treatment: a sketch you may reshape freely; a considered surface you carry
+through as a spec (Phase 5). Don't assume — ask.
+
 **Do not group items into bundles yet.** Phase 1 is about understanding individual items, not
 deciding how they cluster.
 
@@ -118,6 +124,16 @@ Each bundle contains:
   - A one-line summary, then the detail of what is being requested and why.
   - **Abstracts of every referenced artifact** — the relevant content of findings-document
     sections, issue-tracker cards, and chat discussion, pulled in (not just linked).
+  - **Operator-provided API/spec definitions are carried through as specs.** When the operator hands
+    you an API or interface definition (tool signatures, endpoint shapes, schemas, wire contracts),
+    preserve it **in the bundle** at signature-level fidelity — named operations, parameters and
+    defaults, return shapes, enums. The slice writer usually works from the bundle alone, in a fresh
+    session that never saw the chat, so a surface that lives only in the conversation is lost to
+    them. You **may evolve or improve it** during triage — a cleaner version in the bundle is welcome,
+    and you should fold in any simplifications the operator agreed while clarifying — but the guardrail
+    is that the slice writer must not end up building a **substantially different** API than the one
+    the operator specified. Mark the **deltas** from the operator's original for provenance. (This is
+    absorbing the operator's own spec, not authoring a new contract — see "Don't design" below.)
   - The **Q&A** you did with the operator during clarification, captured so the slice writer
     inherits that understanding.
   - **References to the issue-tracker items** that belong to this change request (by id).
@@ -165,7 +181,13 @@ exception at the top of this skill).
 - **Ground only to understand.** Read enough code to understand and de-risk each item. Leave the
   deep file:line grounding to the slice writer — doing it twice wastes effort and goes stale.
 - **Don't write slices, don't design.** Triage's output is grouped, absorbed work packages. No
-  acceptance criteria, no briefs, no API contracts, no implementation proposals.
+  acceptance criteria, no briefs, no *new* API contracts, no implementation proposals. (Preserving an
+  API the operator *hands* you is not designing — see the next principle.)
+- **Treat operator-provided specs as specs.** An API or interface the operator gives you (tool
+  signatures, endpoint shapes, schemas — any API service) is source material, not a prompt to
+  redesign. Preserve it in the bundle at signature-level fidelity; evolving or simplifying it is fine
+  and expected (record the deltas), but substituting a substantially different surface is not. If you
+  can't tell whether it's a sketch or a considered surface, ask (Phase 1c).
 - **Favor larger groups.** Splitting later is cheap; missing adjacent work is expensive.
 - **Iterate with the operator.** Ambiguous items get a QUESTION and a conversation, not a guess.
 - **All information must have a home in the bundle.** When triage is done, the triage working
