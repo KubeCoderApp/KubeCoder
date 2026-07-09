@@ -264,13 +264,23 @@ def find_downstream_build(
         time.sleep(poll)
 
 
-def dump_failure_log(jk: Jenkins, job_url: str, name: str, build: dict, log_dir: str) -> str:
+def dump_failure_log(
+    jk: Jenkins, job_url: str, name: str, build: dict, log_dir: str
+) -> tuple[str, str]:
+    """Write the failing build's console to disk; return (path, console text)."""
     os.makedirs(log_dir, exist_ok=True)
     safe = name.replace("/", "_")
     path = os.path.join(log_dir, f"{safe}_{build['number']}.log")
+    console = jk.get_console(f"{job_url}/{build['number']}")
     with open(path, "w") as fh:
-        fh.write(jk.get_console(f"{job_url}/{build['number']}"))
-    return path
+        fh.write(console)
+    return path, console
+
+
+def failure_tail(console: str, lines: int = 60) -> str:
+    """The last ``lines`` non-empty console lines — where Jenkins failures live."""
+    tail = [line for line in console.splitlines() if line.strip()]
+    return "\n".join(tail[-lines:])
 
 
 def make_logger():
@@ -352,6 +362,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=os.path.join(tempfile.gettempdir(), "track_build"),
         help="where to write failing builds' console logs",
     )
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="on failure, print the failing build's console tail to stdout "
+        "(so the caller never has to read the raw log)",
+    )
     return parser.parse_args(argv)
 
 
@@ -405,16 +421,22 @@ def run(args: argparse.Namespace) -> int:
             tracked.append((ds_name, ds_url, ds_build))
 
     rows: list[tuple[str, dict, str | None]] = []
+    diagnoses: list[tuple[str, dict, str]] = []
     any_failed = False
     for name, url, build in tracked:
         logfile = None
         if build.get("result") != "SUCCESS":
             any_failed = True
-            logfile = dump_failure_log(jk, url, name, build, args.log_dir)
+            logfile, console = dump_failure_log(jk, url, name, build, args.log_dir)
             log(f"{name} #{build['number']} not SUCCESS — full log: {logfile}")
+            if args.diagnose:
+                diagnoses.append((name, build, failure_tail(console)))
         rows.append((name, build, logfile))
 
     print_summary(rows, events, op_error)
+    for name, build, tail in diagnoses:
+        print(f"\n=== Failure tail: {name} #{build['number']} ({build.get('result')}) ===")
+        print(tail)
     if op_error:
         return 3
     return 1 if any_failed else 0

@@ -29,6 +29,10 @@ system-level design) and **each subproject** (`controller/`, `worker/`, `bot/`,
   into one file. Reach for subfolders once a scope grows past a handful of docs.
 - **Small, targeted topic docs.** One subject per doc. **Split rather than grow** — when a doc starts
   covering two subjects, cut it in two and index both. Small docs keep a reading list cheap to load.
+  100 lines is big; a doc that size is usually several topics wearing one title.
+- **State every fact exactly once.** No recap or summary sentences, no restating another doc's
+  content (link it), no re-explaining what the previous paragraph established. Every doc is re-read
+  by every session whose reading list includes it — each redundant line is paid for indefinitely.
 - **Each doc is self-describing.** Its subject is obvious from the title and first lines.
 - **State the design as it is.** A topic doc reads as "how it works and why," not "what we decided on
   date X." Rationale is welcome; a chronological log is not. **No tombstones** — when a convention is
@@ -61,9 +65,9 @@ they remain the unit a slice writer cites. What changes is where the *content* l
 Whoever authors or changes a decision or a design convention owns reflecting it into the docs. In
 practice:
 
-- **`/write-slice`** is the primary keeper. A slice writer already records the decisions a slice
-  makes; recording one now includes putting its rationale in the right topic doc and adding (or
-  updating) its row in the decision index. Same act, one more output.
+- **`/plan-slice`** is the primary keeper. The planning session already records the decisions a
+  slice makes; recording one now includes putting its rationale in the right topic doc and adding
+  (or updating) its row in the decision index. Same act, one more output.
 - **`/run-slice`** verifies at close-out that the docs match what was actually built, and reconciles
   if the implementation diverged from the authored decision.
 - **`/update-docs`** seeds a scope from nothing and reconciles drift in bulk — on demand, or with a
