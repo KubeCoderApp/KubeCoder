@@ -31,3 +31,14 @@ The extension reopens one terminal per live session by running the worker's non-
 not recreate sessions (the worker's restore-all does that). Installing a programmatic extension into
 KubeCoder-owned server infrastructure is consistent with the no-tasks-file rule (D073), not a reversal
 of it — it touches no operator tree.
+
+## Packaging the .vsix (local and CI)
+
+`scripts/package-extension.sh` (from `worker/`; resolves paths from its own location) packages the
+extension to the gitignored `build/extension.vsix`. No argument packages the committed `0.0.1` and
+leaves `package.json` clean; CI passes `0.0.${BUILD_NUMBER}` (version-only
+`--no-update-package-json` / `--no-git-tag-version` flags apply only on that branch). The script is
+the single source CI invokes and MUST run before the image build — a build with no prior packaging
+run hard-fails at the Dockerfile `COPY`. A dev `go build` / `go test` needs no vsix: the resolver
+reports it absent and the tunnel omits the install flag with a loud `slog.Warn`. Never commit the
+staged `.vsix`.

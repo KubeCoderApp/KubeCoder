@@ -81,3 +81,13 @@ created/deleted + the right `Environment` projection), the failure path (a recor
 status + the matching event), and any status-transition events. Pure helpers (status
 derivation, naming, quantity parsing, manifest reading) get direct unit tests in their own
 `test_<module>.py`.
+
+## Faking policy (settled)
+
+Fake only what we don't control (root `docs/conventions/real-implementation-testing.md`). For k8s
+the accepted approach (operator, 2026-07-04) is: `FakeCoreV1` backs the unit suite, and behavior
+against the **real cluster is verified live** — the sandbox kubeconfigs make live tests expected,
+not optional, for changes whose k8s behavior a fake can't prove (scheduling, deletion timing,
+admission). This compromise is settled — don't re-litigate it per slice (a structured real-k8s
+suite tier is parked as Triage #148). Maintaining `FakeCoreV1` for new reconcile surface is fine;
+introducing NEW fakes of other controlled components is not.

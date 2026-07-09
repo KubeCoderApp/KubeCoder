@@ -108,3 +108,13 @@ The subprocess-touching end-to-end behaviour — the real `code` CLI, real tmux
 launch/resume/survival, and live `code tunnel` stdout parsing — cannot be validated in the
 sandbox. Unit-test the decision points with fakes; final sign-off of those paths requires the
 operator's live-cluster validation (LV-01). Do not claim them as sandbox-verified.
+
+## Faking policy (settled)
+
+Fake only what we don't control (root `docs/conventions/real-implementation-testing.md`). tmux and
+git are controlled binaries and belong under real test coverage (throwaway `tmux -L` servers,
+scratch repos in `t.TempDir()`); the seam-faked suite is a legacy exception with migration tracked
+on the Triage board (CI's golang stage gains tmux in the same slice). Until it lands: any change
+that composes or parses a real tool's CLI must probe the real binary ad hoc in the sandbox and
+shape fakes from captured output — imagined fixtures are how four tmux-class defects escaped to
+prod. Truly external effects (the MS tunnel relay, the network) stay faked.

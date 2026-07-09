@@ -14,7 +14,13 @@ contract change starts at the controller (the leading subproject) and ripples ou
 worker — make the whole ripple at once.
 
 There is **no backwards-compatibility surface to maintain**, because there is nothing outside the
-deployment to be compatible with.
+deployment to be compatible with. The boundary of that license: **internal interfaces** (code-level
+APIs, module boundaries, anything both of whose sides deploy together) break freely; **external
+surfaces** — anything a deployed cluster or persisted data depends on across a deploy (the
+`api/*.md` wire contracts between separately-restarting pods, storage layouts on the PV,
+Kubernetes object shapes the reconciler reads back) — still change cleanly rather than
+compatibly, but the change must account for what already exists live (a migration note, a
+reconcile that tolerates the old shape until re-created, or an explicit recreate step).
 
 ## No API versioning
 
@@ -32,5 +38,4 @@ markers, no stub functions, no re-exports left at the old import path, no "moved
 same applies to this documentation set: a superseded convention is a *rewrite* of the doc, never an
 appended changelog (see the [documentation model](../documentation-model.md)).
 
-These three rules are repeated verbatim in every subproject's `CLAUDE.md`; this doc is their canonical
-home.
+This doc is the canonical home of these rules; the root `CLAUDE.md` carries the three-line summary.

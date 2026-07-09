@@ -97,3 +97,11 @@ A feature is covered when it has a test at the right altitude:
 - Auth, config, state, health changes → the matching focused module.
 
 A feature without a test is incomplete (CLAUDE.md).
+
+## Faking policy (settled)
+
+Fake only what we don't control (root `docs/conventions/real-implementation-testing.md`). The
+recorded Telegram transport is correct — Telegram is external. `FakeController` fakes our own
+controller — a legacy exception with migration (real in-process controller app) tracked on the
+Triage board; maintaining it for new endpoints is fine while the exception stands, but do not
+introduce NEW fakes of other controlled components.

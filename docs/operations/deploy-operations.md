@@ -1,10 +1,44 @@
 # prd deploy operations & hazards
 
-The hazards and operational rules that surround a KubeCoder deploy — the failure modes that
-recur, and the discipline that avoids them. This is the companion to CLAUDE.md's **"Deploying
-KubeCoder"** section: that section owns the happy path (the push → Jenkins → HelmCharts
-target-state flow, the deploy command block, and the always-gated "explicit go" rule); this doc
-owns *what goes wrong* and *why*, so read it before pushing app code or deploying the chart.
+How KubeCoder deploys, and the failure modes that recur. **Pushing to a remote and deploying to
+prd ALWAYS require the operator's explicit green light** (root `CLAUDE.md` carries that hard
+rule); everything below happens only after it.
+
+## The two deploy paths (the happy path)
+
+**App changes (controller / bot / worker) — push to deploy.** Commit and push `origin/main`; CI
+(`Jenkinsfile`) runs validate (`uv sync` + ruff + pytest) → the contracts drift gate → builds the
+three app images → triggers the HelmCharts **target-state** pipeline, which rolls `kubecoder-prd`
+to the new digest. Running env pods are untouched (a new worker image takes effect on the next env
+create); rollback = redeploy the prior digest. Push mechanics: `gh` is not installed, so supply
+`$GIT_TOKEN` via a one-shot inline helper —
+`git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' push origin main`.
+Track the build with `tools/ai_workflow/track_build.py` (never hand-poll Jenkins).
+
+**Chart changes (`/work/HelmCharts`).** Edit the chart under `charts/kubecoder/` (per-stage values
+under `configs/prd/kubecoder/`); then, in **one** shell (the env doesn't persist across Bash
+calls):
+
+```bash
+export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass BAO_CACERT=/work/HelmCharts/homelab-root.crt
+cat /etc/ssl/certs/ca-certificates.crt /work/HelmCharts/homelab-root.crt > /tmp/ca-combined.crt
+export SSL_CERT_FILE=/tmp/ca-combined.crt REQUESTS_CA_BUNDLE=/tmp/ca-combined.crt
+. /work/Ansible/scripts/bao-login.sh        # logs into OpenBao (read-only use here)
+. scripts/setup-env.sh prd                  # do NOT pipe these — piping loses the exports
+poetry run deploy prd/kubecoder
+```
+
+This also applies the chart's terraform-backed storage anchor. Hand back the full deploy output.
+
+**Inspecting the cluster.** `~/.kube/config-prd` is full prd admin; the `development`-namespace
+kubeconfig at `/home/ubuntu/claude-kubeconfig.yaml` (context `claude-code`) is writable in that
+namespace. KubeCoder is not in active use yet, so below-a-push cluster actions (recreate envs,
+inspect pods/logs/events) are free to take while debugging. The SSH key at
+`/work/Obsidian/Attachments/id_ed25519_ansible` reads prd cluster state read-only. Still
+operator-driven: OpenBao/ESO secret changes and standalone terraform / ansible-playbook runs —
+prepare, propose the exact command, wait.
+
+## The hazards
 
 Two facts frame everything below:
 

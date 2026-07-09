@@ -47,24 +47,18 @@ only** (LV-03) and is not automated. See [`docs/testing.md`](docs/testing.md).
 npm run package   # vsce package -> kubecoder-session-restore-<version>.vsix
 ```
 
-The build packages this subproject into a `.vsix`; the worker embeds that artifact (Go
-embed) and installs it on every `code tunnel` start via `--install-extension`. The CI
-packaging step, the worker Go-embed wiring, and the `kc session attach` subcommand are **out of
-scope for this subproject** — see slice 034.
+The build packages this subproject into a `.vsix`; the worker ships it as a plain file in its
+image and installs it on every `code tunnel` start via `--install-extension` (D121 — see
+[`../worker/docs/vscode-extension.md`](../worker/docs/vscode-extension.md)). The CI packaging
+step, the worker wiring, and the `kc session attach` subcommand are **out of scope for this
+subproject** — see slice 034.
 
 ## Documentation
 
-This subproject's design + conventions live in **`docs/`** as small, single-topic docs indexed by
-**`docs/index.md`** — the entry point a plan's required-reading list is built from, so keep each doc
-small and its index line precise. Cross-cutting and system-level design lives in the **root**
-[`docs/`](../docs/index.md), and the [documentation model](../docs/documentation-model.md) is how the
-whole set is organized and kept current. A change that alters the design or a convention here is not
-done until its doc — and, for a decision, the thin `DNNN` index — reflects it.
-
-## Design philosophy
-
-Clean breaking changes, no tombstones, testability is critical — the root
-`/work/KubeCoder/CLAUDE.md` rules apply here too.
+This subproject sits in the `/work/KubeCoder` monorepo: the root `CLAUDE.md` and root
+[`docs/`](../docs/index.md) apply here. Its own design lives in `docs/`, indexed by
+[`docs/index.md`](docs/index.md) — a change that alters a design or convention is not done until
+its doc (and, for a decision, the thin `DNNN` index) reflects it.
 
 ## Specs
 
