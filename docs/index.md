@@ -31,6 +31,9 @@ doc. Read the entry for the area you're working in.
   per-subproject migration state.
 - [conventions/secrets.md](conventions/secrets.md) — secrets are ESO-backed and projected as named
   env vars; never hand-roll Secrets; the controller has no OpenBao identity.
+- [conventions/task-workflow.md](conventions/task-workflow.md) — the slice/task development
+  workflow: triage → plan-slice → task runner; folder layout, the verdict contract, bounded loops,
+  the escalation ladder.
 - [conventions/uv-workspace.md](conventions/uv-workspace.md) — repo layout: one uv workspace
   (contracts + controller + bot), the worker as a standalone Go module, one built image per app.
 

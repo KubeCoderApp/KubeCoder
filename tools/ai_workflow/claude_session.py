@@ -9,13 +9,21 @@ Three subcommands:
 Prompts can be passed via --prompt-file or piped via stdin.
 The prompt is always delivered to claude via stdin to avoid shell escaping issues.
 
+The working directory comes from --project (a configured name) or --cwd (any
+directory — the session loads that directory's CLAUDE.md/project.yaml context).
+Sessions can run under an agent definition (--agent) and a model override
+(--model). Progress streaming to stderr is OFF by default (it would land in a
+calling agent's context); pass -v/--verbose to stream it.
+
 Each invocation drives claude over the stream-json protocol as a persistent
 (stdin-open) session: the prompt is sent as one stream-json user message and
 stdin is held open so the harness re-invokes the model when backgrounded
 sub-agents finish, letting a whole change workflow complete in one process.
 See TurnTracker / _run() for the background-task termination detection.
 
-State files are saved to <project_root>/.claude/sessions/<project_name>.json
+Other tooling (the task runner) uses this module as a library via run_claude().
+
+State files are saved to <project_root>/.claude/sessions/<name>.json
 """
 
 import argparse
@@ -280,7 +288,11 @@ def _read_prompt(args) -> str:
     return sys.stdin.read()
 
 
-def _build_cmd(session_id: str | None = None) -> list[str]:
+def _build_cmd(
+    session_id: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+) -> list[str]:
     """Build the claude command. Prompt is delivered as a stream-json message.
 
     `--input-format stream-json` keeps the process alive reading stdin rather
@@ -299,12 +311,18 @@ def _build_cmd(session_id: str | None = None) -> list[str]:
     ]
     if session_id:
         cmd.extend(["--resume", session_id])
+    if agent:
+        cmd.extend(["--agent", agent])
+    if model:
+        cmd.extend(["--model", model])
     return cmd
 
 
-def _build_env() -> dict[str, str]:
+def _build_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env.pop("CLAUDECODE", None)
+    if extra:
+        env.update(extra)
     return env
 
 
@@ -389,8 +407,9 @@ def _extract_result(obj: dict, result: StreamResult) -> None:
         result.session_id = obj.get("session_id") or result.session_id
 
 
-def _run(cmd: list[str], project: str, timeout: int,
-         state: dict, state_name: str, prompt: str) -> tuple[int, StreamResult]:
+def _run(cmd: list[str], cwd: str, timeout: int, prompt: str,
+         on_pid=None, progress=None,
+         extra_env: dict[str, str] | None = None) -> tuple[int, StreamResult]:
     """Run cmd inside a PID namespace over the stream-json protocol.
 
     The prompt is delivered as one stream-json user message, after which stdin
@@ -402,20 +421,23 @@ def _run(cmd: list[str], project: str, timeout: int,
     from the intermediate background-yield boundaries; on reaching it we close
     stdin so the otherwise-idle process exits, then reap it.
 
-    Reads stream-json stdout line by line, printing progress to stderr.
+    Reads stream-json stdout line by line. `progress` (a callable taking one
+    formatted line, or None for silence) receives the human-readable progress
+    stream; `on_pid` (callable or None) is told the child pid on spawn and
+    None once the child is reaped.
     Returns (returncode, StreamResult).
     """
     proc = subprocess.Popen(
         cmd,
-        cwd=project,
+        cwd=cwd,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        env=_build_env(),
+        env=_build_env(extra_env),
     )
-    state["pid"] = proc.pid
-    _save_state(state_name, state)
+    if on_pid:
+        on_pid(proc.pid)
 
     # Drain stderr on a background thread so a chatty stderr can never fill its
     # pipe buffer and deadlock the stdout reader.
@@ -464,9 +486,9 @@ def _run(cmd: list[str], project: str, timeout: int,
                         if tracker.observe(obj):
                             terminal = True
 
-                # Print progress to stderr
-                for progress_line in processor.process_line(line):
-                    print(progress_line, file=sys.stderr, flush=True)
+                if progress:
+                    for progress_line in processor.process_line(line):
+                        progress(progress_line)
 
                 if terminal:
                     break
@@ -474,8 +496,9 @@ def _run(cmd: list[str], project: str, timeout: int,
             elif proc.poll() is not None:
                 # Process exited without us closing stdin (e.g. a crash); drain.
                 for line in proc.stdout:
-                    for progress_line in processor.process_line(line):
-                        print(progress_line, file=sys.stderr, flush=True)
+                    if progress:
+                        for progress_line in processor.process_line(line):
+                            progress(progress_line)
                     stripped = line.strip()
                     if stripped:
                         try:
@@ -490,7 +513,8 @@ def _run(cmd: list[str], project: str, timeout: int,
     except KeyboardInterrupt:
         _kill_process(proc.pid)
         proc.wait()
-        state["pid"] = None
+        if on_pid:
+            on_pid(None)
         raise
 
     # Terminal result reached (or EOF). Close stdin so the still-alive process
@@ -506,8 +530,29 @@ def _run(cmd: list[str], project: str, timeout: int,
         _kill_process(proc.pid)
         proc.wait()
 
-    state["pid"] = None
+    if on_pid:
+        on_pid(None)
     return proc.returncode, result
+
+
+def run_claude(
+    prompt: str,
+    cwd: str,
+    timeout: int,
+    agent: str | None = None,
+    model: str | None = None,
+    resume_session: str | None = None,
+    extra_env: dict[str, str] | None = None,
+    progress=None,
+    on_pid=None,
+) -> tuple[int, StreamResult]:
+    """Library entry point: run one claude session to completion.
+
+    Raises subprocess.TimeoutExpired on timeout (the child is already killed).
+    """
+    cmd = _build_cmd(session_id=resume_session, agent=agent, model=model)
+    return _run(cmd, cwd, timeout, prompt,
+                on_pid=on_pid, progress=progress, extra_env=extra_env)
 
 
 def _write_response(result_text: str, response_file: str | None) -> None:
@@ -518,11 +563,38 @@ def _write_response(result_text: str, response_file: str | None) -> None:
         print(result_text)
 
 
+def _stderr_progress(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def _resolve_target(args) -> tuple[str, str]:
+    """Resolve --project/--cwd to (state name, working directory)."""
+    if getattr(args, "cwd", None):
+        if args.project:
+            print("Error: pass --project or --cwd, not both.", file=sys.stderr)
+            sys.exit(1)
+        path = Path(args.cwd).resolve()
+        if not path.is_dir():
+            print(f"Error: --cwd directory not found: {path}", file=sys.stderr)
+            sys.exit(1)
+        return path.name, str(path)
+    if not args.project:
+        print("Error: one of --project or --cwd is required.", file=sys.stderr)
+        sys.exit(1)
+    return args.project, _project_dir(args.project)
+
+
+def _make_on_pid(state: dict, name: str):
+    def on_pid(pid: int | None) -> None:
+        state["pid"] = pid
+        _save_state(name, state)
+    return on_pid
+
+
 def cmd_start(args) -> None:
     prompt = _read_prompt(args)
-    name = args.project
-    project_path = _project_dir(name)
-    cmd = _build_cmd()
+    name, project_path = _resolve_target(args)
+    cmd = _build_cmd(agent=args.agent, model=args.model)
 
     invocation = {
         "command": "start",
@@ -537,6 +609,8 @@ def cmd_start(args) -> None:
     state = {
         "session_id": None,
         "project": name,
+        "agent": args.agent,
+        "model": args.model,
         "pid": None,
         "started_at": _now_iso(),
         "status": "running",
@@ -546,7 +620,11 @@ def cmd_start(args) -> None:
 
     t0 = time.monotonic()
     try:
-        returncode, result = _run(cmd, project_path, args.timeout, state, name, prompt)
+        returncode, result = _run(
+            cmd, project_path, args.timeout, prompt,
+            on_pid=_make_on_pid(state, name),
+            progress=_stderr_progress if args.verbose else None,
+        )
     except subprocess.TimeoutExpired:
         duration_ms = int((time.monotonic() - t0) * 1000)
         invocation["ended_at"] = _now_iso()
@@ -586,7 +664,7 @@ def cmd_start(args) -> None:
 
 def cmd_resume(args) -> None:
     prompt = _read_prompt(args)
-    name = args.project
+    name, project_path = _resolve_target(args)
 
     state = _load_state(name)
     if not state or not state.get("session_id"):
@@ -598,8 +676,7 @@ def cmd_resume(args) -> None:
         sys.exit(1)
 
     session_id = state["session_id"]
-    project_path = _project_dir(name)
-    cmd = _build_cmd(session_id)
+    cmd = _build_cmd(session_id, agent=state.get("agent"), model=state.get("model"))
 
     invocation = {
         "command": "resume",
@@ -617,7 +694,11 @@ def cmd_resume(args) -> None:
 
     t0 = time.monotonic()
     try:
-        returncode, result = _run(cmd, project_path, args.timeout, state, name, prompt)
+        returncode, result = _run(
+            cmd, project_path, args.timeout, prompt,
+            on_pid=_make_on_pid(state, name),
+            progress=_stderr_progress if args.verbose else None,
+        )
     except subprocess.TimeoutExpired:
         duration_ms = int((time.monotonic() - t0) * 1000)
         invocation["ended_at"] = _now_iso()
@@ -682,16 +763,26 @@ def main() -> None:
 
     for name, handler in [("start", cmd_start), ("resume", cmd_resume)]:
         sub = subparsers.add_parser(name)
-        sub.add_argument("--project", required=True, choices=VALID_PROJECTS, help="Project name")
+        sub.add_argument("--project", choices=VALID_PROJECTS, help="Configured project name")
+        sub.add_argument("--cwd", help="Run in this directory instead of a configured project")
+        sub.add_argument("--agent", help="Agent definition for the session (claude --agent)")
+        sub.add_argument("--model", help="Model override for the session")
         sub.add_argument("--prompt-file", help="Prompt file (reads stdin if omitted)")
         sub.add_argument("--response-file", help="Write response here (stdout if omitted)")
         sub.add_argument(
             "--timeout", type=int, default=3600, help="Timeout in seconds (default: 3600)"
         )
+        sub.add_argument(
+            "-v", "--verbose", action="store_true",
+            help="Stream progress to stderr (off by default)",
+        )
         sub.set_defaults(func=handler)
 
     finish_sub = subparsers.add_parser("finish")
-    finish_sub.add_argument("--project", required=True, choices=VALID_PROJECTS, help="Project name")
+    finish_sub.add_argument(
+        "--project", required=True,
+        help="Session name (a configured project, or the --cwd directory's basename)",
+    )
     finish_sub.set_defaults(func=cmd_finish)
 
     args = parser.parse_args()

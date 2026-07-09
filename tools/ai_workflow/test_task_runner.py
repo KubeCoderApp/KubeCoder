@@ -1,0 +1,294 @@
+"""Tests for task_runner.Runner — the bounded task loop as a state machine.
+
+Sessions and git are faked: each test scripts the sequence of (role, outcome)
+verdicts it expects the runner to request, and asserts on transitions, caps,
+state.json, and bail-outs. No claude process is spawned.
+
+Run: `python3 tools/ai_workflow/test_task_runner.py` or via pytest.
+"""
+
+import importlib.util
+import json
+import tempfile
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location(
+    "task_runner", Path(__file__).resolve().parent / "task_runner.py"
+)
+task_runner = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(task_runner)
+Runner = task_runner.Runner
+Bailout = task_runner.Bailout
+
+
+class FakeGit:
+    """Answers the git queries the runner makes; records mutations."""
+
+    def __init__(self):
+        self.calls = []
+        self.branches = set()
+
+    def __call__(self, *args, check=True):
+        self.calls.append(args)
+        if args[:2] == ("rev-parse", "--abbrev-ref"):
+            return "main"
+        if args[0] == "rev-parse":
+            return "abc123"
+        if args[0] == "merge-base":
+            return "base123"
+        if args[0] == "status":
+            return ""
+        if args[0] == "branch" and args[1] == "--list":
+            return args[2] if args[2] in self.branches else ""
+        if args[0] == "checkout" and args[1] == "-b":
+            self.branches.add(args[2])
+            return ""
+        if args[0] == "branch" and args[1] == "-D":
+            self.branches.discard(args[2])
+            return ""
+        return ""
+
+    def mutations(self, verb):
+        return [c for c in self.calls if c[0] == verb]
+
+
+class ScriptedRunner(Runner):
+    """Runner with _spawn replaced by a script of (role, verdict) steps."""
+
+    def __init__(self, slice_dir, script, resume=False, checkpoint=False):
+        super().__init__(Path(slice_dir), resume=resume, checkpoint=checkpoint)
+        self.script = list(script)
+        self.spawned = []
+        self.fake_git = FakeGit()
+        self.git = self.fake_git
+
+    def _spawn(self, role, prompt, cwd, verdict_path, task_id, round_,
+               agent=None, resume_session=None):
+        assert self.script, f"unexpected extra spawn: {role} (task {task_id})"
+        want_role, verdict = self.script.pop(0)
+        assert role == want_role, (
+            f"expected spawn of {want_role}, runner asked for {role} "
+            f"(task {task_id}, round {round_})"
+        )
+        self.spawned.append((role, task_id, round_, verdict["outcome"],
+                             resume_session))
+        self._record(task_id, role, round_, verdict["outcome"],
+                     verdict.get("summary", ""), "sess-test", 1)
+        return verdict, "sess-test"
+
+
+def make_slice(tmp, tasks=("001_first",), project="controller"):
+    slice_dir = Path(tmp) / "074_test_slice"
+    (slice_dir / "tasks").mkdir(parents=True)
+    (slice_dir / "slice.md").write_text("# test slice\n")
+    (slice_dir / "acceptance_criteria.json").write_text('{"criteria": []}\n')
+    for name in tasks:
+        tdir = slice_dir / "tasks" / name
+        tdir.mkdir()
+        (tdir / "task.json").write_text(json.dumps({
+            "id": name[:3], "slug": name[4:], "project": project,
+            "title": f"task {name}", "summary": "test task",
+        }))
+        (tdir / "plan.md").write_text("plan\n")
+    return slice_dir
+
+
+def run_to_exit(runner):
+    try:
+        runner.run()
+    except SystemExit as e:
+        return e.code
+    raise AssertionError("runner.run() did not exit")
+
+
+V = {
+    "writer_done": ("code-writer", {"outcome": "done", "summary": "built"}),
+    "tester_clean": ("code-tester", {"outcome": "clean", "summary": "green"}),
+    "tester_issues": ("code-tester", {"outcome": "issues", "summary": "3 fails"}),
+    "review_signoff": ("code-reviewer", {"outcome": "signoff", "summary": "ok"}),
+    "review_issues": ("code-reviewer", {"outcome": "issues", "summary": "gaps"}),
+    "verify_clean": ("test-agent", {"outcome": "clean", "summary": "all green"}),
+}
+
+
+def test_happy_path_two_tasks():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp, tasks=("001_first", "002_second"))
+        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
+                  V["writer_done"], V["tester_clean"], V["review_signoff"],
+                  V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        assert not r.script, "not every scripted verdict was consumed"
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["phase"] == "done"
+        assert state["tasks"]["001_first"]["status"] == "merged"
+        assert state["tasks"]["002_second"]["status"] == "merged"
+        merges = r.fake_git.mutations("merge")
+        assert len(merges) == 2 and all("--ff-only" in m for m in merges)
+        assert not (slice_dir / "bailout.json").exists()
+
+
+def test_tester_issues_routes_fix_to_same_writer():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"], V["tester_issues"], V["writer_done"],
+                  V["tester_clean"], V["review_signoff"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        # the fix round resumed the original writer session
+        fix_spawn = r.spawned[2]
+        assert fix_spawn[0] == "code-writer" and fix_spawn[4] == "sess-test"
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["tasks"]["001_first"]["test_rounds"] == 2
+
+
+def test_tester_limit_consult_proceed_to_review():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [
+            V["writer_done"],
+            V["tester_issues"], V["writer_done"],   # round 1 + fix
+            V["tester_issues"], V["writer_done"],   # round 2 + fix
+            V["tester_issues"],                     # round 3 → limit
+            ("consult", {"outcome": "proceed_to_review", "summary": "close"}),
+            V["review_signoff"], V["verify_clean"],
+        ]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["tasks"]["001_first"]["test_rounds"] == 3
+
+
+def test_review_limit_merge_flagged():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [
+            V["writer_done"], V["tester_clean"],
+            V["review_issues"], V["writer_done"], V["tester_clean"],  # round 1
+            V["review_issues"], V["writer_done"], V["tester_clean"],  # round 2
+            ("consult", {"outcome": "merge_flagged", "summary": "cosmetic"}),
+            V["verify_clean"],
+        ]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert len(state["flagged_findings"]) == 1
+        assert state["flagged_findings"][0]["task"] == "001_first"
+
+
+def test_missing_task_bails():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [("code-writer",
+                   {"outcome": "missing-task",
+                    "summary": "needs a controller seeding endpoint"})]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "missing-task"
+        assert bail["task"] == "001_first"
+
+
+def test_findings_bail_then_resume_runs_new_task():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
+                  ("test-agent", {"outcome": "findings", "summary": "2 fails"})]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "test_findings"
+        assert (slice_dir / "test_findings.md").exists()
+
+        # orchestrator authors a fix task, then relaunches with --resume
+        fix = slice_dir / "tasks" / "002_fix_findings"
+        fix.mkdir()
+        (fix / "task.json").write_text(json.dumps(
+            {"id": "002", "slug": "fix_findings", "project": "controller",
+             "title": "fix findings", "summary": "fix"}))
+        script2 = [V["writer_done"], V["tester_clean"], V["review_signoff"],
+                   V["verify_clean"]]
+        r2 = ScriptedRunner(slice_dir, script2, resume=True)
+        assert run_to_exit(r2) == 0
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["verification_rounds"] == 2
+        assert state["tasks"]["001_first"]["status"] == "merged"
+        # task 001 was NOT re-run: only 4 spawns happened
+        assert len(r2.spawned) == 4
+
+
+def test_verification_round_cap_bails():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
+                  ("test-agent", {"outcome": "findings", "summary": "fails"})]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 3
+        # pretend three verification rounds already happened
+        state = json.loads((slice_dir / "state.json").read_text())
+        state["verification_rounds"] = 3
+        (slice_dir / "state.json").write_text(json.dumps(state))
+        r2 = ScriptedRunner(slice_dir, [], resume=True)
+        assert run_to_exit(r2) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "verification_limit"
+
+
+def test_checkpoint_amend_picks_up_inserted_task():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+
+        inserted = {"done": False}
+
+        class AmendingRunner(ScriptedRunner):
+            def _spawn(self, role, *a, **kw):
+                if role == "consult" and not inserted["done"]:
+                    inserted["done"] = True
+                    new = slice_dir / "tasks" / "002_inserted"
+                    new.mkdir()
+                    (new / "task.json").write_text(json.dumps(
+                        {"id": "002", "slug": "inserted",
+                         "project": "controller", "title": "inserted",
+                         "summary": "added by checkpoint"}))
+                return super()._spawn(role, *a, **kw)
+
+        script = [
+            V["writer_done"], V["tester_clean"], V["review_signoff"],
+            ("consult", {"outcome": "amend", "summary": "added a task"}),
+            V["writer_done"], V["tester_clean"], V["review_signoff"],
+            ("consult", {"outcome": "proceed", "summary": "holds"}),
+            V["verify_clean"],
+        ]
+        r = AmendingRunner(slice_dir, script, checkpoint=True)
+        assert run_to_exit(r) == 0
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["tasks"]["002_inserted"]["status"] == "merged"
+
+
+def test_dirty_worktree_fails_preflight():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        r = ScriptedRunner(slice_dir, [])
+        dirty = FakeGit()
+        real_call = dirty.__call__
+
+        def dirty_call(*args, check=True):
+            if args[0] == "status":
+                return " M somefile.py"
+            return real_call(*args, check=check)
+
+        r.git = dirty_call
+        assert run_to_exit(r) == 3
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "protocol_failure"
+        assert "dirty" in bail["details"]
+
+
+if __name__ == "__main__":
+    _tests = [v for k, v in sorted(globals().items())
+              if k.startswith("test_") and callable(v)]
+    for _fn in _tests:
+        _fn()
+        print(f"ok  {_fn.__name__}")
+    print(f"\n{len(_tests)} passed")
