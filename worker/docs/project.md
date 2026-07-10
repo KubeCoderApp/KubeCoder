@@ -85,6 +85,61 @@ backend: poetry run pytest --co -q           [FAILED]
 `-v`/`--verbose` additionally streams every command's raw output (passing ones too). It is a
 **debugging aid and discouraged** — it defeats the terse, token-lean default (WK-05).
 
+## The introspection verbs
+
+`kc project list` and `kc project info` read the same manifest but never run anything — they are
+whole-repo introspection, so they take **no** `--project` and **no** `-v/--verbose` (the flags are
+per execution-verb, so `kc project list --project x` is a clean cobra unknown-flag error, exit 2).
+They reuse the shared reader (`Load`), the parsed `Manifest`, and `ResolveCwd` — no re-parsing.
+
+- **`list` — the component-keyed primitive (WK-08).** One row per component in `projects:` file
+  order: name, its **effective cwd** (the resolved path the runner would use, via `ResolveCwd` — so
+  `list` and the execution verbs agree on where each component runs), and its description. This is
+  the "which sub-projects exist" answer — the accepted `--project` values elsewhere (e.g. `kc
+  session --project`) and the input the MCP `list_projects` tool surfaces.
+
+  ```
+  root        /work/KubeCoder             the KubeCoder monorepo
+  controller  /work/KubeCoder/controller  FastAPI control plane
+  worker      /work/KubeCoder/worker      in-pod Go agent
+  ```
+
+- **`info` — the token-lean, verb-keyed front door (WK-09).** The **inverse** of `list`: a one-line
+  header naming the repo (its directory basename), then one line per verb (`setup`/`build`/`test`/
+  `lint`) naming the components that implement it — a component "implements" a verb when it declares
+  at least one statement for it. A verb no component implements is **omitted**. It is deliberately
+  spare — no usage prose, no flag docs — so an in-pod agent learns what automation a repo exposes in
+  one glance, without a manual, without `--help`, and without opening `project.yaml`. This is what
+  the per-env CLAUDE.md preamble points the agent at.
+
+  ```
+  KubeCoder project build and test automation:
+
+  - setup: root
+  - build: controller, worker
+  - test:  controller, worker
+  - lint:  controller, worker
+  ```
+
+`list` answers "what components are there"; `info` answers "what automation each exposes" — they
+complement, they do not overlap.
+
+### Absent / malformed manifest
+
+The two introspection verbs deliberately diverge from each other on an **absent**
+`.kubecoder/project.yaml` — the single operator decision that pins their contracts:
+
+- **`info` is the sole exit-0-on-absent verb (WK-10).** An absent manifest is a normal informational
+  outcome: `info` prints a plain "this project is not set up — no build/test automation is
+  configured" line to **stdout** and exits **0**, so an agent can tell "no automation configured for
+  this repo" apart from "the command is broken". It is the message the execution verbs and `list`
+  point the reader at.
+- **`list` fails loudly like the execution verbs (WK-14).** An absent manifest is a clear, non-zero
+  error on **stderr** (the same "not set up … run `kc project info`" wording the execution verbs
+  use), exit **1** — NOT `info`'s exit-0 case.
+- A **malformed** manifest is a loud, non-zero error (exit **1**) for **both** verbs, distinct from
+  the absent case — the shared strict-decode error path.
+
 ## The config.yaml ↔ project.yaml boundary
 
 The two `.kubecoder/` files own crisply different concerns, and that separation is the whole
@@ -114,3 +169,8 @@ usage errors reach the generic usage-2 path (see [binary-modes.md](binary-modes.
   messages are distinct.
 - **2** — a bad flag or stray argument (cobra usage error), or an unknown component named in
   `--project` (a usage-style error raised before any statement runs).
+
+The introspection verbs share this map with **one deliberate exception**: `info` exits **0** on an
+absent manifest (its "not set up" report is a normal outcome, WK-10), whereas `list` exits **1** on
+an absent manifest like the execution verbs (WK-14). Both exit **1** on a malformed manifest and
+**2** on a bad flag / stray argument (e.g. `kc project list --project x`).

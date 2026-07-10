@@ -51,6 +51,11 @@ const (
 	exitError = 1
 )
 
+// notSetUpErr is the loud, non-zero absent-file error shared by the execution verbs (WK-13) and
+// `kc project list` (WK-14): a clear, non-cryptic failure that points the reader at `kc project
+// info` — the sole verb that treats an absent manifest as a normal exit-0 informational outcome.
+const notSetUpErr = "kc project: this project is not set up — no .kubecoder/project.yaml found (run `kc project info`)"
+
 // Deps are the injectable seams the runner depends on. Production wires the real byte source +
 // OSRunner + working directory (NewDeps); tests inject a faked source, a faked wexec.Runner, and
 // buffer writers.
@@ -102,7 +107,7 @@ func RunVerb(d Deps, verb string, selected []string, verbose bool) int {
 	if !found {
 		// WK-13: absent file is a loud, non-zero failure for the execution verbs — distinct from
 		// `info`'s exit-0 "not set up" outcome and from the malformed-file error above.
-		fmt.Fprintln(d.Err, "kc project: this project is not set up — no .kubecoder/project.yaml found (run `kc project info`)")
+		fmt.Fprintln(d.Err, notSetUpErr)
 		return exitError
 	}
 

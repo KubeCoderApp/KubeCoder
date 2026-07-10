@@ -37,6 +37,8 @@ var (
 	envSync       = synccli.Sync
 	envRename     = renamecli.Rename
 	projectRun    = projectcli.RunVerb
+	projectList   = projectcli.RunList
+	projectInfo   = projectcli.RunInfo
 	projectDeps   = projectcli.NewDeps
 )
 
@@ -280,14 +282,16 @@ func newCexecCmd() *cobra.Command {
 // newProjectCmd builds the `project` category parent: the pure-local build/test/lint/setup runner
 // over `.kubecoder/project.yaml` (slice 074, D148). Like `env` it STAYS a plain parent (no RunE, no
 // Args validator), so bare `kc project` and any `kc project <unknown>` render the project help and
-// exit 0. The four execution verbs are registered here; task 03 adds `list`/`info` as siblings.
+// exit 0. The four execution verbs plus the two introspection verbs (`list`/`info`) are registered
+// here.
 func newProjectCmd() *cobra.Command {
 	project := &cobra.Command{
 		Use:   "project",
 		Short: "Run a repo's curated build/test/lint/setup automation (reads .kubecoder/project.yaml)",
 		Long: "project runs the curated automation declared in .kubecoder/project.yaml. The execution " +
 			"verbs (setup/build/test/lint) run each selected component's statements in file order, " +
-			"fail-fast, with terse init.d-style output. It is pure-local: it reads the file and runs " +
+			"fail-fast, with terse init.d-style output; `list` and `info` introspect the manifest " +
+			"without running anything. It is pure-local: it reads the file and runs " +
 			"subprocesses, with no worker daemon, controller, or Kubernetes contact.",
 	}
 	project.AddCommand(
@@ -295,8 +299,47 @@ func newProjectCmd() *cobra.Command {
 		newProjectVerbCmd(projectcli.VerbBuild, "Run each selected component's build statements"),
 		newProjectVerbCmd(projectcli.VerbTest, "Run each selected component's test statements"),
 		newProjectVerbCmd(projectcli.VerbLint, "Run each selected component's lint statements"),
+		newProjectListCmd(),
+		newProjectInfoCmd(),
 	)
 	return project
+}
+
+// newProjectListCmd builds `kc project list`: the component-keyed introspection primitive (name /
+// cwd / description in file order). It is whole-repo introspection, so it takes NO `--project` and
+// NO `-v/--verbose` — `Args: cobra.NoArgs` makes a stray positional AND an unknown flag (`kc project
+// list --project x`) a clean cobra usage error (exit 2). It owns its exit code via the `exit` seam,
+// mirroring the execution verbs (an absent manifest is a loud non-zero error, WK-14).
+func newProjectListCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "list",
+		Short:         "List the repo's components (name, cwd, description) from .kubecoder/project.yaml",
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(projectList(projectDeps()))
+			return nil
+		},
+	}
+}
+
+// newProjectInfoCmd builds `kc project info`: the token-lean, verb-keyed capability map an in-pod
+// agent reads to learn what automation a repo exposes. Like `list` it takes NO `--project` and NO
+// `-v/--verbose` and uses `Args: cobra.NoArgs`. It owns its exit code via the `exit` seam; unlike
+// every other verb an ABSENT manifest is a normal exit-0 "not set up" report (WK-10).
+func newProjectInfoCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "info",
+		Short:         "Print a token-lean, verb-keyed map of the repo's build/test automation",
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(projectInfo(projectDeps()))
+			return nil
+		},
+	}
 }
 
 // newProjectVerbCmd builds one execution verb (setup/build/test/lint). The `--project` and

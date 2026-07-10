@@ -807,6 +807,87 @@ func TestBareProjectRendersHelp(t *testing.T) {
 	}
 }
 
+// --- slice 074 task 03: the `list`/`info` introspection verbs ---
+
+// the `project` category also lists `list` and `info`, each with a non-empty one-line summary.
+func TestProjectIntrospectSubcommands(t *testing.T) {
+	project := findCmd(t, newRootCmd(), "project")
+	for _, want := range []string{"list", "info"} {
+		sub := findCmd(t, project, want)
+		if strings.TrimSpace(sub.Short) == "" {
+			t.Errorf("project subcommand %q must have a non-empty one-line summary", want)
+		}
+	}
+}
+
+// `list` and `info` are whole-repo introspection: they carry NEITHER --project NOR -v/--verbose, so
+// `kc project list --project x` is a clean unknown-flag usage error (exit 2), not an inherited flag.
+func TestProjectIntrospectVerbsHaveNoSelectionFlags(t *testing.T) {
+	project := findCmd(t, newRootCmd(), "project")
+	for _, verb := range []string{"list", "info"} {
+		sub := findCmd(t, project, verb)
+		for _, flag := range []string{"project", "verbose"} {
+			if sub.Flags().Lookup(flag) != nil {
+				t.Errorf("project %s must NOT carry the --%s flag (whole-repo introspection)", verb, flag)
+			}
+		}
+		if sub.Flags().ShorthandLookup("v") != nil {
+			t.Errorf("project %s must NOT carry the -v shorthand", verb)
+		}
+	}
+}
+
+// `list` routes to the projectList seam and `info` to the projectInfo seam; each surfaces the seam's
+// code verbatim through exit, and one does not invoke the other.
+func TestProjectIntrospectWiring(t *testing.T) {
+	origList, origInfo := projectList, projectInfo
+	t.Cleanup(func() { projectList, projectInfo = origList, origInfo })
+
+	var listCalls, infoCalls int
+	projectList = func(projectcli.Deps) int { listCalls++; return 5 }
+	projectInfo = func(projectcli.Deps) int { infoCalls++; return 6 }
+
+	if code, _, _ := runCLI(t, []string{"project", "list"}); code != 5 {
+		t.Fatalf("project list exit = %d, want 5 (projectList's code)", code)
+	}
+	if listCalls != 1 || infoCalls != 0 {
+		t.Errorf("project list: listCalls=%d infoCalls=%d, want 1 and 0", listCalls, infoCalls)
+	}
+
+	listCalls, infoCalls = 0, 0
+	if code, _, _ := runCLI(t, []string{"project", "info"}); code != 6 {
+		t.Fatalf("project info exit = %d, want 6 (projectInfo's code)", code)
+	}
+	if infoCalls != 1 || listCalls != 0 {
+		t.Errorf("project info: infoCalls=%d listCalls=%d, want 1 and 0", infoCalls, listCalls)
+	}
+}
+
+// a stray positional or an unknown flag (`--project`) on `list`/`info` is a cobra usage error (exit
+// 2), raised before the seam runs.
+func TestProjectIntrospectUsageErrors(t *testing.T) {
+	origList, origInfo := projectList, projectInfo
+	t.Cleanup(func() { projectList, projectInfo = origList, origInfo })
+	var calls int
+	projectList = func(projectcli.Deps) int { calls++; return 0 }
+	projectInfo = func(projectcli.Deps) int { calls++; return 0 }
+
+	for _, argv := range [][]string{
+		{"project", "list", "--project", "x"},
+		{"project", "list", "stray"},
+		{"project", "info", "--project", "x"},
+		{"project", "info", "stray"},
+	} {
+		code, _, _ := runCLI(t, argv)
+		if code != 2 {
+			t.Errorf("%v exit = %d, want 2 (usage error)", argv, code)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("seam called %d times, want 0 (usage errors reject before the seam)", calls)
+	}
+}
+
 // --- cexec symlink precedence (pre-cobra short-circuit) ---
 
 // TS-03-01 / TS-03-02: isCexecSymlink recognises the symlink basename and rejects the worker name.
