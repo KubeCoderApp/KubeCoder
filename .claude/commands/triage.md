@@ -1,5 +1,5 @@
 ---
-description: Group a batch of findings, bugs, or requests into grounded slice folders (slice.md under slices/NNN_slug/) — the required input to /plan-slice. Does not plan slices.
+description: Group a batch of findings, bugs, or requests into grounded slice folders (slice.md under slices/backlog/NNN_slug/) — the required input to /plan-slice. Does not plan slices.
 ---
 
 # Triage
