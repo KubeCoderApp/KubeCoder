@@ -5,8 +5,8 @@ description: Interactively break a triaged slice into 3-6 ordered, project-local
 # Plan Slice
 
 Break a slice into its executable task breakdown. **Required input: a slice folder** produced by
-`/triage` (`../KubeCoderSpecs/slices/NNN_slug/` with a `slice.md`). Argument: the slice number or
-path. This is the interactive planning session — the operator is present; everything downstream of
+`/triage` (`../KubeCoderSpecs/slices/backlog/NNN_slug/` with a `slice.md`). Argument: the slice
+number or path. This is the interactive planning session — the operator is present; everything downstream of
 you runs unattended, so what you freeze here is the only dispatch context the dev agents get.
 
 The workflow contract (folder layout, task rules, verdict schema) is
@@ -86,6 +86,17 @@ Decisions or conventions the slice establishes are project documentation: write 
 owning `docs/` topic doc and its row in the thin `DNNN` index (`../KubeCoderSpecs/decisions.md`),
 per [`docs/documentation-model.md`](../../docs/documentation-model.md). Commit the slice folder to
 the specs repo as pieces settle — stage files **by name** (shared working tree).
+
+### 8. Promote the slice out of the backlog
+
+Once the plan is approved and committed, move the slice from the backlog into the active set so
+`/run-slice` can pick it up:
+
+- `git mv ../KubeCoderSpecs/slices/backlog/NNN_slug ../KubeCoderSpecs/slices/NNN_slug` and commit
+  the move (stage by name).
+- Move the slice's Kanban card from **To Do** to **Ready**.
+
+The slice is now Ready; running it is a separate operator instruction.
 
 ## Quality checklist
 

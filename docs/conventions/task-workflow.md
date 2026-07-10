@@ -3,9 +3,10 @@
 How a change moves from idea to merged code. Three operator-initiated sessions plus one script:
 
 1. **`/triage`** — turns findings/requests into **slice folders** (numbered, under
-   `../KubeCoderSpecs/slices/`), each holding a self-contained `slice.md` change request.
+   `../KubeCoderSpecs/slices/backlog/`), each holding a self-contained `slice.md` change request.
 2. **`/plan-slice`** — interactive planning: breaks one slice into ordered, project-local **tasks**
-   (plan-writer + plan-reviewer), emits acceptance criteria and verification artifacts.
+   (plan-writer + plan-reviewer), emits acceptance criteria and verification artifacts, and
+   promotes the slice from `slices/backlog/` up into `slices/`.
 3. **`/run-slice`** — launches `tools/ai_workflow/task_runner.py` as a background shell and handles
    bail-outs. The **script**, not a session, drives execution.
 
@@ -31,6 +32,9 @@ Agents never work around environmental problems (a broken tool, a failing harnes
 credentials). They stop and report `blocked` — screaming early is correct behavior.
 
 ## Slice folder layout
+
+`/triage` writes a new slice to `slices/backlog/NNN_slug/` holding only `slice.md`; `/plan-slice`
+adds the planning artifacts below and promotes the folder to `slices/NNN_slug/`.
 
 ```
 ../KubeCoderSpecs/slices/NNN_slug/

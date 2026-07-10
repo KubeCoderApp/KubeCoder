@@ -5,8 +5,8 @@ description: Group a batch of findings, bugs, or requests into grounded slice fo
 # Triage
 
 Turn a batch of findings, requests, and issue-tracker items into grounded **slice folders** —
-self-contained change requests under `../KubeCoderSpecs/slices/NNN_slug/`, the input to
-`/plan-slice`. Argument (optional): path to a findings document (e.g., `tmp/uat_testing.md`).
+self-contained change requests under `../KubeCoderSpecs/slices/backlog/NNN_slug/`, the input to
+`/plan-slice` (which plans them and promotes them up into `slices/`). Argument (optional): path to a findings document (e.g., `tmp/uat_testing.md`).
 
 The input can be a UAT run, a list of bugs, a change-request dump, chat discussion, or any
 unstructured collection of issues. Triage understands it, groups it by subject, and writes one
@@ -123,13 +123,13 @@ For each group, allocate a slice number and create the slice folder:
 
 ```bash
 N=$(../KubeCoderSpecs/scripts/allocate-next-slice.sh)   # prints e.g. 074
-mkdir ../KubeCoderSpecs/slices/${N}_<snake_case_slug>
+mkdir ../KubeCoderSpecs/slices/backlog/${N}_<snake_case_slug>
 ```
 
 (The allocator is flock-guarded so concurrent sessions never collide; a burned number is a harmless
 gap. Follow-up work to an existing slice takes a letter suffix — `087b` — not a fresh number.)
-Slices persist there until the operator actions them (do not assume immediate action); a slice
-that has no `tasks/` folder yet is awaiting `/plan-slice`.
+Slices persist in `slices/backlog/` until the operator plans them (do not assume immediate action);
+a slice sitting in `backlog/` is awaiting `/plan-slice`, which plans it and promotes it into `slices/`.
 
 Each slice folder contains:
 

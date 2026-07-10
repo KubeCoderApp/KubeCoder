@@ -28,7 +28,7 @@ is [`docs/conventions/task-workflow.md`](../../docs/conventions/task-workflow.md
    **not** start the runner — fix the root cause if it is clearly environmental, otherwise notify
    the operator with the output and stop. A dirty working tree is never yours to clean up:
    surface it to the operator.
-3. **Board.** Move the slice's Kanban card (`[NNN] …`, in To Do) to **In Progress**.
+3. **Board.** Move the slice's Kanban card (`[NNN] …`, in Ready) to **In Progress**.
 
 ## Step 2: Launch the runner
 
