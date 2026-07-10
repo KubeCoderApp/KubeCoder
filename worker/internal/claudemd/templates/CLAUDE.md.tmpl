@@ -47,6 +47,17 @@ Kubeconfig files are mounted under `~/.kube`:
   explicitly: `kubectl --kubeconfig ~/.kube/config-prd-write --context prd …`.
 {{- end }}
 
+## Project build & test automation
+
+`kc project` is the entry point to this project's build and test system. Call
+**`kc project info`** first to discover the available capabilities — it prints the project's
+capability map, so you need no separate manual or `--help`. Reach for it instead of hunting
+through the repo for build or test scripts.
+
+`kc project <build|test|lint|setup>` runs a command across **all** sub-projects; add
+`--project=<project>` to the verb (e.g. `kc project test --project=worker`) to scope it to a
+single sub-project.
+
 {{ if .Facts -}}
 ## Project facts
 

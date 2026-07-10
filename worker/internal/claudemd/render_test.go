@@ -92,6 +92,36 @@ func TestFactsBlock(t *testing.T) {
 	}
 }
 
+// TestProjectAutomationBlock asserts the static `kc project` build/test block is rendered
+// unconditionally — present regardless of GithubLevel, CodeTunnelAutoStart, and Facts — and
+// keeps the `kc project info` pointer prominent. The block advertises no exit-2 form: the
+// `--project` scoping example always carries an execution verb.
+func TestProjectAutomationBlock(t *testing.T) {
+	cases := []Context{
+		baseCtx(),
+		{EnvId: "e", Cwd: "c", GithubLevel: "none"},
+		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true, Facts: []string{"x"}},
+		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true},
+	}
+	for _, ctx := range cases {
+		out := render(t, ctx)
+		if !strings.Contains(out, "## Project build & test automation") {
+			t.Errorf("project automation header missing (ctx %+v)", ctx)
+		}
+		if !strings.Contains(out, "`kc project info`") {
+			t.Errorf("`kc project info` pointer missing (ctx %+v)", ctx)
+		}
+		if !strings.Contains(out, "kc project test --project=worker") {
+			t.Errorf("verb-carrying --project example missing (ctx %+v)", ctx)
+		}
+		// The operator's verb-less `kc project --project=<project>` form is an exit-2
+		// cobra error and must never be advertised.
+		if strings.Contains(out, "kc project --project=") {
+			t.Errorf("verb-less --project form (exit-2) advertised (ctx %+v)", ctx)
+		}
+	}
+}
+
 // TestGoldenByteEqual asserts the Go render is byte-stable across every
 // (github x autostart x facts) permutation. The Go worker owns the render; the goldens are
 // regenerated from the template with both kube write-flags false (base kubeconfig only).
