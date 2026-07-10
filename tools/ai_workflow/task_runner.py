@@ -9,12 +9,19 @@ anything neither can resolve becomes a bail-out (bailout.json + exit 3) for
 the /run-slice session to handle.
 
 Every spawned agent must end by writing the verdict JSON file named in its
-dispatch prompt. The runner's own execution state lives in <slice>/state.json
+dispatch prompt and leave the worktree committed; a session that misses either
+gets one resume-nudge, after which a missing verdict counts as `blocked` and
+an uncommitted tree bails. The runner's own execution state lives in <slice>/state.json
 (written atomically; the runner is its only writer) and doubles as the resume
 point and the consult sessions' decision substrate.
 
+All runner and session output goes to <slice>/log.txt (tail -f to watch);
+stdout stays silent — one line naming the log file — unless -v/--verbose
+echoes the log there too. The orchestrator reads outcomes from the exit code,
+state.json, and bailout.json, never from the stream.
+
 Usage:
-    task_runner.py run <slice-dir> [--resume] [--no-checkpoint] [--dry-run]
+    task_runner.py run <slice-dir> [--resume] [--verbose] [--dry-run]
     task_runner.py status <slice-dir>
 
 Exit codes: 0 slice complete · 3 bailed (bailout.json written) ·
@@ -63,6 +70,7 @@ TIMEOUTS = {
 TEST_ROUND_CAP = 3
 REVIEW_ROUND_CAP = 2
 VERIFICATION_ROUND_CAP = 3
+NUDGE_TIMEOUT = 900
 
 # Ephemeral sessions must not pay the 1-hour cache-write premium.
 SPAWN_ENV = {"FORCE_PROMPT_CACHING_5M": "1"}
@@ -135,10 +143,15 @@ TESTER_PROMPT = """\
 You are testing task {task_id} of slice {slice_name} (branch {branch}, test
 round {round}). Task folder: {task_dir}
 
-The task's requirements are task.json's summary plus the acceptance criteria in
-{slice_dir}/acceptance_criteria.json that touch this project. The writer left
-hints in focus_notes.md — treat them as hints only; test from your own reading
-of the change (git diff {merge_base}..HEAD shows the branch).
+The intent is {slice_dir}/slice.md. The task's requirements are task.json's
+summary, plan.md (its edge-behavior and what-must-be-tested sections drive
+your coverage — use them for coverage, never as verified truth), and the
+acceptance criteria in {slice_dir}/acceptance_criteria.json that touch this
+project. The slice spans multiple tasks: lower-numbered tasks are merged,
+higher-numbered ones are not built yet — only this task's scope is under
+test. The writer left hints in focus_notes.md — treat them as hints only;
+test from your own reading of the change (git diff {merge_base}..HEAD shows
+the branch).
 
 Fix-and-commit what is simple (lint findings, clear stack traces) and report
 only a count. Write non-trivial findings to {task_dir}/test_results_r{round}.md.
@@ -149,9 +162,14 @@ REVIEWER_PROMPT = """\
 Review the complete branch diff for task {task_id} of slice {slice_name}
 (review round {round}): git diff {merge_base}..HEAD on branch {branch}.
 
-The requirements are {task_dir}/task.json plus the relevant acceptance criteria
-in {slice_dir}/acceptance_criteria.json. Do not read plan.md — you review the
-change against its requirements, not against the plan.
+The requirements are {slice_dir}/slice.md (the authoritative ask — a silent
+substitution against it is a finding), {task_dir}/task.json,
+{task_dir}/plan.md (the task's requirement decomposition and pinned
+cross-task interfaces), and the relevant acceptance criteria in
+{slice_dir}/acceptance_criteria.json. Judge outcomes, not approach: deviating
+from the plan's approach while meeting the requirements is not a finding; a
+missed planned edge behavior or a broken pinned interface is. The slice spans
+multiple tasks — only this task's scope is under review.
 
 Write your review to {task_dir}/code_review_r{round}.md and your verdict to
 {verdict_path}.
@@ -193,8 +211,28 @@ Task {task_id} just merged. Do an honest check of where the slice stands: does
 the remaining task breakdown still match reality after this merge? If upcoming
 tasks need adjusting (premises changed by the merged work, a gap appeared, work
 became unnecessary), edit or add task folders directly under {tasks_dir}
-(follow the tasks/NNN_slug layout with task.json; commit specs-repo changes by
-name) and answer `amend`. If everything holds, answer `proceed`.\
+(follow the tasks/NN_slug layout with task.json — a letter suffix like 04a
+inserts between 04 and 05; commit specs-repo changes by name) and answer
+`amend`. If everything holds, answer `proceed`.\
+"""
+
+VERDICT_NUDGE_PROMPT = """\
+Your session ended without writing a valid verdict file. Do not start new
+work: if any of your work is uncommitted, commit it, then write your verdict
+now to {verdict_path} as JSON ({{"outcome": "...", "summary": "..."}}{outcomes}).
+"""
+
+COMMIT_NUDGE_PROMPT = """\
+Your session ended leaving uncommitted changes in the working tree. Commit the
+work that belongs to this task now (stage deliberately; drop anything that
+should not be kept). Do not start new work.
+"""
+
+REATTACH_PROMPT = """\
+Your session was interrupted mid-run (the runner process died — host restart,
+quota stop, or similar). The working tree is exactly as you left it. Reassess
+where you were (git status, git log, your task-folder artifacts), finish your
+work, commit it, then write your verdict to {verdict_path}.
 """
 
 
@@ -203,14 +241,17 @@ name) and answer `amend`. If everything holds, answer `proceed`.\
 # ---------------------------------------------------------------------------
 
 class Runner:
-    def __init__(self, slice_dir: Path, resume: bool, checkpoint: bool):
+    def __init__(self, slice_dir: Path, resume: bool, verbose: bool = False):
         self.slice_dir = slice_dir.resolve()
         self.slice_name = self.slice_dir.name
         self.tasks_dir = self.slice_dir / "tasks"
         self.state_path = self.slice_dir / "state.json"
+        self.log_path = self.slice_dir / "log.txt"
         self.resume = resume
-        self.checkpoint = checkpoint
+        self.verbose = verbose
         self.state: dict = {}
+        self._log_file = None
+        self._reattach: dict | None = None
 
     # -- state ---------------------------------------------------------------
 
@@ -239,9 +280,18 @@ class Runner:
         })
         self._save_state()
 
+    def _emit(self, line: str) -> None:
+        """All runner/session output lands in <slice>/log.txt; stdout echoes
+        it only under --verbose (the log must never flood a caller's context)."""
+        if self._log_file is None:
+            self._log_file = open(self.log_path, "a", buffering=1)
+        self._log_file.write(line + "\n")
+        if self.verbose:
+            print(line, flush=True)
+
     def log(self, msg: str) -> None:
         ts = datetime.now(UTC).strftime("%H:%M:%S")
-        print(f"[{ts}] {msg}", flush=True)
+        self._emit(f"[{ts}] {msg}")
 
     # -- git -----------------------------------------------------------------
 
@@ -263,21 +313,51 @@ class Runner:
     def _worktree_dirty(self) -> bool:
         return bool(self.git("status", "--porcelain"))
 
-    def _auto_commit_strays(self, task_id: str, who: str) -> None:
-        if self._worktree_dirty():
-            self.git("add", "-A")
-            self.git("commit", "-m",
-                     f"task {task_id}: auto-commit {who} leftovers (runner)")
-            self.log(f"[task {task_id}] auto-committed {who} leftover changes")
+    def _nudge(self, prompt: str, cwd: Path, session_id: str,
+               label: str) -> None:
+        """One resume-shot at a session that missed part of its protocol
+        (uncommitted work, missing verdict). Failures fall through to the
+        caller's re-check; a nudge never raises."""
+        self.log(f"{label} nudging the session (resume)")
+        try:
+            run_claude(
+                prompt=prompt, cwd=str(cwd), timeout=NUDGE_TIMEOUT,
+                resume_session=session_id, extra_env=SPAWN_ENV,
+                progress=lambda line: self._emit(f"    {label} {line}"),
+            )
+        except subprocess.TimeoutExpired:
+            self.log(f"{label} nudge timed out")
+
+    def _ensure_committed(self, task_id: str, role: str,
+                          session_id: str | None, cwd: Path) -> None:
+        """An agent must leave the worktree clean. Dirty → one resume-nudge
+        asking it to commit; still dirty → bail (the runner never commits an
+        agent's leftovers itself)."""
+        if not self._worktree_dirty():
+            return
+        label = f"[task {task_id}] [{role}]"
+        if session_id:
+            self._nudge(COMMIT_NUDGE_PROMPT, cwd, session_id, label)
+            if not self._worktree_dirty():
+                self.log(f"{label} committed its leftovers on the nudge")
+                return
+        raise Bailout(
+            "protocol_failure", task=task_id,
+            details=f"{role} left uncommitted changes"
+                    + (" after a commit nudge" if session_id
+                       else "; no session to nudge"),
+        )
 
     # -- task discovery --------------------------------------------------------
 
     def discover_tasks(self) -> list[Path]:
         if not self.tasks_dir.is_dir():
             return []
+        # NN_slug, with an optional letter suffix (04a_slug) to insert a task
+        # between existing numbers; lexicographic sort gives 04 < 04a < 05.
         dirs = sorted(
             d for d in self.tasks_dir.iterdir()
-            if d.is_dir() and re.match(r"^\d{3}_", d.name)
+            if d.is_dir() and re.match(r"^\d{2}[a-z]?_", d.name)
         )
         return dirs
 
@@ -303,9 +383,25 @@ class Runner:
         failure described, which callers route to a consult.
         """
         label = f"[task {task_id}] [{role}]" if task_id else f"[{role}]"
+        prompt, resume_session = self._resolve_reattach(
+            role, task_id, prompt, verdict_path, resume_session, label)
         self.log(f"{label} session starting"
                  + (" (resume)" if resume_session else ""))
         verdict_path.unlink(missing_ok=True)
+
+        # Track the in-flight session so a crashed run can reattach on --resume.
+        self.state["in_flight"] = {
+            "task": task_id, "role": role, "round": round_,
+            "verdict_path": str(verdict_path), "session": resume_session,
+            "started_at": _now_iso(),
+        }
+        self._save_state()
+
+        def _note_session(sid: str) -> None:
+            in_flight = self.state.get("in_flight")
+            if in_flight and not in_flight.get("session"):
+                in_flight["session"] = sid
+                self._save_state()
 
         t0 = time.monotonic()
         try:
@@ -317,9 +413,13 @@ class Runner:
                 model=MODELS.get(role),
                 resume_session=resume_session,
                 extra_env=SPAWN_ENV,
-                progress=lambda line: print(f"    {label} {line}", flush=True),
+                progress=lambda line: self._emit(f"    {label} {line}"),
+                on_session=_note_session,
             )
         except subprocess.TimeoutExpired:
+            # A timed-out session is stuck, not crashed — never reattach to it.
+            self.state["in_flight"] = None
+            self._save_state()
             raise Bailout(
                 "timeout", task=task_id,
                 details=f"{role} exceeded {TIMEOUTS[role]}s",
@@ -327,23 +427,57 @@ class Runner:
         duration_s = int(time.monotonic() - t0)
 
         session_id = result.session_id if isinstance(result, StreamResult) else None
+
+        def _valid(v: dict | None) -> bool:
+            return v is not None and (
+                role not in VERDICTS or v.get("outcome") in VERDICTS[role])
+
         verdict = _read_json(verdict_path)
-        if returncode != 0 or verdict is None or (
-            role in VERDICTS and verdict.get("outcome") not in VERDICTS[role]
-        ):
+        nudged = False
+        if not _valid(verdict) and session_id:
+            outcomes = (f"; outcome must be one of {sorted(VERDICTS[role])}"
+                        if role in VERDICTS else "")
+            self._nudge(
+                VERDICT_NUDGE_PROMPT.format(verdict_path=verdict_path,
+                                            outcomes=outcomes),
+                cwd, session_id, label)
+            nudged = True
+            verdict = _read_json(verdict_path)
+            if _valid(verdict):
+                returncode = 0  # the nudge completed the protocol
+        if returncode != 0 or not _valid(verdict):
             detail = (
                 f"{role} session ended rc={returncode}; verdict file "
                 f"{verdict_path.name} "
                 + ("missing/unparseable" if verdict is None
                    else f"invalid outcome {verdict.get('outcome')!r}")
+                + (" (after one nudge)" if nudged else "")
             )
             verdict = {"outcome": "blocked", "summary": detail,
                        "_protocol_failure": True}
         outcome = verdict.get("outcome", "blocked")
+        self.state["in_flight"] = None
         self.log(f"{label} → {outcome}: {verdict.get('summary', '')[:160]}")
         self._record(task_id, role, round_, outcome,
                      verdict.get("summary", ""), session_id, duration_s)
         return verdict, session_id
+
+    def _resolve_reattach(self, role: str, task_id: str | None, prompt: str,
+                          verdict_path: Path, resume_session: str | None,
+                          label: str) -> tuple[str, str | None]:
+        """If this spawn matches the session a crashed run left in flight,
+        resume that session with a recovery prompt instead of dispatching
+        fresh. Consults never reattach (cheap, and their action vocabulary
+        may have changed); an intentional resume is never overridden."""
+        r = self._reattach
+        if not (r and r.get("session") and resume_session is None
+                and role in VERDICTS
+                and r.get("role") == role and r.get("task") == task_id):
+            return prompt, resume_session
+        self._reattach = None
+        self.log(f"{label} reattaching to the interrupted session "
+                 f"{r['session']}")
+        return REATTACH_PROMPT.format(verdict_path=verdict_path), r["session"]
 
     def _consult(self, situation: str, actions: dict[str, str],
                  material: list[Path], task_id: str | None) -> dict:
@@ -389,7 +523,8 @@ class Runner:
         meta = self._load_task_meta(task_dir)
         ts = self._task_state(task_id)
         project_dir = PROJECT_DIRS[meta["project"]]
-        branch = f"task/{self.slice_name.split('_')[0]}-{meta.get('id', task_id[:3])}"
+        branch = (f"task/{self.slice_name.split('_')[0]}-"
+                  f"{meta.get('id', task_id.split('_')[0])}")
         base = self.state["base_branch"]
 
         self.log(f"[task {task_id}] start (project={meta['project']}, "
@@ -405,8 +540,15 @@ class Runner:
             ts.update(status="in_progress", stage="writer", branch=branch)
         else:
             self.git("checkout", branch)
-            self.git("reset", "--hard", "HEAD")
-            self.log(f"[task {task_id}] resuming at stage {ts['stage']}")
+            if self._reattach and self._reattach.get("session") \
+                    and self._reattach.get("task") == task_id:
+                # An interrupted session will be reattached — its uncommitted
+                # work must survive exactly as the crash left it.
+                self.log(f"[task {task_id}] resuming at stage {ts['stage']} "
+                         "(worktree preserved for reattach)")
+            else:
+                self.git("reset", "--hard", "HEAD")
+                self.log(f"[task {task_id}] resuming at stage {ts['stage']}")
         self._save_state()
 
         merge_base = self.git("merge-base", base, branch)
@@ -434,7 +576,8 @@ class Runner:
             )
             if fresh and session:
                 ts["writer_session"] = session
-            self._auto_commit_strays(task_id, "writer")
+            self._ensure_committed(task_id, "code-writer",
+                                   ts["writer_session"], project_dir)
             ts["last_writer_commit"] = self.git("rev-parse", "HEAD")
             self._save_state()
             return verdict
@@ -478,7 +621,7 @@ class Runner:
                 ts["test_rounds"] += 1
                 r = ts["test_rounds"]
                 self._save_state()
-                verdict, _ = self._spawn(
+                verdict, tester_session = self._spawn(
                     "code-tester",
                     TESTER_PROMPT.format(
                         task_id=task_id, slice_name=self.slice_name,
@@ -489,7 +632,8 @@ class Runner:
                     project_dir, task_dir / f"tester_result_r{r}.json",
                     task_id, r, agent="code-tester",
                 )
-                self._auto_commit_strays(task_id, "tester")
+                self._ensure_committed(task_id, "code-tester",
+                                       tester_session, project_dir)
                 if verdict["outcome"] == "clean":
                     break
                 if verdict["outcome"] == "blocked":
@@ -565,7 +709,7 @@ class Runner:
                 retest_r = ts["test_rounds"] + 1
                 ts["test_rounds"] = retest_r
                 self._save_state()
-                retest, _ = self._spawn(
+                retest, retest_session = self._spawn(
                     "code-tester",
                     TESTER_PROMPT.format(
                         task_id=task_id, slice_name=self.slice_name,
@@ -576,7 +720,8 @@ class Runner:
                     project_dir, task_dir / f"tester_result_r{retest_r}.json",
                     task_id, retest_r, agent="code-tester",
                 )
-                self._auto_commit_strays(task_id, "tester")
+                self._ensure_committed(task_id, "code-tester",
+                                       retest_session, project_dir)
                 if retest["outcome"] == "issues":
                     spawn_writer(lambda vp, _r=retest_r: WRITER_FIX_PROMPT.format(
                         results_path=task_dir / f"test_results_r{_r}.md",
@@ -587,7 +732,14 @@ class Runner:
 
         # ---- merge ----
         if ts["stage"] == "merging":
-            self._auto_commit_strays(task_id, "final")
+            # Every agent boundary above ensures a clean tree; dirt here means
+            # something bypassed its commit boundary (e.g. a reviewer wrote code).
+            if self._worktree_dirty():
+                raise Bailout(
+                    "protocol_failure", task=task_id,
+                    details="worktree dirty at merge — an agent left changes "
+                            "outside its commit boundary",
+                )
             self.git("checkout", base)
             self.git("merge", "--ff-only", branch)
             self.git("branch", "-D", branch)
@@ -596,21 +748,20 @@ class Runner:
             self.log(f"[task {task_id}] merged into {base}")
 
         # ---- checkpoint ----
-        if self.checkpoint:
-            choice = self._consult(
-                CHECKPOINT_SITUATION.format(
-                    task_id=task_id, tasks_dir=self.tasks_dir),
-                {
-                    "proceed": "the remaining breakdown holds",
-                    "amend": "you adjusted/added task folders; the runner "
-                             "re-scans the task list",
-                    "bail": "something is wrong enough to stop the slice",
-                },
-                [self.slice_dir / "slice.md", self.state_path],
-                task_id,
-            )
-            if choice["outcome"] == "amend":
-                self.log(f"[task {task_id}] checkpoint amended the task list")
+        choice = self._consult(
+            CHECKPOINT_SITUATION.format(
+                task_id=task_id, tasks_dir=self.tasks_dir),
+            {
+                "proceed": "the remaining breakdown holds",
+                "amend": "you adjusted/added task folders; the runner "
+                         "re-scans the task list",
+                "bail": "something is wrong enough to stop the slice",
+            },
+            [self.slice_dir / "slice.md", self.state_path],
+            task_id,
+        )
+        if choice["outcome"] == "amend":
+            self.log(f"[task {task_id}] checkpoint amended the task list")
 
     def _tester_limit_consult(self, task_dir: Path, ts: dict,
                               task_id: str, branch: str) -> bool:
@@ -650,14 +801,14 @@ class Runner:
         ts["writer_session"] = None
         ts["writer_rounds"] += 1
         self._save_state()
+        project_dir = PROJECT_DIRS[self._load_task_meta(task_dir)["project"]]
         verdict, session = self._spawn(
-            "code-writer", prompt, PROJECT_DIRS[
-                self._load_task_meta(task_dir)["project"]],
+            "code-writer", prompt, project_dir,
             task_dir / f"writer_result_r{ts['writer_rounds']}.json",
             task_id, ts["writer_rounds"], agent="code-writer",
         )
         ts["writer_session"] = session
-        self._auto_commit_strays(task_id, "writer")
+        self._ensure_committed(task_id, "code-writer", session, project_dir)
         ts["last_writer_commit"] = self.git("rev-parse", "HEAD")
         self._save_state()
         if verdict["outcome"] != "done":
@@ -710,13 +861,14 @@ class Runner:
                           details=f"{self.slice_dir} has no slice.md")
         if not self.discover_tasks():
             raise Bailout("protocol_failure",
-                          details=f"{self.tasks_dir} has no NNN_slug task folders")
+                          details=f"{self.tasks_dir} has no NN_slug task folders")
         for task_dir in self.discover_tasks():
             self._load_task_meta(task_dir)
         if self._worktree_dirty():
-            raise Bailout("protocol_failure",
-                          details="the working tree is dirty; commit or stash "
-                                  "before running a slice")
+            # Hard gate, not a bail-out: refuse to start on a dirty tree.
+            print("Error: the working tree has uncommitted changes; commit "
+                  "or stash before running a slice.", file=sys.stderr)
+            sys.exit(2)
 
     def run(self) -> None:
         if self.state_path.exists():
@@ -726,6 +878,10 @@ class Runner:
                       file=sys.stderr)
                 sys.exit(2)
             self.state = _read_json(self.state_path) or {}
+            # A session left in flight by a crash is reattached at the next
+            # matching spawn (see _resolve_reattach).
+            self._reattach = self.state.get("in_flight") or None
+            self.state["in_flight"] = None
         if not self.state:
             self.state = {
                 "slice": self.slice_name,
@@ -734,6 +890,7 @@ class Runner:
                 "base_branch": self._current_branch(),
                 "verification_rounds": 0,
                 "consult_seq": 0,
+                "in_flight": None,
                 "flagged_findings": [],
                 "tasks": {},
                 "history": [],
@@ -760,6 +917,8 @@ class Runner:
             self._bail(bail)
         except KeyboardInterrupt:
             self.log("interrupted — state.json is current; resume with --resume")
+            print("Interrupted — resume with --resume (the in-flight session "
+                  "will be reattached).", file=sys.stderr)
             sys.exit(130)
 
         self.state["phase"] = "done"
@@ -783,6 +942,8 @@ class Runner:
         self.log(f"BAIL-OUT ({bail.reason}): {bail.details[:300]}")
         self.log(f"wrote {self.slice_dir / 'bailout.json'}; "
                  "resume with --resume after resolving")
+        print(f"BAIL-OUT ({bail.reason}) — see "
+              f"{self.slice_dir / 'bailout.json'}", file=sys.stderr)
         sys.exit(3)
 
     def _summary(self) -> None:
@@ -811,8 +972,7 @@ def cmd_run(args) -> None:
     if not slice_dir.is_dir():
         print(f"Error: slice directory not found: {slice_dir}", file=sys.stderr)
         sys.exit(2)
-    runner = Runner(slice_dir, resume=args.resume,
-                    checkpoint=not args.no_checkpoint)
+    runner = Runner(slice_dir, resume=args.resume, verbose=args.verbose)
     if args.dry_run:
         tasks = runner.discover_tasks()
         print(f"slice {runner.slice_name}: {len(tasks)} task(s)")
@@ -821,6 +981,7 @@ def cmd_run(args) -> None:
             print(f"  {d.name}  project={meta.get('project', '?')}  "
                   f"{meta.get('title', '')}")
         return
+    print(f"runner log: {runner.log_path}", flush=True)
     runner.run()
 
 
@@ -850,8 +1011,8 @@ def main() -> None:
     run_p.add_argument("slice_dir", help="path to slices/NNN_slug/")
     run_p.add_argument("--resume", action="store_true",
                        help="continue from state.json")
-    run_p.add_argument("--no-checkpoint", action="store_true",
-                       help="skip the post-task checkpoint consult")
+    run_p.add_argument("-v", "--verbose", action="store_true",
+                       help="echo the log to stdout as well as log.txt")
     run_p.add_argument("--dry-run", action="store_true",
                        help="list the tasks and exit")
     run_p.set_defaults(func=cmd_run)

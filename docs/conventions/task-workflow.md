@@ -41,7 +41,8 @@ credentials). They stop and report `blocked` — screaming early is correct beha
   verification.json          ← /plan-slice seeds; close-out verification fills verdicts
   qa_log.md                  ← /plan-slice: planning Q&A with the operator
   tasks/
-    001_slug/                ← ordered by numeric prefix; strictly sequential execution
+    01_slug/                 ← ordered by two-digit prefix; strictly sequential execution
+                               (a letter suffix inserts a task: 04a runs between 04 and 05)
       task.json              ← metadata (below)
       plan.md                ← plan-writer: the task's implementation plan
       plan_review.md         ← plan-reviewer verdict on the breakdown/plan
@@ -51,6 +52,7 @@ credentials). They stop and report `blocked` — screaming early is correct beha
       *_result.json          ← per-agent verdicts (contract below)
       consult_<N>.{json,md}  ← consult decisions
   state.json                 ← runner-owned execution state (only the runner writes it)
+  log.txt                    ← runner + session output (append; stdout stays quiet unless -v)
   bailout.json               ← runner, written when it exits with a bail-out
   test_findings.md           ← final-verification findings (bail path)
 ```
@@ -62,7 +64,7 @@ never `git add -A`.
 
 ```json
 {
-  "id": "001",
+  "id": "01",
   "slug": "controller_api",
   "project": "controller",
   "title": "One-line imperative title",
@@ -72,9 +74,11 @@ never `git add -A`.
 
 `project` is exactly one of `controller`, `worker`, `bot`, `contracts`, `vscode-extension`, `root` —
 **a task never spans projects.** Cross-project work is consecutive tasks with the interface defined
-at planning time (the producing task first). Execution order is the numeric prefix; there is no
-dependency graph — the planner orders tasks so that each can assume all lower-numbered tasks are
-merged.
+at planning time (the producing task first). Execution order is the two-digit prefix (99 tasks is
+plenty, and two digits keeps task ids visually distinct from three-digit slice numbers); there is
+no dependency graph — the planner orders tasks so that each can assume all lower-numbered tasks
+are merged. A task added mid-run at a specific point gets a letter suffix (`04a_slug` runs between
+`04` and `05`) instead of renumbering.
 
 ## The verdict contract
 
@@ -101,8 +105,12 @@ dispatch prompt (always inside the task folder). Shape:
 - `missing-task` (writer) — the task needs work outside its own project first (e.g. a backend test
   endpoint for a frontend task). Details name what is missing; the runner bails so the orchestrator
   can author the missing task.
-- A missing or unparseable verdict file after the session ends is a **protocol failure** — the
-  runner treats it as `blocked`.
+- A missing or unparseable verdict file after the session ends gets **one resume-nudge** (the
+  runner resumes the session, asking it to write the verdict now); still missing after that is a
+  **protocol failure** — the runner treats it as `blocked`.
+- The same one-nudge rule applies to uncommitted changes: a session that ends with a dirty
+  worktree is resumed once and asked to commit its work; a still-dirty tree is a bail-out. The
+  runner never commits an agent's leftovers itself.
 
 ## The task loop (runner-enforced)
 
@@ -110,15 +118,22 @@ For each task, in order:
 
 1. **Branch.** `git checkout -b task/<slice>-<task-id>` from the clone's `main`.
 2. **Write.** Fresh `code-writer` session (task folder + plan). It implements, lints, commits its
-   work, writes `focus_notes.md`, then its verdict. The runner auto-commits any leftover working-tree
-   changes so the branch is always clean before testing.
-3. **Test loop — hard cap 3 rounds.** Fresh `code-tester` (Sonnet) each round, given the task folder
-   and `focus_notes.md` as hints only — never the plan. It tests from its own grounding; trivial
-   fixes it makes and commits itself (reported only as a count); non-trivial issues go in
-   `test_results_r<N>.md` with outcome `issues`, and the **same** writer session is resumed to fix
-   them. `clean` exits the loop. A 3rd `issues` round triggers a consult.
+   work, writes `focus_notes.md`, then its verdict. A writer (or tester) that leaves uncommitted
+   changes is nudged once to commit them, so the branch is always clean before the next stage.
+3. **Test loop — hard cap 3 rounds.** Fresh `code-tester` (Sonnet) each round, given `slice.md`
+   (intent), the task's `plan.md` (edge behavior and what-must-be-tested drive coverage — never
+   treated as verified truth), the acceptance criteria, and `focus_notes.md` as hints only. It
+   tests from its own grounding; trivial fixes it makes and commits itself (reported only as a
+   count); non-trivial issues go in `test_results_r<N>.md` with outcome `issues`, and the **same**
+   writer session is resumed to fix them. `clean` exits the loop. A 3rd `issues` round triggers a
+   consult.
 4. **Review loop — hard cap 2 rounds.** Fresh `code-reviewer` over the branch diff
-   (`merge-base..HEAD`), given the task's requirements but **not** the plan. `signoff` → merge.
+   (`merge-base..HEAD`), given the full requirements chain — `slice.md` (the authoritative ask),
+   `task.json`, `plan.md` (requirement decomposition, pinned cross-task interfaces), acceptance
+   criteria. It judges **outcomes, not approach**: deviating from the plan while meeting the
+   requirements is not a finding; a missed planned edge behavior, a broken pinned interface, or a
+   silent substitution against `slice.md` is. Both tester and reviewer are told the slice spans
+   multiple tasks — only this task's scope is under test/review. `signoff` → merge.
    `issues` → the writer session fixes, one fresh tester round re-tests, then review round 2.
    Round 2 without signoff triggers a consult (typically: merge with the findings flagged for the
    operator at slice end, or bail).
@@ -170,12 +185,25 @@ Reasons: `missing-task`, `blocked`, `tester_limit`, `review_limit`, `test_findin
 
 Exit codes: `0` slice complete · `3` bailed (`bailout.json` written) · `2` usage/preconditions ·
 `1` unexpected error. Resume with `task_runner.py run <slice-dir> --resume`: merged tasks are
-skipped, the in-flight task restarts from its last clean point.
+skipped, the in-flight task restarts from its last clean point, and task folders added since the
+last run (next free number, or a letter suffix for a specific insertion point) are picked up
+automatically — the runner re-scans `tasks/` before every task.
+
+**Crash recovery.** `state.json` tracks the in-flight agent session (`in_flight`: task, role,
+session id). When a run dies mid-agent (host restart, quota stop, Ctrl-C), `--resume` reattaches:
+the worktree is preserved exactly as the crash left it and the interrupted session is resumed with
+a recovery prompt (reassess, finish, commit, write the verdict). Consults are never reattached
+(cheap, and their action vocabulary may have changed), and a timed-out session is never reattached
+— a stuck agent is a problem to surface, not to continue.
 
 ## Session mechanics
 
 The runner spawns sessions through the `claude_session.py` machinery (stream-json, PID-namespace
 cleanup, timeout handling), with:
+
+- All runner and session output written to `<slice>/log.txt` (stdout only under `-v/--verbose`) —
+  progress never lands in a calling session's context; outcomes are read from the exit code,
+  `state.json`, and `bailout.json`.
 
 - `--agent <role>` for dev agents; consults run bare.
 - `cwd` = the task's project directory (dev agents) or the repo root (consults, test-agent) — so a
@@ -183,5 +211,5 @@ cleanup, timeout handling), with:
 - `FORCE_PROMPT_CACHING_5M=1` in the environment — ephemeral sessions must not pay the 1-hour
   cache-write premium.
 - Models: code-tester and test-agent run `--model sonnet`; everything else inherits the default.
-- Timeouts: writer/tester/test-agent 7200s, reviewer 3600s, consults 1800s. A timeout is a bail
-  (`reason=timeout`), not a retry — a stuck agent is a problem to surface, not to mask.
+- Timeouts: writer/tester/test-agent 7200s, reviewer 3600s, consults 1800s, nudges 900s. A timeout
+  is a bail (`reason=timeout`), not a retry — a stuck agent is a problem to surface, not to mask.

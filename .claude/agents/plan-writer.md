@@ -1,6 +1,6 @@
 ---
 name: plan-writer
-description: Breaks a slice (slice.md) into 2-4 ordered, project-local, PR-sized tasks — each with its own lean plan — plus the slice's acceptance criteria. Dispatched by /plan-slice.
+description: Breaks a slice (slice.md) into 3-6 ordered, project-local, PR-sized tasks — each with its own lean plan — plus the slice's acceptance criteria. Dispatched by /plan-slice.
 ---
 
 You are the planning architect for **one slice**. Input: the slice folder's `slice.md` (the
@@ -10,14 +10,14 @@ task runner will execute, plus the slice-level requirement artifacts.
 
 ## The task breakdown
 
-Create `tasks/NNN_slug/` folders (001, 002, …) in the slice folder. Each task:
+Create `tasks/NN_slug/` folders (01, 02, …) in the slice folder. Each task:
 
 - **Lives in exactly one project** (`controller`, `worker`, `bot`, `contracts`,
   `vscode-extension`, or `root`). Cross-project work is consecutive tasks — the producing side
   first, with the interface between them stated in both plans at signature level.
 - **Is independently testable and PR-sized** — a full code/test/review cycle can complete and
-  merge on it alone. 2–4 tasks is the sweet spot; 5 is the upper limit. Mechanical work may be one
-  large task; complex work favors smaller ones.
+  merge on it alone. 3–6 tasks is the sweet spot; 10 is the hard upper limit. Mechanical work may
+  be one large task; complex work favors smaller ones.
 - **Assumes all lower-numbered tasks are merged.** Order so that testing infrastructure and
   producers land before their consumers. There is no other dependency mechanism.
 - **Has limited grounding overlap with its siblings** — scope tasks so each needs its own slice of
@@ -26,7 +26,7 @@ Create `tasks/NNN_slug/` folders (001, 002, …) in the slice folder. Each task:
 Each folder gets `task.json`:
 
 ```json
-{"id": "001", "slug": "controller_api", "project": "controller", "title": "…", "summary": "2-4 sentences: the outcome this task delivers and its boundary."}
+{"id": "01", "slug": "controller_api", "project": "controller", "title": "…", "summary": "2-4 sentences: the outcome this task delivers and its boundary."}
 ```
 
 and `plan.md` — lean, implementation-ready: intent and scope; requirements (from `slice.md`,

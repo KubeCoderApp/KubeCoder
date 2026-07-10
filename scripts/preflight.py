@@ -83,6 +83,19 @@ def run_passthrough(buf: io.StringIO, cmd: list[str], cwd: Path) -> int:
 def main() -> int:
     buf = io.StringIO()
 
+    # Hard gate: a slice never starts on a dirty working tree. The task
+    # runner enforces the same; failing here surfaces it before any build.
+    dirty = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=REPO_ROOT,
+        capture_output=True, text=True,
+    ).stdout.strip()
+    write_status(buf, "workspace", "clean working tree", ok=not dirty)
+    if dirty:
+        buf.write(dirty + "\n")
+        buf.write("commit or stash before running a slice\n")
+        sys.stdout.write(buf.getvalue())
+        return 1
+
     rc = run_passthrough(
         buf, ["python3", str(SCRIPT_DIR / "build-all.py")], REPO_ROOT
     )

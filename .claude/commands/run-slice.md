@@ -23,9 +23,11 @@ is [`docs/conventions/task-workflow.md`](../../docs/conventions/task-workflow.md
    (`git rev-list --left-right --count origin/main...HEAD`) in this repo and the specs repo before
    concluding anything is missing. Fetch auth uses `$GIT_TOKEN` (see
    `docs/operations/deploy-operations.md` for the inline-credential-helper form).
-2. **Environment.** Run `python3 scripts/preflight.py` (syncs the workspace and collects the whole
-   suite). On failure: do **not** work around it and do **not** start the runner — fix the root
-   cause if it is clearly environmental, otherwise notify the operator with the output and stop.
+2. **Environment.** Run `python3 scripts/preflight.py` (gates on a clean working tree, then syncs
+   the workspace and collects the whole suite). On failure: do **not** work around it and do
+   **not** start the runner — fix the root cause if it is clearly environmental, otherwise notify
+   the operator with the output and stop. A dirty working tree is never yours to clean up:
+   surface it to the operator.
 3. **Board.** Move the slice's Kanban card (`[NNN] …`, in To Do) to **In Progress**.
 
 ## Step 2: Launch the runner
@@ -34,10 +36,13 @@ is [`docs/conventions/task-workflow.md`](../../docs/conventions/task-workflow.md
 python3 tools/ai_workflow/task_runner.py run ../KubeCoderSpecs/slices/<SLICE_DIR>
 ```
 
-Run it in the background (`run_in_background: true`). The operator watches progress in the shell
-window; you do **not** poll — the background-task mechanism notifies you when the runner exits.
-Options: `--resume` continues after a bail-out; `--no-checkpoint` skips post-task checkpoints;
-`--dry-run` lists the tasks without running.
+Run it in the background (`run_in_background: true`). All runner and session output goes to
+`<slice_dir>/log.txt` — stdout stays quiet so nothing floods your context. Do **not** read or tail
+the log; the background-task mechanism notifies you when the runner exits, and the outcome lives
+in the exit code, `state.json`, and `bailout.json`. Grep `log.txt` only when diagnosing a specific
+bail-out. (The operator can `tail -f` it, or pass `-v` to echo it to stdout in a manual run.)
+Options: `--resume` continues after a bail-out or crash (it reattaches the interrupted agent
+session when one was in flight); `--dry-run` lists the tasks without running.
 
 ## Step 3: Handle the exit
 
@@ -66,7 +71,7 @@ anything**. Then route by `reason`:
 
 - **`missing-task`** — the writer needs work outside its project (e.g. a test endpoint). Dispatch
   a sub-agent to author the missing task folder per `/write-task`, ordered before the blocked
-  task (renumber if needed), then relaunch with `--resume`.
+  task (a letter suffix like `04a` inserts it there), then relaunch with `--resume`.
 - **`test_findings`** — read `test_findings.md`; dispatch a sub-agent per `/write-task` to turn
   the findings into fix task(s) (grouped per project), then relaunch with `--resume`. The runner
   caps verification at 3 rounds — the 4th bails to the operator, who may grant another round or

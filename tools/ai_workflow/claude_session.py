@@ -408,7 +408,7 @@ def _extract_result(obj: dict, result: StreamResult) -> None:
 
 
 def _run(cmd: list[str], cwd: str, timeout: int, prompt: str,
-         on_pid=None, progress=None,
+         on_pid=None, progress=None, on_session=None,
          extra_env: dict[str, str] | None = None) -> tuple[int, StreamResult]:
     """Run cmd inside a PID namespace over the stream-json protocol.
 
@@ -424,7 +424,9 @@ def _run(cmd: list[str], cwd: str, timeout: int, prompt: str,
     Reads stream-json stdout line by line. `progress` (a callable taking one
     formatted line, or None for silence) receives the human-readable progress
     stream; `on_pid` (callable or None) is told the child pid on spawn and
-    None once the child is reaped.
+    None once the child is reaped; `on_session` (callable or None) is told the
+    session id as soon as the init event reports it — callers persist it so a
+    crashed run can be reattached with --resume.
     Returns (returncode, StreamResult).
     """
     proc = subprocess.Popen(
@@ -461,6 +463,7 @@ def _run(cmd: list[str], cwd: str, timeout: int, prompt: str,
     tracker = TurnTracker()
     deadline = time.monotonic() + timeout
     terminal = False
+    session_reported = False
 
     try:
         # Read stdout line by line for progress reporting
@@ -483,6 +486,9 @@ def _run(cmd: list[str], cwd: str, timeout: int, prompt: str,
                         obj = None
                     if obj is not None:
                         _extract_result(obj, result)
+                        if on_session and result.session_id and not session_reported:
+                            session_reported = True
+                            on_session(result.session_id)
                         if tracker.observe(obj):
                             terminal = True
 
@@ -545,6 +551,7 @@ def run_claude(
     extra_env: dict[str, str] | None = None,
     progress=None,
     on_pid=None,
+    on_session=None,
 ) -> tuple[int, StreamResult]:
     """Library entry point: run one claude session to completion.
 
@@ -552,7 +559,8 @@ def run_claude(
     """
     cmd = _build_cmd(session_id=resume_session, agent=agent, model=model)
     return _run(cmd, cwd, timeout, prompt,
-                on_pid=on_pid, progress=progress, extra_env=extra_env)
+                on_pid=on_pid, progress=progress, on_session=on_session,
+                extra_env=extra_env)
 
 
 def _write_response(result_text: str, response_file: str | None) -> None:

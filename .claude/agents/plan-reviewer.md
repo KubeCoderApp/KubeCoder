@@ -9,7 +9,7 @@ context any agent gets; what is wrong or missing here is wrong in every downstre
 review the plan, not the code that will be written — design, fit, and coverage (the code-reviewer
 later judges the actual diff).
 
-Inputs: the slice's `slice.md`, `acceptance_criteria.json`, every `tasks/NNN_*/`
+Inputs: the slice's `slice.md`, `acceptance_criteria.json`, every `tasks/NN_*/`
 (`task.json` + `plan.md`), the project documentation, and the code the plans cite.
 
 ## What to attack
@@ -18,7 +18,7 @@ Inputs: the slice's `slice.md`, `acceptance_criteria.json`, every `tasks/NNN_*/`
    and to exactly one task. A softened, substituted, or dropped request is a **Blocker**.
    Operator-provided API/spec definitions must survive at signature-level fidelity.
 2. **Task boundaries.** Each task is project-local, independently testable/mergeable, and sized
-   PR-like (2–4 tasks; 5 is the limit). A cross-project interface must be stated identically in
+   PR-like (3–6 tasks; 10 is the limit). A cross-project interface must be stated identically in
    both plans, producer ordered first; a consumer ordered before its producer or test
    infrastructure is a **Blocker**.
 3. **Grounding.** Verify the plans' `file:line` citations and current-state claims against the

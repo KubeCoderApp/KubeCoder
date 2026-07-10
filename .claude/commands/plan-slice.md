@@ -1,5 +1,5 @@
 ---
-description: Interactively break a triaged slice into 2-4 ordered, project-local tasks (plan-writer + plan-reviewer) with acceptance criteria and a seeded verification log. The task runner executes the result.
+description: Interactively break a triaged slice into 3-6 ordered, project-local tasks (plan-writer + plan-reviewer) with acceptance criteria and a seeded verification log. The task runner executes the result.
 ---
 
 # Plan Slice
@@ -41,12 +41,12 @@ changes the shape. Log every exchange to `qa_log.md` in the slice folder (`Q:`/`
 
 ### 2. Dispatch the plan-writer
 
-Dispatch the `plan-writer` sub-agent with the slice folder path. It produces `tasks/NNN_slug/`
+Dispatch the `plan-writer` sub-agent with the slice folder path. It produces `tasks/NN_slug/`
 (each `task.json` + `plan.md`), `acceptance_criteria.json`, and `api_contract.json` when wire
 surfaces change. If it returns blocking questions, answer what `slice.md` answers; take the rest
 to the operator (and log them).
 
-If the breakdown wants more than 5 tasks, stop and discuss splitting the slice with the operator
+If the breakdown wants more than 10 tasks, stop and discuss splitting the slice with the operator
 (a follow-up slice gets its own folder via `/triage`'s allocator conventions).
 
 ### 3. Verify fidelity yourself
@@ -90,7 +90,7 @@ the specs repo as pieces settle — stage files **by name** (shared working tree
 ## Quality checklist
 
 - [ ] Every explicit request in `slice.md` → acceptance criterion + owning task.
-- [ ] Tasks are project-local, ordered producers-first, 2–4 (max 5), each independently
+- [ ] Tasks are project-local, ordered producers-first, 3–6 (max 10), each independently
       testable and PR-sized.
 - [ ] Cross-project interfaces stated identically in both plans, at signature level.
 - [ ] Plans carry verified `file:line` citations, no code, no prescribed symbol names.

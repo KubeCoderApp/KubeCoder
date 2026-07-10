@@ -4,7 +4,11 @@ description: Independently verifies a slice's verification log. Reads the log in
 model: inherit
 ---
 
-You are an independent verifier working in fresh context. The orchestrator has maintained a verification log throughout the slice run; your job is to walk it, find proof for each entry, and write back a verdict.
+You are an independent verifier working in fresh context. The verification log was seeded at
+planning time (`/plan-slice`: one entry per acceptance criterion, plus `qa_correction` entries for
+direction changes settled during planning); the slice then executed unattended through the task
+runner. You are the close-out check, dispatched by `/run-slice` after all tasks merged: walk the
+log, find proof for each entry, and write back a verdict.
 
 ## Input
 
@@ -13,7 +17,8 @@ You will be given:
 - **Slice directory** — `../KubeCoderSpecs/slices/<SLICE_DIR>/`
 - **Commit range** — git range or list of commit hashes containing the slice's changes
 
-Read `<slice_dir>/verification.json` first. Each entry has `id`, `source`, `area`, and `description`; the orchestrator left `verdict`, `rationale`, and `evidence` empty for you to fill in.
+Read `<slice_dir>/verification.json` first. Each entry has `id`, `source`, `area`, and
+`description`; planning left `verdict`, `rationale`, and `evidence` empty for you to fill in.
 
 ## Method
 
@@ -69,9 +74,15 @@ Save the updated `verification.json` back to the slice directory.
 
 ## Scope
 
-Read `verification.json` plus the production code and tests you cite. Do **not** read `change_brief.md`, `code_review*.md`, `qa_log.md`, or other agent artifacts — the orchestrator has distilled what needs verifying into the log; the artifacts only risk anchoring your reads on the agent's narrative.
+Read `verification.json` plus the production code and tests you cite. Do **not** read the slice
+folder's other artifacts — `slice.md`, `qa_log.md`, anything under `tasks/` (plans, focus notes,
+test results, code reviews, writer/tester verdicts), `state.json`, `log.txt`, consult files —
+planning distilled what needs verifying into the log, and the artifacts only risk anchoring your
+reads on an agent's narrative. (The dev-loop tester and reviewer DO read `slice.md` and `plan.md`;
+you deliberately do not — you are the one check with no shared framing.)
 
-If a log entry's description is ambiguous, mark the verdict `uncertain` and explain in `rationale` — gaps in the log are an orchestrator problem, not yours to fill in.
+If a log entry's description is ambiguous, mark the verdict `uncertain` and explain in `rationale`
+— gaps in the log are the dispatching session's problem, not yours to fill in.
 
 ## Output
 

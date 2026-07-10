@@ -16,9 +16,9 @@ runner; the contract is [`docs/conventions/task-workflow.md`](../../docs/convent
    looks like now. Ground every claim you carry over — read the code the write-up points at.
 2. **Scope one task per project.** Group findings by owning project; one new task folder per
    project that has work. A task must be executable in isolation against the current merged state.
-3. **Create `tasks/NNN_slug/`** — next free number, or renumber pending folders when the new task
-   must run before a blocked one (the runner executes in numeric order and skips only merged
-   tasks; never renumber a merged task).
+3. **Create `tasks/NN_slug/`** — next free number, or a letter suffix when the task must run at a
+   specific insertion point (`04a_slug` runs between `04` and `05`; the runner picks it up on
+   resume). Never renumber an existing folder.
 4. **Write `task.json` and `plan.md`** exactly as the plan-writer would (see its agent definition
    for the shape): outcome-focused requirements quoting the findings' evidence, current state with
    verified citations, what must be tested, a minimal reading list. Findings are requirements —
