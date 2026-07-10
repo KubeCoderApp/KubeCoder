@@ -68,10 +68,46 @@ all three are cosmetic and non-fatal (log on failure, never block boot — R8). 
   `<verb>:<arg>`, **≤64 bytes** (Telegram's limit). Verbs are short constants in `render.py`
   (`CB_MENU="m"`, `CB_ENV="e"`, `CB_STOP="stop"`, `CB_DELETE`/`CB_DELETE_OK`, `CB_TUNNEL*`,
   …); build data with `render.cb(verb, arg)` and buttons with `render.button(text, data)`.
+- **The 64-byte limit is enforced at construction, not asserted in prose** (D146). `render.cb` /
+  `render.cb2` route through `_guard_callback_data`, which **raises** on any value over
+  `CALLBACK_DATA_MAX` UTF-8 bytes — a universal backstop so an over-limit `callback_data` fails
+  loudly instead of silently producing an unrenderable button. It provably never fires on a real
+  button: every single-arg `cb` verb is ≤64 bytes at the max controller-minted env id (57 chars =
+  a 50-char slug + `-<6hex>`), and every two-argument button is bounded by the token addressing
+  below.
 - Repo picks are addressed **by index** into the chat's ephemeral candidate list (repo names
   are long): the button is `r:<index>`, the list is stashed in `context.chat_data` under
-  `_CANDIDATES`, and `pick_repo` resolves the index on tap. Env actions embed the bounded
-  `envId` directly.
+  `_CANDIDATES`, and `pick_repo` resolves the index on tap. Single-arg env actions embed the
+  bounded `envId` directly (`e:<envId>`, `stop:<envId>`, …).
+
+### Two-argument `callback_data` — `<verb>:<envtok>:<index>` + a token-keyed stash (D146)
+
+The env sub-item actions (session stop/clear + their confirms, the launch-cwd pick, the dead-weight
+cleanup + its confirm — the seven `cb2` verbs) address an item **within** an env. Embedding the env
+id inline (`<verb>:<envId>:<sub>`) overflows 64 bytes at a max-slug env id and a single-slot stash
+would let a stale tap resolve to the **wrong env**. Instead (`render.cb2`):
+
+- The button carries `<verb>:<envtok>:<index>`, where `envtok = render.envtok(env_id)` is a short
+  (`_ENVTOK_HEX`-wide) hash prefix of the **full** env id and `index` addresses the list the
+  operator saw. The env id is **out** of the `callback_data`, so it never overflows. The token width
+  is a **safety** lever (a collision would reintroduce the wrong-env risk), so the bare 6-hex env-id
+  suffix — which two envs can share — is deliberately not used.
+- Each rendered list/notification stashes `envtok → (env_id, items)` in `context.chat_data` under a
+  per-flow key (`_SESSION_STASH`, `_CWD_CANDIDATES`, `_DEADWEIGHT_STASH`) — a **dict keyed by the
+  token**, bounded LRU (`_stash_put` / `_stash_get` in `handlers.py`). The dead-weight notification
+  is a surface-② broadcast, so `events.py` stashes it via `application.chat_data[chat_id]` at
+  broadcast; the in-place cleanup / « Back re-renders re-stash from a handler.
+- Resolution looks the callback's token up: a **hit** yields that env's `(env_id, items)` and the
+  index into the list the operator saw (not a fresh GET, which could reorder sessions or shift
+  dead-weight copies and act on the wrong item), and the name/identity is handed to the controller
+  intact. A **miss** (stale / evicted / post-bot-restart — the in-memory `chat_data` is gone, and
+  the token can't recover the env id) degrades to a **non-env-specific recovery** (`render.view_
+  expired()` — a terminal line + an Envs control) and **never acts on another env**. A hit with an
+  out-of-range index degrades **within** that env (re-render its list / a "gone" terminal).
+- The dispatcher still peels `verb` then partitions the `arg` on the next colon — the arg is now
+  `envtok:index`, so the colon-partition **mechanism** is unchanged. Single-arg `cb` verbs and the
+  env-id-inline « Back entry points (`ses:<envId>`, `dwbk:<envId>`, reached before any stash exists)
+  are unchanged.
 - `on_callback` **acks first** — via `_ack(query)`, a **best-effort** `query.answer()` that
   swallows failure (a stale/already-answered query or a transport slip) so the ack is never
   load-bearing: the owning handler acks **exactly once** and a delegated restart re-entering

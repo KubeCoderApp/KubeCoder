@@ -73,6 +73,98 @@ def test_callback_verb_slugs_are_unique() -> None:  # slice 030 — verb-uniquen
     assert len(set(verbs.values())) == len(verbs)
 
 
+# --- the 64-byte callback_data guard + envtok addressing (R9 / #100 / D146) -------------
+
+# A max-slug env id is the TRUE controller-minted worst case: MAX_SLUG_LEN (50) + "-<6hex>" = 57.
+_MAX_ENV_ID = "x" * 50 + "-a3efb1"
+
+# Every two-argument cb2 verb (the five session verbs + the two dead-weight verbs) — the set that
+# would overflow 64 bytes with an inline env id, so all seven are re-addressed by <envtok>:<idx>.
+_CB2_VERBS = [
+    render.CB_SESSION_STOP,
+    render.CB_SESSION_STOP_OK,
+    render.CB_SESSION_CLEAR,
+    render.CB_SESSION_CLEAR_OK,
+    render.CB_SESSION_CWD,
+    render.CB_DEADWEIGHT,
+    render.CB_DEADWEIGHT_OK,
+]
+
+
+def test_callback_data_guard_raises_over_64_bytes() -> None:  # R9
+    # A synthetic over-limit value fails LOUDLY at construction rather than silently producing an
+    # unrenderable button. Measured in UTF-8 bytes.
+    assert len("x" * 65) == 65
+    with pytest.raises(ValueError, match="callback_data exceeds 64 bytes"):
+        render.cb("verb", "x" * 61)  # "verb:" (5) + 61 = 66 bytes
+    with pytest.raises(ValueError, match="exceeds 64 bytes"):
+        render.cb2("dwok", "x" * 60, "0")  # 4 + 1 + 60 + 1 + 1 = 67 bytes
+    # A multibyte payload is measured in bytes, not chars: 33 × 2-byte chars + "v:" = 68 bytes.
+    with pytest.raises(ValueError, match="exceeds 64 bytes"):
+        render.cb("v", "é" * 33)
+
+
+def test_callback_data_guard_allows_exactly_64_bytes() -> None:  # R9
+    # 64 bytes is valid (the raise is strictly OVER the limit): "renclr:" (7) + 57 = 64.
+    assert render.cb(render.CB_RENAME_CLEAR, _MAX_ENV_ID) == f"renclr:{_MAX_ENV_ID}"
+    assert len(render.cb(render.CB_RENAME_CLEAR, _MAX_ENV_ID).encode()) == 64
+
+
+def test_guard_never_fires_on_a_real_button_at_max_slug() -> None:  # R9
+    # Every single-arg cb verb (env id inline) at the max-slug env id is ≤64 bytes.
+    single_arg = [
+        v
+        for name in dir(render)
+        if name.startswith("CB_") and isinstance((v := getattr(render, name)), str)
+    ]
+    for verb in single_arg:
+        assert len(render.cb(verb, _MAX_ENV_ID).encode()) <= render.CALLBACK_DATA_MAX
+    # Every two-argument cb2 verb, token-addressed, stays far under even at a 3-digit index.
+    tok = render.envtok(_MAX_ENV_ID)
+    for verb in _CB2_VERBS:
+        for idx in ("0", "9", "10", "99", "100", "999"):
+            assert len(render.cb2(verb, tok, idx).encode()) <= render.CALLBACK_DATA_MAX
+
+
+def test_envtok_is_deterministic_distinct_and_not_the_bare_suffix() -> None:  # R9 / D146
+    a = render.envtok("pvginkel-designassistant-a3efb1")
+    assert a == render.envtok("pvginkel-designassistant-a3efb1")  # deterministic
+    assert render.envtok("e-1") != render.envtok("e-2")  # distinct env ids → distinct tokens
+    assert len(a) == render._ENVTOK_HEX and all(c in "0123456789abcdef" for c in a)  # hex prefix
+    # NOT the bare 6-hex env-id suffix (two envs can share that; the token is a hash of the FULL id)
+    assert render.envtok("slug-a3efb1") != "a3efb1"
+    assert render.envtok("other-a3efb1") != render.envtok("slug-a3efb1")
+
+
+def test_all_seven_cb2_verbs_fit_64_bytes_at_max_slug_env() -> None:  # R9 — the max-slug fixture
+    # The whole point: the Sessions view, both confirms, the launch-cwd picker, AND the dead-weight
+    # notification + confirm — all seven cb2 verbs — produce callback_data ≤64 UTF-8 bytes for a
+    # fully supported (57-char) env id, where the old inline-env-id shape overflowed.
+    env = make_env(
+        _MAX_ENV_ID,
+        status=EnvStatus.running,
+        dead_weight_copies=[deadweight_copy(repo="pvginkel/A", location="l" * 200)],
+    )
+    views = [
+        render.sessions_view(_MAX_ENV_ID, [make_session("claude")], now=_NOW),
+        render.session_stop_confirm(_MAX_ENV_ID, "0", "claude"),
+        render.session_clear_confirm(_MAX_ENV_ID, "0", "claude"),
+        render.launch_cwd_picker(_MAX_ENV_ID, ["DesignAssistant"]),
+        render.deadweight_notification(env),
+        render.deadweight_confirm(_MAX_ENV_ID, "0", deadweight_copy()),
+    ]
+    for msg in views:
+        for d in _flat_data(msg):
+            assert len(d.encode()) <= render.CALLBACK_DATA_MAX, (d, len(d.encode()))
+
+
+def test_view_expired_is_recovery_terminal_with_envs_button() -> None:  # R9 / D146
+    # The stale-tap recovery: a terminal line + an env-list control, and NO env-specific action.
+    msg = render.view_expired()
+    assert "expired" in msg.text.lower()
+    assert _flat_data(msg) == [cb(render.CB_MENU, "ls")]
+
+
 def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-04
     # The intro no longer carries inline action buttons — it is guidance text carried by the
     # persistent reply-keyboard action bar (the action bar is now the primary navigation).
@@ -352,7 +444,11 @@ def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
             for i in range(1500)
         ],
     )
-    return make_env("x" * 63, repo="r" * 100, status=status, name="n" * 60).model_copy(
+    # The env_id is the TRUE controller-minted maximum — a 50-char slug (MAX_SLUG_LEN) + "-<6hex>"
+    # = 57 chars — not the 63-char RFC-1123 label ceiling (the controller never mints that long).
+    # 57 is what the 64-byte callback_data guard is calibrated for, so every detail button stays
+    # within the limit while the body still stresses the 4096-char text budget.
+    return make_env("x" * 50 + "-abcdef", repo="r" * 100, status=status, name="n" * 60).model_copy(
         update={
             "ref": "f" * 100,
             "profile": "p" * 100,
@@ -756,10 +852,12 @@ def test_deadweight_notification_has_one_delete_per_copy_indexed() -> None:
         ],
     )
     msg = render.deadweight_notification(env)
-    # one Delete control per reported copy, addressed by INDEX, labelled by the copy's repo
+    # one Delete control per reported copy, addressed <envtok>:<index> (env id + unbounded location
+    # both out of the callback_data), labelled by the copy's repo (D146)
+    tok = render.envtok("e-1")
     assert _flat_data(msg) == [
-        cb2(render.CB_DEADWEIGHT, "e-1", "0"),
-        cb2(render.CB_DEADWEIGHT, "e-1", "1"),
+        cb2(render.CB_DEADWEIGHT, tok, "0"),
+        cb2(render.CB_DEADWEIGHT, tok, "1"),
     ]
     assert _flat_text(msg) == ["Delete pvginkel/A", "Delete pvginkel/B"]
     # the body names each copy (repo display identity) and where it is (location); heads with label
@@ -792,9 +890,11 @@ def test_deadweight_notification_escapes_operator_strings() -> None:
 def test_deadweight_confirm_names_copy_and_routes_back_to_notification() -> None:
     copy = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/Shared", "loc-shared")
     msg = render.deadweight_confirm("e-1", "0", copy)
-    # Yes, delete affirmative addressed by index; « Back re-renders the notification (NOT CB_ENV)
+    # Yes, delete affirmative addressed <envtok>:<index>; « Back re-renders the notification via the
+    # env-id-inline verb (NOT CB_ENV env-detail nav) (D146)
+    tok = render.envtok("e-1")
     assert _flat_text(msg) == ["Yes, delete", "« Back"]
-    assert cb2(render.CB_DEADWEIGHT_OK, "e-1", "0") in _flat_data(msg)
+    assert cb2(render.CB_DEADWEIGHT_OK, tok, "0") in _flat_data(msg)
     assert cb(render.CB_DEADWEIGHT_BACK, "e-1") in _flat_data(msg)
     assert cb(render.CB_ENV, "e-1") not in _flat_data(msg)
     # body names exactly which copy (repo) and where it is (location)
@@ -1518,8 +1618,8 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.rename_prompt("e-1", "e-1"),  # rename-prompt « Back (slice 052)
         render.sessions_view("e-1", [make_session("claude")], now=_NOW),  # sessions-list back
         render.sessions_view("e-1", [], now=_NOW),  # empty sessions-list back
-        render.session_stop_confirm("e-1", "claude"),  # session stop-confirm cancel
-        render.session_clear_confirm("e-1", "claude"),  # session clear-confirm cancel
+        render.session_stop_confirm("e-1", "0", "claude"),  # session stop-confirm cancel
+        render.session_clear_confirm("e-1", "0", "claude"),  # session clear-confirm cancel
         render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.services]),  # sync-restart back
         render.sync_result_view(
             "e-1", "e-1", make_sync_result(repos=[synced_repo()])
@@ -1558,8 +1658,8 @@ def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
         (render.kill_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.rename_prompt("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail (slice 052)
         (render.sessions_view("e-1", [make_session("claude")], now=_NOW), cb(render.CB_ENV, "e-1")),
-        (render.session_stop_confirm("e-1", "claude"), cb(render.CB_SESSIONS, "e-1")),
-        (render.session_clear_confirm("e-1", "claude"), cb(render.CB_SESSIONS, "e-1")),
+        (render.session_stop_confirm("e-1", "0", "claude"), cb(render.CB_SESSIONS, "e-1")),
+        (render.session_clear_confirm("e-1", "0", "claude"), cb(render.CB_SESSIONS, "e-1")),
         (
             render.sync_restart_dialog("e-1", "e-1", [RestartDeltaField.services]),
             cb(render.CB_ENV, "e-1"),
@@ -1602,8 +1702,8 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
         render.kill_confirm("e-1", "e-1"),
         render.rename_prompt("e-1", "e-1"),  # slice 052: Clear / « Back plain text
         render.sessions_view("e-1", [make_session("claude")], now=_NOW),
-        render.session_stop_confirm("e-1", "claude"),
-        render.session_clear_confirm("e-1", "claude"),
+        render.session_stop_confirm("e-1", "0", "claude"),
+        render.session_clear_confirm("e-1", "0", "claude"),
         render.sync_restart_dialog(
             "e-1", "e-1", [RestartDeltaField.services, RestartDeltaField.ports]
         ),
@@ -1771,11 +1871,13 @@ def test_sessions_view_lists_each_session() -> None:  # TR-03
     assert "5 minutes" in msg.text  # _NOW is +5 minutes from the default last_activity_at
     assert "resume hint" not in msg.text  # summary is never rendered
     data = _flat_data(msg)
-    # a Stop + a Clear per session (even the stopped one)
-    assert cb2(render.CB_SESSION_STOP, "e-1", "claude") in data
-    assert cb2(render.CB_SESSION_CLEAR, "e-1", "claude") in data
-    assert cb2(render.CB_SESSION_STOP, "e-1", "claude-2") in data
-    assert cb2(render.CB_SESSION_CLEAR, "e-1", "claude-2") in data
+    # a Stop + a Clear per session (even the stopped one), addressed <envtok>:<index> — the env id
+    # is out of the callback_data and each button indexes the stashed list the operator saw (D146)
+    tok = render.envtok("e-1")
+    assert cb2(render.CB_SESSION_STOP, tok, "0") in data  # "claude" is row 0
+    assert cb2(render.CB_SESSION_CLEAR, tok, "0") in data
+    assert cb2(render.CB_SESSION_STOP, tok, "1") in data  # "claude-2" is row 1
+    assert cb2(render.CB_SESSION_CLEAR, tok, "1") in data
     # Start-new + Refresh + Back
     assert cb(render.CB_SESSION_START, "e-1") in data
     assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh re-lists
@@ -1853,13 +1955,22 @@ def test_sessions_view_relative_age_naive_last_activity_does_not_crash() -> None
     assert "· 5 minutes" in text
 
 
-def test_sessions_view_two_arg_callback_round_trips_hyphenated_name() -> None:  # TR-04
+def test_sessions_view_two_arg_callback_round_trips_index_addressing() -> None:  # TR-04
+    # A hyphenated session name no longer rides the callback_data — the button carries only
+    # <verb>:<envtok>:<index>, so the name (any length) can't overflow 64 bytes and the dispatcher's
+    # colon partition still splits cleanly into (verb, envtok:index) → (envtok, index) (D146).
+    tok = render.envtok("e-1")
     msg = render.sessions_view("e-1", [make_session("claude-2")], now=_NOW)
     data = _flat_data(msg)
-    assert "sess:e-1:claude-2" in data  # Stop callback_data is exactly the 2-arg shape
-    assert "sesc:e-1:claude-2" in data  # Clear callback_data
-    for d in data:
-        assert len(d.encode()) <= render.CALLBACK_DATA_MAX
+    assert f"sess:{tok}:0" in data  # Stop is the 2-arg envtok:index shape
+    assert f"sesc:{tok}:0" in data  # Clear
+    assert cb2(render.CB_SESSION_STOP, tok, "0") in data  # same, via the helper
+    # the round-trip the dispatcher depends on: verb peels off, arg partitions into envtok:index
+    verb, _, arg = f"sess:{tok}:0".partition(":")
+    assert verb == render.CB_SESSION_STOP
+    assert arg.partition(":") == (tok, ":", "0")
+    for candidate in data:
+        assert len(candidate.encode()) <= render.CALLBACK_DATA_MAX
 
 
 def test_sessions_view_empty_offers_start_and_back() -> None:  # TR-05
@@ -1875,18 +1986,20 @@ def test_sessions_view_empty_offers_start_and_back() -> None:  # TR-05
 
 
 def test_session_stop_confirm_yes_and_cancel() -> None:  # TR-06
-    msg = render.session_stop_confirm("e-1", "claude")
-    assert "claude" in msg.text
+    msg = render.session_stop_confirm("e-1", "0", "claude")
+    assert "claude" in msg.text  # the name is resolved from the stash for display
     data = _flat_data(msg)
-    assert "sessok:e-1:claude" in data  # confirmed Stop verb
-    assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list
+    tok = render.envtok("e-1")
+    assert cb2(render.CB_SESSION_STOP_OK, tok, "0") in data  # confirmed Stop, same envtok:index
+    assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list (env id inline)
 
 
 def test_session_clear_confirm_yes_and_cancel() -> None:  # TR-06
-    msg = render.session_clear_confirm("e-1", "claude")
+    msg = render.session_clear_confirm("e-1", "0", "claude")
     assert "claude" in msg.text
     data = _flat_data(msg)
-    assert "sescok:e-1:claude" in data  # confirmed Clear verb
+    tok = render.envtok("e-1")
+    assert cb2(render.CB_SESSION_CLEAR_OK, tok, "0") in data  # confirmed Clear, same envtok:index
     assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel → the Sessions list
 
 
@@ -1896,12 +2009,13 @@ def test_launch_cwd_picker_renders_candidates_in_order() -> None:  # BT-01
     # title + prompt; no candidate paths in the body (they live only on button labels)
     assert "<b>Launch folder</b>" in msg.text
     assert "Tap a folder to launch in:" in msg.text
-    # one index-addressed tap per candidate, in discovery order; no synthetic entry
+    # one <envtok>:<index>-addressed tap per candidate, in discovery order; no synthetic entry
     data = _flat_data(msg)
+    tok = render.envtok("e-1")
     assert [d for d in data if d.startswith(render.CB_SESSION_CWD + ":")] == [
-        cb2(render.CB_SESSION_CWD, "e-1", "0"),
-        cb2(render.CB_SESSION_CWD, "e-1", "1"),
-        cb2(render.CB_SESSION_CWD, "e-1", "2"),
+        cb2(render.CB_SESSION_CWD, tok, "0"),
+        cb2(render.CB_SESSION_CWD, tok, "1"),
+        cb2(render.CB_SESSION_CWD, tok, "2"),
     ]
     # button labels are the verbatim /work-relative paths (plain text), in order
     assert _flat_text(msg)[:3] == cwds
@@ -1915,7 +2029,8 @@ def test_launch_cwd_picker_renders_candidates_in_order() -> None:  # BT-01
 def test_launch_cwd_picker_single_candidate_is_a_one_row_picker() -> None:  # BT-01 (1-candidate)
     msg = render.launch_cwd_picker("e-1", ["DesignAssistant"])
     data = _flat_data(msg)
-    assert data == [cb2(render.CB_SESSION_CWD, "e-1", "0"), cb(render.CB_SESSIONS, "e-1")]
+    tok = render.envtok("e-1")
+    assert data == [cb2(render.CB_SESSION_CWD, tok, "0"), cb(render.CB_SESSIONS, "e-1")]
 
 
 def test_launch_cwd_picker_label_is_verbatim_unescaped() -> None:  # BT-01 (verbatim-label contract)

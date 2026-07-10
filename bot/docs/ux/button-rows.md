@@ -3,8 +3,10 @@
 How inline-keyboard rows are laid out. There is **no generic row-builder or runtime guard** — rows
 are assembled per case as literal `list[list[InlineKeyboardButton]]`, and the shaping below is a
 convention **enforced by tests**, not by code. The primitives are `button()` (a callback button),
-`url_button()` (an `http(s)` link button), and `cb()` / `cb2()` (compact `<verb>:<arg>` callback data,
-≤64 bytes); see [conventions.md](../conventions.md) for the dispatcher side of that.
+`url_button()` (an `http(s)` link button), and `cb()` / `cb2()` (compact callback data, ≤64 bytes
+enforced at construction — single-arg `<verb>:<arg>`, and the two-argument `<verb>:<envtok>:<index>`
+token-addressed form for env sub-items, D146); see [conventions.md](../conventions.md) for the
+dispatcher side of that.
 
 ## The env-detail keyboards
 
@@ -60,7 +62,9 @@ Refresh would be redundant chrome.
 - **Env list** (`env_list`): one button per env, labelled `{icon} {env_id} · {status}`, then a
   trailing `[Create]` row.
 - **Sessions view** (`sessions_view`): one `[Stop {name}, Clear {name}]` row per live session, then
-  `[Start new, Refresh]`, then `[« Back]`.
+  `[Start new, Refresh]`, then `[« Back]`. The Stop/Clear controls are `<envtok>:<index>`-addressed
+  against the list's per-chat stash (the env id is out of the `callback_data`, D146); Start new /
+  Refresh / « Back are env-id-inline single-arg verbs.
 - **Rename prompt** (`rename_prompt`): the free-text capture prompt opened by the Rename control,
   edited in place onto the env-detail message — one two-button row `[Clear, « Back]` (slice 052). It is
   a *capture*, not a `Yes, …` confirm, so it carries no affirmative button; the operator's typed text
@@ -68,16 +72,19 @@ Refresh would be redundant chrome.
   env's detail. Like the sync dialog it is not an env-detail keyboard, so the single-button-row
   invariant does not apply (it has zero lone rows anyway).
 - **Launch-folder picker** (`launch_cwd_picker`): shown when Start-new has candidate folders — one
-  single-button row per candidate (labelled with the candidate's `/work`-relative path, addressed by
-  its index), then `[« Back]` (→ the Sessions list). Like the sync dialog it is not an env-detail
-  keyboard, so the single-button-row invariant does not apply.
+  single-button row per candidate (labelled with the candidate's `/work`-relative path,
+  `<envtok>:<index>`-addressed against the picker's per-chat stash, D146), then `[« Back]` (→ the
+  Sessions list). Like the sync dialog it is not an env-detail keyboard, so the single-button-row
+  invariant does not apply.
 - **Dead-weight notification** (`deadweight_notification`, slice 058): the standalone notification
   posted when an env starts carrying dead-weight repo copies — **one single-button row per reported
-  copy**, each labelled `Delete <repo>` and addressed by the copy's index. It is a fresh, untracked
-  broadcast, not an env-detail keyboard, so the single-button-row invariant does not apply; when no
-  copies remain it re-renders to a terminal, button-less "cleaned" line. Its confirm
-  (`deadweight_confirm`) is one two-button row `[Yes, delete, « Back]`, with `« Back` re-rendering the
-  notification (see [confirmations.md](confirmations.md)).
+  copy**, each labelled `Delete <repo>` and `<envtok>:<index>`-addressed (the env id and the
+  unbounded on-disk location are both out of the `callback_data`, D146). It is a fresh, untracked
+  broadcast, so `events.py` stashes `envtok → (env_id, copies)` per chat at broadcast; it is not an
+  env-detail keyboard, so the single-button-row invariant does not apply; when no copies remain it
+  re-renders to a terminal, button-less "cleaned" line. Its confirm (`deadweight_confirm`) is one
+  two-button row `[Yes, delete, « Back]`, with `« Back` (env-id-inline) re-rendering **and
+  re-stashing** the notification (see [confirmations.md](confirmations.md)).
 - **The action bar** (`action_keyboard`) is a **`ReplyKeyboardMarkup`**, not an inline keyboard — a
   single row `[Create] [Envs] [Capacity]` shown in the compose area, persistent across messages
   (`is_persistent` + `resize_keyboard`). Being a reply keyboard, it is **exempt from the inline

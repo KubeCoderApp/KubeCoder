@@ -13,8 +13,8 @@ import asyncio
 import logging
 from datetime import datetime
 
-from telegram import Bot
 from telegram.error import BadRequest
+from telegram.ext import Application
 
 from kubecoder_contracts import (
     AgentNotificationData,
@@ -25,6 +25,7 @@ from kubecoder_contracts import (
 
 from . import render
 from .config import Settings
+from .handlers import _DEADWEIGHT_STASH, _stash_put
 from .messaging import send_or_edit
 from .render import RenderedMessage
 from .state import BotState
@@ -48,8 +49,12 @@ class EventRenderer:
     """Renders surface ② lifecycle events to Telegram, given the PTB ``bot`` and the
     bot-global state."""
 
-    def __init__(self, bot: Bot, state: BotState, settings: Settings) -> None:
-        self.bot = bot
+    def __init__(self, application: Application, state: BotState, settings: Settings) -> None:
+        # The Application (not just its bot): the dead-weight broadcast writes the token-keyed stash
+        # into each target chat's ``chat_data`` (D146), reached via ``application.chat_data`` — the
+        # same per-chat dict the handlers resolve those taps against.
+        self._application = application
+        self.bot = application.bot
         self.state = state
         self.settings = settings
         # R3 / D142: per-env serialization + a per-env high-water mark of the last rendered
@@ -131,7 +136,7 @@ class EventRenderer:
         # card edited above — carrying one Delete control per reported copy. An empty report → no
         # notification.
         if envelope.type == EventType.started and env.dead_weight_copies:
-            await self._broadcast_fresh(render.deadweight_notification(env))
+            await self._broadcast_deadweight(env)
 
     async def _render_event(
         self, env_id: str, rendered: RenderedMessage, *, broadcast: bool, silent: bool = False
@@ -186,16 +191,24 @@ class EventRenderer:
             except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                 logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
 
-    async def _broadcast_fresh(self, rendered: RenderedMessage) -> None:
-        """Post a *fresh, untracked* message to every allow-listed chat — reuses
-        ``send_or_edit``'s fresh-send with the same per-chat error isolation as the lifecycle
-        broadcast, but never consults or updates the env's tracked detail snapshot. Used for the
-        dead-weight-copies notification (slice 058), a bot-rendered — already escaped + budgeted —
-        standalone message (``agent.notification`` takes its own degrade-aware path,
-        :meth:`_broadcast_notification`)."""
+    async def _broadcast_deadweight(self, env) -> None:
+        """Post the dead-weight-copies notification (slice 058) *fresh + untracked* to every
+        allow-listed chat AND stash ``(env_id, copies)`` under the env's token in that chat's
+        ``chat_data`` (D146). The notification's Delete controls carry only ``<envtok>:<index>`` —
+        the env id and the unbounded on-disk location are both out of the ≤64-byte callback_data —
+        so a Delete tap resolves the copy the operator saw against this stash, exactly as the
+        in-place cleanup / « Back re-renders (``handlers.py``) re-stash it. Reuses ``send_or_edit``
+        fresh-send with the same per-chat error isolation as the lifecycle broadcast, never
+        consulting or updating the env's tracked detail snapshot; the stash is written only after a
+        successful send (a bot-rendered message is already escaped + budgeted, so no degrade path —
+        ``agent.notification`` takes its own degrade-aware :meth:`_broadcast_notification`)."""
+        rendered = render.deadweight_notification(env)
+        token = render.envtok(env.env_id)
+        value = (env.env_id, env.dead_weight_copies)
         for chat_id in self.settings.allowed_chat_ids:
             try:
                 await send_or_edit(self.bot, chat_id, rendered)
+                _stash_put(self._application.chat_data[chat_id], _DEADWEIGHT_STASH, token, value)
             except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                 logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
 

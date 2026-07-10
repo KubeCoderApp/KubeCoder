@@ -73,14 +73,55 @@ _SETTINGS = "settings"
 
 _CANDIDATES = "candidates"  # chat_data key: the repo list the index-addressed buttons hit
 _QUERY = "query"  # chat_data key: the last fuzzy-search query (reproduces the matches title)
-# chat_data key: the launch-folder picker's (env_id, cwds) — keyed to its env_id so a stale tap
-# from another env's picker can't resolve against the wrong candidate list.
-_CWD_CANDIDATES = "cwd_candidates"
 # chat_data keys for the rename capture: the target env_id (NEVER the name — a name can be 64 chars,
 # so only the bounded env_id is stashed, BT-05) and the originating detail message_id the success
 # re-render edits in place.
 _RENAME_ENV = "rename_env"
 _RENAME_MSG = "rename_msg"
+
+# --- token-keyed per-chat stashes (D146) ------------------------------------------------
+#
+# The two-argument ``cb2`` buttons (session stop/clear, launch-cwd pick, dead-weight cleanup) carry
+# ``<envtok>:<index>`` — the env id is OUT of the ≤64-byte callback_data. Each rendered
+# list/notification stashes its ``(env_id, items)`` under its own ``render.envtok(env_id)`` key
+# here, captured at render so the ``index`` resolves against the list the operator SAW (not a fresh
+# GET, which could reorder sessions or shift dead-weight copies between render and confirm, acting
+# on the wrong item). Resolution looks the callback's token up: a hit yields that env's
+# ``(env_id, items)``; a miss (stale / evicted / post-restart) degrades gracefully and NEVER
+# mis-resolves to another env — the token-keyed dict is exactly what closes the wrong-env hole a
+# single slot would open (env B's list would overwrite the slot and a stale env-A tap would then
+# stop/clear env B). Each stash is a dict keyed by the token and bounded LRU: an evicted token
+# misses and degrades, it never mis-resolves.
+_SESSION_STASH = "session_stash"  # chat_data: {envtok: (env_id, list[SessionView])}
+_CWD_CANDIDATES = "cwd_candidates"  # chat_data: {envtok: (env_id, list[str])} — picker candidates
+_DEADWEIGHT_STASH = "deadweight_stash"  # chat_data: {envtok: (env_id, list[DeadWeightCopy])}
+
+# Bound on each token-keyed stash. A single operator interacts with a handful of envs, so this is
+# never reached in practice; it only backstops unbounded growth. Eviction is safe (an evicted token
+# misses and degrades, never mis-resolves).
+_STASH_MAX = 16
+
+
+def _stash_put(chat_data: dict, key: str, token: str, value: tuple) -> None:
+    """Store ``value`` under ``token`` in the ``key`` stash on ``chat_data``, bounding it LRU. Used
+    from handlers (``context.chat_data``) and from the surface-② dead-weight broadcast
+    (``application.chat_data[chat_id]``, :mod:`kubecoder_bot.events`) — both are plain per-chat
+    dicts."""
+    stash = chat_data.get(key)
+    if not isinstance(stash, dict):
+        stash = chat_data[key] = {}
+    stash.pop(token, None)  # re-insert last so the oldest token is evicted first
+    stash[token] = value
+    while len(stash) > _STASH_MAX:
+        del stash[next(iter(stash))]
+
+
+def _stash_get(chat_data: dict, key: str, token: str) -> tuple | None:
+    """The ``(env_id, items)`` stashed under ``token`` in the ``key`` stash, or ``None`` on a miss
+    (no stash yet / evicted / a foreign or stale token) — the caller degrades to recovery, never
+    to another env."""
+    stash = chat_data.get(key)
+    return stash.get(token) if isinstance(stash, dict) else None
 
 
 # The /create ConversationHandler, kept module-level so the rename-abandon handler can seed its
@@ -546,35 +587,37 @@ async def _dispatch_callback(
     elif verb == render.CB_SESSION_START:
         await _session_start(context, chat_id, message_id, arg)
     elif verb == render.CB_SESSION_CWD:
-        env_id, _, idx_str = arg.partition(":")
-        await _session_start_cwd(context, chat_id, message_id, env_id, idx_str)
+        token, _, idx_str = arg.partition(":")
+        await _session_start_cwd(context, chat_id, message_id, token, idx_str)
     elif verb == render.CB_SESSION_STOP:  # confirm only — no controller call (the CB_DELETE shape)
-        env_id, _, name = arg.partition(":")
-        confirm = render.session_stop_confirm(env_id, name)
-        await send_or_edit(context.bot, chat_id, confirm, message_id)
+        token, _, idx_str = arg.partition(":")
+        await _session_confirm(
+            context, chat_id, message_id, token, idx_str, render.session_stop_confirm
+        )
     elif verb == render.CB_SESSION_STOP_OK:
-        env_id, _, name = arg.partition(":")
-        await _session_stop(context, chat_id, message_id, env_id, name)
+        token, _, idx_str = arg.partition(":")
+        await _session_op(context, chat_id, message_id, token, idx_str, controller.stop_session)
     elif verb == render.CB_SESSION_CLEAR:  # confirm only — no controller call
-        env_id, _, name = arg.partition(":")
-        confirm = render.session_clear_confirm(env_id, name)
-        await send_or_edit(context.bot, chat_id, confirm, message_id)
+        token, _, idx_str = arg.partition(":")
+        await _session_confirm(
+            context, chat_id, message_id, token, idx_str, render.session_clear_confirm
+        )
     elif verb == render.CB_SESSION_CLEAR_OK:
-        env_id, _, name = arg.partition(":")
-        await _session_clear(context, chat_id, message_id, env_id, name)
+        token, _, idx_str = arg.partition(":")
+        await _session_op(context, chat_id, message_id, token, idx_str, controller.clear_session)
     elif verb == render.CB_SYNC:
         await _sync(context, chat_id, message_id, arg)
     elif verb == render.CB_SYNC_RESTART:
         await _sync_restart(context, chat_id, message_id, arg)
     elif verb == render.CB_SYNC_ONLY:
         await _sync_only(context, chat_id, message_id, arg)
-    elif verb == render.CB_DEADWEIGHT:  # confirm only — GET to re-resolve the copy, no cleanup call
-        env_id, _, idx_str = arg.partition(":")
-        await _deadweight_confirm(context, chat_id, message_id, env_id, idx_str)
+    elif verb == render.CB_DEADWEIGHT:  # confirm only — resolve the stashed copy, no cleanup call
+        token, _, idx_str = arg.partition(":")
+        await _deadweight_confirm(context, chat_id, message_id, token, idx_str)
     elif verb == render.CB_DEADWEIGHT_OK:
-        env_id, _, idx_str = arg.partition(":")
-        await _deadweight_cleanup(context, chat_id, message_id, env_id, idx_str)
-    elif verb == render.CB_DEADWEIGHT_BACK:
+        token, _, idx_str = arg.partition(":")
+        await _deadweight_cleanup(context, chat_id, message_id, token, idx_str)
+    elif verb == render.CB_DEADWEIGHT_BACK:  # arg is the env_id (inline, single-arg verb)
         await _deadweight_back(context, chat_id, message_id, arg)
     # render.CB_NOP / render.CB_REPO / unknown verbs: nothing to do (already acked).
 
@@ -694,9 +737,13 @@ async def _tunnel(
 async def _sessions(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
-    """Open / refresh the Sessions list, and the re-render after every op. A transient
-    edit-in-place sub-view off the (already-tracked) env-detail message."""
+    """Open / refresh the Sessions list, and the re-render after every op. Stashes
+    ``(env_id, sessions)`` keyed by the env's token when it renders (D146), so the list's Stop/Clear
+    buttons — which carry only ``<envtok>:<index>`` — resolve the session the operator SAW on tap,
+    never a fresh GET (which could reorder). A transient edit-in-place sub-view off the (already
+    tracked) env-detail message."""
     sessions = await _controller(context).list_sessions(env_id)
+    _stash_put(context.chat_data, _SESSION_STASH, render.envtok(env_id), (env_id, sessions))
     view = render.sessions_view(env_id, sessions, now=datetime.now(UTC))
     await send_or_edit(context.bot, chat_id, view, message_id)
 
@@ -705,71 +752,116 @@ async def _session_start(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
     """Tap Start-new → ask which folder to launch in (D104/#34). Fetch the env's launch-cwd
-    candidates: with **≥1** candidate, stash them (keyed to ``env_id``) and render the
+    candidates: with **≥1** candidate, stash them keyed by the env's token and render the
     launch-folder picker in place; with **none**, start directly cwd-less and re-render the list
     (today's behaviour — no empty-picker dead-end). A new session can't render from the op result
-    alone, so the cwd-less path re-fetches + re-renders the list."""
+    alone, so the cwd-less path re-fetches + re-renders the list. Reached via the env-id-inline
+    ``CB_SESSION_START`` verb, so ``env_id`` is in hand before any stash exists."""
     cwds = await _controller(context).list_session_cwds(env_id)
     if not cwds:
         await _controller(context).start_session(env_id)
         await _sessions(context, chat_id, message_id, env_id)
         return
-    context.chat_data[_CWD_CANDIDATES] = (env_id, cwds)
+    _stash_put(context.chat_data, _CWD_CANDIDATES, render.envtok(env_id), (env_id, cwds))
     await send_or_edit(
         context.bot, chat_id, render.launch_cwd_picker(env_id, cwds), message_id
     )
-
-
-def _cwd_candidate(
-    context: ContextTypes.DEFAULT_TYPE, env_id: str, idx_str: str
-) -> str | None:
-    """Resolve the launch-cwd the index-addressed picker button points at, or ``None`` if the
-    stash was lost (e.g. bot restart), keyed to a different env, or the index is out of range —
-    callers re-fetch + re-render the picker rather than crash."""
-    stashed = context.chat_data.get(_CWD_CANDIDATES)
-    if not stashed or stashed[0] != env_id:
-        return None
-    cwds = stashed[1]
-    try:
-        return cwds[int(idx_str)]
-    except (ValueError, IndexError):
-        return None
 
 
 async def _session_start_cwd(
     context: ContextTypes.DEFAULT_TYPE,
     chat_id: int,
     message_id: int,
-    env_id: str,
+    token: str,
     idx_str: str,
 ) -> None:
     """Tap a launch folder → start a new session **with that cwd**, then re-render the list so it
-    appears. A lost/foreign/out-of-range stash (the ``None`` miss) re-fetches + re-renders the
-    picker via ``_session_start``, which self-corrects to a direct cwd-less start if discovery now
-    returns nothing."""
-    chosen = _cwd_candidate(context, env_id, idx_str)
-    if chosen is None:
+    appears. Resolves ``(env_id, cwds)`` from the token-keyed stash: a token **miss** (stale /
+    evicted / post-restart) can't recover the env id, so it degrades to the non-env-specific
+    recovery terminal and starts nothing (D146); a token **hit** whose index is out of range
+    (candidates shrank) re-opens the picker for **that** env via ``_session_start`` (which
+    self-corrects to a direct cwd-less start if discovery now returns nothing)."""
+    stashed = _stash_get(context.chat_data, _CWD_CANDIDATES, token)
+    if stashed is None:  # token miss → non-env-specific recovery, never an action
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        return
+    env_id, cwds = stashed
+    try:
+        chosen = cwds[int(idx_str)]
+    except (ValueError, IndexError):  # env known, candidate gone → re-open that env's picker
         await _session_start(context, chat_id, message_id, env_id)
         return
     await _controller(context).start_session(env_id, cwd=chosen)
-    # The picker has done its job — drop the stash so it doesn't linger in chat_data (the parallel
-    # with /create, which pops its candidate stash at conversation END). Only on the success path:
-    # the miss above delegates to _session_start, which re-stashes, so we must not pop before it.
-    context.chat_data.pop(_CWD_CANDIDATES, None)
+    # The picker has done its job — drop this token's cwd stash (mirrors /create popping its
+    # candidate stash at conversation END). Only on the success path: the misses above re-render
+    # (recovery / re-fetch), so nothing stale lingers.
+    stash = context.chat_data.get(_CWD_CANDIDATES)
+    if isinstance(stash, dict):
+        stash.pop(token, None)
     await _sessions(context, chat_id, message_id, env_id)
 
 
-async def _session_stop(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, name: str
-) -> None:
-    await _controller(context).stop_session(env_id, name)
-    await _sessions(context, chat_id, message_id, env_id)
+def _session_ref(
+    context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str
+) -> tuple[str, str | None] | None:
+    """Resolve a session tap's ``(env_id, name)`` off the token-keyed session stash. ``None`` on a
+    token **miss** (→ non-env-specific recovery); ``(env_id, None)`` on a **hit** whose index is out
+    of range (the list shrank → re-render that env's list). The ``name`` comes from the stash — the
+    exact identity the operator saw at that row — and is handed to the controller intact."""
+    stashed = _stash_get(context.chat_data, _SESSION_STASH, token)
+    if stashed is None:
+        return None
+    env_id, sessions = stashed
+    try:
+        return (env_id, sessions[int(idx_str)].name)
+    except (ValueError, IndexError):
+        return (env_id, None)
 
 
-async def _session_clear(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, name: str
+async def _session_confirm(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    token: str,
+    idx_str: str,
+    render_fn,
 ) -> None:
-    await _controller(context).clear_session(env_id, name)
+    """Render a session stop/clear confirm in place (no controller call). Resolves the session off
+    the token-keyed stash: a token miss recovers (``view_expired``); a hit whose session is gone
+    re-renders that env's list; otherwise the confirm names the exact session and re-uses the same
+    ``<envtok>:<index>`` addressing so the affirmative resolves the item the operator saw (D146)."""
+    ref = _session_ref(context, token, idx_str)
+    if ref is None:
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        return
+    env_id, name = ref
+    if name is None:  # env known but the session is gone (list shrank) → re-render its list
+        await _sessions(context, chat_id, message_id, env_id)
+        return
+    await send_or_edit(context.bot, chat_id, render_fn(env_id, idx_str, name), message_id)
+
+
+async def _session_op(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int,
+    token: str,
+    idx_str: str,
+    action,
+) -> None:
+    """The confirmed Stop/Clear (``sessok`` / ``sescok`` tap): resolve the exact ``(env_id, name)``
+    off the stash and call ``action`` (``stop_session`` / ``clear_session``) with the intact name,
+    then re-render the list. A token miss recovers; a hit whose session is gone re-renders the list
+    and calls nothing."""
+    ref = _session_ref(context, token, idx_str)
+    if ref is None:
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        return
+    env_id, name = ref
+    if name is None:
+        await _sessions(context, chat_id, message_id, env_id)
+        return
+    await action(env_id, name)
     await _sessions(context, chat_id, message_id, env_id)
 
 
@@ -852,31 +944,40 @@ async def _sync_only(
 # --- dead-weight repo copies (slice 058) ------------------------------------------------
 
 
-def _deadweight_copy(env, idx_str: str):
-    """Resolve the ``DeadWeightCopy`` the index-addressed control points at off a FRESH env
-    snapshot, or ``None`` if the index is out of range / already cleaned (never IndexError). The
-    location path is unbounded, so only the index rides the ``callback_data`` and the copy is
-    re-resolved here at action time — mirrors ``_candidate`` / ``_cwd_candidate``."""
-    copies = env.dead_weight_copies
+def _deadweight_ref(
+    context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str
+) -> tuple[str, object | None] | None:
+    """Resolve a dead-weight tap's ``(env_id, copy)`` off the token-keyed stash (captured when the
+    notification rendered). ``None`` on a token **miss** (→ non-env-specific recovery);
+    ``(env_id, None)`` on a **hit** whose index is out of range (already cleaned / shifted → the
+    terminal 'already cleaned' state). The copy identity ``{kind, location}`` comes from the stash —
+    the exact copy the operator saw — and is handed to the controller intact."""
+    stashed = _stash_get(context.chat_data, _DEADWEIGHT_STASH, token)
+    if stashed is None:
+        return None
+    env_id, copies = stashed
     try:
         i = int(idx_str)
     except ValueError:
-        return None
-    return copies[i] if 0 <= i < len(copies) else None
+        return (env_id, None)
+    return (env_id, copies[i]) if 0 <= i < len(copies) else (env_id, None)
 
 
 async def _deadweight_confirm(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, idx_str: str
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
 ) -> None:
     """Tap a Delete control on the dead-weight notification → render the confirm dialog in place.
-    The copy is re-resolved by its index off a FRESH GET (never a stale snapshot); an out-of-range
-    / already-cleaned index renders the terminal 'already cleaned' state instead of the confirm."""
-    env = await _controller(context).get_environment(env_id)
-    copy = _deadweight_copy(env, idx_str)
+    The copy is resolved off the token-keyed stash (D146): a token **miss** degrades to the
+    non-env-specific recovery terminal; an out-of-range / already-cleaned index renders the terminal
+    'already cleaned' state instead of the confirm."""
+    ref = _deadweight_ref(context, token, idx_str)
+    if ref is None:  # token miss → non-env-specific recovery, never an action
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
+        return
+    env_id, copy = ref
     if copy is None:
-        await send_or_edit(
-            context.bot, chat_id, render.deadweight_gone(render.display_label(env)), message_id
-        )
+        label = render.display_label_or(None, env_id)
+        await send_or_edit(context.bot, chat_id, render.deadweight_gone(label), message_id)
         return
     await send_or_edit(
         context.bot, chat_id, render.deadweight_confirm(env_id, idx_str, copy), message_id
@@ -884,23 +985,31 @@ async def _deadweight_confirm(
 
 
 async def _deadweight_cleanup(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str, idx_str: str
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, token: str, idx_str: str
 ) -> None:
-    """The confirmed Yes, delete (the ``dwok:`` tap): re-resolve ``{kind, location}`` by index off a
-    FRESH GET (never a stale snapshot), call the cleanup action, then re-render the notification in
-    place from the returned env — dropping the just-deleted control (and showing the terminal
-    'cleaned' line when none remain). An out-of-range / already-cleaned index renders the terminal
-    'already cleaned' state and calls nothing; a controller refusal (409 not-dead-weight / stale)
-    propagates to the outer ``_refuse``, rendered inline."""
-    controller = _controller(context)
-    env = await controller.get_environment(env_id)
-    copy = _deadweight_copy(env, idx_str)
-    if copy is None:
-        await send_or_edit(
-            context.bot, chat_id, render.deadweight_gone(render.display_label(env)), message_id
-        )
+    """The confirmed Yes, delete (the ``dwok:`` tap): resolve ``{kind, location}`` off the
+    token-keyed stash — the copy the operator saw, never a fresh GET (which could shift the index) —
+    call the cleanup action, then re-render the notification in place from the returned env **and
+    RE-STASH** so the stash keeps tracking the display (dropping the just-deleted control, or the
+    terminal 'cleaned' line when none remain). A token miss recovers; an out-of-range / already-
+    cleaned index renders the terminal 'already cleaned' state and calls nothing; a controller
+    refusal (409 not-dead-weight / stale) propagates to the outer ``_refuse``, rendered inline."""
+    ref = _deadweight_ref(context, token, idx_str)
+    if ref is None:  # token miss → non-env-specific recovery, never an action
+        await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
         return
-    updated = await controller.cleanup_repo(env_id, copy.kind, copy.location)
+    env_id, copy = ref
+    if copy is None:
+        label = render.display_label_or(None, env_id)
+        await send_or_edit(context.bot, chat_id, render.deadweight_gone(label), message_id)
+        return
+    updated = await _controller(context).cleanup_repo(env_id, copy.kind, copy.location)
+    _stash_put(
+        context.chat_data,
+        _DEADWEIGHT_STASH,
+        render.envtok(env_id),
+        (env_id, updated.dead_weight_copies),
+    )
     await send_or_edit(
         context.bot, chat_id, render.deadweight_notification(updated), message_id
     )
@@ -909,10 +1018,18 @@ async def _deadweight_cleanup(
 async def _deadweight_back(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
-    """The confirm dialog's « Back (the ``dwbk:`` tap): re-render the notification in place from a
-    fresh GET, back to the per-copy Delete controls (or the terminal 'cleaned' line if a concurrent
-    cleanup emptied the report)."""
+    """The confirm dialog's « Back (the ``dwbk:`` tap, env id inline): re-render the notification in
+    place from a fresh GET **and RE-STASH** ``(env_id, copies)`` under the env's token — otherwise a
+    concurrent cleanup could diverge the display from the stash and resolve a later Delete to the
+    wrong same-env copy (D146). Back to the per-copy Delete controls (or the terminal 'cleaned' line
+    if a concurrent cleanup emptied the report)."""
     env = await _controller(context).get_environment(env_id)
+    _stash_put(
+        context.chat_data,
+        _DEADWEIGHT_STASH,
+        render.envtok(env_id),
+        (env_id, env.dead_weight_copies),
+    )
     await send_or_edit(context.bot, chat_id, render.deadweight_notification(env), message_id)
 
 

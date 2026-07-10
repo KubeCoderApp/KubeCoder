@@ -3,15 +3,20 @@ keyboards. No I/O, no state — every function here takes data and returns a
 :class:`RenderedMessage`, so the whole presentation layer is trivially unit-testable.
 
 Click-first (D040): everything actionable is a button carrying a compact ``callback_data``
-(``<verb>:<arg>``, ≤64 bytes — Telegram's inline-button limit). Repo picks are referenced
-by index into the chat's ephemeral candidate list (repo names can be long), env actions
-embed the bounded ``envId`` directly. Buttons are :class:`telegram.InlineKeyboardButton`;
-:class:`RenderedMessage` carries the rows, which the send/edit path wraps in an
-:class:`~telegram.InlineKeyboardMarkup`.
+(``<verb>:<arg>``, ≤64 bytes — Telegram's inline-button limit, enforced at construction by
+:func:`_guard_callback_data`). Repo picks are referenced by index into the chat's ephemeral
+candidate list (repo names can be long); single-arg env actions embed the bounded ``envId``
+directly; and the two-argument env sub-item actions (session stop/clear, launch-cwd pick,
+dead-weight cleanup) are addressed ``<verb>:<envtok>:<index>`` — a short env-scoping token
+(:func:`envtok`) plus an index into a per-chat stash keyed by that token, so a max-slug env id
+never overflows 64 bytes and a stale/foreign tap can never resolve to another env (D146).
+Buttons are :class:`telegram.InlineKeyboardButton`; :class:`RenderedMessage` carries the rows,
+which the send/edit path wraps in an :class:`~telegram.InlineKeyboardMarkup`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import html
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -33,8 +38,15 @@ from kubecoder_contracts import (
     TunnelStatus,
 )
 
-# Telegram caps inline-button callback_data at 64 bytes; keep verbs short + repos indexed.
+# Telegram caps inline-button callback_data at 64 bytes; keep verbs short + repos/sub-items indexed.
 CALLBACK_DATA_MAX = 64
+
+# The hex width of the env-scoping token (:func:`envtok`) — an 8-hex (32-bit) prefix of a hash of
+# the FULL env id. Wide enough that a cross-env token collision across the handful of envs a chat
+# interacts with is negligible (birthday ≈ n²/2³³); this is a SAFETY lever, not just a size one — a
+# collision would reintroduce the wrong-env risk the token-keyed stash exists to close (D146) — so
+# the bare 6-hex env-id suffix (narrower, and shareable between two envs) is deliberately not used.
+_ENVTOK_HEX = 8
 
 # --- callback_data verbs ----------------------------------------------------------------
 
@@ -53,13 +65,13 @@ CB_DELETE_OK = "delok"  # delok:<envId> — confirmed delete
 CB_RESET = "rst"  # rst:<envId> — ask to confirm a reset
 CB_RESET_OK = "rstok"  # rstok:<envId> — confirmed reset (wipe /work + rebuild)
 CB_TUNNEL = "tnl"  # tnl:<envId> — start the tunnel (then re-render the env detail)
-CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list
+CB_SESSIONS = "ses"  # ses:<envId> — open / refresh the sessions list (env-id inline: entry point)
 CB_SESSION_START = "sesn"  # sesn:<envId> — start a new session (open the launch-folder picker)
-CB_SESSION_CWD = "sescw"  # sescw:<envId>:<index> — pick a launch folder by index
-CB_SESSION_STOP = "sess"  # sess:<envId>:<name> — ask to confirm stop
-CB_SESSION_STOP_OK = "sessok"  # sessok:<envId>:<name> — confirmed stop
-CB_SESSION_CLEAR = "sesc"  # sesc:<envId>:<name> — ask to confirm clear
-CB_SESSION_CLEAR_OK = "sescok"  # sescok:<envId>:<name> — confirmed clear
+CB_SESSION_CWD = "sescw"  # sescw:<envtok>:<index> — pick a launch folder by stash index
+CB_SESSION_STOP = "sess"  # sess:<envtok>:<index> — ask to confirm stop (session by stash index)
+CB_SESSION_STOP_OK = "sessok"  # sessok:<envtok>:<index> — confirmed stop
+CB_SESSION_CLEAR = "sesc"  # sesc:<envtok>:<index> — ask to confirm clear (session by stash index)
+CB_SESSION_CLEAR_OK = "sescok"  # sescok:<envtok>:<index> — confirmed clear
 CB_SYNC = "sync"  # sync:<envId> — fire a safe-sync
 CB_SYNC_RESTART = "syncr"  # syncr:<envId> — sync + restart (full-sync)
 CB_SYNC_ONLY = "synco"  # synco:<envId> — sync only, no restart (partial-sync)
@@ -67,26 +79,50 @@ CB_RENAME = "ren"  # ren:<envId> — open the rename free-text capture prompt
 CB_RENAME_CLEAR = "renclr"  # renclr:<envId> — clear the display name (rename with an empty name)
 # The dead-weight repo-copy notification (slice 058). Dedicated verbs — never CB_ENV env-detail nav
 # (the standalone notification must not re-track/orphan the detail card). Each reported copy is
-# addressed by its INDEX into ``Environment.dead_weight_copies`` (the on-disk location is an
-# unbounded path — too big for the ≤64-byte callback_data), re-resolved off a fresh GET at action
-# time.
-CB_DEADWEIGHT = "dw"  # dw:<envId>:<index> — ask to confirm deleting the indexed dead-weight copy
-CB_DEADWEIGHT_OK = "dwok"  # dwok:<envId>:<index> — confirmed cleanup of the indexed copy
-CB_DEADWEIGHT_BACK = "dwbk"  # dwbk:<envId> — back from the confirm → re-render the notification
+# addressed ``<envtok>:<index>`` — a short env-scoping token + an index into the per-chat stash the
+# notification captured at render, so the on-disk location (an unbounded path) and the env id both
+# stay out of the ≤64-byte callback_data and a stale/foreign tap can't hit another env (D146).
+CB_DEADWEIGHT = "dw"  # dw:<envtok>:<index> — ask to confirm deleting the stashed dead-weight copy
+CB_DEADWEIGHT_OK = "dwok"  # dwok:<envtok>:<index> — confirmed cleanup of the stashed copy
+CB_DEADWEIGHT_BACK = "dwbk"  # dwbk:<envId> — back from the confirm → re-render (env-id inline)
 CB_NOP = "nop"
 
 
+def _guard_callback_data(data: str) -> str:
+    """Enforce Telegram's 64-byte ``callback_data`` limit at construction time (#100/R9). A value
+    over :data:`CALLBACK_DATA_MAX` UTF-8 bytes would silently produce an *unrenderable* button, so
+    we fail loudly here instead. This is a universal backstop: every single-arg ``cb`` verb is
+    ≤64 bytes at a max-slug (57-char) env id and every two-argument ``cb2`` verb is
+    ``<verb>:<envtok>:<index>`` (env id out of the inline data, ~15–25 bytes), so the guard
+    provably never fires on a real button — it catches only a construction bug."""
+    size = len(data.encode("utf-8"))
+    if size > CALLBACK_DATA_MAX:
+        raise ValueError(f"callback_data exceeds {CALLBACK_DATA_MAX} bytes ({size}): {data!r}")
+    return data
+
+
 def cb(verb: str, arg: str = "") -> str:
-    return f"{verb}:{arg}" if arg else verb
+    return _guard_callback_data(f"{verb}:{arg}" if arg else verb)
 
 
-def cb2(verb: str, env_id: str, name: str) -> str:
-    """A two-argument callback_data: ``<verb>:<envId>:<name>``. The second colon-joined pair
-    rides inside the existing ``<verb>:<arg>`` shape — the dispatcher's first ``partition(":")``
-    still peels off the verb, and the remaining ``arg`` partitions again on the next colon.
-    Neither an env_id (``[a-z0-9-]``) nor a session name (``claude`` / ``claude-N``) contains a
-    colon, so the split round-trips unambiguously and stays under ``CALLBACK_DATA_MAX``."""
-    return f"{verb}:{env_id}:{name}"
+def envtok(env_id: str) -> str:
+    """A short env-scoping token deterministically derived from the **full** ``env_id`` — the
+    ``_ENVTOK_HEX``-wide prefix of its SHA-256 digest. It keys the per-chat stash that the
+    two-argument ``cb2`` buttons index into (D146): the same env id always yields the same token,
+    two different env ids yield different tokens (collision negligible — see :data:`_ENVTOK_HEX`),
+    and the token is not reversible to the env id, so a callback carrying it recovers the env only
+    via a stash hit (a miss degrades gracefully, never mis-resolves)."""
+    return hashlib.sha256(env_id.encode("utf-8")).hexdigest()[:_ENVTOK_HEX]
+
+
+def cb2(verb: str, token: str, index: str) -> str:
+    """A two-argument callback_data ``<verb>:<envtok>:<index>`` (D146). The second colon-joined
+    pair rides inside the existing ``<verb>:<arg>`` shape — the dispatcher's first
+    ``partition(":")`` peels off the verb and the remaining ``arg`` partitions again on the next
+    colon. Neither the hex ``token`` nor the integer ``index`` contains a colon, so the split
+    round-trips unambiguously; both are short, so the result is well under
+    :data:`CALLBACK_DATA_MAX` for any supported env id (the guard is a backstop, not the bound)."""
+    return _guard_callback_data(f"{verb}:{token}:{index}")
 
 
 def button(text: str, data: str) -> InlineKeyboardButton:
@@ -741,10 +777,12 @@ def deadweight_notification(env: Environment) -> RenderedMessage:
     Distinct from the tracked env-detail card, so it carries its OWN callback verbs, never
     :data:`CB_ENV` env-detail nav (which would re-track/orphan that card).
 
-    One Delete control per reported copy, each addressed by its INDEX into
-    ``env.dead_weight_copies`` — the copy's on-disk ``location`` is an unbounded path, too big for
-    the ≤64-byte ``callback_data``, so only the index rides it (re-resolved off a fresh GET at
-    action time). The button label distinguishes the copy by its ``repo`` display identity.
+    One Delete control per reported copy, each addressed ``<envtok>:<index>`` — a short
+    env-scoping token + the copy's INDEX into ``env.dead_weight_copies``. The copy's on-disk
+    ``location`` is an unbounded path and the env id would overflow 64 bytes at a max-slug env, so
+    both stay out of the ``callback_data``: the handler stashes ``(env_id, copies)`` keyed by the
+    token when this renders and resolves the index against the copies the operator SAW (D146). The
+    button label distinguishes the copy by its ``repo`` display identity.
 
     When no copies remain (re-rendered after the last cleanup) it becomes a terminal 'cleaned' line
     with NO button — an env-detail nav button would re-track the detail card."""
@@ -752,6 +790,7 @@ def deadweight_notification(env: Environment) -> RenderedMessage:
     copies = env.dead_weight_copies
     if not copies:
         return RenderedMessage(f"Dead-weight repo copies for <b>{esc(label)}</b> — all cleaned up.")
+    token = envtok(env.env_id)
     lines = [
         f"<b>Dead-weight repo copies</b> for <b>{esc(label)}</b>",
         "These repo copies are left over and no longer used — delete any you don't need:",
@@ -759,24 +798,23 @@ def deadweight_notification(env: Environment) -> RenderedMessage:
     rows: list[list[InlineKeyboardButton]] = []
     for i, copy in enumerate(copies):
         lines.append(f"• <b>{esc(copy.repo)}</b> — <code>{esc(copy.location)}</code>")
-        rows.append([button(f"Delete {copy.repo}", cb2(CB_DEADWEIGHT, env.env_id, str(i)))])
+        rows.append([button(f"Delete {copy.repo}", cb2(CB_DEADWEIGHT, token, str(i)))])
     return RenderedMessage("\n".join(lines), rows)
 
 
 def deadweight_confirm(env_id: str, index: str, copy: DeadWeightCopy) -> RenderedMessage:
     """Confirm deleting one dead-weight repo copy (slice 058). Names exactly which copy (its
     ``repo`` display identity) and where it is (its ``location``) so the operator is not surprised —
-    the affirmative follows the ``Yes, <verb>`` pattern (``Yes, delete``). The copy is addressed by
-    its ``index`` into the notification's ``dead_weight_copies`` (re-resolved off a fresh GET at
-    cleanup time). ``« Back`` routes back to the notification (re-render it in place via
-    :data:`CB_DEADWEIGHT_BACK`), NOT env-detail nav."""
+    the affirmative follows the ``Yes, <verb>`` pattern (``Yes, delete``). The copy is addressed
+    ``<envtok>:<index>`` (resolved from the per-chat stash at cleanup time, D146); ``« Back`` goes
+    back to the notification via the env-id-inline :data:`CB_DEADWEIGHT_BACK`, not env nav."""
     text = (
         f"Delete dead-weight copy <b>{esc(copy.repo)}</b>?\n"
         f"This removes <code>{esc(copy.location)}</code>."
     )
     buttons = [
         [
-            button("Yes, delete", cb2(CB_DEADWEIGHT_OK, env_id, index)),
+            button("Yes, delete", cb2(CB_DEADWEIGHT_OK, envtok(env_id), index)),
             button("« Back", cb(CB_DEADWEIGHT_BACK, env_id)),
         ]
     ]
@@ -875,9 +913,13 @@ def sessions_view(
             "<b>No sessions</b>\nNo sessions yet — start one below.",
             [[start_new, refresh], [back]],
         )
+    # Each Stop/Clear addresses its session by INDEX into this exact list, under the env's token —
+    # the handler stashes ``(env_id, sessions)`` keyed by that token when it renders, resolving the
+    # name from the stash on tap (D146); the env id stays out of the ≤64-byte callback_data.
+    token = envtok(env_id)
     lines = [f"<b>Sessions</b> ({len(sessions)})"]
     rows: list[list[InlineKeyboardButton]] = []
-    for s in sessions:
+    for i, s in enumerate(sessions):
         lines.append(f"• <b>{esc(s.name)}</b> — {esc(s.state.value)}")
         lines.append(
             f"<code>{esc(_display_cwd(s.cwd))}</code> · "
@@ -885,8 +927,8 @@ def sessions_view(
         )
         rows.append(
             [
-                button(f"Stop {s.name}", cb2(CB_SESSION_STOP, env_id, s.name)),
-                button(f"Clear {s.name}", cb2(CB_SESSION_CLEAR, env_id, s.name)),
+                button(f"Stop {s.name}", cb2(CB_SESSION_STOP, token, str(i))),
+                button(f"Clear {s.name}", cb2(CB_SESSION_CLEAR, token, str(i))),
             ]
         )
     rows.append([start_new, refresh])
@@ -906,34 +948,44 @@ def launch_cwd_picker(env_id: str, cwds: list[str]) -> RenderedMessage:
     (Telegram button text is not parse_mode=HTML), so the raw path is the label. Candidates render
     in the order given (primary first); there is no synthetic ``/work`` / default entry. The body
     text carries no candidate paths (only the title + prompt), so it needs no per-path escaping."""
+    # Each folder is addressed by its INDEX into ``cwds`` under the env's token — the handler
+    # stashes ``(env_id, cwds)`` keyed by that token and resolves the index on tap (D146). The
+    # « Back is an env-id-inline single-arg verb (an entry point back to the Sessions list).
+    token = envtok(env_id)
     text = "\n".join(["<b>Launch folder</b>", "Tap a folder to launch in:"])
-    rows = [[button(cwd, cb2(CB_SESSION_CWD, env_id, str(i)))] for i, cwd in enumerate(cwds)]
+    rows = [[button(cwd, cb2(CB_SESSION_CWD, token, str(i)))] for i, cwd in enumerate(cwds)]
     rows.append([button("« Back", cb(CB_SESSIONS, env_id))])
     return RenderedMessage(text, rows)
 
 
-def session_stop_confirm(env_id: str, name: str) -> RenderedMessage:
+def session_stop_confirm(env_id: str, index: str, name: str) -> RenderedMessage:
+    """Confirm stopping the session at ``index`` in the stashed list (its ``name`` is resolved
+    from the stash for display). The affirmative re-uses the same ``<envtok>:<index>`` addressing
+    as the list button, so the confirmed stop resolves the exact session the operator saw; the
+    « Back is the env-id-inline route to the Sessions list (D146)."""
     text = (
         f"Stop session <b>{esc(name)}</b>?\n"
         "This removes the session and its slot; it won't be restored."
     )
     buttons = [
         [
-            button("Yes, stop", cb2(CB_SESSION_STOP_OK, env_id, name)),
+            button("Yes, stop", cb2(CB_SESSION_STOP_OK, envtok(env_id), index)),
             button("« Back", cb(CB_SESSIONS, env_id)),
         ]
     ]
     return RenderedMessage(text, buttons)
 
 
-def session_clear_confirm(env_id: str, name: str) -> RenderedMessage:
+def session_clear_confirm(env_id: str, index: str, name: str) -> RenderedMessage:
+    """Confirm clearing the session at ``index`` in the stashed list (its ``name`` resolved from
+    the stash for display); addressing mirrors :func:`session_stop_confirm` (D146)."""
     text = (
         f"Clear session <b>{esc(name)}</b>?\n"
         "This abandons the conversation and starts a fresh one with a new id."
     )
     buttons = [
         [
-            button("Yes, clear", cb2(CB_SESSION_CLEAR_OK, env_id, name)),
+            button("Yes, clear", cb2(CB_SESSION_CLEAR_OK, envtok(env_id), index)),
             button("« Back", cb(CB_SESSIONS, env_id)),
         ]
     ]
@@ -1141,4 +1193,19 @@ def something_went_wrong() -> str:
     return (
         "<b>Something went wrong</b>\n"
         "That action didn't go through. Please try again in a moment."
+    )
+
+
+def view_expired() -> RenderedMessage:
+    """The stale-tap recovery terminal for a token-addressed ``cb2`` action whose per-chat stash is
+    gone (D146). A two-argument session / launch-cwd / dead-weight button carries only
+    ``<envtok>:<index>`` — the env id is out of the inline data — so once the stash that keyed the
+    token is evicted or lost (a bot restart drops the in-memory ``chat_data``), the token can no
+    longer recover the env id. The tap therefore degrades to a **non-env-specific** recovery — a
+    terminal line + an Envs control back to the env list — and NEVER acts (it can't act on the
+    wrong env because it resolves to no env at all). This is the accepted 64-byte-fit tradeoff,
+    consistent with the bot's stale-tap-recovery posture (R4)."""
+    return RenderedMessage(
+        "That view has expired — open Envs to continue.",
+        [[button("Envs", cb(CB_MENU, "ls"))]],
     )

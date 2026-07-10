@@ -769,11 +769,14 @@ def test_open_sessions_lists(controller) -> None:  # TD-01
         text = d.rec.last_text()
         assert "claude" in text and "claude-2" in text
         data = d.rec.last_callback_data()
+        tok = render.envtok("e-1")
         assert cb(render.CB_SESSION_START, "e-1") in data
-        assert cb2(render.CB_SESSION_STOP, "e-1", "claude") in data
-        assert cb2(render.CB_SESSION_CLEAR, "e-1", "claude") in data
+        assert cb2(render.CB_SESSION_STOP, tok, "0") in data  # "claude" is row 0, index-addressed
+        assert cb2(render.CB_SESSION_CLEAR, tok, "0") in data
         assert cb(render.CB_SESSIONS, "e-1") in data  # Refresh
         assert cb(render.CB_ENV, "e-1") in data  # Back
+        # the list render stashed (env_id, sessions) keyed by the token so the taps resolve (D146)
+        assert d.app.chat_data[CHAT_ID]["session_stash"][tok][0] == "e-1"
 
     drive(controller, body)
 
@@ -823,19 +826,21 @@ def test_start_new_with_candidates_renders_picker(controller) -> None:  # BT-01
         text = d.rec.last_text()
         assert "Launch folder" in text
         assert "Tap a folder to launch in:" in text
-        # one row per candidate, addressed by index, in discovery order; no synthetic entry
+        # one row per candidate, addressed <envtok>:<index>, in discovery order; no synthetic entry
         data = d.rec.last_callback_data()
+        tok = render.envtok("e-1")
         folder_taps = [c for c in data if c.startswith(render.CB_SESSION_CWD + ":")]
         assert folder_taps == [
-            cb2(render.CB_SESSION_CWD, "e-1", "0"),
-            cb2(render.CB_SESSION_CWD, "e-1", "1"),
-            cb2(render.CB_SESSION_CWD, "e-1", "2"),
+            cb2(render.CB_SESSION_CWD, tok, "0"),
+            cb2(render.CB_SESSION_CWD, tok, "1"),
+            cb2(render.CB_SESSION_CWD, tok, "2"),
         ]
         # the verbatim /work-relative paths are the button labels (discovery order)
         labels = d.rec.last_button_text()
         assert labels[:3] == ["DesignAssistant", "DesignAssistant/docs", "Other"]
-        # « Back routes to the Sessions list
+        # « Back routes to the Sessions list (env id inline); the candidates were stashed by token
         assert cb(render.CB_SESSIONS, "e-1") in data
+        assert d.app.chat_data[CHAT_ID]["cwd_candidates"][tok][0] == "e-1"
 
     drive(controller, body)
 
@@ -847,9 +852,10 @@ def test_pick_folder_starts_with_cwd_then_relists(controller) -> None:  # BT-02
     controller.session_op = _op("claude-2")
 
     async def body(d) -> None:
+        tok = render.envtok("e-1")
         await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)  # render the picker + stash
         controller.sessions = [make_session("claude"), make_session("claude-2")]
-        await d.tap(cb2(render.CB_SESSION_CWD, "e-1", "1"), message_id=80)  # pick index 1
+        await d.tap(cb2(render.CB_SESSION_CWD, tok, "1"), message_id=80)  # pick index 1
         # started with the exact chosen cwd, then re-listed
         assert ("start_session", "e-1", "DesignAssistant/docs") in controller.calls
         relevant = [
@@ -882,6 +888,7 @@ def test_pick_folder_controller_refusal_renders_inline(controller) -> None:  # s
     )
 
     async def body(d) -> None:
+        tok = render.envtok("e-1")
         await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)  # render the picker + stash
         # the picker rendered with one row per candidate; nothing started yet
         assert "Launch folder" in d.rec.last_text()
@@ -889,13 +896,13 @@ def test_pick_folder_controller_refusal_renders_inline(controller) -> None:  # s
             c for c in d.rec.last_callback_data() if c.startswith(render.CB_SESSION_CWD + ":")
         ]
         assert folder_taps == [
-            cb2(render.CB_SESSION_CWD, "e-1", "0"),
-            cb2(render.CB_SESSION_CWD, "e-1", "1"),
-            cb2(render.CB_SESSION_CWD, "e-1", "2"),
+            cb2(render.CB_SESSION_CWD, tok, "0"),
+            cb2(render.CB_SESSION_CWD, tok, "1"),
+            cb2(render.CB_SESSION_CWD, tok, "2"),
         ]
         assert not any(c[0] == "start_session" for c in controller.calls)
 
-        await d.tap(cb2(render.CB_SESSION_CWD, "e-1", "1"), message_id=80)  # pick index 1
+        await d.tap(cb2(render.CB_SESSION_CWD, tok, "1"), message_id=80)  # pick index 1
         # the start was attempted with the exact chosen cwd, then refused inline
         assert ("start_session", "e-1", "DesignAssistant/docs") in controller.calls
         assert "worker unreachable" in d.rec.last_text()  # the inline refusal (_refuse)
@@ -905,75 +912,53 @@ def test_pick_folder_controller_refusal_renders_inline(controller) -> None:  # s
     drive(controller, body)
 
 
-def test_pick_folder_stale_stash_re_renders_picker(controller) -> None:  # BT-01 stale recovery
-    # A folder tap with the stash absent (fresh chat, no prior Start-new) re-fetches + re-renders
-    # the picker rather than crashing or starting blind. controller.cwds makes the re-fetch return
-    # candidates so the picker re-renders.
+def test_pick_folder_lost_token_recovers_never_acts(controller) -> None:  # D146 stale recovery
+    # A folder tap whose token has no stash (fresh chat / post-restart — the in-memory chat_data is
+    # gone) can't recover the env id (it is out of the callback_data), so it degrades to the
+    # non-env-specific recovery terminal and starts NOTHING — never a re-fetch, never an action.
     controller.cwds = ["DesignAssistant", "Other"]
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_SESSION_CWD, "e-1", "0"), message_id=80)
-        # the miss re-fetched the candidates and rendered the picker; no session was started
+        await d.tap(cb2(render.CB_SESSION_CWD, render.envtok("e-1"), "0"), message_id=80)
+        # a token miss doesn't even re-fetch — it can't know which env to fetch for
+        assert not any(c[0] == "list_session_cwds" for c in controller.calls)
+        assert not any(c[0] == "start_session" for c in controller.calls)
+        assert "expired" in d.rec.last_text().lower()  # the recovery terminal
+        assert d.rec.last_callback_data() == [cb(render.CB_MENU, "ls")]  # Envs, not a folder tap
+
+    drive(controller, body)
+
+
+def test_pick_folder_foreign_token_recovers_never_other_env(controller) -> None:  # D146 cross-env
+    # A folder tap addressed with a FOREIGN token (another env's) must never resolve against the
+    # stashed env's candidate list — it misses and degrades to recovery, starting nothing.
+    controller.cwds = ["DesignAssistant", "Other"]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)  # stash the picker for "e-1"
+        start_before = [c for c in controller.calls if c[0] == "start_session"]
+        # tap a folder addressed with env "e-2"'s token — the stash is keyed by e-1's token → miss
+        await d.tap(cb2(render.CB_SESSION_CWD, render.envtok("e-2"), "0"), message_id=80)
+        assert [c for c in controller.calls if c[0] == "start_session"] == start_before  # none
+        assert "expired" in d.rec.last_text().lower()
+
+    drive(controller, body)
+
+
+def test_pick_folder_out_of_range_index_reopens_that_envs_picker(controller) -> None:  # D146
+    # A token HIT whose index is out of range (candidates shrank) degrades WITHIN that env — it
+    # re-opens the picker for the known env (re-fetch), not a non-env-specific recovery.
+    controller.cwds = ["DesignAssistant", "Other"]
+
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)  # stash [DA, Other] for e-1
+        await d.tap(cb2(render.CB_SESSION_CWD, tok, "9"), message_id=80)  # index 9 is out of range
+        # the env is known from the token hit, so it re-fetches + re-renders THAT env's picker
         assert ("list_session_cwds", "e-1") in controller.calls
         assert not any(c[0] == "start_session" for c in controller.calls)
-        text = d.rec.last_text()
-        assert "Launch folder" in text
-        data = d.rec.last_callback_data()
-        assert cb2(render.CB_SESSION_CWD, "e-1", "0") in data
-        assert cb(render.CB_SESSIONS, "e-1") in data
-
-    drive(controller, body)
-
-
-def test_pick_folder_foreign_env_stash_re_renders_picker(controller) -> None:  # BT-01 env mismatch
-    # A folder tap whose stashed env_id differs from the tap's env_id must NOT resolve against the
-    # other env's candidate list — it re-fetches + re-renders the picker for the tapped env.
-    controller.cwds = ["DesignAssistant", "Other"]
-
-    async def body(d) -> None:
-        # stash the picker for env "e-1"
-        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
-        start_calls_before = [c for c in controller.calls if c[0] == "start_session"]
-        # tap a folder addressed at a DIFFERENT env "e-2" — the stash is for "e-1", so it's a miss
-        await d.tap(cb2(render.CB_SESSION_CWD, "e-2", "0"), message_id=80)
-        # no session was started (the foreign stash never resolved); the picker re-rendered for e-2
-        assert [c for c in controller.calls if c[0] == "start_session"] == start_calls_before
-        assert ("list_session_cwds", "e-2") in controller.calls
-        text = d.rec.last_text()
-        assert "Launch folder" in text
-        data = d.rec.last_callback_data()
-        assert cb2(render.CB_SESSION_CWD, "e-2", "0") in data
-        assert cb(render.CB_SESSIONS, "e-2") in data
-
-    drive(controller, body)
-
-
-def test_pick_folder_stale_stash_empty_refetch_starts_directly(controller) -> None:  # BT-01+BT-03
-    # The compound stale path: a folder tap with the stash absent (fresh chat) where the re-fetch
-    # now returns NO candidates → the miss self-corrects to a direct cwd-less start, not an empty
-    # picker.
-    controller.session_op = _op()
-    controller.cwds = []  # the re-fetch finds nothing
-    controller.sessions = [make_session("claude")]
-
-    async def body(d) -> None:
-        await d.tap(cb2(render.CB_SESSION_CWD, "e-1", "0"), message_id=80)
-        # the miss re-fetched, found nothing, and started directly cwd-less then re-listed
-        verbs = [
-            c
-            for c in controller.calls
-            if c[0] in ("list_session_cwds", "start_session", "list_sessions")
-        ]
-        assert verbs == [
-            ("list_session_cwds", "e-1"),
-            ("start_session", "e-1", None),  # cwd-less
-            ("list_sessions", "e-1"),
-        ]
-        # no picker was rendered — the final send is the Sessions list (Start-new present)
-        assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
-        assert not any(
-            data.startswith(render.CB_SESSION_CWD + ":") for data in d.rec.last_callback_data()
-        )
+        assert "Launch folder" in d.rec.last_text()
+        assert cb2(render.CB_SESSION_CWD, tok, "0") in d.rec.last_callback_data()
 
     drive(controller, body)
 
@@ -982,16 +967,24 @@ def test_stop_shows_confirm_then_calls_on_yes(controller) -> None:  # TD-03 + TD
     controller.sessions = [make_session("claude")]
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_SESSION_STOP, "e-1", "claude"), message_id=80)
+        tok = render.envtok("e-1")
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render the list → stash the row
+        await d.tap(cb2(render.CB_SESSION_STOP, tok, "0"), message_id=80)  # tap Stop on row 0
         # the confirm is shown; nothing called yet
         data = d.rec.last_callback_data()
-        assert cb2(render.CB_SESSION_STOP_OK, "e-1", "claude") in data  # Yes
+        assert cb2(render.CB_SESSION_STOP_OK, tok, "0") in data  # Yes, same envtok:index
         assert cb(render.CB_SESSIONS, "e-1") in data  # Cancel
+        assert "claude" in d.rec.last_text()  # the name is resolved from the stash for display
         assert not any(c[0] == "stop_session" for c in controller.calls)
 
-        await d.tap(cb2(render.CB_SESSION_STOP_OK, "e-1", "claude"), message_id=80)
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "0"), message_id=80)
         ops = [c for c in controller.calls if c[0] in ("stop_session", "list_sessions")]
-        assert ops == [("stop_session", "e-1", "claude"), ("list_sessions", "e-1")]
+        # the exact name is resolved off the stash and handed to the controller intact
+        assert ops == [
+            ("list_sessions", "e-1"),  # the initial list render
+            ("stop_session", "e-1", "claude"),
+            ("list_sessions", "e-1"),  # the post-op re-render
+        ]
 
     drive(controller, body)
 
@@ -1001,14 +994,21 @@ def test_clear_confirm_then_yes_round_trips_hyphenated_name(controller) -> None:
     controller.sessions = [make_session("claude-2")]
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_SESSION_CLEAR, "e-1", "claude-2"), message_id=80)
+        tok = render.envtok("e-1")
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render the list (claude-2 @ 0)
+        await d.tap(cb2(render.CB_SESSION_CLEAR, tok, "0"), message_id=80)
         data = d.rec.last_callback_data()
-        assert cb2(render.CB_SESSION_CLEAR_OK, "e-1", "claude-2") in data
+        assert cb2(render.CB_SESSION_CLEAR_OK, tok, "0") in data
         assert not any(c[0] == "clear_session" for c in controller.calls)
 
-        await d.tap(cb2(render.CB_SESSION_CLEAR_OK, "e-1", "claude-2"), message_id=80)
+        await d.tap(cb2(render.CB_SESSION_CLEAR_OK, tok, "0"), message_id=80)
         ops = [c for c in controller.calls if c[0] in ("clear_session", "list_sessions")]
-        assert ops == [("clear_session", "e-1", "claude-2"), ("list_sessions", "e-1")]
+        # the hyphenated name round-trips intact via the stash (never on the callback_data)
+        assert ops == [
+            ("list_sessions", "e-1"),
+            ("clear_session", "e-1", "claude-2"),
+            ("list_sessions", "e-1"),
+        ]
 
     drive(controller, body)
 
@@ -1017,7 +1017,9 @@ def test_cancel_on_confirm_makes_no_op_call_and_relists(controller) -> None:  # 
     controller.sessions = [make_session("claude")]
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_SESSION_STOP, "e-1", "claude"), message_id=80)  # confirm shown
+        tok = render.envtok("e-1")
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render the list → stash
+        await d.tap(cb2(render.CB_SESSION_STOP, tok, "0"), message_id=80)  # confirm shown
         await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # Cancel → re-list
         assert not any(c[0] == "stop_session" for c in controller.calls)
         assert ("list_sessions", "e-1") in controller.calls
@@ -2182,11 +2184,16 @@ def test_started_event_with_deadweight_broadcasts_notification(controller) -> No
         assert len(sends) == 1
         rows = (sends[0]["reply_markup"] or {}).get("inline_keyboard", [])
         data = [b["callback_data"] for row in rows for b in row if "callback_data" in b]
-        assert data == [cb2(render.CB_DEADWEIGHT, "e-1", "0")]
+        tok = render.envtok("e-1")
+        assert data == [cb2(render.CB_DEADWEIGHT, tok, "0")]
         assert "Delete pvginkel/Shared" in [b["text"] for row in rows for b in row]
         assert "loc-shared" in sends[0]["text"]  # the body names where the copy is
         # the notification is untracked (a fresh broadcast) — only the detail card stays tracked
         assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]
+        # the broadcast stashed (env_id, copies) keyed by the token, so the first Delete tap can
+        # resolve the copy the operator saw (the env id is out of the callback_data) (D146)
+        stashed = d.app.chat_data[CHAT_ID]["deadweight_stash"][tok]
+        assert stashed[0] == "e-1" and stashed[1][0].location == "loc-shared"
 
     drive(controller, body)
 
@@ -2214,24 +2221,33 @@ def test_deadweight_not_surfaced_on_other_event_types(controller) -> None:  # C1
     drive(controller, body)
 
 
+async def _open_deadweight(d, copies, *, env_id="e-1", name=None):
+    """Broadcast the dead-weight notification (its production entry point — a ``started`` event
+    carrying copies, events.py) so the per-chat token-keyed stash is populated before any Delete
+    tap, and return the env's token (D146). Nothing is pre-tracked, so the broadcast is fresh sends
+    only (no edits), keeping later in-place re-render / refusal assertions clean."""
+    env = make_env(env_id, name=name, status=EnvStatus.running, dead_weight_copies=copies)
+    await d.event(event(EventType.started, env))
+    return render.envtok(env_id)
+
+
 def test_deadweight_delete_shows_confirm_naming_copy_no_cleanup(controller) -> None:  # C2/C4
-    # Tapping a Delete control re-resolves the copy off a FRESH GET and shows the confirm dialog
-    # (Yes, delete + « Back → the notification), calling NO cleanup yet.
+    # Tapping a Delete control resolves the copy off the token-keyed stash (captured at broadcast,
+    # NOT a fresh GET) and shows the confirm dialog (Yes, delete + « Back → the notification),
+    # calling NO cleanup yet.
     copy = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/Shared", "shared/envs/x/work/Shared")
-    controller.by_id = {
-        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[copy])
-    }
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_DEADWEIGHT, "e-1", "0"), message_id=90)
-        assert ("get_environment", "e-1") in controller.calls  # re-resolved off a fresh GET
+        tok = await _open_deadweight(d, [copy], name="My Env")
+        await d.tap(cb2(render.CB_DEADWEIGHT, tok, "0"), message_id=90)
+        assert not any(c[0] == "get_environment" for c in controller.calls)  # no fresh GET
         assert not any(c[0] == "cleanup_repo" for c in controller.calls)  # nothing deleted yet
         data = d.rec.last_callback_data()
-        assert cb2(render.CB_DEADWEIGHT_OK, "e-1", "0") in data  # affirmative
-        assert cb(render.CB_DEADWEIGHT_BACK, "e-1") in data  # « Back → notification, not CB_ENV
+        assert cb2(render.CB_DEADWEIGHT_OK, tok, "0") in data  # affirmative, same token:index
+        assert cb(render.CB_DEADWEIGHT_BACK, "e-1") in data  # « Back → notification (env id inline)
         assert cb(render.CB_ENV, "e-1") not in data
         text = d.rec.last_text()
-        assert "pvginkel/Shared" in text  # names which copy
+        assert "pvginkel/Shared" in text  # names which copy (from the stash)
         assert "shared/envs/x/work/Shared" in text  # names where it is
         assert d.rec.of("editMessageText")[-1]["message_id"] == 90  # rendered in place
 
@@ -2239,42 +2255,42 @@ def test_deadweight_delete_shows_confirm_naming_copy_no_cleanup(controller) -> N
 
 
 def test_deadweight_cleanup_deletes_correct_copy_and_rerenders(controller) -> None:  # C2/C3
-    # Yes, delete on index 1 → cleanup called with the index-1 copy's kind + location (re-resolved
-    # from a fresh GET), then the notification re-renders in place dropping the deleted copy.
+    # Yes, delete on index 1 → cleanup called with the index-1 copy's kind + location (resolved from
+    # the stash the operator saw), then the notification re-renders in place dropping the deleted
+    # copy and RE-STASHES the survivors.
     c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
     c1 = deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b")
-    controller.by_id = {
-        "e-1": make_env("e-1", status=EnvStatus.running, dead_weight_copies=[c0, c1])
-    }
     controller.cleanup_returns = make_env(
         "e-1", status=EnvStatus.running, dead_weight_copies=[c0]
     )
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "1"), message_id=90)
-        # cleanup called for the CORRECT copy: index-1's kind + location, re-resolved off the GET
+        tok = await _open_deadweight(d, [c0, c1])
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "1"), message_id=90)
+        # cleanup called for the CORRECT copy: index-1's kind + location, from the stash
         assert ("cleanup_repo", "e-1", DeadWeightKind.orphaned, "loc-b") in controller.calls
+        assert not any(c[0] == "get_environment" for c in controller.calls)  # no fresh GET
         # re-rendered in place; the surviving copy keeps a (re-indexed) Delete control
         edit = d.rec.of("editMessageText")[-1]
         assert edit["message_id"] == 90
-        assert cb2(render.CB_DEADWEIGHT, "e-1", "0") in d.rec.last_callback_data()
+        assert cb2(render.CB_DEADWEIGHT, tok, "0") in d.rec.last_callback_data()
         assert "pvginkel/A" in edit["text"]  # surviving copy shown
         assert "pvginkel/B" not in edit["text"]  # deleted copy dropped
+        # the re-render re-stashed the survivors so a subsequent Delete still resolves
+        assert d.app.chat_data[CHAT_ID]["deadweight_stash"][tok][1] == [c0]
 
     drive(controller, body)
 
 
 def test_deadweight_cleanup_last_copy_shows_terminal_no_button(controller) -> None:  # C3
     c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-    controller.by_id = {
-        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[c0])
-    }
     controller.cleanup_returns = make_env(
         "e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[]
     )
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "0"), message_id=90)
+        tok = await _open_deadweight(d, [c0], name="My Env")
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "0"), message_id=90)
         assert ("cleanup_repo", "e-1", DeadWeightKind.shadowed, "loc-a") in controller.calls
         edit = d.rec.of("editMessageText")[-1]
         assert edit["message_id"] == 90
@@ -2285,15 +2301,13 @@ def test_deadweight_cleanup_last_copy_shows_terminal_no_button(controller) -> No
 
 
 def test_deadweight_confirm_out_of_range_index_graceful(controller) -> None:  # C2
-    # A Delete tap for an index no longer present (already cleaned / concurrent shift) renders the
-    # terminal 'already cleaned' state — never IndexError, never a cleanup call.
-    controller.by_id = {
-        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[])
-    }
+    # A Delete tap for an index no longer present (already cleaned / concurrent shift) is a token
+    # HIT with a bad index → the terminal 'already cleaned' state — never IndexError, never cleanup.
+    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_DEADWEIGHT, "e-1", "3"), message_id=90)
-        assert ("get_environment", "e-1") in controller.calls
+        tok = await _open_deadweight(d, [c0], name="My Env")  # stash holds ONE copy
+        await d.tap(cb2(render.CB_DEADWEIGHT, tok, "3"), message_id=90)  # index 3 is out of range
         assert not any(c[0] == "cleanup_repo" for c in controller.calls)
         assert d.rec.last_callback_data() == []  # terminal, no button
         assert "already been cleaned" in d.rec.last_text().lower()
@@ -2302,14 +2316,13 @@ def test_deadweight_confirm_out_of_range_index_graceful(controller) -> None:  # 
 
 
 def test_deadweight_cleanup_out_of_range_index_calls_nothing(controller) -> None:  # C2
-    # A Yes, delete tap for an out-of-range index re-resolves off the GET, finds nothing, and calls
-    # NO cleanup — the terminal 'already cleaned' state, not a crash.
-    controller.by_id = {
-        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[])
-    }
+    # A Yes, delete tap for an out-of-range index (token hit, bad index) finds nothing in the stash
+    # and calls NO cleanup — the terminal 'already cleaned' state, not a crash.
+    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "0"), message_id=90)
+        tok = await _open_deadweight(d, [c0], name="My Env")
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "5"), message_id=90)
         assert not any(c[0] == "cleanup_repo" for c in controller.calls)
         assert "already been cleaned" in d.rec.last_text().lower()
 
@@ -2322,17 +2335,15 @@ def test_deadweight_negative_in_range_index_lands_terminal(controller) -> None: 
     # cleaned' state, and the cleanup path calls NO cleanup (never deletes the last-reported copy).
     c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
     c1 = deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b")
-    controller.by_id = {
-        "e-1": make_env("e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[c0, c1])
-    }
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_DEADWEIGHT, "e-1", "-1"), message_id=90)
+        tok = await _open_deadweight(d, [c0, c1], name="My Env")
+        await d.tap(cb2(render.CB_DEADWEIGHT, tok, "-1"), message_id=90)
         assert not any(c[0] == "cleanup_repo" for c in controller.calls)
         assert d.rec.last_callback_data() == []  # terminal, no button
         assert "already been cleaned" in d.rec.last_text().lower()
 
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "-1"), message_id=90)
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "-1"), message_id=90)
         assert not any(c[0] == "cleanup_repo" for c in controller.calls)  # nothing deleted
         assert "already been cleaned" in d.rec.last_text().lower()
 
@@ -2340,36 +2351,148 @@ def test_deadweight_negative_in_range_index_lands_terminal(controller) -> None: 
 
 
 def test_deadweight_confirm_back_rerenders_notification(controller) -> None:  # C4
+    # « Back carries the env id inline (dwbk:<env_id>) so it can re-fetch, re-render AND re-stash —
+    # keeping the stash tracking the display even if a concurrent cleanup diverged it.
     c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
     controller.by_id = {
         "e-1": make_env("e-1", status=EnvStatus.running, dead_weight_copies=[c0])
     }
 
     async def body(d) -> None:
+        tok = render.envtok("e-1")
         await d.tap(cb(render.CB_DEADWEIGHT_BACK, "e-1"), message_id=90)
         assert ("get_environment", "e-1") in controller.calls  # re-rendered off a fresh GET
         edit = d.rec.of("editMessageText")[-1]
         assert edit["message_id"] == 90  # re-rendered in place
-        assert cb2(render.CB_DEADWEIGHT, "e-1", "0") in d.rec.last_callback_data()  # back to Delete
+        assert cb2(render.CB_DEADWEIGHT, tok, "0") in d.rec.last_callback_data()  # back to Delete
+        # « Back re-stashed so a subsequent Delete tap resolves against the fresh copies
+        assert d.app.chat_data[CHAT_ID]["deadweight_stash"][tok][1] == [c0]
 
     drive(controller, body)
 
 
 def test_deadweight_cleanup_409_renders_refusal_inline(controller) -> None:  # C2 (refusal path)
     # A 409 (target no longer dead weight / stale) propagates to the outer _refuse and renders
-    # inline as a fresh message; the notification stays put (no in-place re-render on the failure).
+    # inline as a fresh message; the tap does NOT re-render the notification in place on failure.
     c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-    controller.by_id = {
-        "e-1": make_env("e-1", status=EnvStatus.running, dead_weight_copies=[c0])
-    }
     controller.raise_on["cleanup_repo"] = repo_cleanup_conflict_error()
 
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, "e-1", "0"), message_id=90)
+        tok = await _open_deadweight(d, [c0])
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "0"), message_id=90)
         assert ("cleanup_repo", "e-1", DeadWeightKind.shadowed, "loc-a") in controller.calls
         refusal = d.rec.of("sendMessage")[-1]  # inline refusal is a FRESH send
         assert "Not dead weight" in refusal["text"]
         assert d.rec.of("editMessageText") == []  # no in-place re-render on the failure
+
+    drive(controller, body)
+
+
+# --- slice 072 R9 / D146: token-keyed cross-env safety + stale-tap recovery ----------------
+
+
+def test_deadweight_lost_token_recovers_never_acts(controller) -> None:  # D146 post-restart
+    # A Delete tap whose token has no stash (post-restart — the in-memory chat_data is gone) can't
+    # recover the env id (it is out of the callback_data), so it degrades to the non-env-specific
+    # recovery terminal and NEVER cleans up — no fresh GET, no action.
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, render.envtok("e-1"), "0"), message_id=90)
+        assert not any(c[0] in ("cleanup_repo", "get_environment") for c in controller.calls)
+        assert "expired" in d.rec.last_text().lower()
+        assert d.rec.last_callback_data() == [cb(render.CB_MENU, "ls")]  # Envs recovery, not Delete
+
+    drive(controller, body)
+
+
+def test_deadweight_cross_env_token_never_acts_on_another_env(controller) -> None:  # D146 cross-env
+    # Two envs' notifications rendered in one chat: a Delete tapped with env A's token resolves to
+    # env A's copy (never env B's), and env B's token resolves to env B's — the token-keyed stash
+    # keeps both tappable and never mis-resolves one to the other.
+    a0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
+    b0 = deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b")
+    controller.cleanup_returns = make_env("env-a", status=EnvStatus.running, dead_weight_copies=[])
+
+    async def body(d) -> None:
+        tok_a = await _open_deadweight(d, [a0], env_id="env-a")
+        tok_b = await _open_deadweight(d, [b0], env_id="env-b")
+        assert tok_a != tok_b
+        # A stale env-A Delete after env B's notification rendered still targets env A's copy
+        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok_a, "0"), message_id=90)
+        assert ("cleanup_repo", "env-a", DeadWeightKind.shadowed, "loc-a") in controller.calls
+        # never env B
+        assert not any(
+            c[0] == "cleanup_repo" and c[1] == "env-b" for c in controller.calls
+        )
+
+    drive(controller, body)
+
+
+def test_sessions_cross_env_stop_never_acts_on_another_env(controller) -> None:  # D146 cross-env
+    # The round-2 MAJOR: two envs' session lists rendered in one chat; a stale env-A Stop tapped
+    # after env B's list rendered must resolve to env A's session (or miss) — NEVER stop_session on
+    # env B. The token-keyed stash keeps both lists tappable and cross-env-safe.
+    async def body(d) -> None:
+        tok_a = render.envtok("env-a")
+        controller.sessions = [make_session("sess-a")]
+        await d.tap(cb(render.CB_SESSIONS, "env-a"), message_id=80)  # render + stash env A's list
+        controller.sessions = [make_session("sess-b")]
+        await d.tap(cb(render.CB_SESSIONS, "env-b"), message_id=80)  # render + stash env B's list
+        # a stale env-A Stop (its token) after env B rendered → confirm names env A's session
+        await d.tap(cb2(render.CB_SESSION_STOP, tok_a, "0"), message_id=80)
+        assert "sess-a" in d.rec.last_text()  # env A's session, not env B's
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, tok_a, "0"), message_id=80)
+        assert ("stop_session", "env-a", "sess-a") in controller.calls  # acted on env A
+        assert not any(c == ("stop_session", "env-b", "sess-a") for c in controller.calls)
+        assert not any(c[0] == "stop_session" and c[1] == "env-b" for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_sessions_stop_resolves_stash_not_a_fresh_reorder(controller) -> None:  # D146 wrong-item
+    # The stash captures the list the operator SAW: if a fresh GET would reorder between render and
+    # confirm, the index still resolves to the originally-tapped session (from the stash), so the
+    # action hits the right item — not whatever now sits at that row.
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        controller.sessions = [make_session("first"), make_session("second")]
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render + stash [first, second]
+        # the server-side list reorders (a fresh GET would now return them swapped)
+        controller.sessions = [make_session("second"), make_session("first")]
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "0"), message_id=80)  # row 0 = "first"
+        # resolved off the stash → "first" (the row the operator saw), NOT "second" (now at row 0)
+        assert ("stop_session", "e-1", "first") in controller.calls
+        assert not any(c == ("stop_session", "e-1", "second") for c in controller.calls)
+
+    drive(controller, body)
+
+
+def test_sessions_lost_token_recovers_never_acts(controller) -> None:  # D146 post-restart
+    # A Stop confirmed with a token that has no stash (post-restart) can't recover the env, so it
+    # degrades to the non-env-specific recovery terminal and calls no controller op.
+    async def body(d) -> None:
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, render.envtok("e-1"), "0"), message_id=80)
+        assert not any(c[0] == "stop_session" for c in controller.calls)
+        assert "expired" in d.rec.last_text().lower()
+        assert d.rec.last_callback_data() == [cb(render.CB_MENU, "ls")]
+
+    drive(controller, body)
+
+
+def test_sessions_shrunk_list_index_degrades_within_env(controller) -> None:  # D146 within-env
+    # A token HIT whose index is out of range of the *current* stash (a Refresh re-stashed a shorter
+    # list, then a stale button from the older, longer render is tapped) degrades WITHIN that env —
+    # re-render its (now shorter) list — rather than recovering or acting on the wrong item.
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        controller.sessions = [make_session("a"), make_session("b"), make_session("c")]
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render + stash 3 sessions
+        controller.sessions = [make_session("a")]  # the list shrank
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # Refresh → re-stash [a] only
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "2"), message_id=80)  # stale row-2 tap
+        # no stop happened; it re-rendered that env's current list (a re-fetch), staying in-env
+        assert not any(c[0] == "stop_session" for c in controller.calls)
+        assert ("list_sessions", "e-1") in controller.calls
+        assert cb(render.CB_SESSION_START, "e-1") in d.rec.last_callback_data()
 
     drive(controller, body)
 
