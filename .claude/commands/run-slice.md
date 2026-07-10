@@ -49,8 +49,9 @@ session when one was in flight); `--dry-run` lists the tasks without running.
 ### Exit 0 — slice complete → close out
 
 1. Read `state.json` (history, rounds) and note any `flagged_findings` — tasks merged with open
-   round-2 review findings. Create one Triage **Inbox** card (tagged `KubeCoder`) per flagged
-   finding and raise them in your report; the operator decides whether any means rework.
+   round-2 review findings, and final-verification findings a consult judged non-blocking. Create
+   one Triage **Inbox** card (tagged `KubeCoder`) per flagged finding and raise them in your
+   report; the operator decides whether any means rework.
 2. **Independent verification:** dispatch the `slice-verifier` sub-agent with the slice directory
    and the slice's commit range, nothing else. Route `failed`/`uncertain` entries like findings
    (below) — author a fix task and relaunch — or escalate to the operator if you disagree with the
@@ -59,7 +60,9 @@ session when one was in flight); `--dry-run` lists the tasks without running.
 3. Reconcile docs scoped to what the slice changed (drift between authored intent and what was
    built → fix the owning `docs/` topic or run `/update-docs` with a hint).
 4. Move the README slice entry **Pending → Completed** (same single line) and
-   `git mv` the slice folder to `slices/completed/`; commit with the slice artifacts.
+   `git mv` the slice folder to `slices/completed/`; commit with the slice artifacts, **including
+   `state.json` and `log.txt`** (they name every agent session id + transcript path — the run's
+   who-did-what record; only a stale `bailout.json` is dropped).
 5. Move the Kanban card to **Done**, notify the operator
    (`python3 scripts/send_message.py --title "Slice <NNN>" "<summary>"`), and report: per-task
    rounds from `state.json`, verification outcome, flagged findings, anything owed.
@@ -72,10 +75,12 @@ anything**. Then route by `reason`:
 - **`missing-task`** — the writer needs work outside its project (e.g. a test endpoint). Dispatch
   a sub-agent to author the missing task folder per `/write-task`, ordered before the blocked
   task (a letter suffix like `04a` inserts it there), then relaunch with `--resume`.
-- **`test_findings`** — read `test_findings.md`; dispatch a sub-agent per `/write-task` to turn
-  the findings into fix task(s) (grouped per project), then relaunch with `--resume`. The runner
-  caps verification at 3 rounds — the 4th bails to the operator, who may grant another round or
-  wrap up.
+- **`test_findings`** — a consult already judged these findings **blocking** (non-blocking ones
+  land in `flagged_findings` without a bail). Read `test_findings.md` and the consult's reasoning;
+  dispatch a sub-agent per `/write-task` to turn the findings into fix task(s) (grouped per
+  project), then relaunch with `--resume`. If you disagree with the consult's blocking call,
+  defer to the operator instead. The runner caps verification at 3 rounds — the 4th bails to the
+  operator, who may grant another round or wrap up.
 - **`blocked` / `timeout` / `protocol_failure`** — an environmental or tooling problem. Diagnose
   the root cause. Fix it only when it is genuinely environmental (a stale checkout, a dead
   service) — never by telling an agent to work around it, and never by patching application code

@@ -198,7 +198,9 @@ def test_findings_bail_then_resume_runs_new_task():
         slice_dir = make_slice(tmp)
         script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
                   V["checkpoint"],
-                  ("test-agent", {"outcome": "findings", "summary": "2 fails"})]
+                  ("test-agent", {"outcome": "findings", "summary": "2 fails"}),
+                  ("consult", {"outcome": "fix_tasks",
+                               "summary": "real regressions"})]
         r = ScriptedRunner(slice_dir, script)
         assert run_to_exit(r) == 3
         bail = json.loads((slice_dir / "bailout.json").read_text())
@@ -222,12 +224,33 @@ def test_findings_bail_then_resume_runs_new_task():
         assert len(r2.spawned) == 5
 
 
+def test_verification_findings_proceed_flagged_completes():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
+                  V["checkpoint"],
+                  ("test-agent", {"outcome": "findings",
+                                  "summary": "one dormant residual"}),
+                  ("consult", {"outcome": "proceed_flagged",
+                               "summary": "pre-existing, config-gated"})]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["phase"] == "done"
+        assert len(state["flagged_findings"]) == 1
+        flagged = state["flagged_findings"][0]
+        assert flagged["task"] is None
+        assert flagged["review"].endswith("test_findings.md")
+        assert not (slice_dir / "bailout.json").exists()
+
+
 def test_verification_round_cap_bails():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
         script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
                   V["checkpoint"],
-                  ("test-agent", {"outcome": "findings", "summary": "fails"})]
+                  ("test-agent", {"outcome": "findings", "summary": "fails"}),
+                  ("consult", {"outcome": "fix_tasks", "summary": "blocks"})]
         r = ScriptedRunner(slice_dir, script)
         assert run_to_exit(r) == 3
         # pretend three verification rounds already happened

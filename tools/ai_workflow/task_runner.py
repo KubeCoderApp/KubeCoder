@@ -105,6 +105,20 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
+def _transcript_path(cwd: Path | str, session_id: str | None) -> str | None:
+    """The Claude Code transcript file for a session spawned with this cwd:
+    ~/.claude/projects/<munged-cwd>/<session-id>.jsonl (a session's sub-agents
+    live next to it under <session-id>/subagents/). The munge mirrors Claude
+    Code's project-dir encoding: every non-alphanumeric path character becomes
+    '-'. Recorded in state.json so a later session can research any agent's
+    conversation without reverse-engineering this mapping."""
+    if not session_id:
+        return None
+    munged = re.sub(r"[^A-Za-z0-9-]", "-", str(Path(cwd).resolve()))
+    return str(Path.home() / ".claude" / "projects" / munged
+               / f"{session_id}.jsonl")
+
+
 # ---------------------------------------------------------------------------
 # Dispatch prompts. Role contracts live in the agent definitions; prompts
 # carry only instance data. Consults run bare, so their prompt is the protocol.
@@ -207,8 +221,17 @@ Optionally write a longer write-up next to it as {consult_md_name}.
 """
 
 CHECKPOINT_SITUATION = """\
-Task {task_id} just merged. Do an honest check of where the slice stands: does
-the remaining task breakdown still match reality after this merge? If upcoming
+Task {task_id} just merged. The merge touched:
+{merge_stat}
+
+Do an honest check of where the slice stands: does the remaining task breakdown
+still match reality after this merge? Judge in two tiers. TIER 1: the agents'
+outcome summaries in state.json's history, the latest review verdict, and the
+file stat above — when those establish the breakdown holds (or clearly
+doesn't), answer from them without opening code. TIER 2: only where tier 1
+leaves genuine uncertainty — above all when a file above is one a remaining
+task's plan.md grounds itself in — read the specific diff hunks or plan
+sections that settle it, never the whole diff by default. If upcoming
 tasks need adjusting (premises changed by the merged work, a gap appeared, work
 became unnecessary), edit or add task folders directly under {tasks_dir}
 (follow the tasks/NN_slug layout with task.json — a letter suffix like 04a
@@ -272,11 +295,11 @@ class Runner:
 
     def _record(self, task: str | None, role: str, round_: int,
                 outcome: str, summary: str, session: str | None,
-                duration_s: int) -> None:
+                duration_s: int, transcript: str | None = None) -> None:
         self.state["history"].append({
             "ts": _now_iso(), "task": task, "role": role, "round": round_,
             "outcome": outcome, "summary": summary, "session": session,
-            "duration_s": duration_s,
+            "transcript": transcript, "duration_s": duration_s,
         })
         self._save_state()
 
@@ -398,6 +421,8 @@ class Runner:
         self._save_state()
 
         def _note_session(sid: str) -> None:
+            self.log(f"{label} session {sid} — transcript "
+                     f"{_transcript_path(cwd, sid)}")
             in_flight = self.state.get("in_flight")
             if in_flight and not in_flight.get("session"):
                 in_flight["session"] = sid
@@ -459,7 +484,8 @@ class Runner:
         self.state["in_flight"] = None
         self.log(f"{label} → {outcome}: {verdict.get('summary', '')[:160]}")
         self._record(task_id, role, round_, outcome,
-                     verdict.get("summary", ""), session_id, duration_s)
+                     verdict.get("summary", ""), session_id, duration_s,
+                     transcript=_transcript_path(cwd, session_id))
         return verdict, session_id
 
     def _resolve_reattach(self, role: str, task_id: str | None, prompt: str,
@@ -748,9 +774,16 @@ class Runner:
             self.log(f"[task {task_id}] merged into {base}")
 
         # ---- checkpoint ----
+        # The merge's file stat rides in the prompt so the consult's tier-1
+        # judgment (summaries + stat) needs no git archaeology of its own.
+        stat_lines = self.git(
+            "diff", "--stat", f"{merge_base}..HEAD").splitlines()
+        if len(stat_lines) > 30:
+            stat_lines = stat_lines[:30] + [f"… (+{len(stat_lines) - 30} more)"]
         choice = self._consult(
             CHECKPOINT_SITUATION.format(
-                task_id=task_id, tasks_dir=self.tasks_dir),
+                task_id=task_id, tasks_dir=self.tasks_dir,
+                merge_stat="\n".join(stat_lines) or "(no diff stat available)"),
             {
                 "proceed": "the remaining breakdown holds",
                 "amend": "you adjusted/added task folders; the runner "
@@ -848,6 +881,37 @@ class Runner:
                 findings.write_text(
                     f"# Test findings (round {r})\n\n"
                     f"{verdict.get('summary', '(no summary)')}\n")
+            # The test-agent is a finder, not a judge: a consult decides whether
+            # the findings block the slice, so a pre-existing / dormant residual
+            # is flagged for the operator instead of hard-stopping the run
+            # (slice 072 bailed on exactly that).
+            choice = self._consult(
+                "Final verification reported findings (test_findings.md). "
+                "Judge whether they block the slice: a regression this slice "
+                "introduced, or an acceptance criterion not actually met, "
+                "blocks; a pre-existing, dormant, or out-of-scope residual "
+                "does not.",
+                {
+                    "fix_tasks": "the findings block: stop the slice so the "
+                                 "orchestrator turns them into fix task(s) and "
+                                 "resumes",
+                    "proceed_flagged": "the findings are non-blocking: record "
+                                       "them as flagged findings for the "
+                                       "operator (Trello cards at close-out) "
+                                       "and complete the slice",
+                    "bail": "something beyond the findings is wrong; stop the "
+                            "slice for the orchestrator",
+                },
+                [findings, self.slice_dir / "slice.md"], None,
+            )
+            if choice["outcome"] == "proceed_flagged":
+                self.state["flagged_findings"].append({
+                    "task": None,
+                    "review": str(findings),
+                    "consult_summary": choice.get("summary", ""),
+                })
+                self._save_state()
+                return
             raise Bailout("test_findings",
                           details=verdict.get("summary", ""))
         raise Bailout("blocked", details=verdict.get("summary", ""))

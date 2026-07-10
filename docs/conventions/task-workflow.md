@@ -152,11 +152,14 @@ Commit discipline makes resets safe: the writer's work is always committed befor
 
 After all tasks merge, the runner spawns the **test-agent** (Sonnet) with a handover assembled from
 `acceptance_criteria.json`/`verification.json`: run the full suites, report findings. `clean` →
-runner exits 0 with a summary. `findings` → `test_findings.md` + bail-out `reason=test_findings`;
-the `/run-slice` session turns findings into new task folders (`/write-task`) and relaunches the
-runner, which executes them as ordinary tasks. **Cap: 3 verification rounds** (tracked in
-`state.json`); a 4th bails to the operator. Live-deploy verification stays in `/run-slice`'s
-close-out — it is post-push and operator-gated.
+runner exits 0 with a summary. `findings` → `test_findings.md`, then a **consult judges whether the
+findings block** (the test-agent is a finder, not a judge): `fix_tasks` → bail-out
+`reason=test_findings`, and the `/run-slice` session turns the findings into new task folders
+(`/write-task`) and relaunches the runner, which executes them as ordinary tasks;
+`proceed_flagged` → the findings are non-blocking (pre-existing, dormant, out-of-scope) — recorded
+in `flagged_findings` for the operator (Trello cards at close-out) and the slice completes. **Cap:
+3 verification rounds** (tracked in `state.json`); a 4th bails to the operator. Live-deploy
+verification stays in `/run-slice`'s close-out — it is post-push and operator-gated.
 
 ## Consults
 
@@ -174,14 +177,22 @@ Standard vocabularies:
 - **Review limit (round 2 not signoff):** `merge_flagged` (merge; findings surface at slice end for
   Trello cards + operator review) · `bail`.
 - **Agent flagged `blocked`/protocol failure:** `retry` (once) · `bail`.
-- **Checkpoint:** `proceed` · `amend` · `bail`.
+- **Checkpoint:** `proceed` · `amend` · `bail`. The prompt carries the merge's file stat and
+  prescribes **two-tier judgment**: tier 1 from the history summaries, review verdict, and stat;
+  tier 2 (reading diffs/code) only where tier 1 leaves genuine uncertainty — above all a merged
+  file a remaining task's `plan.md` grounds itself in.
+- **Final-verification findings:** `fix_tasks` (blocking — bail so the orchestrator authors fix
+  tasks) · `proceed_flagged` (non-blocking — flag for the operator, complete the slice) · `bail`.
 
 ## state.json / bailout.json / exit codes
 
 `state.json` is written atomically by the runner only. It records per task: status
 (`pending|in_progress|merged|failed`), branch, rounds used, session ids, and an append-style
-`history` list (one entry per agent run: ts, role, round, outcome, verdict path). Slice-level:
-`phase` (`tasks|final_verification|done|bailed`) and `verification_rounds`.
+`history` list (one entry per agent run: ts, role, round, outcome, session id, **transcript path**,
+duration). The transcript path points at the session's conversation JSONL under
+`~/.claude/projects/` (its sub-agents sit next to it under `<session-id>/subagents/`), so any
+later session can research exactly what an agent saw and did. Slice-level: `phase`
+(`tasks|final_verification|done|bailed`) and `verification_rounds`.
 
 `bailout.json`: `{"reason": "<enum>", "task": "<id|null>", "details": "...", "consult": "<path|null>"}`.
 Reasons: `missing-task`, `blocked`, `tester_limit`, `review_limit`, `test_findings`,
@@ -207,7 +218,9 @@ cleanup, timeout handling), with:
 
 - All runner and session output written to `<slice>/log.txt` (stdout only under `-v/--verbose`) —
   progress never lands in a calling session's context; outcomes are read from the exit code,
-  `state.json`, and `bailout.json`.
+  `state.json`, and `bailout.json`. The log names every spawned session id + transcript path and
+  is **committed with the slice artifacts at close-out** — with `state.json` it is the complete
+  who-did-what record of the run.
 
 - `--agent <role>` for dev agents; consults run bare.
 - `cwd` = the task's project directory (dev agents) or the repo root (consults, test-agent) — so a
