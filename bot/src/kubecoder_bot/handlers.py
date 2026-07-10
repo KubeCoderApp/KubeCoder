@@ -11,9 +11,11 @@ Topology (registered by :func:`register_handlers`):
 - **Auth gate** (group ``-1``) — a :class:`~telegram.ext.TypeHandler` that drops any update
   not from an allow-listed private chat by raising :class:`ApplicationHandlerStop`, so an
   unauthorised update produces no outbound calls (R5/AC6).
-- **/create** — a :class:`~telegram.ext.ConversationHandler` modelling the multi-step
-  create flow (R3): recents → type-to-search → tap-to-create; ``/start`` or ``/help``
-  exits back to the intro.
+- **rename + create** — one :class:`~telegram.ext.ConversationHandler` carrying both the
+  ``AWAITING_REPO`` create flow (R3: recents → type-to-search → tap-to-create) and the
+  ``AWAITING_NAME`` rename free-text capture; ``/start`` or ``/help`` exits either back to the
+  intro. A mid-rename ``Create`` tap is a reentry of the same conversation's Create entry_point
+  (no cross-conversation handoff).
 - **Commands** — ``/start`` ``/help`` (intro), ``/ls``, ``/capacity``.
 - **Env actions** — one :class:`~telegram.ext.CallbackQueryHandler` for the per-env detail
   buttons and the remaining menu taps.
@@ -51,10 +53,11 @@ from .state import BotState
 
 logger = logging.getLogger(__name__)
 
-# The /create conversation state: awaiting a repo (typed name or a tap).
+# The create state of the merged rename/create conversation: awaiting a repo (typed name or a tap).
 AWAITING_REPO = 1
-# The rename conversation state: awaiting the new display name (typed free text). Distinct from
-# AWAITING_REPO so the two conversations keep independent per-(chat, user) state (BT-05).
+# The rename state of the merged conversation: awaiting the new display name (typed free text).
+# Distinct from AWAITING_REPO so the two states keep independent per-(chat, user) meaning within the
+# one handler (BT-05).
 AWAITING_NAME = 2
 
 # The persistent reply-keyboard action-bar labels (BT-01/BT-02). They are matched verbatim by
@@ -125,12 +128,6 @@ def _stash_get(chat_data: dict, key: str, token: str) -> tuple | None:
     to another env."""
     stash = chat_data.get(key)
     return stash.get(token) if isinstance(stash, dict) else None
-
-
-# The /create ConversationHandler, kept module-level so the rename-abandon handler can seed its
-# per-(chat, user) state when handing off a mid-rename Create tap (BT-05). Assigned in
-# register_handlers; ``None`` until then (no handler runs before registration).
-_create_conversation: ConversationHandler | None = None
 
 
 def _controller(context: ContextTypes.DEFAULT_TYPE) -> ControllerClient:
@@ -213,13 +210,20 @@ async def create_entry(
     so ``create_entry`` must NOT answer it again (R4): Telegram invalidates a query once answered,
     and a second answer would raise and abort the recovery before the recents re-fetch. A genuine
     entry (the ``/create`` command, the ``m:create`` tap, the Create action-bar label) leaves it
-    ``False`` and acks here."""
+    ``False`` and acks here.
+
+    Entering /create abandons any in-progress rename: a mid-rename Create tap reenters this same
+    merged conversation (allow_reentry checks the Create entry_point before AWAITING_NAME's own
+    handlers), so this is where the rename stash is dropped — the merged-conversation replacement
+    for the old cross-conversation state poke (R6). A no-op when no rename is active."""
     chat_id = update.effective_chat.id
     message_id = None
     if update.callback_query is not None:
         if not already_answered:
             await _ack(update.callback_query)
         message_id = update.callback_query.message.message_id
+    context.chat_data.pop(_RENAME_ENV, None)
+    context.chat_data.pop(_RENAME_MSG, None)
     try:
         recents = await _controller(context).recent_repos()
     except ControllerError as exc:
@@ -347,9 +351,12 @@ async def _do_create(
     return ConversationHandler.END
 
 
-async def create_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """``/start`` / ``/help`` / the ``Back`` tap exit /create at any point and re-show the
-    intro (R1/R3.4)."""
+async def workflow_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """``/start`` / ``/help`` from either state, and the repo picker's ``« Back`` (``m:help``), exit
+    the merged rename/create conversation and re-show the intro (R1/R3.4). Drops BOTH workflow
+    stashes — the create candidate list and any in-progress rename — so no stale state survives the
+    exit; a callback (the ``m:help`` « Back) edits the intro in place, a typed command sends it
+    fresh."""
     chat_id = update.effective_chat.id
     message_id = None
     if update.callback_query is not None:
@@ -357,6 +364,8 @@ async def create_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         message_id = update.callback_query.message.message_id
     context.chat_data.pop(_CANDIDATES, None)
     context.chat_data.pop(_QUERY, None)
+    context.chat_data.pop(_RENAME_ENV, None)
+    context.chat_data.pop(_RENAME_MSG, None)
     await send_or_edit(context.bot, chat_id, render.intro(), message_id)
     return ConversationHandler.END
 
@@ -398,17 +407,19 @@ async def action_hub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """An ``Envs`` / ``Capacity`` action-bar tap **mid-``/create``** (BT-02): abandon the
-    half-finished create (drop its candidate state) and run the hub action, then end the
-    conversation — no "are you sure". ``Create`` mid-create re-enters instead via the
-    entry_point + ``allow_reentry``."""
+    """An ``Envs`` / ``Capacity`` action-bar tap mid-workflow (BT-02): abandon the half-finished
+    create OR rename (drop both workflow stashes) and run the hub action, then end the merged
+    conversation — no "are you sure". Only the hub labels reach here; a ``Create`` tap mid-workflow
+    re-enters ``create_entry`` instead via the entry_point + ``allow_reentry``."""
     context.chat_data.pop(_CANDIDATES, None)
     context.chat_data.pop(_QUERY, None)
+    context.chat_data.pop(_RENAME_ENV, None)
+    context.chat_data.pop(_RENAME_MSG, None)
     await action_hub(update, context)
     return ConversationHandler.END
 
 
-# --- /rename conversation (BT-01/02/03/05) ----------------------------------------------
+# --- rename capture (BT-01/02/03/05) ----------------------------------------------------
 
 
 async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -459,49 +470,24 @@ async def rename_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
 
 
 async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """The rename prompt's « Back (the ``e:`` tap caught inside the conversation) and the
-    ``/start`` / ``/help`` fallbacks: drop the rename stash and re-show the env detail (or the
-    intro for the command fallbacks), then END so a later typed text is never captured as a name.
-    The « Back routes through the normal env-detail handler (``cb(CB_ENV, env_id)``), so it
-    re-renders the detail like any other navigation back."""
+    """The rename prompt's « Back (the ``e:`` tap caught inside the conversation): drop the rename
+    stash and re-show the env detail, then END so a later typed text is never captured as a name.
+    The « Back carries ``cb(CB_ENV, env_id)``, so it re-renders the detail like any other navigation
+    back. (The ``/start`` / ``/help`` exit routes to :func:`workflow_cancel`, the merged
+    conversation's shared cancel; a mid-rename ``Create`` / ``Envs`` / ``Capacity`` tap routes to
+    the Create entry_point / :func:`action_hub_abandon` — so this handler only ever sees the
+    callback « Back.)"""
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     query = update.callback_query
-    if query is not None:
-        await _ack(query)
-        chat_id = query.message.chat.id
-        message_id = query.message.message_id
-        _, _, env_id = (query.data or "").partition(":")
-        try:
-            await _show_env(context, chat_id, message_id, env_id)
-        except ControllerError as exc:
-            await _refuse(context, chat_id, exc)
-        return ConversationHandler.END
-    await send_or_edit(context.bot, update.effective_chat.id, render.intro())
-    return ConversationHandler.END
-
-
-async def rename_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """An action-bar label (Create / Envs / Capacity) tapped mid-rename (BT-05). Drop the rename
-    stash and END the rename conversation so it can never orphan in AWAITING_NAME while another
-    flow goes live. For Create, hand off to /create: because the rename conversation is registered
-    BEFORE /create, it CLAIMS this update, so /create's own entry_point will NOT also fire (one
-    handler per group) — this handler must therefore enter /create itself AND seed /create's
-    AWAITING_REPO state so the follow-up search text routes to search_repos. For Envs / Capacity
-    it runs the hub action."""
-    context.chat_data.pop(_RENAME_ENV, None)
-    context.chat_data.pop(_RENAME_MSG, None)
-    label = (update.message.text or "").strip()
-    if label == ACTION_CREATE:
-        state = await create_entry(update, context)
-        # Seed /create's ConversationHandler state directly: with rename registered first, the
-        # rename fallback claims this Create tap, so /create's ^Create$ entry_point never runs and
-        # its state map stays empty. These are PTB-internal helpers — there is no public API to set
-        # a sibling conversation's per-(chat, user) state from inside another handler, and this is
-        # the only viable mechanism in the bot's single-handler-group topology.
-        _create_conversation._update_state(state, _create_conversation._get_key(update))
-    else:
-        await action_hub(update, context)
+    await _ack(query)
+    chat_id = query.message.chat.id
+    message_id = query.message.message_id
+    _, _, env_id = (query.data or "").partition(":")
+    try:
+        await _show_env(context, chat_id, message_id, env_id)
+    except ControllerError as exc:
+        await _refuse(context, chat_id, exc)
     return ConversationHandler.END
 
 
@@ -511,7 +497,8 @@ async def _do_rename(
     """POST the rename, then edit the originating detail message in place with the new title and
     END. A ``name-conflict`` refusal stays in AWAITING_NAME (a fresh refusal message, the prompt
     stays on screen) so the next typed text is a retry; any OTHER refusal renders via the standard
-    ``_refuse`` and ENDs (not a retry loop)."""
+    ``_refuse`` and ENDs (not a retry loop). On success the persistent action bar is re-surfaced
+    (R11) — see below."""
     chat_id = update.effective_chat.id
     try:
         env = await _controller(context).rename_environment(env_id, name)
@@ -534,6 +521,14 @@ async def _do_rename(
         render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
         message_id,
     )
+    # R11: the detail re-render above is an in-place EDIT, which cannot carry a reply keyboard
+    # (invalid on editMessageText), so the persistent action bar would be dead until the next fresh
+    # send. Re-surface it via a SEPARATE, untracked fresh message carrying only the reply keyboard —
+    # this leaves the tracked detail message id pointing at the edited card (no orphan), so the next
+    # lifecycle event still edits it in place. Mirrors the standalone fresh sends
+    # (tunnel_login_message, sync_outcomes_report): a send_or_edit with no message_id, no
+    # track_message.
+    await send_or_edit(context.bot, chat_id, render.action_bar())
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     return ConversationHandler.END
@@ -1093,26 +1088,48 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 def register_handlers(application) -> None:
     """Wire the handler topology onto ``application`` (see the module docstring)."""
-    global _create_conversation
     application.add_handler(TypeHandler(Update, auth_gate), group=-1)
 
     with warnings.catch_warnings():
-        # Mixed callback/message handlers in the conversations → per_message=False is correct
+        # Mixed callback/message handlers in the conversation → per_message=False is correct
         # here (PTB warns only that callbacks aren't tracked per message, which we don't need).
         warnings.simplefilter("ignore")
-        # The rename capture conversation. Registered BEFORE /create (BT-05): when a rename is
-        # active, its AWAITING_NAME fallback must claim a mid-rename Create tap so it can END the
-        # rename cleanly and hand off to /create (rename_abandon); registering it first makes that
-        # claim win over /create's own ^Create$ entry_point (one handler per group). When no rename
-        # is active, this conversation matches nothing for an action-bar tap, so the tap falls
-        # through to /create / the idle hub handler exactly as before.
-        rename_conversation = ConversationHandler(
-            entry_points=[CallbackQueryHandler(rename_entry, pattern="^ren:")],
+        # ONE ConversationHandler folds both the create flow (AWAITING_REPO) and the rename capture
+        # (AWAITING_NAME) into a single per-(chat, user) conversation (R6). Because both states live
+        # in one handler, a mid-rename Create tap is just a reentry of THIS conversation's Create
+        # entry_point: with allow_reentry, PTB checks the entry_points before the current state's
+        # handlers, so ^Create$ claims the tap, ENDs the rename, and enters AWAITING_REPO — no
+        # cross-conversation state poke and no registration-order constraint (create_entry drops
+        # the rename stash). Envs/Capacity mid-workflow hit the shared abandon fallback;
+        # /start,/help hit the shared cancel fallback.
+        conversation = ConversationHandler(
+            entry_points=[
+                CommandHandler("create", create_entry),
+                CallbackQueryHandler(create_entry, pattern="^m:create$"),
+                # The action-bar Create tap enters /create from idle and, under allow_reentry,
+                # re-enters it mid-create AND ends-and-enters it mid-rename (BT-02/BT-05).
+                MessageHandler(filters.Regex(f"^{ACTION_CREATE}$"), create_entry),
+                # The Rename tap opens the free-text capture (→ AWAITING_NAME).
+                CallbackQueryHandler(rename_entry, pattern="^ren:"),
+            ],
             states={
+                AWAITING_REPO: [
+                    # The action-bar labels arrive as ordinary text; exclude them from the fuzzy
+                    # search so a tap is never swallowed as a query (Create re-enters via the
+                    # entry_point, Envs/Capacity hit the abandon fallback).
+                    MessageHandler(
+                        filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
+                        search_repos,
+                    ),
+                    CallbackQueryHandler(confirm_create, pattern="^rok:"),
+                    CallbackQueryHandler(confirm_back, pattern="^rbk$"),
+                    CallbackQueryHandler(pick_repo, pattern="^r:"),
+                ],
                 AWAITING_NAME: [
                     # The typed new name. Exclude the action-bar labels (identical guard to
-                    # /create's AWAITING_REPO) so a Create/Envs/Capacity tap is never captured as a
-                    # name — it falls through to the abandon fallback below.
+                    # AWAITING_REPO) so a Create/Envs/Capacity tap is never captured as a name — a
+                    # Create tap falls through to the entry_point (reentry), Envs/Capacity to the
+                    # abandon fallback.
                     MessageHandler(
                         filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
                         rename_capture,
@@ -1124,51 +1141,18 @@ def register_handlers(application) -> None:
                 ],
             },
             fallbacks=[
-                CommandHandler(["start", "help"], rename_cancel),
-                # ALL three action-bar labels (Create AND Envs/Capacity) abandon rename — on
-                # _ACTION_LABELS_RE, not _HUB_LABELS_RE — so a Create tap mid-rename ENDs rename and
-                # never orphans (BT-05).
-                MessageHandler(filters.Regex(_ACTION_LABELS_RE), rename_abandon),
-            ],
-            allow_reentry=True,
-            per_message=False,
-            name="rename",
-        )
-        create_conversation = ConversationHandler(
-            entry_points=[
-                CommandHandler("create", create_entry),
-                CallbackQueryHandler(create_entry, pattern="^m:create$"),
-                # The action-bar Create tap is an entry_point so it enters /create from idle and,
-                # under allow_reentry, re-enters it mid-create (BT-02).
-                MessageHandler(filters.Regex(f"^{ACTION_CREATE}$"), create_entry),
-            ],
-            states={
-                AWAITING_REPO: [
-                    # The action-bar labels arrive as ordinary text; exclude them from the fuzzy
-                    # search so a tap is never swallowed as a query (Envs/Capacity hit the
-                    # fallback, Create re-enters via the entry_point).
-                    MessageHandler(
-                        filters.TEXT & ~filters.COMMAND & ~filters.Regex(_ACTION_LABELS_RE),
-                        search_repos,
-                    ),
-                    CallbackQueryHandler(confirm_create, pattern="^rok:"),
-                    CallbackQueryHandler(confirm_back, pattern="^rbk$"),
-                    CallbackQueryHandler(pick_repo, pattern="^r:"),
-                ],
-            },
-            fallbacks=[
-                CommandHandler(["start", "help"], create_cancel),
-                CallbackQueryHandler(create_cancel, pattern="^m:help$"),
-                # Envs/Capacity mid-create abandon the create and run the hub action (BT-02).
+                # /start,/help exit either state to the intro, dropping both workflow stashes.
+                CommandHandler(["start", "help"], workflow_cancel),
+                CallbackQueryHandler(workflow_cancel, pattern="^m:help$"),
+                # Envs/Capacity mid-workflow abandon the create/rename and run the hub action. Only
+                # the hub labels here — a Create tap is an entry_point (reentry), never a fallback.
                 MessageHandler(filters.Regex(_HUB_LABELS_RE), action_hub_abandon),
             ],
             allow_reentry=True,
             per_message=False,
-            name="create",
+            name="rename_create",
         )
-    _create_conversation = create_conversation
-    application.add_handler(rename_conversation)
-    application.add_handler(create_conversation)
+    application.add_handler(conversation)
     application.add_handler(CommandHandler(["start", "help"], show_intro))
     application.add_handler(CommandHandler("ls", cmd_ls))
     application.add_handler(CommandHandler("capacity", cmd_capacity))

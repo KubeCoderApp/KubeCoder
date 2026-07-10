@@ -241,6 +241,16 @@ def intro() -> RenderedMessage:
     return RenderedMessage(text, reply_keyboard=action_keyboard())
 
 
+def action_bar() -> RenderedMessage:
+    """A minimal fresh message whose sole payload is the persistent reply-keyboard action bar
+    (R11 / #112). A tracked-message edit — e.g. a rename's in-place detail re-render — cannot carry
+    a reply keyboard (it is invalid on ``editMessageText``), so after such an edit the action bar
+    would be dead until the next fresh send. This one-line message re-surfaces it on the fresh-send
+    path (via :func:`action_keyboard`, mirroring :func:`intro`) without touching the edited card or
+    its tracking. The text is a minimal nudge; the keyboard is the point."""
+    return RenderedMessage("Use the action bar below.", reply_keyboard=action_keyboard())
+
+
 # --- repo pickers (the /create workflow) ------------------------------------------------
 
 

@@ -187,6 +187,19 @@ def render_action_keyboard_shape(msg: render.RenderedMessage):
     return kb
 
 
+def test_action_bar_message_carries_only_the_reply_keyboard() -> None:  # R11 / #112
+    # The R11 re-surface message: minimal text, NO inline buttons (so the fresh-send path attaches
+    # the reply keyboard, mutually exclusive with inline buttons), and its reply keyboard IS the
+    # action bar.
+    msg = render.action_bar()
+    assert msg.text  # non-empty (Telegram rejects an empty message body)
+    assert msg.buttons == []  # no inline keyboard — leaves the fresh send free to carry the bar
+    kb = msg.reply_keyboard
+    assert kb is not None
+    assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Capacity"]]
+    assert kb.is_persistent is True
+
+
 def test_action_keyboard_shape_persistence_no_emoji_no_help() -> None:  # TS-01-01 / BT-01
     kb = render.action_keyboard()
     from telegram import ReplyKeyboardMarkup

@@ -19,11 +19,15 @@ persistent action bar (below) is always one tap away. A user can always get un-s
 
 The one place the bot accepts **typed free text** as input — besides the `/create` fuzzy search — is
 the **rename capture**: the Rename control on an env's detail opens a prompt (`rename_prompt`), and the
-next text message the operator sends becomes the new display name (slice 052). It is a second
-`ConversationHandler` (one `AWAITING_NAME` state) that coexists with `/create` and the reply-keyboard
-routing: a `Create` / `Envs` / `Capacity` tap mid-rename is never captured as a name (it abandons the
-rename and runs that action), and a typed name is never mis-routed into `/create`. The Rename prompt's
-**Clear** control renames to an empty name, resetting the env back to its `env_id`.
+next text message the operator sends becomes the new display name (slice 052). It is the `AWAITING_NAME`
+state of the **single** create+rename `ConversationHandler` (slice 072 folded the former two
+conversations into one — see [conventions.md](../conventions.md)) and coexists with `/create` and the
+reply-keyboard routing: a `Create` / `Envs` / `Capacity` tap mid-rename is never captured as a name (a
+`Create` tap ends the rename and enters create as a plain reentry of the same conversation; `Envs` /
+`Capacity` abandon it and run that hub action), and a typed name is never mis-routed into `/create`. The
+Rename prompt's **Clear** control renames to an empty name, resetting the env back to its `env_id`. When
+a rename completes, the detail card is edited in place and the persistent action bar is re-surfaced via
+a separate fresh message so it is never dead until the next message (slice 072, #112).
 
 ## The entry surface
 

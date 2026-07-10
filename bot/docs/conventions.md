@@ -33,18 +33,27 @@ handlers (PTB tries handlers in registration order, and groups run lowest-first)
   It allows only a **private** chat whose id is in `settings.allowed_chat_ids` and raises
   `ApplicationHandlerStop` for everyone else, so an unauthorised update produces **no**
   outbound calls (R5/AC6). DM-only — no group chats.
-- **`/create`** is a `ConversationHandler` with one state `AWAITING_REPO`: entry via the
-  `/create` command, the `m:create` tap, **or the `Create` action-bar label** (a
-  `MessageHandler(Regex("^Create$"))` entry_point so a Create tap enters — and, under
-  `allow_reentry=True`, re-enters mid-create); a `MessageHandler` for typed fuzzy search whose
-  filter **excludes the three action-bar labels** (`TEXT & ~COMMAND & ~Regex("^(Create|Envs|
-  Capacity)$")`) so a tap is never swallowed as a query; a `CallbackQueryHandler(pattern="^rok:")`
-  (confirm-create) and `CallbackQueryHandler(pattern="^rbk$")` (back to matches) before
-  `CallbackQueryHandler(pattern="^r:")` for repo taps; and fallbacks (`/start`, `/help`,
-  `m:help` → intro, plus a `MessageHandler(Regex("^(Envs|Capacity)$"))` that **abandons** the
-  create and runs the hub action). `allow_reentry=True`, `per_message=False` (the PTB
+- **The create + rename `ConversationHandler`** is **one** handler carrying **both** states
+  `AWAITING_REPO` (create) and `AWAITING_NAME` (rename), folded together so a mid-rename `Create`
+  tap is a plain reentry of the same conversation rather than a cross-conversation handoff (R6 —
+  no PTB-private state poke, no module global, no registration-order constraint). Entry points:
+  the `/create` command, the `m:create` tap, the `Create` action-bar label
+  (`MessageHandler(Regex("^Create$"))`), and the `ren:` Rename tap
+  (`CallbackQueryHandler(pattern="^ren:")` → `AWAITING_NAME`). Under `allow_reentry=True` PTB checks
+  the entry points **before** the current state's handlers, so a `Create` tap **mid-rename** ENDs
+  the rename and enters create (`create_entry` drops the rename stash) with **no** cross-conversation
+  poke; a `Create` tap mid-create re-enters. `AWAITING_REPO` holds the typed fuzzy search
+  (`MessageHandler` whose filter **excludes the three action-bar labels** — `TEXT & ~COMMAND &
+  ~Regex("^(Create|Envs|Capacity)$")` — so a tap is never swallowed as a query), the
+  `^rok:`/`^rbk$`/`^r:` callback handlers; `AWAITING_NAME` holds the typed-name capture (same
+  label exclusion), the `^renclr:` Clear, and the `^e:` « Back. Shared fallbacks: `/start`,
+  `/help`, `m:help` → intro (`workflow_cancel`, dropping **both** workflow stashes), plus a
+  `MessageHandler(Regex("^(Envs|Capacity)$"))` that **abandons** the active create/rename and runs
+  the hub action (`action_hub_abandon`). `allow_reentry=True`, `per_message=False` (the PTB
   mixed-handler warning is deliberately suppressed in a `warnings.catch_warnings()` block — keep
-  that comment).
+  that comment). A completed rename edits the detail card in place and then re-surfaces the
+  persistent action bar via a separate, **untracked** fresh message (an edit cannot carry a reply
+  keyboard), leaving the tracked detail card intact (R11).
 - **Commands:** `/start` + `/help` → intro, `/ls`, `/capacity`.
 - **Action-bar hub taps** (`MessageHandler(Regex("^(Envs|Capacity)$"))`) registered **before**
   the idle-text catch-all so an idle Envs/Capacity tap routes to its hub action (= `/ls` /

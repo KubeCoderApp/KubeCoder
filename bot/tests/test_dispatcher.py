@@ -1920,9 +1920,10 @@ def test_rename_capture_then_set(controller) -> None:  # TS-05-01
 
         await d.message("My Env")  # the typed new name
         assert ("rename_environment", "e-1", "My Env") in controller.calls
-        # the detail re-renders in place with the new title
+        # the detail re-renders in place with the new title (R11 appends the action-bar message
+        # AFTER it, so assert on the detail edit itself, not the last overall send)
         assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        assert "<b>My Env</b>" in d.rec.last_text()
+        assert "<b>My Env</b>" in d.rec.of("editMessageText")[-1]["text"]
 
     drive(controller, body)
 
@@ -1936,7 +1937,7 @@ def test_rename_clear_resets_to_env_id(controller) -> None:  # TS-05-02
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
         assert ("rename_environment", "e-1", "") in controller.calls  # cleared (empty name)
-        text = d.rec.last_text()
+        text = d.rec.of("editMessageText")[-1]["text"]  # the in-place detail edit (R11 tail after)
         lines = text.splitlines()
         assert "<b>e-1</b>" in lines  # title falls back to env_id
         assert "e-1" not in lines  # no duplicate bare secondary identifier line
@@ -1989,7 +1990,8 @@ def test_rename_name_conflict_stays_awaiting_then_retry_succeeds(controller) -> 
         controller.raise_on.pop("rename_environment")
         await d.message("Fresh Name")
         assert ("rename_environment", "e-1", "Fresh Name") in controller.calls
-        assert "<b>Fresh Name</b>" in d.rec.last_text()  # the retry re-renders the detail
+        # the retry re-renders the detail in place (R11's action-bar message follows it)
+        assert "<b>Fresh Name</b>" in d.rec.of("editMessageText")[-1]["text"]
 
     drive(controller, body)
 
@@ -2085,6 +2087,69 @@ def test_rename_create_handoff_routes_followup_text_to_create(controller) -> Non
         # the rename stash was cleared — no orphaned rename state mis-captures the text.
         chat_data = d.app.chat_data[CHAT_ID]
         assert "rename_env" not in chat_data
+
+    drive(controller, body)
+
+
+# --- slice 072 R11: a completed rename keeps the action bar alive (#112) ------------------
+
+
+def test_rename_set_re_surfaces_action_bar_and_keeps_tracked_card(controller) -> None:  # R11
+    # After a typed-name rename completes, the persistent reply-keyboard action bar is re-surfaced
+    # on a SEPARATE fresh send (not dead until the next message), and the tracked detail card is
+    # NOT orphaned — a later lifecycle event still edits the same message in place, not a broadcast.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # prompt edited onto the detail
+        await d.message("My Env")  # the typed new name → rename completes
+        assert ("rename_environment", "e-1", "My Env") in controller.calls
+        # the detail re-render is an in-place edit on the tracked card (message_id 80)...
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        # ...and the action bar rides a trailing FRESH send so it is not dead until the next message
+        kb = d.rec.last_reply_keyboard()
+        assert kb is not None
+        assert kb["keyboard"] == [_ACTION_BAR_ROW]
+        assert kb["is_persistent"] is True
+        # the trailing action-bar message did NOT re-track/re-mint the card — the tracked id is 80
+        assert (CHAT_ID, 80) in d.state.messages_for("e-1")
+        # so a subsequent lifecycle event edits the SAME detail card, never posts a fresh broadcast
+        sends_before = len(d.rec.of("sendMessage"))
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
+        assert len(d.rec.of("sendMessage")) == sends_before  # no fresh broadcast — edited in place
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+
+    drive(controller, body)
+
+
+def test_rename_clear_re_surfaces_action_bar(controller) -> None:  # R11 / CT-11
+    # The Clear path (rename to an empty name) is also a completion, so it too re-surfaces the bar.
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)  # Clear → empty-name rename
+        assert ("rename_environment", "e-1", "") in controller.calls
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # detail edited in place
+        kb = d.rec.last_reply_keyboard()
+        assert kb is not None
+        assert kb["keyboard"] == [_ACTION_BAR_ROW]
+        assert (CHAT_ID, 80) in d.state.messages_for("e-1")  # card still tracked, not orphaned
+
+    drive(controller, body)
+
+
+def test_rename_name_conflict_retry_does_not_re_surface_action_bar(controller) -> None:  # R11 edge
+    # A name-conflict refusal is NOT a completion — it stays AWAITING_NAME with the prompt onscreen,
+    # so it must NOT post the action-bar message (the bar re-surface is a completion-only tail).
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["rename_environment"] = name_conflict_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.message("Taken")  # name-conflict → stays awaiting, prompt stays
+        # the last send is the inline refusal, not an action-bar re-surface
+        assert d.rec.last_reply_keyboard() is None
 
     drive(controller, body)
 
