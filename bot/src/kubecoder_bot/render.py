@@ -259,21 +259,33 @@ def env_list(envs: list[Environment]) -> RenderedMessage:
 def _port_links(env: Environment) -> list[str]:
     """The exposed-port links to dump on ready (R4): app ports + service exposed ports.
     A URL with a scheme renders as a link; a bare ``host:port`` (the non-URL L4 types
-    ``tcp``/``udp``/``tcp/udp``) prints as text."""
-    lines: list[str] = []
+    ``tcp``/``udp``/``tcp/udp``) prints as text.
+
+    Bounded (R5): each line's label + url are clamped with :func:`_clamp_escaped` and the listed
+    links are capped at :data:`_PORT_LINKS_CAP` with a single '… and N more' tail — the same idiom
+    as ``_SYNC_REPO_CAP`` — so a manifest-rich env stays under Telegram's ~4096 (see the budget
+    block above)."""
 
     def render(label: str, url: str | None, port: int) -> str:
+        label = _clamp_escaped(label, _PORT_LABEL_BUDGET, keep_end=False)
         if url and url.startswith(("http://", "https://")):
-            return f"• <a href=\"{esc(url)}\">{esc(label)}</a>"
+            href = _clamp_escaped(url, _PORT_URL_BUDGET, keep_end=False)
+            return f'• <a href="{href}">{label}</a>'
         if url:
-            return f"• {esc(label)}: <code>{esc(url)}</code>"
-        return f"• {esc(label)}: <code>:{port}</code>"
+            body = _clamp_escaped(url, _PORT_URL_BUDGET, keep_end=False)
+            return f"• {label}: <code>{body}</code>"
+        return f"• {label}: <code>:{port}</code>"
 
-    for p in env.ports:
-        lines.append(render(f"{p.name} :{p.port}", p.url, p.port))
+    entries: list[tuple[str, str | None, int]] = [
+        (f"{p.name} :{p.port}", p.url, p.port) for p in env.ports
+    ]
     for svc in env.services:
-        for ep in svc.exposed_ports:
-            lines.append(render(f"{svc.name} :{ep.port}", ep.url, ep.port))
+        entries.extend((f"{svc.name} :{ep.port}", ep.url, ep.port) for ep in svc.exposed_ports)
+    shown = entries[:_PORT_LINKS_CAP]
+    lines = [render(label, url, port) for label, url, port in shown]
+    remaining = len(entries) - len(shown)
+    if remaining > 0:
+        lines.append(f"… and {remaining} more")
     return lines
 
 
@@ -319,6 +331,21 @@ _STATUS_REASON_BUDGET = 200  # the status_reason rider on the header line
 _ERROR_BUDGET = 600  # the error detail/title line (in error)
 _RESTART_REASON_BUDGET = 200  # the involuntary-restart reason
 _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta line
+
+# The exposed-port links (R4) are the env-detail body's other unbounded contributor: the manifest
+# can expose arbitrarily many app + service ports, and each link's label/url are free strings off
+# the contract, so an uncapped section could push env_detail past Telegram's ~4096 (R5 / R-024).
+# Mirroring the _SYNC_REPO_CAP idiom, the section clamps each line's label + url with the same
+# _clamp_escaped helper and lists at most _PORT_LINKS_CAP ports, summarizing the rest as a single
+# "… and N more" tail. Bounded worst case:
+#   one line ≤ `• <a href="">` + `</a>` markup (17) + url (90) + label (30)      = 137
+#   _PORT_LINKS_CAP (5) lines + the "… and N more" tail                          ≈ 700
+# The port links + the samba line render on a live (running) pod while the error line renders only
+# in `error`, so those two branches never both add their max — this bounded section takes its place
+# in the same budget as the per-field caps above and the whole message stays under ~4096.
+_PORT_LABEL_BUDGET = 30  # each link's "{name} :{port}" label
+_PORT_URL_BUDGET = 90  # each link's url (href / <code> body)
+_PORT_LINKS_CAP = 5  # max port links listed before the "… and N more" tail
 
 # A per-path cap + a visible repo cap for the shared sync per-repo report (BT-04). Sync is
 # clone-only, so every listed repo is a `cloned` checkout; the contract bounds neither a repo's
@@ -974,24 +1001,70 @@ def sync_outcomes_report(env_id: str, label: str, result: SyncResult) -> Rendere
 
 # --- capacity ---------------------------------------------------------------------------
 
+# k8s memory quantities reach the bot in mixed units (Ki / Mi / Gi / a bare byte count) straight
+# off the controller — every capacity figure is typed `str` on the contract — so the capacity view
+# normalises them to one uniform Gi display (R10 / #102). Binary suffixes are powers of 1024,
+# decimal suffixes powers of 1000; a bare number is bytes. Multi-char binary suffixes precede the
+# single-char decimal ones so the endswith scan matches `Mi` before `M`, `Ki` before `k`, etc.
+_MEMORY_UNIT_FACTORS = {
+    "Ki": 1024,
+    "Mi": 1024**2,
+    "Gi": 1024**3,
+    "Ti": 1024**4,
+    "Pi": 1024**5,
+    "Ei": 1024**6,
+    "k": 1000,
+    "M": 1000**2,
+    "G": 1000**3,
+    "T": 1000**4,
+    "P": 1000**5,
+    "E": 1000**6,
+    "m": 1e-3,
+    "u": 1e-6,
+    "n": 1e-9,
+}
+_GIB = 1024**3
+
+
+def _to_gi(quantity: str) -> str:
+    """Normalise a k8s memory quantity string to a uniform ``Gi`` display rounded to one decimal
+    (R10). Handles the binary (``Ki``/``Mi``/``Gi``/…) and decimal (``k``/``M``/``G``/…) suffixes
+    and a bare byte count. Robust like :func:`_humanize_delta` / :func:`display_label_or`: an
+    unparseable or unexpected quantity is returned verbatim rather than raising, so a surprise
+    value from the controller never crashes the capacity view."""
+    text = quantity.strip()
+    factor: float = 1
+    number = text
+    for suffix, unit_factor in _MEMORY_UNIT_FACTORS.items():
+        if text.endswith(suffix):
+            factor = unit_factor
+            number = text[: -len(suffix)]
+            break
+    try:
+        value = float(number)
+    except ValueError:
+        return quantity
+    return f"{value * factor / _GIB:.1f}Gi"
+
 
 def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
     """The node-capacity view. ``labels`` maps env_id → display label (built by the handler from
     ``list_environments``, since a :class:`CapacityEnvironment` carries no ``name``, A1); a
     capacity env absent from the map falls back to its env_id so a missing join never blanks a
-    row (BT-04)."""
+    row (BT-04). Every memory figure is normalised to a uniform Gi display via :func:`_to_gi`
+    (R10) — no mixed Ki/Mi units."""
     parts = [
         f"<b>Capacity</b> · {esc(cap.node)}",
-        f"Allocatable: <b>{esc(cap.allocatable_memory)}</b>",
-        f"Running total: <b>{esc(cap.running_total_memory)}</b>",
-        f"Available: <b>{esc(cap.available_memory)}</b>",
+        f"Allocatable: <b>{esc(_to_gi(cap.allocatable_memory))}</b>",
+        f"Running total: <b>{esc(_to_gi(cap.running_total_memory))}</b>",
+        f"Available: <b>{esc(_to_gi(cap.available_memory))}</b>",
     ]
     if cap.environments:
         parts.append("")
         parts.append("Environments:")
         for e in cap.environments:
             label = labels.get(e.env_id, e.env_id)
-            parts.append(f"• {esc(label)} — {esc(e.status.value)} — {esc(e.memory_limit)}")
+            parts.append(f"• {esc(label)} — {esc(e.status.value)} — {esc(_to_gi(e.memory_limit))}")
     return RenderedMessage("\n".join(parts), [[button("« Back", cb(CB_MENU, "help"))]])
 
 

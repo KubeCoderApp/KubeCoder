@@ -13,12 +13,14 @@ from kubecoder_contracts import (
     Endpoints,
     EnvStatus,
     ErrorInfo,
+    ExposedPort,
     PodInfo,
     PodRestart,
     Port,
     PortType,
     Problem,
     RestartDeltaField,
+    ServiceStatus,
     SessionState,
     SetupStatus,
     SetupStep,
@@ -30,6 +32,7 @@ from kubecoder_contracts import (
 
 from .conftest import (
     deadweight_copy,
+    failed_setup_env,
     make_env,
     make_session,
     make_sync_result,
@@ -260,6 +263,87 @@ def test_l4_port_renders_as_non_link_text(port_type: PortType) -> None:  # BT-01
     msg = render.env_detail(env)
     assert "<code>:7000</code>" in msg.text
     assert "<a href" not in msg.text
+
+
+# --- slice 072 R5: port-links cap + budget ---------------------------------------------
+
+
+def _http_ports(count: int) -> list[Port]:
+    return [
+        Port(name=f"svc{i}", port=5000 + i, type=PortType.http, url=f"http://e-1.home:{5000 + i}")
+        for i in range(count)
+    ]
+
+
+def test_port_links_capped_with_summary_and_under_budget() -> None:  # R5
+    # A manifest-rich env (more exposed ports than the cap) renders the first _PORT_LINKS_CAP ports
+    # plus a single "… and N more" summary line, and the whole env_detail stays under Telegram's
+    # 4096-char limit.
+    extra = 7
+    env = make_env(
+        "e-1", status=EnvStatus.running, ports=_http_ports(render._PORT_LINKS_CAP + extra)
+    )
+    msg = render.env_detail(env)
+    assert "http://e-1.home:5000" in msg.text  # first port still rendered
+    assert msg.text.count("<a href") == render._PORT_LINKS_CAP  # only the cap is listed
+    assert f"… and {extra} more" in msg.text
+    assert len(msg.text) < 4096
+
+
+def test_port_links_under_cap_show_all_without_summary() -> None:  # R5
+    # An env with fewer ports than the cap lists every port and no summary line — no behavior
+    # change for the common case.
+    env = make_env(
+        "e-1", status=EnvStatus.running, ports=_http_ports(render._PORT_LINKS_CAP - 1)
+    )
+    msg = render.env_detail(env)
+    assert msg.text.count("<a href") == render._PORT_LINKS_CAP - 1
+    assert "… and" not in msg.text
+
+
+def test_port_links_count_spans_ports_and_services() -> None:  # R5
+    # The cap applies across app ports AND service exposed ports together (both feed the section),
+    # so a mix that exceeds the cap is still summarized as one "… and N more" tail. 3 app ports + a
+    # cap's worth of service ports = cap + 3 entries → cap shown, 3 summarized.
+    app_ports = 3
+    services = [
+        ServiceStatus(
+            name=f"db{i}",
+            state="ready",
+            exposed_ports=[
+                ExposedPort(port=6000 + i, type=PortType.http, url=f"http://e-1.home:{6000 + i}")
+            ],
+        )
+        for i in range(render._PORT_LINKS_CAP)
+    ]
+    env = make_env("e-1", status=EnvStatus.running, ports=_http_ports(app_ports)).model_copy(
+        update={"services": services}
+    )
+    msg = render.env_detail(env)
+    assert msg.text.count("<a href") == render._PORT_LINKS_CAP
+    assert f"… and {app_ports} more" in msg.text
+
+
+def test_port_links_pathological_lengths_stay_under_budget() -> None:  # R5
+    # Absurdly long port names + urls across many ports and services, together with a failed-setup
+    # section on the SAME running env, still render under 4096: the per-line clamps + the cap bound
+    # the section regardless of how big any single entry is.
+    long_url = "http://" + "h" * 4000
+    ports = [
+        Port(name="p" * 500, port=6000 + i, type=PortType.http, url=long_url) for i in range(40)
+    ]
+    services = [
+        ServiceStatus(
+            name="s" * 500,
+            state="ready",
+            exposed_ports=[ExposedPort(port=7000 + i, type=PortType.http, url=long_url)],
+        )
+        for i in range(40)
+    ]
+    env = failed_setup_env("e-1", status=EnvStatus.running).model_copy(
+        update={"ports": ports, "services": services}
+    )
+    assert len(render.env_detail(env).text) < 4096
 
 
 # --- slice 069: the samba /work share line ---------------------------------------------
@@ -1948,8 +2032,65 @@ def test_capacity_shows_three_memory_numbers() -> None:
         ],
     )
     msg = render.capacity_view(cap, {})
-    assert "60Gi" in msg.text and "56Gi" in msg.text and "4Gi" in msg.text
+    # R10: every figure renders in Gi to one decimal (no bare "60Gi").
+    assert "60.0Gi" in msg.text and "56.0Gi" in msg.text and "4.0Gi" in msg.text
+    assert "8.0Gi" in msg.text  # the per-env memory_limit is normalised too
     assert "e-1" in msg.text
+
+
+@pytest.mark.parametrize(
+    ("quantity", "expected"),
+    [
+        ("60Gi", "60.0Gi"),  # already Gi
+        ("61440Mi", "60.0Gi"),  # Mi → Gi
+        ("62914560Ki", "60.0Gi"),  # Ki → Gi
+        ("64424509440", "60.0Gi"),  # bare bytes → Gi
+        ("512Mi", "0.5Gi"),  # sub-Gi rounds to one decimal
+        ("64G", "59.6Gi"),  # decimal G (1000-based) → binary Gi
+        ("2Ti", "2048.0Gi"),  # Ti → Gi
+        ("not-a-quantity", "not-a-quantity"),  # unparseable → verbatim, no raise
+        ("Gi", "Gi"),  # suffix with no number → verbatim
+    ],
+)
+def test_to_gi_normalises_and_degrades(quantity: str, expected: str) -> None:  # R10
+    assert render._to_gi(quantity) == expected
+
+
+def test_capacity_normalises_mixed_source_units_to_gi() -> None:  # R10
+    # A CapacityView whose figures arrive in MIXED source units (Ki, Mi, Gi, bare bytes) renders
+    # every one in Gi to one decimal — no Ki/Mi leaks into the operator-facing text.
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="62914560Ki",  # 60 Gi expressed in Ki
+        running_total_memory="57344Mi",  # 56 Gi expressed in Mi
+        available_memory="4Gi",
+        environments=[
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="8192Mi"),
+        ],
+    )
+    msg = render.capacity_view(cap, {})
+    assert "60.0Gi" in msg.text
+    assert "56.0Gi" in msg.text
+    assert "4.0Gi" in msg.text
+    assert "8.0Gi" in msg.text  # per-env memory_limit normalised the same way
+    assert "Ki" not in msg.text and "Mi" not in msg.text  # no mixed units survive
+
+
+def test_capacity_unparseable_memory_does_not_raise() -> None:  # R10
+    # An unexpected / unparseable quantity string degrades gracefully (rendered verbatim) rather
+    # than crashing the whole capacity view.
+    cap = CapacityView(
+        node="srvk8s4",
+        allocatable_memory="unknown",
+        running_total_memory="56Gi",
+        available_memory="4Gi",
+        environments=[
+            CapacityEnvironment(env_id="e-1", status=EnvStatus.running, memory_limit="???"),
+        ],
+    )
+    msg = render.capacity_view(cap, {})
+    assert "unknown" in msg.text  # verbatim fallback, no exception
+    assert "56.0Gi" in msg.text  # the parseable figures still normalise
 
 
 def test_refusal_admission_renders_capacity_numbers_and_hint() -> None:

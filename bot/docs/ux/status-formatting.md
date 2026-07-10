@@ -112,6 +112,13 @@ status_reason rider above is one such field; the meta line, error detail, and se
 their own budget. Sync output is clone-only (slice 042), so it has a single per-path budget — there
 is no per-outcome or per-reason budget — plus a cap on the number of repos listed.
 
+The env-detail **port-links** section (`_port_links`, `render.py`) is likewise bounded (slice 072,
+R5): the manifest can expose arbitrarily many app + service ports and each link's label/url are free
+strings, so — mirroring the sync-repo cap — each line's label + url are clamped and at most
+`_PORT_LINKS_CAP` ports are listed, with the rest summarized as a single `… and N more` tail. Its
+bounded contribution is folded into the same 4096-char arithmetic as the per-field caps, so a
+manifest-rich env at full budget stays renderable.
+
 ## Other display formatting
 
 - **Relative age.** Session last-activity is shown as a coarse, single-unit relative age — minutes /
@@ -119,6 +126,12 @@ is no per-outcome or per-reason budget — plus a cap on the number of repos lis
   not an ISO timestamp.
 - **Working directory.** A session's cwd is shown relative to `/work` (D087), so the operator sees
   `KubeCoder` rather than the absolute container path.
+- **Capacity memory units.** The capacity view (`capacity_view`, `render.py`) renders **every**
+  memory figure — allocatable, running total, available, and each env's limit — in a uniform `Gi`
+  to one decimal via `_to_gi` (slice 072, R10). The controller's figures are free-form k8s quantity
+  strings in mixed units (`Ki`/`Mi`/`Gi`/bare bytes), so the bot normalises them in the render layer
+  rather than showing mixed units; an unparseable quantity degrades to its verbatim string rather
+  than crashing the view.
 
 HTML escaping of operator-supplied values and link-preview suppression are message-rendering
 mechanics shared by every view; they live in [conventions.md](../conventions.md).
