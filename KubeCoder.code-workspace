@@ -17,6 +17,9 @@
     },
     {
       "path": "../DesignAssistant"
+    },
+    {
+      "path": "../AIWorkflow"
     }
   ],
 }
