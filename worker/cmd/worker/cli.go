@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
@@ -35,6 +36,8 @@ var (
 	cexecDeps     = cexec.NewDeps
 	envSync       = synccli.Sync
 	envRename     = renamecli.Rename
+	projectRun    = projectcli.RunVerb
+	projectDeps   = projectcli.NewDeps
 )
 
 // isCexecSymlink reports whether the binary was invoked through the slice-017 `cexec` symlink
@@ -68,6 +71,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(
 		newSessionCmd(),
 		newEnvCmd(),
+		newProjectCmd(),
 		newCexecCmd(),
 	)
 	return root
@@ -271,4 +275,50 @@ func newCexecCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// newProjectCmd builds the `project` category parent: the pure-local build/test/lint/setup runner
+// over `.kubecoder/project.yaml` (slice 074, D148). Like `env` it STAYS a plain parent (no RunE, no
+// Args validator), so bare `kc project` and any `kc project <unknown>` render the project help and
+// exit 0. The four execution verbs are registered here; task 03 adds `list`/`info` as siblings.
+func newProjectCmd() *cobra.Command {
+	project := &cobra.Command{
+		Use:   "project",
+		Short: "Run a repo's curated build/test/lint/setup automation (reads .kubecoder/project.yaml)",
+		Long: "project runs the curated automation declared in .kubecoder/project.yaml. The execution " +
+			"verbs (setup/build/test/lint) run each selected component's statements in file order, " +
+			"fail-fast, with terse init.d-style output. It is pure-local: it reads the file and runs " +
+			"subprocesses, with no worker daemon, controller, or Kubernetes contact.",
+	}
+	project.AddCommand(
+		newProjectVerbCmd(projectcli.VerbSetup, "Run each selected component's setup statements"),
+		newProjectVerbCmd(projectcli.VerbBuild, "Run each selected component's build statements"),
+		newProjectVerbCmd(projectcli.VerbTest, "Run each selected component's test statements"),
+		newProjectVerbCmd(projectcli.VerbLint, "Run each selected component's lint statements"),
+	)
+	return project
+}
+
+// newProjectVerbCmd builds one execution verb (setup/build/test/lint). The `--project` and
+// `-v/--verbose` flags are registered PER VERB (not persistent on the parent) so `kc project list
+// --project x` (task 03) is a clean cobra unknown-flag usage error (exit 2). `--project` is a
+// StringSlice, giving WK-06's union of repeatable AND comma-list values for free; the runner owns
+// the unknown-component and manifest-error exit codes via the `exit` seam.
+func newProjectVerbCmd(verb, short string) *cobra.Command {
+	var projects []string
+	var verbose bool
+	cmd := &cobra.Command{
+		Use:           verb,
+		Short:         short,
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(projectRun(projectDeps(), verb, projects, verbose))
+			return nil
+		},
+	}
+	cmd.Flags().StringSliceVar(&projects, "project", nil, "component(s) to run (repeatable and/or comma-separated); default all")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "stream raw output for every command (debugging aid; discouraged)")
+	return cmd
 }

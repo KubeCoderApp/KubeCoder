@@ -20,6 +20,9 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [cexec.md](cexec.md) — exec into a sibling tool container via the k8s API; the grammar, cwd mirror,
   the curated env allowlist (the security boundary), the per-tool login shell + skip-parity, and the
   on-connect preflight.
+- [project.md](project.md) — the pure-local `kc project` build/test/lint/setup runner over
+  `.kubecoder/project.yaml`; the manifest + hand-written Go mirror, fail-fast terse output, `--project`
+  selection, and the config.yaml↔project.yaml boundary.
 - [vscode-extension.md](vscode-extension.md) — shipping the session-restore extension as an image
   file, resolving it relative to the executable, and `--install-extension`-ing it to reopen session panels.
 

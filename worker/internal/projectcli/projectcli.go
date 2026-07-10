@@ -1,0 +1,224 @@
+// Package projectcli is the pure-local `kc project` command core (slice 074, D148): it reads the
+// per-repo build-unit manifest `.kubecoder/project.yaml` and runs each selected component's
+// curated setup/build/test/lint statements as subprocesses. It is a short-lived foreground CLI
+// mode of the worker binary (see docs/binary-modes.md) with NO worker daemon, controller, or
+// Kubernetes contact — the `cexec` local-file read is the direct precedent for a daemon-free
+// pure-local subcommand. It prints to Out/Err (never slog — the CLI convention) and returns a
+// process exit code; it NEVER calls os.Exit.
+//
+// This package owns the reader + parsed-manifest shape (manifest.go) and the execution runner
+// (this file); the `list`/`info` introspection verbs (slice 074 task 03) reuse Load, Manifest, and
+// ResolveCwd from here. Every external effect — the project.yaml byte source, the subprocess
+// runner, the working directory — is an injectable seam on Deps so the runner is unit-tested with
+// fakes: no real filesystem, no real subprocesses.
+package projectcli
+
+import (
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+)
+
+// The execution verbs. Their values are the cobra subcommand names AND the manifest field selector
+// keys (Component.Statements), so the two never drift.
+const (
+	VerbSetup = "setup"
+	VerbBuild = "build"
+	VerbTest  = "test"
+	VerbLint  = "lint"
+)
+
+// rootComponent is the reserved component key meaning "the repo itself" (its default cwd is the
+// repo root, not a same-named subfolder).
+const rootComponent = "root"
+
+// Terse init.d-style status tags (WK-04). The fixed widths keep the two tags column-aligned.
+const (
+	statusOK     = "[  OK  ]"
+	statusFailed = "[FAILED]"
+)
+
+// Exit codes owned by the runner (surfaced verbatim through the cli-layer `exit` seam):
+//   - exitUsage (2): an unknown component named in `--project` — a usage-style error raised before
+//     any statement runs (mirrors `env sync`'s invalid-`--mode` → 2).
+//   - exitError (1): an absent project.yaml (WK-13), a malformed project.yaml, or the first
+//     non-zero statement (fail-fast, WK-02).
+const (
+	exitUsage = 2
+	exitError = 1
+)
+
+// Deps are the injectable seams the runner depends on. Production wires the real byte source +
+// OSRunner + working directory (NewDeps); tests inject a faked source, a faked wexec.Runner, and
+// buffer writers.
+type Deps struct {
+	// Source returns the raw `.kubecoder/project.yaml` bytes; ok=false means the file is absent
+	// (the "project not set up" signal — WK-13/WK-10). Any read error collapses to ok=false,
+	// mirroring cexec's Activation seam.
+	Source func() (data []byte, ok bool)
+	// Runner runs one statement per call (Shell:true, cwd = the component's resolved cwd) and
+	// returns the combined captured output plus a non-nil error on a non-zero exit — exactly what
+	// fail-fast + discard-on-success + dump-on-failure needs (the advisory setup runner's seam).
+	Runner wexec.Runner
+	// Pwd is the repo root (the process working directory), the base ResolveCwd joins relative
+	// component cwds against.
+	Pwd string
+	// Out is the terse init.d transcript sink (status lines, skip notes, dumped command output);
+	// Err is the hard-error sink (absent/malformed/unknown-component).
+	Out io.Writer
+	Err io.Writer
+}
+
+// Load reads and strict-parses the manifest. It returns (manifest, found, err): found=false means
+// an absent file (Source ok=false) — the caller decides whether that is an error (execution verbs,
+// list) or a normal outcome (info); a non-nil err is a malformed file. It is the shared reader the
+// execution verbs and the introspection verbs (task 03) both consume.
+func Load(d Deps) (m *Manifest, found bool, err error) {
+	data, ok := d.Source()
+	if !ok {
+		return nil, false, nil
+	}
+	m, err = parse(data)
+	if err != nil {
+		return nil, true, err
+	}
+	return m, true, nil
+}
+
+// RunVerb is the execution entrypoint for setup/build/test/lint: it loads the manifest, resolves
+// the `--project` selection, and runs the selected components' statements in file order, fail-fast.
+// It returns the process exit code and never calls os.Exit. selected is the accumulated,
+// comma-split `--project` values (empty = all components); verbose relays every command's raw
+// output (WK-05).
+func RunVerb(d Deps, verb string, selected []string, verbose bool) int {
+	m, found, err := Load(d)
+	if err != nil {
+		fmt.Fprintln(d.Err, "kc project:", err)
+		return exitError
+	}
+	if !found {
+		// WK-13: absent file is a loud, non-zero failure for the execution verbs — distinct from
+		// `info`'s exit-0 "not set up" outcome and from the malformed-file error above.
+		fmt.Fprintln(d.Err, "kc project: this project is not set up — no .kubecoder/project.yaml found (run `kc project info`)")
+		return exitError
+	}
+
+	comps, err := m.selectComponents(selected)
+	if err != nil {
+		fmt.Fprintln(d.Err, "kc project:", err)
+		return exitUsage
+	}
+
+	return runComponents(d, verb, comps, verbose)
+}
+
+// runComponents runs each component's statements for verb in order (WK-02): a component with no
+// statements for the verb is a one-line skip note, not a status line (WK-03); each statement prints
+// one terse status line (WK-04) and, on failure, dumps that command's output and stops (fail-fast).
+func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
+	for _, c := range comps {
+		stmts := c.Statements(verb)
+		if len(stmts) == 0 {
+			fmt.Fprintf(d.Out, "%s: no %s statements — skipped\n", c.Name, verb)
+			continue
+		}
+		cwd := ResolveCwd(d.Pwd, c)
+		for _, stmt := range stmts {
+			out, err := d.Runner.Run(wexec.Spec{Args: []string{stmt}, Cwd: cwd, Shell: true})
+			if err != nil {
+				writeStatus(d.Out, c.Name, stmt, statusFailed)
+				writeOutput(d.Out, out)
+				return exitError
+			}
+			writeStatus(d.Out, c.Name, stmt, statusOK)
+			if verbose {
+				writeOutput(d.Out, out)
+			}
+		}
+	}
+	return 0
+}
+
+// selectComponents resolves the `--project` selection to a subset of components in FILE order (not
+// selection order — WK-02 runs in file order). An empty selection is all components. An empty token
+// (a trailing comma in a comma-list) is ignored; a token that names no component is a clear error
+// listing the known names, raised before any statement runs (WK-06).
+func (m *Manifest) selectComponents(selected []string) ([]Component, error) {
+	want := map[string]bool{}
+	for _, s := range selected {
+		if s != "" {
+			want[s] = true
+		}
+	}
+	if len(want) == 0 {
+		return m.Components, nil
+	}
+
+	out := make([]Component, 0, len(want))
+	seen := map[string]bool{}
+	for _, c := range m.Components {
+		if want[c.Name] {
+			out = append(out, c)
+			seen[c.Name] = true
+		}
+	}
+
+	var unknown []string
+	for _, s := range selected {
+		if s != "" && !seen[s] {
+			unknown = append(unknown, s)
+		}
+	}
+	if len(unknown) > 0 {
+		return nil, fmt.Errorf("unknown --project component(s): %s (known: %s)",
+			strings.Join(unknown, ", "), strings.Join(m.names(), ", "))
+	}
+	return out, nil
+}
+
+// names lists the component names in file order (for the unknown-component error message).
+func (m *Manifest) names() []string {
+	out := make([]string, len(m.Components))
+	for i, c := range m.Components {
+		out[i] = c.Name
+	}
+	return out
+}
+
+// ResolveCwd resolves a component's effective working directory against the repo root. An explicit
+// `cwd` wins (absolute verbatim, else joined under repoRoot); an absent `cwd` defaults to the
+// component key — `root` is the repo root itself, every other key is a same-named subfolder. It is
+// exported so task 03's `list` renders the same effective cwd the runner uses.
+func ResolveCwd(repoRoot string, c Component) string {
+	if c.Cwd != "" {
+		if filepath.IsAbs(c.Cwd) {
+			return c.Cwd
+		}
+		return filepath.Join(repoRoot, c.Cwd)
+	}
+	if c.Name == rootComponent {
+		return repoRoot
+	}
+	return filepath.Join(repoRoot, c.Name)
+}
+
+// writeStatus prints one terse init.d status line: `<component>: <statement>    <tag>` (WK-04).
+func writeStatus(w io.Writer, name, stmt, status string) {
+	fmt.Fprintf(w, "%s: %s    %s\n", name, stmt, status)
+}
+
+// writeOutput dumps a command's captured combined output verbatim, guaranteeing a trailing newline
+// so a status line never runs onto the same line as the previous command's output. Empty output is
+// nothing to dump.
+func writeOutput(w io.Writer, out string) {
+	if out == "" {
+		return
+	}
+	io.WriteString(w, out)
+	if !strings.HasSuffix(out, "\n") {
+		io.WriteString(w, "\n")
+	}
+}

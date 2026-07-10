@@ -1,0 +1,326 @@
+package projectcli
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"testing"
+
+	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+)
+
+// fakeRunner records every spec it is asked to run and scripts failure + captured output per
+// statement — no real subprocess. It is the injected wexec.Runner seam.
+type fakeRunner struct {
+	specs []wexec.Spec
+	fail  map[string]bool   // statement -> return a non-zero (error) result
+	out   map[string]string // statement -> combined captured output
+}
+
+func (f *fakeRunner) Run(spec wexec.Spec) (string, error) {
+	f.specs = append(f.specs, spec)
+	stmt := spec.Args[0]
+	out := f.out[stmt]
+	if f.fail[stmt] {
+		return out, fmt.Errorf("command failed: %s", stmt)
+	}
+	return out, nil
+}
+
+func (f *fakeRunner) ran() []string {
+	out := make([]string, len(f.specs))
+	for i, s := range f.specs {
+		out[i] = s.Args[0]
+	}
+	return out
+}
+
+// depsFor builds a Deps over an in-memory manifest + a fake runner (present-file case).
+func depsFor(yaml string, runner wexec.Runner) (Deps, *bytes.Buffer, *bytes.Buffer) {
+	var out, errb bytes.Buffer
+	return Deps{
+		Source: func() ([]byte, bool) { return []byte(yaml), true },
+		Runner: runner,
+		Pwd:    "/repo",
+		Out:    &out,
+		Err:    &errb,
+	}, &out, &errb
+}
+
+const twoCompYAML = `
+projects:
+  alpha:
+    build:
+    - a1
+    - a2
+  beta:
+    build: b1
+`
+
+// Success prints one terse [  OK  ] line per statement and DISCARDS the command output.
+func TestRunVerbSuccessDiscardsOutput(t *testing.T) {
+	r := &fakeRunner{out: map[string]string{"a1": "noise-1", "a2": "noise-2", "b1": "noise-3"}}
+	d, out, _ := depsFor(twoCompYAML, r)
+
+	if code := RunVerb(d, VerbBuild, nil, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	for _, want := range []string{
+		"alpha: a1    [  OK  ]",
+		"alpha: a2    [  OK  ]",
+		"beta: b1    [  OK  ]",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing status line %q; got:\n%s", want, out.String())
+		}
+	}
+	for _, noise := range []string{"noise-1", "noise-2", "noise-3"} {
+		if strings.Contains(out.String(), noise) {
+			t.Errorf("success must discard command output, but found %q; got:\n%s", noise, out.String())
+		}
+	}
+	if !equal(r.ran(), []string{"a1", "a2", "b1"}) {
+		t.Errorf("ran %v, want [a1 a2 b1] in file order", r.ran())
+	}
+}
+
+// A failing statement stops the sequence: later statements AND later components do not run, the
+// command exits non-zero, and the failing command's output is dumped after the [FAILED] line.
+func TestRunVerbFailFast(t *testing.T) {
+	r := &fakeRunner{
+		fail: map[string]bool{"a2": true},
+		out:  map[string]string{"a2": "boom-trace"},
+	}
+	d, out, _ := depsFor(twoCompYAML, r)
+
+	if code := RunVerb(d, VerbBuild, nil, false); code != exitError {
+		t.Fatalf("exit = %d, want %d (fail-fast)", code, exitError)
+	}
+	if !equal(r.ran(), []string{"a1", "a2"}) {
+		t.Errorf("ran %v, want [a1 a2] (b1 must NOT run after a2 fails)", r.ran())
+	}
+	if !strings.Contains(out.String(), "alpha: a2    [FAILED]") {
+		t.Errorf("missing [FAILED] line; got:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "boom-trace") {
+		t.Errorf("failure must dump the failing command's output; got:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "beta:") {
+		t.Errorf("beta must not appear after fail-fast; got:\n%s", out.String())
+	}
+}
+
+// A component with no statements for the verb is a one-line skip note, not a status line and not a
+// failure; a later component still runs.
+func TestRunVerbSkipsEmptyComponent(t *testing.T) {
+	yaml := `
+projects:
+  root:
+    setup: only-setup
+  worker:
+    build: go-build
+`
+	r := &fakeRunner{}
+	d, out, _ := depsFor(yaml, r)
+
+	if code := RunVerb(d, VerbBuild, nil, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "root: no build statements — skipped") {
+		t.Errorf("missing skip note; got:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "root:") && strings.Contains(out.String(), "[  OK  ]") &&
+		strings.Contains(out.String(), "root: only-setup") {
+		t.Errorf("a skip must not print a status line for root; got:\n%s", out.String())
+	}
+	if !equal(r.ran(), []string{"go-build"}) {
+		t.Errorf("ran %v, want [go-build] (only the worker component has a build)", r.ran())
+	}
+}
+
+// -v/--verbose relays raw output for PASSING commands too (not just the failing one).
+func TestRunVerbVerboseRelaysPassingOutput(t *testing.T) {
+	r := &fakeRunner{out: map[string]string{"a1": "verbose-a1", "a2": "verbose-a2", "b1": "verbose-b1"}}
+	d, out, _ := depsFor(twoCompYAML, r)
+
+	if code := RunVerb(d, VerbBuild, nil, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	for _, want := range []string{"verbose-a1", "verbose-a2", "verbose-b1"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("verbose must relay passing output %q; got:\n%s", want, out.String())
+		}
+	}
+}
+
+const threeCompYAML = `
+projects:
+  root:
+    build: R
+  frontend:
+    build: F
+  backend:
+    build: B
+`
+
+// --project selection: single / comma-list / repeated / default-all all resolve to the right subset,
+// and the subset always runs in FILE order (not selection order).
+func TestRunVerbSelection(t *testing.T) {
+	cases := []struct {
+		name     string
+		selected []string
+		want     []string
+	}{
+		{"default all", nil, []string{"R", "F", "B"}},
+		{"single", []string{"frontend"}, []string{"F"}},
+		{"comma-list", []string{"frontend,backend"}, []string{"F", "B"}}, // note: cli-layer StringSlice pre-splits; passed here as one accumulated slice
+		{"repeated union", []string{"backend", "frontend"}, []string{"F", "B"}},
+		{"trailing empty token ignored", []string{"frontend", ""}, []string{"F"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// The runner receives already-split tokens (the cli layer's StringSlice comma-splits); model
+			// the comma-list case by splitting here to match that contract.
+			selected := c.selected
+			if len(selected) == 1 && strings.Contains(selected[0], ",") {
+				selected = strings.Split(selected[0], ",")
+			}
+			r := &fakeRunner{}
+			d, _, _ := depsFor(threeCompYAML, r)
+			if code := RunVerb(d, VerbBuild, selected, false); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if !equal(r.ran(), c.want) {
+				t.Errorf("ran %v, want %v (file order)", r.ran(), c.want)
+			}
+		})
+	}
+}
+
+// An unknown component in --project is a usage-style error (exit 2) raised before any statement runs.
+func TestRunVerbUnknownComponent(t *testing.T) {
+	r := &fakeRunner{}
+	d, _, errb := depsFor(threeCompYAML, r)
+
+	code := RunVerb(d, VerbBuild, []string{"frontend", "bogus"}, false)
+	if code != exitUsage {
+		t.Fatalf("exit = %d, want %d (unknown component)", code, exitUsage)
+	}
+	if len(r.ran()) != 0 {
+		t.Errorf("ran %v, want none (unknown component rejected before running)", r.ran())
+	}
+	if !strings.Contains(errb.String(), "unknown --project") || !strings.Contains(errb.String(), "bogus") {
+		t.Errorf("stderr must name the unknown component; got:\n%s", errb.String())
+	}
+}
+
+// An absent project.yaml makes an execution verb fail loudly and non-zero (WK-13) — distinct from
+// info's exit-0 case and from a malformed file.
+func TestRunVerbAbsentFile(t *testing.T) {
+	var out, errb bytes.Buffer
+	r := &fakeRunner{}
+	d := Deps{
+		Source: func() ([]byte, bool) { return nil, false },
+		Runner: r,
+		Pwd:    "/repo",
+		Out:    &out,
+		Err:    &errb,
+	}
+	code := RunVerb(d, VerbSetup, nil, false)
+	if code != exitError {
+		t.Fatalf("exit = %d, want %d (absent file, WK-13)", code, exitError)
+	}
+	if len(r.ran()) != 0 {
+		t.Errorf("no statement should run on an absent file; ran %v", r.ran())
+	}
+	msg := errb.String()
+	if !strings.Contains(msg, "not set up") || !strings.Contains(msg, "kc project info") {
+		t.Errorf("absent-file error must be clear and point at `kc project info`; got:\n%s", msg)
+	}
+}
+
+// A malformed project.yaml is a loud, non-zero error (distinct wording from the absent case).
+func TestRunVerbMalformedFile(t *testing.T) {
+	r := &fakeRunner{}
+	d, _, errb := depsFor("projects:\n  root:\n    bogus: x\n", r)
+	code := RunVerb(d, VerbBuild, nil, false)
+	if code != exitError {
+		t.Fatalf("exit = %d, want %d (malformed file)", code, exitError)
+	}
+	if len(r.ran()) != 0 {
+		t.Errorf("no statement should run on a malformed file; ran %v", r.ran())
+	}
+	if !strings.Contains(errb.String(), "malformed .kubecoder/project.yaml") {
+		t.Errorf("malformed-file error must be clear; got:\n%s", errb.String())
+	}
+}
+
+// The runner runs each component's statements in that component's resolved cwd.
+func TestRunVerbResolvesCwd(t *testing.T) {
+	yaml := `
+projects:
+  root:
+    build: R
+  frontend:
+    build: F
+  api:
+    cwd: services/api
+    build: A
+`
+	r := &fakeRunner{}
+	d, _, _ := depsFor(yaml, r)
+	if code := RunVerb(d, VerbBuild, nil, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	wantCwd := map[string]string{
+		"R": "/repo",              // root -> repo root
+		"F": "/repo/frontend",     // default = key as subfolder
+		"A": "/repo/services/api", // explicit relative cwd joined under the repo root
+	}
+	for _, spec := range r.specs {
+		stmt := spec.Args[0]
+		if !spec.Shell {
+			t.Errorf("statement %q must run with Shell:true", stmt)
+		}
+		if spec.Cwd != wantCwd[stmt] {
+			t.Errorf("statement %q ran in cwd %q, want %q", stmt, spec.Cwd, wantCwd[stmt])
+		}
+	}
+}
+
+// ResolveCwd covers the default-to-key, root-is-repo-root, and explicit-absolute/relative rules.
+func TestResolveCwd(t *testing.T) {
+	cases := []struct {
+		comp Component
+		want string
+	}{
+		{Component{Name: "root"}, "/repo"},
+		{Component{Name: "frontend"}, "/repo/frontend"},
+		{Component{Name: "api", Cwd: "services/api"}, "/repo/services/api"},
+		{Component{Name: "abs", Cwd: "/opt/thing"}, "/opt/thing"},
+		{Component{Name: "root", Cwd: "custom"}, "/repo/custom"}, // explicit cwd overrides the root default
+	}
+	for _, c := range cases {
+		if got := ResolveCwd("/repo", c.comp); got != c.want {
+			t.Errorf("ResolveCwd(/repo, %+v) = %q, want %q", c.comp, got, c.want)
+		}
+	}
+}
+
+// Load signals: found+parsed, absent (found=false, no error), malformed (found=true, error).
+func TestLoadSignals(t *testing.T) {
+	present := Deps{Source: func() ([]byte, bool) { return []byte("projects:\n  root:\n    setup: a\n"), true }}
+	if m, found, err := Load(present); err != nil || !found || len(m.Components) != 1 {
+		t.Errorf("present: got m=%v found=%v err=%v, want a 1-component manifest, found, no error", m, found, err)
+	}
+
+	absent := Deps{Source: func() ([]byte, bool) { return nil, false }}
+	if m, found, err := Load(absent); err != nil || found || m != nil {
+		t.Errorf("absent: got m=%v found=%v err=%v, want nil, false, no error", m, found, err)
+	}
+
+	malformed := Deps{Source: func() ([]byte, bool) { return []byte("bogus: 1\n"), true }}
+	if _, found, err := Load(malformed); err == nil || !found {
+		t.Errorf("malformed: got found=%v err=%v, want found=true and a non-nil error", found, err)
+	}
+}

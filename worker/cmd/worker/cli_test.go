@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
 	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
@@ -62,7 +63,7 @@ func TestTopLevelCommandSet(t *testing.T) {
 	for _, c := range root.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"session", "env", "cexec", "help"} {
+	for _, want := range []string{"session", "env", "project", "cexec", "help"} {
 		if !got[want] {
 			t.Errorf("top-level command %q missing; have %v", want, names(root.Commands()))
 		}
@@ -72,9 +73,9 @@ func TestTopLevelCommandSet(t *testing.T) {
 			t.Errorf("top-level command %q must NOT exist (serve is retired; the daemon runs under the `worker` name)", gone)
 		}
 	}
-	// our three commands plus cobra's built-in help; nothing else at the top level (no serve).
-	if len(root.Commands()) != 4 {
-		t.Errorf("top-level command count = %d (%v), want exactly 4 (session/env/cexec/help)",
+	// our four commands plus cobra's built-in help; nothing else at the top level (no serve).
+	if len(root.Commands()) != 5 {
+		t.Errorf("top-level command count = %d (%v), want exactly 5 (session/env/project/cexec/help)",
 			len(root.Commands()), names(root.Commands()))
 	}
 }
@@ -655,6 +656,153 @@ func TestEnvHelpListsSyncAndRename(t *testing.T) {
 	for _, want := range []string{"sync", "rename"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("env --help missing %q; got:\n%s", want, stdout)
+		}
+	}
+}
+
+// --- slice 074: the `kc project` category + execution verbs ---
+
+// the `project` category lists the four execution verbs, each with a non-empty one-line summary,
+// and carries no per-verb selection flags on the parent itself.
+func TestProjectSubcommands(t *testing.T) {
+	project := findCmd(t, newRootCmd(), "project")
+	got := map[string]bool{}
+	for _, c := range project.Commands() {
+		got[c.Name()] = true
+		if strings.TrimSpace(c.Short) == "" {
+			t.Errorf("project subcommand %q must have a non-empty one-line summary", c.Name())
+		}
+	}
+	for _, want := range []string{"setup", "build", "test", "lint"} {
+		if !got[want] {
+			t.Errorf("project subcommand %q missing; have %v", want, names(project.Commands()))
+		}
+	}
+	if strings.TrimSpace(project.Short) == "" {
+		t.Error("project category must have a non-empty one-line summary")
+	}
+}
+
+// --project and -v/--verbose are registered PER execution verb, never as persistent flags on the
+// parent (so task 03's `list`/`info` don't inherit them, keeping `kc project list --project x` a
+// clean exit-2 unknown-flag error).
+func TestProjectVerbFlagsPerVerb(t *testing.T) {
+	project := findCmd(t, newRootCmd(), "project")
+	for _, verb := range []string{"setup", "build", "test", "lint"} {
+		sub := findCmd(t, project, verb)
+		if sub.Flags().Lookup("project") == nil {
+			t.Errorf("project %s must carry the --project flag", verb)
+		}
+		if sub.Flags().Lookup("verbose") == nil {
+			t.Errorf("project %s must carry the --verbose flag", verb)
+		}
+		if sub.Flags().ShorthandLookup("v") == nil {
+			t.Errorf("project %s must carry the -v shorthand for --verbose", verb)
+		}
+	}
+	if project.PersistentFlags().Lookup("project") != nil {
+		t.Error("project parent must NOT carry a persistent --project flag (it is per-verb)")
+	}
+	if project.PersistentFlags().Lookup("verbose") != nil {
+		t.Error("project parent must NOT carry a persistent --verbose flag (it is per-verb)")
+	}
+}
+
+// each execution verb routes to the projectRun seam with its own verb name, and the seam's code is
+// surfaced verbatim through exit.
+func TestProjectVerbWiring(t *testing.T) {
+	orig := projectRun
+	t.Cleanup(func() { projectRun = orig })
+
+	for _, verb := range []string{"setup", "build", "test", "lint"} {
+		var gotVerb string
+		var calls int
+		projectRun = func(_ projectcli.Deps, v string, _ []string, _ bool) int { calls++; gotVerb = v; return 7 }
+
+		code, _, _ := runCLI(t, []string{"project", verb})
+		if code != 7 {
+			t.Fatalf("project %s exit = %d, want 7 (the seam's code)", verb, code)
+		}
+		if calls != 1 {
+			t.Errorf("project %s called projectRun %d times, want 1", verb, calls)
+		}
+		if gotVerb != verb {
+			t.Errorf("project %s threaded verb %q, want %q", verb, gotVerb, verb)
+		}
+	}
+}
+
+// --project is repeatable AND comma-splittable (WK-06): `--project a,b --project c` threads the
+// union [a b c]; -v threads verbose=true. A default (no --project) threads an empty selection.
+func TestProjectSelectionAndVerboseThreaded(t *testing.T) {
+	orig := projectRun
+	t.Cleanup(func() { projectRun = orig })
+
+	var gotSel []string
+	var gotVerbose bool
+	projectRun = func(_ projectcli.Deps, _ string, sel []string, verbose bool) int {
+		gotSel = sel
+		gotVerbose = verbose
+		return 0
+	}
+
+	if code, _, _ := runCLI(t, []string{"project", "build", "--project", "a,b", "--project", "c", "-v"}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !equalSlice(gotSel, []string{"a", "b", "c"}) {
+		t.Errorf("threaded selection = %#v, want [a b c] (repeatable + comma union)", gotSel)
+	}
+	if !gotVerbose {
+		t.Error("-v did not thread verbose=true")
+	}
+
+	gotSel, gotVerbose = []string{"sentinel"}, true
+	if code, _, _ := runCLI(t, []string{"project", "test"}); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(gotSel) != 0 {
+		t.Errorf("default threaded selection = %#v, want empty (all components)", gotSel)
+	}
+	if gotVerbose {
+		t.Error("default threaded verbose=true, want false")
+	}
+}
+
+// a stray positional arg or an unknown flag on an execution verb is a cobra usage error (exit 2),
+// raised before the seam runs.
+func TestProjectVerbUsageErrors(t *testing.T) {
+	orig := projectRun
+	t.Cleanup(func() { projectRun = orig })
+	var calls int
+	projectRun = func(projectcli.Deps, string, []string, bool) int { calls++; return 0 }
+
+	for _, argv := range [][]string{
+		{"project", "build", "--nope"},
+		{"project", "build", "stray"},
+	} {
+		code, _, _ := runCLI(t, argv)
+		if code != 2 {
+			t.Errorf("%v exit = %d, want 2 (usage error)", argv, code)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("projectRun called %d times, want 0 (usage errors reject before the seam)", calls)
+	}
+}
+
+// bare `kc project`, `kc project --help`, and a stray `kc project <unknown>` all render the project
+// help (listing the verbs) and exit 0 — the plain-parent behaviour it shares with `env` (a plain
+// parent with subcommands but no RunE/Args does not error on a stray token, cobra v1.9.1).
+func TestBareProjectRendersHelp(t *testing.T) {
+	for _, argv := range [][]string{{"project"}, {"project", "--help"}, {"project", "bogus"}} {
+		code, stdout, _ := runCLI(t, argv)
+		if code != 0 {
+			t.Fatalf("%v exit = %d, want 0 (plain parent renders help)", argv, code)
+		}
+		for _, want := range []string{"setup", "build", "test", "lint"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("%v help did not list verb %q; got:\n%s", argv, want, stdout)
+			}
 		}
 	}
 }

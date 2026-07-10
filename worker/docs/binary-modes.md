@@ -35,12 +35,14 @@ a CLI command — it is reached only via the `worker` invocation name. The tree:
 | `kc env` | per-env operations — a category parent; `env sync` and `env rename` are its members |
 | `kc env sync [--mode <m>]` | reconcile this pod's own env via the controller's sync API (the in-pod self-action; D101) |
 | `kc env rename <new name>` | rename this env's display name via the controller's rename API (the in-pod self-action; D101), then wait for it to propagate to the in-pod prompt |
+| `kc project` | project automation — a category parent; `setup`/`build`/`test`/`lint` are its members ([project.md](project.md)) |
+| `kc project setup\|build\|test\|lint [--project NAME]... [-v]` | run each selected component's statements from `.kubecoder/project.yaml`, in file order, fail-fast (pure-local, no daemon/controller/k8s; [project.md](project.md)) |
 | `kc cexec <container> <cmd…>` | exec into a sibling container ([cexec.md](cexec.md)) |
 | `kc help` / `kc <cmd> --help` | cobra's built-in help |
 
-`cexec` is the one vetted top-level verb on `kc`; `session` and `env` are categories. New per-env or
-per-session verbs are added as one-row registrations under their category, not as fresh top-level
-names. The cobra root is constructed with `Use: "kc"` (a hardcoded literal, not derived from
+`cexec` is the one vetted top-level verb on `kc`; `session`, `env`, and `project` are categories. New
+per-env or per-session verbs are added as one-row registrations under their category, not as fresh
+top-level names. The cobra root is constructed with `Use: "kc"` (a hardcoded literal, not derived from
 argv[0]), so help always reads `kc` regardless of how the CLI was invoked.
 
 ## Help model
@@ -80,6 +82,10 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
   in the cli layer before any call) / 1 (any other controller status — `401`/`404`/`500` — or the
   missing-precondition case). **Note `env rename` folds `422` into exit 3** (a `422` invalid name is
   a refusal), whereas `env sync` maps `422` to exit 1 — these are different rows, not the same code.
+- The `kc project` execution verbs (`setup`/`build`/`test`/`lint`) → 0 (all selected components'
+  statements succeeded, all-skips included) / 1 (the first non-zero statement — fail-fast — or an
+  absent/malformed `.kubecoder/project.yaml`) / 2 (a bad flag, a stray arg, or an unknown component
+  named in `--project`, raised before any statement runs) ([project.md](project.md)).
 
 Because each action command exits its own code from inside `RunE`, only cobra's usage/resolution
 errors reach `dispatch`'s exit-2 path, and only a help render reaches its exit-0 path — a daemon
