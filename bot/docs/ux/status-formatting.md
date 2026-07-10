@@ -125,7 +125,11 @@ cap maxed. For that guarantee to hold the setup section must be a *true* rendere
 its budget loop counts each step line's inter-line newline (a flood of tiny failed steps otherwise
 overshoots the ceiling by ~one char per step); so a manifest-rich env at full budget stays
 renderable (measured by
-`test_env_detail_worst_case_*`).
+`test_env_detail_worst_case_*`). One documented exception: on the error branch the
+operator-configurable *Open in Headlamp* deep-link (`_headlamp_link`, appended only when
+`KUBECODER_HEADLAMP_LOGS_URL` is set — unset in prod today) is *not* counted in the setup budget,
+so a long URL template can push the error card past 4096. This pre-existing gap is tracked in
+Triage, not closed by slice 072 (the worst-case tests above don't set `headlamp_logs_url`).
 
 ## Other display formatting
 
