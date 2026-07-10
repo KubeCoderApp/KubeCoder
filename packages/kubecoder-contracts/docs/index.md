@@ -15,6 +15,9 @@ Topic-area docs for the shared wire-contract package. This page is a pure fan-ou
 - [go-codegen.md](go-codegen.md) — the Go projection of the worker subset (D067): how the
   emitter + normalization passes work, the CI drift gate, and the worker-closure rule you hit
   when editing a worker-subset model.
+- [project-manifest.md](project-manifest.md) — the `.kubecoder/project.yaml` build-unit manifest
+  (`project.py`, D148): its `projects`/`autopatch` schema, the `config.yaml`↔`project.yaml`
+  boundary, and why it is the `kc`-parsed schema of record kept outside the Go-codegen closure.
 
 ## Maintaining this index
 

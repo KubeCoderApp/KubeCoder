@@ -67,6 +67,7 @@ from .mcp import (
 )
 from .notifications import AgentNotificationForward, NotificationKind
 from .problem import Problem, ProblemType
+from .project import Autopatch, ProjectComponent, ProjectManifest
 from .session import (
     RuntimeState,
     SessionCwdsResponse,
@@ -164,6 +165,10 @@ __all__ = [
     # problem
     "Problem",
     "ProblemType",
+    # project
+    "Autopatch",
+    "ProjectComponent",
+    "ProjectManifest",
     # session
     "RuntimeState",
     "SessionCwdsResponse",

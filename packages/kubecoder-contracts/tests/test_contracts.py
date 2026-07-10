@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from kubecoder_contracts import (
     AgentNotificationData,
     AgentNotificationForward,
+    Autopatch,
     Capabilities,
     ClaudeCodeCapability,
     ClaudeCodeStatus,
@@ -38,6 +39,8 @@ from kubecoder_contracts import (
     Port,
     PortType,
     ProblemType,
+    ProjectComponent,
+    ProjectManifest,
     RenameEnvironmentRequest,
     RepoCleanupRequest,
     RepoSyncOutcome,
@@ -1940,3 +1943,159 @@ def test_environment_dead_weight_copies_populated_round_trips() -> None:
         {"kind": "orphaned", "repo": "lib", "location": "/zpool-dev/slug/repos/lib"},
     ]
     assert Environment.model_validate(wire) == env
+
+
+# --- project.yaml build-unit manifest (slice 074, D148) ----------------------------------
+
+
+def _sample_project_manifest_raw() -> dict[str, object]:
+    # The slice.md §`.kubecoder/project.yaml` illustrative example (root carries repo-level
+    # description + jenkins; a scalar verb on frontend, a multi-statement list on backend).
+    return {
+        "projects": {
+            "root": {
+                "description": "The KubeCoder monorepo",
+                "jenkins": "KubeCoder/KubeCoder",
+                "setup": "poetry install --no-interaction",
+            },
+            "frontend": {
+                "setup": "pnpm install --frozen-lockfile --config.confirmModulesPurge=false",
+                "build": "pnpm build-fast",
+                "test": "pnpm exec playwright test",
+                "lint": "pnpm lint",
+            },
+            "backend": {
+                "setup": [
+                    "poetry install --no-interaction",
+                    "poetry run pytest --co -q",
+                    "poetry run cli prepare",
+                ],
+                "test": "poetry run pytest .",
+                "lint": "poetry run check",
+            },
+        },
+        "autopatch": {"cycle": "2w"},
+    }
+
+
+def test_project_manifest_full_example_parses_and_round_trips() -> None:
+    # PM-01..PM-04: the representative slice.md example parses; scalar + list verbs normalize; the
+    # model round-trips through model_dump (no aliases, so keys are stable snake_case).
+    raw = _sample_project_manifest_raw()
+    pm = ProjectManifest.model_validate(raw)
+    assert set(pm.projects) == {"root", "frontend", "backend"}
+    assert pm.projects["root"].description == "The KubeCoder monorepo"
+    assert pm.projects["root"].jenkins == "KubeCoder/KubeCoder"
+    assert pm.projects["root"].setup == ["poetry install --no-interaction"]
+    assert pm.projects["frontend"].build == ["pnpm build-fast"]
+    assert pm.projects["backend"].setup == [
+        "poetry install --no-interaction",
+        "poetry run pytest --co -q",
+        "poetry run cli prepare",
+    ]
+    assert pm.autopatch is not None
+    assert pm.autopatch.cycle == "2w"
+    assert ProjectManifest.model_validate(pm.model_dump()) == pm
+
+
+def test_project_component_scalar_and_list_normalize_identically() -> None:
+    # PM-02: a verb given as a scalar string and as a single-element list normalize to the same
+    # ordered list — the crux string-or-sequence field shape.
+    scalar = ProjectComponent.model_validate({"build": "pnpm build-fast"})
+    listed = ProjectComponent.model_validate({"build": ["pnpm build-fast"]})
+    assert scalar.build == ["pnpm build-fast"] == listed.build
+
+
+def test_project_component_list_order_preserved() -> None:
+    # PM-02: multi-statement ordering is preserved verbatim (statements run in file order).
+    comp = ProjectComponent.model_validate({"setup": ["a", "b", "c"]})
+    assert comp.setup == ["a", "b", "c"]
+
+
+def test_project_component_absent_and_null_verbs_are_empty() -> None:
+    # PM-02: an absent verb defaults to []; a YAML-null verb (`test:`) coerces to [] too — a
+    # component with no statements for a verb is the worker's skip case, not an error.
+    comp = ProjectComponent.model_validate({"setup": "x", "test": None})
+    assert comp.setup == ["x"]
+    assert comp.build == []
+    assert comp.test == []
+    assert comp.lint == []
+
+
+def test_project_component_description_and_cwd_default_to_none() -> None:
+    # PM-02: description/cwd are optional and default to None — the reader resolves cwd's default
+    # to the component key (root = repo root); the contract stores it verbatim, does not resolve it.
+    bare = ProjectComponent.model_validate({"build": "x"})
+    assert bare.description is None
+    assert bare.cwd is None
+    with_cwd = ProjectComponent.model_validate({"cwd": "services/api", "build": "x"})
+    assert with_cwd.cwd == "services/api"
+
+
+def test_project_component_rejects_path_synonym() -> None:
+    # PM-02: `cwd` is the single canonical key — `path` is NOT accepted (extra="forbid"), matching
+    # `Manifest.cwd` and keeping a single forbid-clean key for task 02's Go reader to mirror.
+    with pytest.raises(ValidationError):
+        ProjectComponent.model_validate({"path": "frontend", "build": "x"})
+
+
+def test_project_jenkins_repo_level_and_per_component_override() -> None:
+    # PM-03: `jenkins` on root is the repo pipeline; a per-component override is permitted; a
+    # component without it is None.
+    pm = ProjectManifest.model_validate(
+        {
+            "projects": {
+                "root": {"jenkins": "KubeCoder/KubeCoder"},
+                "frontend": {"jenkins": "KubeCoder/frontend-e2e", "build": "x"},
+                "backend": {"build": "x"},
+            }
+        }
+    )
+    assert pm.projects["root"].jenkins == "KubeCoder/KubeCoder"
+    assert pm.projects["frontend"].jenkins == "KubeCoder/frontend-e2e"
+    assert pm.projects["backend"].jenkins is None
+
+
+def test_project_manifest_rejects_unknown_top_level_key() -> None:
+    # PM-01: extra="forbid" rejects an unknown top-level key (no silent drop).
+    with pytest.raises(ValidationError):
+        ProjectManifest.model_validate({"projects": {}, "autopatchz": {"cycle": "2w"}})
+
+
+def test_project_component_rejects_unknown_key() -> None:
+    # PM-01: extra="forbid" rejects an unknown per-component key.
+    with pytest.raises(ValidationError):
+        ProjectManifest.model_validate({"projects": {"root": {"deploy": "x"}}})
+
+
+def test_project_manifest_is_lenient_when_empty() -> None:
+    # PM-01: an empty file is lenient — no projects required, autopatch absent.
+    pm = ProjectManifest.model_validate({})
+    assert pm.projects == {}
+    assert pm.autopatch is None
+
+
+def test_project_autopatch_cycle_validates_and_round_trips() -> None:
+    # PM-04: a well-formed cadence validates and round-trips (validated even though nothing here
+    # consumes it — reserved for the out-of-scope Ansible scheduler).
+    pm = ProjectManifest.model_validate({"autopatch": {"cycle": "3d"}})
+    assert pm.autopatch is not None
+    assert pm.autopatch.cycle == "3d"
+    assert pm.model_dump()["autopatch"] == {"cycle": "3d"}
+    assert Autopatch.model_validate({"cycle": "12w"}).cycle == "12w"
+
+
+@pytest.mark.parametrize(
+    "bad_cycle", ["", "  ", "2x", "w", "0w", "2 w", "2weeks", "-2w", "2.5w"]
+)
+def test_project_autopatch_rejects_malformed_cycle(bad_cycle: str) -> None:
+    # PM-04: a malformed/empty cadence raises at parse, naming the offending value.
+    with pytest.raises(ValidationError) as exc:
+        ProjectManifest.model_validate({"autopatch": {"cycle": bad_cycle}})
+    assert "cycle" in str(exc.value)
+
+
+def test_project_autopatch_requires_cycle() -> None:
+    # PM-04: an autopatch block with no cycle is rejected (cycle is the required member).
+    with pytest.raises(ValidationError):
+        ProjectManifest.model_validate({"autopatch": {}})

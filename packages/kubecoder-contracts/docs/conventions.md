@@ -102,6 +102,10 @@ contracts; each gets its own module (see `__init__.py`):
 - **Worker input contract** (non-HTTP) — `worker_input.py`: `WorkerEnvConfig`, the per-env
   ConfigMap the controller authors and the worker reads at startup.
 - **Repo-owned manifest** (non-HTTP) — `manifest.py`: parsed `.kubecoder/config.yaml`.
+- **Repo build-unit manifest** (non-HTTP) — `project.py`: parsed `.kubecoder/project.yaml`, the
+  curated build/test/lint/setup entry points (D148). `kc`-parsed (worker Go), not controller-parsed
+  like `config.yaml`, and deliberately outside the Go-codegen closure — see
+  [project-manifest.md](project-manifest.md).
 - **Errors (all surfaces)** — `problem.py`: the RFC 9457 problem+json body.
 
 Beyond the three HTTP surfaces, the package thus also describes several non-HTTP contracts:
