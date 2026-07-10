@@ -337,17 +337,23 @@ _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta 
 # the contract, so an uncapped section could push env_detail past Telegram's ~4096 (R5 / R-024).
 # Mirroring the _SYNC_REPO_CAP idiom, the section clamps each line's label + url with the same
 # _clamp_escaped helper and lists at most _PORT_LINKS_CAP ports, summarizing the rest as a single
-# "… and N more" tail. Bounded worst case:
-#   one line ≤ `• <a href="">` + `</a>` markup (17) + url (90) + label (30)      = 137
-#   _PORT_LINKS_CAP (5) lines + the "… and N more" tail                          ≈ 700
-# Port links are gated on the manifest having ports, not on env status, so they CAN combine with
-# the error line and a maxed-out setup section on the same message (verified empirically: even
-# stacking every per-field cap + a genuinely large failed-setup section + the maxed port section
-# stays comfortably under 4096, see test_port_links_pathological_lengths_stay_under_budget) — this
-# bounded section takes its place in the same budget as the per-field caps above.
+# "… and N more" tail. One shown line is at most:
+#     `• <a href="">` + `</a>` markup (17) + url (90) + label (30)                    = 137
+# so _PORT_LINKS_CAP (4) lines + the "… and N more" tail reserve ≈ 565 chars.
+#
+# That reservation is reconciled against the WHOLE env_detail budget, not merely appended on top:
+# the port section renders on a `running` env only (env_detail gates it exactly like the samba line
+# — R4's "dump on ready": the ports are reachable only while the pod is up), so it can never share a
+# message with the error line, which renders only under `env.status == error`. The two
+# mutually-exclusive worst-case branches therefore both close under 4096 — measured against every
+# per-field cap maxed simultaneously plus a setup section packed to its ~2400 ceiling with many
+# small failed steps (which fills it tighter than a few large ones):
+#     error branch   (error line ~600, no ports / no samba)                      ≈ 3900  < 4096
+#     running branch (ports ≈565 + samba ≈115, no error line)                    ≈ 3975  < 4096
+# See test_render.py::test_env_detail_worst_case_* for the measured, non-vacuous guards.
 _PORT_LABEL_BUDGET = 30  # each link's "{name} :{port}" label
 _PORT_URL_BUDGET = 90  # each link's url (href / <code> body)
-_PORT_LINKS_CAP = 5  # max port links listed before the "… and N more" tail
+_PORT_LINKS_CAP = 4  # max port links listed before the "… and N more" tail
 
 # A per-path cap + a visible repo cap for the shared sync per-repo report (BT-04). Sync is
 # clone-only, so every listed repo is a `cloned` checkout; the contract bounds neither a repo's
@@ -582,9 +588,12 @@ def env_detail(
         parts.extend(
             _setup_section(env.setup, env.env_id, headlamp_logs_url=headlamp_logs_url)
         )
-    links = _port_links(env)
-    if links:
-        parts.append("\n".join(links))
+    # Port links render on a running env only — the ports are reachable only while the pod is up
+    # (R4, "dump on ready") — so, like the samba line below, they never share a message with the
+    # error line (error-only). That keeps the length-budget branches mutually exclusive: see the
+    # port budget block above.
+    if env.status == EnvStatus.running:
+        parts.extend(_port_links(env))
     samba = _samba_line(env)
     if samba is not None:
         parts.append(samba)

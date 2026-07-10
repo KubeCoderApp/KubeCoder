@@ -115,9 +115,14 @@ is no per-outcome or per-reason budget — plus a cap on the number of repos lis
 The env-detail **port-links** section (`_port_links`, `render.py`) is likewise bounded (slice 072,
 R5): the manifest can expose arbitrarily many app + service ports and each link's label/url are free
 strings, so — mirroring the sync-repo cap — each line's label + url are clamped and at most
-`_PORT_LINKS_CAP` ports are listed, with the rest summarized as a single `… and N more` tail. Its
-bounded contribution is folded into the same 4096-char arithmetic as the per-field caps, so a
-manifest-rich env at full budget stays renderable.
+`_PORT_LINKS_CAP` ports are listed, with the rest summarized as a single `… and N more` tail. The
+section renders on a **`running`** env only (like the samba line — R4's "dump on ready": the ports
+are reachable only while the pod is up), so it never shares a message with the error line, which
+renders only in `error`. That makes the two the mutually-exclusive tips of the length budget — the
+running branch (port section + samba, no error line) and the error branch (error line, no
+port/samba) each close under 4096 against a setup section packed to its ceiling and every per-field
+cap maxed — so a manifest-rich env at full budget stays renderable (measured by
+`test_env_detail_worst_case_*`).
 
 ## Other display formatting
 

@@ -11,6 +11,7 @@ from kubecoder_contracts import (
     CapacityView,
     DeadWeightKind,
     Endpoints,
+    Environment,
     EnvStatus,
     ErrorInfo,
     ExposedPort,
@@ -323,39 +324,86 @@ def test_port_links_count_spans_ports_and_services() -> None:  # R5
     assert f"… and {app_ports} more" in msg.text
 
 
-def test_port_links_pathological_lengths_stay_under_budget() -> None:  # R5
-    # Absurdly long port names + urls across many ports and services, together with a GENUINELY
-    # large failed-setup section (many failed steps, not just one) on the SAME running env, still
-    # render under 4096: the per-line clamps + the cap bound the port section regardless of how big
-    # any single entry is, and combine safely with the setup section's own independent cap.
+def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
+    # An adversarially maxed env for the whole-message budget guards: every per-field clamp is fed
+    # a value past its ceiling, the setup section is packed to its ~2400 ceiling with MANY SMALL
+    # failed steps (which fills it tighter than a few large ones — the axis the old vacuous test
+    # missed), and nports app + nports service ports each carry an absurdly long url. The env_id +
+    # name make both the label line and its secondary env_id line render; the dns_name feeds samba.
     long_url = "http://" + "h" * 4000
     ports = [
-        Port(name="p" * 500, port=6000 + i, type=PortType.http, url=long_url) for i in range(40)
+        Port(name="p" * 60, port=5000 + i, type=PortType.http, url=long_url) for i in range(nports)
     ]
     services = [
         ServiceStatus(
-            name="s" * 500,
+            name="s" * 60,
             state="ready",
-            exposed_ports=[ExposedPort(port=7000 + i, type=PortType.http, url=long_url)],
+            exposed_ports=[ExposedPort(port=6000 + i, type=PortType.http, url=long_url)],
         )
-        for i in range(40)
+        for i in range(nports)
     ]
-    steps = [
-        SetupStep(
-            name=f"setup-{i}",
-            command=f"cmd-{i}-" + "x" * 200,
-            status=SetupStepStatus.failed,
-            output_tail="e" * 600,
-        )
-        for i in range(50)
-    ]
-    env = make_env("e-1", status=EnvStatus.running, ports=ports).model_copy(
+    setup = SetupStatus(
+        overall=SetupStepStatus.failed,
+        steps=[
+            SetupStep(
+                name=f"s{i}",
+                command="c" * 40,
+                status=SetupStepStatus.failed,
+                output_tail="t" * 40,
+            )
+            for i in range(150)
+        ],
+    )
+    return make_env("x" * 63, repo="r" * 100, status=status, name="n" * 60).model_copy(
         update={
+            "ref": "f" * 100,
+            "profile": "p" * 100,
+            "status_reason": "S" * 300,
+            "ports": ports,
             "services": services,
-            "setup": SetupStatus(overall=SetupStepStatus.failed, steps=steps),
+            "setup": setup,
+            "pod": PodInfo(
+                phase="Running", ready=True, restart=PodRestart(reason="R" * 300, exit_code=137)
+            ),
+            "last_error": ErrorInfo(
+                type="t", title="T", detail="D" * 800, time=datetime(2026, 6, 16, tzinfo=UTC)
+            ),
         }
     )
-    assert len(render.env_detail(env).text) < 4096
+
+
+def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5
+    # The adversarial ERROR branch: every per-field cap maxed + a setup section packed to its
+    # ceiling + a many-port manifest. Port links are gated to running, so the error line renders
+    # WITHOUT the port section — the two never stack — so the message stays under the 4096 limit.
+    text = render.env_detail(_maxed_env(EnvStatus.error, nports=40)).text
+    assert "<a href" not in text  # ports are not rendered on a non-running env
+    assert len(text) < 4096
+
+
+def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5
+    # The adversarial RUNNING branch: every per-field cap maxed + a packed setup section + the samba
+    # line + a many-port manifest (capped + clamped). No error line renders on a running env, so the
+    # bounded port section takes the error line's place in the budget; the message stays under 4096.
+    text = render.env_detail(_maxed_env(EnvStatus.running, nports=40)).text
+    assert text.count("<a href") == render._PORT_LINKS_CAP  # capped to the cap
+    assert "… and" in text  # remainder summarized
+    assert "Files (SMB):" in text  # samba line present (running + dns_name)
+    assert len(text) < 4096
+
+
+def test_port_links_hidden_on_non_running_env() -> None:  # R5
+    # Port links render on a running env only (R4 "dump on ready", like the samba line): a
+    # non-running env that still carries ports in its snapshot shows none of them.
+    ports = _http_ports(3)
+    for status in (
+        EnvStatus.stopped,
+        EnvStatus.error,
+        EnvStatus.provisioning,
+        EnvStatus.deleting,
+    ):
+        env = make_env("e-1", status=status, ports=ports)
+        assert "<a href" not in render.env_detail(env).text
 
 
 # --- slice 069: the samba /work share line ---------------------------------------------
