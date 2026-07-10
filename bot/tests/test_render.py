@@ -326,10 +326,13 @@ def test_port_links_count_spans_ports_and_services() -> None:  # R5
 
 def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
     # An adversarially maxed env for the whole-message budget guards: every per-field clamp is fed
-    # a value past its ceiling, the setup section is packed to its ~2400 ceiling with MANY SMALL
-    # failed steps (which fills it tighter than a few large ones — the axis the old vacuous test
-    # missed), and nports app + nports service ports each carry an absurdly long url. The env_id +
-    # name make both the label line and its secondary env_id line render; the dns_name feeds samba.
+    # a value past its ceiling, and the setup section is packed with its TRUE worst-case shape —
+    # a flood of empty-command / no-tail failed steps. Round-2 review flagged that many *tiny*
+    # steps pack the section tighter than a few large ones, because each step line carries a "\n"
+    # the budget must account for; this shape drives the setup-section rendered length to its
+    # maximum (~150 one-char lines fill the ceiling), the exact axis the earlier tests missed.
+    # nports app + nports service ports each carry an absurdly long url; the env_id + name make both
+    # the label line and its secondary env_id line render, and the dns_name feeds the samba line.
     long_url = "http://" + "h" * 4000
     ports = [
         Port(name="p" * 60, port=5000 + i, type=PortType.http, url=long_url) for i in range(nports)
@@ -345,13 +348,8 @@ def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
     setup = SetupStatus(
         overall=SetupStepStatus.failed,
         steps=[
-            SetupStep(
-                name=f"s{i}",
-                command="c" * 40,
-                status=SetupStepStatus.failed,
-                output_tail="t" * 40,
-            )
-            for i in range(150)
+            SetupStep(name=f"s{i}", command="", status=SetupStepStatus.failed, output_tail="")
+            for i in range(1500)
         ],
     )
     return make_env("x" * 63, repo="r" * 100, status=status, name="n" * 60).model_copy(
@@ -373,21 +371,22 @@ def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
 
 
 def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5
-    # The adversarial ERROR branch: every per-field cap maxed + a setup section packed to its
-    # ceiling + a many-port manifest. Port links are gated to running, so the error line renders
-    # WITHOUT the port section — the two never stack — so the message stays under the 4096 limit.
+    # The adversarial ERROR branch: every per-field cap maxed + the setup section packed to its
+    # TRUE ceiling (tiny-step flood) + a many-port manifest. Port links are gated to running, so the
+    # error line renders WITHOUT the port section — the two never stack — under the 4096 limit.
     text = render.env_detail(_maxed_env(EnvStatus.error, nports=40)).text
     assert "<a href" not in text  # ports are not rendered on a non-running env
+    assert "… and" in text and "more failed" in text  # setup IS packed to its cap (non-vacuous)
     assert len(text) < 4096
 
 
 def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5
-    # The adversarial RUNNING branch: every per-field cap maxed + a packed setup section + the samba
-    # line + a many-port manifest (capped + clamped). No error line renders on a running env, so the
-    # bounded port section takes the error line's place in the budget; the message stays under 4096.
+    # The adversarial RUNNING branch: every per-field cap maxed + the setup section packed to its
+    # TRUE ceiling + the samba line + a many-port manifest (capped + clamped). No error line renders
+    # on a running env, so the bounded port section takes the error line's place; stays under 4096.
     text = render.env_detail(_maxed_env(EnvStatus.running, nports=40)).text
-    assert text.count("<a href") == render._PORT_LINKS_CAP  # capped to the cap
-    assert "… and" in text  # remainder summarized
+    assert text.count("<a href") == render._PORT_LINKS_CAP  # port section capped to the cap
+    assert "more failed" in text  # setup IS packed to its cap (non-vacuous guard)
     assert "Files (SMB):" in text  # samba line present (running + dns_name)
     assert len(text) < 4096
 

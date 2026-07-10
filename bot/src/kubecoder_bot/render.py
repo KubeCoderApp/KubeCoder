@@ -339,21 +339,23 @@ _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta 
 # _clamp_escaped helper and lists at most _PORT_LINKS_CAP ports, summarizing the rest as a single
 # "… and N more" tail. One shown line is at most:
 #     `• <a href="">` + `</a>` markup (17) + url (90) + label (30)                    = 137
-# so _PORT_LINKS_CAP (4) lines + the "… and N more" tail reserve ≈ 565 chars.
+# so _PORT_LINKS_CAP (3) lines + the "… and N more" tail reserve ≈ 425 chars.
 #
 # That reservation is reconciled against the WHOLE env_detail budget, not merely appended on top:
 # the port section renders on a `running` env only (env_detail gates it exactly like the samba line
 # — R4's "dump on ready": the ports are reachable only while the pod is up), so it can never share a
-# message with the error line, which renders only under `env.status == error`. The two
-# mutually-exclusive worst-case branches therefore both close under 4096 — measured against every
-# per-field cap maxed simultaneously plus a setup section packed to its ~2400 ceiling with many
-# small failed steps (which fills it tighter than a few large ones):
-#     error branch   (error line ~600, no ports / no samba)                      ≈ 3900  < 4096
-#     running branch (ports ≈565 + samba ≈115, no error line)                    ≈ 3975  < 4096
+# message with the error line, which renders only under `env.status == error`. And _setup_section
+# now counts its own inter-line newlines, so _SETUP_BUDGET is a TRUE rendered-length ceiling (a
+# section of many tiny failed steps used to overshoot it by ~one char per step). The two
+# mutually-exclusive worst-case branches therefore both close under 4096 with real headroom —
+# measured by sweeping every setup-step shape (tiny steps pack the newline overhead hardest)
+# against every per-field cap maxed simultaneously:
+#     error branch   (error line ~600, no ports / no samba)                      max 3920  < 4096
+#     running branch (ports ≈425 + samba ≈115, no error line)                    max 3864  < 4096
 # See test_render.py::test_env_detail_worst_case_* for the measured, non-vacuous guards.
 _PORT_LABEL_BUDGET = 30  # each link's "{name} :{port}" label
 _PORT_URL_BUDGET = 90  # each link's url (href / <code> body)
-_PORT_LINKS_CAP = 4  # max port links listed before the "… and N more" tail
+_PORT_LINKS_CAP = 3  # max port links listed before the "… and N more" tail
 
 # A per-path cap + a visible repo cap for the shared sync per-repo report (BT-04). Sync is
 # clone-only, so every listed repo is a `cloned` checkout; the contract bounds neither a repo's
@@ -452,7 +454,13 @@ def _setup_section(
         step_lines = [f"• <code>{command}</code>"]
         if step.output_tail:
             step_lines.append(_tail_pre(step.output_tail, _TAIL_BUDGET))
-        cost = sum(len(line) for line in step_lines)
+        # Count each line's trailing "\n" too: the lines are "\n".join-ed into the message, so a
+        # section of MANY tiny steps carries far more newline overhead than the raw line lengths
+        # alone — without this, the RENDERED section overshoots _SETUP_BUDGET by ~one char per step
+        # (~200 chars at the tiny-step limit), which is what let env_detail exceed 4096 (slice 072
+        # review). Counting the join makes _SETUP_BUDGET a true rendered-length ceiling that the
+        # per-field, error, and port-links budgets all rely on.
+        cost = sum(len(line) + 1 for line in step_lines)
         if shown > 0 and used + cost > _SETUP_BUDGET:
             break
         lines.extend(step_lines)

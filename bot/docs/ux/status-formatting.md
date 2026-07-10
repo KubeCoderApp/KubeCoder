@@ -121,7 +121,10 @@ are reachable only while the pod is up), so it never shares a message with the e
 renders only in `error`. That makes the two the mutually-exclusive tips of the length budget — the
 running branch (port section + samba, no error line) and the error branch (error line, no
 port/samba) each close under 4096 against a setup section packed to its ceiling and every per-field
-cap maxed — so a manifest-rich env at full budget stays renderable (measured by
+cap maxed. For that guarantee to hold the setup section must be a *true* rendered-length ceiling, so
+its budget loop counts each step line's inter-line newline (a flood of tiny failed steps otherwise
+overshoots the ceiling by ~one char per step); so a manifest-rich env at full budget stays
+renderable (measured by
 `test_env_detail_worst_case_*`).
 
 ## Other display formatting
