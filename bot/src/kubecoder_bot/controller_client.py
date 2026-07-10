@@ -62,13 +62,22 @@ class ControllerClient:
     async def _request(
         self, method: str, path: str, *, params: dict | None = None, json: dict | None = None
     ) -> httpx.Response:
-        resp = await self._client.request(
-            method,
-            f"{self._base}{path}",
-            params=params,
-            json=json,
-            headers=self._headers(),
-        )
+        try:
+            resp = await self._client.request(
+                method,
+                f"{self._base}{path}",
+                params=params,
+                json=json,
+                headers=self._headers(),
+            )
+        except httpx.RequestError as exc:
+            # A transport failure (connection refused, DNS failure, a read-timeout on the 15s
+            # client timeout — the httpx.RequestError family) never produced an HTTP status, so
+            # it can't go through _error. Wrap it here into a ControllerError so a controller that
+            # is down / unreachable renders inline via the same _refuse path as a genuine
+            # problem+json refusal (R1), rather than surfacing a bare httpx traceback. This client
+            # is the single place HTTP-to-controller logic lives, so the wrap belongs here.
+            raise self._transport_error() from exc
         if resp.status_code >= 400:
             raise self._error(resp)
         return resp
@@ -82,6 +91,19 @@ class ControllerClient:
                 type="internal", title=resp.reason_phrase or "error", status=resp.status_code
             )
         return ControllerError(resp.status_code, problem)
+
+    @staticmethod
+    def _transport_error() -> ControllerError:
+        """Synthesise the refusal for an ``httpx`` transport failure (controller down / unreachable
+        / timed out) — no status was returned, so mirror :meth:`_error` with a synthesised
+        :class:`Problem` the ``refusal`` renderer can present inline (R1)."""
+        problem = Problem(
+            type="controller-unreachable",
+            title="Controller unreachable",
+            status=503,
+            detail="Couldn't reach the controller — please try again in a moment.",
+        )
+        return ControllerError(503, problem)
 
     # --- environments ------------------------------------------------------------------
 

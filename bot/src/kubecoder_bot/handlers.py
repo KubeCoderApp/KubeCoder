@@ -127,6 +127,18 @@ async def _refuse(context: ContextTypes.DEFAULT_TYPE, chat_id: int, exc: Control
     )
 
 
+async def _ack(query) -> None:
+    """Answer a callback query to dismiss the client-side spinner — best-effort (R4). Answering is
+    not load-bearing: a stale query (a tap that outlived a bot restart), an already-answered one, or
+    a transient Telegram/transport failure raises here, and swallowing it lets the handler go on to
+    render the operator's view instead of aborting with the spinner still spinning. The owning
+    handler acks exactly once; a delegated restart re-entering ``create_entry`` never re-answers."""
+    try:
+        await query.answer()
+    except Exception:  # noqa: BLE001 — the ack is cosmetic; a failure must never abort the flow
+        logger.debug("answering callback query failed", exc_info=True)
+
+
 # --- intro / menu -----------------------------------------------------------------------
 
 
@@ -145,14 +157,24 @@ async def idle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # --- /create conversation (R3) ----------------------------------------------------------
 
 
-async def create_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+async def create_entry(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, *, already_answered: bool = False
+) -> int:
     """Enter /create (via the command or the ``m:create`` tap): show the last 10 repos as
     buttons and invite a typed name. Stores the candidate list in ``chat_data`` so the
-    index-addressed buttons resolve on tap."""
+    index-addressed buttons resolve on tap.
+
+    ``already_answered`` is set by the delegating restart paths (``pick_repo`` / ``confirm_create``
+    / ``confirm_back`` on a lost candidate stash) — they have already answered the callback query,
+    so ``create_entry`` must NOT answer it again (R4): Telegram invalidates a query once answered,
+    and a second answer would raise and abort the recovery before the recents re-fetch. A genuine
+    entry (the ``/create`` command, the ``m:create`` tap, the Create action-bar label) leaves it
+    ``False`` and acks here."""
     chat_id = update.effective_chat.id
     message_id = None
     if update.callback_query is not None:
-        await update.callback_query.answer()
+        if not already_answered:
+            await _ack(update.callback_query)
         message_id = update.callback_query.message.message_id
     try:
         recents = await _controller(context).recent_repos()
@@ -205,13 +227,13 @@ async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     directly (R5). A **fuzzy-search** pick (``ScoredRepoItem``) is a guess → confirm the
     exact ``owner/Name`` first, creating nothing yet (R4)."""
     query = update.callback_query
-    await query.answer()
+    await _ack(query)
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     _, _, arg = (query.data or "").partition(":")
     repo = _candidate(context, arg)
     if repo is None:  # candidate list lost (e.g. bot restart) → restart the workflow
-        return await create_entry(update, context)
+        return await create_entry(update, context, already_answered=True)
     if isinstance(repo, ScoredRepoItem):
         confirm = render.repo_create_confirm(repo.repo, int(arg))
         await send_or_edit(context.bot, chat_id, confirm, message_id)
@@ -224,13 +246,13 @@ async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     confirmed repo, then run the same create → track → "Creating…" → end tail as a direct
     pick (R4). Runs inside /create so the persisted candidate list still resolves the index."""
     query = update.callback_query
-    await query.answer()
+    await _ack(query)
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     _, _, arg = (query.data or "").partition(":")
     repo = _candidate(context, arg)
     if repo is None:  # candidate list lost (e.g. bot restart) → restart the workflow
-        return await create_entry(update, context)
+        return await create_entry(update, context, already_answered=True)
     return await _do_create(context, chat_id, message_id, repo.repo)
 
 
@@ -239,7 +261,7 @@ async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     persisted candidate list (no new controller call), reproducing the original
     `Matches for …` title from the stashed query. Creates nothing (R4)."""
     query = update.callback_query
-    await query.answer()
+    await _ack(query)
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     candidates = context.chat_data.get(_CANDIDATES)
@@ -247,7 +269,7 @@ async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     # restart) — the confirm is only reachable from a non-empty match list → restart the
     # workflow.
     if not candidates:
-        return await create_entry(update, context)
+        return await create_entry(update, context, already_answered=True)
     title = _matches_title(context.chat_data.get(_QUERY, ""))
     picker = render.repo_picker(candidates, title=title)
     await send_or_edit(context.bot, chat_id, picker, message_id)
@@ -287,7 +309,7 @@ async def create_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     chat_id = update.effective_chat.id
     message_id = None
     if update.callback_query is not None:
-        await update.callback_query.answer()
+        await _ack(update.callback_query)
         message_id = update.callback_query.message.message_id
     context.chat_data.pop(_CANDIDATES, None)
     context.chat_data.pop(_QUERY, None)
@@ -299,11 +321,19 @@ async def create_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 
 
 async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _show_env_list(context, update.effective_chat.id)
+    chat_id = update.effective_chat.id
+    try:
+        await _show_env_list(context, chat_id)
+    except ControllerError as exc:  # controller down / refusal → operator-visible feedback (R1)
+        await _refuse(context, chat_id, exc)
 
 
 async def cmd_capacity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _show_capacity(context, update.effective_chat.id)
+    chat_id = update.effective_chat.id
+    try:
+        await _show_capacity(context, chat_id)
+    except ControllerError as exc:  # controller down / refusal → operator-visible feedback (R1)
+        await _refuse(context, chat_id, exc)
 
 
 # --- action-bar (reply-keyboard) routing (BT-02) ----------------------------------------
@@ -314,10 +344,13 @@ async def action_hub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     same view as ``/ls`` / ``/capacity``. ``Create`` is not routed here: it is a conversation
     entry_point (``create_entry``) so a tap enters the ``/create`` flow."""
     chat_id = update.effective_chat.id
-    if (update.message.text or "").strip() == ACTION_CAPACITY:
-        await _show_capacity(context, chat_id)
-    else:
-        await _show_env_list(context, chat_id)
+    try:
+        if (update.message.text or "").strip() == ACTION_CAPACITY:
+            await _show_capacity(context, chat_id)
+        else:
+            await _show_env_list(context, chat_id)
+    except ControllerError as exc:  # controller down / refusal → operator-visible feedback (R1)
+        await _refuse(context, chat_id, exc)
 
 
 async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -341,7 +374,7 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     the bounded env_id is stashed — never the name (BT-05). A GET failure renders the refusal
     inline and ENDs (no prompt)."""
     query = update.callback_query
-    await query.answer()
+    await _ack(query)
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     _, _, env_id = (query.data or "").partition(":")
@@ -373,7 +406,7 @@ async def rename_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     falls back to env_id). Resolves the env_id from the callback arg, with the stash as a
     fallback."""
     query = update.callback_query
-    await query.answer()
+    await _ack(query)
     _, _, arg = (query.data or "").partition(":")
     env_id = arg or context.chat_data.get(_RENAME_ENV)
     if env_id is None:
@@ -391,7 +424,7 @@ async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     context.chat_data.pop(_RENAME_MSG, None)
     query = update.callback_query
     if query is not None:
-        await query.answer()
+        await _ack(query)
         chat_id = query.message.chat.id
         message_id = query.message.message_id
         _, _, env_id = (query.data or "").partition(":")
@@ -470,7 +503,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     owned by the conversation and never reach here.) Each tap is acked first to dismiss the
     client-side spinner, then acted on; a controller refusal renders inline (R6)."""
     query = update.callback_query
-    await query.answer()
+    await _ack(query)
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     verb, _, arg = (query.data or "").partition(":")
@@ -899,6 +932,31 @@ async def _show_capacity(
     await send_or_edit(context.bot, chat_id, render.capacity_view(cap, labels), message_id)
 
 
+# --- last-resort error handler (R1) -----------------------------------------------------
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Last-resort net (R1): PTB routes any exception a handler let escape to here — anything the
+    typed ``ControllerError`` catches missed (a transport slip on a non-guarded path, a bug). Post
+    a generic "something went wrong" message to the effective chat so a failed action never leaves
+    the operator with a dismissed spinner and only a pod-log traceback. Best-effort: a failure
+    posting the notice (e.g. the send itself failing) is swallowed so PTB's error machinery never
+    loops back into this handler."""
+    logger.error("unhandled error while processing an update", exc_info=context.error)
+    chat = update.effective_chat if isinstance(update, Update) else None
+    if chat is None:
+        return
+    try:
+        await context.bot.send_message(
+            chat.id,
+            render.something_went_wrong(),
+            parse_mode=ParseMode.HTML,
+            link_preview_options=_NO_PREVIEW,
+        )
+    except Exception:  # noqa: BLE001 — the last-resort notice is best-effort; never re-raise
+        logger.warning("failed to post the last-resort error notice", exc_info=True)
+
+
 # --- registration -----------------------------------------------------------------------
 
 
@@ -992,3 +1050,6 @@ def register_handlers(application) -> None:
     # Any unmatched command (incl. a bare "/") re-shows the intro (R1) — the specific
     # command + conversation handlers above run first, so only unknowns reach here.
     application.add_handler(MessageHandler(filters.COMMAND, show_intro))
+    # Last-resort net (R1): anything a handler let escape (a transport slip on a non-guarded path,
+    # a bug) posts an operator-visible "something went wrong" instead of dying silently.
+    application.add_error_handler(on_error)

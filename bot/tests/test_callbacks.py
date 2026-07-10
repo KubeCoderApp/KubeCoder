@@ -126,11 +126,25 @@ def test_startup_sets_descriptions_and_no_command_menu(controller) -> None:  # T
         pass  # the lifespan runs the startup chrome on enter
     # the native slash-command menu is NOT registered
     assert "setMyCommands" not in rec.endpoints
+    # but any stale "/" menu left by an earlier build IS cleared at startup (R8)
+    assert "deleteMyCommands" in rec.endpoints
     # both description endpoints are called with the confirmed copy
     assert _BOT_DESCRIPTION in [p.get("description") for p in rec.of("setMyDescription")]
     assert _BOT_SHORT_DESCRIPTION in [
         p.get("short_description") for p in rec.of("setMyShortDescription")
     ]
+
+
+def test_startup_delete_commands_failure_is_non_fatal(controller) -> None:  # R8
+    # deleteMyCommands failing at the transport must not block startup — same non-fatal treatment
+    # as the description chrome (log on failure, never block boot).
+    rec = RecordingRequest(fail_endpoints=frozenset({"deleteMyCommands"}))
+    context, rec = make_sink_context(controller, rec=rec)
+    with TestClient(create_app(context)) as client:
+        resp = client.get("/healthz")
+    assert "deleteMyCommands" in rec.endpoints  # the clear was attempted
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok"}
 
 
 def test_startup_chrome_failure_is_non_fatal(controller) -> None:  # TS-03-02

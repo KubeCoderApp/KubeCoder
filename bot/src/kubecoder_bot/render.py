@@ -1131,3 +1131,14 @@ def refusal(problem: Problem) -> str:
         # the next typed name is a retry (handled in the dispatcher).
         lines.append("That name is already used by another environment — try a different one.")
     return "\n".join(lines)
+
+
+def something_went_wrong() -> str:
+    """The last-resort error notice (R1): the text the PTB error handler posts when an otherwise-
+    unhandled exception escapes a handler, so a failed action always yields operator-visible
+    feedback instead of a silently dismissed spinner. Deliberately generic — a genuine controller
+    refusal renders its specific problem via :func:`refusal`; this is only the net for the rest."""
+    return (
+        "<b>Something went wrong</b>\n"
+        "That action didn't go through. Please try again in a moment."
+    )

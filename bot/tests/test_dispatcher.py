@@ -33,6 +33,7 @@ from .conftest import (
     RecordingRequest,
     admission_error,
     agent_notification_event,
+    controller_down_error,
     deadweight_copy,
     deleted_event,
     drive,
@@ -2371,3 +2372,134 @@ def test_deadweight_cleanup_409_renders_refusal_inline(controller) -> None:  # C
         assert d.rec.of("editMessageText") == []  # no in-place re-render on the failure
 
     drive(controller, body)
+
+
+# --- R1: controller transport failures reach the operator -------------------------------
+
+
+def test_ls_controller_down_surfaces_feedback(controller) -> None:  # R1
+    # A controller-down (wrapped transport failure) on /ls must render operator-visible feedback
+    # inline rather than dying with a bare traceback — cmd_ls now catches ControllerError.
+    controller.raise_on["list_environments"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.message("/ls")
+        refusal = d.rec.of("sendMessage")[-1]
+        assert "Controller unreachable" in refusal["text"]
+
+    drive(controller, body)
+
+
+def test_capacity_controller_down_surfaces_feedback(controller) -> None:  # R1
+    controller.raise_on["capacity"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.message("/capacity")
+        refusal = d.rec.of("sendMessage")[-1]
+        assert "Controller unreachable" in refusal["text"]
+
+    drive(controller, body)
+
+
+def test_action_hub_envs_controller_down_surfaces_feedback(controller) -> None:  # R1
+    # The idle Envs action-bar tap routes through action_hub → _show_env_list; a controller-down
+    # there now surfaces the refusal inline (action_hub catches ControllerError).
+    controller.raise_on["list_environments"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.message("Envs")
+        refusal = d.rec.of("sendMessage")[-1]
+        assert "Controller unreachable" in refusal["text"]
+
+    drive(controller, body)
+
+
+def test_action_hub_capacity_controller_down_surfaces_feedback(controller) -> None:  # R1
+    controller.raise_on["capacity"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.message("Capacity")
+        refusal = d.rec.of("sendMessage")[-1]
+        assert "Controller unreachable" in refusal["text"]
+
+    drive(controller, body)
+
+
+def test_callback_controller_down_renders_inline(controller) -> None:  # R1 (callback path)
+    # The env-detail callback path (on_callback) already catches ControllerError; a controller-down
+    # (503) renders inline the same as any other refusal.
+    controller.raise_on["list_environments"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=50)
+        refusal = d.rec.of("sendMessage")[-1]
+        assert "Controller unreachable" in refusal["text"]
+
+    drive(controller, body)
+
+
+def test_last_resort_error_handler_posts_on_unhandled_exception(controller) -> None:  # R1/R7 CT-07
+    # An otherwise-unhandled exception (the tracked-message edit fails at the transport, a
+    # non-ControllerError) escapes on_callback; the last-resort PTB error handler posts a generic
+    # "something went wrong" so the operator still gets feedback rather than a silent failure.
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+    rec = RecordingRequest(fail_endpoints=frozenset({"editMessageText"}))
+
+    async def body(d) -> None:
+        # the menu:ls tap edits in place, so editMessageText fails at the transport
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=50)
+        assert d.rec.of("editMessageText")  # the edit was attempted
+        posted = d.rec.of("sendMessage")
+        assert posted, "the last-resort error handler must post feedback"
+        assert "Something went wrong" in posted[-1]["text"]
+
+    drive(controller, body, rec=rec)
+
+
+# --- R4: answer each callback query exactly once ----------------------------------------
+
+
+def test_pick_repo_lost_stash_restarts_picker_answering_once(controller) -> None:  # R4
+    # A stale repo button (its index no longer in the candidate list — the bot-restart shape)
+    # restarts the picker instead of double-answering the query. The delegated create_entry does
+    # NOT re-answer, so the query is answered exactly once and the recovery reaches the recents
+    # re-fetch (which previously aborted on the second answer's BadRequest).
+    controller.recents = [repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.message("/create")  # stashes a 1-item candidate list, state AWAITING_REPO
+        await d.tap(cb(render.CB_REPO, "9"), message_id=70)  # index 9 is gone → delegate + restart
+        assert controller.calls.count(("recent_repos",)) == 2  # the picker was restarted
+        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()  # recents picker shown again
+        assert len(d.rec.answers) == 1  # answered exactly once (no re-answer on delegation)
+
+    drive(controller, body)
+
+
+def test_confirm_back_lost_stash_restarts_picker_answering_once(controller) -> None:  # R4
+    # confirm_back on a lost candidate stash delegates to create_entry the same way — answered once.
+    controller.recents = []  # /create stashes an empty candidate list
+
+    async def body(d) -> None:
+        await d.message("/create")  # AWAITING_REPO with an empty candidate list
+        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)  # rbk → not candidates → restart
+        assert controller.calls.count(("recent_repos",)) == 2  # the picker was restarted
+        assert len(d.rec.answers) == 1  # answered exactly once
+
+    drive(controller, body)
+
+
+def test_answer_callback_failure_does_not_abort_flow(controller) -> None:  # R4/R7 CT-07
+    # A failed answerCallbackQuery (the ack is best-effort) must not abort the handler — the tap
+    # still renders the operator's view.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    rec = RecordingRequest(fail_endpoints=frozenset({"answerCallbackQuery"}))
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=60)
+        assert d.rec.answers  # the ack was attempted (and failed at the transport)
+        edit = d.rec.of("editMessageText")[-1]
+        assert edit["message_id"] == 60  # the env detail still rendered in place
+        assert "e-1" in edit["text"]
+
+    drive(controller, body, rec=rec)

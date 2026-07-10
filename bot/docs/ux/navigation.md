@@ -46,10 +46,12 @@ The entry surface is a **persistent reply-keyboard action bar** plus the intro g
   states the action bar is primary while the typed slash commands still work. It carries the action
   bar's reply keyboard.
 
-There is **no native slash-command menu** — `set_my_commands` is not called at startup. Instead the
-lifespan sets the bot's profile **description** + **short description** (`set_my_description` /
-`set_my_short_description`, the empty-chat "What can this bot do?" blurb and the profile About line);
-both are cosmetic and a failure setting them is non-fatal.
+There is **no native slash-command menu** — `set_my_commands` is not called at startup, and the
+lifespan **clears** any stale `/`-menu a prior build may have left with `delete_my_commands`
+(idempotent, safe on every boot — R8). It also sets the bot's profile **description** + **short
+description** (`set_my_description` / `set_my_short_description`, the empty-chat "What can this bot
+do?" blurb and the profile About line); all three are cosmetic and a failure setting them is
+non-fatal (logged, never blocks boot).
 
 ## The back control — `« Back` (D094)
 

@@ -3,11 +3,13 @@
 The bot's only inbound HTTP surface is the surface-② callback sink (``POST /callbacks``);
 Telegram is reached *outbound* via PTB long-polling, driven from this lifespan. Health
 probes are unauthenticated. On startup, when a bot token is configured, the lifespan
-initialises the PTB Application, sets the bot's profile description + short description
-(identity chrome), reconciles from the controller (D024), and starts polling; on shutdown it
-stops the updater, the application, and the clients in order. The native slash-command menu is
-deliberately not registered — the persistent reply-keyboard action bar is the entry surface. A
-token-less boot skips all of that so tests and a no-token deploy start fully offline.
+initialises the PTB Application, clears any stale native "/" command menu (``deleteMyCommands``)
+and sets the bot's profile description + short description (identity chrome), reconciles from the
+controller (D024), and starts polling; on shutdown it stops the updater, the application, and the
+clients in order. The native slash-command menu is deliberately not registered — the persistent
+reply-keyboard action bar is the entry surface, and ``deleteMyCommands`` keeps any menu left by an
+earlier build cleared. A token-less boot skips all of that so tests and a no-token deploy start
+fully offline.
 """
 
 from __future__ import annotations
@@ -61,10 +63,15 @@ def create_app(context: BotContext) -> FastAPI:
         if application is not None:
             await application.initialize()
             try:
+                # Clear any stale native "/" command menu robustly by code (R8): the entry
+                # surface is the persistent reply-keyboard action bar, so there is no command
+                # menu to keep — deleteMyCommands is idempotent, safe on every boot. Set the
+                # profile description chrome in the same non-fatal block.
+                await application.bot.delete_my_commands()
                 await application.bot.set_my_description(_BOT_DESCRIPTION)
                 await application.bot.set_my_short_description(_BOT_SHORT_DESCRIPTION)
-            except Exception:  # noqa: BLE001 — cosmetic; don't block startup on it
-                logger.warning("setting bot description chrome failed", exc_info=True)
+            except Exception:  # noqa: BLE001 — cosmetic startup chrome; don't block startup on it
+                logger.warning("setting bot startup chrome failed", exc_info=True)
             if context.enable_polling:
                 await reconcile(context.controller)
                 await application.start()

@@ -57,8 +57,10 @@ handlers (PTB tries handlers in registration order, and groups run lowest-first)
 
 The entry surface is the **persistent reply-keyboard action bar** (Create / Envs / Capacity),
 carried by the intro — there is no native `/` command menu (`set_my_commands` is not called).
-Startup sets the bot's profile chrome instead (`set_my_description` + `set_my_short_description`,
-non-fatal). See [ux/navigation.md](ux/navigation.md).
+Startup instead **clears** any stale `/`-menu left by an earlier build (`delete_my_commands`,
+idempotent) and sets the bot's profile chrome (`set_my_description` + `set_my_short_description`);
+all three are cosmetic and non-fatal (log on failure, never block boot — R8). See
+[ux/navigation.md](ux/navigation.md).
 
 ## The dispatcher / callback-data pattern (`handlers.py` + `render.py`)
 
@@ -70,11 +72,20 @@ non-fatal). See [ux/navigation.md](ux/navigation.md).
   are long): the button is `r:<index>`, the list is stashed in `context.chat_data` under
   `_CANDIDATES`, and `pick_repo` resolves the index on tap. Env actions embed the bounded
   `envId` directly.
-- `on_callback` **acks first** (`query.answer()` to dismiss the client spinner), then
+- `on_callback` **acks first** — via `_ack(query)`, a **best-effort** `query.answer()` that
+  swallows failure (a stale/already-answered query or a transport slip) so the ack is never
+  load-bearing: the owning handler acks **exactly once** and a delegated restart re-entering
+  `create_entry` passes `already_answered=True` rather than double-answering (R4). It then
   partitions `query.data` into `(verb, arg)` and routes through `_dispatch_callback`, which
   is a flat `if verb == render.CB_*` ladder. A `ControllerError` raised inside is caught at
   the `on_callback` level and rendered inline by `_refuse`. Add a new action by adding a
   `CB_*` constant + a `_dispatch_callback` branch + the render — don't grow a second router.
+- **Typed-command / hub-tap paths catch too (R1).** `cmd_ls` / `cmd_capacity` / `action_hub`
+  wrap their work in the same `except ControllerError → _refuse`, so a controller-down call there
+  surfaces operator-visible feedback instead of a bare traceback. As a final net, a **last-resort
+  PTB error handler** (`on_error`, registered via `add_error_handler`) posts a generic "something
+  went wrong" for any otherwise-unhandled exception — the catch that the typed `ControllerError`
+  handlers miss.
 
 ## The controller client (`controller_client.py`)
 
@@ -84,9 +95,13 @@ non-fatal). See [ux/navigation.md](ux/navigation.md).
   verbatim** (`Environment`, `TunnelStatus`, `RepoItem`, `CapacityView`, …) — the bot does
   no remodelling.
 - Non-2xx → `ControllerError(status, Problem)` (problem+json parsed; non-problem bodies
-  synthesised). `delete_environment` treats 404 as success → returns `None`
-  (controller-api.md). This is the **only** place HTTP-to-controller logic lives; handlers
-  call typed methods, never raw httpx.
+  synthesised). A **transport failure** (`httpx.RequestError` — connection refused, DNS failure,
+  a read-timeout on the 15s timeout) never produced a status, so `_request` wraps it into a
+  `ControllerError` carrying a synthesised `controller-unreachable` `Problem` (`_transport_error`,
+  R1) — a controller that is down renders inline via the same `_refuse` path, never a bare
+  traceback. `delete_environment` treats 404 as success → returns `None` (controller-api.md). This
+  is the **only** place HTTP-to-controller logic lives; handlers call typed methods, never raw
+  httpx.
 
 ## Render / state separation
 

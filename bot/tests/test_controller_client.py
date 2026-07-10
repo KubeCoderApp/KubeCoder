@@ -91,6 +91,35 @@ def test_non_problem_error_body_synthesises_problem() -> None:
         assert exc.problem.type == "internal"
 
 
+def test_connect_error_wraps_into_controller_error() -> None:  # R1 — controller unreachable
+    # A transport failure (controller down / refused) never produced an HTTP status; the client
+    # must still surface it as a ControllerError so handlers render the refusal inline, not a
+    # bare httpx traceback.
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    try:
+        asyncio.run(_client(handler).list_environments())
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 503
+        assert exc.problem.type == "controller-unreachable"
+        assert exc.problem.title  # a renderable title for refusal()
+
+
+def test_read_timeout_wraps_into_controller_error() -> None:  # R1 — controller timed out
+    # A read-timeout on the 15s client timeout is the other transport family; it wraps identically.
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    try:
+        asyncio.run(_client(handler).capacity())
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 503
+        assert exc.problem.type == "controller-unreachable"
+
+
 def test_delete_404_is_success_returns_none() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, json={"type": "not-found", "title": "gone", "status": 404})

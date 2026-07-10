@@ -477,6 +477,20 @@ def admission_error() -> ControllerError:
     return ControllerError(409, problem)
 
 
+def controller_down_error() -> ControllerError:
+    """The synthesised refusal the real ``ControllerClient`` raises when the controller is
+    unreachable / timed out (R1) — an ``httpx`` transport failure wrapped into a ``ControllerError``
+    (see ``ControllerClient._transport_error``). Handler-side tests inject this via ``raise_on`` to
+    prove the controller-down path surfaces operator-visible feedback."""
+    problem = Problem(
+        type="controller-unreachable",
+        title="Controller unreachable",
+        status=503,
+        detail="Couldn't reach the controller — please try again in a moment.",
+    )
+    return ControllerError(503, problem)
+
+
 def name_conflict_error() -> ControllerError:
     """A ``409 name-conflict`` raised by rename when the chosen display name is already used by
     another env (BT-09) — the literal ``name-conflict`` type slug the bot branches on."""
