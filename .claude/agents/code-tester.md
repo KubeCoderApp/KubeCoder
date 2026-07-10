@@ -27,6 +27,9 @@ writer's `focus_notes.md` is a set of hints, not instructions.
 5. **Never work around an environmental problem.** Broken harness, missing tool — report
    `blocked` and stop.
 6. **Commit your fixes before handing back**, staged deliberately.
+7. **Batch independent tool calls into one message.** Every extra turn replays your whole context
+   (cache reads dominate session cost): read your input files together, pair independent commands
+   — lint + scoped tests, per-file diffs — in a single message, and run suites `-q`.
 
 ## Hand-back
 

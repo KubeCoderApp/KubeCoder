@@ -22,6 +22,9 @@ folder; read `task.json` and `plan.md` there and implement exactly that in this 
    specs repo, staged **by name** (it is a shared working tree).
 6. **Never work around an environmental problem** (broken harness, missing tool or credential,
    un-runnable test infra). Stop and report `blocked` — that is correct behavior, not failure.
+7. **Batch independent tool calls into one message.** Every extra turn replays your whole context
+   (cache reads dominate session cost): read `task.json`, `plan.md`, and the files they cite
+   together, and pair independent commands in a single message rather than one per turn.
 
 ## Hand-back
 

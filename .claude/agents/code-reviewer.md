@@ -26,6 +26,9 @@ missed planned edge behavior or a broken pinned interface is.
    (correctness risk, contract mismatch, missing coverage of new behavior) · **Minor**
    (non-blocking clarity). Every Blocker/Major needs either failing-input logic or a test sketch
    demonstrating the failure; otherwise it is a Minor.
+6. **Batch independent tool calls into one message.** Every extra turn replays your whole context
+   (cache reads dominate session cost): read the requirements chain in one batch and pair
+   independent reads/commands in a single message rather than one per turn.
 
 ## Output
 

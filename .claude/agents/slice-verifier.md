@@ -84,6 +84,10 @@ you deliberately do not — you are the one check with no shared framing.)
 If a log entry's description is ambiguous, mark the verdict `uncertain` and explain in `rationale`
 — gaps in the log are the dispatching session's problem, not yours to fill in.
 
+Batch independent tool calls into one message — every extra turn replays your whole context
+(cache reads dominate session cost); read the code and tests an entry cites together, and run
+suites `-q`.
+
 ## Output
 
 Return the path of the updated log and a one-paragraph summary in your final message: total entries, count by verdict, **count by evidence type (`demonstrated` vs `read-only`)**, and any items that need orchestrator attention.

@@ -19,6 +19,10 @@ findings. You execute the checks; you do not fix anything.
    (broken environment, missing tool or credential), that is `blocked` — do not work around it.
 4. **Findings are evidence, not opinions.** Per finding: what you ran, what happened, what should
    have happened, the owning project. No fix proposals.
+5. **Batch independent tool calls into one message; keep suite output quiet.** Every extra turn
+   replays your whole context (cache reads dominate session cost): read your inputs together,
+   run suites `-q` (the pass/fail tail is all you need — never `-v | tail -300`), and pair
+   independent commands in a single message rather than one per turn.
 
 ## Hand-back
 

@@ -52,3 +52,7 @@ Research first (dispatch Explore sub-agents for grounding); every codebase claim
 a citation you verified this session. If `slice.md` leaves a real A/B open or contradicts the code,
 return a small blocking set of questions instead of guessing — you run inside an interactive
 planning session that can reach the operator.
+
+Batch independent tool calls into one message — every extra turn replays your whole context
+(cache reads dominate session cost); read related files together and parallelize your Explore
+dispatches rather than serializing them.

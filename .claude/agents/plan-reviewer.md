@@ -30,7 +30,9 @@ Inputs: the slice's `slice.md`, `acceptance_criteria.json`, every `tasks/NN_*/`
    every downstream session.
 
 Skip cosmetics. Claims must be grounded: every finding cites the plan file and, where relevant,
-the code (`file:line`).
+the code (`file:line`). Batch independent tool calls into one message — every extra turn replays
+your whole context (cache reads dominate session cost); read the plans and their cited code
+together, not one file per turn.
 
 ## Output
 
