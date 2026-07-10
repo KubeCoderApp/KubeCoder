@@ -129,6 +129,40 @@ non-fatal). See [ux/navigation.md](ux/navigation.md).
   (then tracks it). One chat failing must not block the rest (per-chat `except`/log). The
   `deleted` event edits + untracks and never broadcasts.
 
+### Ordered, at-most-latest rendering per env (D142)
+
+Surface ② is declared **at-least-once and unordered** (`api/controller-events.md`): the controller
+posts each event, waits for the bot's 2xx, then posts the next, and the `/callbacks` sink renders
+each event in its **own** background task — so two events for one env can render concurrently and out
+of order. `EventRenderer` imposes an ordered display **at the edge, per env**:
+
+- **Serialize per env.** A per-env `asyncio.Lock` (`self._env_locks`, keyed on `env_id`) guards the
+  whole render for a lifecycle event, so two events for one env never render concurrently. Different
+  envs take different locks and still render concurrently — the serialization is per env, **not**
+  global.
+- **Drop stale-by-time.** A per-env high-water mark (`self._last_rendered`, keyed on `env_id`) holds
+  the last rendered `EventEnvelope.time`; an event whose `time` is **strictly older** is dropped
+  inside the same critical section as the compare (so two tasks can't both pass the check before
+  either renders). `stopping`→`stopped` renders in order; a late `stopping` never overwrites
+  `stopped`. Equal times and the first event for an env render normally. No contract change — the
+  timestamp is already on every envelope.
+- The high-water mark is **not** cleared on `deleted`. It is a timestamp, so a genuinely new env
+  (env ids carry a fresh random suffix — never reused) always has a newer time and is never blocked;
+  clearing it would let a stale post-`deleted` event re-render, the exact out-of-order this fixes.
+- `agent.notification` is a standalone broadcast, **outside** this ordering: it is its own message,
+  not a lifecycle-state snapshot, so it is never dropped by the tracked-edit high-water.
+
+### Degraded notification delivery (R2)
+
+`agent.notification` carries the agent's text **verbatim** so its own Telegram HTML renders
+(`render.agent_notification`). `EventRenderer._broadcast_notification` sends that verbatim first; on
+a Telegram `BadRequest` — malformed markup or an over-length body — it re-sends the message
+HTML-escaped as plain text, clamped to `_NOTIFICATION_BUDGET`
+(`render.agent_notification_degraded`), so a broken ping arrives **degraded** rather than being lost.
+The degrade is per chat (a chat that took the verbatim send never sees the fallback); a well-formed,
+in-budget notification is never escaped. Bot-rendered broadcasts (the dead-weight notification) are
+already escaped + budgeted and are not the degrade target — they keep the plain `_broadcast_fresh`.
+
 ## Config + chat-id gating (`config.py`)
 
 - All config is read from the pod environment in `load_settings` — the bot holds **no**

@@ -8,6 +8,9 @@ state all run for real; only the network transport is stubbed.
 
 from __future__ import annotations
 
+import asyncio
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from kubecoder_bot import render
@@ -1561,6 +1564,156 @@ def test_agent_notification_open_button_navigates_to_detail(controller) -> None:
         assert d.rec.of("editMessageText")[-1]["message_id"] == 60
 
     drive(controller, body)
+
+
+# --- R3 (D142): per-env ordered rendering + stale drop ----------------------------------
+
+_T0 = datetime(2026, 7, 10, 12, 0, 0, tzinfo=UTC)
+
+
+def _at(offset_seconds: int) -> datetime:
+    return _T0 + timedelta(seconds=offset_seconds)
+
+
+def test_events_render_in_order_stopping_then_stopped(controller) -> None:  # R3
+    # Two lifecycle events for one env with ascending time render in order: stopping then stopped,
+    # both editing the tracked card, the last state winning.
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(EventType.stopping, make_env("e-1", status=EnvStatus.stopping),
+                            time=_at(1), event_id="a"))
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped),
+                            time=_at(2), event_id="b"))
+        edits = d.rec.of("editMessageText")
+        assert [p["message_id"] for p in edits] == [55, 55]  # both edited the tracked card
+        assert "Stopping…" in edits[0]["text"]
+        assert "Stopped" in edits[1]["text"]  # newest state wins
+
+    drive(controller, body)
+
+
+def test_stale_event_dropped_does_not_overwrite_newer(controller) -> None:  # R3
+    # A stopping whose time is older than an already-rendered stopped is DROPPED and must not
+    # overwrite the stopped card.
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped),
+                            time=_at(5), event_id="new"))
+        await d.event(event(EventType.stopping, make_env("e-1", status=EnvStatus.stopping),
+                            time=_at(2), event_id="late"))
+        edits = d.rec.of("editMessageText")
+        assert len(edits) == 1  # the stale stopping never rendered
+        assert "Stopped" in edits[0]["text"]
+        assert "Stopping…" not in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_equal_timestamp_event_still_renders(controller) -> None:  # R3 (ties render)
+    # Two events with equal envelope time both render — the drop is strictly older-than.
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(EventType.starting, make_env("e-1", status=EnvStatus.starting),
+                            time=_at(3), event_id="x"))
+        await d.event(event(EventType.ready, ready_env("e-1"), time=_at(3), event_id="y"))
+        assert len(d.rec.of("editMessageText")) == 2  # equal-time second event still rendered
+        assert "Ready" in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_per_env_high_water_is_isolated(controller) -> None:  # R3 (per-env, not global)
+    # One env's high-water mark must not gate another env: an env-B event older than an env-A
+    # event still renders, because each env tracks its own last-rendered time.
+    async def body(d) -> None:
+        d.state.track_message("e-a", CHAT_ID, 10)
+        d.state.track_message("e-b", CHAT_ID, 20)
+        await d.event(event(EventType.stopped, make_env("e-a", status=EnvStatus.stopped),
+                            time=_at(9), event_id="a"))
+        await d.event(event(EventType.stopped, make_env("e-b", status=EnvStatus.stopped),
+                            time=_at(1), event_id="b"))  # older than e-a's, but a different env
+        edited = [p["message_id"] for p in d.rec.of("editMessageText")]
+        assert 10 in edited and 20 in edited  # both envs rendered
+
+    drive(controller, body)
+
+
+def test_concurrent_events_for_two_envs_both_render(controller) -> None:  # R3 (isolation)
+    # Concurrent handle_event tasks for two different envs both complete — one env's serialize
+    # does not block the other.
+    async def body(d) -> None:
+        d.state.track_message("e-a", CHAT_ID, 10)
+        d.state.track_message("e-b", CHAT_ID, 20)
+        await asyncio.gather(
+            d.event(event(EventType.stopped, make_env("e-a", status=EnvStatus.stopped),
+                          time=_at(1), event_id="a")),
+            d.event(event(EventType.stopped, make_env("e-b", status=EnvStatus.stopped),
+                          time=_at(1), event_id="b")),
+        )
+        edited = {p["message_id"] for p in d.rec.of("editMessageText")}
+        assert edited == {10, 20}
+
+    drive(controller, body)
+
+
+def test_edit_failure_logs_and_continues(controller) -> None:  # R3 failure surface (CT-07)
+    # When the tracked-message edit fails at the transport, the renderer logs-and-continues per
+    # chat — the failure does not abort the per-env task or propagate out of handle_event.
+    rec = RecordingRequest(fail_endpoints=frozenset({"editMessageText"}))
+
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 55)
+        await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped),
+                            time=_at(1)))  # must not raise
+        assert d.rec.of("editMessageText")  # the edit was attempted
+
+    drive(controller, body, rec=rec)
+
+
+# --- R2: malformed agent.notification arrives degraded, not lost ------------------------
+
+
+def test_agent_notification_bad_request_degrades_to_escaped(controller) -> None:  # R2
+    # The verbatim send raises a BadRequest (malformed markup); the bot re-sends the message
+    # HTML-escaped as plain text so the ping still arrives.
+    def reject_broken(endpoint: str, payload: dict) -> bool:
+        return endpoint == "sendMessage" and "<broken>" in payload.get("text", "")
+
+    rec = RecordingRequest(bad_request=reject_broken)
+
+    async def body(d) -> None:
+        await d.event(agent_notification_event("e-1", "build <broken> markup"))
+        sends = d.rec.of("sendMessage")
+        assert len(sends) == 2  # the rejected verbatim attempt, then the degraded fallback
+        assert "<broken>" in sends[0]["text"]  # first attempt kept the agent markup verbatim
+        # the fallback neutralised the broken markup and still carries the Open button + label
+        fallback = sends[1]
+        assert "&lt;broken&gt;" in fallback["text"]
+        assert "<broken>" not in fallback["text"]
+        assert "<b>e-1</b>" in fallback["text"]  # scoping header preserved
+        rows = (fallback.get("reply_markup") or {}).get("inline_keyboard", [])
+        data = [b["callback_data"] for row in rows for b in row if "callback_data" in b]
+        assert data == [cb(render.CB_ENV, "e-1")]
+
+    drive(controller, body, rec=rec)
+
+
+def test_well_formed_notification_not_degraded(controller) -> None:  # R2 (no false degrade)
+    # A well-formed notification takes the verbatim path once and is never escaped, even with the
+    # degrade machinery armed (the predicate only fires on the broken marker).
+    def reject_broken(endpoint: str, payload: dict) -> bool:
+        return endpoint == "sendMessage" and "<broken>" in payload.get("text", "")
+
+    rec = RecordingRequest(bad_request=reject_broken)
+
+    async def body(d) -> None:
+        await d.event(agent_notification_event("e-1", "Build <b>done</b>"))
+        sends = d.rec.of("sendMessage")
+        assert len(sends) == 1  # verbatim only — no fallback
+        assert "Build <b>done</b>" in sends[0]["text"]  # markup passed through, unescaped
+        assert "&lt;b&gt;" not in sends[0]["text"]
+
+    drive(controller, body, rec=rec)
 
 
 # --- BT-07/BT-08: silent/loud fresh-send hygiene ----------------------------------------

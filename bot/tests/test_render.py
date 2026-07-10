@@ -723,6 +723,25 @@ def test_agent_notification_scoping_label_is_resolved() -> None:  # TS-02-06
     assert "<b>e-1</b>" in unnamed.text
 
 
+def test_agent_notification_degraded_escapes_markup_and_keeps_chrome() -> None:  # R2
+    # The degrade fallback HTML-escapes the agent body (so broken markup can't raise) while
+    # keeping the same scoping header + Open button as the verbatim view.
+    msg = render.agent_notification_degraded("e-1", "My Env", "oops <b>unterminated")
+    assert "<b>My Env</b>" in msg.text  # scoping header still uses real markup
+    assert "&lt;b&gt;unterminated" in msg.text  # agent markup neutralised
+    assert "<b>unterminated" not in msg.text  # raw agent tag is gone
+    assert _flat_data(msg) == [cb(render.CB_ENV, "e-1")]  # Open still keyed on env_id
+    assert _flat_text(msg) == ["Open"]
+
+
+def test_agent_notification_degraded_clamps_over_length_body() -> None:  # R2
+    # An over-length agent body is clamped to the notification budget so the whole message fits
+    # Telegram's ~4096-char limit; the clamp marks the cut with a literal "…".
+    msg = render.agent_notification_degraded("e-1", "e-1", "x" * 8000)
+    assert len(msg.text) < 4096
+    assert msg.text.endswith("…")
+
+
 # --- slice 058: dead-weight repo-copy notification --------------------------------------
 
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -32,6 +32,7 @@ from telegram import (
     Update,
     User,
 )
+from telegram.error import BadRequest
 from telegram.ext import Application
 from telegram.request import BaseRequest, RequestData
 
@@ -105,12 +106,21 @@ class RecordingRequest(BaseRequest):
     call is ``(endpoint, payload)`` where payload is the decoded request parameters — so
     ``reply_markup`` is already a nested dict of ``{text, callback_data}``."""
 
-    def __init__(self, fail_endpoints: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        fail_endpoints: frozenset[str] = frozenset(),
+        bad_request: Callable[[str, dict], bool] | None = None,
+    ) -> None:
         self.calls: list[tuple[str, dict]] = []
         # Endpoints that should raise instead of answering (e.g. to prove a non-fatal startup
         # path) — the only thing stubbed is the network, so a transport raise is the faithful
         # way to simulate a Bot API call failing.
         self.fail_endpoints = fail_endpoints
+        # An optional predicate ``(endpoint, payload) -> bool``: when it returns True the call
+        # raises a Telegram ``BadRequest`` — the faithful way to simulate Telegram rejecting a
+        # send (malformed HTML entities, over-length body) for the R2 degrade path. The call is
+        # still recorded first, so a test can assert the rejected attempt was made.
+        self.bad_request = bad_request
 
     @property
     def read_timeout(self) -> float | None:
@@ -130,6 +140,8 @@ class RecordingRequest(BaseRequest):
         self.calls.append((endpoint, payload))
         if endpoint in self.fail_endpoints:
             raise RuntimeError(f"simulated {endpoint} failure")
+        if self.bad_request is not None and self.bad_request(endpoint, payload):
+            raise BadRequest(f"simulated {endpoint} bad request")
         body = {"ok": True, "result": self._canned(endpoint, payload)}
         return 200, json.dumps(body).encode()
 
@@ -229,11 +241,19 @@ class Driver:
         await self.events.handle_event(envelope)
 
 
-def drive(controller: FakeController, body, *, settings: Settings | None = None) -> None:
-    """Run an async test ``body(driver)`` against a freshly-built, initialised application."""
+def drive(
+    controller: FakeController,
+    body,
+    *,
+    settings: Settings | None = None,
+    rec: RecordingRequest | None = None,
+) -> None:
+    """Run an async test ``body(driver)`` against a freshly-built, initialised application. Pass a
+    pre-built ``rec`` (e.g. one with ``fail_endpoints`` or a ``bad_request`` predicate) to drive a
+    transport-failure / Telegram-rejection path."""
 
     async def _run() -> None:
-        async with bot_app(controller, settings=settings) as driver:
+        async with bot_app(controller, settings=settings, rec=rec) as driver:
             await body(driver)
 
     asyncio.run(_run())
@@ -241,11 +261,14 @@ def drive(controller: FakeController, body, *, settings: Settings | None = None)
 
 @asynccontextmanager
 async def bot_app(
-    controller: FakeController, *, settings: Settings | None = None
+    controller: FakeController,
+    *,
+    settings: Settings | None = None,
+    rec: RecordingRequest | None = None,
 ) -> AsyncIterator[Driver]:
     settings = settings or make_settings()
     state = BotState()
-    rec = RecordingRequest()
+    rec = rec or RecordingRequest()
     app = build_application(settings, controller, state, request=rec)  # type: ignore[arg-type]
     events = EventRenderer(app.bot, state, settings)
     await app.initialize()
@@ -402,11 +425,17 @@ def make_session(
     )
 
 
-def event(type_: EventType, env: Environment) -> EventEnvelope:
+def event(
+    type_: EventType,
+    env: Environment,
+    *,
+    time: datetime | None = None,
+    event_id: str | None = None,
+) -> EventEnvelope:
     return EventEnvelope(
-        id=f"evt-{env.env_id}-{type_.value}",
+        id=event_id or f"evt-{env.env_id}-{type_.value}",
         type=type_,
-        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
+        time=time or datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
         env_id=env.env_id,
         data=env,
     )

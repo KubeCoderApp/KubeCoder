@@ -332,6 +332,12 @@ _ERROR_BUDGET = 600  # the error detail/title line (in error)
 _RESTART_REASON_BUDGET = 200  # the involuntary-restart reason
 _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta line
 
+# The agent.notification degrade budget (R2). A malformed or over-length agent notification is
+# re-sent HTML-escaped + clamped to this budget by :func:`agent_notification_degraded` so it fits
+# Telegram's ~4096 rendered-char limit under the small `<b>{label}</b>` header (the env id/name is
+# a few dozen chars) with generous headroom.
+_NOTIFICATION_BUDGET = 3900
+
 # The exposed-port links (R4) are the env-detail body's other unbounded contributor: the manifest
 # can expose arbitrarily many app + service ports, and each link's label/url are free strings off
 # the contract, so an uncapped section could push env_detail past Telegram's ~4096 (R5 / R-024).
@@ -707,6 +713,21 @@ def agent_notification(env_id: str, label: str, message: str) -> RenderedMessage
     env-detail callback), no decorative emoji."""
     return RenderedMessage(
         f"<b>{esc(label)}</b>\n{message}",
+        [[button("Open", cb(CB_ENV, env_id))]],
+    )
+
+
+def agent_notification_degraded(env_id: str, label: str, message: str) -> RenderedMessage:
+    """The **degraded** ``agent.notification`` fallback (R2), used only when the verbatim send
+    raises a Telegram ``BadRequest`` (malformed markup, or an over-length body): the agent's
+    ``message`` is HTML-escaped — so broken markup can no longer raise — and clamped to
+    :data:`_NOTIFICATION_BUDGET`, under the same ``<b>{label}</b>`` scoping header and single
+    ``Open`` button (:data:`CB_ENV`) as :func:`agent_notification`. A degraded ping still
+    arrives; a well-formed, in-budget notification never reaches here (it took the verbatim
+    path)."""
+    body = _clamp_escaped(message, _NOTIFICATION_BUDGET, keep_end=False)
+    return RenderedMessage(
+        f"<b>{esc(label)}</b>\n{body}",
         [[button("Open", cb(CB_ENV, env_id))]],
     )
 

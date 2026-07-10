@@ -9,9 +9,12 @@ at the sink (D025), so by the time we render an event it is new.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import datetime
 
 from telegram import Bot
+from telegram.error import BadRequest
 
 from kubecoder_contracts import (
     AgentNotificationData,
@@ -49,8 +52,56 @@ class EventRenderer:
         self.bot = bot
         self.state = state
         self.settings = settings
+        # R3 / D142: per-env serialization + a per-env high-water mark of the last rendered
+        # envelope time. The controller's surface-② is at-least-once and *unordered* and the sink
+        # renders each event in its own background task, so two events for one env can race; these
+        # impose an ordered, at-most-latest display *at the edge*, per env, without serializing
+        # unrelated envs against one another. Both are keyed on env_id and live for the process
+        # (disposable like the rest of BotState — the bot reconciles from the controller). They are
+        # deliberately NOT dropped on ``deleted``: the mark is a timestamp, so a genuinely new env
+        # (env ids carry a fresh random suffix, never reused) always has a newer time and is never
+        # blocked, while dropping it would let a stale post-``deleted`` event re-render — the exact
+        # out-of-order this fixes.
+        self._env_locks: dict[str, asyncio.Lock] = {}
+        self._last_rendered: dict[str, datetime] = {}
 
     async def handle_event(self, envelope: EventEnvelope) -> None:
+        """Render one surface-② event. ``agent.notification`` is a standalone broadcast handled
+        outside R3's ordering (R2 governs its degraded delivery); every lifecycle event renders
+        through the per-env serialized, ordered path (R3 / D142)."""
+        if envelope.type == EventType.agent_notification:
+            data = envelope.data
+            message = data.message if isinstance(data, AgentNotificationData) else ""
+            name = data.name if isinstance(data, AgentNotificationData) else None
+            label = render.display_label_or(name, envelope.env_id)
+            await self._broadcast_notification(envelope.env_id, label, message)
+            return
+        # R3 / D142: serialize the tracked env-detail edit path per env and drop an event that is
+        # stale by envelope time. The stale compare and the render share one critical section, so
+        # two concurrent tasks can never both pass the check before either renders. Different envs
+        # take different locks and still render concurrently.
+        lock = self._env_locks.get(envelope.env_id)
+        if lock is None:
+            lock = self._env_locks[envelope.env_id] = asyncio.Lock()
+        async with lock:
+            last = self._last_rendered.get(envelope.env_id)
+            if last is not None and envelope.time < last:
+                logger.info(
+                    "dropping stale event %s (%s) for env %s: time %s < last-rendered %s",
+                    envelope.id,
+                    envelope.type,
+                    envelope.env_id,
+                    envelope.time,
+                    last,
+                )
+                return
+            self._last_rendered[envelope.env_id] = envelope.time
+            await self._render_lifecycle(envelope)
+
+    async def _render_lifecycle(self, envelope: EventEnvelope) -> None:
+        """Render one ordered lifecycle event — the terminal ``deleted`` line, or the env-detail
+        edit/broadcast plus the ``started`` dead-weight notification. Always called inside the
+        per-env lock, so it is the serialized critical section for an env."""
         if envelope.type == EventType.deleted:
             data = envelope.data
             repo = data.repo if isinstance(data, EnvironmentDeletedData) else ""
@@ -60,15 +111,6 @@ class EventRenderer:
                 envelope.env_id, render.deleted(envelope.env_id, label, repo), broadcast=False
             )
             self.state.untrack_env(envelope.env_id)
-            return
-        if envelope.type == EventType.agent_notification:
-            data = envelope.data
-            message = data.message if isinstance(data, AgentNotificationData) else ""
-            name = data.name if isinstance(data, AgentNotificationData) else None
-            label = render.display_label_or(name, envelope.env_id)
-            await self._broadcast_fresh(
-                render.agent_notification(envelope.env_id, label, message)
-            )
             return
         env = envelope.data  # full Environment snapshot for every non-deleted event
         rendered = render.env_detail(
@@ -99,7 +141,7 @@ class EventRenderer:
         the fresh broadcast (BT-07): a routine lifecycle broadcast is silent, an
         ``environment.error`` is loud. Edits inherently never notify, so ``silent`` is ignored on
         the edit path. ``silent`` stays an opaque bool here — the EventType→loudness decision is
-        made in :meth:`handle_event`, keeping this method ignorant of event types."""
+        made in :meth:`_render_lifecycle`, keeping this method ignorant of event types."""
         targets = self.state.messages_for(env_id)
         if targets:
             for chat_id, message_id in targets:
@@ -116,12 +158,41 @@ class EventRenderer:
                 except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                     logger.warning("failed to post event to chat %s", chat_id, exc_info=True)
 
+    async def _broadcast_notification(self, env_id: str, label: str, message: str) -> None:
+        """Broadcast an ``agent.notification`` fresh to every allow-listed chat (R2). The agent's
+        text is sent **verbatim** first so valid Telegram HTML from the agent renders (the
+        contract's pass-through); on a Telegram ``BadRequest`` — malformed markup or an
+        over-length body — the message is re-sent HTML-escaped as plain text, clamped to the
+        notification budget, so a broken ping arrives *degraded* rather than being lost. Per-chat
+        error isolation matches the lifecycle broadcast — one chat failing never blocks the rest —
+        and the degrade is per chat: a chat that took the verbatim send never sees the fallback."""
+        verbatim = render.agent_notification(env_id, label, message)
+        for chat_id in self.settings.allowed_chat_ids:
+            try:
+                await send_or_edit(self.bot, chat_id, verbatim)
+            except BadRequest:
+                # Malformed or over-length markup — re-send the escaped, clamped fallback so the
+                # notification still arrives.
+                try:
+                    await send_or_edit(
+                        self.bot,
+                        chat_id,
+                        render.agent_notification_degraded(env_id, label, message),
+                    )
+                except Exception:  # noqa: BLE001 — one chat failing must not block the rest
+                    logger.warning(
+                        "failed to post degraded notification to chat %s", chat_id, exc_info=True
+                    )
+            except Exception:  # noqa: BLE001 — one chat failing must not block the rest
+                logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
+
     async def _broadcast_fresh(self, rendered: RenderedMessage) -> None:
         """Post a *fresh, untracked* message to every allow-listed chat — reuses
         ``send_or_edit``'s fresh-send with the same per-chat error isolation as the lifecycle
-        broadcast, but never consults or updates the env's tracked detail snapshot. Used for
-        ``agent.notification``, which is a standalone message, not an edit-in-place lifecycle
-        snapshot."""
+        broadcast, but never consults or updates the env's tracked detail snapshot. Used for the
+        dead-weight-copies notification (slice 058), a bot-rendered — already escaped + budgeted —
+        standalone message (``agent.notification`` takes its own degrade-aware path,
+        :meth:`_broadcast_notification`)."""
         for chat_id in self.settings.allowed_chat_ids:
             try:
                 await send_or_edit(self.bot, chat_id, rendered)
