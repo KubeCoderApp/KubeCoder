@@ -2497,6 +2497,39 @@ def test_sessions_shrunk_list_index_degrades_within_env(controller) -> None:  # 
     drive(controller, body)
 
 
+def test_sessions_negative_index_degrades_within_env_not_wraparound(controller) -> None:  # D146
+    # A negative index is never emitted by a real button (rows are always ``str(i)`` for i >= 0),
+    # but Python list indexing silently wraps a negative index to count from the end instead of
+    # raising — so ``sessions[-1]`` would resolve to the LAST session rather than degrading. The
+    # resolver must bounds-check explicitly (mirroring ``_deadweight_ref``) so an out-of-band
+    # negative index degrades within the env (re-render its list) instead of silently acting on
+    # an arbitrary session.
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        controller.sessions = [make_session("first"), make_session("second"), make_session("third")]
+        await d.tap(cb(render.CB_SESSIONS, "e-1"), message_id=80)  # render + stash the 3 sessions
+        await d.tap(cb2(render.CB_SESSION_STOP_OK, tok, "-1"), message_id=80)
+        assert not any(c[0] == "stop_session" for c in controller.calls)  # never "third"
+        assert ("list_sessions", "e-1") in controller.calls  # degraded within-env (re-rendered)
+
+    drive(controller, body)
+
+
+def test_pick_folder_negative_index_degrades_within_env_not_wraparound(controller) -> None:  # D146
+    # Same wraparound hazard for the launch-cwd picker: a negative index must not silently resolve
+    # to the last candidate (Python's ``cwds[-1]``) — it re-opens that env's picker instead.
+    controller.cwds = ["DesignAssistant", "Other"]
+
+    async def body(d) -> None:
+        tok = render.envtok("e-1")
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)  # stash [DA, Other] for e-1
+        await d.tap(cb2(render.CB_SESSION_CWD, tok, "-1"), message_id=80)
+        assert not any(c[0] == "start_session" for c in controller.calls)  # never "Other"
+        assert "Launch folder" in d.rec.last_text()  # re-opened that env's picker
+
+    drive(controller, body)
+
+
 # --- R1: controller transport failures reach the operator -------------------------------
 
 

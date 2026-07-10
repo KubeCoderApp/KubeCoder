@@ -787,10 +787,17 @@ async def _session_start_cwd(
         return
     env_id, cwds = stashed
     try:
-        chosen = cwds[int(idx_str)]
-    except (ValueError, IndexError):  # env known, candidate gone → re-open that env's picker
+        i = int(idx_str)
+    except ValueError:
         await _session_start(context, chat_id, message_id, env_id)
         return
+    # Explicit bounds check, not a bare try/except IndexError: a negative index would otherwise
+    # wrap around (``cwds[-1]`` is the LAST candidate) instead of degrading — mirrors
+    # ``_deadweight_ref``'s equivalent guard.
+    if not 0 <= i < len(cwds):  # env known, candidate gone → re-open that env's picker
+        await _session_start(context, chat_id, message_id, env_id)
+        return
+    chosen = cwds[i]
     await _controller(context).start_session(env_id, cwd=chosen)
     # The picker has done its job — drop this token's cwd stash (mirrors /create popping its
     # candidate stash at conversation END). Only on the success path: the misses above re-render
@@ -813,9 +820,14 @@ def _session_ref(
         return None
     env_id, sessions = stashed
     try:
-        return (env_id, sessions[int(idx_str)].name)
-    except (ValueError, IndexError):
+        i = int(idx_str)
+    except ValueError:
         return (env_id, None)
+    # Explicit bounds check (not a bare try/except IndexError): Python allows negative indices to
+    # wrap around (``sessions[-1]`` is the LAST session, not an error), which would let a
+    # never-legitimately-emitted negative index silently resolve to the wrong row instead of
+    # degrading — mirrors ``_deadweight_ref``'s equivalent guard.
+    return (env_id, sessions[i].name) if 0 <= i < len(sessions) else (env_id, None)
 
 
 async def _session_confirm(
