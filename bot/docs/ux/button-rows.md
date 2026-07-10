@@ -80,7 +80,7 @@ Refresh would be redundant chrome.
   posted when an env starts carrying dead-weight repo copies — **one single-button row per reported
   copy**, each labelled `Delete <repo>` and `<envtok>:<index>`-addressed (the env id and the
   unbounded on-disk location are both out of the `callback_data`, D146). It is a fresh, untracked
-  broadcast, so `events.py` stashes `envtok → (env_id, copies)` per chat at broadcast; it is not an
+  broadcast, so `events.py` stashes `envtok → (env_id, label, copies)` per chat at broadcast; it is not an
   env-detail keyboard, so the single-button-row invariant does not apply; when no copies remain it
   re-renders to a terminal, button-less "cleaned" line. Its confirm (`deadweight_confirm`) is one
   two-button row `[Yes, delete, « Back]`, with `« Back` (env-id-inline) re-rendering **and

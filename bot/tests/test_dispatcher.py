@@ -2190,10 +2190,13 @@ def test_started_event_with_deadweight_broadcasts_notification(controller) -> No
         assert "loc-shared" in sends[0]["text"]  # the body names where the copy is
         # the notification is untracked (a fresh broadcast) — only the detail card stays tracked
         assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]
-        # the broadcast stashed (env_id, copies) keyed by the token, so the first Delete tap can
-        # resolve the copy the operator saw (the env id is out of the callback_data) (D146)
+        # the broadcast stashed (env_id, label, copies) keyed by the token, so the first Delete tap
+        # can resolve the copy the operator saw (env id out of the callback_data) and the terminal
+        # can still name the env (D146)
         stashed = d.app.chat_data[CHAT_ID]["deadweight_stash"][tok]
-        assert stashed[0] == "e-1" and stashed[1][0].location == "loc-shared"
+        assert stashed[0] == "e-1"
+        assert stashed[1] == "e-1"  # no display name set → the label falls back to the env_id
+        assert stashed[2][0].location == "loc-shared"
 
     drive(controller, body)
 
@@ -2276,8 +2279,9 @@ def test_deadweight_cleanup_deletes_correct_copy_and_rerenders(controller) -> No
         assert cb2(render.CB_DEADWEIGHT, tok, "0") in d.rec.last_callback_data()
         assert "pvginkel/A" in edit["text"]  # surviving copy shown
         assert "pvginkel/B" not in edit["text"]  # deleted copy dropped
-        # the re-render re-stashed the survivors so a subsequent Delete still resolves
-        assert d.app.chat_data[CHAT_ID]["deadweight_stash"][tok][1] == [c0]
+        # the re-render re-stashed the survivors (index 2 of the (env_id, label, copies) tuple) so a
+        # subsequent Delete still resolves
+        assert d.app.chat_data[CHAT_ID]["deadweight_stash"][tok][2] == [c0]
 
     drive(controller, body)
 
@@ -2311,6 +2315,24 @@ def test_deadweight_confirm_out_of_range_index_graceful(controller) -> None:  # 
         assert not any(c[0] == "cleanup_repo" for c in controller.calls)
         assert d.rec.last_callback_data() == []  # terminal, no button
         assert "already been cleaned" in d.rec.last_text().lower()
+
+    drive(controller, body)
+
+
+def test_deadweight_gone_terminal_names_env_by_display_name(controller) -> None:  # D146 regression
+    # The 'already cleaned' terminal names the env by its operator-set display NAME — resolved from
+    # the stash (which carries the label alongside the copies), not the bare env_id. The fresh GET
+    # that used to supply the label was removed (resolve-off-stash), so the label must ride the
+    # stash or this regresses to showing the env_id (round-1 finding).
+    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
+
+    async def body(d) -> None:
+        tok = await _open_deadweight(d, [c0], env_id="env-abc", name="My Env")
+        await d.tap(cb2(render.CB_DEADWEIGHT, tok, "5"), message_id=90)  # out of range → terminal
+        text = d.rec.last_text()
+        assert "My Env" in text  # the friendly display name…
+        assert "env-abc" not in text  # …not the bare env_id
+        assert "already been cleaned" in text.lower()
 
     drive(controller, body)
 
@@ -2365,8 +2387,9 @@ def test_deadweight_confirm_back_rerenders_notification(controller) -> None:  # 
         edit = d.rec.of("editMessageText")[-1]
         assert edit["message_id"] == 90  # re-rendered in place
         assert cb2(render.CB_DEADWEIGHT, tok, "0") in d.rec.last_callback_data()  # back to Delete
-        # « Back re-stashed so a subsequent Delete tap resolves against the fresh copies
-        assert d.app.chat_data[CHAT_ID]["deadweight_stash"][tok][1] == [c0]
+        # « Back re-stashed so a subsequent Delete tap resolves against the fresh copies (copies are
+        # index 2 of the (env_id, label, copies) tuple)
+        assert d.app.chat_data[CHAT_ID]["deadweight_stash"][tok][2] == [c0]
 
     drive(controller, body)
 

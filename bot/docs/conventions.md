@@ -94,9 +94,11 @@ would let a stale tap resolve to the **wrong env**. Instead (`render.cb2`):
   suffix — which two envs can share — is deliberately not used.
 - Each rendered list/notification stashes `envtok → (env_id, items)` in `context.chat_data` under a
   per-flow key (`_SESSION_STASH`, `_CWD_CANDIDATES`, `_DEADWEIGHT_STASH`) — a **dict keyed by the
-  token**, bounded LRU (`_stash_put` / `_stash_get` in `handlers.py`). The dead-weight notification
-  is a surface-② broadcast, so `events.py` stashes it via `application.chat_data[chat_id]` at
-  broadcast; the in-place cleanup / « Back re-renders re-stash from a handler.
+  token**, bounded LRU (`_stash_put` / `_stash_get` in `handlers.py`). The dead-weight stash also
+  carries the env's display label (`(env_id, label, copies)`) so its "already cleaned" terminal can
+  name the env without a fresh GET. The dead-weight notification is a surface-② broadcast, so
+  `events.py` stashes it via `application.chat_data[chat_id]` at broadcast; the in-place cleanup /
+  « Back re-renders re-stash from a handler.
 - Resolution looks the callback's token up: a **hit** yields that env's `(env_id, items)` and the
   index into the list the operator saw (not a fresh GET, which could reorder sessions or shift
   dead-weight copies and act on the wrong item), and the name/identity is handed to the controller

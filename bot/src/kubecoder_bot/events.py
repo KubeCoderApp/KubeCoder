@@ -204,7 +204,7 @@ class EventRenderer:
         ``agent.notification`` takes its own degrade-aware :meth:`_broadcast_notification`)."""
         rendered = render.deadweight_notification(env)
         token = render.envtok(env.env_id)
-        value = (env.env_id, env.dead_weight_copies)
+        value = (env.env_id, render.display_label(env), env.dead_weight_copies)
         for chat_id in self.settings.allowed_chat_ids:
             try:
                 await send_or_edit(self.bot, chat_id, rendered)

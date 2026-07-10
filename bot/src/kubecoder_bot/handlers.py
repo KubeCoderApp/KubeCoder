@@ -94,7 +94,10 @@ _RENAME_MSG = "rename_msg"
 # misses and degrades, it never mis-resolves.
 _SESSION_STASH = "session_stash"  # chat_data: {envtok: (env_id, list[SessionView])}
 _CWD_CANDIDATES = "cwd_candidates"  # chat_data: {envtok: (env_id, list[str])} — picker candidates
-_DEADWEIGHT_STASH = "deadweight_stash"  # chat_data: {envtok: (env_id, list[DeadWeightCopy])}
+# The dead-weight stash also carries the env's display label — its 'already cleaned' terminal names
+# the env, and resolving off the stash (not a fresh GET) means the label can't be re-derived at tap
+# time, so it rides along captured at render.
+_DEADWEIGHT_STASH = "deadweight_stash"  # chat_data: {envtok: (env_id, label, list[DeadWeightCopy])}
 
 # Bound on each token-keyed stash. A single operator interacts with a handful of envs, so this is
 # never reached in practice; it only backstops unbounded growth. Eviction is safe (an evicted token
@@ -958,21 +961,22 @@ async def _sync_only(
 
 def _deadweight_ref(
     context: ContextTypes.DEFAULT_TYPE, token: str, idx_str: str
-) -> tuple[str, object | None] | None:
-    """Resolve a dead-weight tap's ``(env_id, copy)`` off the token-keyed stash (captured when the
-    notification rendered). ``None`` on a token **miss** (→ non-env-specific recovery);
-    ``(env_id, None)`` on a **hit** whose index is out of range (already cleaned / shifted → the
-    terminal 'already cleaned' state). The copy identity ``{kind, location}`` comes from the stash —
-    the exact copy the operator saw — and is handed to the controller intact."""
+) -> tuple[str, str, object | None] | None:
+    """Resolve a dead-weight tap's ``(env_id, label, copy)`` off the token-keyed stash (captured at
+    render). ``None`` on a token **miss** (→ non-env-specific recovery);
+    ``(env_id, label, None)`` on a **hit** whose index is out of range (already cleaned / shifted →
+    the terminal 'already cleaned' state, which names the env by ``label``). The copy identity
+    ``{kind, location}`` comes from the stash — the exact copy the operator saw — and is handed to
+    the controller intact."""
     stashed = _stash_get(context.chat_data, _DEADWEIGHT_STASH, token)
     if stashed is None:
         return None
-    env_id, copies = stashed
+    env_id, label, copies = stashed
     try:
         i = int(idx_str)
     except ValueError:
-        return (env_id, None)
-    return (env_id, copies[i]) if 0 <= i < len(copies) else (env_id, None)
+        return (env_id, label, None)
+    return (env_id, label, copies[i]) if 0 <= i < len(copies) else (env_id, label, None)
 
 
 async def _deadweight_confirm(
@@ -986,9 +990,8 @@ async def _deadweight_confirm(
     if ref is None:  # token miss → non-env-specific recovery, never an action
         await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
         return
-    env_id, copy = ref
+    env_id, label, copy = ref
     if copy is None:
-        label = render.display_label_or(None, env_id)
         await send_or_edit(context.bot, chat_id, render.deadweight_gone(label), message_id)
         return
     await send_or_edit(
@@ -1010,9 +1013,8 @@ async def _deadweight_cleanup(
     if ref is None:  # token miss → non-env-specific recovery, never an action
         await send_or_edit(context.bot, chat_id, render.view_expired(), message_id)
         return
-    env_id, copy = ref
+    env_id, label, copy = ref
     if copy is None:
-        label = render.display_label_or(None, env_id)
         await send_or_edit(context.bot, chat_id, render.deadweight_gone(label), message_id)
         return
     updated = await _controller(context).cleanup_repo(env_id, copy.kind, copy.location)
@@ -1020,7 +1022,7 @@ async def _deadweight_cleanup(
         context.chat_data,
         _DEADWEIGHT_STASH,
         render.envtok(env_id),
-        (env_id, updated.dead_weight_copies),
+        (env_id, render.display_label(updated), updated.dead_weight_copies),
     )
     await send_or_edit(
         context.bot, chat_id, render.deadweight_notification(updated), message_id
@@ -1040,7 +1042,7 @@ async def _deadweight_back(
         context.chat_data,
         _DEADWEIGHT_STASH,
         render.envtok(env_id),
-        (env_id, env.dead_weight_copies),
+        (env_id, render.display_label(env), env.dead_weight_copies),
     )
     await send_or_edit(context.bot, chat_id, render.deadweight_notification(env), message_id)
 
