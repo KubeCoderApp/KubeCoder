@@ -780,9 +780,9 @@ def deadweight_notification(env: Environment) -> RenderedMessage:
     One Delete control per reported copy, each addressed ``<envtok>:<index>`` — a short
     env-scoping token + the copy's INDEX into ``env.dead_weight_copies``. The copy's on-disk
     ``location`` is an unbounded path and the env id would overflow 64 bytes at a max-slug env, so
-    both stay out of the ``callback_data``: the handler stashes ``(env_id, copies)`` keyed by the
-    token when this renders and resolves the index against the copies the operator SAW (D146). The
-    button label distinguishes the copy by its ``repo`` display identity.
+    both stay out of the ``callback_data``: the handler stashes ``(env_id, label, copies)`` keyed
+    by the token when this renders and resolves the index against the copies the operator SAW
+    (D146). The button label distinguishes the copy by its ``repo`` display identity.
 
     When no copies remain (re-rendered after the last cleanup) it becomes a terminal 'cleaned' line
     with NO button — an env-detail nav button would re-track the detail card."""

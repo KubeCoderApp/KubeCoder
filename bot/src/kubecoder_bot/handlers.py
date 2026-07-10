@@ -1033,10 +1033,10 @@ async def _deadweight_back(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
     """The confirm dialog's « Back (the ``dwbk:`` tap, env id inline): re-render the notification in
-    place from a fresh GET **and RE-STASH** ``(env_id, copies)`` under the env's token — otherwise a
-    concurrent cleanup could diverge the display from the stash and resolve a later Delete to the
-    wrong same-env copy (D146). Back to the per-copy Delete controls (or the terminal 'cleaned' line
-    if a concurrent cleanup emptied the report)."""
+    place from a fresh GET **and RE-STASH** ``(env_id, label, copies)`` under the env's token —
+    otherwise a concurrent cleanup could diverge the display from the stash and resolve a later
+    Delete to the wrong same-env copy (D146). Back to the per-copy Delete controls (or the terminal
+    'cleaned' line if a concurrent cleanup emptied the report)."""
     env = await _controller(context).get_environment(env_id)
     _stash_put(
         context.chat_data,

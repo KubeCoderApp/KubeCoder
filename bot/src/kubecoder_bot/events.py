@@ -193,7 +193,7 @@ class EventRenderer:
 
     async def _broadcast_deadweight(self, env) -> None:
         """Post the dead-weight-copies notification (slice 058) *fresh + untracked* to every
-        allow-listed chat AND stash ``(env_id, copies)`` under the env's token in that chat's
+        allow-listed chat AND stash ``(env_id, label, copies)`` under the env's token in that chat's
         ``chat_data`` (D146). The notification's Delete controls carry only ``<envtok>:<index>`` —
         the env id and the unbounded on-disk location are both out of the ≤64-byte callback_data —
         so a Delete tap resolves the copy the operator saw against this stash, exactly as the
