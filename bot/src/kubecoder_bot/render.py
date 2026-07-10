@@ -340,9 +340,11 @@ _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta 
 # "… and N more" tail. Bounded worst case:
 #   one line ≤ `• <a href="">` + `</a>` markup (17) + url (90) + label (30)      = 137
 #   _PORT_LINKS_CAP (5) lines + the "… and N more" tail                          ≈ 700
-# The port links + the samba line render on a live (running) pod while the error line renders only
-# in `error`, so those two branches never both add their max — this bounded section takes its place
-# in the same budget as the per-field caps above and the whole message stays under ~4096.
+# Port links are gated on the manifest having ports, not on env status, so they CAN combine with
+# the error line and a maxed-out setup section on the same message (verified empirically: even
+# stacking every per-field cap + a genuinely large failed-setup section + the maxed port section
+# stays comfortably under 4096, see test_port_links_pathological_lengths_stay_under_budget) — this
+# bounded section takes its place in the same budget as the per-field caps above.
 _PORT_LABEL_BUDGET = 30  # each link's "{name} :{port}" label
 _PORT_URL_BUDGET = 90  # each link's url (href / <code> body)
 _PORT_LINKS_CAP = 5  # max port links listed before the "… and N more" tail

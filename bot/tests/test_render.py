@@ -32,7 +32,6 @@ from kubecoder_contracts import (
 
 from .conftest import (
     deadweight_copy,
-    failed_setup_env,
     make_env,
     make_session,
     make_sync_result,
@@ -325,9 +324,10 @@ def test_port_links_count_spans_ports_and_services() -> None:  # R5
 
 
 def test_port_links_pathological_lengths_stay_under_budget() -> None:  # R5
-    # Absurdly long port names + urls across many ports and services, together with a failed-setup
-    # section on the SAME running env, still render under 4096: the per-line clamps + the cap bound
-    # the section regardless of how big any single entry is.
+    # Absurdly long port names + urls across many ports and services, together with a GENUINELY
+    # large failed-setup section (many failed steps, not just one) on the SAME running env, still
+    # render under 4096: the per-line clamps + the cap bound the port section regardless of how big
+    # any single entry is, and combine safely with the setup section's own independent cap.
     long_url = "http://" + "h" * 4000
     ports = [
         Port(name="p" * 500, port=6000 + i, type=PortType.http, url=long_url) for i in range(40)
@@ -340,8 +340,20 @@ def test_port_links_pathological_lengths_stay_under_budget() -> None:  # R5
         )
         for i in range(40)
     ]
-    env = failed_setup_env("e-1", status=EnvStatus.running).model_copy(
-        update={"ports": ports, "services": services}
+    steps = [
+        SetupStep(
+            name=f"setup-{i}",
+            command=f"cmd-{i}-" + "x" * 200,
+            status=SetupStepStatus.failed,
+            output_tail="e" * 600,
+        )
+        for i in range(50)
+    ]
+    env = make_env("e-1", status=EnvStatus.running, ports=ports).model_copy(
+        update={
+            "services": services,
+            "setup": SetupStatus(overall=SetupStepStatus.failed, steps=steps),
+        }
     )
     assert len(render.env_detail(env).text) < 4096
 
