@@ -16,5 +16,7 @@
   { "method": "GET", "path": "/sessions/headless/{name}/log", "status": 200 },
   { "method": "POST", "path": "/sessions/headless/{name}/interrupt", "status": 204 },
   { "method": "POST", "path": "/env-name", "status": 204 },
-  { "method": "GET", "path": "/notifications", "status": 200 }
+  { "method": "GET", "path": "/notifications", "status": 200 },
+  { "method": "GET", "path": "/projects", "status": 200 },
+  { "method": "POST", "path": "/projects/{verb}", "status": 200 }
 ]

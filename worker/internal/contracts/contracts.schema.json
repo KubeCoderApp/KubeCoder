@@ -224,6 +224,87 @@
       ],
       "type": "string"
     },
+    "ProjectCommandRequest": {
+      "additionalProperties": false,
+      "description": "The run-a-project-command request body \u2014 input for `POST /projects/{verb}`.\n\n`project` is an optional component selector; absent = **all** components in **all** of the\nenv's repos. The `{verb}` (setup / build / test / lint) is a path parameter, not a body\nfield. Parsed by the worker, never emitted.",
+      "properties": {
+        "project": {
+          "title": "Project",
+          "type": "string"
+        }
+      },
+      "title": "ProjectCommandRequest",
+      "type": "object"
+    },
+    "ProjectCommandResult": {
+      "additionalProperties": false,
+      "description": "The terse result of a `kc project <verb>` run \u2014 worker output for `POST /projects/{verb}`.\n\n`ok` is `exit_code == 0`; `exit_code` is the runner's exit code; `output` is the terse\ninit.d-style status text (plus the failed command's combined output on failure). A command\nthat RUNS but FAILS (e.g. a failing test) is a normal result with `ok=false` and a nonzero\n`exit_code`, NOT an error \u2014 the endpoints carry it as a 200 (an infrastructure failure is a\nproblem+json response, owned by the endpoint tasks). The model carries no error field beyond\n`ok` / `exit_code`.",
+      "properties": {
+        "exitCode": {
+          "title": "Exitcode",
+          "type": "integer"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "output": {
+          "title": "Output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "exitCode",
+        "output"
+      ],
+      "title": "ProjectCommandResult",
+      "type": "object"
+    },
+    "ProjectListResponse": {
+      "additionalProperties": false,
+      "description": "The env-wide project list \u2014 worker output for `GET /projects`, proxied by the controller.\n\n`projects` is assembled by fanning out over the env's repos (`WorkerEnvConfig.repoDirs`), one\n`ProjectView` per component per repo. A repo with no `.kubecoder/project.yaml` contributes no\nrows (not an error).",
+      "properties": {
+        "projects": {
+          "items": {
+            "$ref": "#/$defs/ProjectView"
+          },
+          "title": "Projects",
+          "type": "array"
+        }
+      },
+      "title": "ProjectListResponse",
+      "type": "object"
+    },
+    "ProjectView": {
+      "additionalProperties": false,
+      "description": "One row of the env-wide project list \u2014 a `.kubecoder/project.yaml` component projected\nfor the MCP `list_projects` tool.\n\n`project` is the component name (the `projects:` map key: `root` = the repo itself, else a\nfolder name). `description` is the component's human summary (absent when the manifest omits\nit). `cwd` is the effective `/work`-relative working dir the verbs run in \u2014 the worker has\nalready resolved the `ProjectComponent.cwd` default (= the component key). `repo` is the\nrepoDir the component came from; it disambiguates same-named components across the env's\nrepos (a `root` in each cloned repo).",
+      "properties": {
+        "cwd": {
+          "title": "Cwd",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "project": {
+          "title": "Project",
+          "type": "string"
+        },
+        "repo": {
+          "title": "Repo",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "cwd",
+        "repo"
+      ],
+      "title": "ProjectView",
+      "type": "object"
+    },
     "ReadyStep": {
       "additionalProperties": false,
       "properties": {

@@ -68,6 +68,12 @@ from .mcp import (
 from .notifications import AgentNotificationForward, NotificationKind
 from .problem import Problem, ProblemType
 from .project import Autopatch, ProjectComponent, ProjectManifest
+from .project_command import (
+    ProjectCommandRequest,
+    ProjectCommandResult,
+    ProjectListResponse,
+    ProjectView,
+)
 from .session import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
@@ -178,6 +184,11 @@ __all__ = [
     "Autopatch",
     "ProjectComponent",
     "ProjectManifest",
+    # project_command
+    "ProjectCommandRequest",
+    "ProjectCommandResult",
+    "ProjectListResponse",
+    "ProjectView",
     # session
     "HeadlessCreateRequest",
     "HeadlessSendRequest",

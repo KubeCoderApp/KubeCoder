@@ -45,8 +45,12 @@ from kubecoder_contracts import (
     PortType,
     Preamble,
     ProblemType,
+    ProjectCommandRequest,
+    ProjectCommandResult,
     ProjectComponent,
+    ProjectListResponse,
     ProjectManifest,
+    ProjectView,
     RenameEnvironmentRequest,
     RepoCleanupRequest,
     RepoSyncOutcome,
@@ -2448,3 +2452,81 @@ def test_project_autopatch_requires_cycle() -> None:
     # PM-04: an autopatch block with no cycle is rejected (cycle is the required member).
     with pytest.raises(ValidationError):
         ProjectManifest.model_validate({"autopatch": {}})
+
+
+# --- Remote project-command wire shapes (slice 076, D152) -------------------------------
+
+
+def test_project_view_round_trips_camel_case() -> None:
+    # The list-view row serializes by_alias (all single-word fields stay verbatim) and parses back
+    # from the camelCase wire form; description is optional and present here.
+    view = ProjectView(
+        project="backend", description="the API backend", cwd="services/api", repo="DesignAssistant"
+    )
+    wire = view.model_dump(by_alias=True)
+    assert wire == {
+        "project": "backend",
+        "description": "the API backend",
+        "cwd": "services/api",
+        "repo": "DesignAssistant",
+    }
+    assert ProjectView.model_validate(wire) == view
+
+
+def test_project_view_description_optional_defaults_to_none() -> None:
+    # description is the sole optional field; absent = None and the other three are required.
+    view = ProjectView.model_validate({"project": "root", "cwd": ".", "repo": "DesignAssistant"})
+    assert view.description is None
+    with pytest.raises(ValidationError):
+        ProjectView.model_validate({"project": "root", "cwd": "."})  # missing repo
+
+
+def test_project_view_rejects_unknown_key() -> None:
+    # extra="forbid" (CamelModel) rejects an unknown key, never silently drops it.
+    with pytest.raises(ValidationError):
+        ProjectView.model_validate(
+            {"project": "root", "cwd": ".", "repo": "r", "path": "services/api"}
+        )
+
+
+def test_project_list_response_nests_views_and_defaults_empty() -> None:
+    # The env-wide list nests ProjectView rows; `projects` defaults to [] (empty env) and
+    # round-trips by_alias.
+    assert ProjectListResponse().projects == []
+    resp = ProjectListResponse(
+        projects=[ProjectView(project="root", cwd=".", repo="DesignAssistant")]
+    )
+    wire = resp.model_dump(by_alias=True)
+    assert wire == {
+        "projects": [
+            {"project": "root", "description": None, "cwd": ".", "repo": "DesignAssistant"}
+        ]
+    }
+    assert ProjectListResponse.model_validate(wire) == resp
+
+
+def test_project_command_request_selector_optional() -> None:
+    # The input body's `project` selector is optional; absent = all components in all repos.
+    assert ProjectCommandRequest().project is None
+    assert ProjectCommandRequest(project="backend").project == "backend"
+    assert ProjectCommandRequest.model_validate({"project": "backend"}).project == "backend"
+
+
+def test_project_command_result_exit_code_camel_alias() -> None:
+    # The result's exit_code field serializes to the camelCase `exitCode` wire name; ok/output stay
+    # verbatim. A failing command is data: ok=false with a nonzero exitCode round-trips.
+    failed = ProjectCommandResult(ok=False, exit_code=2, output="[fail] backend test: 1 failed")
+    wire = failed.model_dump(by_alias=True)
+    assert wire == {"ok": False, "exitCode": 2, "output": "[fail] backend test: 1 failed"}
+    assert ProjectCommandResult.model_validate(wire) == failed
+    # Parses from the camelCase wire form (populate_by_name is on, but the wire uses the alias).
+    parsed = ProjectCommandResult.model_validate(
+        {"ok": True, "exitCode": 0, "output": "[ ok ] backend build"}
+    )
+    assert parsed.exit_code == 0 and parsed.ok is True
+
+
+def test_project_command_result_requires_all_fields() -> None:
+    # All three fields are required — none carry error semantics beyond ok/exitCode.
+    with pytest.raises(ValidationError):
+        ProjectCommandResult.model_validate({"ok": True, "exitCode": 0})  # missing output

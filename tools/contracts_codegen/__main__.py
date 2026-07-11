@@ -44,6 +44,10 @@ from kubecoder_contracts import (
     NotificationKind,
     Problem,
     ProblemType,
+    ProjectCommandRequest,
+    ProjectCommandResult,
+    ProjectListResponse,
+    ProjectView,
     ReadyStep,
     ReadyzReport,
     ResultEvent,
@@ -99,6 +103,9 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     ResultEvent,
     SessionLogResponse,
     AgentNotificationForward,
+    ProjectListResponse,
+    ProjectCommandRequest,
+    ProjectCommandResult,
 )
 
 # The root the generator walks from; a top-level `$ref` makes go-jsonschema emit every def.
@@ -331,6 +338,37 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         message="build finished",
         session_name="claude",
     ),
+    # Every field non-zero (slice 076): the required project/cwd/repo plus a non-empty
+    # `description` so the Go `*string,omitempty` never drops on the remarshal. The
+    # description-absent (nil) shape lives in the minimal fixture + the pytest tests.
+    "ProjectView": ProjectView(
+        project="backend",
+        description="the API backend service",
+        cwd="backend",
+        repo="DesignAssistant",
+    ),
+    "ProjectListResponse": ProjectListResponse(
+        projects=[
+            ProjectView(
+                project="backend",
+                description="the API backend service",
+                cwd="backend",
+                repo="DesignAssistant",
+            ),
+        ],
+    ),
+    # The optional `project` selector present + non-empty so the Go `*string,omitempty` never
+    # drops on the remarshal; the absent-selector (all-components) shape is the minimal fixture.
+    "ProjectCommandRequest": ProjectCommandRequest(project="backend"),
+    # NON-ZERO everywhere forces the (semantically impossible) ok=true + nonzero-exitCode pairing:
+    # `_assert_no_zero_values` requires a True bool and a nonzero int, yet ok=(exitCode==0). The
+    # realistic ok/exitCode pairings (success true/0, failure false/nonzero) live in the minimal
+    # fixture + the pytest tests, never here.
+    "ProjectCommandResult": ProjectCommandResult(
+        ok=True,
+        exit_code=42,
+        output="backend build ran",
+    ),
 }
 
 # Required-fields-only (minimal / absent-optional) instances mirroring FIXTURE_MODELS
@@ -421,6 +459,21 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "AgentNotificationForward": AgentNotificationForward(
         env_id="ns-proj-abc123",
         kind=NotificationKind.status_changed,
+    ),
+    # Required-only (slice 076): project/cwd/repo; the optional `description` absent (nil) is
+    # OMITTED, matching the Go pointer/omitempty drop.
+    "ProjectView": ProjectView(project="backend", cwd="backend", repo="DesignAssistant"),
+    # `projects` defaults to [] → the minimal build omits it, yielding the empty object {}.
+    "ProjectListResponse": ProjectListResponse(),
+    # All-optional input body → the optional `project` absent (= all components) → the empty {}.
+    "ProjectCommandRequest": ProjectCommandRequest(),
+    # All three fields required → the minimal build equals the required-only build; the realistic
+    # SUCCESS pairing (ok=true ⟺ exitCode=0), legitimately Go-zero on exitCode (the minimal set is
+    # exempt from the no-zero-values guard).
+    "ProjectCommandResult": ProjectCommandResult(
+        ok=True,
+        exit_code=0,
+        output="backend build passed",
     ),
 }
 

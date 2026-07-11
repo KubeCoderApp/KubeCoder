@@ -178,6 +178,85 @@ const ProblemTypeUnauthenticated ProblemType = "unauthenticated"
 const ProblemTypeValidationError ProblemType = "validation-error"
 const ProblemTypeWorkerUnreachable ProblemType = "worker-unreachable"
 
+// The run-a-project-command request body — input for `POST /projects/{verb}`.
+//
+// `project` is an optional component selector; absent = **all** components in
+// **all** of the
+// env's repos. The `{verb}` (setup / build / test / lint) is a path parameter, not
+// a body
+// field. Parsed by the worker, never emitted.
+type ProjectCommandRequest struct {
+	// Project corresponds to the JSON schema field "project".
+	Project *string `json:"project,omitempty"`
+}
+
+// The terse result of a `kc project <verb>` run — worker output for `POST
+// /projects/{verb}`.
+//
+// `ok` is `exit_code == 0`; `exit_code` is the runner's exit code; `output` is the
+// terse
+// init.d-style status text (plus the failed command's combined output on failure).
+// A command
+// that RUNS but FAILS (e.g. a failing test) is a normal result with `ok=false` and
+// a nonzero
+// `exit_code`, NOT an error — the endpoints carry it as a 200 (an infrastructure
+// failure is a
+// problem+json response, owned by the endpoint tasks). The model carries no error
+// field beyond
+// `ok` / `exit_code`.
+type ProjectCommandResult struct {
+	// ExitCode corresponds to the JSON schema field "exitCode".
+	ExitCode int `json:"exitCode"`
+
+	// Ok corresponds to the JSON schema field "ok".
+	Ok bool `json:"ok"`
+
+	// Output corresponds to the JSON schema field "output".
+	Output string `json:"output"`
+}
+
+// The env-wide project list — worker output for `GET /projects`, proxied by the
+// controller.
+//
+// `projects` is assembled by fanning out over the env's repos
+// (`WorkerEnvConfig.repoDirs`), one
+// `ProjectView` per component per repo. A repo with no `.kubecoder/project.yaml`
+// contributes no
+// rows (not an error).
+type ProjectListResponse struct {
+	// Projects corresponds to the JSON schema field "projects".
+	Projects []ProjectView `json:"projects,omitempty"`
+}
+
+// One row of the env-wide project list — a `.kubecoder/project.yaml` component
+// projected
+// for the MCP `list_projects` tool.
+//
+// `project` is the component name (the `projects:` map key: `root` = the repo
+// itself, else a
+// folder name). `description` is the component's human summary (absent when the
+// manifest omits
+// it). `cwd` is the effective `/work`-relative working dir the verbs run in — the
+// worker has
+// already resolved the `ProjectComponent.cwd` default (= the component key).
+// `repo` is the
+// repoDir the component came from; it disambiguates same-named components across
+// the env's
+// repos (a `root` in each cloned repo).
+type ProjectView struct {
+	// Cwd corresponds to the JSON schema field "cwd".
+	Cwd string `json:"cwd"`
+
+	// Description corresponds to the JSON schema field "description".
+	Description *string `json:"description,omitempty"`
+
+	// Project corresponds to the JSON schema field "project".
+	Project string `json:"project"`
+
+	// Repo corresponds to the JSON schema field "repo".
+	Repo string `json:"repo"`
+}
+
 type ReadyStep struct {
 	// Error corresponds to the JSON schema field "error".
 	Error *string `json:"error,omitempty"`
