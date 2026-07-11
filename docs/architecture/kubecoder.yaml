@@ -1,0 +1,248 @@
+# KubeCoder — hand-authored producer artifact.
+#
+# The logical control plane: the four in-house «SoftwareProduct» identities
+# (controller, bot, mcp, worker), the wire surface each realizes, and the
+# dependency edges between them and out to third-party SaaS. HelmCharts deploys
+# the prd instances and owns those + the public ingress; it references these
+# product ids (by hint, resolved to UUID from the published dataset), so the
+# hints kubecoder-{controller,bot,mcp} are load-bearing — do not rename.
+#
+# External SaaS (GitHub, Anthropic, Telegram, VS Code Dev Tunnels) live in the
+# Architecture repo's external-services.yaml and are referenced by UUID; the
+# provider->consumer Serving edge is authored here, in the consumer's artifact.
+
+schemaVersion: "0.1"
+producer: kubecoder
+
+applicationComponents:
+  # ---- products (product identities; instances are HelmCharts') ----
+  - id: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
+    label: KubeCoder Controller
+    summary: >-
+      FastAPI control plane — the brain. Owns all Kubernetes orchestration, ESO
+      secret projection, the admission gate and env lifecycle; reconciles env
+      state from cluster objects labelled env-id (no database).
+    introduced: 2026-06-17
+    lifecycle: active
+    stereotype: SoftwareProduct
+    sourceRepository: git:pvginkel/KubeCoder
+    logo: kubecoder
+
+  - id: app:kubecoder-bot,b6116876-1d4d-456e-9f58-b4e1e4d42408
+    label: KubeCoder Bot
+    summary: >-
+      Telegram menu adapter (python-telegram-bot). A pure north client of the
+      controller API holding no business logic; renders a click-first menu and
+      reconciles env state from the controller.
+    introduced: 2026-06-17
+    lifecycle: active
+    stereotype: SoftwareProduct
+    sourceRepository: git:pvginkel/KubeCoder
+    logo: kubecoder
+
+  - id: app:kubecoder-mcp,2ecc48f5-6fae-4bec-bc10-51a84dfb006e
+    label: KubeCoder MCP Adapter
+    summary: >-
+      North-facing MCP adapter (D151) — the bot's twin. A second north client of
+      the controller API that exposes environment, project and Claude-session
+      tools to an autonomous MCP client; holds no business logic, never dials
+      the worker.
+    introduced: 2026-07-11
+    lifecycle: active
+    stereotype: SoftwareProduct
+    sourceRepository: git:pvginkel/KubeCoder
+    logo: kubecoder
+
+  - id: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
+    label: KubeCoder Worker
+    summary: >-
+      In-pod agent (static Go binary), one per env pod, injected as a read-only
+      ImageVolume (D121) rather than chart-deployed. Clones repos, sets up and
+      resumes Claude, runs the code-tunnel, and serves a per-env REST surface.
+    introduced: 2026-06-17
+    lifecycle: active
+    stereotype: SoftwareProduct
+    sourceRepository: git:pvginkel/KubeCoder
+    logo: kubecoder
+
+applicationServices:
+  - id: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
+    label: Controller REST API
+    summary: >-
+      Surface ① — the controller's inbound HTTP control plane (port 8080, bare
+      unversioned paths). The single orchestration boundary (D043); all env
+      lifecycle goes through it.
+    introduced: 2026-06-17
+    lifecycle: active
+
+  - id: svc:kubecoder-bot-callbacks,54e1e3a8-1cc1-4a07-8627-ed7879742006
+    label: Bot callback sink
+    summary: >-
+      Surface ② — the bot's inbound event sink (POST /callbacks, port 8080). The
+      controller dials it to push env lifecycle events; the bot never polls.
+    introduced: 2026-06-17
+    lifecycle: active
+
+  - id: svc:kubecoder-worker-control,8d3037a5-7e5a-4455-89d3-97cacf6aef38
+    label: Worker Control API
+    summary: >-
+      Surface ③ — the worker's inbound per-env REST surface (port 44555 on the
+      pod IP, per-env control token), including the GET /notifications SSE
+      channel the controller subscribes to (D074/D097). The worker server never
+      dials out.
+    introduced: 2026-06-17
+    lifecycle: active
+
+  - id: svc:kubecoder-mcp-api,704619ac-11c1-4fe6-8245-66b5d12e8784
+    label: KubeCoder MCP API
+    summary: >-
+      The north MCP adapter's Streamable-HTTP MCP surface (path /mcp, port 8080,
+      cluster-internal) exposing environment, project and Claude-session tools to
+      an autonomous MCP client.
+    introduced: 2026-07-11
+    lifecycle: active
+
+applicationInterfaces:
+  - id: if:kubecoder-controller-operator,135b0e93-1613-42fc-a2d7-0c261eb58476
+    label: Controller API — operator
+    summary: >-
+      Operator-token consumer surface of the controller API: the unrestricted
+      operator bearer used by the bot and the MCP adapter (D040/D151).
+    introduced: 2026-06-17
+    lifecycle: active
+
+  - id: if:kubecoder-controller-self-action,b94126e7-cdf6-410b-b3ad-981abb897b60
+    label: Controller API — self-action
+    summary: >-
+      Env-scoped consumer surface of the controller API: the worker's in-pod CLI
+      calling for its own env only, via a per-env self-action token and a
+      controller-side guard (D101/D102, default-deny).
+    introduced: 2026-06-17
+    lifecycle: active
+
+  - id: if:kubecoder-bot-callbacks,4f000a25-31df-4724-9c18-5401b7f3941b
+    label: Bot callbacks endpoint
+    summary: POST /callbacks — the controller-facing event sink on the bot (callback-secret bearer).
+    introduced: 2026-06-17
+    lifecycle: active
+
+  - id: if:kubecoder-worker-control,12e3758f-e4f6-4d38-9c5f-97289c7cb0ae
+    label: Worker control endpoint
+    summary: >-
+      The controller-facing control + notifications surface on the worker
+      (bearer-protected, port 44555 on the pod IP).
+    introduced: 2026-06-17
+    lifecycle: active
+
+  - id: if:kubecoder-mcp,625f947b-df38-4870-9c1c-c6983b4e2344
+    label: MCP /mcp endpoint
+    summary: Streamable-HTTP MCP endpoint (/mcp) consumed by an autonomous MCP client.
+    introduced: 2026-07-11
+    lifecycle: active
+
+relations:
+  # ---- each product realizes its wire surface ----
+  - id: rel:kubecoder-controller-realizes-api
+    source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
+    target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
+    type: Realization
+  - id: rel:kubecoder-bot-realizes-callbacks
+    source: app:kubecoder-bot,b6116876-1d4d-456e-9f58-b4e1e4d42408
+    target: svc:kubecoder-bot-callbacks,54e1e3a8-1cc1-4a07-8627-ed7879742006
+    type: Realization
+  - id: rel:kubecoder-worker-realizes-control
+    source: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
+    target: svc:kubecoder-worker-control,8d3037a5-7e5a-4455-89d3-97cacf6aef38
+    type: Realization
+  - id: rel:kubecoder-mcp-realizes-api
+    source: app:kubecoder-mcp,2ecc48f5-6fae-4bec-bc10-51a84dfb006e
+    target: svc:kubecoder-mcp-api,704619ac-11c1-4fe6-8245-66b5d12e8784
+    type: Realization
+
+  # ---- interfaces assigned to their service ----
+  - id: rel:kubecoder-controller-operator-if
+    source: if:kubecoder-controller-operator,135b0e93-1613-42fc-a2d7-0c261eb58476
+    target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
+    type: Assignment
+  - id: rel:kubecoder-controller-self-action-if
+    source: if:kubecoder-controller-self-action,b94126e7-cdf6-410b-b3ad-981abb897b60
+    target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
+    type: Assignment
+  - id: rel:kubecoder-bot-callbacks-if
+    source: if:kubecoder-bot-callbacks,4f000a25-31df-4724-9c18-5401b7f3941b
+    target: svc:kubecoder-bot-callbacks,54e1e3a8-1cc1-4a07-8627-ed7879742006
+    type: Assignment
+  - id: rel:kubecoder-worker-control-if
+    source: if:kubecoder-worker-control,12e3758f-e4f6-4d38-9c5f-97289c7cb0ae
+    target: svc:kubecoder-worker-control,8d3037a5-7e5a-4455-89d3-97cacf6aef38
+    type: Assignment
+  - id: rel:kubecoder-mcp-if
+    source: if:kubecoder-mcp,625f947b-df38-4870-9c1c-c6983b4e2344
+    target: svc:kubecoder-mcp-api,704619ac-11c1-4fe6-8245-66b5d12e8784
+    type: Assignment
+
+  # ---- capabilities ----
+  - id: rel:kubecoder-mcp-realizes-cap-mcp
+    source: app:kubecoder-mcp,2ecc48f5-6fae-4bec-bc10-51a84dfb006e
+    target: cap:mcp
+    type: Realization
+  # controller consumes container-orchestration (in-cluster service account; no
+  # env-var locator, so no boundBy — matches certbot / nginx-configurator).
+  - id: rel:kubecoder-controller-consumes-k8s
+    source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
+    target: cap:container-orchestration
+    type: Association
+
+  # ---- internal consumption edges (env-located in-house -> Association+boundBy) ----
+  - id: rel:kubecoder-bot-consumes-controller
+    source: app:kubecoder-bot,b6116876-1d4d-456e-9f58-b4e1e4d42408
+    target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
+    type: Association
+    boundBy: "env:KUBECODER_CONTROLLER_URL"
+    boundByDefaultValue: "http://kubecoder-controller:8080"
+  - id: rel:kubecoder-mcp-consumes-controller
+    source: app:kubecoder-mcp,2ecc48f5-6fae-4bec-bc10-51a84dfb006e
+    target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
+    type: Association
+    boundBy: "env:KUBECODER_CONTROLLER_URL"
+    boundByDefaultValue: "http://kubecoder-controller:8080"
+  # worker in-pod CLI (env sync/rename) for its own env only (D101/D102).
+  - id: rel:kubecoder-worker-consumes-controller
+    source: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
+    target: svc:kubecoder-controller-api,6f8c9cdd-96fd-41ee-8f4f-08ba2c9c1fb0
+    type: Association
+    boundBy: "env:KUBECODER_CONTROLLER_URL"
+  # controller -> bot callback sink (surface ②).
+  - id: rel:kubecoder-controller-consumes-bot-callbacks
+    source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
+    target: svc:kubecoder-bot-callbacks,54e1e3a8-1cc1-4a07-8627-ed7879742006
+    type: Association
+    boundBy: "env:KUBECODER_CALLBACK_URLS"
+  # controller -> each env-pod worker (surface ③). Located by the pod IP from
+  # the k8s watch, not an env var, so no boundBy recipe.
+  - id: rel:kubecoder-controller-consumes-worker
+    source: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
+    target: svc:kubecoder-worker-control,8d3037a5-7e5a-4455-89d3-97cacf6aef38
+    type: Association
+
+  # ---- external SaaS (provider -> consumer Serving; refs into external-services.yaml) ----
+  - id: rel:telegram-serves-kubecoder-bot
+    source: svc:telegram-bot-api,6708ef33-aaf7-4acd-a10d-560d7a7e1d48
+    target: app:kubecoder-bot,b6116876-1d4d-456e-9f58-b4e1e4d42408
+    type: Serving
+  - id: rel:github-serves-kubecoder-controller
+    source: svc:github-api,f2b55a4f-e295-499e-b514-c8162948d04c
+    target: app:kubecoder-controller,ae8fd615-65fe-4d32-88d8-8803aa30630a
+    type: Serving
+  - id: rel:github-serves-kubecoder-worker
+    source: svc:github-api,f2b55a4f-e295-499e-b514-c8162948d04c
+    target: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
+    type: Serving
+  - id: rel:anthropic-serves-kubecoder-worker
+    source: svc:anthropic-api,6be141b1-1e99-4304-8647-8eb29bccbc14
+    target: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
+    type: Serving
+  - id: rel:vscode-dev-tunnels-serves-kubecoder-worker
+    source: svc:vscode-dev-tunnels,64867b93-91bf-406f-8427-2001475f43f0
+    target: app:kubecoder-worker,abd40d9f-7123-49de-94fc-c4d52ef7b504
+    type: Serving
