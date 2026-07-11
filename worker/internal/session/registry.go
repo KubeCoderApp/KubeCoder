@@ -45,13 +45,23 @@ func WriteRegistry(state contracts.RuntimeState) error {
 	return os.Rename(tmp, path)
 }
 
-// LowestFreeName returns the lowest-free name in the claude, claude-2, claude-3, … scheme for
-// the given set of in-use names: claude when free, else the first claude-<n> (n ≥ 2) absent.
+// LowestFreeName returns the lowest-free name in the claude, claude-2, claude-3, … scheme for the
+// durable tmux registry alone. It is the tmux-only convenience over LowestFreeNameOver (the
+// cross-kind authority widens the used-set to the union of tmux rows and live headless names, D-075).
 func LowestFreeName(state contracts.RuntimeState) string {
 	used := make(map[string]bool, len(state.Sessions))
 	for _, s := range state.Sessions {
 		used[s.Name] = true
 	}
+	return LowestFreeNameOver(used)
+}
+
+// LowestFreeNameOver returns the lowest-free name in the claude, claude-2, claude-3, … scheme for an
+// arbitrary in-use set: claude when free, else the first claude-<n> (n ≥ 2) absent. It is the single
+// naming-scheme source of truth shared by the tmux registry (LowestFreeName) and the cross-kind
+// NameAuthority, which allocates over the UNION of the durable tmux rows and the live headless set
+// (slice 075) so a headless create and a tmux start can never be handed the same name.
+func LowestFreeNameOver(used map[string]bool) string {
 	if !used[TmuxSession] {
 		return TmuxSession
 	}

@@ -1,0 +1,659 @@
+package headless
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
+)
+
+// IdleTTL is the headless idle-reaper window (slice 075): a session with no request for this long is
+// reaped (process teardown + drop the list entry + delete the on-disk log).
+const IdleTTL = time.Hour
+
+// reapInterval is how often the background reaper samples for idle sessions. It is the reaper's own
+// cadence — lagging the 1h boundary by a minute is fine.
+const reapInterval = time.Minute
+
+// ErrUnknownSession is returned for an unknown (or non-headless) name; the HTTP layer (Task 03) maps
+// it to 404. ErrBusy is the send-to-busy rejection; Task 03 maps it to 409 session-busy (never an
+// enqueue).
+var (
+	ErrUnknownSession = errors.New("unknown headless session")
+	ErrBusy           = errors.New("session busy")
+)
+
+// IsUnknownSession reports whether err is the unknown-session sentinel (404 mapping).
+func IsUnknownSession(err error) bool { return errors.Is(err, ErrUnknownSession) }
+
+// IsBusy reports whether err is the send-to-busy sentinel (409 session-busy mapping).
+func IsBusy(err error) bool { return errors.Is(err, ErrBusy) }
+
+// EventKind names a response-stream frame (the SSE `event:` field Task 03 frames it as).
+type EventKind string
+
+const (
+	EventLog        EventKind = "log"
+	EventResult     EventKind = "result"
+	EventIncomplete EventKind = "incomplete"
+)
+
+// Event is one response-stream frame. Kind selects which payload field is meaningful: Log for a log
+// event (a condensed line + its post-line byte offset), Result for the terminal turn result (the
+// monotonic turn + outcome), Status for the bounded-poll `incomplete` end marker (the current
+// HeadlessStatus scalar).
+type Event struct {
+	Kind   EventKind
+	Log    contracts.LogEvent
+	Result contracts.ResultEvent
+	Status contracts.HeadlessStatus
+}
+
+// sessionState is one headless session's in-memory state (process-lifetime; never persisted, does
+// not survive a pod restart). Every field is guarded by Engine.mu.
+type sessionState struct {
+	name   string
+	cwd    string
+	agent  *string
+	model  *string
+	effort *string
+
+	// resumeID is the id passed to `--resume` until claude reports its own; sessionID is the
+	// captured id (empty until the first turn). resumeTarget() prefers the captured id.
+	resumeID  string
+	sessionID string
+
+	status contracts.HeadlessStatus
+	turn   int
+
+	// terminal is true when the last turn has resolved and result is buffered (retained until the
+	// next send or end so a late/re-connecting reader still gets it). result is the buffered
+	// terminal event.
+	terminal bool
+	result   *contracts.ResultEvent
+
+	interruptRequested bool
+	lastRequest        time.Time
+
+	log  *logStore
+	size int64 // on-disk condensed-log byte size == the latest LogEvent offset
+
+	// notify is closed (and replaced) on every state change (log append, status flip, terminal), so
+	// response streams and wake-on-idle waiters re-evaluate. Snapshotting it before waiting means a
+	// concurrent change closes the snapshotted channel — no missed wakeup.
+	notify chan struct{}
+
+	proc       process
+	turnCancel context.CancelFunc
+}
+
+func (s *sessionState) resumeTarget() string {
+	if s.sessionID != "" {
+		return s.sessionID
+	}
+	return s.resumeID
+}
+
+// Engine is the headless session engine (slice 075). It owns the in-memory session set, the
+// queue-less status machine, the on-disk condensed logs, and the idle reaper. Every state
+// transition is serialized behind mu (the tmux Manager's idiom) so a concurrent
+// send/interrupt/reap/stream can't race the status machine. Names come from the single cross-kind
+// NameAuthority (shared with the tmux Manager, Task 03 wiring) — the engine never mints names behind
+// an independent lock.
+type Engine struct {
+	cfg       *config.Config
+	authority *session.NameAuthority
+
+	mu       sync.Mutex
+	sessions map[string]*sessionState
+
+	// Injected seams (tests set them directly; production defaults in NewEngine).
+	now     func() time.Time
+	after   func(time.Duration) <-chan time.Time
+	spawn   spawnFunc
+	idleTTL time.Duration
+}
+
+// NewEngine builds the engine over the env config (cwd resolution) and the shared name authority.
+func NewEngine(cfg *config.Config, authority *session.NameAuthority) *Engine {
+	return &Engine{
+		cfg:       cfg,
+		authority: authority,
+		sessions:  map[string]*sessionState{},
+		now:       time.Now,
+		after:     time.After,
+		spawn:     osSpawn,
+		idleTTL:   IdleTTL,
+	}
+}
+
+// signal closes and replaces a session's notify channel, waking every response stream and
+// wake-on-idle waiter. Caller holds mu.
+func (e *Engine) signal(s *sessionState) {
+	close(s.notify)
+	s.notify = make(chan struct{})
+}
+
+// Create registers a headless session (status starting → idle) and allocates its empty on-disk log;
+// no subprocess is spawned yet. It returns the status snapshot (the assigned name; sessionId empty
+// until the first turn). The name comes from the cross-kind authority so it never collides with a
+// tmux session.
+func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
+	cwd := e.cfg.LaunchCwd()
+	if req.Cwd != nil && *req.Cwd != "" {
+		cwd = config.ResolveLaunchCwd(e.cfg.WorkRoot, *req.Cwd)
+	}
+
+	name := e.authority.Allocate(contracts.SessionModeHeadless)
+	log, err := newLogStore(name)
+	if err != nil {
+		e.authority.Release(name)
+		return contracts.StatusSnapshot{}, err
+	}
+
+	s := &sessionState{
+		name:        name,
+		cwd:         cwd,
+		agent:       req.Agent,
+		model:       req.Model,
+		effort:      req.ReasoningEffort,
+		status:      contracts.HeadlessStatusIdle,
+		lastRequest: e.now(),
+		log:         log,
+		notify:      make(chan struct{}),
+	}
+	if req.Resume != nil {
+		s.resumeID = *req.Resume
+	}
+
+	e.mu.Lock()
+	e.sessions[name] = s
+	snap := e.snapshotLocked(s)
+	e.mu.Unlock()
+
+	slog.Info("headless session created", "name", name, "cwd", cwd)
+	return snap, nil
+}
+
+// Send delivers one message to a session. It rejects a busy/interrupting/starting session with
+// ErrBusy (NO enqueue), flips status to busy SYNCHRONOUSLY, resets the buffered result, and starts
+// the turn goroutine — returning immediately (the send/response split). An unknown name is
+// ErrUnknownSession.
+func (e *Engine) Send(name, message string) error {
+	e.mu.Lock()
+	s, ok := e.sessions[name]
+	if !ok {
+		e.mu.Unlock()
+		return ErrUnknownSession
+	}
+	s.lastRequest = e.now()
+	if s.status != contracts.HeadlessStatusIdle && s.status != contracts.HeadlessStatusError {
+		e.mu.Unlock()
+		return ErrBusy
+	}
+
+	s.status = contracts.HeadlessStatusBusy
+	s.terminal = false
+	s.result = nil
+	s.interruptRequested = false
+	turnCtx, cancel := context.WithCancel(context.Background())
+	s.turnCancel = cancel
+
+	argv := buildArgv(s.resumeTarget(), s.agent, s.model, s.effort)
+	cwd := s.cwd
+	e.signal(s)
+	e.mu.Unlock()
+
+	go e.runTurn(s, turnCtx, argv, cwd, message)
+	return nil
+}
+
+// runTurn drives one turn: spawn claude, stream stdout → condense → append to the log, detect the
+// terminal result, capture the session id, then close stdin/reap and resolve. Runs off the lock;
+// only the per-line append + the resolution touch mu (short critical sections).
+func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd, message string) {
+	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(), message)
+	if err != nil {
+		e.finishTurn(s, "spawn failed: "+err.Error(), true)
+		return
+	}
+	e.mu.Lock()
+	s.proc = proc
+	e.mu.Unlock()
+
+	processor := newStreamProcessor(e.now)
+	tracker := newTurnTracker()
+	var resultText string
+	var isError bool
+	terminal := false
+
+	for line := range proc.Lines() {
+		if obj, ok := parseObj(line); ok {
+			if sid := extractSessionID(obj); sid != "" {
+				e.setSessionID(s, sid)
+			}
+			if rt, ie, isResult := extractResult(obj); isResult {
+				resultText, isError = rt, ie
+			}
+			if tracker.observe(obj) {
+				terminal = true
+			}
+		}
+		e.appendLog(s, processor.processLine(line))
+		if terminal {
+			break
+		}
+	}
+
+	if terminal {
+		// Terminal result reached: close stdin so the still-alive process exits, reap it (SIGTERM
+		// now + SIGKILL after the grace window bounds a lingering process), then drain any trailing
+		// stdout to EOF so the reader goroutine exits (post-terminal output is ignored).
+		_ = proc.CloseStdin()
+		proc.Kill()
+		for range proc.Lines() {
+		}
+	} else {
+		// EOF without a terminal result: the process exited on its own (crash, or killed by an
+		// interrupt). stdout is already drained (Lines() closed); reap and resolve as an error unless
+		// it was an interrupt (finishTurn overrides isError for an interrupt).
+		proc.Kill()
+		if resultText == "" {
+			resultText = "session ended before a terminal result"
+		}
+		isError = true
+	}
+	e.finishTurn(s, resultText, isError)
+}
+
+// finishTurn resolves a turn under the lock: increment the monotonic turn, buffer the result event
+// (interrupted overrides isError), flip status to idle/error, and wake streams. Caller must NOT hold
+// mu.
+func (e *Engine) finishTurn(s *sessionState, resultText string, isError bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	interrupted := s.interruptRequested
+	if interrupted {
+		isError = false
+	}
+
+	s.turn++
+	ev := contracts.ResultEvent{Turn: s.turn}
+	if resultText != "" {
+		ev.Result = &resultText
+	}
+	if isError {
+		t := true
+		ev.IsError = &t
+	}
+	if interrupted {
+		t := true
+		ev.Interrupted = &t
+	}
+	s.result = &ev
+	s.terminal = true
+	s.proc = nil
+	s.turnCancel = nil
+	s.interruptRequested = false
+	s.lastRequest = e.now()
+	if isError {
+		s.status = contracts.HeadlessStatusError
+	} else {
+		s.status = contracts.HeadlessStatusIdle
+	}
+	e.signal(s)
+	slog.Info("headless turn resolved", "name", s.name, "turn", s.turn, "error", isError, "interrupted", interrupted)
+}
+
+// appendLog appends the condensed lines to the on-disk log, advances the cached byte size, resets
+// the idle clock (turn activity), and wakes streams. A write error is logged and skipped
+// (background-loop swallow, per code-style — the reaper deletes the log anyway).
+func (e *Engine) appendLog(s *sessionState, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, ln := range lines {
+		n, err := s.log.append(ln)
+		if err != nil {
+			slog.Error("headless log append failed", "name", s.name, "error", err)
+			continue
+		}
+		s.size += int64(n)
+	}
+	s.lastRequest = e.now()
+	e.signal(s)
+}
+
+// setSessionID captures the stream-json session id for `--resume` continuity (first non-empty wins
+// within a turn; a later turn's id updates it).
+func (e *Engine) setSessionID(s *sessionState, id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s.sessionID = id
+}
+
+// Interrupt kills the in-flight turn's process and marks the message interrupted (interrupting →
+// idle once the turn goroutine resolves). It is a no-op-safe on an idle session. An unknown name is
+// ErrUnknownSession.
+func (e *Engine) Interrupt(name string) error {
+	e.mu.Lock()
+	s, ok := e.sessions[name]
+	if !ok {
+		e.mu.Unlock()
+		return ErrUnknownSession
+	}
+	s.lastRequest = e.now()
+	if s.status != contracts.HeadlessStatusBusy {
+		e.mu.Unlock()
+		return nil // idle-safe no-op (no in-flight message to interrupt)
+	}
+	s.status = contracts.HeadlessStatusInterrupting
+	s.interruptRequested = true
+	cancel := s.turnCancel
+	proc := s.proc
+	e.signal(s)
+	e.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if proc != nil {
+		proc.Kill()
+	}
+	return nil
+}
+
+// StreamResponse returns a channel of typed events (log / result / incomplete) for a session's
+// response, replayed from byte offset and framed by Task 03 as SSE. The engine owns the event
+// sequencing + offset bookkeeping. An unknown name is ErrUnknownSession. The returned channel is
+// closed when the stream ends (terminal result, waitMs bound, or ctx cancel).
+func (e *Engine) StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan Event, error) {
+	e.mu.Lock()
+	s, ok := e.sessions[name]
+	if !ok {
+		e.mu.Unlock()
+		return nil, ErrUnknownSession
+	}
+	s.lastRequest = e.now()
+	e.mu.Unlock()
+
+	out := make(chan Event)
+	go e.streamLoop(ctx, s, waitMs, int64(offset), out)
+	return out, nil
+}
+
+// streamLoop is StreamResponse's producer. It emits, in order: log events from `offset` up to the
+// current on-disk size (replay), then live log events as the turn appends them, then the terminal
+// result event — OR, if waitMs is set, ends at the bound with a non-terminal `incomplete` marker.
+// A turn that already finished replays the log then delivers the buffered result immediately. ctx
+// cancellation ends the stream promptly.
+func (e *Engine) streamLoop(ctx context.Context, s *sessionState, waitMs *int, offset int64, out chan<- Event) {
+	defer close(out)
+
+	var waitCh <-chan time.Time
+	if waitMs != nil {
+		waitCh = e.after(time.Duration(*waitMs) * time.Millisecond)
+	}
+
+	for {
+		e.mu.Lock()
+		size := s.size
+		term := s.terminal
+		res := s.result
+		n := s.notify
+		e.mu.Unlock()
+
+		if size > offset {
+			lines, err := s.log.readLines(offset, size)
+			if err != nil {
+				slog.Error("headless response read failed", "name", s.name, "error", err)
+			}
+			for _, la := range lines {
+				select {
+				case out <- Event{Kind: EventLog, Log: contracts.LogEvent{Line: la.text, Offset: int(la.offset)}}:
+				case <-ctx.Done():
+					return
+				}
+				offset = la.offset
+			}
+			offset = size
+		}
+
+		if term {
+			if res != nil {
+				select {
+				case out <- Event{Kind: EventResult, Result: *res}:
+				case <-ctx.Done():
+				}
+			}
+			return
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-n:
+			// state changed (append / terminal / status) — re-evaluate
+		case <-waitCh:
+			e.mu.Lock()
+			status := s.status
+			e.mu.Unlock()
+			select {
+			case out <- Event{Kind: EventIncomplete, Status: status}:
+			case <-ctx.Done():
+			}
+			return
+		}
+	}
+}
+
+// GetLog reads the condensed log head/tail (condensed lines only, never raw JSON). An unknown name
+// is ErrUnknownSession.
+func (e *Engine) GetLog(name string, head, tail int) (contracts.SessionLogResponse, error) {
+	e.mu.Lock()
+	s, ok := e.sessions[name]
+	if !ok {
+		e.mu.Unlock()
+		return contracts.SessionLogResponse{}, ErrUnknownSession
+	}
+	s.lastRequest = e.now()
+	log := s.log
+	e.mu.Unlock()
+
+	lines, err := log.headTail(head, tail)
+	if err != nil {
+		return contracts.SessionLogResponse{}, err
+	}
+	return contracts.SessionLogResponse{Lines: lines}, nil
+}
+
+// GetSession returns a status snapshot, optionally waiting up to waitMs for a busy session to go
+// idle (wake-on-idle, handler-cancellable via ctx). An unknown name is ErrUnknownSession.
+func (e *Engine) GetSession(ctx context.Context, name string, waitMs *int) (contracts.StatusSnapshot, error) {
+	e.mu.Lock()
+	s, ok := e.sessions[name]
+	if !ok {
+		e.mu.Unlock()
+		return contracts.StatusSnapshot{}, ErrUnknownSession
+	}
+	s.lastRequest = e.now()
+	snap := e.snapshotLocked(s)
+	if waitMs == nil || snap.Status == nil || *snap.Status != contracts.HeadlessStatusBusy {
+		e.mu.Unlock()
+		return snap, nil
+	}
+	n := s.notify
+	e.mu.Unlock()
+
+	waitCh := e.after(time.Duration(*waitMs) * time.Millisecond)
+	for {
+		select {
+		case <-ctx.Done():
+			return e.snapshot(s), nil
+		case <-waitCh:
+			return e.snapshot(s), nil
+		case <-n:
+			e.mu.Lock()
+			snap = e.snapshotLocked(s)
+			done := snap.Status == nil || *snap.Status != contracts.HeadlessStatusBusy
+			n = s.notify
+			e.mu.Unlock()
+			if done {
+				return snap, nil
+			}
+		}
+	}
+}
+
+// End tears down a session: kill any in-flight process, drop the entry, delete the on-disk log, and
+// release the name. Idempotent — an unknown name is a no-op (returns nil).
+func (e *Engine) End(name string) error {
+	e.mu.Lock()
+	s, ok := e.sessions[name]
+	if !ok {
+		e.mu.Unlock()
+		return nil
+	}
+	s.status = contracts.HeadlessStatusEnded
+	s.terminal = true // wake any live stream so it drains + closes rather than hanging
+	cancel := s.turnCancel
+	proc := s.proc
+	log := s.log
+	delete(e.sessions, name)
+	e.signal(s)
+	e.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if proc != nil {
+		proc.Kill()
+	}
+	if err := log.remove(); err != nil {
+		slog.Error("headless log delete failed", "name", name, "error", err)
+	}
+	e.authority.Release(name)
+	slog.Info("headless session ended", "name", name)
+	return nil
+}
+
+// ListViews exposes the live headless sessions as SessionViews (mode = headless, state = running)
+// for Task 03 to merge into the unified cross-kind list. Sorted by name for a stable order.
+func (e *Engine) ListViews() []contracts.SessionView {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	views := make([]contracts.SessionView, 0, len(e.sessions))
+	for _, s := range e.sessions {
+		views = append(views, contracts.SessionView{
+			Name:           s.name,
+			State:          contracts.SessionStateRunning,
+			Mode:           contracts.SessionModeHeadless,
+			Cwd:            s.cwd,
+			LastActivityAt: s.lastRequest.UTC(),
+		})
+	}
+	sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
+	return views
+}
+
+// snapshot builds a status snapshot for a session under the lock.
+func (e *Engine) snapshot(s *sessionState) contracts.StatusSnapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.snapshotLocked(s)
+}
+
+// snapshotLocked builds a status snapshot. Caller holds mu. Headless-only fields (status/turn/
+// sessionId/agent/model) are set; interactive-only `attached` stays nil.
+func (e *Engine) snapshotLocked(s *sessionState) contracts.StatusSnapshot {
+	status := s.status
+	turn := s.turn
+	snap := contracts.StatusSnapshot{
+		Name:           s.name,
+		Mode:           contracts.SessionModeHeadless,
+		Cwd:            s.cwd,
+		LastActivityAt: s.lastRequest.UTC(),
+		Status:         &status,
+		Turn:           &turn,
+		Agent:          s.agent,
+		Model:          s.model,
+	}
+	if s.sessionID != "" {
+		id := s.sessionID
+		snap.SessionId = &id
+	}
+	return snap
+}
+
+// ReapIdle reaps every session idle for ≥ the idle TTL (per the injected clock): teardown + drop the
+// entry + delete the on-disk log + release the name. A busy/interrupting session is never reaped (a
+// turn is in flight — not reaped mid-turn); any request resets a session's idle clock.
+func (e *Engine) ReapIdle() {
+	e.mu.Lock()
+	var reaped []*sessionState
+	for name, s := range e.sessions {
+		if s.status == contracts.HeadlessStatusBusy || s.status == contracts.HeadlessStatusInterrupting {
+			continue
+		}
+		if e.now().Sub(s.lastRequest) >= e.idleTTL {
+			s.status = contracts.HeadlessStatusEnded
+			s.terminal = true
+			delete(e.sessions, name)
+			e.signal(s)
+			reaped = append(reaped, s)
+		}
+	}
+	e.mu.Unlock()
+
+	for _, s := range reaped {
+		if s.turnCancel != nil {
+			s.turnCancel()
+		}
+		if s.proc != nil {
+			s.proc.Kill()
+		}
+		if err := s.log.remove(); err != nil {
+			slog.Error("headless reap: log delete failed", "name", s.name, "error", err)
+		}
+		e.authority.Release(s.name)
+		slog.Info("headless session reaped (idle)", "name", s.name)
+	}
+}
+
+// RunReaper runs the idle reaper on reapInterval until ctx is cancelled. Task 03 / main.go starts it.
+func (e *Engine) RunReaper(ctx context.Context) {
+	ticker := time.NewTicker(reapInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			e.ReapIdle()
+		}
+	}
+}
+
+// parseObj parses one raw stream-json line into a map (false when the line is blank or not JSON).
+func parseObj(line string) (map[string]any, bool) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return nil, false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(line), &obj); err != nil {
+		return nil, false
+	}
+	return obj, obj != nil
+}

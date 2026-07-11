@@ -58,6 +58,10 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 
 - [sessions/registry-and-tmux.md](sessions/registry-and-tmux.md) — the runtime-state registry under the
   private state dir, the hook-report fold, naming, the manager primitives, and exact-match tmux targeting.
+- [sessions/headless-engine.md](sessions/headless-engine.md) — the headless (programmatic) `claude`
+  session kind: the queue-less status machine, the replayable on-disk condensed log + offset response
+  stream, the R-047 reader, the 1h reaper, pod-restart non-survival + boot sweep, and the single
+  cross-kind name authority (D149/D150).
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
   SIGTERM flip and the reaper's in-lock re-check.
 - [sessions/connect-cli.md](sessions/connect-cli.md) — the `session reconnect`/`session create` TUI

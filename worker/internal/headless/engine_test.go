@@ -1,0 +1,682 @@
+package headless
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
+)
+
+// --- shared test seams -------------------------------------------------------
+
+// useStateDir points the worker's private state dir (registry + headless-log subdir) at a t.TempDir()
+// for the test, so no test touches the real /var/lib/kubecoder-worker.
+func useStateDir(t *testing.T) {
+	t.Helper()
+	prev := session.SetStateDir(t.TempDir())
+	t.Cleanup(func() { session.SetStateDir(prev) })
+}
+
+func testConfig() *config.Config {
+	return &config.Config{WorkRoot: "/work", Env: contracts.WorkerEnvConfig{Cwd: "proj"}}
+}
+
+// fakeProcess is a scripted process: the test emits stdout lines; CloseStdin/Kill close the line
+// channel (modelling the process exiting on stdin-close or a signal).
+type fakeProcess struct {
+	lines     chan string
+	closeOnce sync.Once
+	mu        sync.Mutex
+	stdin     bool
+	killed    bool
+}
+
+func newFakeProcess() *fakeProcess          { return &fakeProcess{lines: make(chan string, 64)} }
+func (f *fakeProcess) emit(line string)     { f.lines <- line }
+func (f *fakeProcess) closeLines()          { f.closeOnce.Do(func() { close(f.lines) }) }
+func (f *fakeProcess) Lines() <-chan string { return f.lines }
+func (f *fakeProcess) CloseStdin() error {
+	f.mu.Lock()
+	f.stdin = true
+	f.mu.Unlock()
+	f.closeLines()
+	return nil
+}
+func (f *fakeProcess) Wait() error { return nil }
+func (f *fakeProcess) Kill() {
+	f.mu.Lock()
+	f.killed = true
+	f.mu.Unlock()
+	f.closeLines()
+}
+
+type spawnCall struct {
+	argv   []string
+	cwd    string
+	env    []string
+	prompt string
+}
+
+// fakeSpawner records each spawn and hands out a fresh fakeProcess (fetched by the test via next).
+type fakeSpawner struct {
+	mu    sync.Mutex
+	calls []spawnCall
+	procs chan *fakeProcess
+	err   error
+}
+
+func newFakeSpawner() *fakeSpawner { return &fakeSpawner{procs: make(chan *fakeProcess, 8)} }
+
+func (s *fakeSpawner) fn(_ context.Context, argv []string, cwd string, env []string, prompt string) (process, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, spawnCall{argv: argv, cwd: cwd, env: env, prompt: prompt})
+	err := s.err
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	p := newFakeProcess()
+	s.procs <- p
+	return p, nil
+}
+
+func (s *fakeSpawner) next(t *testing.T) *fakeProcess {
+	t.Helper()
+	select {
+	case p := <-s.procs:
+		return p
+	case <-time.After(2 * time.Second):
+		t.Fatal("no spawn within 2s")
+		return nil
+	}
+}
+
+func (s *fakeSpawner) lastCall(t *testing.T) spawnCall {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.calls) == 0 {
+		t.Fatal("no spawn calls recorded")
+	}
+	return s.calls[len(s.calls)-1]
+}
+
+func newTestEngine(t *testing.T) (*Engine, *fakeSpawner) {
+	t.Helper()
+	useStateDir(t)
+	e := NewEngine(testConfig(), session.NewNameAuthority())
+	sp := newFakeSpawner()
+	e.spawn = sp.fn
+	return e, sp
+}
+
+// collect ranges a response stream to close, bucketing the events.
+func collect(t *testing.T, ch <-chan Event) (logs []contracts.LogEvent, result *contracts.ResultEvent, incomplete *contracts.HeadlessStatus) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range ch {
+			switch ev.Kind {
+			case EventLog:
+				logs = append(logs, ev.Log)
+			case EventResult:
+				r := ev.Result
+				result = &r
+			case EventIncomplete:
+				s := ev.Status
+				incomplete = &s
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream did not close within 3s")
+	}
+	return
+}
+
+func hasSession(e *Engine, name string) bool {
+	for _, v := range e.ListViews() {
+		if v.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// runOneTurn drives a session through a complete init+result turn and returns after it resolves.
+func runOneTurn(t *testing.T, e *Engine, sp *fakeSpawner, name, sessionID, result string) {
+	t.Helper()
+	if err := e.Send(name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t)
+	p.emit(`{"type":"system","subtype":"init","model":"sonnet","session_id":"` + sessionID + `"}`)
+	p.emit(`{"type":"result","result":"` + result + `","session_id":"` + sessionID + `"}`)
+	ch, err := e.StreamResponse(context.Background(), name, nil, 0)
+	if err != nil {
+		t.Fatalf("StreamResponse: %v", err)
+	}
+	collect(t, ch)
+}
+
+// --- status machine ----------------------------------------------------------
+
+func TestCreateReturnsIdleSnapshot(t *testing.T) {
+	e, _ := newTestEngine(t)
+	snap, err := e.Create(contracts.HeadlessCreateRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if snap.Name != "claude" {
+		t.Errorf("first name = %q, want claude", snap.Name)
+	}
+	if snap.Mode != contracts.SessionModeHeadless {
+		t.Errorf("mode = %q, want headless", snap.Mode)
+	}
+	if snap.Status == nil || *snap.Status != contracts.HeadlessStatusIdle {
+		t.Errorf("status = %v, want idle", snap.Status)
+	}
+	if snap.SessionId != nil {
+		t.Errorf("sessionId = %v, want nil until the first turn", snap.SessionId)
+	}
+	if snap.Turn == nil || *snap.Turn != 0 {
+		t.Errorf("turn = %v, want 0", snap.Turn)
+	}
+}
+
+func TestSendFlipsBusySynchronously(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "hi"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	// Synchronously busy the instant Send returns (before the answer).
+	s, _ := e.GetSession(context.Background(), snap.Name, nil)
+	if s.Status == nil || *s.Status != contracts.HeadlessStatusBusy {
+		t.Fatalf("status right after Send = %v, want busy", s.Status)
+	}
+	// Resolve so the turn goroutine winds down.
+	p := sp.next(t)
+	p.emit(`{"type":"result","result":"ok","session_id":"s"}`)
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	collect(t, ch)
+}
+
+func TestSendToBusyErrors(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "first"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t)
+	if err := e.Send(snap.Name, "second"); !IsBusy(err) {
+		t.Fatalf("second Send err = %v, want ErrBusy (no enqueue)", err)
+	}
+	p.emit(`{"type":"result","result":"ok"}`)
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	collect(t, ch)
+}
+
+func TestSendUnknownSession(t *testing.T) {
+	e, _ := newTestEngine(t)
+	if err := e.Send("ghost", "hi"); !IsUnknownSession(err) {
+		t.Fatalf("Send to unknown = %v, want ErrUnknownSession", err)
+	}
+}
+
+func TestTurnIncrementsTurnAndCapturesSessionID(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	runOneTurn(t, e, sp, snap.Name, "sess-9", "done")
+
+	s, _ := e.GetSession(context.Background(), snap.Name, nil)
+	if s.Status == nil || *s.Status != contracts.HeadlessStatusIdle {
+		t.Errorf("status after turn = %v, want idle", s.Status)
+	}
+	if s.Turn == nil || *s.Turn != 1 {
+		t.Errorf("turn = %v, want 1", s.Turn)
+	}
+	if s.SessionId == nil || *s.SessionId != "sess-9" {
+		t.Errorf("sessionId = %v, want sess-9", s.SessionId)
+	}
+}
+
+func TestInterruptMarksInterrupted(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "long task"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t)
+	p.emit(`{"type":"system","subtype":"init","session_id":"s"}`) // in flight, no result
+
+	if err := e.Interrupt(snap.Name); err != nil {
+		t.Fatalf("Interrupt: %v", err)
+	}
+	if !p.killed {
+		t.Error("interrupt did not kill the in-flight process")
+	}
+
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	_, res, _ := collect(t, ch)
+	if res == nil || res.Interrupted == nil || !*res.Interrupted {
+		t.Fatalf("result = %+v, want interrupted=true", res)
+	}
+	if res.Turn != 1 {
+		t.Errorf("interrupted turn = %d, want 1", res.Turn)
+	}
+	s, _ := e.GetSession(context.Background(), snap.Name, nil)
+	if s.Status == nil || *s.Status != contracts.HeadlessStatusIdle {
+		t.Errorf("status after interrupt = %v, want idle", s.Status)
+	}
+}
+
+func TestInterruptIdleIsNoOp(t *testing.T) {
+	e, _ := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Interrupt(snap.Name); err != nil {
+		t.Fatalf("interrupt of an idle session should be a no-op, got %v", err)
+	}
+	s, _ := e.GetSession(context.Background(), snap.Name, nil)
+	if s.Status == nil || *s.Status != contracts.HeadlessStatusIdle {
+		t.Errorf("status = %v, want idle (unchanged)", s.Status)
+	}
+}
+
+func TestSpawnFailureBecomesError(t *testing.T) {
+	e, sp := newTestEngine(t)
+	sp.err = os.ErrPermission
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	_, res, _ := collect(t, ch)
+	if res == nil || res.IsError == nil || !*res.IsError {
+		t.Fatalf("spawn failure result = %+v, want isError=true", res)
+	}
+	s, _ := e.GetSession(context.Background(), snap.Name, nil)
+	if s.Status == nil || *s.Status != contracts.HeadlessStatusError {
+		t.Errorf("status after spawn failure = %v, want error", s.Status)
+	}
+}
+
+// --- response stream ---------------------------------------------------------
+
+func TestResponseStreamLogsThenResultWithOffsets(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	runOneTurn(t, e, sp, snap.Name, "s", "ok")
+
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	logs, res, inc := collect(t, ch)
+	if inc != nil {
+		t.Fatalf("unbounded stream ended with incomplete = %v", inc)
+	}
+	if len(logs) < 2 {
+		t.Fatalf("expected ≥2 log events (init + result lines), got %d: %v", len(logs), logs)
+	}
+	if res == nil || res.Turn != 1 {
+		t.Fatalf("terminal result = %+v, want turn 1", res)
+	}
+	// Offsets equal the cumulative on-disk byte positions (each condensed line + its newline).
+	exp := 0
+	for _, lg := range logs {
+		exp += len(lg.Line) + 1
+		if lg.Offset != exp {
+			t.Errorf("log offset = %d, want %d (cumulative bytes)", lg.Offset, exp)
+		}
+	}
+	fi, err := os.Stat(filepath.Join(session.HeadlessLogDir(), snap.Name+".log"))
+	if err != nil {
+		t.Fatalf("stat log: %v", err)
+	}
+	if int(fi.Size()) != exp {
+		t.Errorf("final offset %d != on-disk size %d", exp, fi.Size())
+	}
+}
+
+func TestResponseStreamReconnectOffset(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	runOneTurn(t, e, sp, snap.Name, "s", "ok")
+
+	// Full replay from 0.
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	full, _, _ := collect(t, ch)
+	if len(full) < 2 {
+		t.Fatalf("full replay had %d logs, want ≥2", len(full))
+	}
+	// Reconnect from the first line's offset — resumes exactly (no gap, no dup).
+	ch2, _ := e.StreamResponse(context.Background(), snap.Name, nil, full[0].Offset)
+	resumed, res, _ := collect(t, ch2)
+	if len(resumed) != len(full)-1 {
+		t.Fatalf("resumed %d logs, want %d (skip the first)", len(resumed), len(full)-1)
+	}
+	if resumed[0].Offset != full[1].Offset || resumed[0].Line != full[1].Line {
+		t.Errorf("resume gap/dup: got %+v, want %+v", resumed[0], full[1])
+	}
+	if res == nil {
+		t.Error("reconnect after finish must still deliver the buffered result event")
+	}
+}
+
+func TestResponseStreamBoundedIncomplete(t *testing.T) {
+	e, sp := newTestEngine(t)
+	fire := make(chan time.Time, 1)
+	e.after = func(time.Duration) <-chan time.Time { return fire }
+
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	sp.next(t) // busy, no terminal emitted
+
+	wm := 50
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, &wm, 0)
+	fire <- time.Unix(0, 0) // trip the waitMs bound
+
+	_, res, inc := collect(t, ch)
+	if res != nil {
+		t.Fatalf("bounded stream should not deliver a result, got %+v", res)
+	}
+	if inc == nil || *inc != contracts.HeadlessStatusBusy {
+		t.Fatalf("bounded stream incomplete status = %v, want busy", inc)
+	}
+	_ = e.End(snap.Name) // wind down the still-running turn
+}
+
+func TestResponseStreamContextCancel(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	sp.next(t) // busy, no terminal
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ch, _ := e.StreamResponse(ctx, snap.Name, nil, 0)
+	cancel()
+	_, res, inc := collect(t, ch) // must close promptly on cancel
+	if res != nil || inc != nil {
+		t.Errorf("cancelled stream delivered res=%v inc=%v, want neither", res, inc)
+	}
+	_ = e.End(snap.Name)
+}
+
+func TestStreamUnknownSession(t *testing.T) {
+	e, _ := newTestEngine(t)
+	if _, err := e.StreamResponse(context.Background(), "ghost", nil, 0); !IsUnknownSession(err) {
+		t.Fatalf("stream of unknown = %v, want ErrUnknownSession", err)
+	}
+}
+
+// --- get_log -----------------------------------------------------------------
+
+func TestGetLogHeadTail(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	runOneTurn(t, e, sp, snap.Name, "s", "ok")
+
+	all, err := e.GetLog(snap.Name, 0, 0)
+	if err != nil {
+		t.Fatalf("GetLog: %v", err)
+	}
+	if len(all.Lines) < 2 {
+		t.Fatalf("full log had %d lines, want ≥2", len(all.Lines))
+	}
+	head, _ := e.GetLog(snap.Name, 1, 0)
+	if len(head.Lines) != 1 || head.Lines[0] != all.Lines[0] {
+		t.Errorf("head=1 = %v, want first line", head.Lines)
+	}
+	tail, _ := e.GetLog(snap.Name, 0, 1)
+	if len(tail.Lines) != 1 || tail.Lines[0] != all.Lines[len(all.Lines)-1] {
+		t.Errorf("tail=1 = %v, want last line", tail.Lines)
+	}
+}
+
+func TestGetSessionWakesOnIdle(t *testing.T) {
+	e, sp := newTestEngine(t)
+	// A never-firing waitMs timer, so the wake must come from the busy→idle transition, not timeout.
+	e.after = func(time.Duration) <-chan time.Time { return make(chan time.Time) }
+
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t)
+
+	wm := 10_000
+	done := make(chan contracts.StatusSnapshot, 1)
+	go func() {
+		s, _ := e.GetSession(context.Background(), snap.Name, &wm)
+		done <- s
+	}()
+
+	p.emit(`{"type":"result","result":"ok"}`) // resolve → busy transitions to idle
+
+	select {
+	case s := <-done:
+		if s.Status == nil || *s.Status != contracts.HeadlessStatusIdle {
+			t.Fatalf("wake-on-idle returned status %v, want idle", s.Status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("GetSession(waitMs) did not wake on the idle transition")
+	}
+}
+
+// --- unified list / end ------------------------------------------------------
+
+func TestListViewsCarryHeadlessMode(t *testing.T) {
+	e, _ := newTestEngine(t)
+	e.Create(contracts.HeadlessCreateRequest{})
+	e.Create(contracts.HeadlessCreateRequest{})
+	views := e.ListViews()
+	if len(views) != 2 {
+		t.Fatalf("ListViews len = %d, want 2", len(views))
+	}
+	for _, v := range views {
+		if v.Mode != contracts.SessionModeHeadless {
+			t.Errorf("view %q mode = %q, want headless", v.Name, v.Mode)
+		}
+		if v.State != contracts.SessionStateRunning {
+			t.Errorf("view %q state = %q, want running", v.Name, v.State)
+		}
+	}
+}
+
+func TestEndTearsDownAndDeletesLog(t *testing.T) {
+	e, _ := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	logPath := filepath.Join(session.HeadlessLogDir(), snap.Name+".log")
+	if _, err := os.Stat(logPath); err != nil {
+		t.Fatalf("log should exist after create: %v", err)
+	}
+	if err := e.End(snap.Name); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	if hasSession(e, snap.Name) {
+		t.Error("session still listed after End")
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Errorf("log not deleted after End (stat err = %v)", err)
+	}
+	// Idempotent.
+	if err := e.End(snap.Name); err != nil {
+		t.Errorf("second End should be a no-op, got %v", err)
+	}
+	// Name released back to the authority.
+	snap2, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if snap2.Name != snap.Name {
+		t.Errorf("name %q not released (reallocated %q)", snap.Name, snap2.Name)
+	}
+}
+
+// --- reaper (injected clock) -------------------------------------------------
+
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func TestReaperReapsIdleAndRequestResetsClock(t *testing.T) {
+	e, _ := newTestEngine(t)
+	clk := &testClock{t: time.Unix(1_000_000, 0)}
+	e.now = clk.now
+
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	logPath := filepath.Join(session.HeadlessLogDir(), snap.Name+".log")
+
+	// A request resets the idle clock: 50m idle, request, another 50m — not yet 1h since the request.
+	clk.advance(50 * time.Minute)
+	e.GetSession(context.Background(), snap.Name, nil)
+	clk.advance(50 * time.Minute)
+	e.ReapIdle()
+	if !hasSession(e, snap.Name) {
+		t.Fatal("session reaped before 1h since its last request")
+	}
+
+	// ≥1h with no request → reap: entry dropped, log deleted, name released.
+	clk.advance(61 * time.Minute)
+	e.ReapIdle()
+	if hasSession(e, snap.Name) {
+		t.Fatal("idle session not reaped after ≥1h")
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Errorf("reaped log not deleted (stat err = %v)", err)
+	}
+	if _, err := e.GetSession(context.Background(), snap.Name, nil); !IsUnknownSession(err) {
+		t.Errorf("reaped session still resolvable: %v", err)
+	}
+	snap2, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if snap2.Name != snap.Name {
+		t.Errorf("reaped name %q not released (reallocated %q)", snap.Name, snap2.Name)
+	}
+}
+
+func TestReaperSkipsBusySession(t *testing.T) {
+	e, sp := newTestEngine(t)
+	clk := &testClock{t: time.Unix(1_000_000, 0)}
+	e.now = clk.now
+
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t) // busy
+
+	clk.advance(2 * time.Hour)
+	e.ReapIdle()
+	if !hasSession(e, snap.Name) {
+		t.Fatal("a busy session was reaped mid-turn")
+	}
+	// Resolve + wind down.
+	p.emit(`{"type":"result","result":"ok"}`)
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	collect(t, ch)
+}
+
+// --- knobs + cross-kind coexistence -----------------------------------------
+
+func TestKnobsReachSpawnedCommand(t *testing.T) {
+	t.Setenv("CLAUDECODE", "1")
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{
+		Agent:           ptr("code-writer"),
+		Model:           ptr("sonnet"),
+		ReasoningEffort: ptr("high"),
+		Resume:          ptr("prior-id"),
+	})
+	if err := e.Send(snap.Name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t)
+	call := sp.lastCall(t)
+
+	argv := call.argv
+	assertPair := func(flag, val string) {
+		for i := 0; i+1 < len(argv); i++ {
+			if argv[i] == flag && argv[i+1] == val {
+				return
+			}
+		}
+		t.Errorf("argv %v missing %s %s", argv, flag, val)
+	}
+	assertPair("--agent", "code-writer")
+	assertPair("--model", "sonnet")
+	assertPair("--effort", "high")
+	assertPair("--resume", "prior-id") // first turn resumes the create-supplied id
+
+	for _, kv := range call.env {
+		if len(kv) >= 11 && kv[:11] == "CLAUDECODE=" {
+			t.Errorf("spawn env leaked CLAUDECODE: %q", kv)
+		}
+	}
+
+	p.emit(`{"type":"result","result":"ok"}`)
+	ch, _ := e.StreamResponse(context.Background(), snap.Name, nil, 0)
+	collect(t, ch)
+}
+
+// TestCrossKindNamesViaEngine proves the engine allocates over the durable tmux rows through the
+// shared authority: with a tmux `claude` already persisted, headless creates land on claude-2,
+// claude-3 (names stay in the one space across both kinds; CT-28 dispatch side is in the session
+// authority test).
+func TestCrossKindNamesViaEngine(t *testing.T) {
+	useStateDir(t)
+	if err := session.WriteRegistry(contracts.RuntimeState{
+		Sessions: []contracts.SessionEntry{{Name: "claude"}},
+	}); err != nil {
+		t.Fatalf("seed registry: %v", err)
+	}
+	auth := session.NewNameAuthority()
+	e := NewEngine(testConfig(), auth)
+	e.spawn = newFakeSpawner().fn
+
+	s1, _ := e.Create(contracts.HeadlessCreateRequest{})
+	s2, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if s1.Name != "claude-2" || s2.Name != "claude-3" {
+		t.Fatalf("headless names over tmux {claude} = %q,%q, want claude-2,claude-3", s1.Name, s2.Name)
+	}
+	if !auth.IsHeadless("claude-2") || auth.IsHeadless("claude") {
+		t.Errorf("dispatch wrong: IsHeadless(claude-2)=%v IsHeadless(claude)=%v", auth.IsHeadless("claude-2"), auth.IsHeadless("claude"))
+	}
+}
+
+func TestCreateResolvesCwd(t *testing.T) {
+	e, _ := newTestEngine(t)
+	// Default cwd → the env's configured launch cwd (/work/proj).
+	def, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if def.Cwd != "/work/proj" {
+		t.Errorf("default cwd = %q, want /work/proj", def.Cwd)
+	}
+	// A /work-relative cwd is joined once; an absolute cwd is verbatim.
+	rel, _ := e.Create(contracts.HeadlessCreateRequest{Cwd: ptr("App/docs")})
+	if rel.Cwd != "/work/App/docs" {
+		t.Errorf("relative cwd = %q, want /work/App/docs", rel.Cwd)
+	}
+	abs, _ := e.Create(contracts.HeadlessCreateRequest{Cwd: ptr("/home/me")})
+	if abs.Cwd != "/home/me" {
+		t.Errorf("absolute cwd = %q, want /home/me (verbatim)", abs.Cwd)
+	}
+}

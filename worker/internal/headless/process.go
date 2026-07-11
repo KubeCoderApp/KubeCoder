@@ -1,0 +1,208 @@
+package headless
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// process is a running `claude` subprocess the engine drives for one turn: a raw-stdout line stream,
+// a stdin-close (so the idle process exits at the terminal result), and a kill (interrupt/teardown).
+type process interface {
+	// Lines returns the raw stdout lines (no trailing newline), closed on EOF. The reader DRAINS
+	// every complete buffered line per read (the R-047 fix) rather than one line per readiness event.
+	Lines() <-chan string
+	// CloseStdin closes stdin so the still-alive process exits after the terminal result.
+	CloseStdin() error
+	// Wait waits for the process to exit.
+	Wait() error
+	// Kill terminates the process (SIGTERM, then SIGKILL after a grace window). It runs in a PID
+	// namespace in prod, so the kernel reaps descendants.
+	Kill()
+}
+
+// spawnFunc spawns `claude`, delivers the one stream-json user envelope on stdin (left OPEN), and
+// returns a process handle. Injected on the engine so tests supply a scripted process instead of a
+// real binary. ctx cancellation kills the process.
+type spawnFunc func(ctx context.Context, argv []string, cwd string, env []string, prompt string) (process, error)
+
+// killGrace is how long CloseStdin/Wait waits for a graceful exit before SIGKILL.
+const killGrace = 15 * time.Second
+
+// buildArgv builds the `claude` command for a turn (port of _build_cmd). `--input-format
+// stream-json` is what keeps the process reading stdin instead of exiting after one turn.
+// reasoningEffort maps to the installed binary's `--effort <level>` flag (verified against
+// `claude --help`, /home/ubuntu/.local/bin/claude, 2026-07-11 — the binary has no
+// `--reasoning-effort`; the `reasoningEffort` create field / `--reasoning-effort` CLI knob map here).
+func buildArgv(resume string, agent, model, effort *string) []string {
+	argv := []string{
+		"claude",
+		"--print",
+		"--verbose",
+		"--dangerously-skip-permissions",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+	}
+	if resume != "" {
+		argv = append(argv, "--resume", resume)
+	}
+	if agent != nil {
+		argv = append(argv, "--agent", *agent)
+	}
+	if model != nil {
+		argv = append(argv, "--model", *model)
+	}
+	if effort != nil {
+		argv = append(argv, "--effort", *effort)
+	}
+	return argv
+}
+
+// buildEnv is the process environment (port of _build_env): the worker's environment minus
+// CLAUDECODE, so the nested `claude` is not detected as running inside Claude.
+func buildEnv() []string {
+	src := os.Environ()
+	out := make([]string, 0, len(src))
+	for _, kv := range src {
+		if len(kv) >= len("CLAUDECODE=") && kv[:len("CLAUDECODE=")] == "CLAUDECODE=" {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// userEnvelope is the one stream-json user message a turn writes to stdin.
+func userEnvelope(prompt string) ([]byte, error) {
+	env := map[string]any{
+		"type":    "user",
+		"message": map[string]any{"role": "user", "content": prompt},
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+// osProcess is the real spawnFunc's process handle. cmd.Wait() must run exactly once and only after
+// stdout is fully drained (the StdoutPipe contract), so reap() guards it with waitOnce and every
+// caller (the turn's Kill/Wait, the ctx-cancel kill, interrupt) funnels through it.
+type osProcess struct {
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+	lines chan string
+
+	waitOnce sync.Once
+	waitErr  error
+	done     chan struct{} // closed when the single cmd.Wait() returns
+	killOnce sync.Once
+}
+
+// osSpawn is the production spawnFunc: it starts `claude`, delivers the envelope on stdin (left
+// open), drains stderr, streams stdout line-by-line, and kills the process when ctx is cancelled.
+func osSpawn(ctx context.Context, argv []string, cwd string, env []string, prompt string) (process, error) {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Dir = cwd
+	cmd.Env = env
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	// Drain stderr so a chatty stderr can never fill its pipe buffer and deadlock the stdout reader.
+	go func() { _, _ = io.Copy(io.Discard, stderr) }()
+
+	p := &osProcess{cmd: cmd, stdin: stdin, lines: make(chan string, 64), done: make(chan struct{})}
+	go streamLines(stdout, p.lines)
+
+	// Kill the process when the turn ctx is cancelled (interrupt / teardown / reap).
+	go func() {
+		<-ctx.Done()
+		p.Kill()
+	}()
+
+	envelope, err := userEnvelope(prompt)
+	if err != nil {
+		p.Kill()
+		return nil, err
+	}
+	if _, err := stdin.Write(envelope); err != nil {
+		p.Kill()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *osProcess) Lines() <-chan string { return p.lines }
+func (p *osProcess) CloseStdin() error    { return p.stdin.Close() }
+
+// reap calls cmd.Wait() exactly once and returns its error. Callers MUST have drained stdout to EOF
+// first (the StdoutPipe contract) — the turn loop ranges Lines() to close before reaping.
+func (p *osProcess) reap() error {
+	p.waitOnce.Do(func() {
+		p.waitErr = p.cmd.Wait()
+		close(p.done)
+	})
+	<-p.done
+	return p.waitErr
+}
+
+// Wait reaps the process (blocks until it exits).
+func (p *osProcess) Wait() error { return p.reap() }
+
+// Kill sends SIGTERM once, escalating to SIGKILL after killGrace, then reaps. Safe to call from
+// several goroutines (terminal teardown, interrupt, ctx-cancel) — the signal escalation runs once
+// and the reap is single-flighted.
+func (p *osProcess) Kill() {
+	proc := p.cmd.Process
+	if proc == nil {
+		return
+	}
+	p.killOnce.Do(func() {
+		if err := proc.Signal(syscall.SIGTERM); err != nil {
+			return // already gone
+		}
+		go func() {
+			select {
+			case <-p.done:
+			case <-time.After(killGrace):
+				_ = proc.Kill()
+			}
+		}()
+	})
+	_ = p.reap()
+}
+
+// streamLines reads r line by line and sends each stripped line (no trailing newline) to out,
+// closing out on EOF. This is the R-047 fix baked into Go: a dedicated reader that LOOPS reading
+// every complete buffered line naturally drains a read that pulled the final assistant event AND the
+// terminal `result` line together — it never strands the terminal line behind a select/readline gate
+// (the claude_session.py hang). bufio.Scanner's buffer is enlarged so long condensed lines never
+// overflow.
+func streamLines(r io.Reader, out chan<- string) {
+	defer close(out)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		out <- scanner.Text()
+	}
+}

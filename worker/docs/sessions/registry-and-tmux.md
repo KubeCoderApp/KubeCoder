@@ -34,7 +34,12 @@ serialising every read-modify-write behind one mutex (handlers, the monitor, the
 the restore step all mutate it), so the state machine is race-free. Its primitives are reused by both
 surface ③ and the MCP `clear` tool:
 
-- **Names** are auto-assigned lowest-free in the `claude`, `claude-2`, `claude-3`, … scheme.
+- **Names** are auto-assigned lowest-free in the `claude`, `claude-2`, `claude-3`, … scheme. That
+  scheme is now **shared across both session kinds** (tmux + headless, D149): `session.NameAuthority`
+  allocates the lowest-free name over the **union** of the durable tmux rows and the live headless set
+  under one lock (`LowestFreeNameOver`), so a headless create and a tmux start never collide, and a
+  `{name}` op dispatches to whichever kind owns it. See
+  [headless-engine.md](headless-engine.md) for the authority and the headless kind.
 - **Start** launches a fresh session in the resolved cwd and persists the entry **only after** the
   survival poll passes (no transient entry on a failed launch).
 - **Clear** kills and relaunches under the **same name in the same recorded cwd** with a new id —

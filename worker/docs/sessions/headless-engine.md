@@ -1,0 +1,134 @@
+# The headless session engine
+
+The worker runs a **second session kind** beside the tmux/interactive registry (`session.Manager`): a
+**headless** session drives a `claude` subprocess over **stream-json stdin** and holds session state
+across calls, so autonomous maintenance can drive a Claude conversation with **no human attached**
+(D149). It is a Go reimplementation of `tools/ai_workflow/claude_session.py`'s core — a genuinely
+different I/O model from tmux (stream-json vs a TTY), so the two kinds share lifecycle bookkeeping but
+**not** the driven process.
+
+The engine lives in **`internal/headless`** (`Engine`) — a pure, in-process package. It wires **no
+HTTP routes and no `kc session` commands**: those two front doors (surface ③ / localhost and the CLI)
+call the engine's in-process API and are built in later slice-075 tasks (the SSE framing of the
+response stream is D150). This doc is the engine; the wire surface is `api/worker-api.md`.
+
+## The session model — queue-less, one message in flight
+
+- **Status** ∈ `starting | idle | busy | interrupting | ended | error`. `Create` registers a session
+  `starting → idle` with no subprocess spawned yet (it allocates the empty on-disk log and returns a
+  status snapshot; `sessionId` is empty until the first turn).
+- **`Send` has no queue.** A `send` to a session that is not `idle`/`error` returns `ErrBusy` (the
+  HTTP layer maps it to **409 `session-busy`**) — never an enqueue. `send` flips status to `busy`
+  **synchronously** before returning, then runs the turn on a goroutine (the send/response split).
+- **A turn** spawns a fresh `claude` (`--resume <id>` once an id is captured), delivers the one
+  stream-json user envelope on stdin (**left open** so the harness re-invokes the model when
+  backgrounded sub-agents/Bash finish), streams stdout through the condenser into the on-disk log,
+  detects the terminal `result`, then closes stdin + reaps. The subprocess does **not** stay warm
+  between sends — continuity is `--resume`.
+- **`Interrupt`** kills the in-flight turn's process (`interrupting → idle`) and resolves the message
+  as `interrupted` (no queue to clear); it is a no-op on an idle session.
+- Every turn resolution increments a **monotonic turn counter** and buffers the terminal **result
+  event** (turn + text + `isError` + `interrupted`), retained until the next `send` or `end` so a
+  late/reconnecting reader still gets it.
+
+`--agent`, `--model`, and reasoning-effort are first-class on `Create` and reach the spawned argv.
+Reasoning-effort maps to the installed binary's **`--effort <level>`** flag (the `claude` binary has
+no `--reasoning-effort`; verified against `claude --help`) — the `reasoningEffort` create field / the
+`--reasoning-effort` CLI knob translate to it. The process env drops `CLAUDECODE` so the nested
+`claude` is not detected as running inside Claude.
+
+## The condensed log + the response stream
+
+Turn output is **condensed on disk**, not a ring buffer. The ported `streamProcessor` maps stream-json
+events to human-readable lines with elapsed stamps (`[init] Session started …`, `[tool_use: …]`,
+`[result] Done …`); the ported `turnTracker` tells a genuinely-**terminal** `result` from the
+**background-yield** boundaries one prompt emits (it accounts for outstanding `task_started` ids). The
+log **accumulates across turns** so byte offsets are monotonic; the 1h reaper (and `end`) deletes it.
+
+The response is delivered as a **replayable event stream**, not a JSON return
+(`Engine.StreamResponse(ctx, name, waitMs, offset)` → a channel of typed `Event`s the HTTP layer
+frames as SSE, D150):
+
+- **`log` events** are emitted **unconditionally**, each carrying its condensed line and the on-disk
+  **byte offset after that line**. The stream first replays the log from `offset` (0 = from the
+  start), then live-appends, so a reader that reconnects with its **last-seen offset** resumes exactly
+  (no gap, no dup).
+- a terminal **`result` event** carries the monotonic turn and ends an **unbounded** stream (`waitMs`
+  omitted — the CLI path). If the turn already finished, the stream replays the log then delivers the
+  **buffered** result immediately.
+- **`waitMs` present** bounds the stream: it ends at the deadline with a non-terminal **`incomplete`**
+  marker carrying the current `HeadlessStatus` (the MCP re-poll path).
+- the `ctx` ends the stream promptly on client disconnect.
+
+`get_log(head, tail)` is a bounded read of the same file — **condensed lines only, never raw JSON**
+(the MCP `get_log` tool). Reconnect uses the log-event offset, so there is no `totalLines` cursor.
+
+### The R-047 reader
+
+The engine reads stdout with a **dedicated goroutine that loops draining every complete buffered
+line** (`streamLines`). This bakes in the R-047 lesson: it must **not** reproduce
+`claude_session.py`'s hang, where a `select` on a buffered `TextIO` + one `readline()` per readiness
+strands the terminal `result` line in the buffer when a single OS read pulls the final assistant event
+**and** the `result` together. A regression test drives a one-read reader that returns both lines at
+once and asserts both surface.
+
+## The 1-hour idle reaper
+
+`ReapIdle` (driven by `RunReaper` on a 1-minute tick; unit-tested with an injected clock) reaps a
+session idle for **≥ 1 hour**: process teardown + drop the list entry + delete the on-disk log +
+release its name. **Any request resets the idle clock** (create / send / open the response stream /
+get_log / status / interrupt), as does turn activity; a `busy`/`interrupting` session is **never
+reaped mid-turn**. Errors are logged-and-continued (a background-loop swallow, per code-style).
+
+## Pod-restart non-survival + the boot sweep (D149)
+
+Headless session state is **worker-in-memory (process-lifetime)**. It is **not** persisted to the
+durable `runtime-state.json` registry and does **not** survive a pod restart — neither the driven
+process, nor the list entry, nor the on-disk log. A restart is the extreme "not warm"; the durable
+registry's restore semantics are tmux re-launch/re-attach, which have no meaning for a streamed-stdin
+process with no attach and no resumable running turn. A caller re-establishes continuity by creating a
+new headless session with `resume=<sessionId>` (held from the create snapshot or a prior result
+event).
+
+The condensed logs live in a **dedicated subdirectory** under the private state dir
+(`session.HeadlessLogDir()` = `<stateDir>/headless-logs`), kept out of the state-dir root whose **sole**
+durable occupant is `runtime-state.json`. On boot, `headless.SweepLogs()` deletes everything in that
+subdir — any file there has no live in-memory session by definition — targeting **only** that subdir,
+so it can never touch or race the durable registry.
+
+## The single cross-kind name authority (D149)
+
+Names stay unified `claude`, `claude-2`, … across **both** kinds (the round-1 disjoint headless
+namespace was rejected). `session.NameAuthority` is the one allocator: `Allocate(mode)` reserves the
+lowest-free name over the **union** of the durable tmux registry rows **and** the live reservations,
+under one lock; `IsHeadless(name)` is the dispatch check; `Release(name)` drops a reservation on
+`end`/reap. Because both kinds reserve through this one lock, a headless create and a tmux
+`Manager.Start` can never be handed the same name and there is no TOCTOU race between two separate
+locks. The engine takes its allocation from this authority and never mints names behind an independent
+lock; the tmux `Manager.Start`/dispatch/list wiring onto the same authority instance, and the unified
+cross-kind list, are the later HTTP-layer task's seam (this engine exposes `ListViews()` carrying
+`mode = headless` for that merge).
+
+## The shared-credentials hazard (surface, no code change)
+
+Every headless turn is a fresh `claude` subprocess reading the pod's `~/.claude/.credentials.json` —
+the single ZFS-shared file across all env pods (D061 shared home). Anthropic single-use-rotates the
+refresh token, so concurrent `claude` processes across pods can rotation-race that one file
+(`docs/operations/live-verification.md` Technique 7). The engine introduces **no new credential
+path** — each turn reads the same shared file exactly as interactive/tmux sessions and
+`claude_session.py` do today — but it raises concurrency by fanning headless drivers across env
+sessions. There is **no code mitigation in this slice** (credential management is shared-home/ESO
+territory); the operational mitigation is to keep a single signed-in env for auth-dependent flows and
+avoid fanning headless drivers across many envs during a credential-sensitive window.
+
+## Testing
+
+The engine is unit-tested by driving it directly (as `test_claude_session.py` drives the Python core):
+the condenser event→line mapping + elapsed stamps; the turn-tracker's six terminal-vs-yield cases; the
+R-047 one-read regression; the status machine (synchronous busy flip, send-to-busy, interrupt→idle,
+turn increment + buffered result); the response stream (unconditional logs → terminal result, offset
+reconnect, buffered-result replay, bounded `incomplete`, ctx cancel, offsets == on-disk byte
+positions); head/tail reads; the reaper (injected clock — request resets, ≥1h reaps, busy skipped);
+the boot sweep (orphans deleted, the sibling registry untouched); and cross-kind name coexistence. The
+process supervisor is exercised against a real controlled binary (`sh`) for spawn/stdin/stdout/kill;
+the real `claude` end-to-end path is a live-cluster validation-boundary concern (LV).

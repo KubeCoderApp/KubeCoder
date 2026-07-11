@@ -31,6 +31,20 @@ func RegistryPath() string {
 	return filepath.Join(stateDir, "runtime-state.json")
 }
 
+// HeadlessLogsSubdir is the dedicated subdirectory under the private state dir that holds the
+// headless engine's condensed logs (slice 075). It is the SOLE headless occupant of the state dir;
+// runtime-state.json remains the SOLE durable occupant of the state-dir ROOT (there are no marker
+// files). Keeping the logs in their own subdir means the boot orphan-sweep targets ONLY this subdir
+// and can never touch or race the durable registry in the root.
+const HeadlessLogsSubdir = "headless-logs"
+
+// HeadlessLogDir returns the headless condensed-log directory under the private state dir. It rides
+// on the same stateDir var SetStateDir overrides, so a test's UseStateDir redirects the headless
+// logs into its t.TempDir() alongside the registry (never the real /var/lib/kubecoder-worker).
+func HeadlessLogDir() string {
+	return filepath.Join(stateDir, HeadlessLogsSubdir)
+}
+
 // SetStateDir overrides the private state-dir path. It exists SOLELY so tests point the registry at
 // a t.TempDir() (no test ever touches the real /var/lib/kubecoder-worker); production never calls
 // it. Callers that override it should restore the prior value (returned) on cleanup.
