@@ -149,12 +149,46 @@ def test_non_composition_edits_report_no_delta() -> None:
             "cwd": "different-dir",
             "ref": "other-branch",
             "setup": ["echo hi", "make build"],
-            "preamble": {"facts": ["fact one", "fact two"]},
+            "preamble": {"instructions": "some env-level guidance"},
             "repos": [
                 {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib", "ref": "main"}
             ],
         }
     )
+    assert _deltas(running, candidate) == []
+
+
+def test_instructions_text_change_reports_no_delta() -> None:
+    # Slice 077 (GC-1 / D147): the CLAUDE.md instruction projection rides env.json, not the pod, so
+    # changing a service/toolchain/inline-tool/preamble `instructions` TEXT (without adding or
+    # removing a whole service/tool) is a non-composition edit → an empty restart delta. Compose a
+    # running/candidate pair identical except for every instructions blurb.
+    def _compose_instructions(text: str) -> ComposedEnv:
+        config_dict = copy.deepcopy(SAMPLE_CONFIG)
+        config_dict["services"]["postgres"]["instructions"] = text
+        config_dict["toolchains"]["esp-idf"]["instructions"] = text
+        config = ControllerConfig.model_validate(config_dict)
+        manifest = Manifest.model_validate(
+            {
+                **SAMPLE_MANIFEST,
+                "preamble": {"instructions": text},
+                "tools": [
+                    {
+                        "name": "inline-tool",
+                        "image": "registry:5000/tool:latest",
+                        "resources": {"limits": {"memory": "1Gi"}},
+                        "instructions": text,
+                    },
+                    {"use": "esp-idf"},
+                ],
+            }
+        )
+        return _composer(config).compose(
+            "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", None
+        )
+
+    running = _compose_instructions("original guidance")
+    candidate = _compose_instructions("rewritten guidance")
     assert _deltas(running, candidate) == []
 
 

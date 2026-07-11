@@ -110,6 +110,11 @@ class ServiceConfig(ConfigModel):
     # sidecar is ephemeral (its writes go to the container layer, lost on restart).
     data_path: str | None = None
     ports: list[ServicePort] = Field(default_factory=list)
+    # Free-text guidance the controller projects into the env-pod CLAUDE.md so the agent knows
+    # what this service does (D147). Sourced from the SHARED catalog, so the same blurb renders in
+    # every env that uses this service. Static text — no parameterization/templating (ports/commands
+    # are fixed). Empty ("") = no section rendered; single word -> no alias.
+    instructions: str = ""
 
 
 # Kubernetes quantity for a toolchain sidecar's ``/dev/shm`` ``emptyDir`` sizeLimit (D117):
@@ -154,6 +159,11 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     """
 
     container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit + command validated
+    # Free-text guidance the controller projects into the env-pod CLAUDE.md so the agent knows what
+    # this toolchain does (D147). Sourced from the SHARED catalog (like ``ServiceConfig``, unlike an
+    # inline ``ManifestTool`` which carries its own), so the same blurb renders in every env that
+    # selects this toolchain. Static text — no parameterization. Empty ("") = no section rendered.
+    instructions: str = ""
     home_overlays: list[str] = Field(default_factory=list)  # env-wide persistent overlays (D115)
     ports: list[ServicePort] = Field(default_factory=list)
     # An argv exec-prefix the worker's ``cexec`` prepends to this toolchain's remote command (D117):

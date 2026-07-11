@@ -110,6 +110,28 @@ def test_toolchain_rejects_unknown_key() -> None:
         ControllerConfig.model_validate(data)
 
 
+# --- slice 077: catalog service/toolchain `instructions` (D147, CT-02/CT-03) ------------
+
+
+def test_service_and_toolchain_round_trip_instructions(tmp_path: Path) -> None:
+    # CT-02/CT-03: a catalog service and toolchain each accept and round-trip a free-text
+    # `instructions` blurb (camelCase wire key `instructions`), sourced from the shared catalog.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["services"]["postgres"]["instructions"] = "Postgres listens on :5432."
+    data["toolchains"]["esp-idf"]["instructions"] = "Run idf.py to build firmware."
+    config = load_config(_write(tmp_path, data))
+    assert config.services["postgres"].instructions == "Postgres listens on :5432."
+    assert config.toolchains["esp-idf"].instructions == "Run idf.py to build firmware."
+
+
+def test_service_and_toolchain_instructions_default_empty() -> None:
+    # A catalog entry without `instructions` still parses — default empty ("") so existing configs
+    # (which never carried the key) are unaffected.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.services["minio"].instructions == ""
+    assert config.toolchains["esp-idf"].instructions == ""
+
+
 # --- slice 055: ToolchainConfig activationWrapper + shmSize (CT-07) ---------------------
 
 

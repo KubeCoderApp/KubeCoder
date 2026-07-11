@@ -158,6 +158,124 @@ def test_env_config_map_packages_empty_by_default() -> None:
     assert env["packages"] == []
 
 
+# --- slice 077: CLAUDE.md instruction projection (D147, CT-01/CT-08/CT-09) --------------
+
+
+def _instr_config() -> dict:
+    """SAMPLE_CONFIG deep-copy with `instructions` on the minio/postgres services + the esp-idf
+    toolchain — the shared-catalog blurbs the composer projects into instructionSections."""
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["minio"]["instructions"] = "MinIO on :9000."
+    config_dict["services"]["postgres"]["instructions"] = "Postgres on :5432."
+    config_dict["toolchains"]["esp-idf"]["instructions"] = "ESP-IDF toolchain."
+    return config_dict
+
+
+def _inline_tool(name: str, instructions: str = "") -> dict:
+    tool = {
+        "name": name,
+        "image": "registry:5000/tool:latest",
+        "resources": {"limits": {"memory": "1Gi"}},
+    }
+    if instructions:
+        tool["instructions"] = instructions
+    return tool
+
+
+def test_env_config_map_projects_preamble_instructions() -> None:
+    # CT-01: the env-level preamble.instructions is projected verbatim onto WorkerPreamble (it
+    # replaces the retired preamble.facts).
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "preamble": {"instructions": "Use the web port for the UI."},
+    }
+    env = json.loads(_compose_manifest(manifest_dict).config_map["data"]["env.json"])
+    assert env["preamble"]["instructions"] == "Use the web port for the UI."
+
+
+def test_env_config_map_preamble_instructions_empty_by_default() -> None:
+    # An env with no preamble carries the empty-string default.
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["preamble"]["instructions"] == ""
+
+
+def test_env_config_map_instruction_sections_empty_by_default() -> None:
+    # An env whose catalog services/tools carry no instructions anywhere → instructionSections is []
+    # and preamble.instructions is "".
+    env = json.loads(_compose().config_map["data"]["env.json"])
+    assert env["instructionSections"] == []
+    assert env["preamble"]["instructions"] == ""
+
+
+def test_env_config_map_instruction_sections_pinned_order() -> None:
+    # CT-08/CT-09: the load-bearing order the worker CLAUDE.md goldens depend on — services in
+    # manifest order, THEN tools in manifest.tools declaration order with inline tools and toolchain
+    # selectors interleaved exactly as authored. A selector's blurb is the resolved CATALOG
+    # toolchain's instructions (a ToolchainSelector has no instructions field of its own); an inline
+    # tool's blurb is its own.
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "services": [{"use": "minio", "expose": [9000]}, "postgres"],
+        "tools": [
+            _inline_tool("alpha-tool", "alpha does A."),
+            {"use": "esp-idf"},
+            _inline_tool("omega-tool", "omega does O."),
+        ],
+    }
+    env = json.loads(
+        _compose_manifest(manifest_dict, config_dict=_instr_config()).config_map["data"]["env.json"]
+    )
+    assert [(s["name"], s["instructions"]) for s in env["instructionSections"]] == [
+        ("minio", "MinIO on :9000."),
+        ("postgres", "Postgres on :5432."),
+        ("alpha-tool", "alpha does A."),
+        ("esp-idf", "ESP-IDF toolchain."),
+        ("omega-tool", "omega does O."),
+    ]
+
+
+def test_env_config_map_instruction_sections_omit_empty() -> None:
+    # CT-08: only services/tools carrying non-empty instructions get a section; empty ones (a
+    # catalog entry, toolchain, or inline tool with "" instructions) contribute NO entry (not an
+    # empty body).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["minio"]["instructions"] = "MinIO on :9000."
+    # postgres service + esp-idf toolchain left without instructions (default "").
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "services": [{"use": "minio", "expose": [9000]}, "postgres"],
+        "tools": [_inline_tool("quiet-tool"), {"use": "esp-idf"}],
+    }
+    env = json.loads(
+        _compose_manifest(manifest_dict, config_dict=config_dict).config_map["data"]["env.json"]
+    )
+    assert [s["name"] for s in env["instructionSections"]] == ["minio"]
+
+
+def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
+    # CT-09: service/toolchain instructions are shared-catalog sourced, so the SAME service used in
+    # two different envs renders the identical blurb (not a per-env override).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["postgres"]["instructions"] = "Postgres on :5432."
+    config = ControllerConfig.model_validate(config_dict)
+    manifest = Manifest.model_validate(SAMPLE_MANIFEST)
+    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+
+    def _postgres_blurb(env_id: str) -> str:
+        env = json.loads(
+            composer.compose(
+                env_id, "pvginkel/DesignAssistant", manifest, "t", f"{env_id}.self-tok", None
+            ).config_map["data"]["env.json"]
+        )
+        return next(
+            s["instructions"] for s in env["instructionSections"] if s["name"] == "postgres"
+        )
+
+    a = _postgres_blurb("pvginkel-designassistant-aaa111")
+    b = _postgres_blurb("pvginkel-designassistant-bbb222")
+    assert a == b == "Postgres on :5432."
+
+
 def test_control_secret_carries_both_tokens() -> None:
     # TS-02-01 (CT-01): the per-env Secret carries BOTH the control token and the self-action token
     # under distinct keys, the values differ, and the self-action token keeps its env-id prefix.

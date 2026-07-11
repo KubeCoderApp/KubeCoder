@@ -67,6 +67,7 @@ from typing import Any
 
 from kubecoder_contracts import (
     GithubLevel,
+    InstructionSection,
     Manifest,
     ManifestTool,
     PortType,
@@ -510,13 +511,47 @@ class PodComposer:
             # Profile-only (never per-manifest), set explicitly so a profile's `true` reaches the
             # worker rather than riding the contract's always-`false` default.
             claude_code=WorkerClaudeCode(auto_start=profile.claude_code.auto_start),
-            preamble=WorkerPreamble(facts=manifest.preamble.facts),
+            preamble=WorkerPreamble(instructions=manifest.preamble.instructions),
+            instruction_sections=self._instruction_sections(manifest),
             packages=manifest.packages,
             setup=manifest.setup,
             kube_dev_write=effective_dev,
             kube_prd_write=effective_prd,
             control_port=CONTROL_PORT,
         )
+
+    def _instruction_sections(self, manifest: Manifest) -> list[InstructionSection]:
+        """Project each in-use service/tool's ``instructions`` blurb into the worker env config
+        (D147). One :class:`InstructionSection` per in-use service/tool whose *resolved*
+        instructions text is non-empty, in the pinned deterministic order the worker CLAUDE.md
+        goldens depend on: **services in manifest order, then tools in ``manifest.tools``
+        declaration order** (inline tools and toolchain selectors interleaved exactly as authored).
+
+        Service and toolchain text is sourced from the SHARED catalog (``ServiceConfig`` /
+        ``ToolchainConfig``) — the same blurb renders in every env using that catalog entry — while
+        an inline ``ManifestTool`` carries its OWN ``.instructions`` (no catalog entry to inherit
+        from). Toolchain selectors resolve through :func:`_selected_toolchains`, so an unknown
+        ``use`` raises :class:`ManifestInvalid` there (no second rejection here) and the catalog
+        ``ToolchainConfig`` — never the selector, which has no ``instructions`` field — is the
+        source. A single ordered pass over ``manifest.tools`` (indexing the resolved toolchains by
+        ``use``) keeps inline tools and selectors in authored order. Empty (``""``) instructions
+        contribute NO entry."""
+        sections: list[InstructionSection] = []
+        for name, _expose in _normalized_services(manifest):
+            instructions = self._config.services[name].instructions
+            if instructions:
+                sections.append(InstructionSection(name=name, instructions=instructions))
+        selected = dict(_selected_toolchains(manifest, self._config))
+        for entry in manifest.tools:
+            if isinstance(entry, ToolchainSelector):
+                name = entry.use
+                instructions = selected[name].instructions
+            else:
+                name = entry.name
+                instructions = entry.instructions
+            if instructions:
+                sections.append(InstructionSection(name=name, instructions=instructions))
+        return sections
 
     def _env_config_map(
         self, env_id: str, repo: str, manifest: Manifest, profile: ProfileConfig

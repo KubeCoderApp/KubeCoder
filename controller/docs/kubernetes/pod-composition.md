@@ -11,11 +11,25 @@ RBAC trio ([exec-rbac.md](exec-rbac.md)). Secrets and kubeconfig projection are 
 
 The ConfigMap holds the worker's mounted `env.json` (`WorkerEnvConfig`, D003) — env-id, cwd, the
 repo directories (`repoDirs` — the primary repo's dir name then each extra's path, in clone order;
-the worker's launch-cwd candidate source), github level, the code-tunnel config, preamble facts,
-packages, the setup commands, the effective kube-write grants, and the control port. The primary
-`repoDirs` entry derives from the same single source the controller actually clones into
-(`repo_dir_name`), so it can never drift from the on-disk checkout. This is the declarative half of
-the controller→worker contract; the HTTP control API is the other half.
+the worker's launch-cwd candidate source), github level, the code-tunnel config, the env-level
+preamble `instructions`, the per-service/per-tool `instructionSections`, packages, the setup
+commands, the effective kube-write grants, and the control port. The primary `repoDirs` entry
+derives from the same single source the controller actually clones into (`repo_dir_name`), so it can
+never drift from the on-disk checkout. This is the declarative half of the controller→worker
+contract; the HTTP control API is the other half.
+
+The **CLAUDE.md instruction projection** (D147) surfaces free-text guidance into the env pod's
+container-local CLAUDE.md so the agent knows what its environment can do. Two feeds: `preamble.instructions`
+is the env-level blurb (verbatim from `manifest.preamble.instructions` — it replaces the retired
+`preamble.facts`); `instructionSections` is one `{name, instructions}` block per **in-use** service/tool
+whose resolved `instructions` is non-empty. Service and toolchain text is sourced from the SHARED
+catalog (`ServiceConfig.instructions` / `ToolchainConfig.instructions`) — the same blurb renders in
+every env that uses that catalog entry — while an inline `ManifestTool` carries its own text. The
+order is pinned and load-bearing (the worker's CLAUDE.md render/goldens depend on it): **services in
+manifest order, then tools in `manifest.tools` declaration order** (inline tools and toolchain
+selectors interleaved exactly as authored). Empty (`""`) instructions contribute no section, and the
+whole projection stays out of the restart fingerprint (a text change re-renders CLAUDE.md but does
+not re-constitute the pod).
 
 The same ConfigMap carries a **second data key** `tool-activation.json` (D117/D144) — a sibling
 raw-JSON file, deliberately **not** a `WorkerEnvConfig` field, so it stays off the Go-codegen closure
