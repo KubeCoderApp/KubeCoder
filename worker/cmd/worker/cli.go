@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
@@ -40,6 +41,17 @@ var (
 	projectList   = projectcli.RunList
 	projectInfo   = projectcli.RunInfo
 	projectDeps   = projectcli.NewDeps
+
+	// The headless-drive subcommand seams (slice 075): each maps a `kc session` verb to its
+	// sessioncli decision function so the registration/flag-plumbing is unit-testable with a fake.
+	// `send` uses driveSendDeps (a signal channel installed); the rest use driveDeps (none).
+	createHeadlessSession = sessioncli.CreateHeadless
+	sendSession           = sessioncli.Send
+	interruptSession      = sessioncli.Interrupt
+	statusSession         = sessioncli.Status
+	endSession            = sessioncli.End
+	driveDeps             = sessioncli.NewDriveDeps
+	driveSendDeps         = sessioncli.NewSendDeps
 )
 
 // isCexecSymlink reports whether the binary was invoked through the slice-017 `cexec` symlink
@@ -185,8 +197,131 @@ func newSessionCmd() *cobra.Command {
 				return nil
 			},
 		},
+		newCreateHeadlessCmd(),
+		newSendCmd(),
+		newInterruptCmd(),
+		newStatusCmd(),
+		newEndCmd(),
 	)
 	return session
+}
+
+// newCreateHeadlessCmd builds `kc session create-headless`: create a headless (programmatic) session
+// and print its assigned name (CT-14). The five create knobs are first-class flags threaded verbatim
+// into the request (the worker's ResolveLaunchCwd validates --cwd, not the CLI). It owns its exit
+// code via the `exit` seam (0 success / 1 failure), like the connect subcommands.
+func newCreateHeadlessCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:           "create-headless",
+		Short:         "Create a headless (programmatic) Claude session and print its assigned name",
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(createHeadlessSession(driveDeps(), headlessCreateRequest(cmd)))
+			return nil
+		},
+	}
+	cmd.Flags().String("cwd", "", "launch directory (no CLI validation; the worker resolves it, D091)")
+	cmd.Flags().String("resume", "", "resume a prior session by its sessionId")
+	cmd.Flags().String("agent", "", "the agent to drive")
+	cmd.Flags().String("model", "", "the model to drive")
+	cmd.Flags().String("reasoning-effort", "", "the reasoning-effort level")
+	return cmd
+}
+
+// headlessCreateRequest builds the create request from the flags, setting each field ONLY when the
+// flag was changed so an unset flag stays nil (the worker falls back to the env's configured default).
+// Presence via Flags().Changed keeps `--cwd ""` meaningful (force the env.cwd default).
+func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
+	var req contracts.HeadlessCreateRequest
+	set := func(flag string, dst **string) {
+		if cmd.Flags().Changed(flag) {
+			v, _ := cmd.Flags().GetString(flag)
+			*dst = &v
+		}
+	}
+	set("cwd", &req.Cwd)
+	set("resume", &req.Resume)
+	set("agent", &req.Agent)
+	set("model", &req.Model)
+	set("reasoning-effort", &req.ReasoningEffort)
+	return req
+}
+
+// newSendCmd builds `kc session send <name>`: the SYNCHRONOUS send (CT-15). It takes exactly one
+// positional (the session name — ExactArgs(1) makes a zero/extra-arg invocation a usage error, exit
+// 2), reads the prompt from --prompt-file or stdin, and surfaces Send's own exit code (0 / 1 / 3 busy
+// / 4 headless-only / 130 killed). It uses driveSendDeps so a SIGINT/SIGTERM fires an interrupt.
+func newSendCmd() *cobra.Command {
+	var promptFile, responseFile string
+	var verbose bool
+	cmd := &cobra.Command{
+		Use:           "send <name>",
+		Short:         "Send a prompt to a headless session and stream its response synchronously",
+		Args:          cobra.ExactArgs(1),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(sendSession(driveSendDeps(), args[0], promptFile, responseFile, verbose))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&promptFile, "prompt-file", "", "read the prompt from this file (default: stdin)")
+	cmd.Flags().StringVar(&responseFile, "response-file", "", "write the response to this file (default: stdout)")
+	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "stream condensed progress logs to stderr")
+	return cmd
+}
+
+// newInterruptCmd builds `kc session interrupt <name>`: resolve a headless session's in-flight turn
+// as interrupted (CT-06). Headless-only; ExactArgs(1) makes the wrong positional count a usage error.
+func newInterruptCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "interrupt <name>",
+		Short:         "Interrupt a headless session's in-flight turn",
+		Args:          cobra.ExactArgs(1),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(interruptSession(driveDeps(), args[0]))
+			return nil
+		},
+	}
+}
+
+// newStatusCmd builds `kc session status <name>`: render the unified status for either kind (CT-29),
+// human-readable by default, the StatusSnapshot contract shape under --output=json.
+func newStatusCmd() *cobra.Command {
+	var output string
+	cmd := &cobra.Command{
+		Use:           "status <name>",
+		Short:         "Show a session's status (both kinds); --output=json emits the raw snapshot",
+		Args:          cobra.ExactArgs(1),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(statusSession(driveDeps(), args[0], output == "json"))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	return cmd
+}
+
+// newEndCmd builds `kc session end <name>`: tear a session down (both kinds, idempotent). ExactArgs(1)
+// makes the wrong positional count a usage error.
+func newEndCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:           "end <name>",
+		Short:         "End a session (both kinds); idempotent",
+		Args:          cobra.ExactArgs(1),
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(endSession(driveDeps(), args[0]))
+			return nil
+		},
+	}
 }
 
 // newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, with

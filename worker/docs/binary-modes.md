@@ -32,6 +32,11 @@ a CLI command — it is reached only via the `worker` invocation name. The tree:
 | `kc session reconnect` | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session create` | start a fresh session ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
+| `kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E]` | create a headless (programmatic) session and print its name ([sessions/headless-cli.md](sessions/headless-cli.md)) |
+| `kc session send <name> [--prompt-file F] [--response-file F] [-v]` | synchronous send: POST the prompt, stream the response to stdout, condensed logs to stderr under -v (headless-only; [sessions/headless-cli.md](sessions/headless-cli.md)) |
+| `kc session interrupt <name>` | interrupt a headless session's in-flight turn (headless-only; [sessions/headless-cli.md](sessions/headless-cli.md)) |
+| `kc session status <name> [--output=json]` | render a session's status, both kinds ([sessions/headless-cli.md](sessions/headless-cli.md)) |
+| `kc session end <name>` | end a session, both kinds, idempotent ([sessions/headless-cli.md](sessions/headless-cli.md)) |
 | `kc env` | per-env operations — a category parent; `env sync` and `env rename` are its members |
 | `kc env sync [--mode <m>]` | reconcile this pod's own env via the controller's sync API (the in-pod self-action; D101) |
 | `kc env rename <new name>` | rename this env's display name via the controller's rename API (the in-pod self-action; D101), then wait for it to propagate to the in-pod prompt |
@@ -86,6 +91,16 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
   statements succeeded, all-skips included) / 1 (the first non-zero statement — fail-fast — or an
   absent/malformed `.kubecoder/project.yaml`) / 2 (a bad flag, a stray arg, or an unknown component
   named in `--project`, raised before any statement runs) ([project.md](project.md)).
+- The `kc session` headless-drive verbs (`create-headless`/`send`/`interrupt`/`status`/`end`) share
+  one map ([sessions/headless-cli.md](sessions/headless-cli.md)): **0** success / **1** a generic
+  runtime failure (daemon unreachable, transport error, a `send` prompt-read failure, a persistent
+  response-stream failure, or a `send` turn that resolved as error/interrupted) / **2** a usage error
+  (wrong positional count / bad flag, raised by cobra before RunE) / **3** (`send` only) the session
+  is busy with an in-flight turn (the localhost `409 session-busy`) — "retry later" / **4** the named
+  session cannot serve this op (unknown for `send`/`interrupt`/`status`; interactive for
+  `send`/`interrupt`, which are headless-only) / **130** (`send` only) killed by SIGINT/SIGTERM after
+  firing an interrupt so a killed send never strands the turn. `end` is idempotent (an unknown name is
+  a 204 no-op → 0).
 
 Because each action command exits its own code from inside `RunE`, only cobra's usage/resolution
 errors reach `dispatch`'s exit-2 path, and only a help render reaches its exit-0 path — a daemon

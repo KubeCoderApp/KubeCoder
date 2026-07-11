@@ -8,6 +8,17 @@ HTTP clients of the localhost sub-path; they add no worker→controller surface 
 non-interactive entrypoint the VS Code extension's terminals run — see
 [attach.md](attach.md) — and is unchanged.)
 
+The **headless-drive** verbs (`create-headless`/`send`/`interrupt`/`status`/`end`) live under the
+same `kc session` category but drive the programmatic engine, not tmux — see
+[headless-cli.md](headless-cli.md). This doc covers only the tmux/attach connect verbs.
+
+**Headless sessions are excluded from the reconnect/attach picker.** A headless session has no tmux
+to attach, so it is never a reconnect/open target: the smart default's running-in-cwd routing and
+both picker views (cwd-scoped + Ctrl+A all-folders) filter out any list entry whose `mode` is
+`headless` (`isHeadless`, a client-side filter — the entry still appears on the unified wire list with
+its mode, and no wire contract changes). Today the localhost list the picker reads (`ListLocal`) is
+tmux-only, so the filter is belt-and-suspenders against a future unified local list.
+
 ## Smart default, selection, and transport (D103)
 
 Two **orthogonal** axes — the flags override a smart default:

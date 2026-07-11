@@ -178,11 +178,19 @@ func Reconnect(d Deps) int {
 func runningInCwd(resp contracts.SessionListResponse, pwd string) []contracts.SessionView {
 	var out []contracts.SessionView
 	for _, v := range resp.Sessions {
-		if v.Cwd == pwd && v.State == contracts.SessionStateRunning {
+		if v.Cwd == pwd && v.State == contracts.SessionStateRunning && !isHeadless(v) {
 			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// isHeadless reports whether a unified list view is a headless (programmatic) session, which the
+// connect CLI's smart default + reconnect/attach picker EXCLUDE: a headless session has no tmux to
+// attach, so it is never a reconnect/open target (slice 075). It still appears on the unified wire
+// list with its mode; the exclusion is a client-side filter, so no wire contract changes.
+func isHeadless(v contracts.SessionView) bool {
+	return v.Mode == contracts.SessionModeHeadless
 }
 
 // reconnectPicker runs the cwd-scoped picker over an already-fetched list and routes the chosen
@@ -243,7 +251,7 @@ func noTTYHint(e entry) string {
 func buildEntries(resp contracts.SessionListResponse, pwd string, attached map[string]bool) []entry {
 	views := make([]contracts.SessionView, 0, len(resp.Sessions))
 	for _, v := range resp.Sessions {
-		if v.Cwd == pwd && !attached[v.Name] {
+		if v.Cwd == pwd && !attached[v.Name] && !isHeadless(v) {
 			views = append(views, v)
 		}
 	}
@@ -258,7 +266,7 @@ func buildEntries(resp contracts.SessionListResponse, pwd string, attached map[s
 func buildAllFolderEntries(resp contracts.SessionListResponse, attached map[string]bool) []entry {
 	views := make([]contracts.SessionView, 0, len(resp.Sessions))
 	for _, v := range resp.Sessions {
-		if v.State == contracts.SessionStateRunning && !attached[v.Name] {
+		if v.State == contracts.SessionStateRunning && !attached[v.Name] && !isHeadless(v) {
 			views = append(views, v)
 		}
 	}

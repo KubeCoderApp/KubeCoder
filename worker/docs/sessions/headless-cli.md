@@ -1,0 +1,95 @@
+# The headless-drive CLI (`kc session` toolset y)
+
+The `kc session` category carries five **headless-drive** verbs that do what `claude_session.py` does
+today, done right: create a headless (programmatic) session, drive it synchronously, inspect it, end
+it. They are flat under `kc session` (no `headless <verb>` nesting) and dial the worker's **localhost
+sub-path** (`127.0.0.1:44556`) through `localclient` — they add **no** worker→controller surface
+(D002). This is the CLI-shaped consumer of the one headless drive primitive (surface z); the MCP-shaped
+consumer (slice 076) is separate, and the MCP-only worker endpoints (the raw response SSE, `log`) have
+**no** CLI command. `internal/sessioncli` holds the decision logic; `internal/localclient` the client.
+
+`create-headless`/`interrupt`/`status`/`end` are ordinary buffered calls; `send` is the flagship
+synchronous path.
+
+## The verbs
+
+- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E]`**
+  — POST `/local/sessions/headless` and print the assigned name. Every flag is threaded verbatim into
+  the create request and set **only when changed** (an unset flag stays nil → the worker's env default);
+  `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it (D091). `--agent`/`--model` are
+  load-bearing; `--reasoning-effort` (renamed from the round-1 `--effort`) is here for parity.
+- **`kc session send <name> [--prompt-file F] [--response-file F] [-v|--verbose]`** — the **synchronous**
+  send (below).
+- **`kc session interrupt <name>`** — POST `.../interrupt` (204). **Headless-only.**
+- **`kc session status <name> [--output=json]`** — render the unified status snapshot, **both kinds**
+  (below).
+- **`kc session end <name>`** — DELETE `/local/sessions/{name}` (204). **Both kinds**, idempotent.
+
+## `send` — the synchronous contract
+
+`send` reproduces `claude_session.py`'s operator I/O:
+
+1. **Read the prompt** from `--prompt-file`, else stdin. A TTY stdin with no `--prompt-file` is the
+   "no prompt provided" error (a redirect/pipe is read whole) — mirroring `_read_prompt`.
+2. **Confirm the target is headless** via a `GET /local/sessions/{name}` status precheck, so `send`
+   acts **only** on a headless session and never touches the message endpoint for an interactive/unknown
+   name ("never acts"), printing a distinct honest line for each.
+3. **POST the message** (`.../messages` → 202). A `409 session-busy` is a distinct nonzero exit — never a
+   silent success.
+4. **Consume the response SSE to the terminal result**: the answer prints to **stdout** (or
+   `--response-file`); each condensed **log** line prints to **stderr only under `-v`** (the
+   `_stderr_progress` gate). On a **dropped** stream it re-opens `.../response?offset=<last-seen>` and
+   continues — the on-disk offset is the cursor, so no line is lost or duplicated; a persistent failure
+   exits nonzero rather than hanging.
+5. **On kill** (SIGINT/SIGTERM) it POSTs an **interrupt** before exiting so a killed send never strands a
+   busy turn (mirrors the `KeyboardInterrupt → _kill_process` path).
+
+An **error/interrupted** terminal result writes to stderr and exits nonzero, and the `--response-file`
+is left unwritten (mirroring the Python script's non-zero-turn behaviour).
+
+### The streaming-client invariant (M-R3)
+
+The response SSE **must not** be read through `localclient`'s shared buffered client — an
+`http.Client{Timeout: 10s}`. Go's `http.Client.Timeout` is a **total** wall-clock deadline covering
+body reads and never resets, so that client would abort the SSE at 10 s on essentially every real turn,
+and 10 s is **under** the worker's 20 s keepalive — structurally defeating the heartbeat guarantee. So
+`StreamResponse` uses a **dedicated** `http.Client` with **no total `Timeout`** (`Timeout: 0`) plus a
+context-refreshed **idle deadline** (`streamIdleTimeout`, 30 s > the 20 s heartbeat): every frame — a
+data frame **or** a `: keepalive` comment — resets the deadline, so a quiet-but-alive stream survives
+indefinitely and only a genuinely stalled connection (no bytes past the deadline) fails. The buffered
+verbs keep the shared 10 s client. This mirrors the controller's dedicated-streaming rule (Task 05).
+
+The invariant is regression-pinned two ways: a **positive** test drives the real consumer against a
+server that trickles heartbeats and delivers the result **past 10 s wall-clock** (a buggy shared client
+would abort at 10 s), and a fast **negative** test injects a tiny idle deadline so a stalled connection
+fails promptly (`SetStreamIdleTimeout`).
+
+## `status` — the render
+
+`status` fetches the unified `StatusSnapshot` and renders human-readable by default:
+
+- **Shared header** — `name`, `mode` (interactive/headless), a **state** line, the `cwd` (relative-under-
+  `/work`), and the relative `lastActivityAt`.
+- **Interactive** — the state is `Connected` when a tmux client is attached (the snapshot's `attached`,
+  from daemon-side tmux-attach detection), else `Not connected`.
+- **Headless** — the state is `Working` when a turn is in flight (status `busy`), else the plain status;
+  plus the load-bearing headless facts `status` / `turn` / `sessionId` / `agent` / `model`.
+- **`--output=json`** emits the `StatusSnapshot` contract shape verbatim (no human decoration) for a
+  parseable form.
+
+Every rendered field exists on the flat `StatusSnapshot` (which carries `name`/`mode`/`cwd`/
+`lastActivityAt` for both kinds); the render references no field the model lacks.
+
+## Exit codes
+
+See [binary-modes.md](../binary-modes.md#exit-code-convention). In brief: **0** success · **1** a
+generic runtime failure · **2** usage · **3** (`send`) session-busy · **4** the name can't serve this op
+(unknown, or interactive for a headless-only op) · **130** (`send`) killed after firing an interrupt.
+
+## Testing
+
+The decision logic is covered against a fake `localclient.DriveClient` (no real network): create prints
+the name; `send` is synchronous, errors on 409-busy and on an interactive/unknown name, reads the prompt
+from `--prompt-file` and stdin, reconnects from the last offset on a simulated drop, and fires an
+interrupt on a simulated kill; `status` renders both kinds and `--output=json`. The **real** streaming
+consumer is exercised directly against `httptest` for the M-R3 pair. See [testing.md](../testing.md).

@@ -3,8 +3,10 @@ package sessioncli
 import (
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
@@ -51,6 +53,34 @@ func NewDepsWithCwd(transport Transport, cwd string, cwdSet bool) Deps {
 	d := NewDeps(transport)
 	d.LaunchCwd = cwd
 	d.LaunchCwdSet = cwdSet
+	return d
+}
+
+// NewDriveDeps wires the production seams for the headless-drive subcommands (create-headless /
+// interrupt / status / end): the real localhost client, stdio, the real filesystem prompt/response
+// I/O, the stdin-TTY detector, and time.Now/time.Sleep. It carries NO signal channel — only `send`
+// installs one (NewSendDeps), so a Ctrl+C on the other subcommands is not swallowed.
+func NewDriveDeps() DriveDeps {
+	return DriveDeps{
+		Client:     localclient.New(),
+		Out:        os.Stdout,
+		Err:        os.Stderr,
+		In:         os.Stdin,
+		ReadFile:   os.ReadFile,
+		WriteFile:  os.WriteFile,
+		StdinIsTTY: func() bool { return fileIsTerminal(os.Stdin) },
+		Now:        time.Now,
+		Sleep:      time.Sleep,
+	}
+}
+
+// NewSendDeps wires NewDriveDeps plus the SIGINT/SIGTERM signal channel `send` watches: on a kill it
+// POSTs an interrupt before exiting 130 so a killed synchronous send never strands a busy turn.
+func NewSendDeps() DriveDeps {
+	d := NewDriveDeps()
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	d.Signals = ch
 	return d
 }
 

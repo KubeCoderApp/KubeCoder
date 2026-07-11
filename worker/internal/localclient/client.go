@@ -72,10 +72,15 @@ type Client interface {
 	OpenExisting(name string) (deliverable bool, err error)
 }
 
-// HTTPClient is the production Client over net/http against a fixed base URL.
+// HTTPClient is the production Client + DriveClient over net/http against a fixed base URL. The
+// buffered request/response ops ride `http` (a 10 s total Timeout); the response SSE consumer rides
+// the DEDICATED `stream` client (no total Timeout, a context-refreshed idle deadline) so a long turn
+// is never aborted at 10 s (M-R3; see stream.go).
 type HTTPClient struct {
-	baseURL string
-	http    *http.Client
+	baseURL    string
+	http       *http.Client
+	stream     *http.Client
+	streamIdle time.Duration
 }
 
 // New builds a production client pointed at the fixed localhost base URL.
@@ -84,11 +89,18 @@ func New() *HTTPClient {
 }
 
 // NewWithBaseURL builds a client pointed at an explicit base URL (tests point it at an httptest
-// server; production uses BaseURL).
+// server; production uses BaseURL). The streaming client carries Timeout: 0 (NO total deadline) and
+// a dedicated Transport whose ResponseHeaderTimeout bounds only the initial open — the body read is
+// governed by the context-refreshed idle deadline in StreamResponse (M-R3).
 func NewWithBaseURL(baseURL string) *HTTPClient {
 	return &HTTPClient{
 		baseURL: baseURL,
 		http:    &http.Client{Timeout: 10 * time.Second},
+		stream: &http.Client{
+			Timeout:   0,
+			Transport: &http.Transport{ResponseHeaderTimeout: streamOpenTimeout},
+		},
+		streamIdle: streamIdleTimeout,
 	}
 }
 

@@ -1,0 +1,565 @@
+package sessioncli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
+)
+
+// streamScript scripts one fake response-SSE connection: an open error, OR a sequence of events
+// followed by either a clean close (a drop, when blockUntilCancel is false) or a block-until-cancel
+// (the kill case — never a terminal result).
+type streamScript struct {
+	openErr          error
+	events           []localclient.ResponseEvent
+	blockUntilCancel bool
+}
+
+// fakeDriveClient is a scripted localclient.DriveClient: each method returns a canned value/error and
+// records its calls, and StreamResponse pops one streamScript per call (recording the offset) so the
+// reconnect and kill paths are driven deterministically without a real network.
+type fakeDriveClient struct {
+	createSnap  contracts.StatusSnapshot
+	createErr   error
+	createReq   contracts.HeadlessCreateRequest
+	createCalls int
+
+	sendErr   error
+	sendMsgs  []string
+	sendNames []string
+
+	interruptErr   error
+	interruptCalls []string
+
+	statusSnap  contracts.StatusSnapshot
+	statusErr   error
+	statusCalls []string
+
+	endErr   error
+	endCalls []string
+
+	streams       []streamScript
+	streamIdx     int
+	streamOffsets []int
+}
+
+func (f *fakeDriveClient) CreateHeadless(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
+	f.createCalls++
+	f.createReq = req
+	return f.createSnap, f.createErr
+}
+
+func (f *fakeDriveClient) SendHeadless(name, message string) error {
+	f.sendNames = append(f.sendNames, name)
+	f.sendMsgs = append(f.sendMsgs, message)
+	return f.sendErr
+}
+
+func (f *fakeDriveClient) InterruptHeadless(name string) error {
+	f.interruptCalls = append(f.interruptCalls, name)
+	return f.interruptErr
+}
+
+func (f *fakeDriveClient) StatusSession(name string) (contracts.StatusSnapshot, error) {
+	f.statusCalls = append(f.statusCalls, name)
+	return f.statusSnap, f.statusErr
+}
+
+func (f *fakeDriveClient) EndSession(name string) error {
+	f.endCalls = append(f.endCalls, name)
+	return f.endErr
+}
+
+func (f *fakeDriveClient) StreamResponse(ctx context.Context, name string, offset int) (<-chan localclient.ResponseEvent, error) {
+	f.streamOffsets = append(f.streamOffsets, offset)
+	var sc streamScript
+	if f.streamIdx < len(f.streams) {
+		sc = f.streams[f.streamIdx]
+	}
+	f.streamIdx++
+	if sc.openErr != nil {
+		return nil, sc.openErr
+	}
+	ch := make(chan localclient.ResponseEvent)
+	go func() {
+		defer close(ch)
+		for _, ev := range sc.events {
+			select {
+			case ch <- ev:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if sc.blockUntilCancel {
+			<-ctx.Done()
+		}
+	}()
+	return ch, nil
+}
+
+// headlessSnap / interactiveSnap build the two status-snapshot kinds the tests key on.
+func headlessSnap(status contracts.HeadlessStatus) contracts.StatusSnapshot {
+	s := status
+	return contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless, Cwd: "/work/proj", Status: &s}
+}
+
+func interactiveSnap(attached bool) contracts.StatusSnapshot {
+	a := attached
+	return contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeInteractive, Cwd: "/work/proj", Attached: &a}
+}
+
+// driveDepsFor builds test DriveDeps over the fake, with stdin/prompt seams the tests override.
+func driveDepsFor(f *fakeDriveClient) (DriveDeps, *bytes.Buffer, *bytes.Buffer) {
+	var out, errb bytes.Buffer
+	d := DriveDeps{
+		Client:     f,
+		Out:        &out,
+		Err:        &errb,
+		In:         strings.NewReader(""),
+		ReadFile:   func(string) ([]byte, error) { return nil, errors.New("no such file") },
+		WriteFile:  func(string, []byte, os.FileMode) error { return nil },
+		StdinIsTTY: func() bool { return false },
+		Now:        func() time.Time { return time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC) },
+		Sleep:      func(time.Duration) {},
+	}
+	return d, &out, &errb
+}
+
+func logEvent(line string, offset int) localclient.ResponseEvent {
+	return localclient.ResponseEvent{Kind: localclient.ResponseEventLog, Log: contracts.LogEvent{Line: line, Offset: offset}}
+}
+
+func resultEvent(text string, isErr, interrupted bool) localclient.ResponseEvent {
+	re := contracts.ResultEvent{Turn: 1, Result: &text}
+	if isErr {
+		re.IsError = &isErr
+	}
+	if interrupted {
+		re.Interrupted = &interrupted
+	}
+	return localclient.ResponseEvent{Kind: localclient.ResponseEventResult, Result: re}
+}
+
+// --- create-headless ---
+
+func TestCreateHeadlessPrintsName(t *testing.T) {
+	f := &fakeDriveClient{createSnap: contracts.StatusSnapshot{Name: "claude-4"}}
+	d, out, _ := driveDepsFor(f)
+	agent := "reviewer"
+	if code := CreateHeadless(d, contracts.HeadlessCreateRequest{Agent: &agent}); code != 0 {
+		t.Fatalf("CreateHeadless code = %d, want 0", code)
+	}
+	if strings.TrimSpace(out.String()) != "claude-4" {
+		t.Fatalf("stdout = %q, want the assigned name claude-4", out.String())
+	}
+	if f.createReq.Agent == nil || *f.createReq.Agent != "reviewer" {
+		t.Errorf("create req agent = %v, want the threaded reviewer", f.createReq.Agent)
+	}
+}
+
+func TestCreateHeadlessError(t *testing.T) {
+	f := &fakeDriveClient{createErr: errors.New("daemon down")}
+	d, out, errb := driveDepsFor(f)
+	if code := CreateHeadless(d, contracts.HeadlessCreateRequest{}); code != 1 {
+		t.Fatalf("code = %d, want 1 on a create failure", code)
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout = %q, want empty on failure", out.String())
+	}
+	if !strings.Contains(errb.String(), "failed to create headless session") {
+		t.Errorf("stderr = %q, want a create-failure line", errb.String())
+	}
+}
+
+// --- send ---
+
+func TestSendPromptFileToStdout(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		streams:    []streamScript{{events: []localclient.ResponseEvent{logEvent("thinking", 10), resultEvent("the answer", false, false)}}},
+	}
+	d, out, errb := driveDepsFor(f)
+	d.ReadFile = func(p string) ([]byte, error) {
+		if p != "/tmp/prompt.txt" {
+			t.Errorf("ReadFile(%q), want /tmp/prompt.txt", p)
+		}
+		return []byte("do the thing"), nil
+	}
+	if code := Send(d, "claude", "/tmp/prompt.txt", "", false); code != 0 {
+		t.Fatalf("Send code = %d, want 0", code)
+	}
+	if strings.TrimSpace(out.String()) != "the answer" {
+		t.Errorf("stdout = %q, want the result text", out.String())
+	}
+	if strings.Contains(errb.String(), "thinking") {
+		t.Errorf("stderr = %q, want NO log lines without -v", errb.String())
+	}
+	if len(f.sendMsgs) != 1 || f.sendMsgs[0] != "do the thing" {
+		t.Errorf("sent messages = %v, want one prompt from the file", f.sendMsgs)
+	}
+}
+
+func TestSendVerboseLogsToStderr(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		streams:    []streamScript{{events: []localclient.ResponseEvent{logEvent("step one", 10), resultEvent("done", false, false)}}},
+	}
+	d, out, errb := driveDepsFor(f)
+	d.ReadFile = func(string) ([]byte, error) { return []byte("go"), nil }
+	if code := Send(d, "claude", "/tmp/p", "", true); code != 0 {
+		t.Fatalf("Send code = %d, want 0", code)
+	}
+	if !strings.Contains(errb.String(), "step one") {
+		t.Errorf("stderr = %q, want the condensed log line under -v", errb.String())
+	}
+	if strings.TrimSpace(out.String()) != "done" {
+		t.Errorf("stdout = %q, want only the result on stdout", out.String())
+	}
+}
+
+func TestSendPromptFromStdin(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		streams:    []streamScript{{events: []localclient.ResponseEvent{resultEvent("ok", false, false)}}},
+	}
+	d, _, _ := driveDepsFor(f)
+	d.In = strings.NewReader("piped prompt")
+	if code := Send(d, "claude", "", "", false); code != 0 {
+		t.Fatalf("Send code = %d, want 0", code)
+	}
+	if len(f.sendMsgs) != 1 || f.sendMsgs[0] != "piped prompt" {
+		t.Errorf("sent = %v, want the stdin prompt", f.sendMsgs)
+	}
+}
+
+func TestSendNoPromptOnTTY(t *testing.T) {
+	f := &fakeDriveClient{statusSnap: headlessSnap(contracts.HeadlessStatusIdle)}
+	d, _, errb := driveDepsFor(f)
+	d.StdinIsTTY = func() bool { return true }
+	if code := Send(d, "claude", "", "", false); code != 1 {
+		t.Fatalf("Send code = %d, want 1 (no prompt on a TTY)", code)
+	}
+	if len(f.sendNames) != 0 {
+		t.Errorf("send happened (%v) despite no prompt; want none", f.sendNames)
+	}
+	if !strings.Contains(errb.String(), "no prompt provided") {
+		t.Errorf("stderr = %q, want the no-prompt line", errb.String())
+	}
+}
+
+func TestSendBusy(t *testing.T) {
+	f := &fakeDriveClient{statusSnap: headlessSnap(contracts.HeadlessStatusIdle), sendErr: localclient.ErrBusy}
+	d, _, errb := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	if code := Send(d, "claude", "", "", false); code != 3 {
+		t.Fatalf("Send code = %d, want 3 on a 409 session-busy", code)
+	}
+	if f.streamIdx != 0 {
+		t.Errorf("opened the response stream %d times on a busy send, want 0", f.streamIdx)
+	}
+	if !strings.Contains(errb.String(), "busy") {
+		t.Errorf("stderr = %q, want an honest busy line", errb.String())
+	}
+}
+
+func TestSendInteractiveRefused(t *testing.T) {
+	f := &fakeDriveClient{statusSnap: interactiveSnap(true)}
+	d, _, errb := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	if code := Send(d, "claude", "", "", false); code != 4 {
+		t.Fatalf("Send code = %d, want 4 (headless-only)", code)
+	}
+	if len(f.sendNames) != 0 {
+		t.Errorf("send acted on an interactive session (%v); want it to never send", f.sendNames)
+	}
+	if !strings.Contains(errb.String(), "headless-only") {
+		t.Errorf("stderr = %q, want the headless-only line", errb.String())
+	}
+}
+
+func TestSendUnknownRefused(t *testing.T) {
+	f := &fakeDriveClient{statusErr: localclient.ErrNotFound}
+	d, _, errb := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	if code := Send(d, "ghost", "", "", false); code != 4 {
+		t.Fatalf("Send code = %d, want 4 (no such session)", code)
+	}
+	if len(f.sendNames) != 0 {
+		t.Errorf("send acted on an unknown name; want none")
+	}
+	if !strings.Contains(errb.String(), "no session named") {
+		t.Errorf("stderr = %q, want the no-such-session line", errb.String())
+	}
+}
+
+func TestSendResponseFile(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		streams:    []streamScript{{events: []localclient.ResponseEvent{resultEvent("written answer", false, false)}}},
+	}
+	d, out, _ := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	var wrotePath string
+	var wroteBytes []byte
+	d.WriteFile = func(p string, b []byte, _ os.FileMode) error { wrotePath, wroteBytes = p, b; return nil }
+	if code := Send(d, "claude", "", "/tmp/resp.txt", false); code != 0 {
+		t.Fatalf("Send code = %d, want 0", code)
+	}
+	if wrotePath != "/tmp/resp.txt" || string(wroteBytes) != "written answer" {
+		t.Errorf("wrote (%q,%q), want the result to /tmp/resp.txt", wrotePath, string(wroteBytes))
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout = %q, want empty when --response-file is set", out.String())
+	}
+}
+
+func TestSendReconnectsFromLastOffset(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		streams: []streamScript{
+			{events: []localclient.ResponseEvent{logEvent("partial", 42)}}, // drops after one log
+			{events: []localclient.ResponseEvent{resultEvent("recovered", false, false)}},
+		},
+	}
+	d, out, _ := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	if code := Send(d, "claude", "", "", false); code != 0 {
+		t.Fatalf("Send code = %d, want 0 after a reconnect", code)
+	}
+	if len(f.streamOffsets) != 2 {
+		t.Fatalf("opened the stream %d times, want 2 (initial + reconnect)", len(f.streamOffsets))
+	}
+	if f.streamOffsets[0] != 0 || f.streamOffsets[1] != 42 {
+		t.Errorf("stream offsets = %v, want [0 42] (reconnect resumes at the last log offset)", f.streamOffsets)
+	}
+	if strings.TrimSpace(out.String()) != "recovered" {
+		t.Errorf("stdout = %q, want the post-reconnect result", out.String())
+	}
+}
+
+func TestSendKillFiresInterrupt(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusBusy),
+		streams:    []streamScript{{blockUntilCancel: true}}, // never yields a result
+	}
+	d, _, errb := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	sig := make(chan os.Signal, 1)
+	sig <- syscall.SIGINT // pre-loaded: the watcher observes it and cancels
+	d.Signals = sig
+
+	if code := Send(d, "claude", "", "", false); code != 130 {
+		t.Fatalf("Send code = %d, want 130 (killed)", code)
+	}
+	if len(f.interruptCalls) != 1 {
+		t.Errorf("interrupt calls = %v, want exactly one (a killed send must not strand the turn)", f.interruptCalls)
+	}
+	if !strings.Contains(errb.String(), "Interrupted") {
+		t.Errorf("stderr = %q, want the Interrupted line", errb.String())
+	}
+}
+
+func TestSendErrorResultToStderr(t *testing.T) {
+	f := &fakeDriveClient{
+		statusSnap: headlessSnap(contracts.HeadlessStatusIdle),
+		streams:    []streamScript{{events: []localclient.ResponseEvent{resultEvent("it broke", true, false)}}},
+	}
+	d, out, errb := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	wrote := false
+	d.WriteFile = func(string, []byte, os.FileMode) error { wrote = true; return nil }
+	if code := Send(d, "claude", "", "/tmp/resp", false); code != 1 {
+		t.Fatalf("Send code = %d, want 1 on an error result", code)
+	}
+	if out.Len() != 0 {
+		t.Errorf("stdout = %q, want empty on an error result", out.String())
+	}
+	if !strings.Contains(errb.String(), "it broke") {
+		t.Errorf("stderr = %q, want the error text", errb.String())
+	}
+	if wrote {
+		t.Error("response file was written on an error result, want it left unwritten")
+	}
+}
+
+func TestSendPersistentStreamFailureGivesUp(t *testing.T) {
+	scripts := make([]streamScript, maxStreamAttempts+2)
+	for i := range scripts {
+		scripts[i] = streamScript{openErr: errors.New("connection refused")}
+	}
+	f := &fakeDriveClient{statusSnap: headlessSnap(contracts.HeadlessStatusIdle), streams: scripts}
+	d, _, errb := driveDepsFor(f)
+	d.In = strings.NewReader("go")
+	if code := Send(d, "claude", "", "", false); code != 1 {
+		t.Fatalf("Send code = %d, want 1 after persistent stream failure (never hang)", code)
+	}
+	if !strings.Contains(errb.String(), "failed to open response stream") {
+		t.Errorf("stderr = %q, want the give-up line", errb.String())
+	}
+}
+
+// --- interrupt ---
+
+func TestInterruptHeadlessOK(t *testing.T) {
+	f := &fakeDriveClient{statusSnap: headlessSnap(contracts.HeadlessStatusBusy)}
+	d, _, _ := driveDepsFor(f)
+	if code := Interrupt(d, "claude"); code != 0 {
+		t.Fatalf("Interrupt code = %d, want 0", code)
+	}
+	if len(f.interruptCalls) != 1 {
+		t.Errorf("interrupt calls = %v, want one", f.interruptCalls)
+	}
+}
+
+func TestInterruptInteractiveRefused(t *testing.T) {
+	f := &fakeDriveClient{statusSnap: interactiveSnap(false)}
+	d, _, errb := driveDepsFor(f)
+	if code := Interrupt(d, "claude"); code != 4 {
+		t.Fatalf("Interrupt code = %d, want 4 (headless-only)", code)
+	}
+	if len(f.interruptCalls) != 0 {
+		t.Errorf("interrupt acted on an interactive session (%v), want none", f.interruptCalls)
+	}
+	if !strings.Contains(errb.String(), "headless-only") {
+		t.Errorf("stderr = %q, want the headless-only line", errb.String())
+	}
+}
+
+// --- status ---
+
+func TestStatusHeadlessRender(t *testing.T) {
+	turn := 3
+	sid, agent, model := "sess-abc", "reviewer", "opus"
+	status := contracts.HeadlessStatusBusy
+	snap := contracts.StatusSnapshot{
+		Name: "claude-2", Mode: contracts.SessionModeHeadless, Cwd: "/work/proj",
+		LastActivityAt: time.Date(2026, 7, 11, 11, 58, 0, 0, time.UTC),
+		Status:         &status, Turn: &turn, SessionId: &sid, Agent: &agent, Model: &model,
+	}
+	f := &fakeDriveClient{statusSnap: snap}
+	d, out, _ := driveDepsFor(f)
+	if code := Status(d, "claude-2", false); code != 0 {
+		t.Fatalf("Status code = %d, want 0", code)
+	}
+	s := out.String()
+	for _, want := range []string{"headless", "Working", "Status:", "busy", "Turn:", "3", "sess-abc", "reviewer", "opus", "2 minutes ago"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("headless render missing %q; got:\n%s", want, s)
+		}
+	}
+}
+
+func TestStatusInteractiveRender(t *testing.T) {
+	snap := interactiveSnap(true)
+	snap.LastActivityAt = time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC)
+	f := &fakeDriveClient{statusSnap: snap}
+	d, out, _ := driveDepsFor(f)
+	if code := Status(d, "claude", false); code != 0 {
+		t.Fatalf("Status code = %d, want 0", code)
+	}
+	s := out.String()
+	if !strings.Contains(s, "interactive") || !strings.Contains(s, "Connected") {
+		t.Errorf("interactive render = %q, want mode + Connected", s)
+	}
+	if strings.Contains(s, "Turn:") || strings.Contains(s, "Session ID:") {
+		t.Errorf("interactive render leaked headless facts:\n%s", s)
+	}
+}
+
+func TestStatusNotConnectedRender(t *testing.T) {
+	f := &fakeDriveClient{statusSnap: interactiveSnap(false)}
+	d, out, _ := driveDepsFor(f)
+	Status(d, "claude", false)
+	if !strings.Contains(out.String(), "Not connected") {
+		t.Errorf("render = %q, want Not connected when no tmux client is attached", out.String())
+	}
+}
+
+func TestStatusJSON(t *testing.T) {
+	status := contracts.HeadlessStatusIdle
+	snap := contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless, Cwd: "/work/proj", Status: &status}
+	f := &fakeDriveClient{statusSnap: snap}
+	d, out, _ := driveDepsFor(f)
+	if code := Status(d, "claude", true); code != 0 {
+		t.Fatalf("Status --output=json code = %d, want 0", code)
+	}
+	s := out.String()
+	if !strings.Contains(s, `"mode": "headless"`) || !strings.Contains(s, `"status": "idle"`) {
+		t.Errorf("json output = %q, want the raw snapshot fields", s)
+	}
+	if strings.Contains(s, "Working") || strings.Contains(s, "Directory:") {
+		t.Errorf("json output = %q, want NO human decoration", s)
+	}
+}
+
+func TestStatusUnknown(t *testing.T) {
+	f := &fakeDriveClient{statusErr: localclient.ErrNotFound}
+	d, _, errb := driveDepsFor(f)
+	if code := Status(d, "ghost", false); code != 4 {
+		t.Fatalf("Status code = %d, want 4 (no such session)", code)
+	}
+	if !strings.Contains(errb.String(), "no session named") {
+		t.Errorf("stderr = %q, want the no-such-session line", errb.String())
+	}
+}
+
+// --- end ---
+
+func TestEndCallsDelete(t *testing.T) {
+	f := &fakeDriveClient{}
+	d, _, _ := driveDepsFor(f)
+	if code := End(d, "claude"); code != 0 {
+		t.Fatalf("End code = %d, want 0", code)
+	}
+	if len(f.endCalls) != 1 || f.endCalls[0] != "claude" {
+		t.Errorf("end calls = %v, want [claude]", f.endCalls)
+	}
+}
+
+func TestEndFailure(t *testing.T) {
+	f := &fakeDriveClient{endErr: errors.New("boom")}
+	d, _, errb := driveDepsFor(f)
+	if code := End(d, "claude"); code != 1 {
+		t.Fatalf("End code = %d, want 1 on failure", code)
+	}
+	if !strings.Contains(errb.String(), "failed to end session") {
+		t.Errorf("stderr = %q, want the end-failure line", errb.String())
+	}
+}
+
+// --- headless excluded from the reconnect/attach picker (slice 075) ---
+
+// TestHeadlessExcludedFromPicker: a headless session in the calling cwd is filtered out of the
+// smart-default running-in-cwd routing AND both picker views (cwd-scoped + all-folders); an
+// interactive sibling in the same cwd is kept.
+func TestHeadlessExcludedFromPicker(t *testing.T) {
+	pwd := "/work/proj"
+	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "claude", Mode: contracts.SessionModeInteractive, State: contracts.SessionStateRunning, Cwd: pwd},
+		{Name: "claude-2", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: pwd},
+	}}
+
+	running := runningInCwd(resp, pwd)
+	if len(running) != 1 || running[0].Name != "claude" {
+		t.Errorf("runningInCwd = %v, want only the interactive claude (headless excluded)", running)
+	}
+
+	for _, e := range buildEntries(resp, pwd, nil) {
+		if e.target == "claude-2" || e.label == "claude-2" {
+			t.Errorf("cwd-scoped picker included the headless session; entries must exclude it")
+		}
+	}
+	for _, e := range buildAllFolderEntries(resp, nil) {
+		if e.target == "claude-2" || e.label == "claude-2" {
+			t.Errorf("all-folders picker included the headless session; entries must exclude it")
+		}
+	}
+}
