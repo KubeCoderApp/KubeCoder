@@ -24,10 +24,11 @@ is [`docs/conventions/task-workflow.md`](../../docs/conventions/task-workflow.md
    concluding anything is missing. Fetch auth uses `$GIT_TOKEN` (see
    `docs/operations/deploy-operations.md` for the inline-credential-helper form).
 2. **Environment.** Run `python3 scripts/preflight.py` (gates on a clean working tree, then syncs
-   the workspace and collects the whole suite). On failure: do **not** work around it and do
-   **not** start the runner — fix the root cause if it is clearly environmental, otherwise notify
-   the operator with the output and stop. A dirty working tree is never yours to clean up:
-   surface it to the operator.
+   the workspace and collects the whole suite). Its output is deliberately minimal and reports
+   solely through the exit code, so a silent exit 0 means every gate passed. On failure: do
+   **not** work around it and do **not** start the runner — fix the root cause if it is clearly
+   environmental, otherwise notify the operator with the output and stop. A dirty working tree is
+   never yours to clean up: surface it to the operator.
 3. **Board.** Move the slice's Kanban card (`[NNN] …`, in Ready) to **In Progress**.
 
 ## Step 2: Launch the runner
