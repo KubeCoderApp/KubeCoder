@@ -42,6 +42,23 @@ type InstructionSection struct {
 	Instructions string
 }
 
+// HasInstructions reports whether the "what this environment can do" region has any renderable
+// content: a non-empty env-level Instructions body or at least one section with a non-empty body.
+// The template gates the region header on this (not on raw slice non-emptiness) so an all-empty-body
+// sections list never renders a dangling heading — the per-entry guard drops the empty sections
+// themselves, and this drops the header when nothing survives to introduce.
+func (c Context) HasInstructions() bool {
+	if c.Instructions != "" {
+		return true
+	}
+	for _, s := range c.InstructionSections {
+		if s.Instructions != "" {
+			return true
+		}
+	}
+	return false
+}
+
 var tmpl = template.Must(template.New("CLAUDE.md").Parse(templateSource))
 
 // Render renders the CLAUDE.md template against ctx and returns the markdown text.

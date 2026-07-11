@@ -130,6 +130,17 @@ func TestInstructionsRegion(t *testing.T) {
 		t.Errorf("empty-body section should not render a heading")
 	}
 
+	// Every section has an empty body AND env-level instructions are empty -> the region header
+	// itself is absent (no dangling heading). Guards on renderable content, not raw slice length.
+	allEmpty := baseCtx()
+	allEmpty.InstructionSections = []InstructionSection{
+		{Name: "a", Instructions: ""},
+		{Name: "b", Instructions: ""},
+	}
+	if out := render(t, allEmpty); strings.Contains(out, regionHeader) {
+		t.Errorf("region header should be absent when every section body is empty and env instructions are empty")
+	}
+
 	// Instructions are inserted verbatim — a template action in the body text is NOT evaluated.
 	verbatim := baseCtx()
 	verbatim.Instructions = "Run {{ kc project info }} to discover capabilities."
