@@ -1,0 +1,31 @@
+// Architecture producer pipeline for the federated Architecture-as-Code model.
+//
+// KubeCoder's artifact is hand-authored (docs/architecture/kubecoder.yaml), so
+// unlike the generated producers there is no generate step — the YAML already
+// sits under an `architecture/` directory that the collector's
+// `**/architecture/**/*.yaml` glob matches. This pipeline only validates it
+// against the schema service and archives it for the federation to
+// copyArtifacts. Kept separate from the build/deploy Jenkinsfile so the model
+// can be validated without a deploy, mirroring the other producers'
+// Jenkinsfile.architecture.
+//
+// The agent needs outbound HTTPS to architecture.webathome.org for validation.
+
+library identifier: 'JenkinsPipelineUtils', changelog: false
+
+podTemplate(inheritFrom: 'jenkins-agent', containers: [
+    containerTemplates.python('python')
+]) {
+    node(POD_LABEL) {
+        stage('Cloning repo') {
+            checkout scm
+        }
+
+        stage('Architecture') {
+            container('python') {
+                sh './scripts/arch-validate.py docs/architecture/*.yaml'
+            }
+            archiveArtifacts artifacts: 'docs/architecture/*.yaml', fingerprint: true
+        }
+    }
+}
