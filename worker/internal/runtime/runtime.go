@@ -110,15 +110,18 @@ type SessionReport struct {
 // unknown name returns the unknown-session sentinel (session.IsUnknownSession) which the server
 // maps to 404; a non-surviving launch returns a plain error the server maps to 500.
 //
-// ListLocal + Get are the summary-enriched read paths the localhost sub-path (server.NewLocal)
-// reaches. They are a DELIBERATE single-interface widening (split 2): rather than a second
-// narrow localhost-only interface, the one Sessions interface carries them and the surface-③
-// server.New simply NEVER calls them — so the surface-③ "summary-absent" boundary is preserved
-// by server.New not calling them, not by interface segregation.
+// ListLocal is the summary-enriched read path the localhost sub-path (server.NewLocal) reaches; the
+// surface-③ server.New simply never calls it, so the "summary-absent" boundary is preserved by the
+// caller, not by interface segregation. Status is the interactive half of the unified status snapshot
+// the cross-kind Drive coordinator dispatches to (a headless name goes to the engine instead).
 type Sessions interface {
 	List() contracts.SessionListResponse
 	ListLocal() contracts.SessionListResponse
-	Get(name string) (contracts.SessionView, error)
+	// Status returns the unified status snapshot for an INTERACTIVE session (name/mode/cwd/
+	// lastActivityAt + the interactive-only `attached`); an unknown name returns the unknown-session
+	// sentinel (session.IsUnknownSession → 404). The cross-kind Drive coordinator calls it for a name
+	// the headless engine does not own.
+	Status(name string) (contracts.StatusSnapshot, error)
 	// Start creates a fresh session in cwd. It emits ONE open-session signal on success (unless
 	// suppressEmit is set, the --attach path) carrying the assigned name + the recorded entry cwd,
 	// and returns the wire result PLUS whether that signal was deliverable (D103). A non-surviving
@@ -142,14 +145,74 @@ type Sessions interface {
 	RunMonitor(ctx context.Context)
 }
 
+// StreamEventKind names a response-stream frame (the SSE `event:` field the server frames it as).
+type StreamEventKind string
+
+const (
+	StreamEventLog        StreamEventKind = "log"
+	StreamEventResult     StreamEventKind = "result"
+	StreamEventIncomplete StreamEventKind = "incomplete"
+)
+
+// StreamEvent is one HTTP-framing response-stream event the SSE response handler renders. It mirrors
+// the headless engine's internal Event, but is DELIBERATELY a distinct runtime-level type: the
+// headless package imports session, which imports runtime, so runtime cannot import headless to reuse
+// its Event without an import cycle. The Drive coordinator translates the engine's Event into this at
+// the seam. Kind selects the meaningful payload: Log for a `log` frame, Result for the terminal
+// `result` frame, Status for the bounded-poll `incomplete` end marker.
+type StreamEvent struct {
+	Kind   StreamEventKind
+	Log    contracts.LogEvent
+	Result contracts.ResultEvent
+	Status contracts.HeadlessStatus
+}
+
+// Drive is the cross-kind session-drive seam both worker front doors (surface ③ and the localhost
+// sub-path) reach through — one coordinator over the single headless engine and the tmux manager, so
+// there is no second implementation. The headless-only ops (Create/Send/StreamResponse/GetLog/
+// Interrupt) forward to the engine; the unified ops (Status/End/List) dispatch by which kind owns the
+// name. The concrete impl is drive.Coordinator (wired in main.go); the errors returned are the raw
+// engine/manager sentinels the server maps (headless.IsBusy → 409, headless/session.IsUnknownSession
+// → 404).
+type Drive interface {
+	// Create registers a headless session and returns its status snapshot (name assigned, status
+	// starting→idle, sessionId empty until the first turn).
+	Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error)
+	// Send delivers one message to a headless session, flipping it busy synchronously. ErrBusy for an
+	// already-busy session; the unknown-session sentinel for an unknown/non-headless name.
+	Send(name, message string) error
+	// StreamResponse returns the response event stream (log events → terminal result, or an
+	// incomplete marker at waitMs), replayed from byte offset. The unknown-session sentinel for an
+	// unknown/non-headless name (returned BEFORE any frame, so the server writes a 404).
+	StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan StreamEvent, error)
+	// GetLog reads the condensed log head/tail (condensed lines only).
+	GetLog(name string, head, tail int) (contracts.SessionLogResponse, error)
+	// Interrupt kills a headless session's in-flight turn (no-op-safe on idle).
+	Interrupt(name string) error
+	// Status returns the unified status snapshot for either kind (headless → engine snapshot with the
+	// optional wake-on-idle waitMs; interactive → the manager snapshot with `attached`).
+	Status(ctx context.Context, name string, waitMs *int) (contracts.StatusSnapshot, error)
+	// End tears down a session, kind-aware (headless teardown or tmux stop). Idempotent for an unknown
+	// name either way (204).
+	End(name string) error
+	// List returns the unified cross-kind list, every entry carrying its `mode`.
+	List() contracts.SessionListResponse
+}
+
 // Runtime holds the resolved config and the capability handlers, plus the setup state
 // (assigned once the step list is known) and the advisory setup-status holder (written by the
 // background setup goroutine, read by the server for GET /status).
 type Runtime struct {
-	Config      *config.Config
-	ClaudeCode  ClaudeCode
-	CodeTunnel  CodeTunnel
-	Sessions    Sessions
+	Config     *config.Config
+	ClaudeCode ClaudeCode
+	CodeTunnel CodeTunnel
+	Sessions   Sessions
+	// Drive is the cross-kind session-drive coordinator (slice 075) the surface-③ and localhost muxes
+	// reach for the headless ops + the unified status/end/list. It is a PUBLIC field set after
+	// construction (like SetupState) — main.go injects the drive.Coordinator over the real engine +
+	// manager; the test factory defaults one over its Sessions fake — because it composes the engine +
+	// name authority that runtime.New does not receive.
+	Drive       Drive
 	Notifier    Notifier
 	OpenSession OpenSignaler
 	Cwds        CwdLister

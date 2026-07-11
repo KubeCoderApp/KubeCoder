@@ -159,26 +159,29 @@ func TestLocalStartNonSurvival500(t *testing.T) {
 	}
 }
 
-// TS-01-05: GET /local/sessions/{name} -> 200 + a single summary-enriched SessionView, no token.
-func TestLocalGet(t *testing.T) {
+// TS-01-05: GET /local/sessions/{name} -> 200 + the UNIFIED StatusSnapshot for an interactive name
+// (slice 075: the route reshaped from the old summary-enriched SessionView), no token. The Drive
+// coordinator dispatches a non-headless name to the interactive Status.
+func TestLocalStatus(t *testing.T) {
 	now := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
-	fake := &internaltest.FakeSessions{GetView: contracts.SessionView{
-		Name: "claude", State: contracts.SessionStateRunning, Cwd: "proj", LastActivityAt: now, Summary: strptr("connect hint"),
+	attached := true
+	fake := &internaltest.FakeSessions{StatusView: contracts.StatusSnapshot{
+		Name: "claude", Mode: contracts.SessionModeInteractive, Cwd: "proj", LastActivityAt: now, Attached: &attached,
 	}}
 	rec := do(t, localHandler(fake), "GET", "/local/sessions/claude", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	var view contracts.SessionView
-	decode(t, rec, &view)
-	if view.Name != "claude" || view.Summary == nil || *view.Summary != "connect hint" {
-		t.Errorf("view = %+v, want claude with summary", view)
+	var snap contracts.StatusSnapshot
+	decode(t, rec, &snap)
+	if snap.Name != "claude" || snap.Mode != contracts.SessionModeInteractive || snap.Attached == nil || !*snap.Attached {
+		t.Errorf("snap = %+v, want claude/interactive/attached", snap)
 	}
 }
 
 // TS-01-06: GET /local/sessions/{name} unknown -> 404 not-found problem+json.
-func TestLocalGetUnknown404(t *testing.T) {
-	fake := &internaltest.FakeSessions{GetErr: session.ErrUnknownSession}
+func TestLocalStatusUnknown404(t *testing.T) {
+	fake := &internaltest.FakeSessions{StatusErr: session.ErrUnknownSession}
 	rec := do(t, localHandler(fake), "GET", "/local/sessions/nope", "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
@@ -198,7 +201,7 @@ func TestLocalRoutesUnauthenticated(t *testing.T) {
 	fake := &internaltest.FakeSessions{
 		ListLocalReport: contracts.SessionListResponse{Sessions: []contracts.SessionView{}},
 		OpResult:        contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning},
-		GetView:         contracts.SessionView{Name: "claude", State: contracts.SessionStateRunning},
+		StatusView:      contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeInteractive},
 	}
 	h := localHandler(fake)
 	for _, tc := range []struct{ method, path string }{

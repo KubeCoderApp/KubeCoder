@@ -13,6 +13,7 @@ package session
 import (
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // TmuxSession is the tmux session name of the boot Claude session; it is also the first
@@ -83,6 +84,34 @@ var runTmux = func(args ...string) error {
 var TmuxSessionAlive = func(name string) bool {
 	cmd := exec.Command("tmux", "has-session", "-t", TmuxTarget(name))
 	return cmd.Run() == nil
+}
+
+// AttachedTmuxSessions returns the set of tmux session names that currently have a client attached,
+// the daemon-side equivalent of the CLI-side attach detection in internal/sessioncli (slice 075). It
+// runs `tmux list-clients -F '#{client_session}'` (one attached session name per client row) and
+// parses the output; on ANY error (no tmux, no server, no clients) it degrades to an EMPTY set. It is
+// a package var so tests replace it with a scripted fake (the manager reaches it through the launcher
+// seam, TmuxAttached, exactly as it reaches TmuxSessionAlive) and no test spawns a real tmux.
+var AttachedTmuxSessions = func() map[string]bool {
+	out, err := exec.Command("tmux", "list-clients", "-F", "#{client_session}").Output()
+	if err != nil {
+		return map[string]bool{}
+	}
+	return parseAttachedClients(string(out))
+}
+
+// parseAttachedClients parses `tmux list-clients -F '#{client_session}'` output into the set of
+// attached session names: one name per line, blank/trailing lines skipped, the same name on multiple
+// client rows deduped. Always returns a non-nil map (empty output -> empty set). Pure so it is
+// unit-testable without exec.Command.
+func parseAttachedClients(out string) map[string]bool {
+	names := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			names[name] = true
+		}
+	}
+	return names
 }
 
 // killTmuxSession kills the named tmux session via the runTmux seam, targeting it by its EXACT

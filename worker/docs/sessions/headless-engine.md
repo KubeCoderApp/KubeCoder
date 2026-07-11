@@ -7,10 +7,13 @@ across calls, so autonomous maintenance can drive a Claude conversation with **n
 different I/O model from tmux (stream-json vs a TTY), so the two kinds share lifecycle bookkeeping but
 **not** the driven process.
 
-The engine lives in **`internal/headless`** (`Engine`) — a pure, in-process package. It wires **no
-HTTP routes and no `kc session` commands**: those two front doors (surface ③ / localhost and the CLI)
-call the engine's in-process API and are built in later slice-075 tasks (the SSE framing of the
-response stream is D150). This doc is the engine; the wire surface is `api/worker-api.md`.
+The engine lives in **`internal/headless`** (`Engine`) — a pure, in-process package that wires no HTTP
+routes itself. Its front doors reach it through the cross-kind Drive coordinator (`internal/drive`,
+which composes this engine + the tmux manager behind the shared name authority): the token-protected
+surface-③ mux and the unauthenticated localhost sub-path mount the drive routes (the SSE framing of
+the response stream is D150 — see [../api/surface-3.md](../api/surface-3.md) and
+[../api/localhost-subpath.md](../api/localhost-subpath.md)); the `kc session` CLI (a later slice-075
+task) dials the localhost sub-path. This doc is the engine; the wire surface is `api/worker-api.md`.
 
 ## The session model — queue-less, one message in flight
 

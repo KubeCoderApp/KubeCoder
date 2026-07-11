@@ -1,0 +1,485 @@
+package server_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/headless"
+	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
+	"github.com/pvginkel/KubeCoder/worker/internal/notify"
+	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/pvginkel/KubeCoder/worker/internal/server"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
+)
+
+// readyDrive builds a ready surface-③ runtime whose Drive is the given scripted FakeDrive.
+func readyDrive(fd *internaltest.FakeDrive) *runtime.Runtime {
+	rt := internaltest.MakeRuntimeWith(defaultOpts(), &internaltest.FakeSessions{})
+	rt.Drive = fd
+	return readyWith(rt)
+}
+
+// localDrive builds the UNAUTHENTICATED localhost handler whose Drive is the given FakeDrive.
+func localDrive(fd *internaltest.FakeDrive) http.Handler {
+	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, &internaltest.FakeSessions{})
+	rt.Drive = fd
+	return server.NewLocal(rt)
+}
+
+// --- create-headless ---------------------------------------------------------
+
+// A create with --agent/--model/--reasoning-effort forwards them all first-class (CT-14) and returns
+// the 200 status snapshot.
+func TestCreateHeadless(t *testing.T) {
+	fd := &internaltest.FakeDrive{CreateSnap: contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless}}
+	h := server.New(readyDrive(fd))
+	rec := doBodyToken(t, h, "POST", "/sessions/headless", authToken,
+		`{"cwd":"/work/proj","resume":"sess-1","agent":"backend","model":"opus","reasoningEffort":"high"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var snap contracts.StatusSnapshot
+	decode(t, rec, &snap)
+	if snap.Name != "claude" || snap.Mode != contracts.SessionModeHeadless {
+		t.Errorf("snap = %+v, want claude/headless", snap)
+	}
+	if len(fd.CreateReqs) != 1 {
+		t.Fatalf("Create calls = %d, want 1", len(fd.CreateReqs))
+	}
+	req := fd.CreateReqs[0]
+	if req.Agent == nil || *req.Agent != "backend" || req.Model == nil || *req.Model != "opus" ||
+		req.ReasoningEffort == nil || *req.ReasoningEffort != "high" || req.Resume == nil || *req.Resume != "sess-1" {
+		t.Errorf("Create req = %+v, want agent/model/reasoningEffort/resume forwarded", req)
+	}
+}
+
+// --- send --------------------------------------------------------------------
+
+// A send returns 202 with NO body and delivers the message to the engine.
+func TestSendHeadless202NoBody(t *testing.T) {
+	fd := &internaltest.FakeDrive{}
+	h := server.New(readyDrive(fd))
+	rec := doBodyToken(t, h, "POST", "/sessions/headless/claude/messages", authToken, `{"message":"do the thing"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("body = %q, want empty (202 no body)", rec.Body.String())
+	}
+	if len(fd.SendCalls) != 1 || fd.SendCalls[0].Name != "claude" || fd.SendCalls[0].Message != "do the thing" {
+		t.Errorf("Send calls = %+v, want [{claude, do the thing}]", fd.SendCalls)
+	}
+}
+
+// A send to a busy session → 409 with the DEDICATED session-busy problem type (not
+// capability-unavailable), so the controller can pass "busy, re-poll" through distinctly.
+func TestSendHeadlessBusy409(t *testing.T) {
+	fd := &internaltest.FakeDrive{SendErr: headless.ErrBusy}
+	h := server.New(readyDrive(fd))
+	rec := doBodyToken(t, h, "POST", "/sessions/headless/claude/messages", authToken, `{"message":"x"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("content-type = %q, want problem+json", ct)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != string(contracts.ProblemTypeSessionBusy) {
+		t.Errorf("problem type = %q, want session-busy", prob.Type)
+	}
+}
+
+// A send to an unknown/non-headless name → 404 not-found.
+func TestSendHeadlessUnknown404(t *testing.T) {
+	fd := &internaltest.FakeDrive{SendErr: headless.ErrUnknownSession}
+	h := server.New(readyDrive(fd))
+	rec := doBodyToken(t, h, "POST", "/sessions/headless/nope/messages", authToken, `{"message":"x"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != "not-found" {
+		t.Errorf("problem type = %q, want not-found", prob.Type)
+	}
+}
+
+// --- log ---------------------------------------------------------------------
+
+// A get_log forwards head/tail and returns the 200 condensed-line response.
+func TestLogHeadless(t *testing.T) {
+	fd := &internaltest.FakeDrive{LogResp: contracts.SessionLogResponse{Lines: []string{"[init] a", "[result] b"}}}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "GET", "/sessions/headless/claude/log?head=2&tail=5", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp contracts.SessionLogResponse
+	decode(t, rec, &resp)
+	if len(resp.Lines) != 2 {
+		t.Errorf("lines = %d, want 2", len(resp.Lines))
+	}
+	if fd.LogHead != 2 || fd.LogTail != 5 {
+		t.Errorf("head/tail forwarded = %d/%d, want 2/5", fd.LogHead, fd.LogTail)
+	}
+}
+
+func TestLogHeadlessUnknown404(t *testing.T) {
+	fd := &internaltest.FakeDrive{LogErr: headless.ErrUnknownSession}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "GET", "/sessions/headless/nope/log", authToken)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+}
+
+// --- interrupt ---------------------------------------------------------------
+
+func TestInterrupt204(t *testing.T) {
+	fd := &internaltest.FakeDrive{}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "POST", "/sessions/headless/claude/interrupt", authToken)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("body = %q, want empty", rec.Body.String())
+	}
+	if len(fd.InterruptCalls) != 1 || fd.InterruptCalls[0] != "claude" {
+		t.Errorf("interrupt calls = %v, want [claude]", fd.InterruptCalls)
+	}
+}
+
+func TestInterruptUnknown404(t *testing.T) {
+	fd := &internaltest.FakeDrive{InterruptErr: headless.ErrUnknownSession}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "POST", "/sessions/headless/nope/interrupt", authToken)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+}
+
+// --- unified status ----------------------------------------------------------
+
+func TestUnifiedStatus(t *testing.T) {
+	turn := 3
+	st := contracts.HeadlessStatusBusy
+	fd := &internaltest.FakeDrive{StatusSnap: contracts.StatusSnapshot{
+		Name: "claude", Mode: contracts.SessionModeHeadless, Status: &st, Turn: &turn,
+	}}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "GET", "/sessions/claude", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var snap contracts.StatusSnapshot
+	decode(t, rec, &snap)
+	if snap.Name != "claude" || snap.Mode != contracts.SessionModeHeadless || snap.Status == nil || *snap.Status != contracts.HeadlessStatusBusy {
+		t.Errorf("snap = %+v, want claude/headless/busy", snap)
+	}
+	if fd.StatusName != "claude" {
+		t.Errorf("Status name = %q, want claude", fd.StatusName)
+	}
+}
+
+// The wake-on-idle waitMs is clamped to the 10 s ceiling (a larger value must not long-poll past the
+// controller's shared 15 s client into a spurious 502).
+func TestUnifiedStatusWaitMsClamped(t *testing.T) {
+	fd := &internaltest.FakeDrive{}
+	h := server.New(readyDrive(fd))
+	if rec := do(t, h, "GET", "/sessions/claude?waitMs=99999", authToken); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if fd.StatusWaitMs == nil || *fd.StatusWaitMs != 10000 {
+		t.Errorf("clamped waitMs = %v, want 10000", fd.StatusWaitMs)
+	}
+	// A small waitMs passes through unclamped.
+	fd2 := &internaltest.FakeDrive{}
+	h2 := server.New(readyDrive(fd2))
+	do(t, h2, "GET", "/sessions/claude?waitMs=500", authToken)
+	if fd2.StatusWaitMs == nil || *fd2.StatusWaitMs != 500 {
+		t.Errorf("small waitMs = %v, want 500 (unclamped)", fd2.StatusWaitMs)
+	}
+}
+
+// An unknown name → 404, whether the engine or the manager reported it unknown.
+func TestUnifiedStatusUnknown404(t *testing.T) {
+	for _, err := range []error{headless.ErrUnknownSession, session.ErrUnknownSession} {
+		fd := &internaltest.FakeDrive{StatusErr: err}
+		h := server.New(readyDrive(fd))
+		rec := do(t, h, "GET", "/sessions/nope", authToken)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("err %v: status = %d, want 404", err, rec.Code)
+		}
+	}
+}
+
+// --- unified end + list ------------------------------------------------------
+
+func TestUnifiedDelete204(t *testing.T) {
+	fd := &internaltest.FakeDrive{}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "DELETE", "/sessions/claude", authToken)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", rec.Code)
+	}
+	if len(fd.EndCalls) != 1 || fd.EndCalls[0] != "claude" {
+		t.Errorf("End calls = %v, want [claude]", fd.EndCalls)
+	}
+	// An unknown name is still a 204 no-op (idempotent).
+	if rec := do(t, h, "DELETE", "/sessions/ghost", authToken); rec.Code != http.StatusNoContent {
+		t.Errorf("DELETE unknown = %d, want 204 (idempotent)", rec.Code)
+	}
+}
+
+func TestUnifiedListBothKinds(t *testing.T) {
+	fd := &internaltest.FakeDrive{ListResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "claude", Mode: contracts.SessionModeInteractive, State: contracts.SessionStateRunning},
+		{Name: "claude-2", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning},
+	}}}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "GET", "/sessions", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var list contracts.SessionListResponse
+	decode(t, rec, &list)
+	if len(list.Sessions) != 2 || list.Sessions[0].Mode != contracts.SessionModeInteractive || list.Sessions[1].Mode != contracts.SessionModeHeadless {
+		t.Errorf("list = %+v, want interactive + headless with mode", list.Sessions)
+	}
+}
+
+// --- auth --------------------------------------------------------------------
+
+// Every ③ drive route rejects a missing bearer token with 401 (parity with the rest of surface ③).
+func TestDriveRoutesRequireToken(t *testing.T) {
+	fd := &internaltest.FakeDrive{}
+	h := server.New(readyDrive(fd))
+	for _, tc := range []struct{ method, path string }{
+		{"POST", "/sessions/headless"},
+		{"POST", "/sessions/headless/claude/messages"},
+		{"GET", "/sessions/headless/claude/response"},
+		{"GET", "/sessions/headless/claude/log"},
+		{"POST", "/sessions/headless/claude/interrupt"},
+		{"GET", "/sessions/claude"},
+		{"DELETE", "/sessions/claude"},
+	} {
+		rec := do(t, h, tc.method, tc.path, "") // no token
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s = %d, want 401", tc.method, tc.path, rec.Code)
+		}
+	}
+}
+
+// --- SSE response stream ------------------------------------------------------
+
+// The response stream frames unconditional `event: log`(LogEvent) frames then a terminal
+// `event: result`(ResultEvent), each data: payload the marshaled Task-01 contract model.
+func TestResponseSSEFramesLogsThenResult(t *testing.T) {
+	fd := &internaltest.FakeDrive{StreamEvents: []runtime.StreamEvent{
+		{Kind: runtime.StreamEventLog, Log: contracts.LogEvent{Line: "[init] started", Offset: 15}},
+		{Kind: runtime.StreamEventLog, Log: contracts.LogEvent{Line: "[result] done", Offset: 30}},
+		{Kind: runtime.StreamEventResult, Result: contracts.ResultEvent{Turn: 1}},
+	}}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "GET", "/sessions/headless/claude/response", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/event-stream" {
+		t.Errorf("content-type = %q, want text/event-stream", ct)
+	}
+	body := rec.Body.String()
+	if n := strings.Count(body, "event: log\ndata: "); n != 2 {
+		t.Errorf("log frames = %d, want 2 (body=%q)", n, body)
+	}
+	if !strings.Contains(body, "event: result\ndata: ") {
+		t.Errorf("missing terminal result frame (body=%q)", body)
+	}
+	if !strings.Contains(body, `"line":"[init] started"`) || !strings.Contains(body, `"offset":15`) {
+		t.Errorf("log data payload not the marshaled LogEvent (body=%q)", body)
+	}
+}
+
+// A bounded waitMs ends the stream with a non-terminal `event: incomplete`(status) frame; waitMs +
+// offset are forwarded to the engine (offset drives the reconnect replay).
+func TestResponseSSEIncompleteAndParamsForwarded(t *testing.T) {
+	st := contracts.HeadlessStatusBusy
+	fd := &internaltest.FakeDrive{StreamEvents: []runtime.StreamEvent{
+		{Kind: runtime.StreamEventIncomplete, Status: st},
+	}}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "GET", "/sessions/headless/claude/response?waitMs=250&offset=42", authToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "event: incomplete\ndata: ") {
+		t.Errorf("missing incomplete frame (body=%q)", rec.Body.String())
+	}
+	if fd.StreamOffset != 42 {
+		t.Errorf("forwarded offset = %d, want 42", fd.StreamOffset)
+	}
+	if fd.StreamWaitMs == nil || *fd.StreamWaitMs != 250 {
+		t.Errorf("forwarded waitMs = %v, want 250 (uncapped for the dedicated stream)", fd.StreamWaitMs)
+	}
+}
+
+// An unknown/non-headless name errors from StreamResponse BEFORE any header, so it is a clean 404
+// problem+json with NO SSE body.
+func TestResponseSSEUnknown404(t *testing.T) {
+	fd := &internaltest.FakeDrive{StreamErr: headless.ErrUnknownSession}
+	h := server.New(readyDrive(fd))
+	rec := do(t, h, "GET", "/sessions/headless/nope/response", authToken)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Errorf("content-type = %q, want problem+json (no SSE body)", ct)
+	}
+}
+
+// nonFlusher wraps a ResponseWriter but hides its Flush method, so the handler's http.Flusher
+// assertion fails.
+type nonFlusher struct{ http.ResponseWriter }
+
+// A non-flushing writer → 500 streaming unsupported (the flusher check fires before any stream).
+func TestResponseSSENonFlushing500(t *testing.T) {
+	fd := &internaltest.FakeDrive{}
+	h := server.New(readyDrive(fd))
+	req := httptest.NewRequest("GET", "/sessions/headless/claude/response", nil)
+	req.Header.Set("Authorization", "Bearer "+authToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(nonFlusher{rec}, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	var prob contracts.Problem
+	decode(t, rec, &prob)
+	if prob.Type != "internal" {
+		t.Errorf("problem type = %q, want internal", prob.Type)
+	}
+}
+
+// A cancelled request context ends the handler promptly (client disconnect) — it returns rather than
+// parking on the held-open stream.
+func TestResponseSSEClientDisconnect(t *testing.T) {
+	fd := &internaltest.FakeDrive{StreamHold: true} // the stream stays open until ctx ends it
+	h := server.New(readyDrive(fd))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // already disconnected
+	req := httptest.NewRequest("GET", "/sessions/headless/claude/response", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+authToken)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { h.ServeHTTP(rec, req); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not return on a cancelled request context")
+	}
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200 (headers written before the disconnect)", rec.Code)
+	}
+}
+
+// A worker shutdown broadcast ends a parked response stream promptly WITHOUT the client
+// disconnecting (parity with /notifications), so graceful shutdown drains it.
+func TestResponseSSEDrainsOnShutdown(t *testing.T) {
+	hub := notify.New()
+	rt := internaltest.MakeRuntimeWithNotifier(defaultOpts(), &internaltest.FakeSessions{}, hub)
+	rt.Drive = &internaltest.FakeDrive{StreamHold: true}
+	srv := httptest.NewServer(server.New(readyWith(rt)))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // the client stays connected; the drain is what ends the handler
+	req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/sessions/headless/claude/response", nil)
+	req.Header.Set("Authorization", "Bearer "+authToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+
+	// Broadcast shutdown; the handler's shutdown arm fires and the stream ends (the body read returns).
+	hub.Shutdown()
+	done := make(chan struct{})
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			if _, err := resp.Body.Read(buf); err != nil {
+				break
+			}
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("response stream did not end on the worker shutdown broadcast")
+	}
+}
+
+// --- localhost mirror + the bind boundary ------------------------------------
+
+// The localhost headless ops answer unauthenticated (no token, no 401) and reach the same Drive.
+func TestLocalHeadlessRoutes(t *testing.T) {
+	fd := &internaltest.FakeDrive{CreateSnap: contracts.StatusSnapshot{Name: "claude", Mode: contracts.SessionModeHeadless}}
+	h := localDrive(fd)
+
+	if rec := doBody(t, h, "POST", "/local/sessions/headless", `{"agent":"a"}`); rec.Code != http.StatusOK {
+		t.Fatalf("create = %d, want 200 (no token)", rec.Code)
+	}
+	if rec := doBody(t, h, "POST", "/local/sessions/headless/claude/messages", `{"message":"hi"}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("send = %d, want 202", rec.Code)
+	}
+	if rec := do(t, h, "POST", "/local/sessions/headless/claude/interrupt", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("interrupt = %d, want 204", rec.Code)
+	}
+	if rec := do(t, h, "DELETE", "/local/sessions/claude", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("end = %d, want 204", rec.Code)
+	}
+	if len(fd.SendCalls) != 1 || len(fd.InterruptCalls) != 1 || len(fd.EndCalls) != 1 {
+		t.Errorf("drive calls: send=%d interrupt=%d end=%d, want 1 each", len(fd.SendCalls), len(fd.InterruptCalls), len(fd.EndCalls))
+	}
+}
+
+// The localhost response SSE frames the same way, unauthenticated.
+func TestLocalResponseSSE(t *testing.T) {
+	fd := &internaltest.FakeDrive{StreamEvents: []runtime.StreamEvent{
+		{Kind: runtime.StreamEventLog, Log: contracts.LogEvent{Line: "x", Offset: 2}},
+		{Kind: runtime.StreamEventResult, Result: contracts.ResultEvent{Turn: 1}},
+	}}
+	rec := do(t, localDrive(fd), "GET", "/local/sessions/headless/claude/response", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "event: log\ndata: ") || !strings.Contains(body, "event: result\ndata: ") {
+		t.Errorf("localhost response frames missing (body=%q)", body)
+	}
+}
+
+// The bind is the boundary: a /local/* headless path against the surface-③ pod-IP mux is 404 (never
+// mounted there), and a ③ headless path against the localhost mux is 404.
+func TestHeadlessBindBoundary(t *testing.T) {
+	fd := &internaltest.FakeDrive{}
+	third := server.New(readyDrive(fd))
+	if rec := do(t, third, "POST", "/local/sessions/headless", authToken); rec.Code != http.StatusNotFound {
+		t.Errorf("/local/sessions/headless on ③ mux = %d, want 404", rec.Code)
+	}
+
+	local := localDrive(&internaltest.FakeDrive{})
+	if rec := do(t, local, "POST", "/sessions/headless", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("/sessions/headless on localhost mux = %d, want 404", rec.Code)
+	}
+}

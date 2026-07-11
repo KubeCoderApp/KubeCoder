@@ -106,24 +106,25 @@ func NewLocal(rt *runtime.Runtime) http.Handler {
 	// request against the surface-③ pod-IP mux is 404 (the bind is the boundary, WK-01/WK-05).
 	mux.HandleFunc("GET /local/sessions/events", openEventsHandler(rt))
 
-	// GET /local/sessions/{name} -> connect-info for one session (summary-enriched); an unknown
-	// name is 404 not-found problem+json (mirrors the surface-③ clear 404 mapping).
-	mux.HandleFunc("GET /local/sessions/{name}", func(w http.ResponseWriter, r *http.Request) {
-		view, err := rt.Sessions.Get(r.PathValue("name"))
-		if err != nil {
-			if session.IsUnknownSession(err) {
-				problem.Write(w, problem.New(
-					http.StatusNotFound,
-					contracts.ProblemTypeNotFound,
-					"no session with that name",
-				))
-				return
-			}
-			writeInternal(w, "failed to get session")
-			return
-		}
-		writeJSON(w, http.StatusOK, view)
-	})
+	// The headless-drive primitive mirrored for the in-pod kc session CLI (slice 075), unauthenticated
+	// like every /local/* route (the bind is the boundary). Headless-only ops carry `headless` in the
+	// path; they reach the SAME Drive coordinator as surface ③ via the shared handlers.
+	mux.HandleFunc("POST /local/sessions/headless", createHeadless(rt))
+	mux.HandleFunc("POST /local/sessions/headless/{name}/messages", sendHeadless(rt))
+	mux.HandleFunc("GET /local/sessions/headless/{name}/response", responseSSE(rt))
+	mux.HandleFunc("GET /local/sessions/headless/{name}/log", logHeadless(rt))
+	mux.HandleFunc("POST /local/sessions/headless/{name}/interrupt", interruptHeadless(rt))
+
+	// GET /local/sessions/{name} -> the UNIFIED status snapshot for either kind (slice 075): a
+	// StatusSnapshot (interactive `attached`; headless status/turn/sessionId/agent/model), replacing
+	// the old summary-enriched connect-info SessionView (which had no in-repo client consumer — Task
+	// 04's `kc session status` is its first). Optional wake-on-idle waitMs (10 s ceiling). An unknown
+	// name is 404 not-found. The picker's summary-enriched list stays on GET /local/sessions.
+	mux.HandleFunc("GET /local/sessions/{name}", statusUnified(rt))
+
+	// DELETE /local/sessions/{name} -> the UNIFIED end (slice 075), kind-aware + idempotent (an
+	// unknown name is a 204 no-op), the same Drive coordinator as surface ③.
+	mux.HandleFunc("DELETE /local/sessions/{name}", endUnified(rt))
 
 	return mux
 }

@@ -29,6 +29,9 @@ type launcher interface {
 	LaunchSession(name, sessionID, cwd string) error
 	// TmuxAlive reports tmux liveness for the named session via the same seam launches use.
 	TmuxAlive(name string) bool
+	// TmuxAttached reports whether the named tmux session has a client attached — the daemon-side
+	// attach detection the unified interactive status snapshot reports, injected like TmuxAlive.
+	TmuxAttached(name string) bool
 }
 
 // killSessionFunc kills a named tmux session. The Manager.kill field is typed with it so tests
@@ -86,6 +89,13 @@ type Manager struct {
 	// reference, not a privately-allocated field. Every holder read-modify-write on the manager's
 	// side runs under m.mu.
 	holder *ReportHolder
+	// authority is the single cross-kind name allocator (slice 075). The tmux Start path reserves its
+	// name over the UNION of the durable tmux rows and the live headless set through it (never a bare
+	// LowestFreeName that ignores the headless kind), so a tmux start and a headless create can never
+	// collide. NewManager defaults it to a private NewNameAuthority (in-package tests use that);
+	// main.go injects the SAME instance the headless engine holds via SetNameAuthority so the two
+	// kinds share one lock.
+	authority *NameAuthority
 
 	// restoreGate is closed EXACTLY once — when RestoreAll returns nil — to release RunMonitor's
 	// reaping (WK-07). The registry is persistent across pod recreation, so reaping before restore
@@ -111,8 +121,16 @@ func NewManager(cfg *config.Config, l launcher, holder *ReportHolder) *Manager {
 		openSignaler: noopSignaler{},
 		statusSignal: func() {},
 		holder:       holder,
+		authority:    NewNameAuthority(),
 		restoreGate:  make(chan struct{}),
 	}
+}
+
+// SetNameAuthority wires the shared cross-kind name authority (called once from main.go after
+// NewManager, so the tmux Start path and the headless engine allocate over the SAME union under one
+// lock). NewManager's signature stays stable; in-package tests set m.authority directly.
+func (m *Manager) SetNameAuthority(a *NameAuthority) {
+	m.authority = a
 }
 
 // SetOpenSignaler wires the real open-session hub (called once from main.go after NewManager).
@@ -204,7 +222,13 @@ func (m *Manager) Start(cwd string, suppressEmit bool) (runtime.StartOutcome, er
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	name := LowestFreeName(m.read())
+	// Reserve the name over the cross-kind union (durable tmux rows ∪ live headless set) so it never
+	// collides with a live headless session. The reservation is released once launchAndRecord has
+	// persisted the row (the durable read then covers it) OR the launch failed (no row persisted, so
+	// the phantom reservation must be dropped) — either way the deferred Release is correct, and it
+	// runs before m.mu.Unlock (LIFO), inside the same critical section that persisted the row.
+	name := m.authority.Allocate(contracts.SessionModeInteractive)
+	defer m.authority.Release(name)
 	result, recordedCwd, err := m.launchAndRecord(name, "", m.resolveCwd(cwd))
 	if err != nil {
 		return runtime.StartOutcome{}, err // NO emit (WK-04)
@@ -520,6 +544,7 @@ func (m *Manager) liveView(s contracts.SessionEntry) contracts.SessionView {
 	return contracts.SessionView{
 		Name:           s.Name,
 		State:          state,
+		Mode:           contracts.SessionModeInteractive,
 		Cwd:            s.Cwd,
 		LastActivityAt: s.LastActivityAt,
 	}
@@ -570,33 +595,30 @@ func (m *Manager) listLocalTargets() []summarizeTarget {
 	return targets
 }
 
-// Get returns the single summary-enriched SessionView for the named session (the localhost
-// connect-info path), or ErrUnknownSession when no entry has that name. The base view + transcript
-// keys are snapshotted under the mutex (getTarget); the mutex is released before the summarize so the
-// transcript I/O runs off m.mu (WK-08).
-func (m *Manager) Get(name string) (contracts.SessionView, error) {
-	tg, err := m.getTarget(name)
-	if err != nil {
-		return contracts.SessionView{}, err
-	}
-	view := tg.view
-	view.Summary = m.summarizer.Summarize(view.Name, tg.sessionId, view.Cwd)
-	return view, nil
-}
-
-// getTarget snapshots the named entry's base live view + transcript keys under the mutex, or returns
-// ErrUnknownSession. The lock is released by defer (panic-safe); the caller computes Summary OFF it.
-func (m *Manager) getTarget(name string) (summarizeTarget, error) {
+// Status returns the unified status snapshot for an INTERACTIVE session (the cross-kind coordinator
+// dispatches a headless name to the engine instead). It carries the kind-agnostic fields
+// (name/mode=interactive/cwd/lastActivityAt) plus the interactive-only `attached` — whether a tmux
+// client is attached, from the daemon-side attach detection (the injected TmuxAttached seam). An
+// unknown name returns ErrUnknownSession (the server maps it to 404). No summary and no headless
+// fields are set.
+func (m *Manager) Status(name string) (contracts.StatusSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state := m.read()
 	idx := findIndex(state, name)
 	if idx < 0 {
-		return summarizeTarget{}, ErrUnknownSession
+		return contracts.StatusSnapshot{}, ErrUnknownSession
 	}
 	entry := state.Sessions[idx]
-	return summarizeTarget{view: m.liveView(entry), sessionId: entry.SessionId}, nil
+	attached := m.launcher.TmuxAttached(name)
+	return contracts.StatusSnapshot{
+		Name:           entry.Name,
+		Mode:           contracts.SessionModeInteractive,
+		Cwd:            entry.Cwd,
+		LastActivityAt: entry.LastActivityAt,
+		Attached:       &attached,
+	}, nil
 }
 
 // --- status machine: SIGTERM flip + monitor ---

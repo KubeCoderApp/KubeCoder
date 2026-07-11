@@ -41,7 +41,16 @@ surface ③ and the MCP `clear` tool:
   `{name}` op dispatches to whichever kind owns it. See
   [headless-engine.md](headless-engine.md) for the authority and the headless kind.
 - **Start** launches a fresh session in the resolved cwd and persists the entry **only after** the
-  survival poll passes (no transient entry on a failed launch).
+  survival poll passes (no transient entry on a failed launch). It allocates its name through the
+  cross-kind `NameAuthority` (over the union of the durable rows **and** the live headless set), so a
+  tmux start and a headless create never collide; the reservation is released once the row persists
+  (the durable read then covers it).
+- **Status** returns the interactive half of the unified status snapshot (`StatusSnapshot`, mode
+  `interactive`), whose **`attached`** field comes from **daemon-side tmux-attach detection**
+  (`session.AttachedTmuxSessions` → `tmux list-clients -F '#{client_session}'`, reached through the
+  launcher's injectable `TmuxAttached` seam, mirroring `TmuxAlive`). The cross-kind Drive coordinator
+  (`internal/drive`) dispatches a `{name}` status/end to this manager or to the headless engine by
+  which kind owns the name, and merges both kinds into the unified `GET /sessions` list.
 - **Clear** kills and relaunches under the **same name in the same recorded cwd** with a new id —
   leaving exactly one fresh session in the slot.
 - **Stop** kills the tmux session and removes the entry; idempotent (an unknown name is a no-op → 204).

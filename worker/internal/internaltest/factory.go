@@ -10,7 +10,9 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/drive"
 	"github.com/pvginkel/KubeCoder/worker/internal/envname"
+	"github.com/pvginkel/KubeCoder/worker/internal/headless"
 	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -138,15 +140,15 @@ func (f *FakeCodeTunnel) RetainServer() error            { f.RetainCalls++; retu
 func (f *FakeCodeTunnel) Unregister()                    { f.UnregisterCalls++ }
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
-// ListReport; ListLocal returns ListLocalReport (the summary-enriched localhost list); Get
-// returns GetView unless GetErr is set; Start returns OpResult+StartDeliverable unless StartErr is
-// set; Clear returns OpResult unless ClearErr is set; OpenExisting returns OpenDeliverable unless
-// OpenErr is set; Stop records its calls.
+// ListReport; ListLocal returns ListLocalReport (the summary-enriched localhost list); Status
+// returns StatusView unless StatusErr is set (the interactive unified status); Start returns
+// OpResult+StartDeliverable unless StartErr is set; Clear returns OpResult unless ClearErr is set;
+// OpenExisting returns OpenDeliverable unless OpenErr is set; Stop records its calls.
 type FakeSessions struct {
 	ListReport      contracts.SessionListResponse
 	ListLocalReport contracts.SessionListResponse
-	GetView         contracts.SessionView
-	GetErr          error
+	StatusView      contracts.StatusSnapshot
+	StatusErr       error
 	OpResult        contracts.SessionOpResult
 	StartErr        error
 	ClearErr        error
@@ -171,11 +173,11 @@ type FakeSessions struct {
 func (f *FakeSessions) List() contracts.SessionListResponse      { return f.ListReport }
 func (f *FakeSessions) ListLocal() contracts.SessionListResponse { return f.ListLocalReport }
 
-func (f *FakeSessions) Get(name string) (contracts.SessionView, error) {
-	if f.GetErr != nil {
-		return contracts.SessionView{}, f.GetErr
+func (f *FakeSessions) Status(name string) (contracts.StatusSnapshot, error) {
+	if f.StatusErr != nil {
+		return contracts.StatusSnapshot{}, f.StatusErr
 	}
-	return f.GetView, nil
+	return f.StatusView, nil
 }
 
 func (f *FakeSessions) Start(cwd string, suppressEmit bool) (runtime.StartOutcome, error) {
@@ -214,6 +216,122 @@ func (f *FakeSessions) ReportStarted(report runtime.SessionReport) {
 func (f *FakeSessions) RestoreAll() error              { return nil }
 func (f *FakeSessions) FlipRunningToWasRunning() error { return nil }
 func (f *FakeSessions) RunMonitor(context.Context)     {}
+
+// DriveSend records one FakeDrive.Send call (the name + delivered message).
+type DriveSend struct {
+	Name    string
+	Message string
+}
+
+// FakeDrive is a scripted runtime.Drive for the server-layer headless-route tests: it drives the HTTP
+// framing (status codes, problem+json, SSE) and error mapping without a real engine or subprocess.
+// Each method returns its scripted value / error and records what it received; StreamResponse emits
+// the scripted events then closes (or, with StreamHold, stays open until ctx is done so a test can
+// observe keepalives / a client-disconnect / a shutdown drain). The cross-kind DISPATCH itself
+// (headless vs interactive) is unit-tested against a real drive.Coordinator, not this fake.
+type FakeDrive struct {
+	CreateSnap contracts.StatusSnapshot
+	CreateErr  error
+	CreateReqs []contracts.HeadlessCreateRequest
+
+	SendErr   error
+	SendCalls []DriveSend
+
+	StreamEvents []runtime.StreamEvent
+	StreamErr    error
+	StreamHold   bool
+	StreamName   string
+	StreamWaitMs *int
+	StreamOffset int
+
+	LogResp  contracts.SessionLogResponse
+	LogErr   error
+	LogCalls []string
+	LogHead  int
+	LogTail  int
+
+	InterruptErr   error
+	InterruptCalls []string
+
+	StatusSnap   contracts.StatusSnapshot
+	StatusErr    error
+	StatusName   string
+	StatusWaitMs *int
+
+	EndErr   error
+	EndCalls []string
+
+	ListResp contracts.SessionListResponse
+}
+
+func (f *FakeDrive) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
+	f.CreateReqs = append(f.CreateReqs, req)
+	if f.CreateErr != nil {
+		return contracts.StatusSnapshot{}, f.CreateErr
+	}
+	return f.CreateSnap, nil
+}
+
+func (f *FakeDrive) Send(name, message string) error {
+	f.SendCalls = append(f.SendCalls, DriveSend{Name: name, Message: message})
+	return f.SendErr
+}
+
+func (f *FakeDrive) StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan runtime.StreamEvent, error) {
+	f.StreamName = name
+	f.StreamWaitMs = waitMs
+	f.StreamOffset = offset
+	if f.StreamErr != nil {
+		return nil, f.StreamErr
+	}
+	out := make(chan runtime.StreamEvent)
+	events := f.StreamEvents
+	hold := f.StreamHold
+	go func() {
+		defer close(out)
+		for _, ev := range events {
+			select {
+			case out <- ev:
+			case <-ctx.Done():
+				return
+			}
+		}
+		if hold {
+			<-ctx.Done() // stay open until the handler ends it (disconnect / shutdown)
+		}
+	}()
+	return out, nil
+}
+
+func (f *FakeDrive) GetLog(name string, head, tail int) (contracts.SessionLogResponse, error) {
+	f.LogCalls = append(f.LogCalls, name)
+	f.LogHead, f.LogTail = head, tail
+	if f.LogErr != nil {
+		return contracts.SessionLogResponse{}, f.LogErr
+	}
+	return f.LogResp, nil
+}
+
+func (f *FakeDrive) Interrupt(name string) error {
+	f.InterruptCalls = append(f.InterruptCalls, name)
+	return f.InterruptErr
+}
+
+func (f *FakeDrive) Status(_ context.Context, name string, waitMs *int) (contracts.StatusSnapshot, error) {
+	f.StatusName = name
+	f.StatusWaitMs = waitMs
+	if f.StatusErr != nil {
+		return contracts.StatusSnapshot{}, f.StatusErr
+	}
+	return f.StatusSnap, nil
+}
+
+func (f *FakeDrive) End(name string) error {
+	f.EndCalls = append(f.EndCalls, name)
+	return f.EndErr
+}
+
+func (f *FakeDrive) List() contracts.SessionListResponse { return f.ListResp }
 
 // FakeNotifier is a scripted runtime.Notifier for server/MCP/SSE tests. It records every
 // forwarded value (Forwards) and maintains an in-memory subscriber registry like the real hub:
@@ -382,7 +500,14 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 		IsEnabled: opts.Tunnel,
 		Report:    contracts.TunnelStatus{State: contracts.TunnelStateInactive},
 	}
-	return runtime.New(cfg, claude, tunnel, sessions, notifier, openSession, &FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}}})
+	rt := runtime.New(cfg, claude, tunnel, sessions, notifier, openSession, &FakeCwds{Report: contracts.SessionCwdsResponse{Cwds: []string{}}})
+	// Default the cross-kind drive coordinator over the SAME Sessions fake + an empty headless engine,
+	// so the unified GET /sessions / DELETE /sessions/{name} behave identically to the interactive-only
+	// list/stop when no headless session exists (server tests that drive only interactive stay green).
+	// A test that needs scripted headless behaviour overrides rt.Drive with a FakeDrive.
+	authority := session.NewNameAuthority()
+	rt.Drive = drive.New(sessions, headless.NewEngine(cfg, authority), authority)
+	return rt
 }
 
 // UseStateDir points the worker's private state dir (where runtime-state.json lives) at dir for the

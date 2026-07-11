@@ -7,8 +7,14 @@
   { "method": "GET", "path": "/sessions", "status": 200 },
   { "method": "GET", "path": "/sessions/cwds", "status": 200 },
   { "method": "POST", "path": "/sessions", "status": 200 },
+  { "method": "GET", "path": "/sessions/{name}", "status": 200 },
   { "method": "DELETE", "path": "/sessions/{name}", "status": 204 },
   { "method": "POST", "path": "/sessions/{name}/clear", "status": 200 },
+  { "method": "POST", "path": "/sessions/headless", "status": 200 },
+  { "method": "POST", "path": "/sessions/headless/{name}/messages", "status": 202 },
+  { "method": "GET", "path": "/sessions/headless/{name}/response", "status": 200 },
+  { "method": "GET", "path": "/sessions/headless/{name}/log", "status": 200 },
+  { "method": "POST", "path": "/sessions/headless/{name}/interrupt", "status": 204 },
   { "method": "POST", "path": "/env-name", "status": 204 },
   { "method": "GET", "path": "/notifications", "status": 200 }
 ]

@@ -32,8 +32,8 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
   thin-route→capability conventions.
 - [api/auth.md](api/auth.md) — the per-env bearer-token check (constant-time); the localhost listeners
   carry none.
-- [api/problem-json.md](api/problem-json.md) — RFC 9457 errors and the four worker slugs
-  (401/404/409/500).
+- [api/problem-json.md](api/problem-json.md) — RFC 9457 errors and the five worker slugs
+  (401/404/409 not-found·session-busy·capability-unavailable/500).
 - [api/localhost-subpath.md](api/localhost-subpath.md) — the unauthenticated `127.0.0.1:44556` session
   sub-path (the bind is the boundary), the cwd-carrying start, and the SessionStart-hook report route.
 - [api/notifications.md](api/notifications.md) — the SSE stream the controller subscribes to, the

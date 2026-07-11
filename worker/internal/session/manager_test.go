@@ -19,6 +19,7 @@ type fakeLauncher struct {
 	launches  []launchCall
 	launchErr map[string]error // by name: an error => LaunchSession returns it (non-survival)
 	alive     map[string]bool
+	attached  map[string]bool // by name: a tmux client is attached (drives Manager.Status)
 	// holder + reportOnLaunch model a started-session report ALREADY waiting in the holder by the
 	// time the launch's post-survival fold runs (ordering ii, PATH 2c): a successful LaunchSession
 	// Puts the scripted report for the name into the shared holder, so the manager's post-survival
@@ -72,6 +73,25 @@ func (f *fakeLauncher) TmuxAlive(name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.alive[name]
+}
+
+// TmuxAttached reports whether the named session is in the scripted attached set (the daemon-side
+// attach detection the manager's Status reads). Defaults to false for every name (no client attached)
+// until a test seeds f.attached.
+func (f *fakeLauncher) TmuxAttached(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.attached[name]
+}
+
+// setAttached seeds the scripted attached set for the manager Status attach-detection tests.
+func (f *fakeLauncher) setAttached(name string, v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.attached == nil {
+		f.attached = map[string]bool{}
+	}
+	f.attached[name] = v
 }
 
 func (f *fakeLauncher) setAlive(name string, v bool) {
@@ -156,6 +176,30 @@ func TestStartLowestFreeAndRunning(t *testing.T) { // TS-01-01 (WK-01/WK-05/RE-0
 	calls := l.calls()
 	if len(calls) != 1 || calls[0].cwd != wantCwd {
 		t.Errorf("launch cwd = %+v, want the absolute default %q", calls, wantCwd)
+	}
+}
+
+// CT-28: Start allocates its name over the CROSS-KIND union — a live headless reservation of "claude"
+// on the shared authority makes the tmux Start take claude-2, never colliding across kinds.
+func TestStartAllocatesOverHeadlessReservation(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	// Simulate a live headless session reserving "claude" on the manager's authority (as the engine's
+	// Create does through the same shared instance in production).
+	m.authority.Allocate(contracts.SessionModeHeadless)
+
+	out, err := m.Start("", false)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if out.Result.Name != "claude-2" {
+		t.Errorf("Start over a live headless claude = %q, want claude-2 (cross-kind union)", out.Result.Name)
+	}
+	// The tmux reservation is released after the row persists (the durable read then covers it), so a
+	// later headless allocation reuses nothing stale — the authority now holds one headless (claude)
+	// reservation plus the durable claude-2 row.
+	if !m.authority.IsHeadless("claude") {
+		t.Errorf("headless reservation for claude was lost")
 	}
 }
 

@@ -13,7 +13,15 @@ serialises the result. The contract is `api/worker-api.md`.
 | `GET /readyz` | none | the load-bearing ready signal — 503 until setup completes |
 | `GET /status` | bearer | the full `WorkerStatus` snapshot (phase + capabilities + setup) |
 | `GET\|POST\|POST /capabilities/code-tunnel[/start\|/stop]` | bearer | tunnel status / start / stop |
-| `GET\|POST /sessions`, `DELETE /sessions/{name}`, `POST /sessions/{name}/clear` | bearer | the session primitives |
+| `POST /sessions`, `POST /sessions/{name}/clear` | bearer | the interactive session primitives |
+| `GET /sessions` | bearer | the **unified** cross-kind list (both kinds; each view carries `mode`) |
+| `GET /sessions/{name}` | bearer | the **unified** status snapshot (either kind); optional wake-on-idle `waitMs` |
+| `DELETE /sessions/{name}` | bearer | the **unified** end (kind-aware: headless teardown or tmux stop); idempotent 204 |
+| `POST /sessions/headless` | bearer | create a headless session → 200 status snapshot |
+| `POST /sessions/headless/{name}/messages` | bearer | send a turn → **202 no body**; **409 `session-busy`** if busy; 404 unknown |
+| `GET /sessions/headless/{name}/response` | bearer | the **response SSE stream** (`waitMs`/`offset`); see below |
+| `GET /sessions/headless/{name}/log` | bearer | condensed-log head/tail (MCP `get_log`; condensed lines only) |
+| `POST /sessions/headless/{name}/interrupt` | bearer | interrupt the in-flight turn → **204 no body** |
 | `GET /sessions/cwds` | bearer | the launch-cwd candidate list (proxied by the controller on surface ①) |
 | `POST /env-name` | bearer | the live-rename push: rewrite/remove the per-pod env-name file (204) |
 | `GET /notifications` | bearer | the SSE notification stream |
@@ -45,4 +53,41 @@ Everything else requires the per-env bearer token (see [auth.md](auth.md)).
   problem+json, but that 500 is **worker-internal best-effort** — the controller treats the push as
   best-effort and swallows any failure (CT-07), so it is an honest internal-failure code we report,
   **not** a controller-relied-on contract guarantee (the wire contract lists `[204, 401]`).
+## The headless session drive (surface z, slice 075)
+
+The worker exposes **one drive primitive** for the [headless engine](../sessions/headless-engine.md)
+that serves two consumers (the MCP toolset and the `kc session` CLI) — not one toolset mirrored. Both
+this token-protected ③ surface and the unauthenticated [localhost sub-path](localhost-subpath.md)
+mount the **same** handlers over the one cross-kind Drive coordinator (`internal/drive`): the
+headless-only ops carry `headless` in the path; **status / end / list are unified across both kinds**
+on the kind-agnostic path. A name lives in exactly one kind (the single
+[cross-kind name authority](../sessions/registry-and-tmux.md)), so every `{name}` op dispatches by
+which kind owns it. Route precedence is Go 1.22 most-specific-wins: the literal `/sessions/cwds` and
+`/sessions/headless…` take precedence over `/sessions/{name}`, and auto-assigned names are
+`claude`,`claude-N`, so there is no real collision.
+
+- **`send` → 202 no body; `interrupt` → 204 no body.** No endpoint returns another endpoint's shape.
+  A `send` to a busy session is a **409 with the dedicated `session-busy` problem type** (not the
+  generic `capability-unavailable`) so the controller ① can pass "busy, re-poll" through distinctly
+  from its own env-not-running 409. An unknown / non-headless name on any headless op is 404.
+- **The unified status `waitMs` is capped at 10 s.** `GET /sessions/{name}?waitMs` is a buffered JSON
+  endpoint riding the controller's shared 15 s worker client, so a larger `waitMs` is clamped to 10 s
+  — it can never long-poll past that read timeout into a spurious 502. The response SSE (a dedicated
+  streaming client) has **no** such cap.
+
+### The response SSE stream
+
+`GET /sessions/headless/{name}/response` is a **Server-Sent-Events** stream built on the exact
+pattern of the [`/notifications`](notifications.md) handler (the `http.Flusher` check, the
+`text/event-stream` / `no-cache` / `keep-alive` headers + initial flush, a 20 s `: keepalive` ticker,
+`ctx.Done()` for client disconnect, and the shutdown-drain arm). It differs in what it streams: the
+engine's typed events, framed as `event: log`(`LogEvent`)\* emitted **unconditionally**, then a
+terminal `event: result`(`ResultEvent`) — or, for a bounded `waitMs`, an `event: incomplete`(current
+`HeadlessStatus`) end marker. Each `data:` payload is the marshaled Task-01 contract model. `offset`
+(default 0) replays the on-disk condensed log from that byte offset first, so a reconnecting client
+resumes exactly. Heartbeats keep the connection open through a quiet turn — there is **no** fixed poll
+ceiling; the only interface constraint is heartbeat interval < the proxy read timeout. An
+unknown/non-headless name errors **before** any header is written, so it is a clean 404 problem+json
+with no SSE body.
+
 - **Errors** are RFC 9457 problem+json (see [problem-json.md](problem-json.md)).

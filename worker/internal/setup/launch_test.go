@@ -162,3 +162,17 @@ func TestLaunchClaudeStepDegradesOnMissingCwd(t *testing.T) {
 		t.Errorf("cd target = %q, want the fallback %q (NOT the missing dir %q)", got, workRoot, missing)
 	}
 }
+
+// TmuxAttached routes through the injectable attach seam (daemon-side attach detection, slice 075):
+// a name in the scripted set reports attached, another reports not — no real tmux server.
+func TestLauncherTmuxAttached(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	l := NewLauncher(cfg, &captureRunner{})
+	l.tmuxAttached = func() map[string]bool { return map[string]bool{"claude": true} }
+	if !l.TmuxAttached("claude") {
+		t.Errorf("TmuxAttached(claude) = false, want true (a client is attached)")
+	}
+	if l.TmuxAttached("claude-2") {
+		t.Errorf("TmuxAttached(claude-2) = true, want false (no client attached)")
+	}
+}

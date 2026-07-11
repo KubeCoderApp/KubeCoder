@@ -1,0 +1,130 @@
+// Package drive is the cross-kind session-drive coordinator (slice 075): one seam over the single
+// headless engine (internal/headless) and the tmux session manager (internal/session), reached by
+// both worker front doors (the surface-③ mux and the localhost sub-path) so there is no second
+// implementation. Headless-only ops forward to the engine; the unified status/end/list ops dispatch
+// by which kind owns the name, through the single cross-kind NameAuthority. It satisfies
+// runtime.Drive; the HTTP layer frames its results (SSE, problem+json) and never talks to the engine
+// or the manager directly.
+package drive
+
+import (
+	"context"
+	"sort"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/headless"
+	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
+	"github.com/pvginkel/KubeCoder/worker/internal/session"
+)
+
+// Interactive is the narrow tmux-manager surface the coordinator dispatches an interactive name to.
+// It is satisfied by *session.Manager (production) and the runtime.Sessions fake (tests) — both carry
+// List/Stop/Status. Kept narrow (three methods) so the coordinator depends only on what it uses.
+type Interactive interface {
+	// List returns the interactive session views (each carrying mode = interactive).
+	List() contracts.SessionListResponse
+	// Stop tears down a tmux session; idempotent (an unknown name is a 204 no-op).
+	Stop(name string) error
+	// Status returns the interactive status snapshot (with `attached`); the unknown-session sentinel
+	// (session.IsUnknownSession) for an unknown name.
+	Status(name string) (contracts.StatusSnapshot, error)
+}
+
+// Coordinator wires the headless engine + the tmux manager behind the single NameAuthority. It is the
+// concrete runtime.Drive.
+type Coordinator struct {
+	interactive Interactive
+	engine      *headless.Engine
+	authority   *session.NameAuthority
+}
+
+// New builds the coordinator over the interactive manager, the headless engine, and the SHARED name
+// authority (the same instance the manager's Start path and the engine's Create both allocate
+// through, so IsHeadless dispatch is authoritative).
+func New(interactive Interactive, engine *headless.Engine, authority *session.NameAuthority) *Coordinator {
+	return &Coordinator{interactive: interactive, engine: engine, authority: authority}
+}
+
+// Create registers a headless session (headless-only).
+func (c *Coordinator) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
+	return c.engine.Create(req)
+}
+
+// Send delivers one message to a headless session (headless-only).
+func (c *Coordinator) Send(name, message string) error {
+	return c.engine.Send(name, message)
+}
+
+// GetLog reads a headless session's condensed log head/tail (headless-only).
+func (c *Coordinator) GetLog(name string, head, tail int) (contracts.SessionLogResponse, error) {
+	return c.engine.GetLog(name, head, tail)
+}
+
+// Interrupt kills a headless session's in-flight turn (headless-only).
+func (c *Coordinator) Interrupt(name string) error {
+	return c.engine.Interrupt(name)
+}
+
+// StreamResponse opens the headless response stream and translates the engine's typed events into
+// runtime.StreamEvent for the SSE handler (the runtime-level type exists because runtime cannot
+// import headless — see runtime.StreamEvent). An unknown/non-headless name errors BEFORE any frame,
+// so the server writes a 404 and never opens the stream. The relay goroutine ends when the engine's
+// channel closes (terminal result, waitMs bound, or ctx cancel) or ctx is done.
+func (c *Coordinator) StreamResponse(ctx context.Context, name string, waitMs *int, offset int) (<-chan runtime.StreamEvent, error) {
+	in, err := c.engine.StreamResponse(ctx, name, waitMs, offset)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan runtime.StreamEvent)
+	go func() {
+		defer close(out)
+		for ev := range in {
+			select {
+			case out <- translate(ev):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+// translate maps one engine Event to its runtime.StreamEvent framing counterpart.
+func translate(ev headless.Event) runtime.StreamEvent {
+	switch ev.Kind {
+	case headless.EventLog:
+		return runtime.StreamEvent{Kind: runtime.StreamEventLog, Log: ev.Log}
+	case headless.EventResult:
+		return runtime.StreamEvent{Kind: runtime.StreamEventResult, Result: ev.Result}
+	default: // headless.EventIncomplete
+		return runtime.StreamEvent{Kind: runtime.StreamEventIncomplete, Status: ev.Status}
+	}
+}
+
+// Status returns the unified snapshot: a headless name → the engine snapshot (with the optional
+// wake-on-idle waitMs); any other name → the interactive snapshot (the manager returns the
+// unknown-session sentinel for a name it does not track).
+func (c *Coordinator) Status(ctx context.Context, name string, waitMs *int) (contracts.StatusSnapshot, error) {
+	if c.authority.IsHeadless(name) {
+		return c.engine.GetSession(ctx, name, waitMs)
+	}
+	return c.interactive.Status(name)
+}
+
+// End tears down a session kind-aware: a headless name → the engine's teardown; any other name → the
+// tmux stop. Both are idempotent, so an unknown name is a 204 no-op either way.
+func (c *Coordinator) End(name string) error {
+	if c.authority.IsHeadless(name) {
+		return c.engine.End(name)
+	}
+	return c.interactive.Stop(name)
+}
+
+// List merges the interactive and headless views into one cross-kind list, each entry carrying its
+// mode, sorted by name for a stable order.
+func (c *Coordinator) List() contracts.SessionListResponse {
+	views := c.interactive.List().Sessions
+	views = append(views, c.engine.ListViews()...)
+	sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
+	return contracts.SessionListResponse{Sessions: views}
+}

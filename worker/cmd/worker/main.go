@@ -38,8 +38,10 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/capability"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	"github.com/pvginkel/KubeCoder/worker/internal/cwds"
+	"github.com/pvginkel/KubeCoder/worker/internal/drive"
 	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	"github.com/pvginkel/KubeCoder/worker/internal/headless"
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/notify"
@@ -130,6 +132,19 @@ func run() error {
 	// of the private state dir.
 	reportHolder := session.NewReportHolder()
 	sessions := session.NewManager(cfg, setup.NewLauncher(cfg, runner), reportHolder)
+	// The single cross-kind name authority (slice 075): the tmux Start path and the headless engine
+	// both allocate names over its ONE union-under-one-lock, so a start and a create never collide and
+	// a {name} op dispatches to whichever kind owns it. It is wired into BOTH the manager (Start) and
+	// the engine (Create) — the same instance.
+	nameAuthority := session.NewNameAuthority()
+	sessions.SetNameAuthority(nameAuthority)
+	// The headless session engine (the second session kind, D149): a claude subprocess driven over
+	// stream-json stdin. Its on-disk condensed logs are process-lifetime, so sweep any orphaned logs
+	// left by a prior pod on boot (best-effort — a failed sweep never gates startup).
+	if err := headless.SweepLogs(); err != nil {
+		slog.Warn("failed to sweep orphaned headless logs on boot", "error", err)
+	}
+	headlessEngine := headless.NewEngine(cfg, nameAuthority)
 	hub := notify.New()
 	// The shared, payload-less status-changed freshness closure (D126, completing D097): forwarded on
 	// the SINGLE notification hub and injected into all three /status producers below (session manager,
@@ -153,6 +168,11 @@ func run() error {
 	tunnel := capability.NewCodeTunnel(cfg)
 	tunnel.SetStatusSignal(sig)
 	rt := runtime.New(cfg, capability.NewClaudeCode(cfg, reportHolder), tunnel, sessions, hub, openHub, cwdLister)
+	// The cross-kind drive coordinator (slice 075): the ONE seam both the surface-③ mux and the
+	// localhost sub-path reach for the headless ops + the unified status/end/list. It composes the
+	// tmux manager + the headless engine + the shared name authority (which runtime.New does not
+	// receive), so it is injected as a public field after construction (like SetupState).
+	rt.Drive = drive.New(sessions, headlessEngine, nameAuthority)
 	// The setup-status holder is created inside runtime.New; wire its status-changed fire so every
 	// advisory publish pokes the controller (the fire now lives in the holder, not in RunAdvisorySetup).
 	rt.SetupStatus.SetSignal(sig)
@@ -180,6 +200,10 @@ func run() error {
 
 	// The monitor reaps sessions that have ended (remove if still running, keep if was-running).
 	go sessions.RunMonitor(bgCtx)
+
+	// The headless idle reaper tears down a headless session idle for ≥1h (process + list entry +
+	// on-disk log + name release); it honours bgCtx for shutdown.
+	go headlessEngine.RunReaper(bgCtx)
 
 	// Surface ③ on the pod IP (token-protected) + the unauthenticated localhost sub-path on a
 	// SECOND listener bound to 127.0.0.1:44556 only (the bind is the security boundary, BND-02) +

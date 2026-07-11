@@ -89,40 +89,56 @@ func TestListLocalAllNil(t *testing.T) {
 	}
 }
 
-// TS-03-03: Get(known) returns the summary-enriched view; Get(unknown) returns ErrUnknownSession.
-func TestGetKnownAndUnknown(t *testing.T) {
+// TS-03-03: Status(known) returns the interactive unified snapshot — mode interactive, name/cwd from
+// the registry, and `attached` from the daemon-side attach detection (the injected seam); an unknown
+// name returns ErrUnknownSession (the server maps it to 404). No summary, no headless fields.
+func TestStatusInteractive(t *testing.T) {
 	l := newFakeLauncher()
-	sum := &fakeSummarizer{bySession: map[string]string{"sess-a": "claude hint"}}
-	m := seedTwo(t, l, sum)
+	m := seedTwo(t, l, &fakeSummarizer{})
+	l.setAttached("claude", true) // a tmux client is attached to claude, not claude-2
 
-	view, err := m.Get("claude")
+	snap, err := m.Status("claude")
 	if err != nil {
-		t.Fatalf("Get(claude): %v", err)
+		t.Fatalf("Status(claude): %v", err)
 	}
-	if view.Summary == nil || *view.Summary != "claude hint" {
-		t.Fatalf("Get(claude) summary = %v, want \"claude hint\"", view.Summary)
+	if snap.Name != "claude" || snap.Mode != contracts.SessionModeInteractive {
+		t.Fatalf("Status(claude) = %+v, want name=claude mode=interactive", snap)
+	}
+	if snap.Attached == nil || !*snap.Attached {
+		t.Errorf("Status(claude).Attached = %v, want true (a client is attached)", snap.Attached)
+	}
+	if snap.Status != nil || snap.Turn != nil || snap.SessionId != nil {
+		t.Errorf("Status(claude) carries headless fields, want none: %+v", snap)
 	}
 
-	if _, err := m.Get("nope"); !IsUnknownSession(err) {
-		t.Fatalf("Get(nope) err = %v, want ErrUnknownSession", err)
+	snap2, err := m.Status("claude-2")
+	if err != nil {
+		t.Fatalf("Status(claude-2): %v", err)
+	}
+	if snap2.Attached == nil || *snap2.Attached {
+		t.Errorf("Status(claude-2).Attached = %v, want false (no client attached)", snap2.Attached)
+	}
+
+	if _, err := m.Status("nope"); !IsUnknownSession(err) {
+		t.Fatalf("Status(nope) err = %v, want ErrUnknownSession", err)
 	}
 }
 
 // reentrantSummarizer re-enters the manager during Summarize (it calls m.List(), which acquires
-// m.mu), so it proves ListLocal/Get run the summarize OFF the manager mutex — if the summarize still
+// m.mu), so it proves ListLocal runs the summarize OFF the manager mutex — if the summarize still
 // held m.mu, this re-entrant List would deadlock.
 type reentrantSummarizer struct {
 	m *Manager
 }
 
 func (r *reentrantSummarizer) Summarize(name, sessionId, cwd string) *string {
-	r.m.List() // re-enter the manager; deadlocks if ListLocal/Get still hold m.mu
+	r.m.List() // re-enter the manager; deadlocks if ListLocal still holds m.mu
 	h := "hint:" + name
 	return &h
 }
 
 // TS-06-03 (WK-08): a summarizer that re-enters the manager (m.List, taking m.mu) does NOT deadlock
-// under ListLocal/Get — proving the summarize runs from a snapshot with m.mu released. The returned
+// under ListLocal — proving the summarize runs from a snapshot with m.mu released. The returned
 // views still carry the fake's hint, ordered most-recently-active first.
 func TestListLocalGetSummarizeOffLock(t *testing.T) {
 	l := newFakeLauncher()
@@ -155,18 +171,6 @@ func TestListLocalGetSummarizeOffLock(t *testing.T) {
 	}
 	if resp.Sessions[0].Summary == nil || *resp.Sessions[0].Summary != "hint:claude-2" {
 		t.Errorf("claude-2 summary = %v, want hint:claude-2", resp.Sessions[0].Summary)
-	}
-
-	// Get also summarizes off-lock (the re-entrant summarize returns without deadlock).
-	done2 := make(chan contracts.SessionView, 1)
-	go func() { v, _ := m.Get("claude"); done2 <- v }()
-	select {
-	case v := <-done2:
-		if v.Summary == nil || *v.Summary != "hint:claude" {
-			t.Errorf("Get(claude) summary = %v, want hint:claude", v.Summary)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Get deadlocked — summarize must run OFF the manager mutex (WK-08)")
 	}
 }
 

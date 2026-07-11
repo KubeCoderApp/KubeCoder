@@ -18,11 +18,14 @@ code matches it.
 - `cmd/worker/main.go` is `package main` — the only entrypoint. Everything else lives under
   `internal/` so nothing is importable outside the module.
 - One concern per package: `config`, `runtime`, `setupstate`, `setup`, `setupstatus`, `exec`,
-  `claudemd`, `session`, `sessioncli`, `capability`, `cexec`, `mcp`, `notify`, `localclient`,
-  `vscodeext`, `status`, `problem`, `server`. The HTTP layer (`internal/server`) depends on
-  `internal/runtime` + the capability/setup packages, never the reverse — keep that direction so a
-  future non-HTTP surface can sit beside `server`. The `session` package never imports `setup` (the
-  manager drives launches through an injected interface), keeping the direction `setup → session`.
+  `claudemd`, `session`, `sessioncli`, `headless`, `drive`, `capability`, `cexec`, `mcp`, `notify`,
+  `localclient`, `vscodeext`, `status`, `problem`, `server`. The HTTP layer (`internal/server`)
+  depends on `internal/runtime` + the capability/setup packages, never the reverse — keep that
+  direction so a future non-HTTP surface can sit beside `server`. The `session` package never imports
+  `setup` (the manager drives launches through an injected interface), keeping the direction
+  `setup → session`; `headless → session` (the engine allocates through the shared name authority),
+  and the cross-kind `drive` coordinator sits above both (`drive → {session, headless}`), so the
+  runtime-level drive event/interface stay in `runtime` to avoid a cycle.
 - **Never edit anything under `internal/contracts/`** — it is generated (slice 001) and
   drift-gated in CI.
 

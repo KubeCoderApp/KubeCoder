@@ -55,6 +55,10 @@ func routeInventoryRuntime(t *testing.T) http.Handler {
 	rt := readyRuntimeWith(opts, &internaltest.FakeSessions{
 		OpResult: contracts.SessionOpResult{Name: "claude", State: contracts.SessionStateRunning},
 	})
+	// Drive the unified + headless routes through a scripted FakeDrive: a zero-value FakeDrive returns
+	// each op's declared success status (create 200, send 202, response 200, log 200, interrupt 204,
+	// status 200, end 204, list 200) with no real engine (so the probe never touches the state dir).
+	rt.Drive = &internaltest.FakeDrive{}
 	return server.New(rt)
 }
 
@@ -88,8 +92,9 @@ func observeMismatches(h http.Handler, token string, routes []routeSpec) []strin
 }
 
 // TestSurface3RouteInventory (CN-07 Go half) asserts the live server.New mux serves every one of
-// the 12 contract routes in the shared fixture at exactly its declared success status. GET /healthz
-// is not a contract route (kubelet-facing) and is not in the fixture, so it is not probed.
+// the contract routes in the shared fixture at exactly its declared success status (slice 075 adds
+// the unified GET /sessions/{name} + the five /sessions/headless drive routes). GET /healthz is not a
+// contract route (kubelet-facing) and is not in the fixture, so it is not probed.
 func TestSurface3RouteInventory(t *testing.T) {
 	routes := loadRoutes(t)
 	h := routeInventoryRuntime(t)

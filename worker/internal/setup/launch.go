@@ -42,6 +42,9 @@ type Launcher struct {
 	run wexec.Runner
 	// tmuxAlive reports tmux session liveness (overridable in tests).
 	tmuxAlive func(string) bool
+	// tmuxAttached returns the set of tmux session names with a client attached (overridable in
+	// tests); backs the daemon-side TmuxAttached seam the manager reads for the interactive status.
+	tmuxAttached func() map[string]bool
 	// newClock builds a fresh clock per survival poll (overridable in tests).
 	newClock func() clock
 	// surviveOverride, when set, replaces the survival-poll decision wholesale (tests).
@@ -51,16 +54,22 @@ type Launcher struct {
 // NewLauncher builds a Launcher wired to the production seams.
 func NewLauncher(cfg *config.Config, run wexec.Runner) *Launcher {
 	return &Launcher{
-		cfg:       cfg,
-		run:       run,
-		tmuxAlive: session.TmuxSessionAlive,
-		newClock:  func() clock { return newRealClock() },
+		cfg:          cfg,
+		run:          run,
+		tmuxAlive:    session.TmuxSessionAlive,
+		tmuxAttached: session.AttachedTmuxSessions,
+		newClock:     func() clock { return newRealClock() },
 	}
 }
 
 // TmuxAlive reports whether the named tmux session is alive (exposes the injectable seam to
 // the session manager so it shares one liveness check).
 func (l *Launcher) TmuxAlive(name string) bool { return l.tmuxAlive(name) }
+
+// TmuxAttached reports whether the named tmux session currently has a client attached (the
+// daemon-side attach detection the manager reads for the interactive unified status). It shares the
+// same injectable seam idiom as TmuxAlive, so a test drives it without a real tmux server.
+func (l *Launcher) TmuxAttached(name string) bool { return l.tmuxAttached()[name] }
 
 func (l *Launcher) launchTmux(name, sessionID, cwd string) error {
 	env := withHomeOverride(os.Environ(), l.cfg.Home)

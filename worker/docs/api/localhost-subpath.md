@@ -62,8 +62,22 @@ no second registry/tmux implementation.
   so a request against the surface-③ pod-IP mux is 404. The discovery routine + its per-folder
   HEAD-keyed cache are in [../sessions/launch-cwd-discovery.md](../sessions/launch-cwd-discovery.md);
   the in-pod client (the picker) that consumes this lands in slice 050.
-- `GET /local/sessions/{name}` — connect-info for one session (summary-enriched); an unknown name is
-  404 `not-found`.
+- `GET /local/sessions/{name}` — the **unified status snapshot** for either kind (slice 075). It
+  reshaped from the old summary-enriched connect-info `SessionView` to the `StatusSnapshot` the
+  cross-kind Drive coordinator returns (interactive `attached` from the daemon-side tmux-attach
+  detection; headless status/turn/sessionId/agent/model), with the same optional wake-on-idle `waitMs`
+  (10 s ceiling) as ③. An unknown name is 404 `not-found`. `kc session status` (Task 04) is its first
+  real in-repo consumer — `localclient.Client` exposed no single-session read before.
+- `DELETE /local/sessions/{name}` — the **unified end** (slice 075), kind-aware (headless teardown or
+  tmux stop) and idempotent (an unknown name is a 204 no-op), the same Drive coordinator as ③.
+- **The headless drive ops** — `POST /local/sessions/headless` (create), `POST
+  /local/sessions/headless/{name}/messages` (send → 202; 409 `session-busy` if busy), `GET
+  /local/sessions/headless/{name}/response` (the response SSE; the CLI opens it unbounded and
+  reconnects with its last `offset`), `GET /local/sessions/headless/{name}/log` (head/tail), `POST
+  /local/sessions/headless/{name}/interrupt` (→ 204). These mirror surface ③ one-for-one over the
+  **same** Drive coordinator (one engine, two front doors) — see [surface-3.md](surface-3.md) — but
+  unauthenticated like every `/local/*` route (the bind is the boundary), so each is 404 against the
+  surface-③ pod-IP mux. The picker's summary-enriched list stays on `GET /local/sessions`.
 
 ### Open-session push channel + the isolation / deliverability rules (D103)
 

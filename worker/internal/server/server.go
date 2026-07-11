@@ -66,8 +66,11 @@ func New(rt *runtime.Runtime) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
+	// The UNIFIED cross-kind list (slice 075): both the tmux and the headless sessions, each entry
+	// carrying its `mode`. It goes through the Drive coordinator (which merges the two kinds) rather
+	// than rt.Sessions.List (interactive-only).
 	mux.HandleFunc("GET /sessions", requireToken(token, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, rt.Sessions.List())
+		writeJSON(w, http.StatusOK, rt.Drive.List())
 	}))
 
 	// The launch-cwd candidate list (D104): the folders carrying a tracked CLAUDE.md across the
@@ -100,14 +103,25 @@ func New(rt *runtime.Runtime) http.Handler {
 		writeJSON(w, http.StatusOK, outcome.Result)
 	}))
 
-	mux.HandleFunc("DELETE /sessions/{name}", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
-		// Idempotent: an unknown / already-stopped name still returns 204 (like the tunnel stop).
-		if err := rt.Sessions.Stop(r.PathValue("name")); err != nil {
-			writeInternal(w, "failed to stop session")
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
+	// UNIFIED end (slice 075), kind-aware via the Drive coordinator: a headless name → headless
+	// teardown; a tmux name → the tmux stop. Idempotent: an unknown name still returns 204 (a no-op
+	// either way, like the tunnel stop).
+	mux.HandleFunc("DELETE /sessions/{name}", requireToken(token, endUnified(rt)))
+
+	// UNIFIED status (slice 075): one StatusSnapshot for either kind, dispatched by the Drive
+	// coordinator. Optional wake-on-idle waitMs (clamped to the 10 s ceiling). The literal
+	// /sessions/cwds and /sessions/headless (and the nested /sessions/headless/{name}/…) take
+	// precedence over this {name} pattern (Go 1.22 most-specific-wins); auto-assigned names are
+	// claude/claude-N so there is no real collision.
+	mux.HandleFunc("GET /sessions/{name}", requireToken(token, statusUnified(rt)))
+
+	// The headless-drive primitive (surface z, slice 075). Headless-only ops carry `headless` in the
+	// path; the shared handlers reach the same Drive coordinator the localhost sub-path uses.
+	mux.HandleFunc("POST /sessions/headless", requireToken(token, createHeadless(rt)))
+	mux.HandleFunc("POST /sessions/headless/{name}/messages", requireToken(token, sendHeadless(rt)))
+	mux.HandleFunc("GET /sessions/headless/{name}/response", requireToken(token, responseSSE(rt)))
+	mux.HandleFunc("GET /sessions/headless/{name}/log", requireToken(token, logHeadless(rt)))
+	mux.HandleFunc("POST /sessions/headless/{name}/interrupt", requireToken(token, interruptHeadless(rt)))
 
 	mux.HandleFunc("POST /sessions/{name}/clear", requireToken(token, func(w http.ResponseWriter, r *http.Request) {
 		result, err := rt.Sessions.Clear(r.PathValue("name"))
