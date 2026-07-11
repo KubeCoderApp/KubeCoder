@@ -105,6 +105,24 @@ const HeadlessStatusIdle HeadlessStatus = "idle"
 const HeadlessStatusInterrupting HeadlessStatus = "interrupting"
 const HeadlessStatusStarting HeadlessStatus = "starting"
 
+// One per-service/per-tool instruction block projected into the env-pod CLAUDE.md
+// (D147).
+//
+// The controller emits one entry per in-use service/tool whose resolved
+// `instructions` is
+// non-empty (task 02); the worker renders `name` as a heading and `instructions`
+// as the body
+// (task 03). Both fields are required — an entry with an empty name or body would
+// render an
+// empty section, so a section only exists when it has content.
+type InstructionSection struct {
+	// Instructions corresponds to the JSON schema field "instructions".
+	Instructions string `json:"instructions"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `json:"name"`
+}
+
 // One condensed-log SSE event (slice 075) — the “data:“ payload for “event:
 // log“.
 //
@@ -474,6 +492,9 @@ type WorkerEnvConfig struct {
 	// Github corresponds to the JSON schema field "github".
 	Github WorkerGithub `json:"github"`
 
+	// InstructionSections corresponds to the JSON schema field "instructionSections".
+	InstructionSections []InstructionSection `json:"instructionSections,omitempty"`
+
 	// KubeDevWrite corresponds to the JSON schema field "kubeDevWrite".
 	KubeDevWrite bool `json:"kubeDevWrite,omitempty"`
 
@@ -499,8 +520,8 @@ type WorkerGithub struct {
 }
 
 type WorkerPreamble struct {
-	// Facts corresponds to the JSON schema field "facts".
-	Facts []string `json:"facts,omitempty"`
+	// Instructions corresponds to the JSON schema field "instructions".
+	Instructions string `json:"instructions,omitempty"`
 }
 
 type WorkerStatus struct {

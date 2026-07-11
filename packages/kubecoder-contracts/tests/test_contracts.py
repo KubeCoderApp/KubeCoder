@@ -32,6 +32,7 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     HeadlessStatus,
+    InstructionSection,
     LogEvent,
     Manifest,
     ManifestPort,
@@ -42,6 +43,7 @@ from kubecoder_contracts import (
     PodRestart,
     Port,
     PortType,
+    Preamble,
     ProblemType,
     ProjectComponent,
     ProjectManifest,
@@ -75,6 +77,7 @@ from kubecoder_contracts import (
     TunnelState,
     TunnelStatus,
     WorkerEnvConfig,
+    WorkerPreamble,
     WorkerStatus,
     tool_definitions,
 )
@@ -321,10 +324,11 @@ def test_manifest_parses_mixed_service_forms() -> None:
         "secrets": {"OPENAI_API_KEY": "openai-api-key"},
         "packages": ["openjdk-8-jdk", "jq"],
         "setup": ["uv sync"],
-        "preamble": {"facts": ["The web app serves on :5000."]},
+        "preamble": {"instructions": "The web app serves on :5000."},
         "ports": [{"name": "web", "port": 5000, "type": "http"}],
     }
     manifest = Manifest.model_validate(raw)
+    assert manifest.preamble.instructions == "The web app serves on :5000."
     assert manifest.cwd == "DesignAssistant"
     assert manifest.capabilities.github == GithubLevel.rw
     assert manifest.services[0] == "postgres"
@@ -693,6 +697,83 @@ def test_manifest_tools_default_empty() -> None:
     assert manifest.tools == []
 
 
+# --- preamble + tool `instructions` (slice 077, D147) ------------------------------------
+
+
+def test_manifest_preamble_instructions_round_trips() -> None:
+    # SC-01: preamble carries a single free-text `instructions` (single-word authoring key, no
+    # alias) that round-trips through a by-alias dump.
+    manifest = Manifest.model_validate(
+        {"profile": "claude-dev", "preamble": {"instructions": "web serves on :5000"}}
+    )
+    assert manifest.preamble.instructions == "web serves on :5000"
+    assert manifest.model_dump(by_alias=True)["preamble"] == {"instructions": "web serves on :5000"}
+
+
+def test_manifest_preamble_instructions_default_empty() -> None:
+    # SC-01: a manifest without `preamble` (or without `instructions`) defaults to empty text.
+    assert Manifest.model_validate({"profile": "claude-dev"}).preamble.instructions == ""
+    assert Preamble.model_validate({}).instructions == ""
+
+
+def test_manifest_preamble_rejects_retired_facts_key() -> None:
+    # SC-01: the retired `facts` key is now an unknown key under extra="forbid" — a manifest still
+    # carrying `preamble.facts` must fail validation (the intended breaking change).
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(
+            {"profile": "claude-dev", "preamble": {"facts": ["web serves on :5000"]}}
+        )
+    with pytest.raises(ValidationError):
+        Preamble.model_validate({"facts": ["web serves on :5000"]})
+
+
+def test_manifest_tool_instructions_round_trips() -> None:
+    # SC-02: an inline ManifestTool carries its own free-text `instructions` (no catalog entry to
+    # inherit from); it parses and round-trips.
+    raw = {
+        "tools": [
+            {
+                "name": "esp-idf",
+                "image": "esp-idf:5.2",
+                "resources": {"limits": {"memory": "2Gi"}},
+                "instructions": "flash with idf.py flash",
+            }
+        ]
+    }
+    manifest = Manifest.model_validate(raw)
+    tool = manifest.tools[0]
+    assert isinstance(tool, ManifestTool)
+    assert tool.instructions == "flash with idf.py flash"
+    assert Manifest.model_validate(manifest.model_dump(by_alias=True)) == manifest
+
+
+def test_manifest_tool_instructions_default_empty() -> None:
+    # SC-02: a tool without `instructions` defaults to empty text.
+    raw = {"tools": [{"name": "esp-idf", "image": "a", "resources": {"limits": {"memory": "1Gi"}}}]}
+    manifest = Manifest.model_validate(raw)
+    assert isinstance(manifest.tools[0], ManifestTool)
+    assert manifest.tools[0].instructions == ""
+
+
+def test_manifest_service_selector_rejects_instructions_key() -> None:
+    # SC-03: the per-repo ServiceSelector gets NO `instructions` field (no per-repo override) —
+    # extra="forbid" continues to reject an `instructions` key on a selector.
+    with pytest.raises(ValidationError):
+        ServiceSelector.model_validate({"use": "postgres", "instructions": "nope"})
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(
+            {"services": [{"use": "postgres", "instructions": "nope"}]}
+        )
+
+
+def test_manifest_toolchain_selector_rejects_instructions_key() -> None:
+    # SC-03: the per-repo ToolchainSelector likewise rejects an `instructions` key.
+    with pytest.raises(ValidationError):
+        ToolchainSelector.model_validate({"use": "rust", "instructions": "nope"})
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"tools": [{"use": "rust", "instructions": "nope"}]})
+
+
 # --- toolchain selector form (slice 054) -------------------------------------------------
 
 
@@ -1048,7 +1129,7 @@ def test_worker_env_config_camel() -> None:
             "cwd": "DesignAssistant",
             "github": {"level": "rw"},
             "codeTunnel": {"autoStart": False, "tunnelName": "pvginkel-designassistant-a3efb1"},
-            "preamble": {"facts": []},
+            "preamble": {"instructions": "web serves on :5000"},
             "packages": ["openjdk-8-jdk"],
             "setup": ["uv sync"],
             "controlPort": 9000,
@@ -1102,7 +1183,7 @@ def test_worker_env_config_packages_default_empty() -> None:
             "envId": "pvginkel-designassistant-a3efb1",
             "cwd": "DesignAssistant",
             "github": {"level": "rw"},
-            "preamble": {"facts": []},
+            "preamble": {"instructions": ""},
         }
     )
     assert cfg.packages == []
@@ -1198,6 +1279,96 @@ def test_worker_env_config_kube_write_rejects_unknown_key() -> None:
                 "kubeNope": True,
             }
         )
+
+
+# --- worker-input `instructions` + instructionSections (slice 077, D147) -----------------
+
+
+def test_worker_preamble_instructions_round_trips() -> None:
+    # SC-06: WorkerPreamble carries a single `instructions` string on the `instructions` wire key;
+    # camelCase (single word) round-trips.
+    preamble = WorkerPreamble.model_validate({"instructions": "python 3.13 monorepo"})
+    assert preamble.instructions == "python 3.13 monorepo"
+    assert preamble.model_dump(by_alias=True) == {"instructions": "python 3.13 monorepo"}
+
+
+def test_worker_preamble_instructions_default_empty_and_omitted_minimal() -> None:
+    # SC-06: `instructions` defaults to "" so a bare WorkerPreamble is the empty wire object when
+    # dumped with exclude_defaults (the minimal-fixture {} shape the codegen relies on).
+    preamble = WorkerPreamble()
+    assert preamble.instructions == ""
+    assert preamble.model_dump(by_alias=True, exclude_defaults=True) == {}
+
+
+def test_worker_preamble_rejects_retired_facts_key() -> None:
+    # SC-06: the retired `facts` key is rejected under extra="forbid".
+    with pytest.raises(ValidationError):
+        WorkerPreamble.model_validate({"facts": ["python 3.13"]})
+
+
+def test_instruction_section_round_trips() -> None:
+    # SC-07: the InstructionSection entry carries required `name` + `instructions` on their own
+    # wire keys and round-trips camelCase ↔ snake_case.
+    section = InstructionSection.model_validate(
+        {"name": "postgres", "instructions": "listens on :5432"}
+    )
+    assert section.name == "postgres"
+    assert section.instructions == "listens on :5432"
+    assert section.model_dump(by_alias=True) == {
+        "name": "postgres",
+        "instructions": "listens on :5432",
+    }
+
+
+@pytest.mark.parametrize("missing", [{"name": "postgres"}, {"instructions": "listens on :5432"}])
+def test_instruction_section_requires_both_fields(missing: dict[str, str]) -> None:
+    # SC-07: both `name` and `instructions` are required — neither has a default.
+    with pytest.raises(ValidationError):
+        InstructionSection.model_validate(missing)
+
+
+def test_instruction_section_rejects_unknown_key() -> None:
+    # SC-07: extra="forbid" — an unknown key on the entry is rejected.
+    with pytest.raises(ValidationError):
+        InstructionSection.model_validate(
+            {"name": "postgres", "instructions": "x", "nope": 1}
+        )
+
+
+def test_worker_env_config_instruction_sections_round_trip() -> None:
+    # SC-08: WorkerEnvConfig carries an ordered `instructionSections` list of entries that
+    # round-trips camelCase ↔ snake_case and preserves order.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+            "instructionSections": [
+                {"name": "postgres", "instructions": "listens on :5432"},
+                {"name": "esp-idf", "instructions": "flash with idf.py flash"},
+            ],
+        }
+    )
+    assert [s.name for s in cfg.instruction_sections] == ["postgres", "esp-idf"]
+    assert isinstance(cfg.instruction_sections[0], InstructionSection)
+    wire = cfg.model_dump(by_alias=True)
+    assert wire["instructionSections"] == [
+        {"name": "postgres", "instructions": "listens on :5432"},
+        {"name": "esp-idf", "instructions": "flash with idf.py flash"},
+    ]
+
+
+def test_worker_env_config_instruction_sections_default_empty_and_omitted() -> None:
+    # SC-08: `instructionSections` defaults to an empty list and is omitted on the minimal wire.
+    cfg = WorkerEnvConfig.model_validate(
+        {
+            "envId": "pvginkel-designassistant-a3efb1",
+            "cwd": "DesignAssistant",
+            "github": {"level": "rw"},
+        }
+    )
+    assert cfg.instruction_sections == []
+    assert "instructionSections" not in cfg.model_dump(by_alias=True, exclude_defaults=True)
 
 
 def _sample_setup_status() -> SetupStatus:

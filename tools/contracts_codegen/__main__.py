@@ -39,6 +39,7 @@ from kubecoder_contracts import (
     HeadlessCreateRequest,
     HeadlessSendRequest,
     HeadlessStatus,
+    InstructionSection,
     LogEvent,
     NotificationKind,
     Problem,
@@ -171,14 +172,24 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     "WorkerGithub": WorkerGithub(level=GithubLevel.rw),
     "WorkerCodeTunnel": WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
     "WorkerClaudeCode": WorkerClaudeCode(auto_start=True),
-    "WorkerPreamble": WorkerPreamble(facts=["repo is a monorepo", "python 3.13"]),
+    "WorkerPreamble": WorkerPreamble(instructions="repo is a monorepo; python 3.13"),
+    "InstructionSection": InstructionSection(
+        name="postgres",
+        instructions="Postgres listens on :5432; connect with psql.",
+    ),
     "WorkerEnvConfig": WorkerEnvConfig(
         env_id="ns-proj-abc123",
         cwd="proj",
         github=WorkerGithub(level=GithubLevel.rw),
         code_tunnel=WorkerCodeTunnel(auto_start=True, tunnel_name="ns-proj-abc123"),
         claude_code=WorkerClaudeCode(auto_start=True),
-        preamble=WorkerPreamble(facts=["repo is a monorepo", "python 3.13"]),
+        preamble=WorkerPreamble(instructions="repo is a monorepo; python 3.13"),
+        instruction_sections=[
+            InstructionSection(
+                name="postgres",
+                instructions="Postgres listens on :5432; connect with psql.",
+            ),
+        ],
         packages=["openjdk-8-jdk", "jq"],
         setup=["uv sync", "pnpm install"],
         repo_dirs=["DesignAssistant", "shared-lib"],
@@ -344,6 +355,11 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "WorkerCodeTunnel": WorkerCodeTunnel(tunnel_name="ns-proj-abc123"),
     "WorkerClaudeCode": WorkerClaudeCode(),
     "WorkerPreamble": WorkerPreamble(),
+    # Both fields required (no defaults) → the minimal build equals the required-only build.
+    "InstructionSection": InstructionSection(
+        name="postgres",
+        instructions="Postgres listens on :5432; connect with psql.",
+    ),
     "WorkerEnvConfig": WorkerEnvConfig(
         env_id="ns-proj-abc123",
         cwd="proj",

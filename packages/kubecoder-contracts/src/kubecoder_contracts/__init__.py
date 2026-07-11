@@ -106,6 +106,7 @@ from .worker_api import (
     WorkerStatus,
 )
 from .worker_input import (
+    InstructionSection,
     WorkerClaudeCode,
     WorkerCodeTunnel,
     WorkerEnvConfig,
@@ -215,6 +216,7 @@ __all__ = [
     "TunnelStatus",
     "WorkerStatus",
     # worker_input
+    "InstructionSection",
     "WorkerClaudeCode",
     "WorkerCodeTunnel",
     "WorkerEnvConfig",

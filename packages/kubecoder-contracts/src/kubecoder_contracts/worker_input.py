@@ -36,7 +36,23 @@ class WorkerClaudeCode(CamelModel):
 
 
 class WorkerPreamble(CamelModel):
-    facts: list[str] = Field(default_factory=list)
+    # Env-level free-text guidance the controller projects from `manifest.preamble.instructions`
+    # (D147); the worker renders it into the container-local CLAUDE.md. Empty ("") is the normal
+    # absent state — it serializes to the Go-zero/omitted shape. Replaces the retired `facts`.
+    instructions: str = ""
+
+
+class InstructionSection(CamelModel):
+    """One per-service/per-tool instruction block projected into the env-pod CLAUDE.md (D147).
+
+    The controller emits one entry per in-use service/tool whose resolved `instructions` is
+    non-empty (task 02); the worker renders `name` as a heading and `instructions` as the body
+    (task 03). Both fields are required — an entry with an empty name or body would render an
+    empty section, so a section only exists when it has content.
+    """
+
+    name: str  # the CLAUDE.md heading (the service/tool name)
+    instructions: str  # the section body
 
 
 class WorkerEnvConfig(CamelModel):
@@ -52,6 +68,11 @@ class WorkerEnvConfig(CamelModel):
     # defined `autoStart`; defaults suppressed (no default `claude` session auto-seeded).
     claude_code: WorkerClaudeCode = Field(default_factory=WorkerClaudeCode)
     preamble: WorkerPreamble = Field(default_factory=WorkerPreamble)
+    # Per-service/per-tool instruction blocks the controller projects from the resolved catalog
+    # (D147): one entry per in-use service/tool whose `instructions` is non-empty, in a
+    # controller-chosen deterministic order (task 02 populates; task 03 renders). Empty by default
+    # (nothing to render); omitted on the wire when empty. wire: instructionSections
+    instruction_sections: list[InstructionSection] = Field(default_factory=list)
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)
     # Ordered repo directory names (relative to /work) of the already-cloned checkouts — the

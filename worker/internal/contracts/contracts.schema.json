@@ -126,6 +126,26 @@
       "title": "HeadlessStatus",
       "type": "string"
     },
+    "InstructionSection": {
+      "additionalProperties": false,
+      "description": "One per-service/per-tool instruction block projected into the env-pod CLAUDE.md (D147).\n\nThe controller emits one entry per in-use service/tool whose resolved `instructions` is\nnon-empty (task 02); the worker renders `name` as a heading and `instructions` as the body\n(task 03). Both fields are required \u2014 an entry with an empty name or body would render an\nempty section, so a section only exists when it has content.",
+      "properties": {
+        "instructions": {
+          "title": "Instructions",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "instructions"
+      ],
+      "title": "InstructionSection",
+      "type": "object"
+    },
     "LogEvent": {
       "additionalProperties": false,
       "description": "One condensed-log SSE event (slice 075) \u2014 the ``data:`` payload for ``event: log``.\n\nEmitted **unconditionally** on the response stream. ``line`` is one condensed log line;\n``offset`` is the on-disk condensed-log file **byte offset after that line** \u2014 a\nreconnecting client passes its last-seen ``offset`` to resume exactly. A flat contract\nmodel (not a union member); the SSE ``event:`` field names the type.",
@@ -697,6 +717,13 @@
         "github": {
           "$ref": "#/$defs/WorkerGithub"
         },
+        "instructionSections": {
+          "items": {
+            "$ref": "#/$defs/InstructionSection"
+          },
+          "title": "Instructionsections",
+          "type": "array"
+        },
         "kubeDevWrite": {
           "default": false,
           "title": "Kubedevwrite",
@@ -756,12 +783,10 @@
     "WorkerPreamble": {
       "additionalProperties": false,
       "properties": {
-        "facts": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Facts",
-          "type": "array"
+        "instructions": {
+          "default": "",
+          "title": "Instructions",
+          "type": "string"
         }
       },
       "title": "WorkerPreamble",
