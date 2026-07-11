@@ -19,6 +19,9 @@ doc. Read the entry for the area you're working in.
 
 ## Cross-cutting conventions (`conventions/`)
 
+- [conventions/card-overflow-docs.md](conventions/card-overflow-docs.md) — when a Trello card
+  exceeds its word limit, park the detail in a card-linked handover doc under
+  `../KubeCoderSpecs/handovers/`; the YAML frontmatter format and the card pointer.
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes, no
   backwards-compat, no API versioning, no tombstones; deployed as one set.
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars use a

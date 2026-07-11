@@ -74,9 +74,10 @@ Every controller + env pod needs the matching toleration; placement comes from t
 
 Work is tracked on the two shared Trello boards described in `~/.claude/CLAUDE.md` (Triage for
 intake, Kanban for slices); KubeCoder's cards carry the **`KubeCoder`** tag — act only on those.
-Keep card descriptions within the word limits set there; when a card needs more, put the detail in
-a doc under `../KubeCoderSpecs/handovers/` with a YAML header linking the card (`trello_card` +
-`trello_url`, as in `handovers/scavenger_job.md`) and leave a one-line pointer in the card.
+Keep card descriptions within the word limits set there; when a card needs more, park the detail in
+a card-linked handover doc — format in
+[`docs/conventions/card-overflow-docs.md`](docs/conventions/card-overflow-docs.md) — and leave a
+one-line pointer in the card.
 Push notifications reach the operator via
 `python3 scripts/send_message.py --title "<title>" "<message>"`.
 
