@@ -58,6 +58,27 @@ through the repo for build or test scripts.
 `--project=<project>` to the verb (e.g. `kc project test --project=worker`) to scope it to a
 single sub-project.
 
+## Issue log & notifications
+
+Two **shared** Trello boards track work across every project on this host. Treat them as a
+**convention honoured when you have board access** — not a promise that a Trello tool is wired
+into this environment. When you can reach the boards, track ongoing work there rather than in
+scratch or memory files.
+
+- **Triage** (https://trello.com/b/ETTRJ8iW/triage) — all incoming, unstructured work: bugs,
+  ideas, and change requests. Lists **Inbox → Accepted → Later → Won't Do**.
+- **Kanban** (https://trello.com/b/QNGUAXri/kanban) — slices only. Lists
+  **To Do → Ready → In Progress → Done**.
+
+One owner tag per card is the bare GitHub repo name that owns the work. Act **only** on cards
+tagged for the repo you are working in; untagged cards are unclaimed — do not adopt them.
+
+To notify the operator, call the **`notification` MCP tool** (served by the `kubecoder-worker`
+MCP server this environment auto-registers) with a `message` string; Telegram HTML-style markup
+is allowed. Notify on tasks that take — or are expected to take — over ~10 minutes, on
+completion or when blocked, and whenever the operator says "let me know" / "notify me". Not for
+routine progress.
+
 {{ if .HasInstructions -}}
 ## What this environment can do
 {{ if .Instructions }}

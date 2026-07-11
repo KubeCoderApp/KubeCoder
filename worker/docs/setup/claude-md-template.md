@@ -24,6 +24,15 @@ The `Context` carries exactly the variables the template needs: `EnvId`, `Cwd`, 
 (D085) — so the preamble truthfully lists the cluster write access the env actually has. The worker
 only renders the flags it is given; it computes none of them (D003).
 
+The template also renders a fixed **`## Issue log & notifications`** section — static,
+capability-independent text present in every env pod regardless of the `Context`. It teaches the
+in-pod agent the two shared Trello boards' issue-log model (Triage + Kanban) as a *convention
+honoured when the agent has board access* — the section never assumes a Trello tool is wired into
+the env — and how/when to reach the operator: the worker-hosted **`notification` MCP tool** (served
+by the auto-registered `kubecoder-worker` MCP server), never the host-only `send_message` script.
+The section references no `Context` variable, so it is byte-identical across the whole capability
+matrix.
+
 ## The "what this environment can do" region (D147)
 
 A single free-text `instructions` model — replacing the retired `preamble.facts: list[str]` — teaches

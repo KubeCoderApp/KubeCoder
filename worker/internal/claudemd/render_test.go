@@ -181,6 +181,46 @@ func TestProjectAutomationBlock(t *testing.T) {
 	}
 }
 
+// TestIssueLogAndNotificationsSection asserts the fixed Trello issue-log + notification-convention
+// section renders unconditionally — present regardless of GithubLevel, CodeTunnelAutoStart, the kube
+// write-flags, and the instructions region. It carries both parts (the two-board Trello model and the
+// worker-hosted `notification` MCP tool) and never advertises the host-only `send_message` path,
+// which does not exist inside an env pod (no KubeCoder checkout).
+func TestIssueLogAndNotificationsSection(t *testing.T) {
+	cases := []Context{
+		baseCtx(),
+		{EnvId: "e", Cwd: "c", GithubLevel: "none"},
+		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true,
+			Instructions:        "x",
+			InstructionSections: []InstructionSection{{Name: "svc", Instructions: "y"}}},
+		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true},
+	}
+	for _, ctx := range cases {
+		out := render(t, ctx)
+		if !strings.Contains(out, "## Issue log & notifications") {
+			t.Errorf("issue-log/notifications header missing (ctx %+v)", ctx)
+		}
+		// Part 1 — the two-board Trello model: both board URLs plus the tag-per-repo rule.
+		if !strings.Contains(out, "https://trello.com/b/ETTRJ8iW/triage") {
+			t.Errorf("Triage board URL missing (ctx %+v)", ctx)
+		}
+		if !strings.Contains(out, "https://trello.com/b/QNGUAXri/kanban") {
+			t.Errorf("Kanban board URL missing (ctx %+v)", ctx)
+		}
+		if !strings.Contains(out, "bare GitHub repo name") {
+			t.Errorf("tag-per-repo rule missing (ctx %+v)", ctx)
+		}
+		// Part 2 — the notification path is the worker-hosted MCP tool, not a host script.
+		if !strings.Contains(out, "`notification` MCP tool") {
+			t.Errorf("notification MCP tool guidance missing (ctx %+v)", ctx)
+		}
+		// HARD constraint: the host-only send_message path never appears in an env-pod preamble.
+		if strings.Contains(out, "send_message") {
+			t.Errorf("send_message advertised (does not exist in an env pod) (ctx %+v)", ctx)
+		}
+	}
+}
+
 // TestGoldenByteEqual asserts the Go render is byte-stable across every
 // (github x autostart x instructions) permutation. The Go worker owns the render; the goldens are
 // regenerated from the template with both kube write-flags false (base kubeconfig only).
