@@ -97,6 +97,11 @@ contracts; each gets its own module (see `__init__.py`):
   [go-codegen.md](go-codegen.md)).
 - **Setup status (surfaces ①/②/③ + a persisted file)** — `setup_status.py`: the advisory
   setup progress/result shapes the worker publishes and the controller renders.
+- **Remote project-command shapes (surface ③ + the surface ① proxy)** — `project_command.py`:
+  `ProjectView` / `ProjectListResponse` / `ProjectCommandRequest` / `ProjectCommandResult`, the
+  flat wire shapes for `GET/POST /environments/{envId}/projects[/{verb}]` (D152) — listing an
+  env's projects and running `kc project <verb>` in an env pod. Flat by design so, unlike
+  `project.py`, it joins the worker Go-codegen closure.
 - **MCP tool definitions** — `mcp.py`: the source the worker serves verbatim as its MCP
   `tooldefs.json` artifact.
 - **Worker input contract** (non-HTTP) — `worker_input.py`: `WorkerEnvConfig`, the per-env
