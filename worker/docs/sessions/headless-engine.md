@@ -80,6 +80,14 @@ release its name. **Any request resets the idle clock** (create / send / open th
 get_log / status / interrupt), as does turn activity; a `busy`/`interrupting` session is **never
 reaped mid-turn**. Errors are logged-and-continued (a background-loop swallow, per code-style).
 
+Teardown (`End` and reap) sets a **`detached` generation flag** on the session under the lock
+**before** it deletes the log and releases the name. An in-flight turn goroutine still holds the old
+`*sessionState` and keeps draining its dying process (up to the `killGrace` SIGTERM→SIGKILL window),
+so `appendLog`/`finishTurn` check that flag and become **no-ops** once set — otherwise the orphaned
+turn would recreate the just-deleted log (`logStore.append` re-creates on `O_CREATE`) and, if a fresh
+`Create` reused the freed name, write into the **new** session's log and desync its offsets. Setting
+the flag before the release guarantees no orphan write can land after the name is reused.
+
 ## Pod-restart non-survival + the boot sweep (D149)
 
 Headless session state is **worker-in-memory (process-lifetime)**. It is **not** persisted to the

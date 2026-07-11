@@ -521,6 +521,57 @@ func TestEndTearsDownAndDeletesLog(t *testing.T) {
 	}
 }
 
+// TestEndDuringInFlightTurnDoesNotCorruptReusedLog is the regression for the round-1 finding: End on
+// a session with a turn still in flight must neutralise the orphaned turn's writes BEFORE releasing
+// the name, so a fresh Create that reuses that name gets an uncorrupted (empty) log.
+func TestEndDuringInFlightTurnDoesNotCorruptReusedLog(t *testing.T) {
+	e, _ := newTestEngine(t)
+	spawnStarted := make(chan struct{})
+	resumeSpawn := make(chan struct{})
+	e.spawn = func(_ context.Context, _ []string, _ string, _ []string, _ string) (process, error) {
+		close(spawnStarted)
+		<-resumeSpawn
+		p := newFakeProcess()
+		// The dying process still emits a terminal result the orphaned turn will try to append.
+		p.emit(`{"type":"result","result":"orphan-turn","session_id":"orphan"}`)
+		return p, nil
+	}
+
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{})
+	if err := e.Send(snap.Name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	<-spawnStarted // runTurn is blocked inside e.spawn; the turn is in flight
+
+	if err := e.End(snap.Name); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+
+	snap2, _ := e.Create(contracts.HeadlessCreateRequest{}) // reuses the just-freed name
+	if snap2.Name != snap.Name {
+		t.Fatalf("expected name reuse, got %q (freed %q)", snap2.Name, snap.Name)
+	}
+	logPath := filepath.Join(session.HeadlessLogDir(), snap2.Name+".log")
+
+	close(resumeSpawn) // let the orphaned (ended) turn proceed — it must NOT touch snap2's log
+
+	// The new session's log must stay empty throughout the orphan's wind-down.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if fi, err := os.Stat(logPath); err == nil && fi.Size() != 0 {
+			t.Fatalf("orphaned ended-session turn corrupted the reused log: %d bytes", fi.Size())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("stat reused log: %v", err)
+	}
+	if fi.Size() != 0 {
+		t.Fatalf("reused log = %d bytes, want 0 (uncorrupted)", fi.Size())
+	}
+}
+
 // --- reaper (injected clock) -------------------------------------------------
 
 type testClock struct {

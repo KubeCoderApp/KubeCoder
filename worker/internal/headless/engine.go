@@ -93,6 +93,15 @@ type sessionState struct {
 
 	proc       process
 	turnCancel context.CancelFunc
+
+	// detached is set (under mu) when the session is torn down (End / reap) so its name can be
+	// released and reused. An in-flight runTurn goroutine still holds this *sessionState pointer and
+	// keeps draining its dying process, so appendLog/finishTurn check this flag and become no-ops
+	// once set — otherwise the orphaned turn would recreate the just-deleted log (logStore.append
+	// re-creates on O_CREATE) and, if a fresh Create reused the freed name, write into the NEW
+	// session's log and desync its offsets. The flag is set BEFORE the name is released, so no orphan
+	// write can ever land after the name is handed to a new session.
+	detached bool
 }
 
 func (s *sessionState) resumeTarget() string {
@@ -281,6 +290,10 @@ func (e *Engine) finishTurn(s *sessionState, resultText string, isError bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	if s.detached {
+		return // the session was ended/reaped mid-turn; its name may already belong to a new session
+	}
+
 	interrupted := s.interruptRequested
 	if interrupted {
 		isError = false
@@ -323,6 +336,9 @@ func (e *Engine) appendLog(s *sessionState, lines []string) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if s.detached {
+		return // ended/reaped mid-turn: never re-create the deleted log or write under a reused name
+	}
 	for _, ln := range lines {
 		n, err := s.log.append(ln)
 		if err != nil {
@@ -527,6 +543,7 @@ func (e *Engine) End(name string) error {
 	}
 	s.status = contracts.HeadlessStatusEnded
 	s.terminal = true // wake any live stream so it drains + closes rather than hanging
+	s.detached = true // neutralise any in-flight turn's writes before the name is released (below)
 	cancel := s.turnCancel
 	proc := s.proc
 	log := s.log
@@ -609,6 +626,7 @@ func (e *Engine) ReapIdle() {
 		if e.now().Sub(s.lastRequest) >= e.idleTTL {
 			s.status = contracts.HeadlessStatusEnded
 			s.terminal = true
+			s.detached = true // neutralise any in-flight turn's writes before the name is released
 			delete(e.sessions, name)
 			e.signal(s)
 			reaped = append(reaped, s)
