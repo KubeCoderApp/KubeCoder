@@ -66,6 +66,7 @@ from kubecoder_contracts import (
     RepoSyncResult,
     RestartDeltaField,
     ScoredRepoItem,
+    SessionMode,
     SessionOpResult,
     SessionState,
     SessionView,
@@ -416,12 +417,18 @@ def make_session(
     name: str = "claude",
     *,
     state: SessionState = SessionState.running,
+    mode: SessionMode = SessionMode.interactive,
     cwd: str = "DesignAssistant",
     last_activity_at: datetime = _DATE,
     summary: str | None = None,
 ) -> SessionView:
     return SessionView(
-        name=name, state=state, cwd=cwd, last_activity_at=last_activity_at, summary=summary
+        name=name,
+        state=state,
+        mode=mode,
+        cwd=cwd,
+        last_activity_at=last_activity_at,
+        summary=summary,
     )
 
 

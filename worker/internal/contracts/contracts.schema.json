@@ -70,6 +70,82 @@
       "title": "GithubLevel",
       "type": "string"
     },
+    "HeadlessCreateRequest": {
+      "additionalProperties": false,
+      "description": "The create-headless request body (slice 075) \u2014 worker input, all fields optional.\n\n``cwd`` is a ``/work``-relative or absolute launch path the worker resolves through its\nsingle rule (D091); ``resume`` is a prior ``sessionId`` to resume; ``agent`` / ``model`` /\n``reasoning_effort`` select the driven agent's parameters (``reasoning_effort`` \u2192 the\n``claude`` reasoning-effort flag). Absent fields fall back to the env's configured defaults.",
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "cwd": {
+          "title": "Cwd",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "reasoningEffort": {
+          "title": "Reasoningeffort",
+          "type": "string"
+        },
+        "resume": {
+          "title": "Resume",
+          "type": "string"
+        }
+      },
+      "title": "HeadlessCreateRequest",
+      "type": "object"
+    },
+    "HeadlessSendRequest": {
+      "additionalProperties": false,
+      "description": "The send-a-turn request body (slice 075) \u2014 worker input.\n\n``message`` is the prompt text, delivered to the engine as one stream-json user envelope.\nThe send flips the session ``busy`` synchronously and returns ``202`` with no body; a send\nwhile already ``busy`` is a ``409 session-busy`` (never enqueued).",
+      "properties": {
+        "message": {
+          "title": "Message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "title": "HeadlessSendRequest",
+      "type": "object"
+    },
+    "HeadlessStatus": {
+      "description": "The queue-less headless engine's status machine (slice 075).\n\n``starting`` \u2192 ``idle`` once the engine is ready; a ``send`` flips ``idle`` \u2192 ``busy``\nsynchronously (a second send while ``busy`` is a 409 ``session-busy``, never enqueued);\n``interrupting`` is the transient teardown of an in-flight turn back to ``idle``;\n``ended`` is a cleanly finished engine and ``error`` a failed one.",
+      "enum": [
+        "starting",
+        "idle",
+        "busy",
+        "interrupting",
+        "ended",
+        "error"
+      ],
+      "title": "HeadlessStatus",
+      "type": "string"
+    },
+    "LogEvent": {
+      "additionalProperties": false,
+      "description": "One condensed-log SSE event (slice 075) \u2014 the ``data:`` payload for ``event: log``.\n\nEmitted **unconditionally** on the response stream. ``line`` is one condensed log line;\n``offset`` is the on-disk condensed-log file **byte offset after that line** \u2014 a\nreconnecting client passes its last-seen ``offset`` to resume exactly. A flat contract\nmodel (not a union member); the SSE ``event:`` field names the type.",
+      "properties": {
+        "line": {
+          "title": "Line",
+          "type": "string"
+        },
+        "offset": {
+          "title": "Offset",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "offset"
+      ],
+      "title": "LogEvent",
+      "type": "object"
+    },
     "NotificationKind": {
       "description": "Closed discriminator for the SSE notification forward.\n\nstatus-changed is fired whenever any part of the worker /status document \u2014 setup,\nsession, or tunnel \u2014 changes (not only advisory setup).",
       "enum": [
@@ -123,6 +199,7 @@
         "worker-unreachable",
         "github-unreachable",
         "capability-unavailable",
+        "session-busy",
         "internal"
       ],
       "type": "string"
@@ -174,6 +251,33 @@
         "phase"
       ],
       "title": "ReadyzReport",
+      "type": "object"
+    },
+    "ResultEvent": {
+      "additionalProperties": false,
+      "description": "The terminal turn-result SSE event (slice 075) \u2014 the ``data:`` payload for\n``event: result``.\n\nEnds an unbounded response stream. ``turn`` is the monotonic turn number (output-side\nfreshness); ``result`` is the final result text, ``is_error`` / ``interrupted`` the\nterminal-condition flags. All three are optional and default to ``None`` (a Go-zero nil).",
+      "properties": {
+        "interrupted": {
+          "title": "Interrupted",
+          "type": "boolean"
+        },
+        "isError": {
+          "title": "Iserror",
+          "type": "boolean"
+        },
+        "result": {
+          "title": "Result",
+          "type": "string"
+        },
+        "turn": {
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turn"
+      ],
+      "title": "ResultEvent",
       "type": "object"
     },
     "RuntimeState": {
@@ -256,6 +360,30 @@
       "title": "SessionListResponse",
       "type": "object"
     },
+    "SessionLogResponse": {
+      "additionalProperties": false,
+      "description": "The condensed-log head/tail read (slice 075) \u2014 worker output for ``GET .../log``.\n\n``lines`` is an ordered list of condensed log-line strings \u2014 **condensed lines only, no\nraw-JSON option**. The head/tail read for the MCP ``get_log`` tool; no ``totalLines``\ncursor (reconnect uses the ``LogEvent.offset`` instead).",
+      "properties": {
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Lines",
+          "type": "array"
+        }
+      },
+      "title": "SessionLogResponse",
+      "type": "object"
+    },
+    "SessionMode": {
+      "description": "The session-kind discriminator on the unified list + the cross-kind status snapshot.\n\n``interactive`` is a tmux-backed Claude session; ``headless`` is a driven, queue-less\nengine session (slice 075). Required (never defaulted) on the wire \u2014 its natural default\n``interactive`` is a non-Go-zero string, so a defaulted projection would trip the codegen\nnon-Go-zero-default guard; both projections set it explicitly.",
+      "enum": [
+        "interactive",
+        "headless"
+      ],
+      "title": "SessionMode",
+      "type": "string"
+    },
     "SessionOpResult": {
       "additionalProperties": false,
       "description": "The result of ``start`` / ``clear`` \u2014 the affected session's identity (D4).",
@@ -312,7 +440,7 @@
     },
     "SessionView": {
       "additionalProperties": false,
-      "description": "The live wire view shared by the surface-\u2462 list + the localhost list (D3).",
+      "description": "The live wire view shared by the surface-\u2462 list + the localhost list (D3).\n\nThe list is unified across both session kinds (slice 075): every entry carries a\n**required** ``mode`` discriminator (``SessionMode``) that both the tmux projection and\nthe headless projection set explicitly.",
       "properties": {
         "cwd": {
           "title": "Cwd",
@@ -322,6 +450,9 @@
           "format": "date-time",
           "title": "Lastactivityat",
           "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionMode"
         },
         "name": {
           "title": "Name",
@@ -338,6 +469,7 @@
       "required": [
         "name",
         "state",
+        "mode",
         "cwd",
         "lastActivityAt"
       ],
@@ -403,6 +535,59 @@
       ],
       "title": "SetupStepStatus",
       "type": "string"
+    },
+    "StatusSnapshot": {
+      "additionalProperties": false,
+      "description": "The one flat cross-kind status snapshot (slice 075) \u2014 worker output.\n\nReturned by ``POST /sessions/headless`` (create, with the assigned name and the initial\n``starting`` \u2192 ``idle`` status, ``sessionId`` empty until the first turn) and by the\nunified ``GET /sessions/{name}`` (both kinds). One **flat** model, not a union: unions do\nnot project to Go (the codegen ``collapse_nullables`` raises on ``anyOf`` arity). ``name``,\n``mode``, ``cwd``, ``last_activity_at`` are present for both kinds (parity with\n``SessionView`` so the status render has real fields); ``attached`` is interactive-only (a\ntmux client is attached) and ``status`` / ``turn`` / ``session_id`` / ``agent`` / ``model``\nare headless-only. Every kind-specific field is optional and defaults to ``None`` (a\nGo-zero nil pointer \u2014 never a non-Go-zero default, per the codegen guard).",
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "attached": {
+          "title": "Attached",
+          "type": "boolean"
+        },
+        "cwd": {
+          "title": "Cwd",
+          "type": "string"
+        },
+        "lastActivityAt": {
+          "format": "date-time",
+          "title": "Lastactivityat",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionMode"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "sessionId": {
+          "title": "Sessionid",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/HeadlessStatus"
+        },
+        "turn": {
+          "title": "Turn",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "mode",
+        "cwd",
+        "lastActivityAt"
+      ],
+      "title": "StatusSnapshot",
+      "type": "object"
     },
     "StepStatus": {
       "enum": [

@@ -56,6 +56,72 @@ type GithubLevel string
 const GithubLevelNone GithubLevel = "none"
 const GithubLevelRw GithubLevel = "rw"
 
+// The create-headless request body (slice 075) — worker input, all fields
+// optional.
+//
+// “cwd“ is a “/work“-relative or absolute launch path the worker resolves
+// through its
+// single rule (D091); “resume“ is a prior “sessionId“ to resume; “agent“ /
+// “model“ /
+// “reasoning_effort“ select the driven agent's parameters (“reasoning_effort“
+// → the
+// “claude“ reasoning-effort flag). Absent fields fall back to the env's
+// configured defaults.
+type HeadlessCreateRequest struct {
+	// Agent corresponds to the JSON schema field "agent".
+	Agent *string `json:"agent,omitempty"`
+
+	// Cwd corresponds to the JSON schema field "cwd".
+	Cwd *string `json:"cwd,omitempty"`
+
+	// Model corresponds to the JSON schema field "model".
+	Model *string `json:"model,omitempty"`
+
+	// ReasoningEffort corresponds to the JSON schema field "reasoningEffort".
+	ReasoningEffort *string `json:"reasoningEffort,omitempty"`
+
+	// Resume corresponds to the JSON schema field "resume".
+	Resume *string `json:"resume,omitempty"`
+}
+
+// The send-a-turn request body (slice 075) — worker input.
+//
+// “message“ is the prompt text, delivered to the engine as one stream-json user
+// envelope.
+// The send flips the session “busy“ synchronously and returns “202“ with no
+// body; a send
+// while already “busy“ is a “409 session-busy“ (never enqueued).
+type HeadlessSendRequest struct {
+	// Message corresponds to the JSON schema field "message".
+	Message string `json:"message"`
+}
+
+type HeadlessStatus string
+
+const HeadlessStatusBusy HeadlessStatus = "busy"
+const HeadlessStatusEnded HeadlessStatus = "ended"
+const HeadlessStatusError HeadlessStatus = "error"
+const HeadlessStatusIdle HeadlessStatus = "idle"
+const HeadlessStatusInterrupting HeadlessStatus = "interrupting"
+const HeadlessStatusStarting HeadlessStatus = "starting"
+
+// One condensed-log SSE event (slice 075) — the “data:“ payload for “event:
+// log“.
+//
+// Emitted **unconditionally** on the response stream. “line“ is one condensed
+// log line;
+// “offset“ is the on-disk condensed-log file **byte offset after that line** — a
+// reconnecting client passes its last-seen “offset“ to resume exactly. A flat
+// contract
+// model (not a union member); the SSE “event:“ field names the type.
+type LogEvent struct {
+	// Line corresponds to the JSON schema field "line".
+	Line string `json:"line"`
+
+	// Offset corresponds to the JSON schema field "offset".
+	Offset int `json:"offset"`
+}
+
 type NotificationKind string
 
 const NotificationKindClear NotificationKind = "clear"
@@ -89,6 +155,7 @@ const ProblemTypeNameConflict ProblemType = "name-conflict"
 const ProblemTypeNamespaceNotWhitelisted ProblemType = "namespace-not-whitelisted"
 const ProblemTypeNotFound ProblemType = "not-found"
 const ProblemTypeRestartRequired ProblemType = "restart-required"
+const ProblemTypeSessionBusy ProblemType = "session-busy"
 const ProblemTypeUnauthenticated ProblemType = "unauthenticated"
 const ProblemTypeValidationError ProblemType = "validation-error"
 const ProblemTypeWorkerUnreachable ProblemType = "worker-unreachable"
@@ -114,6 +181,29 @@ type ReadyzReport struct {
 
 	// Steps corresponds to the JSON schema field "steps".
 	Steps []ReadyStep `json:"steps,omitempty"`
+}
+
+// The terminal turn-result SSE event (slice 075) — the “data:“ payload for
+// “event: result“.
+//
+// Ends an unbounded response stream. “turn“ is the monotonic turn number
+// (output-side
+// freshness); “result“ is the final result text, “is_error“ / “interrupted“
+// the
+// terminal-condition flags. All three are optional and default to “None“ (a
+// Go-zero nil).
+type ResultEvent struct {
+	// Interrupted corresponds to the JSON schema field "interrupted".
+	Interrupted *bool `json:"interrupted,omitempty"`
+
+	// IsError corresponds to the JSON schema field "isError".
+	IsError *bool `json:"isError,omitempty"`
+
+	// Result corresponds to the JSON schema field "result".
+	Result *string `json:"result,omitempty"`
+
+	// Turn corresponds to the JSON schema field "turn".
+	Turn int `json:"turn"`
 }
 
 // The whole “runtime-state.json“ file shape (D-C).
@@ -157,6 +247,24 @@ type SessionListResponse struct {
 	Sessions []SessionView `json:"sessions,omitempty"`
 }
 
+// The condensed-log head/tail read (slice 075) — worker output for “GET
+// .../log“.
+//
+// “lines“ is an ordered list of condensed log-line strings — **condensed lines
+// only, no
+// raw-JSON option**. The head/tail read for the MCP “get_log“ tool; no
+// “totalLines“
+// cursor (reconnect uses the “LogEvent.offset“ instead).
+type SessionLogResponse struct {
+	// Lines corresponds to the JSON schema field "lines".
+	Lines []string `json:"lines,omitempty"`
+}
+
+type SessionMode string
+
+const SessionModeHeadless SessionMode = "headless"
+const SessionModeInteractive SessionMode = "interactive"
+
 // The result of “start“ / “clear“ — the affected session's identity (D4).
 type SessionOpResult struct {
 	// Name corresponds to the JSON schema field "name".
@@ -196,12 +304,20 @@ const SessionStateRunning SessionState = "running"
 const SessionStateStopped SessionState = "stopped"
 
 // The live wire view shared by the surface-③ list + the localhost list (D3).
+//
+// The list is unified across both session kinds (slice 075): every entry carries a
+// **required** “mode“ discriminator (“SessionMode“) that both the tmux
+// projection and
+// the headless projection set explicitly.
 type SessionView struct {
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd string `json:"cwd"`
 
 	// LastActivityAt corresponds to the JSON schema field "lastActivityAt".
 	LastActivityAt time.Time `json:"lastActivityAt"`
+
+	// Mode corresponds to the JSON schema field "mode".
+	Mode SessionMode `json:"mode"`
 
 	// Name corresponds to the JSON schema field "name".
 	Name string `json:"name"`
@@ -242,6 +358,56 @@ const SetupStepStatusFailed SetupStepStatus = "failed"
 const SetupStepStatusRunning SetupStepStatus = "running"
 const SetupStepStatusSkipped SetupStepStatus = "skipped"
 const SetupStepStatusSucceeded SetupStepStatus = "succeeded"
+
+// The one flat cross-kind status snapshot (slice 075) — worker output.
+//
+// Returned by “POST /sessions/headless“ (create, with the assigned name and the
+// initial
+// “starting“ → “idle“ status, “sessionId“ empty until the first turn) and by
+// the
+// unified “GET /sessions/{name}“ (both kinds). One **flat** model, not a union:
+// unions do
+// not project to Go (the codegen “collapse_nullables“ raises on “anyOf“
+// arity). “name“,
+// “mode“, “cwd“, “last_activity_at“ are present for both kinds (parity with
+// “SessionView“ so the status render has real fields); “attached“ is
+// interactive-only (a
+// tmux client is attached) and “status“ / “turn“ / “session_id“ / “agent“
+// / “model“
+// are headless-only. Every kind-specific field is optional and defaults to
+// “None“ (a
+// Go-zero nil pointer — never a non-Go-zero default, per the codegen guard).
+type StatusSnapshot struct {
+	// Agent corresponds to the JSON schema field "agent".
+	Agent *string `json:"agent,omitempty"`
+
+	// Attached corresponds to the JSON schema field "attached".
+	Attached *bool `json:"attached,omitempty"`
+
+	// Cwd corresponds to the JSON schema field "cwd".
+	Cwd string `json:"cwd"`
+
+	// LastActivityAt corresponds to the JSON schema field "lastActivityAt".
+	LastActivityAt time.Time `json:"lastActivityAt"`
+
+	// Mode corresponds to the JSON schema field "mode".
+	Mode SessionMode `json:"mode"`
+
+	// Model corresponds to the JSON schema field "model".
+	Model *string `json:"model,omitempty"`
+
+	// Name corresponds to the JSON schema field "name".
+	Name string `json:"name"`
+
+	// SessionId corresponds to the JSON schema field "sessionId".
+	SessionId *string `json:"sessionId,omitempty"`
+
+	// Status corresponds to the JSON schema field "status".
+	Status *HeadlessStatus `json:"status,omitempty"`
+
+	// Turn corresponds to the JSON schema field "turn".
+	Turn *int `json:"turn,omitempty"`
+}
 
 type StepStatus string
 

@@ -36,15 +36,22 @@ from kubecoder_contracts import (
     AgentNotificationForward,
     ClaudeCodeStatus,
     GithubLevel,
+    HeadlessCreateRequest,
+    HeadlessSendRequest,
+    HeadlessStatus,
+    LogEvent,
     NotificationKind,
     Problem,
     ProblemType,
     ReadyStep,
     ReadyzReport,
+    ResultEvent,
     RuntimeState,
     SessionCwdsResponse,
     SessionEntry,
     SessionListResponse,
+    SessionLogResponse,
+    SessionMode,
     SessionOpResult,
     SessionRegistryStatus,
     SessionStartRequest,
@@ -53,6 +60,7 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStep,
     SetupStepStatus,
+    StatusSnapshot,
     StepStatus,
     TunnelState,
     TunnelStatus,
@@ -83,6 +91,12 @@ ROOT_MODELS: tuple[type[BaseModel], ...] = (
     SessionOpResult,
     SessionStartRequest,
     SessionCwdsResponse,
+    StatusSnapshot,
+    HeadlessCreateRequest,
+    HeadlessSendRequest,
+    LogEvent,
+    ResultEvent,
+    SessionLogResponse,
     AgentNotificationForward,
 )
 
@@ -218,10 +232,12 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
         ],
     ),
     # `summary` MUST be a non-empty string: the Go field is `*string,omitempty`, so a nil
-    # (None) would be dropped on the remarshal and break byte-equality (the drift gate).
+    # (None) would be dropped on the remarshal and break byte-equality (the drift gate). The
+    # required `mode` discriminator (slice 075) is set on every SessionView projection.
     "SessionView": SessionView(
         name="claude",
         state=SessionState.running,
+        mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=_DT,  # type: ignore[arg-type]
         summary="resume hint text",
@@ -231,6 +247,7 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
             SessionView(
                 name="claude",
                 state=SessionState.running,
+                mode=SessionMode.interactive,
                 cwd="proj",
                 last_activity_at=_DT,  # type: ignore[arg-type]
                 summary="resume hint text",
@@ -249,6 +266,48 @@ FIXTURE_MODELS: dict[str, BaseModel] = {
     # A non-empty list of non-empty plain-ASCII /work-relative dir names (no `<`/`>`/`&`): an
     # empty list would be a zero leaf the guard rejects and break the Go byte-equal remarshal.
     "SessionCwdsResponse": SessionCwdsResponse(cwds=["DesignAssistant", "DesignAssistant/docs"]),
+    # EVERY field non-zero (slice 075): the required name/mode/cwd/lastActivityAt plus each
+    # kind-specific optional set to a non-empty, non-`<`/`>`/`&` value so no `*T,omitempty` field
+    # drops on the Go remarshal. `mode`/`status` carry non-trivial enum slugs; the absent-optional
+    # (nil) shape lives in the minimal fixture + the pytest tests, never here.
+    "StatusSnapshot": StatusSnapshot(
+        name="claude",
+        mode=SessionMode.headless,
+        cwd="/work/DesignAssistant",
+        last_activity_at=_DT,  # type: ignore[arg-type]
+        attached=True,
+        status=HeadlessStatus.busy,
+        turn=3,
+        session_id="sess-abc123",
+        agent="claude",
+        model="sonnet",
+    ),
+    # All-optional input body (slice 075): every field non-zero so no `*string,omitempty` drops
+    # on the Go remarshal; the empty-body ({}) case lives in the minimal fixture + pytest tests.
+    "HeadlessCreateRequest": HeadlessCreateRequest(
+        cwd="DesignAssistant/docs",
+        resume="sess-prev99",
+        agent="claude",
+        model="sonnet",
+        reasoning_effort="high",
+    ),
+    # The single required `message` (slice 075): plain ASCII, no `<`/`>`/`&`.
+    "HeadlessSendRequest": HeadlessSendRequest(message="run the test suite"),
+    # Both required fields non-zero (slice 075): a plain-ASCII condensed line + a non-zero offset.
+    "LogEvent": LogEvent(line="assistant produced output", offset=1024),
+    # EVERY field non-zero (slice 075): the required `turn` plus each optional (result/isError/
+    # interrupted) set — a non-empty result string and true flags — so no `*T,omitempty` drops.
+    "ResultEvent": ResultEvent(
+        turn=3,
+        result="all tests passed",
+        is_error=True,
+        interrupted=True,
+    ),
+    # A non-empty list of non-empty plain-ASCII condensed lines (no `<`/`>`/`&`): an empty list
+    # is a zero leaf the guard rejects; the empty-body ({}) case lives in the minimal fixture.
+    "SessionLogResponse": SessionLogResponse(
+        lines=["assistant produced output", "tool bash exited zero"],
+    ),
     # BOTH optional fields (`message`, `sessionName`) MUST be non-zero: each maps to a Go
     # `*string,omitempty`, so a nil (None) would be dropped on the remarshal and break
     # byte-equality (the drift gate). The strings are ALSO plain ASCII with no `<`/`>`/`&`:
@@ -312,6 +371,7 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     "SessionView": SessionView(
         name="claude",
         state=SessionState.running,
+        mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=_DT,  # type: ignore[arg-type]
     ),
@@ -323,6 +383,24 @@ MINIMAL_FIXTURE_MODELS: dict[str, BaseModel] = {
     ),
     "SessionStartRequest": SessionStartRequest(),
     "SessionCwdsResponse": SessionCwdsResponse(),
+    # Required-only (slice 075): name/mode/cwd/lastActivityAt; every kind-specific optional is
+    # absent (nil) so it is OMITTED, matching the Go pointer/omitempty drop.
+    "StatusSnapshot": StatusSnapshot(
+        name="claude",
+        mode=SessionMode.interactive,
+        cwd="/work/DesignAssistant",
+        last_activity_at=_DT,  # type: ignore[arg-type]
+    ),
+    # All-optional input body → minimal is the empty object {} (slice 075).
+    "HeadlessCreateRequest": HeadlessCreateRequest(),
+    # The single required `message` (slice 075).
+    "HeadlessSendRequest": HeadlessSendRequest(message="run the test suite"),
+    # Both fields required (slice 075) → the minimal build equals the required-only build.
+    "LogEvent": LogEvent(line="assistant produced output", offset=1024),
+    # Required-only (slice 075): `turn`; result/isError/interrupted absent (nil) → omitted.
+    "ResultEvent": ResultEvent(turn=3),
+    # `lines` defaults to [] → the minimal build omits it, yielding the empty object {} (slice 075).
+    "SessionLogResponse": SessionLogResponse(),
     # The payload-less status-changed poke: env_id + kind only (message/session_name absent).
     "AgentNotificationForward": AgentNotificationForward(
         env_id="ns-proj-abc123",

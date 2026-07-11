@@ -29,6 +29,10 @@ from kubecoder_contracts import (
     ExtraRepo,
     GithubCapability,
     GithubLevel,
+    HeadlessCreateRequest,
+    HeadlessSendRequest,
+    HeadlessStatus,
+    LogEvent,
     Manifest,
     ManifestPort,
     ManifestTool,
@@ -46,11 +50,14 @@ from kubecoder_contracts import (
     RepoSyncOutcome,
     RepoSyncResult,
     RestartDeltaField,
+    ResultEvent,
     RuntimeState,
     ServiceSelector,
     SessionCwdsResponse,
     SessionEntry,
     SessionListResponse,
+    SessionLogResponse,
+    SessionMode,
     SessionOpResult,
     SessionRegistryStatus,
     SessionStartRequest,
@@ -59,6 +66,7 @@ from kubecoder_contracts import (
     SetupStatus,
     SetupStep,
     SetupStepStatus,
+    StatusSnapshot,
     Storage,
     SyncMode,
     SyncRequest,
@@ -1393,6 +1401,7 @@ def _sample_session_view() -> SessionView:
     return SessionView(
         name="claude",
         state=SessionState.running,
+        mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
     )
@@ -1404,7 +1413,22 @@ def test_session_view_round_trips_camel_case() -> None:
     wire = view.model_dump(by_alias=True)
     assert "lastActivityAt" in wire
     assert wire["state"] == "running"
+    assert wire["mode"] == "interactive"  # slice 075: the required kind discriminator
     assert SessionView.model_validate(wire) == view
+
+
+def test_session_view_mode_is_required() -> None:
+    # TS-02-05 (slice 075): `mode` is required — a payload without it is rejected (this is why
+    # the discriminator dodges the CN-05 non-Go-zero-default guard: it has no default at all).
+    payload = {
+        "name": "claude",
+        "state": "running",
+        "cwd": "proj",
+        "lastActivityAt": "2026-06-19T12:34:56Z",
+    }
+    with pytest.raises(ValidationError):
+        SessionView.model_validate(payload)
+    assert SessionView.model_validate({**payload, "mode": "headless"}).mode is SessionMode.headless
 
 
 def test_session_view_state_rejects_was_running() -> None:
@@ -1412,6 +1436,7 @@ def test_session_view_state_rejects_was_running() -> None:
     payload = {
         "name": "claude",
         "state": "was-running",  # registry-only value, never a live state (D2)
+        "mode": "interactive",
         "cwd": "proj",
         "lastActivityAt": "2026-06-19T12:34:56Z",
     }
@@ -1431,6 +1456,7 @@ def test_session_view_summary_round_trips_when_present() -> None:
     view = SessionView(
         name="claude",
         state=SessionState.running,
+        mode=SessionMode.interactive,
         cwd="proj",
         last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
         summary="resume hint text",
@@ -1501,6 +1527,158 @@ def test_session_start_request_rejects_suppress_emit() -> None:
     # NOT on this contract.
     with pytest.raises(ValidationError):
         SessionStartRequest.model_validate({"suppressEmit": True})
+
+
+# --- slice 075: headless session-drive wire shapes ---------------------------------------
+
+
+def test_session_mode_enum_wire_values() -> None:
+    # slice 075: the kind discriminator serializes to its exact two wire slugs.
+    assert [m.value for m in SessionMode] == ["interactive", "headless"]
+
+
+def test_headless_status_enum_wire_values() -> None:
+    # slice 075: the queue-less status machine's six slugs, verbatim and in order.
+    assert [s.value for s in HeadlessStatus] == [
+        "starting",
+        "idle",
+        "busy",
+        "interrupting",
+        "ended",
+        "error",
+    ]
+
+
+def test_problem_type_session_busy_wire_value() -> None:
+    # slice 075: the distinct 409 problem type the worker's send endpoint returns on "busy".
+    assert ProblemType.session_busy.value == "session-busy"
+
+
+def test_status_snapshot_headless_round_trips_camel_case() -> None:
+    # slice 075: a fully-populated (headless) snapshot round-trips; the snake_case fields map
+    # to their camelCase wire keys (sessionId / lastActivityAt) and the enums to their slugs.
+    snap = StatusSnapshot(
+        name="claude",
+        mode=SessionMode.headless,
+        cwd="/work/DesignAssistant",
+        last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+        status=HeadlessStatus.busy,
+        turn=3,
+        session_id="sess-abc123",
+        agent="claude",
+        model="sonnet",
+    )
+    wire = snap.model_dump(by_alias=True)
+    assert wire["mode"] == "headless"
+    assert wire["status"] == "busy"
+    assert wire["turn"] == 3
+    assert wire["sessionId"] == "sess-abc123"
+    assert "lastActivityAt" in wire  # snake_case last_activity_at → camelCase wire key
+    assert StatusSnapshot.model_validate(wire) == snap
+
+
+def test_status_snapshot_interactive_kind_specific_fields_absent() -> None:
+    # slice 075: an interactive snapshot carries `attached` and leaves the headless-only fields
+    # (status / turn / sessionId / agent / model) None — the kind-specific optionals default off.
+    snap = StatusSnapshot(
+        name="claude",
+        mode=SessionMode.interactive,
+        cwd="/work/DesignAssistant",
+        last_activity_at=datetime(2026, 6, 19, 12, 34, 56, tzinfo=UTC),
+        attached=True,
+    )
+    wire = snap.model_dump(by_alias=True)
+    assert wire["attached"] is True
+    assert wire["status"] is None
+    assert wire["turn"] is None
+    assert wire["sessionId"] is None
+    assert StatusSnapshot.model_validate(wire) == snap
+
+
+def test_status_snapshot_requires_shared_fields() -> None:
+    # slice 075: name / mode / cwd / lastActivityAt are required on both kinds.
+    with pytest.raises(ValidationError):
+        StatusSnapshot.model_validate({"name": "claude", "mode": "headless"})
+
+
+def test_headless_create_request_round_trips_and_renames_reasoning_effort() -> None:
+    # slice 075: every optional populated round-trips; `reasoning_effort` aliases to
+    # `reasoningEffort` on the wire (the round-1 `effort` → `reasoningEffort` rename).
+    req = HeadlessCreateRequest(
+        cwd="DesignAssistant/docs",
+        resume="sess-prev99",
+        agent="claude",
+        model="sonnet",
+        reasoning_effort="high",
+    )
+    wire = req.model_dump(by_alias=True)
+    assert wire["reasoningEffort"] == "high"
+    assert wire["resume"] == "sess-prev99"
+    assert HeadlessCreateRequest.model_validate(wire) == req
+
+
+def test_headless_create_request_all_fields_optional() -> None:
+    # slice 075: an empty body is valid (all fields fall back to the env defaults).
+    req = HeadlessCreateRequest.model_validate({})
+    assert req.cwd is None
+    assert req.reasoning_effort is None
+
+
+def test_headless_create_request_rejects_unknown_key() -> None:
+    # slice 075: extra="forbid" closes the create body (e.g. the round-1 `effort` key is gone).
+    with pytest.raises(ValidationError):
+        HeadlessCreateRequest.model_validate({"effort": "high"})
+
+
+def test_headless_send_request_round_trips() -> None:
+    # slice 075: the send body carries the required prompt text.
+    req = HeadlessSendRequest(message="run the test suite")
+    wire = req.model_dump(by_alias=True)
+    assert wire["message"] == "run the test suite"
+    assert HeadlessSendRequest.model_validate(wire) == req
+
+
+def test_headless_send_request_message_is_required() -> None:
+    # slice 075: `message` is required — an empty body is rejected.
+    with pytest.raises(ValidationError):
+        HeadlessSendRequest.model_validate({})
+
+
+def test_log_event_round_trips() -> None:
+    # slice 075: the condensed line + its on-disk byte offset (the reconnect cursor) round-trip.
+    event = LogEvent(line="assistant produced output", offset=1024)
+    wire = event.model_dump(by_alias=True)
+    assert wire == {"line": "assistant produced output", "offset": 1024}
+    assert LogEvent.model_validate(wire) == event
+
+
+def test_result_event_round_trips_camel_case() -> None:
+    # slice 075: the terminal event's monotonic turn + optional flags; `is_error` aliases to
+    # `isError` on the wire.
+    event = ResultEvent(turn=3, result="all tests passed", is_error=True, interrupted=False)
+    wire = event.model_dump(by_alias=True)
+    assert wire["turn"] == 3
+    assert wire["isError"] is True
+    assert wire["interrupted"] is False
+    assert ResultEvent.model_validate(wire) == event
+
+
+def test_result_event_minimal_is_turn_only() -> None:
+    # slice 075: only `turn` is required; the optional result/flags default to None.
+    event = ResultEvent(turn=7)
+    assert event.result is None
+    assert event.is_error is None
+    assert event.interrupted is None
+    assert ResultEvent.model_validate({"turn": 7}) == event
+
+
+def test_session_log_response_round_trips_and_empty_is_valid() -> None:
+    # slice 075: condensed lines only (no raw-JSON field); an empty read is valid.
+    resp = SessionLogResponse(lines=["assistant produced output", "tool bash exited zero"])
+    wire = resp.model_dump(by_alias=True)
+    assert wire == {"lines": ["assistant produced output", "tool bash exited zero"]}
+    assert SessionLogResponse.model_validate(wire) == resp
+    assert SessionLogResponse.model_validate({"lines": []}).lines == []
 
 
 # --- TS-01: agent.notification event + AgentNotificationData -----------------------------

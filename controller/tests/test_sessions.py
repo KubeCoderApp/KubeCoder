@@ -11,6 +11,7 @@ import pytest
 from kubecoder_contracts import (
     SessionCwdsResponse,
     SessionListResponse,
+    SessionMode,
     SessionOpResult,
     SessionState,
     SessionView,
@@ -54,6 +55,7 @@ class FakeWorker:
                 SessionView(
                     name="claude",
                     state=SessionState.running,
+                    mode=SessionMode.interactive,
                     cwd="DA",
                     last_activity_at=datetime(2026, 6, 16, 18, 40, 11),
                 )

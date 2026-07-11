@@ -77,12 +77,14 @@ def test_list_sessions_targets_pod_ip_with_bearer() -> None:
                     {
                         "name": "claude",
                         "state": "running",
+                        "mode": "interactive",
                         "cwd": "DesignAssistant",
                         "lastActivityAt": "2026-06-16T18:40:11Z",
                     },
                     {
                         "name": "claude-2",
                         "state": "stopped",
+                        "mode": "interactive",
                         "cwd": "DesignAssistant",
                         "lastActivityAt": "2026-06-16T18:10:02Z",
                     },

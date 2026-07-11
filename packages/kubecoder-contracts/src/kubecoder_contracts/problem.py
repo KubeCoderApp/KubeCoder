@@ -26,6 +26,7 @@ class ProblemType(StrEnum):
     worker_unreachable = "worker-unreachable"
     github_unreachable = "github-unreachable"
     capability_unavailable = "capability-unavailable"
+    session_busy = "session-busy"
     internal = "internal"
 
 

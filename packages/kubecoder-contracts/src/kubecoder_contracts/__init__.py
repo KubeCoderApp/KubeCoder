@@ -69,15 +69,23 @@ from .notifications import AgentNotificationForward, NotificationKind
 from .problem import Problem, ProblemType
 from .project import Autopatch, ProjectComponent, ProjectManifest
 from .session import (
+    HeadlessCreateRequest,
+    HeadlessSendRequest,
+    HeadlessStatus,
+    LogEvent,
+    ResultEvent,
     RuntimeState,
     SessionCwdsResponse,
     SessionEntry,
     SessionListResponse,
+    SessionLogResponse,
+    SessionMode,
     SessionOpResult,
     SessionRegistryStatus,
     SessionStartRequest,
     SessionState,
     SessionView,
+    StatusSnapshot,
 )
 from .setup_status import SetupStatus, SetupStep, SetupStepStatus
 from .sync import (
@@ -170,15 +178,23 @@ __all__ = [
     "ProjectComponent",
     "ProjectManifest",
     # session
+    "HeadlessCreateRequest",
+    "HeadlessSendRequest",
+    "HeadlessStatus",
+    "LogEvent",
+    "ResultEvent",
     "RuntimeState",
     "SessionCwdsResponse",
     "SessionEntry",
     "SessionListResponse",
+    "SessionLogResponse",
+    "SessionMode",
     "SessionOpResult",
     "SessionRegistryStatus",
     "SessionStartRequest",
     "SessionState",
     "SessionView",
+    "StatusSnapshot",
     # setup_status
     "SetupStatus",
     "SetupStep",

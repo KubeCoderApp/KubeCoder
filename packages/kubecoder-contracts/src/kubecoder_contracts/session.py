@@ -13,6 +13,21 @@ localhost-only ``/resume``-style hint the controller never sees (D3). The ops ar
 path-parameterized and response-only, but the **create** op now carries an optional
 ``cwd`` request input (``SessionStartRequest``) — the launch-cwd-picker widening of the
 original response-only stance (D104 amends D4); the other ops stay path-parameterized.
+
+Slice 075 adds a second **session kind** alongside the interactive tmux sessions: a
+**headless** drive surface (create / send / response-stream / log / status / end). The
+unified list and the cross-kind status snapshot now carry a **required** ``mode``
+discriminator (``SessionMode`` — ``interactive | headless``); the queue-less headless
+engine reports a ``HeadlessStatus`` status machine
+(``starting | idle | busy | interrupting | ended | error``). The SSE response stream frames
+two **flat** event payloads (not a discriminated union — the type is named by the SSE
+``event:`` field, mirroring the ``AgentNotificationForward`` flat-projectable precedent):
+``LogEvent`` per condensed line (with the on-disk byte ``offset`` reconnect cursor), then a
+terminal ``ResultEvent`` carrying the monotonic ``turn``. ``StatusSnapshot`` is the one flat
+cross-kind status shape returned by create-headless and the unified get-status;
+``SessionLogResponse`` is the condensed-lines-only head/tail read. The two input bodies
+(``HeadlessCreateRequest`` / ``HeadlessSendRequest``) are parsed, never emitted. See
+KubeCoderSpecs/api/worker-api.md + controller-api.md (surfaces ③ and ①).
 """
 
 from __future__ import annotations
@@ -39,6 +54,36 @@ class SessionState(StrEnum):
     stopped = "stopped"
 
 
+class SessionMode(StrEnum):
+    """The session-kind discriminator on the unified list + the cross-kind status snapshot.
+
+    ``interactive`` is a tmux-backed Claude session; ``headless`` is a driven, queue-less
+    engine session (slice 075). Required (never defaulted) on the wire — its natural default
+    ``interactive`` is a non-Go-zero string, so a defaulted projection would trip the codegen
+    non-Go-zero-default guard; both projections set it explicitly.
+    """
+
+    interactive = "interactive"
+    headless = "headless"
+
+
+class HeadlessStatus(StrEnum):
+    """The queue-less headless engine's status machine (slice 075).
+
+    ``starting`` → ``idle`` once the engine is ready; a ``send`` flips ``idle`` → ``busy``
+    synchronously (a second send while ``busy`` is a 409 ``session-busy``, never enqueued);
+    ``interrupting`` is the transient teardown of an in-flight turn back to ``idle``;
+    ``ended`` is a cleanly finished engine and ``error`` a failed one.
+    """
+
+    starting = "starting"
+    idle = "idle"
+    busy = "busy"
+    interrupting = "interrupting"
+    ended = "ended"
+    error = "error"
+
+
 class SessionEntry(CamelModel):
     """One persisted registry row (the worker owns the file path + IO)."""
 
@@ -56,10 +101,16 @@ class RuntimeState(CamelModel):
 
 
 class SessionView(CamelModel):
-    """The live wire view shared by the surface-③ list + the localhost list (D3)."""
+    """The live wire view shared by the surface-③ list + the localhost list (D3).
+
+    The list is unified across both session kinds (slice 075): every entry carries a
+    **required** ``mode`` discriminator (``SessionMode``) that both the tmux projection and
+    the headless projection set explicitly.
+    """
 
     name: str
     state: SessionState
+    mode: SessionMode  # required kind discriminator (slice 075); both projections set it
     cwd: str
     last_activity_at: datetime
     summary: str | None = None  # localhost-only /resume-style hint; absent by default
@@ -100,3 +151,95 @@ class SessionCwdsResponse(CamelModel):
     """
 
     cwds: list[str] = Field(default_factory=list)
+
+
+class StatusSnapshot(CamelModel):
+    """The one flat cross-kind status snapshot (slice 075) — worker output.
+
+    Returned by ``POST /sessions/headless`` (create, with the assigned name and the initial
+    ``starting`` → ``idle`` status, ``sessionId`` empty until the first turn) and by the
+    unified ``GET /sessions/{name}`` (both kinds). One **flat** model, not a union: unions do
+    not project to Go (the codegen ``collapse_nullables`` raises on ``anyOf`` arity). ``name``,
+    ``mode``, ``cwd``, ``last_activity_at`` are present for both kinds (parity with
+    ``SessionView`` so the status render has real fields); ``attached`` is interactive-only (a
+    tmux client is attached) and ``status`` / ``turn`` / ``session_id`` / ``agent`` / ``model``
+    are headless-only. Every kind-specific field is optional and defaults to ``None`` (a
+    Go-zero nil pointer — never a non-Go-zero default, per the codegen guard).
+    """
+
+    name: str
+    mode: SessionMode
+    cwd: str
+    last_activity_at: datetime
+    attached: bool | None = None  # interactive-only: a tmux client is attached
+    status: HeadlessStatus | None = None  # headless-only: the engine status machine
+    turn: int | None = None  # headless-only: the monotonic turn number
+    session_id: str | None = None  # headless-only: empty until the first turn
+    agent: str | None = None  # headless-only: the launched agent
+    model: str | None = None  # headless-only: the launched model
+
+
+class HeadlessCreateRequest(CamelModel):
+    """The create-headless request body (slice 075) — worker input, all fields optional.
+
+    ``cwd`` is a ``/work``-relative or absolute launch path the worker resolves through its
+    single rule (D091); ``resume`` is a prior ``sessionId`` to resume; ``agent`` / ``model`` /
+    ``reasoning_effort`` select the driven agent's parameters (``reasoning_effort`` → the
+    ``claude`` reasoning-effort flag). Absent fields fall back to the env's configured defaults.
+    """
+
+    cwd: str | None = None
+    resume: str | None = None  # a prior sessionId to resume
+    agent: str | None = None
+    model: str | None = None
+    reasoning_effort: str | None = None  # → reasoningEffort; the claude reasoning-effort flag
+
+
+class HeadlessSendRequest(CamelModel):
+    """The send-a-turn request body (slice 075) — worker input.
+
+    ``message`` is the prompt text, delivered to the engine as one stream-json user envelope.
+    The send flips the session ``busy`` synchronously and returns ``202`` with no body; a send
+    while already ``busy`` is a ``409 session-busy`` (never enqueued).
+    """
+
+    message: str
+
+
+class LogEvent(CamelModel):
+    """One condensed-log SSE event (slice 075) — the ``data:`` payload for ``event: log``.
+
+    Emitted **unconditionally** on the response stream. ``line`` is one condensed log line;
+    ``offset`` is the on-disk condensed-log file **byte offset after that line** — a
+    reconnecting client passes its last-seen ``offset`` to resume exactly. A flat contract
+    model (not a union member); the SSE ``event:`` field names the type.
+    """
+
+    line: str
+    offset: int  # the on-disk condensed-log byte offset AFTER this line (the reconnect cursor)
+
+
+class ResultEvent(CamelModel):
+    """The terminal turn-result SSE event (slice 075) — the ``data:`` payload for
+    ``event: result``.
+
+    Ends an unbounded response stream. ``turn`` is the monotonic turn number (output-side
+    freshness); ``result`` is the final result text, ``is_error`` / ``interrupted`` the
+    terminal-condition flags. All three are optional and default to ``None`` (a Go-zero nil).
+    """
+
+    turn: int  # monotonic; output-side freshness
+    result: str | None = None
+    is_error: bool | None = None  # → isError
+    interrupted: bool | None = None
+
+
+class SessionLogResponse(CamelModel):
+    """The condensed-log head/tail read (slice 075) — worker output for ``GET .../log``.
+
+    ``lines`` is an ordered list of condensed log-line strings — **condensed lines only, no
+    raw-JSON option**. The head/tail read for the MCP ``get_log`` tool; no ``totalLines``
+    cursor (reconnect uses the ``LogEvent.offset`` instead).
+    """
+
+    lines: list[str] = Field(default_factory=list)

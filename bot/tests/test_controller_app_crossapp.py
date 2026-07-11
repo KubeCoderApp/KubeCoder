@@ -29,6 +29,7 @@ from kubecoder_contracts import (
     RepoItem,
     SessionCwdsResponse,
     SessionListResponse,
+    SessionMode,
     SessionOpResult,
     SessionState,
     SessionView,
@@ -179,6 +180,7 @@ def test_list_sessions_round_trip(tmp_path: Path) -> None:
                 SessionView(
                     name="claude",
                     state=SessionState.running,
+                    mode=SessionMode.interactive,
                     cwd="DesignAssistant",
                     last_activity_at=datetime(2026, 6, 16, 18, 40, tzinfo=UTC),
                 )

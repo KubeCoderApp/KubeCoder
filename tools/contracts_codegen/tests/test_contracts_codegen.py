@@ -31,15 +31,22 @@ EXPECTED_DEFS = {
     "AgentNotificationForward",
     "ClaudeCodeStatus",
     "GithubLevel",
+    "HeadlessCreateRequest",
+    "HeadlessSendRequest",
+    "HeadlessStatus",
+    "LogEvent",
     "NotificationKind",
     "Problem",
     "ProblemType",
     "ReadyStep",
     "ReadyzReport",
+    "ResultEvent",
     "RuntimeState",
     "SessionCwdsResponse",
     "SessionEntry",
     "SessionListResponse",
+    "SessionLogResponse",
+    "SessionMode",
     "SessionOpResult",
     "SessionRegistryStatus",
     "SessionStartRequest",
@@ -48,6 +55,7 @@ EXPECTED_DEFS = {
     "SetupStatus",
     "SetupStep",
     "SetupStepStatus",
+    "StatusSnapshot",
     "StepStatus",
     "TunnelState",
     "TunnelStatus",
@@ -72,6 +80,7 @@ PROBLEM_TYPE_SLUGS = [
     "worker-unreachable",
     "github-unreachable",
     "capability-unavailable",
+    "session-busy",
     "internal",
 ]
 
@@ -89,15 +98,18 @@ def _has_null_anyof(node: Any) -> bool:
     return False
 
 
-def test_schema_has_29_defs_including_problem_type() -> None:
-    # TS-04-01: exactly 29 defs, exact key set incl. ProblemType (unreachable transitively),
+def test_schema_has_37_defs_including_problem_type() -> None:
+    # TS-04-01: exactly 37 defs, exact key set incl. ProblemType (unreachable transitively),
     # the AgentNotificationForward + NotificationKind defs (slice 004), the
     # SetupStatus/SetupStep/SetupStepStatus closure reachable from WorkerStatus.setup (slice 005),
-    # the WorkerClaudeCode def reachable from WorkerEnvConfig.claudeCode (slice 048), and the
-    # SessionCwdsResponse + SessionStartRequest worker-closure shapes (slice 049).
+    # the WorkerClaudeCode def reachable from WorkerEnvConfig.claudeCode (slice 048), the
+    # SessionCwdsResponse + SessionStartRequest worker-closure shapes (slice 049), and the
+    # slice-075 headless drive shapes (StatusSnapshot / HeadlessCreateRequest /
+    # HeadlessSendRequest / LogEvent / ResultEvent / SessionLogResponse + the SessionMode /
+    # HeadlessStatus enums).
     defs = build_schema()["$defs"]
     assert set(defs) == EXPECTED_DEFS
-    assert len(defs) == 29
+    assert len(defs) == 37
 
 
 def test_problem_type_present_with_all_slugs() -> None:
@@ -398,7 +410,7 @@ def _fixture_coverage_gaps(
 
 def test_fixture_coverage_is_a_bijection() -> None:
     # TS-02-01: every object-typed schema def has a full wire fixture AND every fixture maps to
-    # an object def (21<->21), so a worker-subset model can never ship with zero wire-fidelity
+    # an object def (27<->27), so a worker-subset model can never ship with zero wire-fidelity
     # coverage (the CN-03 blind spot the round-trip's both-directions guard never closed).
     object_defs = _object_defs(build_schema()["$defs"])
     defs_without_fixture, fixtures_without_def = _fixture_coverage_gaps(
@@ -407,7 +419,7 @@ def test_fixture_coverage_is_a_bijection() -> None:
     assert defs_without_fixture == set()
     assert fixtures_without_def == set()
     assert object_defs == set(FIXTURE_MODELS)
-    assert len(object_defs) == 21
+    assert len(object_defs) == 27
 
 
 def test_fixture_coverage_gap_flags_def_without_fixture() -> None:
@@ -446,6 +458,8 @@ WORKER_INPUT_LOCAL_EXEMPT: dict[str, str] = {
     "WorkerClaudeCode": "nested in the read-only WorkerEnvConfig ConfigMap",
     "WorkerPreamble": "nested in the read-only WorkerEnvConfig ConfigMap",
     "SessionStartRequest": "a request body the worker PARSES, never emits",
+    "HeadlessCreateRequest": "a create-headless request body the worker PARSES, never emits",
+    "HeadlessSendRequest": "a send-a-turn request body the worker PARSES, never emits",
     "RuntimeState": "local runtime-state.json the worker reads+writes, no cross-lang consumer",
     "SessionEntry": "a row of the local runtime-state.json (nested in RuntimeState)",
 }
@@ -549,9 +563,9 @@ def _assert_no_present_null_or_empty_list(node: Any, ctx: str) -> None:
 
 
 def test_minimal_fixture_models_mirror_full_fixture_models() -> None:
-    # TS-05-01: one minimal instance per full-fixture key (21<->21) — uniform coverage.
+    # TS-05-01: one minimal instance per full-fixture key (27<->27) — uniform coverage.
     assert set(MINIMAL_FIXTURE_MODELS) == set(FIXTURE_MODELS)
-    assert len(MINIMAL_FIXTURE_MODELS) == 21
+    assert len(MINIMAL_FIXTURE_MODELS) == 27
 
 
 def test_minimal_fixtures_written_one_per_model(tmp_path: Path) -> None:
