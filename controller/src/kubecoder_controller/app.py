@@ -32,6 +32,9 @@ from kubecoder_contracts import (
     ListResponse,
     ProblemType,
     ProfileItem,
+    ProjectCommandRequest,
+    ProjectCommandResult,
+    ProjectListResponse,
     RenameEnvironmentRequest,
     RepoCleanupRequest,
     RepoSort,
@@ -418,6 +421,35 @@ def create_app(context: ControllerContext) -> FastAPI:
         # Unified status snapshot (both kinds); `mode` forwarded. Wake-on-idle waitMs is capped
         # worker-side at 10 s, safely under the shared 15 s worker client — so it stays buffered.
         return await context.session_service.status(env_id, name, wait_ms)
+
+    # --- projects (per-env proxy to the worker, slice 076) -----------------------------
+    # Stateless proxy exactly like the tunnel/session proxies: list the env's projects and run
+    # `kc project <verb>` in the env pod. Same env-gating (unknown env → 404, not-running → 409,
+    # no pod-IP/worker-unreachable → 502). A worker 404 (unknown verb/component) → 404, a worker
+    # 500 (malformed manifest) → 500; a command that RUNS but FAILS is a normal 200 (ok=false).
+
+    @app.get(
+        "/environments/{env_id}/projects",
+        response_model=ProjectListResponse,
+        dependencies=operator_only,
+    )
+    async def list_projects(env_id: str) -> ProjectListResponse:
+        return await context.project_service.list(env_id)
+
+    @app.post(
+        "/environments/{env_id}/projects/{verb}",
+        response_model=ProjectCommandResult,
+        dependencies=operator_only,
+    )
+    async def run_project_command(
+        env_id: str, verb: str, body: ProjectCommandRequest | None = None
+    ) -> ProjectCommandResult:
+        # The body is fully optional (a body-less POST must not 422 — absent ⇒ all components);
+        # the chosen `project` selector forwards verbatim. The `{verb}` is proxied one-for-one, so
+        # an unknown verb is the worker's 404 (mapped to a controller 404), not validated here.
+        return await context.project_service.run(
+            env_id, verb, body.project if body else None
+        )
 
     # --- repos -------------------------------------------------------------------------
 

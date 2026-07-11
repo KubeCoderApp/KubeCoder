@@ -51,10 +51,17 @@ _STATUS_SNAPSHOT_BODY = {
     "status": "idle",
 }
 _SESSION_LOG_BODY = {"lines": ["[00:01] started", "[00:02] done"]}
+_PROJECT_LIST_BODY = {
+    "projects": [
+        {"project": "root", "description": "the monorepo", "cwd": "KubeCoder", "repo": "KubeCoder"}
+    ]
+}
+_PROJECT_COMMAND_BODY = {"ok": True, "exitCode": 0, "output": "root: build    [OK]\n"}
 
 _POD_IP = "10.2.0.9"
 _TOKEN = "env-token"
 _NAME = "NAME"  # no special chars → quote() is identity, so the path segment stays literal ``NAME``
+_VERB = "VERB"  # a placeholder {verb} segment, normalized back to the fixture's ``{verb}`` template
 
 
 def _canned_response(method: str, path: str) -> httpx.Response:
@@ -82,6 +89,10 @@ def _canned_response(method: str, path: str) -> httpx.Response:
         return httpx.Response(200, json=_OP_RESULT_BODY)
     if path == "/env-name":
         return httpx.Response(204)
+    if path == "/projects" and method == "GET":
+        return httpx.Response(200, json=_PROJECT_LIST_BODY)
+    if path.startswith("/projects/") and method == "POST":  # POST /projects/{verb}
+        return httpx.Response(200, json=_PROJECT_COMMAND_BODY)
     if path.startswith("/sessions/"):
         if method == "GET":  # GET /sessions/{name} — unified status snapshot
             return httpx.Response(200, json=_STATUS_SNAPSHOT_BODY)
@@ -89,9 +100,12 @@ def _canned_response(method: str, path: str) -> httpx.Response:
     raise AssertionError(f"unexpected worker call: {method} {path}")
 
 
+_TEMPLATE = {_NAME: "{name}", _VERB: "{verb}"}
+
+
 def _normalize_path(path: str) -> str:
-    # Replace the literal placeholder ``NAME`` segment with the fixture's ``{name}`` template.
-    return "/".join("{name}" if seg == _NAME else seg for seg in path.split("/"))
+    # Replace each literal placeholder segment (``NAME``/``VERB``) with its fixture template.
+    return "/".join(_TEMPLATE.get(seg, seg) for seg in path.split("/"))
 
 
 def _record_client_routes() -> set[tuple[str, str]]:
@@ -120,6 +134,9 @@ def _record_client_routes() -> set[tuple[str, str]]:
         await client.get_session_log(_POD_IP, _TOKEN, _NAME, None, None)
         await client.interrupt_headless(_POD_IP, _TOKEN, _NAME)
         await client.get_session_status(_POD_IP, _TOKEN, _NAME, None)
+        # 076 projects — the env-wide list + the `kc project <verb>` runner.
+        await client.list_projects(_POD_IP, _TOKEN)
+        await client.run_project_command(_POD_IP, _TOKEN, _VERB, None)
 
     asyncio.run(drive())
     return {(method, _normalize_path(path)) for method, path in recorded}

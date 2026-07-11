@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from kubecoder_contracts import ProjectCommandResult, ProjectListResponse, ProjectView
+from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.errors import ProblemException
+from kubecoder_controller.k8s import K8sClient
+from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
+from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.projects import ProjectService
+from kubecoder_controller.worker_client import WorkerUnreachable
+
+from .conftest import FakeCoreV1, make_store, write_env
+
+ENV_ID = "pvginkel-da-abc123"
+TOKEN = "control-token-xyz"
+
+
+def _http_status_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "http://10.0.0.7:44555/projects/build")
+    response = httpx.Response(status, request=request)
+    return httpx.HTTPStatusError("worker error", request=request, response=response)
+
+
+class FakeWorker:
+    def __init__(
+        self,
+        *,
+        unreachable: bool = False,
+        http_status: int | None = None,
+        result: ProjectCommandResult | None = None,
+    ) -> None:
+        self.unreachable = unreachable
+        self.http_status = http_status
+        self.result = result or ProjectCommandResult(
+            ok=True, exit_code=0, output="root: build    [OK]\n"
+        )
+        self.calls: list[tuple[str, str, str]] = []
+        self.run_args: list[tuple[str, str | None]] = []
+
+    async def list_projects(self, pod_ip: str, token: str) -> ProjectListResponse:
+        self._do("list", pod_ip, token)
+        return ProjectListResponse(
+            projects=[
+                ProjectView(
+                    project="root", description="the monorepo", cwd="KubeCoder", repo="KubeCoder"
+                ),
+                ProjectView(project="worker", cwd="KubeCoder/worker", repo="KubeCoder"),
+            ]
+        )
+
+    async def run_project_command(
+        self, pod_ip: str, token: str, verb: str, project: str | None
+    ) -> ProjectCommandResult:
+        self.run_args.append((verb, project))
+        self._do("run", pod_ip, token)
+        return self.result
+
+    def _do(self, op: str, pod_ip: str, token: str) -> None:
+        self.calls.append((op, pod_ip, token))
+        if self.unreachable:
+            raise WorkerUnreachable("connection refused")
+        if self.http_status is not None:
+            raise _http_status_error(self.http_status)
+
+
+def _service(
+    config: ControllerConfig,
+    settings: Settings,
+    meta: MetadataStore,
+    worker: FakeWorker,
+    *,
+    running: bool = True,
+    with_secret: bool = True,
+    pod_ip: str | None = "10.0.0.7",
+) -> ProjectService:
+    cache = LiveCache()
+    core = FakeCoreV1()
+    write_env(meta, ENV_ID, "pvginkel/DA", op=EnvOp.create)
+    if running:
+        cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="n", pod_ip=pod_ip))
+    if with_secret:
+        core.secrets[f"{ENV_ID}-control"] = SimpleNamespace(
+            data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
+        )
+    store = make_store(config, settings, meta, cache, WorkerStatusCache())
+    return ProjectService(store, cache, K8sClient("kubecoder-prd", core, None), worker)
+
+
+def test_list_proxies_to_worker_with_pod_ip_and_token(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    result = asyncio.run(svc.list(ENV_ID))
+
+    assert [p.project for p in result.projects] == ["root", "worker"]
+    assert result.projects[0].repo == "KubeCoder"
+    assert worker.calls == [("list", "10.0.0.7", TOKEN)]
+
+
+def test_run_forwards_verb_and_selector(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    result = asyncio.run(svc.run(ENV_ID, "build", "worker"))
+
+    assert result.ok is True
+    assert worker.run_args == [("build", "worker")]
+    assert worker.calls == [("run", "10.0.0.7", TOKEN)]
+
+
+def test_run_without_selector_carries_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    asyncio.run(svc.run(ENV_ID, "test", None))
+
+    assert worker.run_args == [("test", None)]
+
+
+def test_failing_command_is_200_ok_false_passthrough(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A command that RUNS but FAILS is a normal result (ok=false, nonzero exitCode) — NOT an
+    # error. The proxy returns it verbatim; it never becomes an HTTP error.
+    worker = FakeWorker(
+        result=ProjectCommandResult(
+            ok=False, exit_code=1, output="worker: go test ./...    [FAILED]\n"
+        )
+    )
+    svc = _service(config, settings, metadata_store, worker)
+
+    result = asyncio.run(svc.run(ENV_ID, "test", "worker"))
+
+    assert result.ok is False
+    assert result.exit_code == 1
+    assert "FAILED" in result.output
+
+
+def test_projects_404_when_unknown_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker())
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list("does-not-exist-000000"))
+    assert exc.value.problem.status == 404
+
+
+def test_projects_409_when_not_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list(ENV_ID))
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "conflict"
+
+
+def test_projects_502_when_no_pod_ip(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(), pod_ip=None)
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list(ENV_ID))
+    assert exc.value.problem.status == 502
+
+
+def test_projects_502_when_worker_unreachable(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.run(ENV_ID, "build", None))
+    assert exc.value.problem.status == 502
+    assert exc.value.problem.type == "worker-unreachable"
+
+
+def test_run_unknown_verb_or_component_passes_through_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A worker 404 (unknown {verb} or a selector naming no component) → controller 404 not-found.
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=404))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.run(ENV_ID, "nope", None))
+    assert exc.value.problem.status == 404
+    assert exc.value.problem.type == "not-found"
+
+
+def test_run_malformed_manifest_passes_through_500(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A worker 500 (malformed .kubecoder/project.yaml) → controller 500 internal.
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=500))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.list(ENV_ID))
+    assert exc.value.problem.status == 500
+    assert exc.value.problem.type == "internal"

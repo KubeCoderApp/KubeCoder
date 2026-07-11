@@ -124,6 +124,23 @@ def test_build_context_wires_dedicated_sessions_stream_client(
     assert stream_client.timeout.read > 20  # exceeds the worker heartbeat interval
 
 
+def test_build_context_wires_project_service_sharing_worker_client(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 076: the per-env project-command proxy is wired on the context and shares the ONE stateless
+    # WorkerClient with the tunnel/session proxies (no separate store/cache/client for it).
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+    from kubecoder_controller.projects import ProjectService
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1())
+    context = build_context(settings, config, k8s)
+
+    assert isinstance(context.project_service, ProjectService)
+    assert context.project_service._worker is context.tunnel_service._worker
+    assert context.project_service._worker is context.session_service._worker
+
+
 def test_build_context_wires_slice_058_services(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

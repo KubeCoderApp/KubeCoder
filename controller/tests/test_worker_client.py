@@ -274,3 +274,118 @@ def test_set_env_name_raises_on_non_2xx() -> None:
 
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(_client(handler).set_env_name("10.2.0.9", "control-tok", "x"))
+
+
+# --- projects (slice 076) --------------------------------------------------------------
+
+
+def test_list_projects_targets_pod_ip_with_bearer() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        seen["auth"] = request.headers.get("authorization", "")
+        return httpx.Response(
+            200,
+            json={
+                "projects": [
+                    {
+                        "project": "root",
+                        "description": "the monorepo",
+                        "cwd": "KubeCoder",
+                        "repo": "KubeCoder",
+                    },
+                    {"project": "worker", "cwd": "KubeCoder/worker", "repo": "KubeCoder"},
+                ]
+            },
+        )
+
+    result = asyncio.run(_client(handler).list_projects("10.2.0.9", "env-token"))
+
+    assert seen["url"] == "http://10.2.0.9:44555/projects"
+    assert seen["method"] == "GET"
+    assert seen["auth"] == "Bearer env-token"
+    assert [p.project for p in result.projects] == ["root", "worker"]
+    assert [p.repo for p in result.projects] == ["KubeCoder", "KubeCoder"]
+    assert result.projects[1].description is None  # absent in the wire → None
+
+
+def test_run_project_command_posts_no_body_when_no_selector() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["method"] = request.method
+        # Byte-for-byte the bodyless wire: no JSON body, no Content-Type (= all components).
+        seen["body"] = request.content
+        seen["content_type"] = request.headers.get("content-type", "")
+        return httpx.Response(200, json={"ok": True, "exitCode": 0, "output": "root: build [OK]\n"})
+
+    result = asyncio.run(
+        _client(handler).run_project_command("10.2.0.9", "env-token", "build", None)
+    )
+
+    assert seen["url"] == "http://10.2.0.9:44555/projects/build"
+    assert seen["method"] == "POST"
+    assert seen["body"] == b""
+    assert seen["content_type"] == ""
+    assert result.ok is True
+    assert result.exit_code == 0
+
+
+def test_run_project_command_sends_selector_body_when_given() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["json"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "ok": False,
+                "exitCode": 1,
+                "output": "worker: go test ./...    [FAILED]\n",
+            },
+        )
+
+    result = asyncio.run(
+        _client(handler).run_project_command("10.2.0.9", "env-token", "test", "worker")
+    )
+
+    assert seen["url"] == "http://10.2.0.9:44555/projects/test"
+    assert seen["json"] == {"project": "worker"}
+    # A command that RUNS but FAILS is a normal 200 result (ok=false), never an HTTP error.
+    assert result.ok is False
+    assert result.exit_code == 1
+    assert "FAILED" in result.output
+
+
+def test_run_project_command_verb_is_percent_encoded_in_path() -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["raw_path"] = request.url.raw_path.decode()
+        return httpx.Response(200, json={"ok": True, "exitCode": 0, "output": ""})
+
+    asyncio.run(_client(handler).run_project_command("10.2.0.9", "t", "a/b", None))
+
+    assert seen["raw_path"] == "/projects/a%2Fb"
+
+
+def test_run_project_command_raises_on_non_2xx() -> None:
+    # A worker 404 (unknown verb/component) / 500 (malformed manifest) surfaces as HTTPStatusError,
+    # which ProjectService maps to the controller's 404 / 500.
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(_client(handler).run_project_command("10.2.0.9", "t", "build", None))
+
+
+def test_list_projects_connect_error_maps_to_unreachable() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    with pytest.raises(WorkerUnreachable):
+        asyncio.run(_client(handler).list_projects("10.2.0.9", "t"))

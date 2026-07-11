@@ -599,6 +599,7 @@ def make_context(
     from kubecoder_controller.events import EventEmitter, EventReconciler
     from kubecoder_controller.notifications import NotificationSubscriptionManager
     from kubecoder_controller.podcomposer import PodComposer
+    from kubecoder_controller.projects import ProjectService
     from kubecoder_controller.recovery import RecoveryLoop, RecoveryService
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
@@ -668,6 +669,7 @@ def make_context(
     session_service = SessionService(
         store, cache, k8s, worker_client, open_response_stream(httpx.AsyncClient())
     )
+    project_service = ProjectService(store, cache, k8s, worker_client)
     rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
     notifications = NotificationSubscriptionManager(
@@ -741,6 +743,7 @@ def make_context(
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,
+        project_service=project_service,
         sync_service=sync_service,
         rename_service=rename_service,
         emitter=emitter,

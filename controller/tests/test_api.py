@@ -9,7 +9,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from kubecoder_contracts import Manifest, ProblemType, RepoItem, TunnelState, TunnelStatus
+from kubecoder_contracts import (
+    Manifest,
+    ProblemType,
+    ProjectCommandResult,
+    RepoItem,
+    TunnelState,
+    TunnelStatus,
+)
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.context import ControllerContext
@@ -616,6 +623,86 @@ def test_session_routes_require_auth(
     client, _ = _client_ctx(config, settings, metadata_store)
     assert client.get("/environments/pvginkel-da-abc/sessions").status_code == 401
     assert client.get("/environments/pvginkel-da-abc/sessions/cwds").status_code == 401
+
+
+# --- projects (per-env proxy to the worker, slice 076) ---------------------------------
+
+
+def test_project_routes_are_wired(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The two project routes reach the service (env not running → 409 conflict), proving they are
+    # mounted, env-gated, and delegate to project_service. A body-less run POST must not 422.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
+    for resp in (
+        client.get("/environments/pvginkel-da-abc/projects", headers=AUTH),
+        client.post("/environments/pvginkel-da-abc/projects/build", headers=AUTH),
+        client.post(
+            "/environments/pvginkel-da-abc/projects/test", headers=AUTH, json={"project": "worker"}
+        ),
+    ):
+        assert resp.status_code == 409
+        assert resp.json()["type"] == "conflict"
+
+
+def test_project_run_body_rejects_extra_field(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # extra="forbid": a junk body field is a problem+json validation-error, not the default shape.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)
+    junk = client.post(
+        "/environments/pvginkel-da-abc/projects/build", headers=AUTH, json={"bogus": "x"}
+    )
+    _assert_validation_problem(junk)
+
+
+def test_project_run_failing_command_is_200_ok_false(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # End-to-end at the route level: a running env whose worker returns a FAILING command → the ①
+    # run endpoint returns a 200 project-command result with ok=false (serialized by_alias:
+    # exitCode), NOT an HTTP error. Resolve runs first (running env + control secret present).
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+    built.context.cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
+    )
+    built.core.secrets[f"{env_id}-control"] = SimpleNamespace(
+        data={"controlToken": base64.b64encode(b"tok").decode()}
+    )
+
+    async def fake_run(
+        _pod_ip: str, _token: str, verb: str, project: str | None
+    ) -> ProjectCommandResult:
+        assert (verb, project) == ("test", "worker")
+        return ProjectCommandResult(ok=False, exit_code=1, output="worker: test    [FAILED]\n")
+
+    built.context.project_service._worker.run_project_command = fake_run  # type: ignore[method-assign]
+    client = TestClient(built.app)
+
+    resp = client.post(
+        f"/environments/{env_id}/projects/test", headers=AUTH, json={"project": "worker"}
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": False, "exitCode": 1, "output": "worker: test    [FAILED]\n"}
+
+
+def test_project_routes_require_auth(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    client, _ = _client_ctx(config, settings, metadata_store)
+    assert client.get("/environments/pvginkel-da-abc/projects").status_code == 401
+    assert client.post("/environments/pvginkel-da-abc/projects/build").status_code == 401
 
 
 # --- sync (POST /environments/{envId}/sync) --------------------------------------------

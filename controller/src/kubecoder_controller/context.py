@@ -22,6 +22,7 @@ from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .podcomposer import PodComposer
+from .projects import ProjectService
 from .recovery import RecoveryLoop, RecoveryService
 from .rename_service import RenameService
 from .repo_cleanup_service import RepoCleanupService
@@ -60,6 +61,7 @@ class ControllerContext:
     env_service: EnvironmentService | None = None
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
+    project_service: ProjectService | None = None
     sync_service: SyncService | None = None
     rename_service: RenameService | None = None
     emitter: EventEmitter | None = None
@@ -159,6 +161,9 @@ def build_context(
     session_service = SessionService(
         store, cache, k8s, worker_client, open_response_stream(sessions_stream_http_client)
     )
+    # 076 — the per-env project-command proxy: list the env's projects + run `kc project <verb>`
+    # in the pod. Stateless, sharing the one WorkerClient, like the tunnel/session proxies.
+    project_service = ProjectService(store, cache, k8s, worker_client)
     # 052 — the display-name rename flow: validate+persist off-thread, best-effort live push async.
     rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
@@ -223,6 +228,7 @@ def build_context(
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,
+        project_service=project_service,
         sync_service=sync_service,
         rename_service=rename_service,
         emitter=emitter,
