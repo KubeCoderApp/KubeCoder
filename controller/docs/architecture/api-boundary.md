@@ -1,9 +1,9 @@
 # The REST API as the boundary
 
 The controller's inbound REST API (surface ①) exists to force **all** orchestration through one
-clean, testable boundary (D043). It is not there to enable extra frontends — a future MCP adapter
-being a cheap second client is a *consequence* of the boundary, not its justification. Nothing
-orchestrates an environment except by calling this API.
+clean, testable boundary (D043). It is not there to enable extra frontends — the north **MCP
+adapter** (D151) being a cheap second client is a *consequence* of the boundary, not its
+justification. Nothing orchestrates an environment except by calling this API.
 
 ## The routes are thin
 
@@ -23,6 +23,11 @@ The surface:
   `DELETE .../sessions/{name}`, `POST .../sessions/{name}/clear`
   (proxied to the worker; see [worker-client.md](../surfaces/worker-client.md)). The `POST` takes
   an optional body carrying the operator's chosen launch `cwd` (D104).
+- **projects** — `GET .../projects` (the env-wide project list) and `POST .../projects/{verb}`
+  (`setup`/`build`/`test`/`lint`, with an optional body naming one `project`; a body-less POST runs
+  every component), a stateless per-env proxy of the worker's ③ project-command surface (D152; see
+  [worker-client.md](../surfaces/worker-client.md)). A command that runs but *fails* is a `200`
+  result with `ok=false`, not an HTTP error.
 - **repos** — `GET /repos` (+ `?q=` search), `GET /repos/recent` (see
   [repo-discovery.md](../config/repo-discovery.md)).
 - **profiles & capacity** — `GET /profiles`, `GET /capacity`.

@@ -8,9 +8,9 @@ control token as a bearer (D004 — see [auth.md](../architecture/auth.md)).
 ## What it's for, and what it isn't
 
 The controller reaches the worker only for things that must happen **while the pod runs and return a
-result** — the code-tunnel proxy, the sessions proxy, and a `/status` read. It does **not** poll the
-worker for env state; that comes from the [watch](../state/watch.md), keeping the control plane
-single-directional (D002). The proxy services (`tunnel.py`, `sessions.py`) follow one shape: resolve
+result** — the code-tunnel proxy, the sessions proxy, the project-command proxy, and a `/status`
+read. It does **not** poll the worker for env state; that comes from the [watch](../state/watch.md),
+keeping the control plane single-directional (D002). The proxy services (`tunnel.py`, `sessions.py`) follow one shape: resolve
 the env's `(pod IP, control token)` off the event loop (the env must be `running`, else `409`; the
 token is read back from the env Secret since the controller keeps no copy), then `await` the async
 `httpx` call. The tunnel `url` the worker returns is rewritten to the https redirect link before it
@@ -43,6 +43,22 @@ streaming client** (`sessions_stream_http_client`, `STREAM_TIMEOUT` — ~60 s re
 heartbeats. The upstream status is read **before the first byte**, so a non-200 upstream maps to a
 clean problem+json (below) with no partial stream; the ① caller disconnecting closes the upstream
 stream so the worker turn unwinds (D150).
+
+### The project-command proxy (slice 076, D152)
+
+`ProjectService` (`projects.py`) fronts the worker's ③ project-command surface — `GET /projects`
+(the env-wide list) and `POST /projects/{verb}` (`kc project setup|build|test|lint`, optional
+`project` selector) — with the same stateless shape as the tunnel/session proxies: re-resolve the
+env's `(pod IP, control token)` per call (env must be `running`, else `409`; unknown env is the
+controller's own `404`), then `await` the worker call. The controller keeps **no** project state and
+does no verb validation — `{verb}` is proxied one-for-one, so an unknown verb is the worker's `404`.
+
+Unlike every other proxy, project commands ride a **dedicated long-read-timeout client**
+(`project_worker_http_client`, `PROJECT_COMMAND_TIMEOUT` — ~600 s read), **not** the shared 15 s
+worker client: a `build`/`test`/`setup` can legitimately run for minutes, and the shared client would
+kill it mid-run. A command that **runs but fails** (a red test, a nonzero build) is **data** — the
+worker returns it as a `200` `ProjectCommandResult` with `ok=false`/nonzero `exitCode`, and the proxy
+passes that straight through rather than turning it into an HTTP error.
 
 ## Error mapping
 

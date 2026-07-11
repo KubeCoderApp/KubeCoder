@@ -10,9 +10,9 @@ doc. Read the entry for the area you're working in.
 
 ## Architecture (`architecture/`)
 
-- [architecture/topology.md](architecture/topology.md) — the five components, the
-  operator→bot→controller→worker call graph, and the directional/trust rules (the worker never dials
-  out; the bot never touches k8s/OpenBao/worker).
+- [architecture/topology.md](architecture/topology.md) — the six components, the
+  operator→bot→controller→worker call graph (plus the MCP adapter as a second north client of ①), and
+  the directional/trust rules (the worker never dials out; the bot never touches k8s/OpenBao/worker).
 - [architecture/wire-surfaces.md](architecture/wire-surfaces.md) — the three wire surfaces (①/②/③),
   who serves and consumes each, the shared REST conventions, and why the boundary exists; links out to
   the `api/*.md` contracts.

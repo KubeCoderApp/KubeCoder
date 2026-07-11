@@ -6,7 +6,7 @@ the map that says what each surface is and where to read it — it does not rest
 
 | # | Surface | Direction | Producer → Consumer | Contract |
 | --- | --- | --- | --- | --- |
-| ① | Controller REST API | inbound (north) | bot → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
+| ① | Controller REST API | inbound (north) | bot / mcp-server → controller | [`api/controller-api.md`](../../../KubeCoderSpecs/api/controller-api.md) |
 | ② | Controller events | outbound (north) | controller → bot callback sink | [`api/controller-events.md`](../../../KubeCoderSpecs/api/controller-events.md) |
 | ③ | Worker REST API | inbound (south) | controller → worker | [`api/worker-api.md`](../../../KubeCoderSpecs/api/worker-api.md) |
 
@@ -19,15 +19,16 @@ and [controller auth.md](../../controller/docs/architecture/auth.md) for the pri
 ## Why a controller API at all
 
 Not to enable extra frontends: it exists because forcing all orchestration through one clean,
-testable API boundary yields a better product (D043). A future MCP adapter being a cheap second north
-client is a *consequence* of that boundary, not its justification. The boundary's depth — how the
-controller enforces it — lives in the controller scope; this doc only records the principle.
+testable API boundary yields a better product (D043). The north **MCP adapter** (D151) — a cheap
+second north client of ① (the bot's twin) — is a *consequence* of that boundary, not its
+justification. The boundary's depth — how the controller enforces it — lives in the controller scope;
+this doc only records the principle.
 
 ## Why this seam
 
 Direction × trust is the natural seam. It keeps the bot's two jobs legible (it *calls* ① and
 *receives* ②), and it makes the south, low-trust worker visibly distinct from the north bot. The same
-seam is what makes a future MCP adapter cheap — it is just another north client of ①.
+seam is what made the **MCP adapter** (D151) cheap to add — it is just another north client of ①.
 
 ## Shared REST conventions
 
