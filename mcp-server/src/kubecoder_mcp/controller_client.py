@@ -2,16 +2,16 @@
 
 The MCP adapter is the bot's structural twin (D043/D151): a second north client of the
 controller boundary. Every tool action is a call here — the adapter has no business logic of
-its own; it reaches environments (and, in Tasks 05/06, projects + sessions) **only** via
+its own; it reaches environments, projects (Task 05), and sessions (Task 06) **only** via
 surface ①, never the worker directly (CT-19). The client returns the shared ``kubecoder_contracts``
 wire models verbatim (CT-21) and turns any non-2xx ``application/problem+json`` body into a
 :class:`ControllerError` carrying the parsed :class:`~kubecoder_contracts.Problem`; the tool layer
 maps that onto an MCP tool error the calling LLM sees as the tool's own rejection.
 
 This mirrors ``bot/src/kubecoder_bot/controller_client.py`` in shape but is a **separate** client:
-the adapter carries its own (it also grows the project + session/drive methods the bot never gets —
-Tasks 05/06 — and it must not import ``kubecoder_bot``). ``DELETE`` of an already-gone env is
-success (the controller returns 404 and treats 404-on-delete as done), so
+the adapter carries its own (it also grows the project methods, Task 05, and the session/drive
+methods, Task 06, the bot never gets — and it must not import ``kubecoder_bot``). ``DELETE`` of an
+already-gone env is success (the controller returns 404 and treats 404-on-delete as done), so
 :meth:`delete_environment` swallows it and returns ``None``.
 """
 

@@ -6,8 +6,8 @@ you're working in.
 
 - [conventions.md](conventions.md) — the adapter's structural conventions: the pure-adapter
   discipline (bot's twin, D043/D151), the `ControllerClient` (surface ①) usage, the tool-family
-  registration structure (how Tasks 05/06 add project + session tools), the Streamable-HTTP transport
-  shape, and the config the pod environment provides.
+  registration structure (how Task 05 adds the project tools and Task 06 will add the session tools),
+  the Streamable-HTTP transport shape, and the config the pod environment provides.
 - [authorization.md](authorization.md) — the two-leg authorization story: the **south** leg (adapter
   → ① operator token) and the flagged **north** leg (MCP client → adapter inbound auth), plus the
   full env-var contract the chart's deployment tail provides.
