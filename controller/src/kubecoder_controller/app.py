@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 import anyio.to_thread
 from fastapi import Depends, FastAPI, Query, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 
 from kubecoder_contracts import (
     CapacityView,
@@ -27,6 +27,8 @@ from kubecoder_contracts import (
     CreateEnvironmentRequest,
     Environment,
     EnvStatus,
+    HeadlessCreateRequest,
+    HeadlessSendRequest,
     ListResponse,
     ProblemType,
     ProfileItem,
@@ -35,8 +37,10 @@ from kubecoder_contracts import (
     RepoSort,
     SessionCwdsResponse,
     SessionListResponse,
+    SessionLogResponse,
     SessionOpResult,
     SessionStartRequest,
+    StatusSnapshot,
     SyncRequest,
     SyncResult,
     TunnelStatus,
@@ -97,6 +101,7 @@ def create_app(context: ControllerContext) -> FastAPI:
             for client in (
                 context.http_client,
                 context.worker_http_client,
+                context.sessions_stream_http_client,
                 context.notifications_http_client,
             ):
                 if client is not None:
@@ -329,6 +334,90 @@ def create_app(context: ControllerContext) -> FastAPI:
     )
     async def clear_session(env_id: str, name: str) -> SessionOpResult:
         return await context.session_service.clear(env_id, name)
+
+    # --- headless session drive (per-env proxy to the worker, slice 075) ----------------
+    # Stateless proxy, mirroring the lifecycle ops above. Headless-only ops carry `headless`
+    # in the path; status/end/list stay on the unified `/sessions/…` block (end is the DELETE
+    # above; list is the GET above — `mode` rides through the SessionView/StatusSnapshot models).
+    # Registered AFTER `/sessions/cwds` so the literal cwds route keeps precedence over
+    # `/sessions/{name}`.
+
+    @app.post(
+        "/environments/{env_id}/sessions/headless",
+        response_model=StatusSnapshot,
+        dependencies=operator_only,
+    )
+    async def create_headless_session(
+        env_id: str, body: HeadlessCreateRequest | None = None
+    ) -> StatusSnapshot:
+        # The body is fully optional (a body-less POST must not 422); the chosen create fields
+        # (cwd/resume/agent/model/reasoningEffort) forward verbatim to the worker (D091/CT-14).
+        return await context.session_service.create_headless(env_id, body)
+
+    @app.post(
+        "/environments/{env_id}/sessions/headless/{name}/messages",
+        status_code=202,
+        dependencies=operator_only,
+    )
+    async def send_headless_message(
+        env_id: str, name: str, body: HeadlessSendRequest
+    ) -> Response:
+        # 202 passthrough, no body (CT-25). A worker 409 session-busy surfaces as a distinct ①
+        # 409 (session-busy type), not conflated with the env-not-running 409 conflict.
+        await context.session_service.send(env_id, name, body.message)
+        return Response(status_code=202)
+
+    @app.get(
+        "/environments/{env_id}/sessions/headless/{name}/response",
+        dependencies=operator_only,
+    )
+    async def stream_headless_response(
+        env_id: str,
+        name: str,
+        wait_ms: int | None = Query(None, alias="waitMs"),
+        offset: int | None = Query(None),
+    ) -> StreamingResponse:
+        # The controller's one streaming ① surface (CT-30): the worker SSE is streamed straight
+        # through a FastAPI StreamingResponse over an httpx streaming GET on a dedicated client
+        # (read timeout > worker heartbeat). The upstream status is verified before the first
+        # byte, so a non-200 raises a problem+json here (no partial stream) rather than leaking a
+        # 200 empty SSE.
+        frames = await context.session_service.response(env_id, name, wait_ms, offset)
+        return StreamingResponse(frames, media_type="text/event-stream")
+
+    @app.get(
+        "/environments/{env_id}/sessions/headless/{name}/log",
+        response_model=SessionLogResponse,
+        dependencies=operator_only,
+    )
+    async def read_headless_log(
+        env_id: str,
+        name: str,
+        head: int | None = Query(None),
+        tail: int | None = Query(None),
+    ) -> SessionLogResponse:
+        return await context.session_service.get_log(env_id, name, head, tail)
+
+    @app.post(
+        "/environments/{env_id}/sessions/headless/{name}/interrupt",
+        status_code=204,
+        dependencies=operator_only,
+    )
+    async def interrupt_headless_session(env_id: str, name: str) -> Response:
+        await context.session_service.interrupt(env_id, name)
+        return Response(status_code=204)
+
+    @app.get(
+        "/environments/{env_id}/sessions/{name}",
+        response_model=StatusSnapshot,
+        dependencies=operator_only,
+    )
+    async def get_session_status(
+        env_id: str, name: str, wait_ms: int | None = Query(None, alias="waitMs")
+    ) -> StatusSnapshot:
+        # Unified status snapshot (both kinds); `mode` forwarded. Wake-on-idle waitMs is capped
+        # worker-side at 10 s, safely under the shared 15 s worker client — so it stays buffered.
+        return await context.session_service.status(env_id, name, wait_ms)
 
     # --- repos -------------------------------------------------------------------------
 

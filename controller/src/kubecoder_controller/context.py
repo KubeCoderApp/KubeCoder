@@ -26,7 +26,7 @@ from .recovery import RecoveryLoop, RecoveryService
 from .rename_service import RenameService
 from .repo_cleanup_service import RepoCleanupService
 from .repos import GithubRepoFetcher, RepoService
-from .sessions import SessionService
+from .sessions import SessionService, open_response_stream
 from .shared_repo_gc import SharedRepoGCLoop, SharedRepoGCService
 from .storage import StorageManager
 from .store import EnvironmentStore
@@ -66,6 +66,7 @@ class ControllerContext:
     executor: Executor | None = None
     http_client: httpx.AsyncClient | None = None
     worker_http_client: httpx.AsyncClient | None = None
+    sessions_stream_http_client: httpx.AsyncClient | None = None
     notifications: NotificationSubscriptionManager | None = None
     notifications_http_client: httpx.AsyncClient | None = None
 
@@ -151,7 +152,13 @@ def build_context(
     worker_http_client = httpx.AsyncClient(timeout=WORKER_TIMEOUT_SECONDS)
     worker_client = WorkerClient(worker_http_client)
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
-    session_service = SessionService(store, cache, k8s, worker_client)
+    # 075 — the headless response-SSE passthrough needs a DEDICATED streaming client whose read
+    # timeout (STREAM_TIMEOUT, ~60s ≈ 3× the worker's 20s heartbeat) outlives a quiet-but-alive
+    # turn between heartbeats — the shared 15s worker_http_client above would kill it (CT-30).
+    sessions_stream_http_client = httpx.AsyncClient(timeout=STREAM_TIMEOUT)
+    session_service = SessionService(
+        store, cache, k8s, worker_client, open_response_stream(sessions_stream_http_client)
+    )
     # 052 — the display-name rename flow: validate+persist off-thread, best-effort live push async.
     rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
@@ -222,6 +229,7 @@ def build_context(
         executor=executor,
         http_client=http_client,
         worker_http_client=worker_http_client,
+        sessions_stream_http_client=sessions_stream_http_client,
         notifications=notifications,
         notifications_http_client=notifications_http_client,
     )

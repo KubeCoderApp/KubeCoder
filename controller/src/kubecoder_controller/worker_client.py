@@ -17,9 +17,12 @@ from urllib.parse import quote
 import httpx
 
 from kubecoder_contracts import (
+    HeadlessCreateRequest,
     SessionCwdsResponse,
     SessionListResponse,
+    SessionLogResponse,
     SessionOpResult,
+    StatusSnapshot,
     TunnelStatus,
     WorkerStatus,
 )
@@ -50,12 +53,16 @@ class WorkerClient:
         path: str,
         token: str,
         json_body: dict | None = None,
+        params: dict[str, object] | None = None,
     ) -> httpx.Response:
         # A JSON body is sent only when one is given; bodyless calls stay byte-for-byte today's
-        # wire (no Content-Type, no payload) so the worker's no-body paths are untouched.
+        # wire (no Content-Type, no payload) so the worker's no-body paths are untouched. Query
+        # params ride only when present (the drive endpoints' waitMs/head/tail forwards).
         kwargs: dict[str, object] = {"headers": self._headers(token)}
         if json_body is not None:
             kwargs["json"] = json_body
+        if params is not None:
+            kwargs["params"] = params
         try:
             resp = await self._client.request(
                 method, f"{self._base_url(pod_ip)}{path}", **kwargs
@@ -113,3 +120,61 @@ class WorkerClient:
             "POST", pod_ip, f"/sessions/{quote(name, safe='')}/clear", token
         )
         return SessionOpResult.model_validate(resp.json())
+
+    # --- headless drive (slice 075) — the buffered ops; the response SSE is streamed by
+    # SessionService on a dedicated client, not through this buffered client.
+
+    async def create_headless(
+        self, pod_ip: str, token: str, request: HeadlessCreateRequest | None
+    ) -> StatusSnapshot:
+        # Pure passthrough: the chosen create fields (cwd/resume/agent/model/reasoningEffort)
+        # ride as the camelCase body; with no request the call carries no body (all defaults).
+        body = request.model_dump(by_alias=True, exclude_none=True) if request is not None else None
+        resp = await self._request("POST", pod_ip, "/sessions/headless", token, json_body=body)
+        return StatusSnapshot.model_validate(resp.json())
+
+    async def send_headless(
+        self, pod_ip: str, token: str, name: str, message: str
+    ) -> None:
+        # 202 with no body; the worker flips the session busy synchronously. A worker 409
+        # session-busy raises through _request's raise_for_status → SessionService maps it to 409.
+        await self._request(
+            "POST",
+            pod_ip,
+            f"/sessions/headless/{quote(name, safe='')}/messages",
+            token,
+            json_body={"message": message},
+        )
+
+    async def get_session_log(
+        self, pod_ip: str, token: str, name: str, head: int | None, tail: int | None
+    ) -> SessionLogResponse:
+        params: dict[str, object] = {}
+        if head is not None:
+            params["head"] = head
+        if tail is not None:
+            params["tail"] = tail
+        resp = await self._request(
+            "GET",
+            pod_ip,
+            f"/sessions/headless/{quote(name, safe='')}/log",
+            token,
+            params=params or None,
+        )
+        return SessionLogResponse.model_validate(resp.json())
+
+    async def interrupt_headless(self, pod_ip: str, token: str, name: str) -> None:
+        await self._request(
+            "POST", pod_ip, f"/sessions/headless/{quote(name, safe='')}/interrupt", token
+        )
+
+    async def get_session_status(
+        self, pod_ip: str, token: str, name: str, wait_ms: int | None
+    ) -> StatusSnapshot:
+        # Unified (both kinds). waitMs is a light wake-on-idle the worker caps at 10 s, safely
+        # under this client's 15 s read timeout — so it stays a normal buffered call.
+        params = {"waitMs": wait_ms} if wait_ms is not None else None
+        resp = await self._request(
+            "GET", pod_ip, f"/sessions/{quote(name, safe='')}", token, params=params
+        )
+        return StatusSnapshot.model_validate(resp.json())

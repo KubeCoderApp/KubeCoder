@@ -1,4 +1,4 @@
-"""SessionService — the per-env Claude-session proxy (slice 003, controller-api.md).
+"""SessionService — the per-env Claude-session proxy (slice 003 + 075, controller-api.md).
 
 ``GET/POST/DELETE /environments/{id}/sessions`` (and ``.../sessions/{name}/clear``) forward
 to the worker's surface-③ session ops on the pod IP + control port, exactly mirroring the
@@ -6,30 +6,44 @@ code-tunnel proxy. The env must be ``running`` (else ``409``); the worker being 
 ``502 worker-unreachable``. The control token is read back from the per-env Secret (the
 controller generated it at bring-up but keeps no copy — no DB, D019).
 
+Slice 075 extends the proxy with the **headless drive** ops — create / send / response-stream /
+log / interrupt / unified status — still a **stateless** proxy (no per-session state; the pod IP
++ control token are re-resolved per call). Headless-only ops live under ``.../sessions/headless/…``;
+status/end/list stay unified. ``send`` is a **202 passthrough** (no body); ``response`` **STREAMS**
+the worker SSE straight through — the controller's one streaming ① surface (see
+:func:`open_response_stream` + :meth:`SessionService.response`).
+
 Resolving the target (env status, pod IP, control token) touches disk + k8s, so it runs off
 the event loop via ``anyio.to_thread``; the worker call itself is async ``httpx``.
 
 Unlike the tunnel proxy, the worker's session ops carry a richer error surface. The worker's
 own HTTP responses pass through, reconstructed as the controller's own problem+json: a worker
-``404`` (unknown session on clear) → ``404 not-found``; a worker ``500`` (launch / relaunch
-didn't survive) → ``500 internal``. Transport failures stay ``502 worker-unreachable``.
+``404`` (unknown session) → ``404 not-found``; a worker **``409`` (headless send to a busy
+session) → ``409 session-busy``** — kept distinct from the controller's own env-not-running
+``409 conflict`` by its problem ``type`` (M3); a worker ``500`` → ``500 internal``. Transport
+failures stay ``502 worker-unreachable``.
 """
 
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import AbstractAsyncContextManager
 from typing import TypeVar
+from urllib.parse import quote
 
 import anyio.to_thread
 import httpx
 
 from kubecoder_contracts import (
     EnvStatus,
+    HeadlessCreateRequest,
     ProblemType,
     SessionCwdsResponse,
     SessionListResponse,
+    SessionLogResponse,
     SessionOpResult,
+    StatusSnapshot,
 )
 
 from . import naming
@@ -37,11 +51,51 @@ from .errors import ProblemException
 from .k8s import K8sClient
 from .live import LiveCache
 from .store import EnvironmentStore
-from .worker_client import WorkerClient, WorkerUnreachable
+from .worker_client import CONTROL_PORT, WorkerClient, WorkerUnreachable
 
 CONTROL_TOKEN_KEY = "controlToken"
 
 T = TypeVar("T")
+
+# A response-stream source: given (pod_ip, token, name, wait_ms, offset), an async context
+# manager that opens the worker's headless response SSE and yields the (body-unread) upstream
+# httpx ``Response``. Mirrors ``notifications.open_worker_stream`` — the one streaming leg the
+# buffered ``WorkerClient`` does not cover — so the passthrough rides a dedicated streaming client.
+ResponseStreamSource = Callable[
+    [str, str, str, "int | None", "int | None"],
+    AbstractAsyncContextManager[httpx.Response],
+]
+
+
+def open_response_stream(
+    client: httpx.AsyncClient, control_port: int = CONTROL_PORT
+) -> ResponseStreamSource:
+    """Build the production response-stream source: a streaming httpx GET of the worker's
+    ``/sessions/headless/{name}/response`` SSE on the pod IP + control port, returning the
+    upstream response with its body unread (the caller checks status first, then yields the raw
+    bytes straight through). ``client`` is the DEDICATED streaming client whose read timeout
+    exceeds the worker heartbeat interval — NOT the shared 15 s worker client, which would kill a
+    quiet-but-alive stream between heartbeats (CT-30)."""
+
+    def factory(
+        pod_ip: str, token: str, name: str, wait_ms: int | None, offset: int | None
+    ) -> AbstractAsyncContextManager[httpx.Response]:
+        params: dict[str, object] = {}
+        if wait_ms is not None:
+            params["waitMs"] = wait_ms
+        if offset is not None:
+            params["offset"] = offset
+        return client.stream(
+            "GET",
+            f"http://{pod_ip}:{control_port}/sessions/headless/{quote(name, safe='')}/response",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "text/event-stream",
+            },
+            params=params or None,
+        )
+
+    return factory
 
 
 class SessionService:
@@ -51,11 +105,13 @@ class SessionService:
         cache: LiveCache,
         k8s: K8sClient,
         worker_client: WorkerClient,
+        response_stream: ResponseStreamSource,
     ) -> None:
         self._store = store
         self._cache = cache
         self._k8s = k8s
         self._worker = worker_client
+        self._response_stream = response_stream
 
     async def list(self, env_id: str) -> SessionListResponse:
         return await self._proxy(env_id, self._worker.list_sessions)
@@ -78,7 +134,89 @@ class SessionService:
             env_id, lambda pod_ip, token: self._worker.clear_session(pod_ip, token, name)
         )
 
+    # --- headless drive (slice 075) — the buffered ops proxy through _proxy exactly like the
+    # lifecycle ops; the response SSE (below) is the one streamed passthrough.
+
+    async def create_headless(
+        self, env_id: str, request: HeadlessCreateRequest | None
+    ) -> StatusSnapshot:
+        return await self._proxy(
+            env_id,
+            lambda pod_ip, token: self._worker.create_headless(pod_ip, token, request),
+        )
+
+    async def send(self, env_id: str, name: str, message: str) -> None:
+        await self._proxy(
+            env_id,
+            lambda pod_ip, token: self._worker.send_headless(pod_ip, token, name, message),
+        )
+
+    async def get_log(
+        self, env_id: str, name: str, head: int | None, tail: int | None
+    ) -> SessionLogResponse:
+        return await self._proxy(
+            env_id,
+            lambda pod_ip, token: self._worker.get_session_log(
+                pod_ip, token, name, head, tail
+            ),
+        )
+
+    async def interrupt(self, env_id: str, name: str) -> None:
+        await self._proxy(
+            env_id,
+            lambda pod_ip, token: self._worker.interrupt_headless(pod_ip, token, name),
+        )
+
+    async def status(self, env_id: str, name: str, wait_ms: int | None) -> StatusSnapshot:
+        return await self._proxy(
+            env_id,
+            lambda pod_ip, token: self._worker.get_session_status(
+                pod_ip, token, name, wait_ms
+            ),
+        )
+
+    async def response(
+        self, env_id: str, name: str, wait_ms: int | None, offset: int | None
+    ) -> AsyncIterator[bytes]:
+        """The response-SSE passthrough (CT-30) — the controller's one streaming ① surface.
+
+        Resolve + open the worker stream + verify the upstream status BEFORE the first byte,
+        then yield the worker's raw SSE frames straight through (a dumb passthrough — the
+        controller neither parses nor re-frames ``event:``/``data:``, keeping the stateless-proxy
+        property; the ① consumer parses them). A non-200 upstream is mapped exactly like the
+        buffered endpoints (worker 404 → 404, 409 session-busy → 409, else 500) and raised with
+        NO stream started, so it renders as problem+json; only a 200 begins yielding. The same
+        pre-stream failures (env-not-running → 409, no pod IP / control token → 502, worker
+        unreachable → 502) map identically because ``_resolve`` runs first. Closing the returned
+        generator — the ① caller disconnects or the stream ends — exits the httpx stream context
+        so the worker turn's reader unwinds; no leaked upstream stream."""
+        pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
+        cm = self._response_stream(pod_ip, token, name, wait_ms, offset)
+        try:
+            upstream = await cm.__aenter__()
+        except httpx.HTTPError as exc:  # connect/read timeout opening the stream — worker silent
+            raise self._unreachable(exc) from exc
+        if upstream.status_code != 200:
+            try:
+                await upstream.aread()  # drain the (small) problem body so the connection releases
+            finally:
+                await cm.__aexit__(None, None, None)
+            raise self._worker_origin_code(upstream.status_code)
+        return self._passthrough(cm, upstream)
+
     # --- helpers -----------------------------------------------------------------------
+
+    @staticmethod
+    async def _passthrough(
+        cm: AbstractAsyncContextManager[httpx.Response], upstream: httpx.Response
+    ) -> AsyncIterator[bytes]:
+        """Yield the upstream SSE bytes verbatim, closing the httpx stream on exit (normal end
+        OR the ① caller's disconnect, which closes this generator)."""
+        try:
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+        finally:
+            await cm.__aexit__(None, None, None)
 
     async def _proxy(
         self, env_id: str, call: Callable[[str, str], Coroutine[object, object, T]]
@@ -128,9 +266,23 @@ class SessionService:
 
     @staticmethod
     def _worker_origin(exc: httpx.HTTPStatusError) -> ProblemException:
-        status = exc.response.status_code
+        return SessionService._worker_origin_code(
+            exc.response.status_code, detail=str(exc)
+        )
+
+    @staticmethod
+    def _worker_origin_code(status: int, detail: str | None = None) -> ProblemException:
+        """Map a worker-origin HTTP status to the controller's own problem+json: a worker 404 →
+        404 not-found, a worker **409 → 409 session-busy** (the no-queue busy signal; only the
+        headless send yields one — kept distinct from the controller's own env-not-running 409
+        ``conflict`` by its ``session-busy`` type so an ① driver can tell "busy, re-poll" from an
+        internal failure, M3), everything else (incl. 500) → 500 internal."""
         if status == 404:
             return ProblemException(404, ProblemType.not_found, "session not found")
+        if status == 409:
+            return ProblemException(
+                409, ProblemType.session_busy, "session is busy with an in-flight turn"
+            )
         return ProblemException(
-            500, ProblemType.internal, "worker session op failed", detail=str(exc)
+            500, ProblemType.internal, "worker session op failed", detail=detail
         )

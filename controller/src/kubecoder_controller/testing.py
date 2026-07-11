@@ -602,7 +602,7 @@ def make_context(
     from kubecoder_controller.recovery import RecoveryLoop, RecoveryService
     from kubecoder_controller.rename_service import RenameService
     from kubecoder_controller.repo_cleanup_service import RepoCleanupService
-    from kubecoder_controller.sessions import SessionService
+    from kubecoder_controller.sessions import SessionService, open_response_stream
     from kubecoder_controller.shared_repo_gc import SharedRepoGCLoop, SharedRepoGCService
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.sync_service import SyncService
@@ -665,7 +665,9 @@ def make_context(
     )
     worker_client = WorkerClient(httpx.AsyncClient())
     tunnel_service = TunnelService(store, cache, k8s, worker_client)
-    session_service = SessionService(store, cache, k8s, worker_client)
+    session_service = SessionService(
+        store, cache, k8s, worker_client, open_response_stream(httpx.AsyncClient())
+    )
     rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
     notifications = NotificationSubscriptionManager(

@@ -9,19 +9,23 @@ import httpx
 import pytest
 
 from kubecoder_contracts import (
+    HeadlessCreateRequest,
+    HeadlessStatus,
     SessionCwdsResponse,
     SessionListResponse,
+    SessionLogResponse,
     SessionMode,
     SessionOpResult,
     SessionState,
     SessionView,
+    StatusSnapshot,
 )
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
-from kubecoder_controller.sessions import SessionService
+from kubecoder_controller.sessions import ResponseStreamSource, SessionService, open_response_stream
 from kubecoder_controller.worker_client import WorkerUnreachable
 
 from .conftest import FakeCoreV1, make_store, write_env
@@ -36,6 +40,9 @@ def _http_status_error(status: int) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("worker error", request=request, response=response)
 
 
+SNAP_TIME = datetime(2026, 6, 16, 18, 40, 11)
+
+
 class FakeWorker:
     def __init__(
         self,
@@ -47,6 +54,10 @@ class FakeWorker:
         self.http_status = http_status
         self.calls: list[tuple[str, str, str, str | None]] = []
         self.start_cwds: list[str | None] = []
+        self.create_requests: list[HeadlessCreateRequest | None] = []
+        self.messages: list[str] = []
+        self.log_args: list[tuple[int | None, int | None]] = []
+        self.status_wait_ms: list[int | None] = []
 
     async def list_sessions(self, pod_ip: str, token: str) -> SessionListResponse:
         self._do("list", pod_ip, token, None)
@@ -80,12 +91,61 @@ class FakeWorker:
         self._do("clear", pod_ip, token, name)
         return SessionOpResult(name=name, state=SessionState.running, session_id="9d2a")
 
+    async def create_headless(
+        self, pod_ip: str, token: str, request: HeadlessCreateRequest | None
+    ) -> StatusSnapshot:
+        self.create_requests.append(request)
+        self._do("create_headless", pod_ip, token, None)
+        return StatusSnapshot(
+            name="claude",
+            mode=SessionMode.headless,
+            cwd="DA",
+            last_activity_at=SNAP_TIME,
+            status=HeadlessStatus.idle,
+        )
+
+    async def send_headless(
+        self, pod_ip: str, token: str, name: str, message: str
+    ) -> None:
+        self.messages.append(message)
+        self._do("send", pod_ip, token, name)
+
+    async def get_session_log(
+        self, pod_ip: str, token: str, name: str, head: int | None, tail: int | None
+    ) -> SessionLogResponse:
+        self.log_args.append((head, tail))
+        self._do("log", pod_ip, token, name)
+        return SessionLogResponse(lines=["[00:01] started", "[00:02] done"])
+
+    async def interrupt_headless(self, pod_ip: str, token: str, name: str) -> None:
+        self._do("interrupt", pod_ip, token, name)
+
+    async def get_session_status(
+        self, pod_ip: str, token: str, name: str, wait_ms: int | None
+    ) -> StatusSnapshot:
+        self.status_wait_ms.append(wait_ms)
+        self._do("status", pod_ip, token, name)
+        return StatusSnapshot(
+            name=name,
+            mode=SessionMode.headless,
+            cwd="DA",
+            last_activity_at=SNAP_TIME,
+            status=HeadlessStatus.busy,
+            turn=3,
+        )
+
     def _do(self, op: str, pod_ip: str, token: str, name: str | None) -> None:
         self.calls.append((op, pod_ip, token, name))
         if self.unreachable:
             raise WorkerUnreachable("connection refused")
         if self.http_status is not None:
             raise _http_status_error(self.http_status)
+
+
+def _no_stream(*_args: object, **_kwargs: object) -> object:
+    # The default response-stream source for the buffered-op tests: they never stream, so opening
+    # a stream is a bug (it would mean a non-response op reached the streaming leg).
+    raise AssertionError("response stream should not be opened in this test")
 
 
 def _service(
@@ -97,6 +157,7 @@ def _service(
     running: bool = True,
     with_secret: bool = True,
     pod_ip: str | None = "10.0.0.7",
+    response_stream: ResponseStreamSource | None = None,
 ) -> SessionService:
     cache = LiveCache()
     core = FakeCoreV1()
@@ -108,7 +169,13 @@ def _service(
             data={"controlToken": base64.b64encode(TOKEN.encode()).decode()}
         )
     store = make_store(config, settings, meta, cache, WorkerStatusCache())
-    return SessionService(store, cache, K8sClient("kubecoder-prd", core, None), worker)
+    return SessionService(
+        store,
+        cache,
+        K8sClient("kubecoder-prd", core, None),
+        worker,
+        response_stream or _no_stream,  # type: ignore[arg-type]
+    )
 
 
 def test_list_proxies_to_worker_with_pod_ip_and_token(
@@ -270,3 +337,309 @@ def test_start_launch_failed_passes_through_500(
         asyncio.run(svc.start(ENV_ID))
     assert exc.value.problem.status == 500
     assert exc.value.problem.type == "internal"
+
+
+# --- headless drive (slice 075) — the buffered ops -------------------------------------
+
+
+def test_create_headless_forwards_request_and_returns_snapshot(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+    request = HeadlessCreateRequest(cwd="DA/pkg", agent="code-writer", model="sonnet")
+
+    snap = asyncio.run(svc.create_headless(ENV_ID, request))
+
+    assert snap.mode == SessionMode.headless
+    assert snap.status == HeadlessStatus.idle
+    assert worker.create_requests == [request]
+    assert worker.calls == [("create_headless", "10.0.0.7", TOKEN, None)]
+
+
+def test_create_headless_without_body_carries_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    asyncio.run(svc.create_headless(ENV_ID, None))
+
+    assert worker.create_requests == [None]
+
+
+def test_send_forwards_message_and_returns_none(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    result = asyncio.run(svc.send(ENV_ID, "claude", "do the thing"))
+
+    assert result is None
+    assert worker.messages == ["do the thing"]
+    assert worker.calls == [("send", "10.0.0.7", TOKEN, "claude")]
+
+
+def test_send_busy_session_passes_through_409_session_busy(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # M3: a worker 409 (busy) surfaces as a distinguishable ① 409 with the session-busy type —
+    # NOT collapsed to 500, and NOT the env-not-running conflict type.
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=409))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.send(ENV_ID, "claude", "hi"))
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "session-busy"
+
+
+def test_env_not_running_409_is_distinct_conflict_type(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The other half of M3: the controller's own env-not-running 409 keeps the `conflict` type,
+    # so an ① driver tells "busy, re-poll" (session-busy) from "env down" (conflict) by type.
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.send(ENV_ID, "claude", "hi"))
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "conflict"
+
+
+def test_get_log_forwards_head_tail(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    resp = asyncio.run(svc.get_log(ENV_ID, "claude", 5, 10))
+
+    assert resp.lines == ["[00:01] started", "[00:02] done"]
+    assert worker.log_args == [(5, 10)]
+    assert worker.calls == [("log", "10.0.0.7", TOKEN, "claude")]
+
+
+def test_interrupt_proxies_with_name(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    asyncio.run(svc.interrupt(ENV_ID, "claude"))
+
+    assert worker.calls == [("interrupt", "10.0.0.7", TOKEN, "claude")]
+
+
+def test_status_forwards_wait_ms_and_returns_mode(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    worker = FakeWorker()
+    svc = _service(config, settings, metadata_store, worker)
+
+    snap = asyncio.run(svc.status(ENV_ID, "claude", 4000))
+
+    assert snap.mode == SessionMode.headless
+    assert snap.turn == 3
+    assert worker.status_wait_ms == [4000]
+    assert worker.calls == [("status", "10.0.0.7", TOKEN, "claude")]
+
+
+def test_unknown_headless_name_passes_through_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=404))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.interrupt(ENV_ID, "ghost"))
+    assert exc.value.problem.status == 404
+    assert exc.value.problem.type == "not-found"
+
+
+# --- headless drive (slice 075) — the response SSE streaming passthrough (CT-30) --------
+
+_SSE_BYTES = (
+    b'event: log\ndata: {"line":"working","offset":12}\n\n'
+    b'event: result\ndata: {"turn":1,"result":"done"}\n\n'
+)
+
+
+def _sse_response(body: bytes) -> httpx.Response:
+    # A GENUINELY streaming 200 response (async-generator body) — a MockTransport response built
+    # from eager `content=bytes` is marked stream-consumed, so aiter_raw() would raise; the real
+    # worker stream is un-consumed, so the test must mimic that.
+    async def stream() -> object:
+        yield body
+
+    return httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, content=stream()
+    )
+
+
+def _sse_source(handler: object) -> ResponseStreamSource:
+    # The REAL production stream factory over an httpx.MockTransport worker — exercises
+    # open_response_stream + the status check + the raw-bytes passthrough end to end.
+    return open_response_stream(httpx.AsyncClient(transport=httpx.MockTransport(handler)))  # type: ignore[arg-type]
+
+
+async def _drain(svc: SessionService, name: str, wait_ms: int | None, offset: int | None) -> bytes:
+    frames = await svc.response(ENV_ID, name, wait_ms, offset)
+    chunks = [chunk async for chunk in frames]
+    return b"".join(chunks)
+
+
+def test_response_streams_worker_sse_through_unmodified(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        return _sse_response(_SSE_BYTES)
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    out = asyncio.run(_drain(svc, "claude", None, None))
+
+    assert out == _SSE_BYTES  # dumb passthrough — bytes are not re-framed
+    assert seen["path"] == "/sessions/headless/claude/response"
+
+
+def test_response_forwards_wait_ms_and_offset(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    seen: dict[str, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["waitMs"] = request.url.params.get("waitMs")
+        seen["offset"] = request.url.params.get("offset")
+        return _sse_response(_SSE_BYTES)
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    asyncio.run(_drain(svc, "claude", 5000, 42))
+
+    assert seen == {"waitMs": "5000", "offset": "42"}
+
+
+def test_response_upstream_404_maps_to_404_no_stream(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"type": "not-found", "title": "no", "status": 404})
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.response(ENV_ID, "ghost", None, None))
+    assert exc.value.problem.status == 404
+    assert exc.value.problem.type == "not-found"
+
+
+def test_response_upstream_409_maps_to_session_busy_no_stream(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"type": "session-busy", "title": "busy", "status": 409})
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.response(ENV_ID, "claude", None, None))
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "session-busy"
+
+
+def test_response_upstream_500_maps_to_internal_no_stream(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"type": "internal", "title": "boom", "status": 500})
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.response(ENV_ID, "claude", None, None))
+    assert exc.value.problem.status == 500
+    assert exc.value.problem.type == "internal"
+
+
+def test_response_open_transport_error_maps_to_502(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.response(ENV_ID, "claude", None, None))
+    assert exc.value.problem.status == 502
+    assert exc.value.problem.type == "worker-unreachable"
+
+
+def test_response_resolves_before_streaming(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A pre-stream failure (env not running) is a clean 409 with NO stream opened — the default
+    # _no_stream source raises if it is ever reached, so a green run proves resolve ran first.
+    svc = _service(config, settings, metadata_store, FakeWorker(), running=False)
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.response(ENV_ID, "claude", None, None))
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "conflict"
+
+
+class _RecordingStream:
+    """A response-stream source that records teardown, so a caller-disconnect can be asserted to
+    close the upstream httpx stream (the finally in SessionService._passthrough)."""
+
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = chunks
+        self.exited = False
+
+    def __call__(self, *_args: object, **_kwargs: object) -> _RecordingStream:
+        return self
+
+    async def __aenter__(self) -> _RecordingStream:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.exited = True
+
+    status_code = 200
+
+    async def aiter_raw(self):  # noqa: ANN202 — async generator over the canned chunks
+        for chunk in self._chunks:
+            yield chunk
+
+    async def aread(self) -> bytes:
+        return b""
+
+
+def test_response_disconnect_closes_upstream_stream(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    rec = _RecordingStream([b"event: log\n", b"data: x\n\n"])
+    svc = _service(config, settings, metadata_store, FakeWorker(), response_stream=rec)
+
+    async def partial() -> bytes:
+        frames = await svc.response(ENV_ID, "claude", None, None)
+        it = frames.__aiter__()
+        first = await it.__anext__()
+        await it.aclose()  # the ① caller drops → StreamingResponse closes the generator
+        return first
+
+    first = asyncio.run(partial())
+
+    assert first == b"event: log\n"
+    assert rec.exited is True  # the upstream httpx stream context was exited (no leak)

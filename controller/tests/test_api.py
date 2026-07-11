@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -15,6 +16,7 @@ from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.sessions import open_response_stream
 from kubecoder_controller.testing import build_controller_app
 from kubecoder_controller.worker_client import WorkerUnreachable
 
@@ -494,6 +496,88 @@ def test_session_routes_are_wired(
     ):
         assert resp.status_code == 409
         assert resp.json()["type"] == "conflict"
+
+
+def test_headless_drive_routes_are_wired(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The new headless drive routes reach the service (env not running → 409 conflict), proving
+    # they are mounted and env-gated. The response GET resolves BEFORE streaming, so a pre-stream
+    # failure is a clean 409 problem+json, never a 200 empty SSE.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)  # no pod in cache → provisioning
+    base = "/environments/pvginkel-da-abc/sessions"
+    for resp in (
+        client.post(f"{base}/headless", headers=AUTH),
+        client.post(f"{base}/headless/claude/messages", headers=AUTH, json={"message": "hi"}),
+        client.get(f"{base}/headless/claude/response", headers=AUTH),
+        client.get(f"{base}/headless/claude/log", headers=AUTH),
+        client.post(f"{base}/headless/claude/interrupt", headers=AUTH),
+        client.get(f"{base}/claude", headers=AUTH),
+    ):
+        assert resp.status_code == 409
+        assert resp.json()["type"] == "conflict"
+
+
+def test_send_message_requires_body(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The send body (HeadlessSendRequest) is required — a body-less POST is a validation-error
+    # problem+json, distinct from the create-headless POST whose body is optional.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    client, _ = _client_ctx(config, settings, metadata_store)
+    resp = client.post(
+        "/environments/pvginkel-da-abc/sessions/headless/claude/messages", headers=AUTH
+    )
+    _assert_validation_problem(resp)
+
+
+def test_headless_response_route_streams_worker_sse_through(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # End-to-end at the route level: a running env with an injected mock worker SSE → the ①
+    # response endpoint returns a text/event-stream StreamingResponse whose body is the worker's
+    # frames verbatim (the controller's first streaming ① surface, CT-30).
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+    built.context.cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
+    )
+    built.core.secrets[f"{env_id}-control"] = SimpleNamespace(
+        data={"controlToken": base64.b64encode(b"tok").decode()}
+    )
+    sse = (
+        b'event: log\ndata: {"line":"working","offset":9}\n\n'
+        b'event: result\ndata: {"turn":1,"result":"done"}\n\n'
+    )
+
+    async def sse_stream() -> object:
+        # A genuinely-streaming body (not eager content), so aiter_raw() streams it through as
+        # the real un-consumed worker stream would.
+        yield sse
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse_stream()
+        )
+
+    built.context.session_service._response_stream = open_response_stream(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    client = TestClient(built.app)
+
+    resp = client.get(f"/environments/{env_id}/sessions/headless/claude/response", headers=AUTH)
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.content == sse
 
 
 def test_start_session_body_is_optional(

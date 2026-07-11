@@ -103,6 +103,27 @@ def test_worker_status_cache_is_single_shared_instance(
 # --- slice 058: dead-weight detector + cleanup + shared-repo GC wiring (TS-12) ----------
 
 
+def test_build_context_wires_dedicated_sessions_stream_client(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # 075 (CT-30): the headless response-SSE passthrough rides a DEDICATED streaming client whose
+    # read timeout exceeds the worker's 20 s heartbeat — a distinct client from the shared 15 s
+    # worker client (which would kill a quiet-but-alive stream between heartbeats). Driven through
+    # the REAL composition root.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+    from kubecoder_controller.notifications import STREAM_TIMEOUT
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1())
+    context = build_context(settings, config, k8s)
+
+    stream_client = context.sessions_stream_http_client
+    assert stream_client is not None
+    assert stream_client is not context.worker_http_client  # not the shared 15 s client
+    assert stream_client.timeout.read == STREAM_TIMEOUT.read  # ~60 s
+    assert stream_client.timeout.read > 20  # exceeds the worker heartbeat interval
+
+
 def test_build_context_wires_slice_058_services(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
