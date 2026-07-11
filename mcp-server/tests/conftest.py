@@ -1,0 +1,142 @@
+"""Shared fixtures + harnesses for the MCP adapter tests.
+
+Two boundaries, two harnesses — both faithful (no new fakes of controlled components):
+
+- **The controller (surface ①)** is faked at the HTTP boundary with an ``httpx.MockTransport``
+  (mirroring ``bot/tests/test_controller_client.py``): the adapter's real
+  :class:`~kubecoder_mcp.controller_client.ControllerClient` runs, only the network is stubbed. A
+  recording ``handler`` closure captures the method/URL/bearer/body each tool call produced.
+- **The MCP surface** is exercised through the **real MCP protocol**: :func:`mcp_session` connects a
+  real ``ClientSession`` to the adapter's server over in-memory streams; :func:`http_mcp_session`
+  drives the **real Streamable-HTTP transport** in-process via an ``httpx`` ASGI transport. Both run
+  the full server (tool dispatch, structured content, ``isError`` conversion) — nothing about the
+  tool layer is stubbed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.types import CallToolResult
+
+from kubecoder_mcp.config import Settings
+from kubecoder_mcp.context import AdapterContext
+from kubecoder_mcp.controller_client import ControllerClient
+from kubecoder_mcp.server import build_app, build_server
+
+CONTROLLER_URL = "http://controller:8080"
+API_TOKEN = "api-token"
+
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def make_settings(**overrides: Any) -> Settings:
+    base: dict[str, Any] = {
+        "controller_url": CONTROLLER_URL,
+        "api_token": API_TOKEN,
+        "mcp_host": "0.0.0.0",
+        "mcp_port": 8080,
+        "mcp_auth_token": None,
+    }
+    base.update(overrides)
+    return Settings(**base)
+
+
+def make_client(handler: Handler) -> ControllerClient:
+    """A real ``ControllerClient`` whose transport is an ``httpx.MockTransport`` on ``handler``."""
+    return ControllerClient(
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)), CONTROLLER_URL, API_TOKEN
+    )
+
+
+def make_context(handler: Handler, *, settings: Settings | None = None) -> AdapterContext:
+    settings = settings or make_settings()
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    controller = ControllerClient(http, settings.controller_url, settings.api_token)
+    return AdapterContext(settings=settings, controller=controller, http_clients=[http])
+
+
+def env_json(env_id: str = "e-1", status: str = "running", **extra: Any) -> dict[str, Any]:
+    """A minimal valid ``Environment`` wire body (camelCase), mirroring the bot's test fixture."""
+    return {
+        "envId": env_id,
+        "repo": "pvginkel/DesignAssistant",
+        "profile": "claude-dev",
+        "status": status,
+        "capabilities": {
+            "claudeCode": {"enabled": True},
+            "codeTunnel": {"enabled": True, "state": "inactive"},
+            "github": {"level": "rw"},
+        },
+        "endpoints": {"dnsName": f"{env_id}.home"},
+        "memoryLimit": "8Gi",
+        "storage": {"envFolder": f"/zfs/{env_id}"},
+        "createdAt": "2026-06-16T18:24:55Z",
+        "updatedAt": "2026-06-16T18:25:40Z",
+        **extra,
+    }
+
+
+# --- MCP protocol harnesses -------------------------------------------------------------
+
+
+@asynccontextmanager
+async def mcp_session(context: AdapterContext) -> AsyncIterator[ClientSession]:
+    """A real MCP ``ClientSession`` connected to the adapter's server over in-memory streams."""
+    server = build_server(context)
+    async with create_connected_server_and_client_session(server) as session:
+        yield session
+
+
+@asynccontextmanager
+async def http_mcp_session(context: AdapterContext) -> AsyncIterator[ClientSession]:
+    """A real MCP ``ClientSession`` connected over the **Streamable-HTTP transport** — the app is
+    served in-process through an ``httpx`` ASGI transport (no port binding)."""
+    app = build_app(context)
+    http_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://mcp.test"
+    )
+    async with app.router.lifespan_context(app):
+        async with streamable_http_client(
+            "http://mcp.test/mcp", http_client=http_client
+        ) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                yield session
+    await http_client.aclose()
+
+
+def run(coro_factory: Callable[[], Awaitable[Any]]) -> Any:
+    return asyncio.run(coro_factory())
+
+
+def call_tool(context: AdapterContext, name: str, arguments: dict[str, Any]) -> CallToolResult:
+    """Drive one tool through the real MCP protocol and return its ``CallToolResult``."""
+
+    async def _run() -> CallToolResult:
+        async with mcp_session(context) as session:
+            return await session.call_tool(name, arguments)
+
+    return asyncio.run(_run())
+
+
+def list_tool_names(context: AdapterContext) -> list[str]:
+    async def _run() -> list[str]:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return sorted(t.name for t in tools.tools)
+
+    return asyncio.run(_run())
+
+
+def tool_error_text(result: CallToolResult) -> str:
+    """The text of an ``isError`` tool result (the LLM-facing rejection message)."""
+    assert result.isError, "expected an isError tool result"
+    return "".join(block.text for block in result.content if getattr(block, "type", None) == "text")

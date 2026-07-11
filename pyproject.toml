@@ -12,7 +12,7 @@ requires-python = ">=3.13"
 package = false
 
 [tool.uv.workspace]
-members = ["packages/*", "controller", "bot"]
+members = ["packages/*", "controller", "bot", "mcp-server"]
 
 [tool.uv.sources]
 kubecoder-contracts = { workspace = true }
@@ -35,7 +35,7 @@ dev = [
 # importlib mode lets identically-named test modules (test_health.py) coexist across
 # the per-app test dirs without __init__.py shims.
 addopts = "--import-mode=importlib"
-testpaths = ["packages", "controller", "bot", "tools/contracts_codegen/tests"]
+testpaths = ["packages", "controller", "bot", "mcp-server", "tools/contracts_codegen/tests"]
 # Put the workspace root on sys.path so tests can import the root-level `tools` namespace
 # (e.g. the contracts-codegen emitter), which is otherwise only importable from cwd.
 pythonpath = ["."]
@@ -52,5 +52,6 @@ known-first-party = [
     "kubecoder_contracts",
     "kubecoder_controller",
     "kubecoder_bot",
+    "kubecoder_mcp",
 ]
 

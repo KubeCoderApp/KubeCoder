@@ -1,0 +1,241 @@
+"""Contract tests for the adapter's surface-① client (env methods) against ``httpx.MockTransport``
+— pins method, URL, bearer header, request body, and error mapping. Mirrors
+``bot/tests/test_controller_client.py``; the adapter carries its own client (it must not import
+``kubecoder_bot``)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+
+from kubecoder_contracts import DeadWeightKind, EnvStatus, SyncMode
+from kubecoder_mcp.controller_client import ControllerError
+
+from .conftest import env_json, make_client
+
+
+def test_create_sends_bearer_and_repo_returns_environment() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = request.content
+        return httpx.Response(202, json=env_json())
+
+    env = asyncio.run(make_client(handler).create_environment("pvginkel/DesignAssistant"))
+
+    assert seen["method"] == "POST"
+    assert seen["url"] == "http://controller:8080/environments"
+    assert seen["auth"] == "Bearer api-token"
+    assert b'"repo":"pvginkel/DesignAssistant"' in seen["body"]
+    assert env.env_id == "e-1"
+
+
+def test_list_environments_passes_filters_and_parses_items() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json={"items": [env_json("e-1", "running")]})
+
+    envs = asyncio.run(make_client(handler).list_environments(status=EnvStatus.running, repo="a/b"))
+    assert "status=running" in seen["url"]
+    assert "repo=a%2Fb" in seen["url"] or "repo=a/b" in seen["url"]
+    assert envs[0].status == EnvStatus.running
+
+
+def _check_lifecycle_post(method_name: str, expected_path: str, status: str) -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(202, json=env_json("e-1", status))
+
+    env = asyncio.run(getattr(make_client(handler), method_name)("e-1"))
+    assert seen["method"] == "POST"
+    assert seen["url"] == f"http://controller:8080{expected_path}"
+    assert seen["auth"] == "Bearer api-token"
+    assert env.env_id == "e-1"
+
+
+def test_get_stop_kill_start_reset_hit_expected_paths() -> None:
+    _check_lifecycle_post("stop_environment", "/environments/e-1/stop", "stopping")
+    _check_lifecycle_post("kill_environment", "/environments/e-1/kill", "stopping")
+    _check_lifecycle_post("start_environment", "/environments/e-1/start", "starting")
+    _check_lifecycle_post("reset_environment", "/environments/e-1/reset", "starting")
+
+
+def test_get_environment_gets_path() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        return httpx.Response(200, json=env_json())
+
+    asyncio.run(make_client(handler).get_environment("e-1"))
+    assert seen["method"] == "GET"
+    assert seen["url"] == "http://controller:8080/environments/e-1"
+
+
+def test_rename_sends_body_returns_env() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json=env_json("e-1", "running", name="My Env"))
+
+    env = asyncio.run(make_client(handler).rename_environment("e-1", "My Env"))
+    assert seen["url"] == "http://controller:8080/environments/e-1/rename"
+    assert seen["body"] == {"name": "My Env"}
+    assert env.name == "My Env"
+
+
+def test_rename_conflict_raises_controller_error() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"type": "name-conflict", "title": "Name already in use", "status": 409},
+            headers={"content-type": "application/problem+json"},
+        )
+
+    try:
+        asyncio.run(make_client(handler).rename_environment("e-1", "Taken"))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "name-conflict"
+
+
+def test_delete_404_is_success_returns_none() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"type": "not-found", "title": "gone", "status": 404})
+
+    assert asyncio.run(make_client(handler).delete_environment("e-1")) is None
+
+
+def test_delete_other_error_raises() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"type": "conflict", "title": "busy", "status": 409})
+
+    try:
+        asyncio.run(make_client(handler).delete_environment("e-1"))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 409
+
+
+def test_sync_posts_mode_and_parses_result() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["body"] = request.content
+        return httpx.Response(
+            200,
+            json={"mode": "full-sync", "repos": [], "restartNeeded": [], "restartPerformed": True},
+        )
+
+    result = asyncio.run(make_client(handler).sync_environment("e-1", SyncMode.full_sync))
+    assert seen["url"] == "http://controller:8080/environments/e-1/sync"
+    assert b'"mode":"full-sync"' in seen["body"]
+    assert result.restart_performed is True
+
+
+def test_sync_restart_required_raises() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"type": "restart-required", "title": "restart needed", "status": 409,
+                  "restartNeeded": ["ports"]},
+            headers={"content-type": "application/problem+json"},
+        )
+
+    try:
+        asyncio.run(make_client(handler).sync_environment("e-1", SyncMode.safe_sync))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "restart-required"
+
+
+def test_cleanup_repo_posts_route_body_returns_env() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={**env_json("e-1", "running"), "deadWeightCopies": []})
+
+    env = asyncio.run(
+        make_client(handler).cleanup_repo(
+            "e-1", DeadWeightKind.shadowed, "pvginkel/shared/envs/a3efb1/work/Shared"
+        )
+    )
+    assert seen["url"] == "http://controller:8080/environments/e-1/repos/cleanup"
+    assert seen["body"] == {
+        "kind": "shadowed",
+        "location": "pvginkel/shared/envs/a3efb1/work/Shared",
+    }
+    assert env.dead_weight_copies == []
+
+
+def test_problem_json_maps_to_controller_error() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"type": "admission-blocked", "title": "Node at capacity", "status": 409,
+                  "maxEnvironments": 5},
+            headers={"content-type": "application/problem+json"},
+        )
+
+    try:
+        asyncio.run(make_client(handler).create_environment("pvginkel/x"))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "admission-blocked"
+        assert (exc.problem.model_extra or {})["maxEnvironments"] == 5
+
+
+def test_non_problem_error_body_synthesises_problem() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, text="bad gateway")
+
+    try:
+        asyncio.run(make_client(handler).get_environment("e-1"))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 502
+        assert exc.problem.type == "internal"
+
+
+def test_connect_error_wraps_into_controller_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    try:
+        asyncio.run(make_client(handler).list_environments())
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 503
+        assert exc.problem.type == "controller-unreachable"
+
+
+def test_read_timeout_wraps_into_controller_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    try:
+        asyncio.run(make_client(handler).get_environment("e-1"))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 503
+        assert exc.problem.type == "controller-unreachable"

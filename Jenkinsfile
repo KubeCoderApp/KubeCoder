@@ -119,6 +119,15 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             }
         }
 
+        stage('Build kubecoder-mcp') {
+            container('kaniko') {
+                helmCharts.kaniko("mcp-server/Dockerfile", ".", [
+                    "registry:5000/kubecoder-mcp:${currentBuild.number}",
+                    "registry:5000/kubecoder-mcp:latest",
+                ])
+            }
+        }
+
         // Push-to-deploy: trigger the HelmCharts target-state pipeline so the freshly
         // built images roll out (cicd.helmDeploy() mirrors DockerImages/Jenkinsfile). The
         // kubecoder chart only manages the controller/worker/bot Deployments — the per-env
