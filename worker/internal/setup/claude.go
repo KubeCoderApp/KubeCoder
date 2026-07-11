@@ -79,16 +79,21 @@ exit 0
 
 func claudeMdContext(cfg *config.Config) claudemd.Context {
 	autoStart := cfg.Env.CodeTunnel != nil && cfg.Env.CodeTunnel.AutoStart
-	var facts []string
+	var instructions string
 	if cfg.Env.Preamble != nil {
-		facts = cfg.Env.Preamble.Facts
+		instructions = cfg.Env.Preamble.Instructions
+	}
+	sections := make([]claudemd.InstructionSection, 0, len(cfg.Env.InstructionSections))
+	for _, s := range cfg.Env.InstructionSections {
+		sections = append(sections, claudemd.InstructionSection{Name: s.Name, Instructions: s.Instructions})
 	}
 	return claudemd.Context{
 		EnvId:               cfg.Env.EnvId,
 		Cwd:                 cfg.Env.Cwd,
 		GithubLevel:         string(cfg.Env.Github.Level),
 		CodeTunnelAutoStart: autoStart,
-		Facts:               facts,
+		Instructions:        instructions,
+		InstructionSections: sections,
 		KubeDevWrite:        cfg.Env.KubeDevWrite,
 		KubePrdWrite:        cfg.Env.KubePrdWrite,
 	}

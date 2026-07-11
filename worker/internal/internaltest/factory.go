@@ -91,7 +91,7 @@ func MakeConfig(opts SettingsOpts) *config.Config {
 		EnvId:       "ns-proj-abc123",
 		Cwd:         "proj",
 		Github:      contracts.WorkerGithub{Level: opts.GithubLevel},
-		Preamble:    &contracts.WorkerPreamble{Facts: nil},
+		Preamble:    &contracts.WorkerPreamble{Instructions: ""},
 		Packages:    opts.Packages,
 		Setup:       opts.Setup,
 		ControlPort: 9000,

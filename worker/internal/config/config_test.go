@@ -14,7 +14,8 @@ const envJSON = `{
   "cwd": "DesignAssistant",
   "github": {"level": "rw"},
   "codeTunnel": {"autoStart": true, "tunnelName": "pvginkel-designassistant-a3efb1"},
-  "preamble": {"facts": ["serves on :5000"]},
+  "preamble": {"instructions": "The web app serves on :5000."},
+  "instructionSections": [{"name": "postgres", "instructions": "Postgres listens on :5432."}],
   "setup": ["uv sync"],
   "controlPort": 9000
 }`
@@ -79,6 +80,16 @@ func TestLoadsContractAndPodEnv(t *testing.T) {
 	}
 	if !cfg.TunnelEnabled() {
 		t.Errorf("tunnel should be enabled")
+	}
+	// The retired preamble.facts is gone; the strict decode now carries the env-level
+	// instructions string plus the per-service/tool instructionSections list.
+	if cfg.Env.Preamble == nil || cfg.Env.Preamble.Instructions != "The web app serves on :5000." {
+		t.Errorf("preamble instructions = %+v, want %q", cfg.Env.Preamble, "The web app serves on :5000.")
+	}
+	if len(cfg.Env.InstructionSections) != 1 ||
+		cfg.Env.InstructionSections[0].Name != "postgres" ||
+		cfg.Env.InstructionSections[0].Instructions != "Postgres listens on :5432." {
+		t.Errorf("instructionSections = %+v, want one {postgres, Postgres listens on :5432.}", cfg.Env.InstructionSections)
 	}
 }
 

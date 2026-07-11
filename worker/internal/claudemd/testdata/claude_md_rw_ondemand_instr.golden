@@ -38,7 +38,14 @@ through the repo for build or test scripts.
 `--project=<project>` to the verb (e.g. `kc project test --project=worker`) to scope it to a
 single sub-project.
 
-## Project facts
+## What this environment can do
 
-- The web app serves on :5000.
-- Postgres on :5432.
+This env runs the DesignAssistant web app plus its Postgres database.
+
+### web
+
+The web app serves on http://localhost:5000.
+
+### postgres
+
+Postgres listens on :5432; connect as the `app` user.

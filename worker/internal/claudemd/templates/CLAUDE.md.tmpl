@@ -58,10 +58,16 @@ through the repo for build or test scripts.
 `--project=<project>` to the verb (e.g. `kc project test --project=worker`) to scope it to a
 single sub-project.
 
-{{ if .Facts -}}
-## Project facts
-
-{{ range .Facts -}}
-- {{ . }}
+{{ if or .Instructions .InstructionSections -}}
+## What this environment can do
+{{ if .Instructions }}
+{{ .Instructions }}
 {{ end -}}
+{{- range .InstructionSections }}
+{{- if .Instructions }}
+### {{ .Name }}
+
+{{ .Instructions }}
+{{ end -}}
+{{- end }}
 {{- end -}}

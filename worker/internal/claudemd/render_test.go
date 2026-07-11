@@ -73,34 +73,82 @@ func TestTunnelAutostartConditional(t *testing.T) {
 	}
 }
 
-func TestFactsBlock(t *testing.T) {
-	withFacts := baseCtx()
-	withFacts.Facts = []string{"The web app serves on :5000.", "Postgres on :5432."}
-	out := render(t, withFacts)
-	if !strings.Contains(out, "## Project facts") {
-		t.Errorf("facts header missing")
+// TestInstructionsRegion covers the "what this environment can do" region: the env-level
+// instructions lead paragraph, the per-service/tool subsections (name heading + body), the
+// empty-body omission, list ordering, and verbatim (non-templated) body insertion.
+func TestInstructionsRegion(t *testing.T) {
+	const regionHeader = "## What this environment can do"
+
+	// Env-level instructions render as the region's lead paragraph.
+	withEnv := baseCtx()
+	withEnv.Instructions = "This env runs the DesignAssistant web app plus its Postgres database."
+	env := render(t, withEnv)
+	if !strings.Contains(env, regionHeader) {
+		t.Errorf("region header missing when env instructions set")
 	}
-	if !strings.Contains(out, "- The web app serves on :5000.") {
-		t.Errorf("fact 1 missing")
+	if !strings.Contains(env, "This env runs the DesignAssistant web app plus its Postgres database.") {
+		t.Errorf("env-level instructions body missing")
 	}
-	if !strings.Contains(out, "- Postgres on :5432.") {
-		t.Errorf("fact 2 missing")
+
+	// No instructions anywhere -> the whole region is absent.
+	if out := render(t, baseCtx()); strings.Contains(out, regionHeader) {
+		t.Errorf("region header should be absent when there are no instructions")
 	}
-	noFacts := baseCtx()
-	if strings.Contains(render(t, noFacts), "## Project facts") {
-		t.Errorf("facts header should be absent when no facts")
+
+	// A per-service/tool section renders its name as a heading and its instructions as the body,
+	// with multiple sections in list order.
+	withSections := baseCtx()
+	withSections.InstructionSections = []InstructionSection{
+		{Name: "web", Instructions: "The web app serves on http://localhost:5000."},
+		{Name: "postgres", Instructions: "Postgres listens on :5432."},
+	}
+	sec := render(t, withSections)
+	if !strings.Contains(sec, regionHeader) {
+		t.Errorf("region header missing when only sections set")
+	}
+	if !strings.Contains(sec, "### web") || !strings.Contains(sec, "The web app serves on http://localhost:5000.") {
+		t.Errorf("web section heading/body missing")
+	}
+	if !strings.Contains(sec, "### postgres") || !strings.Contains(sec, "Postgres listens on :5432.") {
+		t.Errorf("postgres section heading/body missing")
+	}
+	if strings.Index(sec, "### web") > strings.Index(sec, "### postgres") {
+		t.Errorf("sections rendered out of order: web must precede postgres")
+	}
+
+	// A section with an empty body renders nothing (not even its heading).
+	withEmpty := baseCtx()
+	withEmpty.InstructionSections = []InstructionSection{
+		{Name: "kept", Instructions: "Rendered."},
+		{Name: "dropped", Instructions: ""},
+	}
+	empty := render(t, withEmpty)
+	if !strings.Contains(empty, "### kept") {
+		t.Errorf("non-empty section missing")
+	}
+	if strings.Contains(empty, "### dropped") {
+		t.Errorf("empty-body section should not render a heading")
+	}
+
+	// Instructions are inserted verbatim — a template action in the body text is NOT evaluated.
+	verbatim := baseCtx()
+	verbatim.Instructions = "Run {{ kc project info }} to discover capabilities."
+	if out := render(t, verbatim); !strings.Contains(out, "Run {{ kc project info }} to discover capabilities.") {
+		t.Errorf("env instructions must be inserted verbatim (no template evaluation)")
 	}
 }
 
 // TestProjectAutomationBlock asserts the static `kc project` build/test block is rendered
-// unconditionally — present regardless of GithubLevel, CodeTunnelAutoStart, and Facts — and
-// keeps the `kc project info` pointer prominent. The block advertises no exit-2 form: the
-// `--project` scoping example always carries an execution verb.
+// unconditionally — present regardless of GithubLevel, CodeTunnelAutoStart, and the instructions
+// region — and keeps the `kc project info` pointer prominent. The block advertises no exit-2 form:
+// the `--project` scoping example always carries an execution verb.
 func TestProjectAutomationBlock(t *testing.T) {
 	cases := []Context{
 		baseCtx(),
 		{EnvId: "e", Cwd: "c", GithubLevel: "none"},
-		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true, Facts: []string{"x"}},
+		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true,
+			Instructions:        "x",
+			InstructionSections: []InstructionSection{{Name: "svc", Instructions: "y"}}},
 		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true},
 	}
 	for _, ctx := range cases {
@@ -123,33 +171,41 @@ func TestProjectAutomationBlock(t *testing.T) {
 }
 
 // TestGoldenByteEqual asserts the Go render is byte-stable across every
-// (github x autostart x facts) permutation. The Go worker owns the render; the goldens are
+// (github x autostart x instructions) permutation. The Go worker owns the render; the goldens are
 // regenerated from the template with both kube write-flags false (base kubeconfig only).
 // The write-flag dimension is independent and covered by Contains-style assertions
-// (TestKubeconfigWriteFlags / TestEnvIdEnvVarDocumented) rather than exploding this matrix.
+// (TestKubeconfigWriteFlags / TestEnvIdEnvVarDocumented) rather than exploding this matrix. The
+// `instr` variant exercises env-level instructions AND per-service/tool sections together; the
+// finer-grained region cases (env-only, sections-only, empty-body omission) live in
+// TestInstructionsRegion.
 func TestGoldenByteEqual(t *testing.T) {
-	facts := []string{"The web app serves on :5000.", "Postgres on :5432."}
+	instructions := "This env runs the DesignAssistant web app plus its Postgres database."
+	sections := []InstructionSection{
+		{Name: "web", Instructions: "The web app serves on http://localhost:5000."},
+		{Name: "postgres", Instructions: "Postgres listens on :5432; connect as the `app` user."},
+	}
 	for _, gh := range []string{"rw", "none"} {
 		for _, auto := range []bool{true, false} {
-			for _, hasFacts := range []bool{true, false} {
+			for _, hasInstr := range []bool{true, false} {
 				ctx := Context{
 					EnvId:               "pvginkel-designassistant-a3efb1",
 					Cwd:                 "DesignAssistant",
 					GithubLevel:         gh,
 					CodeTunnelAutoStart: auto,
 				}
-				if hasFacts {
-					ctx.Facts = facts
+				if hasInstr {
+					ctx.Instructions = instructions
+					ctx.InstructionSections = sections
 				}
 				autoS := "ondemand"
 				if auto {
 					autoS = "autostart"
 				}
-				factsS := "nofacts"
-				if hasFacts {
-					factsS = "facts"
+				instrS := "noinstr"
+				if hasInstr {
+					instrS = "instr"
 				}
-				name := "claude_md_" + gh + "_" + autoS + "_" + factsS + ".golden"
+				name := "claude_md_" + gh + "_" + autoS + "_" + instrS + ".golden"
 				got := render(t, ctx)
 				if *update {
 					if err := os.WriteFile(filepath.Join("testdata", name), []byte(got), 0o644); err != nil {
