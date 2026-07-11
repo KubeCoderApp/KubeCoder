@@ -56,11 +56,24 @@ def make_client(handler: Handler) -> ControllerClient:
     )
 
 
-def make_context(handler: Handler, *, settings: Settings | None = None) -> AdapterContext:
+def make_context(
+    handler: Handler, *, settings: Settings | None = None, project_handler: Handler | None = None
+) -> AdapterContext:
+    """A context whose two controller clients ride ``httpx.MockTransport``. ``handler`` backs the
+    default client (env tools + the fast ``list_projects`` GET); ``project_handler`` (defaults to
+    ``handler``) backs the dedicated long-read ``project_controller`` the run-verbs ride — pass a
+    distinct one to prove which client a tool used."""
     settings = settings or make_settings()
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     controller = ControllerClient(http, settings.controller_url, settings.api_token)
-    return AdapterContext(settings=settings, controller=controller, http_clients=[http])
+    project_http = httpx.AsyncClient(transport=httpx.MockTransport(project_handler or handler))
+    project_controller = ControllerClient(project_http, settings.controller_url, settings.api_token)
+    return AdapterContext(
+        settings=settings,
+        controller=controller,
+        project_controller=project_controller,
+        http_clients=[http, project_http],
+    )
 
 
 def env_json(env_id: str = "e-1", status: str = "running", **extra: Any) -> dict[str, Any]:

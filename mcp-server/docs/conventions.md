@@ -15,10 +15,12 @@ surface inbound; it **never** talks to the worker (CT-19).
   configured bind host/port.
 - Deliberately thin: unlike the bot there is no inbound event sink and no in-memory UI state — the
   surface is stateless request/response, **polling only** (no server→client notifications, CT-18).
-- Tasks 05/06 stash their **dedicated** long-timeout `httpx` clients on `AdapterContext.http_clients`
-  (the project run-verbs need a long buffered read; the response long-poll needs a long streaming
-  read) — separate from the default 15 s client the env tools ride. `aclose()` already tears down
-  every registered client.
+- The project run-verbs ride a **dedicated** long-read `httpx` client wrapped as
+  `AdapterContext.project_controller` (`PROJECT_COMMAND_TIMEOUT` — the buffered
+  `build`/`test`/`lint`/`setup` calls outlive the 15 s default; the fast `list_projects` GET stays on
+  the default `controller`). Task 06 adds a further dedicated (streaming) client for the response
+  long-poll. Both extra clients live on `AdapterContext.http_clients` alongside the default; `aclose()`
+  already tears down every registered client.
 
 ## The controller client (`controller_client.py`)
 
@@ -32,19 +34,23 @@ surface inbound; it **never** talks to the worker (CT-19).
   `delete_environment` treats 404 as success → returns `None`. This is the **only** place
   HTTP-to-controller logic lives.
 - It is a **separate** client from the bot's (same shape, different file): the adapter must not import
-  `kubecoder_bot`, and it grows the project + session/drive methods the bot never gets (Tasks 05/06).
+  `kubecoder_bot`, and it grows the project (`list_projects` / `run_project_command`, Task 05) +
+  session/drive methods (Task 06) the bot never gets.
 
 ## Tool families + the registration structure (`server.py` + `tools/`)
 
 - Every tool family registers onto **one** `FastMCP` via a `register_*_tools(mcp, context)` function.
   `build_server(context)` creates the server and calls each family's register function; Task 04 wires
-  `register_env_tools`, and Tasks 05/06 add `register_project_tools` / `register_session_tools`
-  **there** — no transport rework, just another registration call.
-- Tools live in `tools/`, one module per family (`tools/environment.py`). A tool is an `async def`
-  decorated with `@mcp.tool()`; its **signature type hints become the input schema** and its return
-  annotation the output schema — both derived from the `kubecoder_contracts` pydantic models (CT-21),
-  never re-declared. Each session/project tool (and every env tool) carries an **explicit `env`**
-  identifier — there is no implicit "current env" (CT-20).
+  `register_env_tools`, Task 05 adds `register_project_tools`, and Task 06 adds
+  `register_session_tools` **there** — no transport rework, just another registration call.
+- Tools live in `tools/`, one module per family (`tools/environment.py`, `tools/project.py`). A tool
+  is an `async def` decorated with `@mcp.tool()`; its **signature type hints become the input schema**
+  and its return annotation the output schema — both derived from the `kubecoder_contracts` pydantic
+  models (CT-21), never re-declared. Each session/project tool (and every env tool) carries an
+  **explicit `env`** identifier — there is no implicit "current env" (CT-20). One deliberate output
+  deviation: `list_projects` returns `{project, description, cwd}` rows, dropping the `ProjectView`
+  `repo` disambiguator except on same-named collisions — an adapter presentation shaping, not a
+  re-declared model.
 - **Error mapping (`tools/errors.py`).** Every tool body wraps its single ① call in
   `call_controller(...)`, which converts a `ControllerError` (a problem+json refusal or the
   synthesised transport `503`) into an MCP **tool error** (`ToolError` → `isError` result) the calling

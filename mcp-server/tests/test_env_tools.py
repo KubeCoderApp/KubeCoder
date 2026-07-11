@@ -42,9 +42,9 @@ def _recorder(response: httpx.Response, seen: dict) -> object:
     return handler
 
 
-def test_registers_exactly_the_env_tools() -> None:  # CT-05 + no project/session tools yet
+def test_registers_the_env_tools() -> None:  # CT-05 — the env family is registered
     context = make_context(lambda request: httpx.Response(200, json=env_json()))
-    assert list_tool_names(context) == EXPECTED_ENV_TOOLS
+    assert set(EXPECTED_ENV_TOOLS).issubset(set(list_tool_names(context)))
 
 
 def test_get_environment_threads_env_and_sends_bearer() -> None:  # CT-20 / CT-21

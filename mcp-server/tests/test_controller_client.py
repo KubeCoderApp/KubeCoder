@@ -15,6 +15,13 @@ from kubecoder_mcp.controller_client import ControllerError
 
 from .conftest import env_json, make_client
 
+PROJECT_LIST_JSON = {
+    "projects": [
+        {"project": "root", "description": "The repo itself", "cwd": ".", "repo": "pvginkel/App"},
+        {"project": "backend", "description": None, "cwd": "backend", "repo": "pvginkel/App"},
+    ]
+}
+
 
 def test_create_sends_bearer_and_repo_returns_environment() -> None:
     seen: dict = {}
@@ -185,6 +192,79 @@ def test_cleanup_repo_posts_route_body_returns_env() -> None:
         "location": "pvginkel/shared/envs/a3efb1/work/Shared",
     }
     assert env.dead_weight_copies == []
+
+
+def test_list_projects_gets_env_path_and_parses_rows() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json=PROJECT_LIST_JSON)
+
+    response = asyncio.run(make_client(handler).list_projects("e-1"))
+    assert seen["method"] == "GET"
+    assert seen["url"] == "http://controller:8080/environments/e-1/projects"
+    assert seen["auth"] == "Bearer api-token"
+    assert [v.project for v in response.projects] == ["root", "backend"]
+    assert response.projects[0].cwd == "."
+
+
+def test_run_project_command_posts_verb_path_and_body() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"ok": True, "exitCode": 0, "output": "build ok"})
+
+    result = asyncio.run(make_client(handler).run_project_command("e-1", "build", "backend"))
+    assert seen["method"] == "POST"
+    assert seen["url"] == "http://controller:8080/environments/e-1/projects/build"
+    assert seen["auth"] == "Bearer api-token"
+    assert seen["body"] == {"project": "backend"}
+    assert result.ok is True
+    assert result.exit_code == 0
+
+
+def test_run_project_command_omits_body_when_no_project() -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        return httpx.Response(200, json={"ok": True, "exitCode": 0, "output": "all ok"})
+
+    asyncio.run(make_client(handler).run_project_command("e-1", "test", None))
+    assert seen["body"] == b""  # body-less POST ⇒ all components
+
+
+def test_run_project_command_failure_is_result_not_error() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": False, "exitCode": 1, "output": "tests failed"})
+
+    result = asyncio.run(make_client(handler).run_project_command("e-1", "test", None))
+    assert result.ok is False  # a RUN-but-FAILED command is a normal 200 result
+    assert result.exit_code == 1
+    assert result.output == "tests failed"
+
+
+def test_run_project_command_env_not_running_raises() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"type": "env-not-running", "title": "Environment not running", "status": 409},
+            headers={"content-type": "application/problem+json"},
+        )
+
+    try:
+        asyncio.run(make_client(handler).run_project_command("e-1", "build", None))
+        raise AssertionError("expected ControllerError")
+    except ControllerError as exc:
+        assert exc.status == 409
+        assert exc.problem.type == "env-not-running"
 
 
 def test_problem_json_maps_to_controller_error() -> None:

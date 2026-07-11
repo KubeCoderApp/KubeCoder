@@ -25,6 +25,7 @@ from starlette.applications import Starlette
 from .auth import BearerAuthMiddleware
 from .context import AdapterContext
 from .tools.environment import register_env_tools
+from .tools.project import register_project_tools
 
 SERVER_NAME = "kubecoder-mcp"
 SERVER_INSTRUCTIONS = (
@@ -47,7 +48,8 @@ def build_server(context: AdapterContext) -> FastMCP:
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
     register_env_tools(mcp, context)
-    # Tasks 05/06 add register_project_tools(mcp, context) + register_session_tools(mcp, context).
+    register_project_tools(mcp, context)
+    # Task 06 adds register_session_tools(mcp, context).
     return mcp
 
 

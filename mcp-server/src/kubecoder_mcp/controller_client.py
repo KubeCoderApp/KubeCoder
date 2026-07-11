@@ -25,6 +25,9 @@ from kubecoder_contracts import (
     Environment,
     EnvStatus,
     Problem,
+    ProjectCommandRequest,
+    ProjectCommandResult,
+    ProjectListResponse,
     RenameEnvironmentRequest,
     RepoCleanupRequest,
     SyncMode,
@@ -32,10 +35,18 @@ from kubecoder_contracts import (
     SyncResult,
 )
 
-# The default buffered client's timeout. Mirrors the bot's CONTROLLER_TIMEOUT_SECONDS: fine for
-# the fast env endpoints. (Task 05's project run-verbs and Task 06's response long-poll each add a
-# DEDICATED long-timeout client alongside this one — they must not ride this 15s ceiling.)
+# The default buffered client's timeout. Mirrors the bot's CONTROLLER_TIMEOUT_SECONDS: fine for the
+# fast env endpoints (and the fast list_projects GET). (Task 06's response long-poll adds its own
+# DEDICATED streaming client alongside this one — it must not ride this 15s ceiling.)
 CONTROLLER_TIMEOUT_SECONDS = 15.0
+
+# The dedicated long-read timeout the project run-verbs (build / test / lint / setup) ride. The
+# controller holds `POST .../projects/{verb}` open until the worker returns one buffered JSON body,
+# up to its own 600s read ceiling (`PROJECT_COMMAND_TIMEOUT` in the controller). The adapter sits
+# one hop north of that same buffered call, so its read ceiling must clear the controller's —
+# else a real build aborts at 15s and surfaces as a spurious `503 controller-unreachable`. Only
+# `read` is long; connect/write/pool stay short. Wired onto `context.project_controller`.
+PROJECT_COMMAND_TIMEOUT = httpx.Timeout(connect=5.0, read=630.0, write=5.0, pool=5.0)
 
 
 class ControllerError(Exception):
@@ -178,3 +189,29 @@ class ControllerClient:
         body = RepoCleanupRequest(kind=kind, location=location).model_dump(by_alias=True)
         resp = await self._request("POST", f"/environments/{env_id}/repos/cleanup", json=body)
         return Environment.model_validate(resp.json())
+
+    # --- projects ----------------------------------------------------------------------
+
+    async def list_projects(self, env_id: str) -> ProjectListResponse:
+        """List the env's projects (surface ① ``GET .../projects``). A fast buffered GET — rides the
+        default 15s client; returns the :class:`ProjectListResponse` verbatim."""
+        resp = await self._request("GET", f"/environments/{env_id}/projects")
+        return ProjectListResponse.model_validate(resp.json())
+
+    async def run_project_command(
+        self, env_id: str, verb: str, project: str | None
+    ) -> ProjectCommandResult:
+        """Run ``kc project <verb>`` in the env (surface ① ``POST .../projects/{verb}``). The
+        optional ``project`` selector rides as ``{"project": ...}``; absent ⇒ **all** components (no
+        body). A command that RUNS but FAILS is a normal result (``ok=False``, nonzero exit code),
+        NOT a ``ControllerError`` — only infra failures (env-not-running / unreachable / unknown
+        verb or component) raise. This is a **buffered, minutes-long** call, so issue it on the
+        dedicated long-read client (``context.project_controller``), never the default 15s one, else
+        a real build aborts at 15s as a spurious ``503 controller-unreachable``."""
+        body = (
+            ProjectCommandRequest(project=project).model_dump(by_alias=True)
+            if project is not None
+            else None
+        )
+        resp = await self._request("POST", f"/environments/{env_id}/projects/{verb}", json=body)
+        return ProjectCommandResult.model_validate(resp.json())
