@@ -96,18 +96,37 @@ anything**. Then route by `reason`:
 yourself dispatching dev agents or fixing code, stop; that work belongs in a task the runner
 executes.
 
-## After the operator's explicit push (deploy verification)
+## Deploy verification — the slice test plan
 
-Pushing and deploying are **never yours to initiate** (see root `CLAUDE.md` and
-`docs/operations/deploy-operations.md` — the hard rule). Once the operator has explicitly said to
-push and you have pushed:
+The final close-out phase. The slice's code is merged and sandbox-green; what deployment-level
+verification it still owes — and whether that needs a push at all — is the **project's** call:
+defer to its slice test plan
+([`docs/operations/slice-test-plan.md`](../../docs/operations/slice-test-plan.md)). The generic
+contract you hold around it:
 
-1. Track the build with `python3 tools/ai_workflow/track_build.py KubeCoder/KubeCoder --hash
-   "$(git rev-parse HEAD)"` (never hand-poll Jenkins; needs `$JENKINS_TOKEN`; on failure rerun with
-   `--diagnose` for the failure tail).
-2. Dispatch the `test-agent` with a live-verification handover: the deploy-owed checks (LV
-   residuals named at planning time, plus "the original symptom no longer reproduces" for any
-   fix slice), where to write findings. Findings → Triage cards or fix tasks per the operator.
+- **Pre-push steps** (an E2E pass via the `test-agent`, or equivalent) run in the sandbox and carry
+  **no operator gate** — run them as close-out. For KubeCoder the runner's final-verification
+  full-suite pass already covers the sandbox side, so its plan is entirely post-push.
+- **Post-push live steps** exist only where a project has no isolated per-slice test environment.
+  **Pushing/deploying is never yours to initiate** (root `CLAUDE.md`,
+  [`deploy-operations.md`](../../docs/operations/deploy-operations.md)), so the push and the live
+  steps are **one operator-gated unit** — request permission once; on approval the plan pushes,
+  waits for CI, then runs the live checks with no further gate.
+- **No live step ⇒ no push.** A pre-push-only plan completes the slice on a green E2E; leave any
+  deploy to the operator.
+
+**Resolve findings, don't just record them** (either phase):
+
+- **Significant breakage** — the slice's work is broken, or broke something else, in a way that
+  matters to correct functioning (especially when the slice caused it) → **fix within the slice**:
+  author fix task(s) (`/write-task`) and relaunch the runner (`--resume`).
+- **Minor or cosmetic** → a Triage **Inbox** card (tagged `KubeCoder`), pulled into a related slice
+  later — don't hold the slice for it.
+- **When in doubt, defer the decision to the operator.**
+
+An in-slice fix relaunches the runner; the next Exit 0 runs the plan again — so with post-push steps
+(KubeCoder) expect **several push-and-test operator gates** across one slice, each fix meaning
+another rebase → push → CI → live re-check.
 
 ## Notes
 

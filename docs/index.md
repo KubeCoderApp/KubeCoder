@@ -61,6 +61,9 @@ doc. Read the entry for the area you're working in.
 - [operations/live-verification.md](operations/live-verification.md) — how to prove a change against
   the live prd cluster: the controller-API spine, throwaway-pod image tests, the worker SSE channel,
   `/zfs` on-disk inspection, and the wire-proof≠UX-proof caution.
+- [operations/slice-test-plan.md](operations/slice-test-plan.md) — the deploy-verification procedure
+  `/run-slice` runs at close-out: why KubeCoder verifies post-push against prd, the single push gate,
+  the fetch/rebase/push/CI/live-test steps, and how findings route (fix-in-slice vs defer).
 
 ## Maintaining this index
 

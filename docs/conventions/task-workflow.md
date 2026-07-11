@@ -158,8 +158,11 @@ findings block** (the test-agent is a finder, not a judge): `fix_tasks` → bail
 (`/write-task`) and relaunches the runner, which executes them as ordinary tasks;
 `proceed_flagged` → the findings are non-blocking (pre-existing, dormant, out-of-scope) — recorded
 in `flagged_findings` for the operator (Trello cards at close-out) and the slice completes. **Cap:
-3 verification rounds** (tracked in `state.json`); a 4th bails to the operator. Live-deploy
-verification stays in `/run-slice`'s close-out — it is post-push and operator-gated.
+3 verification rounds** (tracked in `state.json`); a 4th bails to the operator. Deploy verification
+is separate: it is `/run-slice`'s final close-out phase, driven by the project's slice test plan
+([`operations/slice-test-plan.md`](../operations/slice-test-plan.md)) — an ungated pre-push E2E pass,
+and, only where there is no isolated per-slice test environment, an operator-gated push +
+live-verification phase.
 
 ## Consults
 
