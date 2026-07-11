@@ -124,12 +124,19 @@ def test_build_context_wires_dedicated_sessions_stream_client(
     assert stream_client.timeout.read > 20  # exceeds the worker heartbeat interval
 
 
-def test_build_context_wires_project_service_sharing_worker_client(
+def test_build_context_wires_project_service_on_dedicated_long_timeout_client(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # 076: the per-env project-command proxy is wired on the context and shares the ONE stateless
-    # WorkerClient with the tunnel/session proxies (no separate store/cache/client for it).
-    from kubecoder_controller.context import build_context
+    # 076: the per-env project-command proxy is wired on the context on a DEDICATED worker client
+    # whose long read timeout outlives a minutes-long build/test/setup — a DISTINCT client from the
+    # shared 15 s worker client (which would abort a still-running command as a spurious 502
+    # worker-unreachable). Statelessness is unaffected (no store/cache for it). Driven through the
+    # REAL composition root.
+    from kubecoder_controller.context import (
+        PROJECT_COMMAND_TIMEOUT,
+        WORKER_TIMEOUT_SECONDS,
+        build_context,
+    )
     from kubecoder_controller.k8s import K8sClient
     from kubecoder_controller.projects import ProjectService
 
@@ -137,8 +144,11 @@ def test_build_context_wires_project_service_sharing_worker_client(
     context = build_context(settings, config, k8s)
 
     assert isinstance(context.project_service, ProjectService)
-    assert context.project_service._worker is context.tunnel_service._worker
-    assert context.project_service._worker is context.session_service._worker
+    project_client = context.project_service._worker._client
+    assert project_client is context.project_worker_http_client
+    assert project_client is not context.worker_http_client  # not the shared 15 s client
+    assert project_client.timeout.read == PROJECT_COMMAND_TIMEOUT.read
+    assert project_client.timeout.read > WORKER_TIMEOUT_SECONDS  # outlives the 15 s ceiling
 
 
 def test_build_context_wires_slice_058_services(

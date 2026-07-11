@@ -40,6 +40,15 @@ GITHUB_TIMEOUT_SECONDS = 15.0
 WORKER_TIMEOUT_SECONDS = 15.0
 BRINGUP_WORKERS = 4
 
+# `kc project build/test/lint/setup` is the one buffered worker op that blocks for the FULL runtime
+# of a user command — a cold-pod `setup` or a real `test` suite runs for minutes, far past the
+# shared 15 s worker client (which would abort a still-running command as a spurious `502
+# worker-unreachable`). Project commands ride a DEDICATED client with a generous read timeout; the
+# worker holds the connection idle (no heartbeat, no worker-side run bound) then returns one
+# buffered JSON body, so this read timeout is the only ceiling on a command's duration. connect
+# stays short so a genuinely unreachable worker still fails fast → 502.
+PROJECT_COMMAND_TIMEOUT = httpx.Timeout(connect=5.0, read=600.0, write=5.0, pool=5.0)
+
 
 @dataclass
 class ControllerContext:
@@ -62,6 +71,7 @@ class ControllerContext:
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
     project_service: ProjectService | None = None
+    project_worker_http_client: httpx.AsyncClient | None = None
     sync_service: SyncService | None = None
     rename_service: RenameService | None = None
     emitter: EventEmitter | None = None
@@ -162,8 +172,13 @@ def build_context(
         store, cache, k8s, worker_client, open_response_stream(sessions_stream_http_client)
     )
     # 076 — the per-env project-command proxy: list the env's projects + run `kc project <verb>`
-    # in the pod. Stateless, sharing the one WorkerClient, like the tunnel/session proxies.
-    project_service = ProjectService(store, cache, k8s, worker_client)
+    # in the pod. Stateless like the tunnel/session proxies, but on a DEDICATED worker client whose
+    # long read timeout (PROJECT_COMMAND_TIMEOUT) outlives a minutes-long build/test/setup — the
+    # shared 15 s worker client would abort a still-running command as a spurious 502.
+    project_worker_http_client = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
+    project_service = ProjectService(
+        store, cache, k8s, WorkerClient(project_worker_http_client)
+    )
     # 052 — the display-name rename flow: validate+persist off-thread, best-effort live push async.
     rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
@@ -229,6 +244,7 @@ def build_context(
         tunnel_service=tunnel_service,
         session_service=session_service,
         project_service=project_service,
+        project_worker_http_client=project_worker_http_client,
         sync_service=sync_service,
         rename_service=rename_service,
         emitter=emitter,

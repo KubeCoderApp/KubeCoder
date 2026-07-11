@@ -36,7 +36,7 @@ from kubecoder_contracts import (
 
 from .app import create_app
 from .config import ControllerConfig, Settings
-from .context import ControllerContext
+from .context import PROJECT_COMMAND_TIMEOUT, ControllerContext
 from .dead_weight import DeadWeightDetector
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
@@ -669,7 +669,12 @@ def make_context(
     session_service = SessionService(
         store, cache, k8s, worker_client, open_response_stream(httpx.AsyncClient())
     )
-    project_service = ProjectService(store, cache, k8s, worker_client)
+    # 076 — the project proxy rides a DEDICATED long-read-timeout worker client (a build/test/setup
+    # blocks for minutes, past the shared 15 s client), mirroring the production composition root.
+    project_worker_http_client = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
+    project_service = ProjectService(
+        store, cache, k8s, WorkerClient(project_worker_http_client)
+    )
     rename_service = RenameService(metadata_store, store, cache, k8s, worker_client)
 
     notifications = NotificationSubscriptionManager(

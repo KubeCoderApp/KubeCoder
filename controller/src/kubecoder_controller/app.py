@@ -106,6 +106,7 @@ def create_app(context: ControllerContext) -> FastAPI:
                 context.worker_http_client,
                 context.sessions_stream_http_client,
                 context.notifications_http_client,
+                context.project_worker_http_client,
             ):
                 if client is not None:
                     await client.aclose()

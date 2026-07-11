@@ -13,6 +13,8 @@ from kubecoder_contracts import (
     Manifest,
     ProblemType,
     ProjectCommandResult,
+    ProjectListResponse,
+    ProjectView,
     RepoItem,
     TunnelState,
     TunnelStatus,
@@ -695,6 +697,58 @@ def test_project_run_failing_command_is_200_ok_false(
 
     assert resp.status_code == 200
     assert resp.json() == {"ok": False, "exitCode": 1, "output": "worker: test    [FAILED]\n"}
+
+
+def test_project_list_route_returns_200_body(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # End-to-end at the route level: a running env whose worker returns a project list → the ① list
+    # endpoint returns 200 with the response_model serialized camelCase (project/description/cwd/
+    # repo), the shape the MCP adapter's list_projects tool reads.
+    env_id = "pvginkel-da-abc"
+    write_env(metadata_store, env_id, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    built = build_controller_app(
+        metadata_store=metadata_store, config=config, settings=settings
+    )
+    built.context.cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.7")
+    )
+    built.core.secrets[f"{env_id}-control"] = SimpleNamespace(
+        data={"controlToken": base64.b64encode(b"tok").decode()}
+    )
+
+    async def fake_list(_pod_ip: str, _token: str) -> ProjectListResponse:
+        return ProjectListResponse(
+            projects=[
+                ProjectView(
+                    project="root", description="the monorepo", cwd="KubeCoder", repo="KubeCoder"
+                ),
+                ProjectView(project="worker", cwd="KubeCoder/worker", repo="KubeCoder"),
+            ]
+        )
+
+    built.context.project_service._worker.list_projects = fake_list  # type: ignore[method-assign]
+    client = TestClient(built.app)
+
+    resp = client.get(f"/environments/{env_id}/projects", headers=AUTH)
+
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "projects": [
+            {
+                "project": "root",
+                "description": "the monorepo",
+                "cwd": "KubeCoder",
+                "repo": "KubeCoder",
+            },
+            {
+                "project": "worker",
+                "description": None,
+                "cwd": "KubeCoder/worker",
+                "repo": "KubeCoder",
+            },
+        ]
+    }
 
 
 def test_project_routes_require_auth(
