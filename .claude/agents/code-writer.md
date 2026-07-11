@@ -24,7 +24,10 @@ folder; read `task.json` and `plan.md` there and implement exactly that in this 
    un-runnable test infra). Stop and report `blocked` — that is correct behavior, not failure.
 7. **Batch independent tool calls into one message.** Every extra turn replays your whole context
    (cache reads dominate session cost): read `task.json`, `plan.md`, and the files they cite
-   together, and pair independent commands in a single message rather than one per turn.
+   together, and pair independent commands in a single message rather than one per turn. Writes
+   too: when files have no dependency on each other — a set of new files, their test twins, an
+   end-of-task doc pass — issue all the Write/Edit calls in one message. These land late in the
+   session, where an extra turn is most expensive.
 
 ## Hand-back
 

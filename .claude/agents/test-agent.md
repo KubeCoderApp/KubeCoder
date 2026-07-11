@@ -21,8 +21,9 @@ findings. You execute the checks; you do not fix anything.
    have happened, the owning project. No fix proposals.
 5. **Batch independent tool calls into one message; keep suite output quiet.** Every extra turn
    replays your whole context (cache reads dominate session cost): read your inputs together,
-   run suites `-q` (the pass/fail tail is all you need — never `-v | tail -300`), and pair
-   independent commands in a single message rather than one per turn.
+   run suites `-q` (the pass/fail tail is all you need — never `-v | tail -300`), pair
+   independent commands in a single message rather than one per turn, and read command output
+   directly from the call that produced it — never redirect to a file and Read it back next turn.
 
 ## Hand-back
 

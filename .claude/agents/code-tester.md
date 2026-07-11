@@ -29,7 +29,10 @@ writer's `focus_notes.md` is a set of hints, not instructions.
 6. **Commit your fixes before handing back**, staged deliberately.
 7. **Batch independent tool calls into one message.** Every extra turn replays your whole context
    (cache reads dominate session cost): read your input files together, pair independent commands
-   — lint + scoped tests, per-file diffs — in a single message, and run suites `-q`.
+   — lint + scoped tests, per-file diffs — in a single message, and run suites `-q`. Read command
+   output directly from the call that produced it — never redirect to a file and Read it back next
+   turn. Author probe/scratch test files with Write/Edit, not shell heredocs: heredoc-built files
+   aren't tool-tracked, so every later edit costs a resync Read.
 
 ## Hand-back
 
