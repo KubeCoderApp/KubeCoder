@@ -1,15 +1,14 @@
 # Slice test plan — deploy verification for a slice
 
-The deploy-verification procedure `/run-slice` runs as its final close-out phase. The generic
-contract — the two kinds of step, the operator gate, the findings policy — is in
-[`.claude/commands/run-slice.md`](../../.claude/commands/run-slice.md); this doc is KubeCoder's
-concrete plan.
+KubeCoder's deploy-verification procedure: the **slice test plan** that `/run-slice` runs as its
+final close-out step, once a slice's tasks are all merged and the sandbox suites are green. This doc
+owns the whole strategy — the plan's steps, the operator gate, and how findings resolve.
 
-**Why KubeCoder has a post-push live phase.** KubeCoder has **no isolated per-slice test
+**Why KubeCoder verifies post-push, against prd.** KubeCoder has **no isolated per-slice test
 environment**. The sandbox suites (unit + in-process integration) prove the code against faked or
 in-process seams, but the only place the full controller→worker→bot→cluster stack runs for real is
 the live `kubecoder-prd` cluster — so a slice's *end-to-end* proof is post-deploy, against prd. The
-pre-push side is the runner's final-verification full-suite pass (green is already the Exit-0
+pre-push side is the runner's final-verification full-suite pass (green is already the close-out
 precondition); there is no separate sandbox E2E harness, so the plan below is entirely post-push.
 
 ## 1. Gate — request permission to execute the plan
