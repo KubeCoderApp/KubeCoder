@@ -749,6 +749,7 @@ def make_context(
         tunnel_service=tunnel_service,
         session_service=session_service,
         project_service=project_service,
+        project_worker_http_client=project_worker_http_client,
         sync_service=sync_service,
         rename_service=rename_service,
         emitter=emitter,
