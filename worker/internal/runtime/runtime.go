@@ -71,6 +71,23 @@ type OpenSignaler interface {
 	ShutdownC() <-chan struct{}
 }
 
+// Projects is the env-wide project-command surface (slice 076): the seam the surface-③
+// GET /projects and POST /projects/{verb} handlers reach through. The concrete impl
+// (projects.Service) fans the single-repo `kc project` runner out over the env's repo dirs; the
+// server maps its typed errors (projects.ErrUnknownVerb / ErrUnknownComponent → 404, a malformed
+// manifest → 500). Exposed as an interface so the HTTP layer stays decoupled from projectcli and
+// tests inject a fake.
+type Projects interface {
+	// List returns the env-wide project list (one ProjectView per component per repo); a malformed
+	// manifest returns an error the server maps to 500.
+	List() (contracts.ProjectListResponse, error)
+	// Run runs `kc project <verb>` across the env's repos, selecting the optional component, and
+	// returns the terse combined output + exit code. An unknown verb / component returns a 404
+	// sentinel; a malformed manifest a plain error (→ 500); a command that runs but fails is a normal
+	// result (ok=false), NOT an error.
+	Run(verb string, project *string) (contracts.ProjectCommandResult, error)
+}
+
 // CwdLister is the launch-cwd discovery surface (D104): the seam both candidate endpoints
 // (surface-③ GET /sessions/cwds and localhost GET /local/sessions/cwds) read through. Cwds returns
 // the env's launch-cwd candidates — the folders carrying a tracked CLAUDE.md across the configured
@@ -216,6 +233,11 @@ type Runtime struct {
 	Notifier    Notifier
 	OpenSession OpenSignaler
 	Cwds        CwdLister
+	// Projects is the env-wide project-command coordinator (slice 076) the surface-③ /projects
+	// routes reach. Like Drive it is a PUBLIC field set after construction (main.go injects
+	// projects.New over the config's repo dirs; the test factory defaults one), keeping the
+	// runtime.New signature stable.
+	Projects    Projects
 	SetupState  *setupstate.SetupState
 	SetupStatus *setupstatus.Holder
 }

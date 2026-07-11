@@ -64,6 +64,19 @@ func (c Component) Statements(verb string) []string {
 	return nil
 }
 
+// HasComponent reports whether the manifest declares a component with the given name. It is the
+// env-wide remote run endpoint's per-repo membership test: a `--project` selector naming no
+// component in ANY of the env's repos is a 404, while a repo that simply lacks the selected
+// component is skipped rather than errored.
+func (m *Manifest) HasComponent(name string) bool {
+	for _, c := range m.Components {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // statements is the scalar-or-sequence command field: a bare YAML string decodes to a
 // single-element list, a sequence to an n-element list, and a null/absent value to none — the Go
 // mirror of the pydantic `str | list[str]` union normalized to an ordered `list[str]`.

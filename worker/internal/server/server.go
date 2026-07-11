@@ -174,6 +174,12 @@ func New(rt *runtime.Runtime) http.Handler {
 	// control-port mux — not a new port and not the localhost listener.
 	mux.HandleFunc("GET /notifications", requireToken(token, notifyHandler(rt)))
 
+	// The env-wide project-command routes (slice 076): list every repo's components, and run a
+	// curated `kc project <verb>` across the env's repos. Both fan out over the env's repo dirs via
+	// rt.Projects; {verb} is validated against setup|build|test|lint (unknown → 404).
+	mux.HandleFunc("GET /projects", requireToken(token, listProjects(rt)))
+	mux.HandleFunc("POST /projects/{verb}", requireToken(token, runProject(rt)))
+
 	return mux
 }
 

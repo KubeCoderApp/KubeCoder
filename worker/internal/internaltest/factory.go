@@ -14,6 +14,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/envname"
 	"github.com/pvginkel/KubeCoder/worker/internal/headless"
 	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
+	"github.com/pvginkel/KubeCoder/worker/internal/projects"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
@@ -472,6 +473,37 @@ type FakeCwds struct {
 
 func (f *FakeCwds) Cwds() contracts.SessionCwdsResponse { return f.Report }
 
+// FakeProjects is a scripted runtime.Projects for the surface-③ project-route tests: List returns
+// ListResp unless ListErr is set; Run returns RunResult unless RunErr is set (set RunErr to
+// projects.ErrUnknownVerb / ErrUnknownComponent to drive the 404 mapping, or a plain error to drive
+// the 500 malformed-manifest mapping) and records the verb + selector each call received so a test
+// asserts the handler forwarded them. The multi-repo fan-out itself is unit-tested against a real
+// projects.Service, not this fake.
+type FakeProjects struct {
+	ListResp    contracts.ProjectListResponse
+	ListErr     error
+	RunResult   contracts.ProjectCommandResult
+	RunErr      error
+	RunVerbs    []string
+	RunProjects []*string
+}
+
+func (f *FakeProjects) List() (contracts.ProjectListResponse, error) {
+	if f.ListErr != nil {
+		return contracts.ProjectListResponse{}, f.ListErr
+	}
+	return f.ListResp, nil
+}
+
+func (f *FakeProjects) Run(verb string, project *string) (contracts.ProjectCommandResult, error) {
+	f.RunVerbs = append(f.RunVerbs, verb)
+	f.RunProjects = append(f.RunProjects, project)
+	if f.RunErr != nil {
+		return contracts.ProjectCommandResult{}, f.RunErr
+	}
+	return f.RunResult, nil
+}
+
 // MakeRuntime builds a Runtime from opts with fake capabilities matching the tunnel flag.
 func MakeRuntime(opts SettingsOpts) *runtime.Runtime {
 	return MakeRuntimeWith(opts, &FakeSessions{})
@@ -507,6 +539,11 @@ func MakeRuntimeWithHubs(opts SettingsOpts, sessions runtime.Sessions, notifier 
 	// A test that needs scripted headless behaviour overrides rt.Drive with a FakeDrive.
 	authority := session.NewNameAuthority()
 	rt.Drive = drive.New(sessions, headless.NewEngine(cfg, authority), authority)
+	// Default the env-wide project coordinator over the config's repo dirs (empty by default, so the
+	// fan-out touches no real filesystem/subprocess and List/Run answer their success statuses for the
+	// route-inventory probe). A test that needs scripted behaviour overrides rt.Projects with a
+	// FakeProjects.
+	rt.Projects = projects.New(cfg)
 	return rt
 }
 

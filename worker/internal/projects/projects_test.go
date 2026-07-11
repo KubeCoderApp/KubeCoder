@@ -1,0 +1,288 @@
+package projects
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
+	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
+)
+
+// fakeRunner is a scripted wexec.Runner: it records every Spec and returns the scripted output plus a
+// non-nil error for a statement listed in fails (a non-zero exit), matching OSRunner's contract.
+type fakeRunner struct {
+	outputs map[string]string
+	fails   map[string]bool
+	calls   []wexec.Spec
+}
+
+func (f *fakeRunner) Run(spec wexec.Spec) (string, error) {
+	f.calls = append(f.calls, spec)
+	stmt := spec.Args[0]
+	out := f.outputs[stmt]
+	if f.fails[stmt] {
+		return out, fmt.Errorf("command failed: %s", stmt)
+	}
+	return out, nil
+}
+
+// serviceWith builds a Service over a fake byte-source map (keyed by resolved repo root) and the
+// given runner — no real filesystem, no real subprocesses. workRoot is fixed to /work.
+func serviceWith(repoDirs []string, sources map[string]string, runner wexec.Runner) *Service {
+	depsFor := func(root string, out, errW io.Writer) projectcli.Deps {
+		return projectcli.Deps{
+			Source: func() ([]byte, bool) {
+				raw, ok := sources[root]
+				if !ok {
+					return nil, false
+				}
+				return []byte(raw), true
+			},
+			Runner: runner,
+			Pwd:    root,
+			Out:    out,
+			Err:    errW,
+		}
+	}
+	return newWith("/work", repoDirs, depsFor)
+}
+
+func ptr(s string) *string { return &s }
+
+// --- List --------------------------------------------------------------------
+
+func TestList_TwoRepos_MergedRowsInOrder(t *testing.T) {
+	sources := map[string]string{
+		"/work/RepoA": `
+projects:
+  root:
+    description: A root
+    build: echo a
+  backend:
+    test: echo t
+`,
+		"/work/RepoB": `
+projects:
+  root:
+    description: B root
+`,
+	}
+	s := serviceWith([]string{"RepoA", "RepoB"}, sources, &fakeRunner{})
+	resp, err := s.List()
+	if err != nil {
+		t.Fatalf("List() err = %v, want nil", err)
+	}
+	if len(resp.Projects) != 3 {
+		t.Fatalf("rows = %d, want 3: %+v", len(resp.Projects), resp.Projects)
+	}
+	// Row 0: RepoA/root — repo-dir order, then file order, /work-relative cwd, description carried.
+	r0 := resp.Projects[0]
+	if r0.Project != "root" || r0.Repo != "RepoA" || r0.Cwd != "RepoA" {
+		t.Errorf("row0 = %+v, want root/RepoA/RepoA", r0)
+	}
+	if r0.Description == nil || *r0.Description != "A root" {
+		t.Errorf("row0 description = %v, want A root", r0.Description)
+	}
+	// Row 1: RepoA/backend — no description → nil; effective cwd = the same-named subfolder.
+	r1 := resp.Projects[1]
+	if r1.Project != "backend" || r1.Repo != "RepoA" || r1.Cwd != "RepoA/backend" {
+		t.Errorf("row1 = %+v, want backend/RepoA/RepoA/backend", r1)
+	}
+	if r1.Description != nil {
+		t.Errorf("row1 description = %v, want nil (omitted in manifest)", *r1.Description)
+	}
+	// Row 2: RepoB/root — the repo disambiguator separates the two same-named `root` components.
+	r2 := resp.Projects[2]
+	if r2.Project != "root" || r2.Repo != "RepoB" || r2.Cwd != "RepoB" {
+		t.Errorf("row2 = %+v, want root/RepoB/RepoB", r2)
+	}
+}
+
+func TestList_RepoWithoutManifest_ContributesNothing(t *testing.T) {
+	sources := map[string]string{
+		"/work/RepoA": "projects:\n  root:\n    description: A\n",
+		// /work/NoManifest deliberately absent from the source map → Load returns found=false.
+	}
+	s := serviceWith([]string{"RepoA", "NoManifest"}, sources, &fakeRunner{})
+	resp, err := s.List()
+	if err != nil {
+		t.Fatalf("List() err = %v, want nil (absent manifest is not an error)", err)
+	}
+	if len(resp.Projects) != 1 || resp.Projects[0].Repo != "RepoA" {
+		t.Errorf("rows = %+v, want just RepoA's row", resp.Projects)
+	}
+}
+
+func TestList_MalformedManifest_Errors(t *testing.T) {
+	sources := map[string]string{
+		"/work/RepoA": "projects:\n  root:\n    bogus_key: nope\n", // unknown key → strict-decode error
+	}
+	s := serviceWith([]string{"RepoA"}, sources, &fakeRunner{})
+	_, err := s.List()
+	if err == nil {
+		t.Fatal("List() err = nil, want a malformed-manifest error")
+	}
+	if !strings.Contains(err.Error(), "RepoA") {
+		t.Errorf("err = %v, want it to name the offending repo", err)
+	}
+}
+
+func TestList_NoRepos_EmptyList(t *testing.T) {
+	s := serviceWith(nil, nil, &fakeRunner{})
+	resp, err := s.List()
+	if err != nil {
+		t.Fatalf("List() err = %v, want nil", err)
+	}
+	if len(resp.Projects) != 0 {
+		t.Errorf("rows = %+v, want empty", resp.Projects)
+	}
+}
+
+// --- Run ---------------------------------------------------------------------
+
+func TestRun_Passing_OkTrue(t *testing.T) {
+	sources := map[string]string{"/work/RepoA": "projects:\n  root:\n    build: echo hi\n"}
+	runner := &fakeRunner{outputs: map[string]string{"echo hi": "hi\n"}}
+	s := serviceWith([]string{"RepoA"}, sources, runner)
+
+	res, err := s.Run(projectcli.VerbBuild, nil)
+	if err != nil {
+		t.Fatalf("Run() err = %v, want nil", err)
+	}
+	if !res.Ok || res.ExitCode != 0 {
+		t.Errorf("res = %+v, want ok=true exitCode=0", res)
+	}
+	if !strings.Contains(res.Output, "[  OK  ]") {
+		t.Errorf("output = %q, want a terse OK status line", res.Output)
+	}
+	if len(runner.calls) != 1 || runner.calls[0].Cwd != "/work/RepoA" {
+		t.Errorf("runner calls = %+v, want one at cwd /work/RepoA", runner.calls)
+	}
+}
+
+func TestRun_FailingCommand_OkFalseNonzeroExit(t *testing.T) {
+	sources := map[string]string{"/work/RepoA": "projects:\n  root:\n    build: make boom\n"}
+	runner := &fakeRunner{
+		outputs: map[string]string{"make boom": "boom output\n"},
+		fails:   map[string]bool{"make boom": true},
+	}
+	s := serviceWith([]string{"RepoA"}, sources, runner)
+
+	res, err := s.Run(projectcli.VerbBuild, nil)
+	if err != nil {
+		t.Fatalf("Run() err = %v, want nil (a failing command is a normal ok=false result)", err)
+	}
+	if res.Ok || res.ExitCode == 0 {
+		t.Errorf("res = %+v, want ok=false exitCode!=0", res)
+	}
+	if !strings.Contains(res.Output, "[FAILED]") || !strings.Contains(res.Output, "boom output") {
+		t.Errorf("output = %q, want the FAILED status + the failed command's dump", res.Output)
+	}
+}
+
+func TestRun_ProjectSelector_ScopesTheRun(t *testing.T) {
+	sources := map[string]string{"/work/RepoA": `
+projects:
+  root:
+    build: echo root
+  backend:
+    build: echo backend
+`}
+	runner := &fakeRunner{outputs: map[string]string{"echo root": "", "echo backend": ""}}
+	s := serviceWith([]string{"RepoA"}, sources, runner)
+
+	res, err := s.Run(projectcli.VerbBuild, ptr("backend"))
+	if err != nil {
+		t.Fatalf("Run() err = %v, want nil", err)
+	}
+	if !res.Ok {
+		t.Errorf("res = %+v, want ok=true", res)
+	}
+	if len(runner.calls) != 1 || runner.calls[0].Args[0] != "echo backend" {
+		t.Fatalf("runner calls = %+v, want only backend's statement", runner.calls)
+	}
+	if runner.calls[0].Cwd != "/work/RepoA/backend" {
+		t.Errorf("cwd = %q, want /work/RepoA/backend (the component's effective cwd)", runner.calls[0].Cwd)
+	}
+}
+
+func TestRun_UnknownVerb_404Sentinel(t *testing.T) {
+	s := serviceWith([]string{"RepoA"}, map[string]string{"/work/RepoA": "projects:\n  root:\n    build: echo\n"}, &fakeRunner{})
+	_, err := s.Run("deploy", nil)
+	if !errors.Is(err, ErrUnknownVerb) {
+		t.Errorf("err = %v, want ErrUnknownVerb", err)
+	}
+}
+
+func TestRun_UnknownComponent_404Sentinel(t *testing.T) {
+	sources := map[string]string{"/work/RepoA": "projects:\n  root:\n    build: echo\n"}
+	runner := &fakeRunner{}
+	s := serviceWith([]string{"RepoA"}, sources, runner)
+	_, err := s.Run(projectcli.VerbBuild, ptr("nope"))
+	if !errors.Is(err, ErrUnknownComponent) {
+		t.Errorf("err = %v, want ErrUnknownComponent", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("runner calls = %+v, want none (unknown component errors before running)", runner.calls)
+	}
+}
+
+func TestRun_MalformedManifest_Errors(t *testing.T) {
+	sources := map[string]string{"/work/RepoA": "projects:\n  root:\n    bogus: x\n"}
+	s := serviceWith([]string{"RepoA"}, sources, &fakeRunner{})
+	_, err := s.Run(projectcli.VerbBuild, nil)
+	if err == nil || errors.Is(err, ErrUnknownVerb) || errors.Is(err, ErrUnknownComponent) {
+		t.Errorf("err = %v, want a plain malformed error (neither 404 sentinel)", err)
+	}
+}
+
+// A selected component present in only ONE of the env's repos runs there; a repo lacking it is
+// skipped (not a 404), and the component-seen check is satisfied by the repo that has it.
+func TestRun_ComponentInOneRepo_SkipsOthers(t *testing.T) {
+	sources := map[string]string{
+		"/work/RepoA": "projects:\n  backend:\n    build: echo a-backend\n",
+		"/work/RepoB": "projects:\n  root:\n    build: echo b-root\n",
+	}
+	runner := &fakeRunner{outputs: map[string]string{"echo b-root": ""}}
+	s := serviceWith([]string{"RepoA", "RepoB"}, sources, runner)
+
+	res, err := s.Run(projectcli.VerbBuild, ptr("root"))
+	if err != nil {
+		t.Fatalf("Run() err = %v, want nil", err)
+	}
+	if !res.Ok {
+		t.Errorf("res = %+v, want ok=true", res)
+	}
+	if len(runner.calls) != 1 || runner.calls[0].Args[0] != "echo b-root" {
+		t.Errorf("runner calls = %+v, want only RepoB's root build", runner.calls)
+	}
+}
+
+// Fail-fast across repos: the first repo whose run fails stops the fan-out; a later repo is not run.
+func TestRun_FailFastAcrossRepos(t *testing.T) {
+	sources := map[string]string{
+		"/work/RepoA": "projects:\n  root:\n    build: fail-a\n",
+		"/work/RepoB": "projects:\n  root:\n    build: echo b\n",
+	}
+	runner := &fakeRunner{
+		outputs: map[string]string{"fail-a": "a boom\n", "echo b": ""},
+		fails:   map[string]bool{"fail-a": true},
+	}
+	s := serviceWith([]string{"RepoA", "RepoB"}, sources, runner)
+
+	res, err := s.Run(projectcli.VerbBuild, nil)
+	if err != nil {
+		t.Fatalf("Run() err = %v, want nil", err)
+	}
+	if res.Ok || res.ExitCode == 0 {
+		t.Errorf("res = %+v, want ok=false", res)
+	}
+	for _, c := range runner.calls {
+		if c.Args[0] == "echo b" {
+			t.Errorf("RepoB ran despite RepoA failing — fan-out is not fail-fast: %+v", runner.calls)
+		}
+	}
+}

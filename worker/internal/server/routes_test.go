@@ -69,7 +69,10 @@ func routeInventoryRuntime(t *testing.T) http.Handler {
 func observeMismatches(h http.Handler, token string, routes []routeSpec) []string {
 	var mismatches []string
 	for _, route := range routes {
+		// {name} → an auto-assigned session name; {verb} → a valid execution verb (an invalid verb is a
+		// 404, which would spuriously mismatch the fixture's declared 200 for POST /projects/{verb}).
 		concrete := strings.ReplaceAll(route.Path, "{name}", "claude")
+		concrete = strings.ReplaceAll(concrete, "{verb}", "build")
 		req := httptest.NewRequest(route.Method, concrete, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		// Drive every probe with an already-canceled request context. The one SSE handler

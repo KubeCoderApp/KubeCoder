@@ -35,6 +35,17 @@ const (
 // repo root, not a same-named subfolder).
 const rootComponent = "root"
 
+// IsExecVerb reports whether verb is one of the four execution verbs (setup/build/test/lint). It is
+// the membership test the remote surface-③ POST /projects/{verb} endpoint validates its path
+// parameter against — an unknown verb is a 404 before any repo is touched.
+func IsExecVerb(verb string) bool {
+	switch verb {
+	case VerbSetup, VerbBuild, VerbTest, VerbLint:
+		return true
+	}
+	return false
+}
+
 // Terse init.d-style status tags (WK-04). The fixed widths keep the two tags column-aligned.
 const (
 	statusOK     = "[  OK  ]"
@@ -118,6 +129,21 @@ func RunVerb(d Deps, verb string, selected []string, verbose bool) int {
 	}
 
 	return runComponents(d, verb, comps, verbose)
+}
+
+// RunManifest runs verb for the selected components of an ALREADY-PARSED manifest, writing the terse
+// transcript into d.Out/d.Err and returning the process exit code (never os.Exit). It is the fan-out
+// entry point the env-wide remote endpoints (slice 076) use: the caller has already Loaded each
+// repo's manifest — so it skips repos without a manifest and detects a `--project` component present
+// in NO repo before running — and RunManifest then reuses the SAME selection + fail-fast runner as
+// RunVerb without re-reading the file. selected empty = all components (file order).
+func RunManifest(d Deps, m *Manifest, verb string, selected []string) int {
+	comps, err := m.selectComponents(selected)
+	if err != nil {
+		fmt.Fprintln(d.Err, "kc project:", err)
+		return exitUsage
+	}
+	return runComponents(d, verb, comps, false)
 }
 
 // runComponents runs each component's statements for verb in order (WK-02): a component with no

@@ -1,7 +1,9 @@
 package projectcli
 
 import (
+	"io"
 	"os"
+	"path/filepath"
 
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 )
@@ -25,6 +27,31 @@ func NewDeps() Deps {
 		Pwd:    getwd(),
 		Out:    os.Stdout,
 		Err:    os.Stderr,
+	}
+}
+
+// NewDepsForRepo wires the production seams for a SPECIFIC repo root rather than the process cwd:
+// the on-disk byte source at <repoRoot>/.kubecoder/project.yaml, the real subprocess runner, the
+// repo root as Pwd, and the caller-supplied Out/Err sinks (the env-wide project endpoints capture
+// into buffers). It is the multi-repo fan-out constructor slice 076 uses — each repo dir gets its
+// own Deps with cwd = that repo root, so the daemon never relies on its own process cwd. The
+// KUBECODER_PROJECT_YAML override is deliberately NOT consulted here (the fan-out addresses each
+// repo by absolute path); a missing/unreadable file collapses to ok=false, the "not set up" signal
+// the fan-out skips — same as readProjectYAML.
+func NewDepsForRepo(repoRoot string, out, errW io.Writer) Deps {
+	path := filepath.Join(repoRoot, DefaultProjectYAML)
+	return Deps{
+		Source: func() ([]byte, bool) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil, false
+			}
+			return b, true
+		},
+		Runner: wexec.OSRunner{},
+		Pwd:    repoRoot,
+		Out:    out,
+		Err:    errW,
 	}
 }
 

@@ -46,6 +46,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/notify"
 	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
+	"github.com/pvginkel/KubeCoder/worker/internal/projects"
 	"github.com/pvginkel/KubeCoder/worker/internal/runtime"
 	"github.com/pvginkel/KubeCoder/worker/internal/server"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
@@ -173,6 +174,10 @@ func run() error {
 	// tmux manager + the headless engine + the shared name authority (which runtime.New does not
 	// receive), so it is injected as a public field after construction (like SetupState).
 	rt.Drive = drive.New(sessions, headlessEngine, nameAuthority)
+	// The env-wide project-command coordinator (slice 076): fans the single-repo `kc project` runner
+	// out over the config's repo dirs for the surface-③ GET /projects + POST /projects/{verb} routes.
+	// A public field like Drive (it composes projectcli seams runtime.New does not receive).
+	rt.Projects = projects.New(cfg)
 	// The setup-status holder is created inside runtime.New; wire its status-changed fire so every
 	// advisory publish pokes the controller (the fire now lives in the holder, not in RunAdvisorySetup).
 	rt.SetupStatus.SetSignal(sig)

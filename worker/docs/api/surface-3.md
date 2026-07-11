@@ -23,6 +23,8 @@ serialises the result. The contract is `api/worker-api.md`.
 | `GET /sessions/headless/{name}/log` | bearer | condensed-log head/tail (MCP `get_log`; condensed lines only) |
 | `POST /sessions/headless/{name}/interrupt` | bearer | interrupt the in-flight turn → **204 no body** |
 | `GET /sessions/cwds` | bearer | the launch-cwd candidate list (proxied by the controller on surface ①) |
+| `GET /projects` | bearer | the **env-wide** project list (fan-out over the env's repos); see below |
+| `POST /projects/{verb}` | bearer | run `kc project <verb>` across the env's repos; `404` unknown verb/component, `500` malformed manifest |
 | `POST /env-name` | bearer | the live-rename push: rewrite/remove the per-pod env-name file (204) |
 | `GET /notifications` | bearer | the SSE notification stream |
 
@@ -91,3 +93,28 @@ unknown/non-headless name errors **before** any header is written, so it is a cl
 with no SSE body.
 
 - **Errors** are RFC 9457 problem+json (see [problem-json.md](problem-json.md)).
+
+## The remote project-command surface (slice 076)
+
+Two routes expose the [`kc project`](../project.md) runner **remotely**, so the north MCP adapter (a
+controller ① client) can list an env's projects and run its curated automation without an interactive
+session. The handlers hold **no** fan-out logic — they delegate to the `runtime.Projects` seam
+(`internal/projects`), which fans the **single-repo, cwd-bound** `kc project` core out over the env's
+`repoDirs`, setting cwd = each repo root per invocation (exactly as [launch-cwd
+discovery](../sessions/launch-cwd-discovery.md) iterates them). It reuses the `projectcli` reader +
+runner over its injectable `Deps` seams (a per-repo byte source + subprocess runner), so the fan-out
+is unit-tested with fakes.
+
+- **`GET /projects` → `200` `ProjectListResponse`.** One `ProjectView`
+  (`project`/`description`/`cwd`/`repo`) per component per repo, in `repoDirs` order then `projects:`
+  file order; `cwd` is the effective **`/work`-relative** working dir (the resolved
+  `ProjectComponent.cwd` default), `repo` the originating repo dir (disambiguating same-named
+  components across repos). A repo with no `.kubecoder/project.yaml` contributes no rows (**not** an
+  error); a **malformed** manifest fails the whole list with a **500**.
+- **`POST /projects/{verb}` → `200` `ProjectCommandResult`.** `{verb}` ∈ `setup|build|test|lint`
+  (an unknown verb is a **404** before any repo is touched). The optional `ProjectCommandRequest`
+  body carries a `project` component selector (absent = **all** components in all repos), decoded
+  **forgivingly** like the other ③ write routes. The run fans out over the env's repos, fail-fast
+  across them, and captures the terse init.d-style transcript + exit code. **A command that runs but
+  fails is a normal `200` `{ok:false, exitCode:<nonzero>, output}` — not an HTTP error.** A `project`
+  selector present in **no** repo is a **404**; a malformed manifest a **500**.

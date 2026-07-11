@@ -7,6 +7,11 @@ project" runs `kc project build` instead of digging around and doing something p
 green `kc project build && kc project test` is a curated, deterministic "safe to push" signal. It is
 a foreground CLI mode of the worker binary (see [binary-modes.md](binary-modes.md)).
 
+Since slice 076 the same runner is also exposed **remotely** on surface ③ (`GET /projects`,
+`POST /projects/{verb}`) so the north MCP adapter can list an env's projects and run its automation
+without an interactive session; the daemon fans this single-repo, cwd-bound core out over the env's
+repos. See [api/surface-3.md](api/surface-3.md#the-remote-project-command-surface-slice-076).
+
 ## Pure-local, like cexec
 
 `kc project` reads a local file and runs subprocesses — **no worker daemon, controller, or
