@@ -3,8 +3,8 @@
 The transport is the Python ``mcp`` SDK's Streamable-HTTP server (the first Python MCP dependency in
 the repo; the north-facing mirror of the worker's Go Streamable-HTTP transport). Tool families
 register onto one :class:`~mcp.server.fastmcp.FastMCP` via ``register_*_tools(mcp, context)`` — Task
-04 wires the environment family, Task 05 adds the project family, and Task 06 will add the session
-family **here** with no transport rework.
+04 wires the environment family, Task 05 adds the project family, and Task 06 the session family
+(shared lifecycle + headless drive), all with no transport rework.
 
 Transport shape (deliberate, documented in ``docs/conventions.md``):
 
@@ -26,6 +26,7 @@ from .auth import BearerAuthMiddleware
 from .context import AdapterContext
 from .tools.environment import register_env_tools
 from .tools.project import register_project_tools
+from .tools.session import register_session_tools
 
 SERVER_NAME = "kubecoder-mcp"
 SERVER_INSTRUCTIONS = (
@@ -49,7 +50,7 @@ def build_server(context: AdapterContext) -> FastMCP:
     )
     register_env_tools(mcp, context)
     register_project_tools(mcp, context)
-    # Task 06 adds register_session_tools(mcp, context).
+    register_session_tools(mcp, context)
     return mcp
 
 

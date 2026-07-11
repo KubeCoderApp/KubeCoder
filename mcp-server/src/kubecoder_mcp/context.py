@@ -9,8 +9,10 @@ UI state — the adapter is a stateless request/response tool surface (polling o
 project run-verbs ride a **second** controller client (``project_controller``) over a dedicated
 long-read ``httpx`` client (``PROJECT_COMMAND_TIMEOUT``) — the buffered ``build``/``test``/``lint``/
 ``setup`` calls outlive the default 15s ceiling; the fast ``list_projects`` GET stays on the default
-``controller``. Task 06 will stash a further dedicated (streaming) client here for the response
-long-poll; the :meth:`aclose` teardown already covers every registered client.
+``controller``. The headless ``get_session_response`` long-poll (Task 06) rides a **third**
+controller client (``sessions_stream_controller``) over a dedicated *streaming* client
+(``RESPONSE_STREAM_TIMEOUT`` — read > the 20s worker heartbeat) — the buffered clients would kill a
+quiet-but-alive turn between heartbeats. The :meth:`aclose` teardown covers every registered client.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from .config import Settings
 from .controller_client import (
     CONTROLLER_TIMEOUT_SECONDS,
     PROJECT_COMMAND_TIMEOUT,
+    RESPONSE_STREAM_TIMEOUT,
     ControllerClient,
 )
 
@@ -32,6 +35,8 @@ class AdapterContext:
     settings: Settings
     controller: ControllerClient  # default 15s client — env tools + the fast list_projects GET
     project_controller: ControllerClient  # dedicated long-read client — the project run-verbs
+    # dedicated streaming client — the headless get_session_response long-poll (read > heartbeat)
+    sessions_stream_controller: ControllerClient
     http_clients: list[httpx.AsyncClient] = field(default_factory=list)
 
     async def aclose(self) -> None:
@@ -44,9 +49,14 @@ def build_context(settings: Settings) -> AdapterContext:
     controller = ControllerClient(controller_http, settings.controller_url, settings.api_token)
     project_http = httpx.AsyncClient(timeout=PROJECT_COMMAND_TIMEOUT)
     project_controller = ControllerClient(project_http, settings.controller_url, settings.api_token)
+    stream_http = httpx.AsyncClient(timeout=RESPONSE_STREAM_TIMEOUT)
+    sessions_stream_controller = ControllerClient(
+        stream_http, settings.controller_url, settings.api_token
+    )
     return AdapterContext(
         settings=settings,
         controller=controller,
         project_controller=project_controller,
-        http_clients=[controller_http, project_http],
+        sessions_stream_controller=sessions_stream_controller,
+        http_clients=[controller_http, project_http, stream_http],
     )

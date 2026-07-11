@@ -18,9 +18,12 @@ surface inbound; it **never** talks to the worker (CT-19).
 - The project run-verbs ride a **dedicated** long-read `httpx` client wrapped as
   `AdapterContext.project_controller` (`PROJECT_COMMAND_TIMEOUT` — the buffered
   `build`/`test`/`lint`/`setup` calls outlive the 15 s default; the fast `list_projects` GET stays on
-  the default `controller`). Task 06 adds a further dedicated (streaming) client for the response
-  long-poll. Both extra clients live on `AdapterContext.http_clients` alongside the default; `aclose()`
-  already tears down every registered client.
+  the default `controller`). The headless `get_session_response` long-poll rides a **third**
+  dedicated *streaming* client wrapped as `AdapterContext.sessions_stream_controller`
+  (`RESPONSE_STREAM_TIMEOUT` — a mirror of the controller's `STREAM_TIMEOUT`, `read = 60 s > the
+  worker's 20 s SSE heartbeat`, no total ceiling; the buffered clients would kill a quiet-but-alive
+  turn between heartbeats). All three extra clients live on `AdapterContext.http_clients` alongside
+  the default; `aclose()` tears down every registered client.
 
 ## The controller client (`controller_client.py`)
 
@@ -34,8 +37,13 @@ surface inbound; it **never** talks to the worker (CT-19).
   `delete_environment` treats 404 as success → returns `None`. This is the **only** place
   HTTP-to-controller logic lives.
 - It is a **separate** client from the bot's (same shape, different file): the adapter must not import
-  `kubecoder_bot`, and it grows the project (`list_projects` / `run_project_command`, Task 05) +
-  session/drive methods (Task 06) the bot never gets.
+  `kubecoder_bot`, and it grows the project (`list_projects` / `run_project_command`, Task 05) + the
+  session lifecycle + headless-drive methods (Task 06 — `list_sessions` / `start_session` /
+  `create_headless_session` / `get_session_status` / `end_session` / `send_session_message` /
+  `get_session_log` / `interrupt_session` and the streaming `stream_session_response`) the bot never
+  gets. `stream_session_response` is the one `client.stream(...)` + `aiter_lines()` SSE consumer — it
+  parses the worker's `event: log`* → terminal `event: result` (or bounded `event: incomplete`) frames
+  down to one `ResultEvent | None`, and MUST ride the dedicated streaming client.
 
 ## Tool families + the registration structure (`server.py` + `tools/`)
 
@@ -43,14 +51,43 @@ surface inbound; it **never** talks to the worker (CT-19).
   `build_server(context)` creates the server and calls each family's register function; Task 04 wires
   `register_env_tools`, Task 05 adds `register_project_tools`, and Task 06 adds
   `register_session_tools` **there** — no transport rework, just another registration call.
-- Tools live in `tools/`, one module per family (`tools/environment.py`, `tools/project.py`). A tool
-  is an `async def` decorated with `@mcp.tool()`; its **signature type hints become the input schema**
-  and its return annotation the output schema — both derived from the `kubecoder_contracts` pydantic
-  models (CT-21), never re-declared. Each session/project tool (and every env tool) carries an
-  **explicit `env`** identifier — there is no implicit "current env" (CT-20). One deliberate output
-  deviation: `list_projects` returns `{project, description, cwd}` rows, dropping the `ProjectView`
-  `repo` disambiguator except on same-named collisions — an adapter presentation shaping, not a
-  re-declared model.
+- Tools live in `tools/`, one module per family (`tools/environment.py`, `tools/project.py`,
+  `tools/session.py`). A tool is an `async def` decorated with `@mcp.tool()`; its **signature type
+  hints become the input schema** and its return annotation the output schema — both derived from the
+  `kubecoder_contracts` pydantic models (CT-21), never re-declared. Each session/project tool (and
+  every env tool) carries an **explicit `env`** identifier — there is no implicit "current env"
+  (CT-20). Two deliberate output shapings, both presentation not re-declared models: `list_projects`
+  returns `{project, description, cwd}` rows (dropping the `ProjectView` `repo` disambiguator except
+  on same-named collisions); the **session** tools return the adapter's own small shapes
+  (`{session_id}`, `{session_id, cwd, status, mode}`, `{turn, state, text}`, `{text}`) because the
+  operator's uniform `{status, mode}` and `session_id` handle are *bridged* from the 075 ① shapes
+  rather than passed through — see [the session-family notes](#the-session-family-tools-session-py).
+- **The session family (`tools/session.py`).** Layered exactly as the slice specifies: shared
+  lifecycle (`start_session` / `start_headless_session` — two verbs, **not** an `interactive`
+  boolean — `list_sessions` / `get_session` / `end_session`) + headless-only drive
+  (`send_session_message` / `get_session_response` / `get_session_log` / `interrupt_session`). Three
+  bridges the writer must not get wrong:
+  - **Identity (M1).** The MCP `session_id` **is** the ① session `name` (the stable `claude`,
+    `claude-2` key), never a Claude UUID. `start_session` returns `SessionOpResult.name` (not its
+    interactive-UUID `session_id`); `start_headless_session` returns the create `StatusSnapshot.name`
+    (its `session_id` is empty until the first turn); every incoming `session_id` is sent as the ①
+    `{name}` path param.
+  - **Status/mode bridge (M1).** `mode` is straight from `SessionView.mode` / `StatusSnapshot.mode`.
+    `status` on `list_sessions` is the **coarse** `SessionView.state` (`running`/`stopped`). `status`
+    on `get_session` is the fine `HeadlessStatus` for a headless session and — because
+    `StatusSnapshot.status` is `None` for an interactive one — the coarse `running` for an interactive
+    session (never the raw `None`). `project` is **omitted** from the session outputs (the 075 ①
+    shapes carry no launch-project field; reconstructing it from `cwd` is lossy).
+  - **Start-cwd resolution (M2).** The ① start bodies accept only `cwd`, so the tools collapse
+    `project?`/`cwd?` to one `cwd`: neither ⇒ no ① `cwd` (worker's env root); `cwd` only ⇒ verbatim;
+    `project` only ⇒ resolved against `list_projects` (exactly one match ⇒ its cwd; none ⇒ error;
+    many — a name shared across the env's repos, notably `root` under a multi-repo env ⇒ a
+    disambiguation error asking for `cwd`); both ⇒ an ambiguity error.
+  - **Headless-only guard (CT-17).** The four drive tools first look the kind up via a status
+    snapshot and reject an interactive session with a clean tool error, never forwarding a doomed
+    call. `get_session_response` is the **sole** delivery path (polling only, CT-18); it long-polls
+    with a large default `wait_ms` and maps the SSE result to `state ∈ running | done | error |
+    interrupted` (`running` = the wait expired with no terminal result).
 - **Error mapping (`tools/errors.py`).** Every tool body wraps its single ① call in
   `call_controller(...)`, which converts a `ControllerError` (a problem+json refusal or the
   synthesised transport `503`) into an MCP **tool error** (`ToolError` → `isError` result) the calling

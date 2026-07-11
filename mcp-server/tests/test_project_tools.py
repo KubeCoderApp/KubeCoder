@@ -61,9 +61,11 @@ def _recorder(response: httpx.Response, seen: dict) -> object:
     return handler
 
 
-def test_registers_env_and_project_tools_and_no_session() -> None:  # CT-05/06/07, no session yet
+def test_registers_env_and_project_tools() -> None:  # CT-05/06/07
     context = make_context(lambda request: httpx.Response(200, json=env_json()))
-    assert set(list_tool_names(context)) == set(EXPECTED_ENV_TOOLS) | set(EXPECTED_PROJECT_TOOLS)
+    names = set(list_tool_names(context))
+    assert set(EXPECTED_ENV_TOOLS).issubset(names)
+    assert set(EXPECTED_PROJECT_TOOLS).issubset(names)
 
 
 def test_list_projects_rides_default_client_and_drops_repo() -> None:  # CT-06 / CT-20 / CT-21
@@ -185,6 +187,7 @@ def test_build_context_gives_run_verbs_a_long_read_client() -> None:
         assert set(context.http_clients) == {
             context.controller._client,
             context.project_controller._client,
+            context.sessions_stream_controller._client,
         }
     finally:
         asyncio.run(context.aclose())

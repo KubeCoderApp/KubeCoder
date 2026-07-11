@@ -57,22 +57,33 @@ def make_client(handler: Handler) -> ControllerClient:
 
 
 def make_context(
-    handler: Handler, *, settings: Settings | None = None, project_handler: Handler | None = None
+    handler: Handler,
+    *,
+    settings: Settings | None = None,
+    project_handler: Handler | None = None,
+    stream_handler: Handler | None = None,
 ) -> AdapterContext:
-    """A context whose two controller clients ride ``httpx.MockTransport``. ``handler`` backs the
-    default client (env tools + the fast ``list_projects`` GET); ``project_handler`` (defaults to
-    ``handler``) backs the dedicated long-read ``project_controller`` the run-verbs ride — pass a
-    distinct one to prove which client a tool used."""
+    """A context whose three controller clients ride ``httpx.MockTransport``. ``handler`` backs the
+    default client (env tools, the fast ``list_projects`` GET, the session lifecycle + drive ops);
+    ``project_handler`` (defaults to ``handler``) backs the dedicated long-read
+    ``project_controller`` the run-verbs ride; ``stream_handler`` (defaults to ``handler``) backs
+    the dedicated streaming ``sessions_stream_controller`` the ``get_session_response`` long-poll
+    rides — pass a distinct one to prove which client a tool used."""
     settings = settings or make_settings()
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     controller = ControllerClient(http, settings.controller_url, settings.api_token)
     project_http = httpx.AsyncClient(transport=httpx.MockTransport(project_handler or handler))
     project_controller = ControllerClient(project_http, settings.controller_url, settings.api_token)
+    stream_http = httpx.AsyncClient(transport=httpx.MockTransport(stream_handler or handler))
+    sessions_stream_controller = ControllerClient(
+        stream_http, settings.controller_url, settings.api_token
+    )
     return AdapterContext(
         settings=settings,
         controller=controller,
         project_controller=project_controller,
-        http_clients=[http, project_http],
+        sessions_stream_controller=sessions_stream_controller,
+        http_clients=[http, project_http, stream_http],
     )
 
 
@@ -117,9 +128,11 @@ async def http_mcp_session(context: AdapterContext) -> AsyncIterator[ClientSessi
         transport=httpx.ASGITransport(app=app), base_url="http://mcp.test"
     )
     async with app.router.lifespan_context(app):
-        async with streamable_http_client(
-            "http://mcp.test/mcp", http_client=http_client
-        ) as (read, write, _):
+        async with streamable_http_client("http://mcp.test/mcp", http_client=http_client) as (
+            read,
+            write,
+            _,
+        ):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 yield session

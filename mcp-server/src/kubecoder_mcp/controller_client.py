@@ -24,12 +24,20 @@ from kubecoder_contracts import (
     DeadWeightKind,
     Environment,
     EnvStatus,
+    HeadlessCreateRequest,
+    HeadlessSendRequest,
     Problem,
     ProjectCommandRequest,
     ProjectCommandResult,
     ProjectListResponse,
     RenameEnvironmentRequest,
     RepoCleanupRequest,
+    ResultEvent,
+    SessionListResponse,
+    SessionLogResponse,
+    SessionOpResult,
+    SessionStartRequest,
+    StatusSnapshot,
     SyncMode,
     SyncRequest,
     SyncResult,
@@ -47,6 +55,17 @@ CONTROLLER_TIMEOUT_SECONDS = 15.0
 # else a real build aborts at 15s and surfaces as a spurious `503 controller-unreachable`. Only
 # `read` is long; connect/write/pool stay short. Wired onto `context.project_controller`.
 PROJECT_COMMAND_TIMEOUT = httpx.Timeout(connect=5.0, read=630.0, write=5.0, pool=5.0)
+
+# The dedicated streaming timeout the headless response long-poll (`get_session_response`) rides —
+# a MIRROR of the controller's `STREAM_TIMEOUT` (`controller/.../notifications.py`). The worker
+# holds the response SSE open indefinitely, emitting a `: keepalive` heartbeat every 20s; the
+# controller's streaming proxy imposes no total ceiling. So the ONE interface constraint on the
+# adapter is that its own `read` timeout must exceed the 20s heartbeat cadence — else a
+# quiet-but-alive turn dies between heartbeats. 60s read (≈3× the heartbeat) with no total timeout
+# clears it while `waitMs` may be arbitrarily large. Wired onto
+# `context.sessions_stream_controller`; NEVER share the 15s buffered client, which would kill the
+# stream (CT-30 mirror).
+RESPONSE_STREAM_TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)
 
 
 class ControllerError(Exception):
@@ -215,3 +234,142 @@ class ControllerClient:
         )
         resp = await self._request("POST", f"/environments/{env_id}/projects/{verb}", json=body)
         return ProjectCommandResult.model_validate(resp.json())
+
+    # --- sessions (shared lifecycle) ---------------------------------------------------
+
+    async def list_sessions(self, env_id: str) -> SessionListResponse:
+        """List the env's sessions, both kinds (surface ① ``GET .../sessions``). Each
+        :class:`SessionView` carries the ``mode`` discriminator + the coarse ``state`` liveness."""
+        resp = await self._request("GET", f"/environments/{env_id}/sessions")
+        return SessionListResponse.model_validate(resp.json())
+
+    async def start_session(self, env_id: str, cwd: str | None) -> SessionOpResult:
+        """Start an **interactive** session (surface ① ``POST .../sessions``). ``cwd`` — already
+        resolved from the tool's ``project?``/``cwd?`` — rides as ``{"cwd": …}``; absent ⇒ no body
+        (the worker launches in the env's configured cwd). The usable handle is the returned
+        ``name`` (NOT the interactive-UUID ``session_id`` field)."""
+        body = SessionStartRequest(cwd=cwd).model_dump(by_alias=True) if cwd is not None else None
+        resp = await self._request("POST", f"/environments/{env_id}/sessions", json=body)
+        return SessionOpResult.model_validate(resp.json())
+
+    async def create_headless_session(self, env_id: str, cwd: str | None) -> StatusSnapshot:
+        """Create a **headless** session (surface ① ``POST .../sessions/headless``). ``cwd`` rides
+        as ``{"cwd": …}``; absent ⇒ no body. Returns the create :class:`StatusSnapshot`; the usable
+        handle is its ``name`` (its ``session_id`` is empty until the first turn)."""
+        body = (
+            HeadlessCreateRequest(cwd=cwd).model_dump(by_alias=True, exclude_none=True)
+            if cwd is not None
+            else None
+        )
+        resp = await self._request("POST", f"/environments/{env_id}/sessions/headless", json=body)
+        return StatusSnapshot.model_validate(resp.json())
+
+    async def get_session_status(
+        self, env_id: str, name: str, wait_ms: int | None
+    ) -> StatusSnapshot:
+        """Get the unified status snapshot for either kind (surface ① ``GET .../sessions/{name}``).
+        The optional ``wait_ms`` wake-on-idle rides as ``?waitMs=`` (worker-capped at 10s); absent ⇒
+        return immediately. ``StatusSnapshot.status`` is the fine ``HeadlessStatus`` for a headless
+        session and ``None`` for an interactive one (the tool layer derives a coarse status
+        there)."""
+        params = {"waitMs": wait_ms} if wait_ms is not None else None
+        resp = await self._request("GET", f"/environments/{env_id}/sessions/{name}", params=params)
+        return StatusSnapshot.model_validate(resp.json())
+
+    async def end_session(self, env_id: str, name: str) -> None:
+        """End a session, either kind (surface ① ``DELETE .../sessions/{name}``). Idempotent — a
+        ``204`` even for an already-gone session; an unknown env still raises the ① 404."""
+        await self._request("DELETE", f"/environments/{env_id}/sessions/{name}")
+
+    # --- headless drive ----------------------------------------------------------------
+
+    async def send_session_message(self, env_id: str, name: str, text: str) -> None:
+        """Send one turn to an **idle** headless session (surface ①
+        ``POST .../sessions/headless/{name}/messages``). Flips it ``busy`` synchronously (``202``);
+        a send while already ``busy`` is the distinct ``409 session-busy`` — it raises a
+        :class:`ControllerError` whose ``problem.type`` is ``session-busy`` (NOT conflated with the
+        env-not-running ``409 conflict``)."""
+        body = HeadlessSendRequest(message=text).model_dump(by_alias=True)
+        await self._request(
+            "POST", f"/environments/{env_id}/sessions/headless/{name}/messages", json=body
+        )
+
+    async def get_session_log(
+        self, env_id: str, name: str, head: int | None, tail: int | None
+    ) -> SessionLogResponse:
+        """Read the condensed session log (surface ① ``GET .../sessions/headless/{name}/log``).
+        ``head`` / ``tail`` are line counts (``?head=N`` / ``?tail=N``); absent ⇒ all lines.
+        **Condensed lines only** — there is no raw-JSON option (CT-15)."""
+        params: dict[str, int] = {}
+        if head is not None:
+            params["head"] = head
+        if tail is not None:
+            params["tail"] = tail
+        resp = await self._request(
+            "GET", f"/environments/{env_id}/sessions/headless/{name}/log", params=params or None
+        )
+        return SessionLogResponse.model_validate(resp.json())
+
+    async def interrupt_session(self, env_id: str, name: str) -> None:
+        """Interrupt the in-flight turn (surface ① ``POST .../sessions/headless/{name}/interrupt``).
+        ``204``; the session stays alive and the current message resolves ``interrupted``."""
+        await self._request("POST", f"/environments/{env_id}/sessions/headless/{name}/interrupt")
+
+    async def stream_session_response(
+        self, env_id: str, name: str, wait_ms: int | None, offset: int | None
+    ) -> ResultEvent | None:
+        """Consume the headless response SSE to a single outcome (surface ①
+        ``GET .../sessions/headless/{name}/response``). Forwards a **large** ``waitMs`` (+ optional
+        ``offset``) so one call holds the stream open for the whole turn, then reads ``event: log``
+        (LogEvent)* — skipped, ``get_session_log`` is the forensic path — through to the terminal
+        ``event: result`` (ResultEvent), returned. If the bounded ``waitMs`` expires first the
+        worker emits a non-terminal ``event: incomplete`` → return ``None`` (the tool maps that to
+        ``state: running`` for the caller to re-poll); a stream that ends without a terminal frame
+        is likewise ``None``. ``: keepalive`` comment heartbeats are ignored.
+
+        MUST ride the DEDICATED streaming client (``RESPONSE_STREAM_TIMEOUT``, read > the 20s worker
+        heartbeat) — the default 15s buffered client would kill a quiet-but-alive turn between
+        heartbeats. A non-200 upstream (worker ``404`` / ``409 session-busy`` / …) is read and
+        raised as a :class:`ControllerError` before any frame, exactly like the buffered methods."""
+        params: dict[str, object] = {}
+        if wait_ms is not None:
+            params["waitMs"] = wait_ms
+        if offset is not None:
+            params["offset"] = offset
+        url = f"{self._base}/environments/{env_id}/sessions/headless/{name}/response"
+        headers = {**self._headers(), "Accept": "text/event-stream"}
+        try:
+            async with self._client.stream(
+                "GET", url, params=params or None, headers=headers
+            ) as resp:
+                if resp.status_code >= 400:
+                    await resp.aread()
+                    raise self._error(resp)
+                return await self._consume_response_sse(resp)
+        except httpx.RequestError as exc:
+            raise self._transport_error() from exc
+
+    @staticmethod
+    async def _consume_response_sse(resp: httpx.Response) -> ResultEvent | None:
+        """Parse the worker's SSE frames to a single outcome: the terminal :class:`ResultEvent`, or
+        ``None`` on a non-terminal ``incomplete`` frame / a stream that ends with no terminal frame.
+        ``log`` frames are skipped and ``: keepalive`` comment lines ignored; only the ``result``
+        frame carries data the tool returns."""
+        event_type: str | None = None
+        data = ""
+        async for line in resp.aiter_lines():
+            if line == "":  # blank line terminates one SSE frame — dispatch it
+                if event_type == "result":
+                    return ResultEvent.model_validate_json(data)
+                if event_type == "incomplete":
+                    return None
+                event_type = None
+                data = ""
+                continue
+            if line.startswith(":"):
+                continue  # an SSE comment (the `: keepalive` heartbeat)
+            if line.startswith("event:"):
+                event_type = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data = line[len("data:") :].removeprefix(" ")
+        return None

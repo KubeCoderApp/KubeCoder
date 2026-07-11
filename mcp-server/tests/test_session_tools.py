@@ -1,0 +1,653 @@
+"""Session MCP tools (CT-08..CT-20), driven through the real MCP protocol.
+
+Covers the two layers: the shared lifecycle (two start verbs, list/get/end) and the headless-only
+drive tools (send/response/log/interrupt). Asserts the M1 **identity** invariant (the MCP
+``session_id`` IS the ① ``name`` — never a UUID / never the empty headless ``session_id``), the
+**status/mode bridge** (coarse on the list, fine ``HeadlessStatus`` on a headless ``get_session``,
+coarse-not-``None`` on an interactive one), the M2 **start-cwd resolution**
+(project/cwd/neither/both), the **headless-only guard** (the drive tools reject an interactive
+session), and the **long-poll
+streaming consumer** (SSE ``log``* → ``result`` → ``{turn, state, text}``; ``incomplete`` → running;
+a large ``waitMs`` forwarded; the dedicated streaming client, not the buffered one). Polling-only:
+no notification tool is registered.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import httpx
+
+from kubecoder_mcp.context import build_context
+from kubecoder_mcp.controller_client import RESPONSE_STREAM_TIMEOUT
+from kubecoder_mcp.tools.session import RESPONSE_WAIT_MS
+
+from .conftest import (
+    call_tool,
+    env_json,
+    list_tool_names,
+    make_context,
+    make_settings,
+    mcp_session,
+    tool_error_text,
+)
+from .test_env_tools import EXPECTED_ENV_TOOLS
+from .test_project_tools import EXPECTED_PROJECT_TOOLS
+
+ENV = "e-1"
+NAME = "claude-2"
+STATUS_PATH = f"/environments/{ENV}/sessions/{NAME}"
+RESPONSE_PATH = f"/environments/{ENV}/sessions/headless/{NAME}/response"
+
+EXPECTED_SESSION_TOOLS = sorted(
+    [
+        "start_session",
+        "start_headless_session",
+        "list_sessions",
+        "get_session",
+        "end_session",
+        "send_session_message",
+        "get_session_response",
+        "get_session_log",
+        "interrupt_session",
+    ]
+)
+
+PROJECT_LIST = {
+    "projects": [
+        {"project": "root", "description": "App root", "cwd": ".", "repo": "pvginkel/App"},
+        {"project": "backend", "description": None, "cwd": "backend", "repo": "pvginkel/App"},
+    ]
+}
+MULTIREPO_ROOT_LIST = {
+    "projects": [
+        {"project": "root", "description": "App", "cwd": ".", "repo": "pvginkel/App"},
+        {"project": "root", "description": "Lib", "cwd": ".", "repo": "pvginkel/Lib"},
+    ]
+}
+
+
+# --- helpers ---------------------------------------------------------------------------
+
+
+def _route(seen: list, table: dict, fallback: httpx.Response | None = None):
+    """A recording ``httpx.MockTransport`` handler that dispatches on ``(method, path)``. Every
+    request is appended to ``seen``; an unmatched request with no ``fallback`` raises (surfacing as
+    an ``isError`` tool result, which the positive assertions catch)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            {
+                "method": request.method,
+                "path": request.url.path,
+                "params": dict(request.url.params),
+                "auth": request.headers.get("authorization"),
+                "body": request.content,
+            }
+        )
+        resp = table.get((request.method, request.url.path))
+        if resp is None:
+            if fallback is not None:
+                return fallback
+            raise AssertionError(f"unexpected request {request.method} {request.url.path}")
+        return resp
+
+    return handler
+
+
+def op_result_json(name: str = NAME, state: str = "running", session_id: str = "uuid-999") -> dict:
+    return {"name": name, "state": state, "sessionId": session_id}
+
+
+def snapshot_json(
+    name: str = NAME,
+    mode: str = "headless",
+    status: str | None = "idle",
+    cwd: str = "/work/App",
+    **extra: Any,
+) -> dict:
+    body: dict[str, Any] = {
+        "name": name,
+        "mode": mode,
+        "cwd": cwd,
+        "lastActivityAt": "2026-06-16T18:40:11Z",
+    }
+    if status is not None:
+        body["status"] = status
+    body.update(extra)
+    return body
+
+
+def session_view_json(name: str, state: str, mode: str, cwd: str) -> dict:
+    return {
+        "name": name,
+        "state": state,
+        "mode": mode,
+        "cwd": cwd,
+        "lastActivityAt": "2026-06-16T18:40:11Z",
+    }
+
+
+def sse(*frames: tuple[str, Any]) -> bytes:
+    """Frame ``(event, data)`` pairs as the worker's ``event: <t>\\ndata: <json>\\n\\n`` SSE blocks
+    (dicts and scalars both JSON-encoded, mirroring the worker), plus an interleaved keepalive
+    comment the consumer must ignore."""
+    out = ": keepalive\n\n"
+    for event, data in frames:
+        out += f"event: {event}\ndata: {json.dumps(data)}\n\n"
+    return out.encode()
+
+
+def _tool_input_schema(context: Any, name: str) -> dict:
+    async def _run() -> dict:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return next(t.inputSchema for t in tools.tools if t.name == name)
+
+    return asyncio.run(_run())
+
+
+def _response_context(sse_bytes: bytes, stream_seen: list, *, snap: dict | None = None):
+    """A context whose default client answers the headless guard status GET and whose dedicated
+    streaming client answers the response SSE — proving the response long-poll rides the streaming
+    client, not the buffered one."""
+    default = _route(
+        [], {("GET", STATUS_PATH): httpx.Response(200, json=snap or snapshot_json(status="busy"))}
+    )
+    stream = _route(
+        stream_seen,
+        {
+            ("GET", RESPONSE_PATH): httpx.Response(
+                200, content=sse_bytes, headers={"content-type": "text/event-stream"}
+            )
+        },
+    )
+    return make_context(default, stream_handler=stream)
+
+
+# --- registration + polling-only -------------------------------------------------------
+
+
+def test_registers_the_full_tool_surface() -> None:  # env + project + session, layered
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+    names = set(list_tool_names(context))
+    assert names == (
+        set(EXPECTED_ENV_TOOLS) | set(EXPECTED_PROJECT_TOOLS) | set(EXPECTED_SESSION_TOOLS)
+    )
+
+
+def test_polling_only_no_notification_tool() -> None:  # CT-18
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+    names = list_tool_names(context)
+    assert not any(
+        token in name for name in names for token in ("notif", "push", "subscribe", "watch")
+    )
+
+
+def test_two_distinct_start_verbs_no_interactive_boolean() -> None:  # the two-verb schema signal
+    context = make_context(lambda request: httpx.Response(200, json=env_json()))
+    names = set(list_tool_names(context))
+    assert {"start_session", "start_headless_session"} <= names
+    for verb in ("start_session", "start_headless_session"):
+        props = _tool_input_schema(context, verb)["properties"]
+        assert "interactive" not in props, verb  # split into two verbs, not a boolean
+        assert set(props) == {"env", "project", "cwd"}, verb
+
+
+# --- identity (M1) ---------------------------------------------------------------------
+
+
+def test_start_session_returns_name_not_uuid() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("POST", f"/environments/{ENV}/sessions"): httpx.Response(
+                200, json=op_result_json(name="claude-2", session_id="uuid-999")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "start_session", {"env": ENV})
+
+    assert result.isError is False
+    assert result.structuredContent == {"session_id": "claude-2"}  # the name, not the UUID
+    assert "uuid-999" not in json.dumps(result.structuredContent)
+    assert seen[-1]["method"] == "POST"
+    assert seen[-1]["path"] == f"/environments/{ENV}/sessions"
+    assert seen[-1]["auth"] == "Bearer api-token"
+
+
+def test_start_headless_returns_name_not_empty_session_id() -> None:
+    handler = _route(
+        [],
+        {
+            ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                200, json=snapshot_json(name="claude-3", status="starting", sessionId="")
+            )
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "start_headless_session", {"env": ENV})
+
+    assert result.isError is False
+    assert result.structuredContent == {"session_id": "claude-3"}  # not the empty ① session_id
+
+
+def test_incoming_session_id_hits_the_name_path() -> None:  # session_id → ① {name} path param
+    seen: list = []
+    handler = _route(
+        seen, {("DELETE", f"/environments/{ENV}/sessions/claude-7"): httpx.Response(204)}
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "end_session", {"env": ENV, "session_id": "claude-7"})
+
+    assert result.isError is False
+    assert seen[-1]["method"] == "DELETE"
+    assert seen[-1]["path"] == f"/environments/{ENV}/sessions/claude-7"
+
+
+# --- status / mode bridge (M1) ---------------------------------------------------------
+
+
+def test_list_sessions_reports_coarse_state_and_name_as_id() -> None:
+    body = {
+        "sessions": [
+            session_view_json("claude", "running", "interactive", "/work/App"),
+            session_view_json("claude-2", "stopped", "headless", "/work/App/x"),
+        ]
+    }
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    result = call_tool(context, "list_sessions", {"env": ENV})
+
+    rows = result.structuredContent["result"]
+    assert rows[0] == {
+        "session_id": "claude",
+        "cwd": "/work/App",
+        "status": "running",
+        "mode": "interactive",
+    }
+    assert rows[1]["session_id"] == "claude-2"
+    assert rows[1]["status"] == "stopped"  # coarse SessionView.state, not the fine enum
+    assert rows[1]["mode"] == "headless"
+    assert "project" not in rows[0]  # the 075 ① shapes carry no launch-project field
+
+
+def test_get_session_headless_surfaces_fine_status() -> None:
+    context = make_context(
+        lambda request: httpx.Response(
+            200, json=snapshot_json(name="claude-2", mode="headless", status="busy")
+        )
+    )
+
+    result = call_tool(context, "get_session", {"env": ENV, "session_id": "claude-2"})
+
+    assert result.structuredContent == {
+        "session_id": "claude-2",
+        "cwd": "/work/App",
+        "status": "busy",  # the fine HeadlessStatus, surfaced directly
+        "mode": "headless",
+    }
+
+
+def test_get_session_interactive_derives_coarse_status_not_none() -> None:
+    body = snapshot_json(name="claude", mode="interactive", status=None, attached=True)
+    context = make_context(lambda request: httpx.Response(200, json=body))
+
+    result = call_tool(context, "get_session", {"env": ENV, "session_id": "claude"})
+
+    assert result.structuredContent["status"] == "running"  # coarse; never the raw None
+    assert result.structuredContent["mode"] == "interactive"
+
+
+def test_get_session_forwards_wait_ms() -> None:
+    seen: list = []
+    handler = _route(seen, {("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json())})
+    context = make_context(handler)
+
+    call_tool(context, "get_session", {"env": ENV, "session_id": NAME, "wait_ms": 5000})
+
+    assert seen[-1]["params"]["waitMs"] == "5000"
+
+
+# --- start-cwd resolution (M2) ---------------------------------------------------------
+
+
+def test_start_neither_sends_no_cwd_body() -> None:  # neither → no ① cwd (worker's env root)
+    seen: list = []
+    handler = _route(
+        seen,
+        {("POST", f"/environments/{ENV}/sessions"): httpx.Response(200, json=op_result_json())},
+    )
+    context = make_context(handler)
+
+    call_tool(context, "start_session", {"env": ENV})
+
+    assert seen[-1]["body"] == b""
+
+
+def test_start_cwd_only_passes_verbatim() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {("POST", f"/environments/{ENV}/sessions"): httpx.Response(200, json=op_result_json())},
+    )
+    context = make_context(handler)
+
+    call_tool(context, "start_session", {"env": ENV, "cwd": "App/docs"})
+
+    assert json.loads(seen[-1]["body"]) == {"cwd": "App/docs"}
+
+
+def test_start_project_only_resolves_to_component_cwd() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", f"/environments/{ENV}/projects"): httpx.Response(200, json=PROJECT_LIST),
+            ("POST", f"/environments/{ENV}/sessions"): httpx.Response(200, json=op_result_json()),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "start_session", {"env": ENV, "project": "backend"})
+
+    assert result.isError is False
+    start_req = [r for r in seen if r["method"] == "POST"][-1]
+    assert json.loads(start_req["body"]) == {"cwd": "backend"}  # resolved from the project list
+
+
+def test_start_project_and_cwd_is_error() -> None:
+    context = make_context(lambda request: httpx.Response(200, json=op_result_json()))
+
+    result = call_tool(context, "start_session", {"env": ENV, "project": "backend", "cwd": "x"})
+
+    assert "both" in tool_error_text(result).lower()
+
+
+def test_start_unknown_project_is_error() -> None:
+    handler = _route(
+        [], {("GET", f"/environments/{ENV}/projects"): httpx.Response(200, json=PROJECT_LIST)}
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "start_session", {"env": ENV, "project": "nope"})
+
+    assert "unknown project" in tool_error_text(result)
+
+
+def test_start_ambiguous_multirepo_root_is_error() -> None:
+    handler = _route(
+        [],
+        {("GET", f"/environments/{ENV}/projects"): httpx.Response(200, json=MULTIREPO_ROOT_LIST)},
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "start_headless_session", {"env": ENV, "project": "root"})
+
+    text = tool_error_text(result)
+    assert "ambiguous" in text
+    assert "multi-repo" in text
+
+
+# --- lifecycle wiring ------------------------------------------------------------------
+
+
+def test_start_verbs_hit_distinct_endpoints() -> None:
+    interactive_seen: list = []
+    ctx_i = make_context(
+        _route(
+            interactive_seen,
+            {("POST", f"/environments/{ENV}/sessions"): httpx.Response(200, json=op_result_json())},
+        )
+    )
+    call_tool(ctx_i, "start_session", {"env": ENV})
+    assert interactive_seen[-1]["path"] == f"/environments/{ENV}/sessions"
+
+    headless_seen: list = []
+    ctx_h = make_context(
+        _route(
+            headless_seen,
+            {
+                ("POST", f"/environments/{ENV}/sessions/headless"): httpx.Response(
+                    200, json=snapshot_json()
+                )
+            },
+        )
+    )
+    call_tool(ctx_h, "start_headless_session", {"env": ENV})
+    assert headless_seen[-1]["path"] == f"/environments/{ENV}/sessions/headless"
+
+
+# --- headless-only guard (CT-17) -------------------------------------------------------
+
+
+def test_buffered_drive_tools_reject_interactive_session() -> None:
+    interactive = snapshot_json(name=NAME, mode="interactive", status=None, attached=False)
+    for tool, args in [
+        ("send_session_message", {"env": ENV, "session_id": NAME, "text": "hi"}),
+        ("get_session_log", {"env": ENV, "session_id": NAME}),
+        ("interrupt_session", {"env": ENV, "session_id": NAME}),
+    ]:
+        seen: list = []
+        handler = _route(seen, {("GET", STATUS_PATH): httpx.Response(200, json=interactive)})
+        context = make_context(handler)
+
+        result = call_tool(context, tool, args)
+
+        assert result.isError is True, tool
+        assert "interactive" in tool_error_text(result), tool
+        assert all("/headless/" not in r["path"] for r in seen), tool  # never forwarded the op
+
+
+def test_get_session_response_rejects_interactive_without_dialing_stream() -> None:
+    interactive = snapshot_json(name=NAME, mode="interactive", status=None)
+    stream_seen: list = []
+    default = _route([], {("GET", STATUS_PATH): httpx.Response(200, json=interactive)})
+    stream = _route(stream_seen, {})
+    context = make_context(default, stream_handler=stream)
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert "interactive" in tool_error_text(result)
+    assert stream_seen == []  # the streaming client was never dialed
+
+
+# --- drive tools -----------------------------------------------------------------------
+
+
+def test_send_session_message_posts_and_returns_empty() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="idle")),
+            (
+                "POST",
+                f"/environments/{ENV}/sessions/headless/{NAME}/messages",
+            ): httpx.Response(202),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context, "send_session_message", {"env": ENV, "session_id": NAME, "text": "do it"}
+    )
+
+    assert result.isError is False
+    assert result.structuredContent == {}
+    post = seen[-1]
+    assert post["method"] == "POST"
+    assert post["path"] == f"/environments/{ENV}/sessions/headless/{NAME}/messages"
+    assert json.loads(post["body"]) == {"message": "do it"}
+
+
+def test_send_to_busy_session_is_distinct_busy_error() -> None:
+    busy = httpx.Response(
+        409,
+        json={
+            "type": "session-busy",
+            "title": "Session busy",
+            "status": 409,
+            "detail": "one message already in flight",
+        },
+        headers={"content-type": "application/problem+json"},
+    )
+    handler = _route(
+        [],
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="busy")),
+            ("POST", f"/environments/{ENV}/sessions/headless/{NAME}/messages"): busy,
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(
+        context, "send_session_message", {"env": ENV, "session_id": NAME, "text": "x"}
+    )
+
+    text = tool_error_text(result)
+    assert "session-busy" in text  # distinct from the env-not-running 409 conflict
+
+
+def test_get_session_log_returns_joined_condensed_text() -> None:
+    handler = _route(
+        [],
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json()),
+            ("GET", f"/environments/{ENV}/sessions/headless/{NAME}/log"): httpx.Response(
+                200, json={"lines": ["one", "two", "three"]}
+            ),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "get_session_log", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent == {"text": "one\ntwo\nthree"}
+
+
+def test_get_session_log_maps_head_and_tail_direction() -> None:
+    def build(seen: list):
+        return _route(
+            seen,
+            {
+                ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json()),
+                ("GET", f"/environments/{ENV}/sessions/headless/{NAME}/log"): httpx.Response(
+                    200, json={"lines": ["a"]}
+                ),
+            },
+        )
+
+    head_seen: list = []
+    call_tool(
+        make_context(build(head_seen)),
+        "get_session_log",
+        {"env": ENV, "session_id": NAME, "head": 5},
+    )
+    head_req = [r for r in head_seen if r["path"].endswith("/log")][-1]
+    assert head_req["params"] == {"head": "5"}  # tail default false → head=N
+
+    tail_seen: list = []
+    call_tool(
+        make_context(build(tail_seen)),
+        "get_session_log",
+        {"env": ENV, "session_id": NAME, "head": 5, "tail": True},
+    )
+    tail_req = [r for r in tail_seen if r["path"].endswith("/log")][-1]
+    assert tail_req["params"] == {"tail": "5"}  # tail=true → tail=N
+
+
+def test_interrupt_session_calls_interrupt() -> None:
+    seen: list = []
+    handler = _route(
+        seen,
+        {
+            ("GET", STATUS_PATH): httpx.Response(200, json=snapshot_json(status="busy")),
+            ("POST", f"/environments/{ENV}/sessions/headless/{NAME}/interrupt"): httpx.Response(
+                204
+            ),
+        },
+    )
+    context = make_context(handler)
+
+    result = call_tool(context, "interrupt_session", {"env": ENV, "session_id": NAME})
+
+    assert result.isError is False
+    assert seen[-1]["method"] == "POST"
+    assert seen[-1]["path"] == f"/environments/{ENV}/sessions/headless/{NAME}/interrupt"
+
+
+# --- get_session_response: the streaming long-poll consumer ----------------------------
+
+
+def test_get_session_response_maps_result_done_and_forwards_large_wait_ms() -> None:
+    stream_seen: list = []
+    body = sse(
+        ("log", {"line": "thinking", "offset": 10}),
+        ("log", {"line": "wrote patch", "offset": 20}),
+        ("result", {"turn": 3, "result": "here you go", "isError": False, "interrupted": False}),
+    )
+    context = _response_context(body, stream_seen)
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent == {"turn": 3, "state": "done", "text": "here you go"}
+    resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
+    assert resp_req["params"]["waitMs"] == str(RESPONSE_WAIT_MS)  # the large default, forwarded
+
+
+def test_get_session_response_maps_error_and_interrupted() -> None:
+    for flags, expected in [({"isError": True}, "error"), ({"interrupted": True}, "interrupted")]:
+        stream_seen: list = []
+        body = sse(("result", {"turn": 4, "result": "n/a", **flags}))
+        context = _response_context(body, stream_seen)
+
+        result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+        assert result.structuredContent["state"] == expected, flags
+        assert result.structuredContent["turn"] == 4, flags
+
+
+def test_get_session_response_incomplete_is_running() -> None:
+    stream_seen: list = []
+    body = sse(("log", {"line": "x", "offset": 5}), ("incomplete", "busy"))
+    context = _response_context(body, stream_seen)
+
+    result = call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME})
+
+    assert result.structuredContent["state"] == "running"
+    assert result.structuredContent["turn"] is None
+    assert result.structuredContent["text"] is None
+
+
+def test_get_session_response_custom_wait_ms_forwarded() -> None:
+    stream_seen: list = []
+    body = sse(("result", {"turn": 1, "result": "quick"}))
+    context = _response_context(body, stream_seen)
+
+    call_tool(context, "get_session_response", {"env": ENV, "session_id": NAME, "wait_ms": 2000})
+
+    resp_req = [r for r in stream_seen if r["path"] == RESPONSE_PATH][-1]
+    assert resp_req["params"]["waitMs"] == "2000"
+
+
+def test_response_rides_dedicated_streaming_client() -> None:
+    """The response long-poll rides a dedicated streaming client whose read timeout clears the 20s
+    worker heartbeat — the buffered clients would kill a quiet-but-alive turn between heartbeats."""
+    assert RESPONSE_STREAM_TIMEOUT.read == 60.0
+    context = build_context(make_settings())
+    try:
+        stream_client = context.sessions_stream_controller._client
+        assert stream_client is not context.controller._client
+        assert stream_client is not context.project_controller._client
+        assert stream_client.timeout.read > 20  # exceeds the 20s heartbeat cadence
+        assert stream_client in context.http_clients
+    finally:
+        asyncio.run(context.aclose())

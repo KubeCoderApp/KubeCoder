@@ -1,0 +1,350 @@
+"""Session MCP tools (CT-08..CT-18) — the shared session lifecycle + the headless drive surface.
+
+Thin clients of the **existing** surface-① session + headless-drive endpoints (slice 075) — this
+family adds **no** controller/worker surface. It is **layered** (`slice.md:127-141`):
+
+- **Shared lifecycle** (both kinds): ``start_session`` (interactive) / ``start_headless_session``
+  (headless) — **two verbs, not a boolean** — ``list_sessions`` / ``get_session`` / ``end_session``.
+- **Headless-only drive** (error on an interactive session — CT-17): ``send_session_message`` /
+  ``get_session_response`` (the long-poll delivery path) / ``get_session_log`` (condensed only) /
+  ``interrupt_session``.
+
+Every tool carries the explicit ``env`` (CT-20). Delivery is **polling only** — there is no
+notification/push tool (CT-18). Reach sessions **only** via surface ① (CT-19).
+
+**Identity (M1).** The MCP ``session_id`` **is** the ① session ``name`` (the stable ``claude`` /
+``claude-2`` key, not a Claude UUID): every returned handle is the ① ``name`` and every incoming
+``session_id`` is sent as the ① ``{name}`` path param. ``start_session`` returns
+``SessionOpResult.name`` (never its interactive-UUID ``session_id`` field);
+``start_headless_session`` returns the create ``StatusSnapshot.name`` (its ``session_id`` is empty
+until the first turn); each ``list_sessions`` entry's ``session_id`` is the view's ``name``.
+
+**Status / mode bridge (M1).** ``mode`` comes straight from ``SessionView.mode`` /
+``StatusSnapshot.mode``. ``status`` in ``list_sessions`` is the **coarse** ``SessionView.state``
+(``running | stopped`` — the fine enum is not carried on the unified list). ``status`` in
+``get_session`` is the fine ``HeadlessStatus`` for a **headless** session and — because
+``StatusSnapshot.status`` is ``None`` for an **interactive** one (the fine enum is a headless
+concept) — the coarse ``running`` liveness for an interactive session (never the raw ``None``).
+
+**The launch project (`project?`).** The 075 ① shapes carry ``cwd`` but **no** launch-project field,
+and reconstructing it from ``cwd`` is lossy (a cwd may be a sub-path of a component, or shared), so
+``project`` is **omitted** from the session outputs — the operator's ``project?`` is optional and
+its absence is honest, not a fabricated ``null``.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import BaseModel, Field
+
+from kubecoder_contracts import SessionMode, SessionState, StatusSnapshot
+
+from ..context import AdapterContext
+from ..controller_client import ControllerClient
+from .environment import Env
+from .errors import call_controller
+
+# The default long-poll budget for `get_session_response` (ms). Deliberately **large** — minutes —
+# so one call holds the ① response stream open for the whole turn and a headless client burns as few
+# round-trips / tokens as possible (`slice.md:158-165`). Safe because the worker's 20s heartbeats
+# keep the stream alive under the adapter's 60s streaming read timeout with no total ceiling, so the
+# `waitMs` is uncapped (unlike the 10s-capped `get_session` wake-on-idle). A caller that wants to
+# stay responsive passes a small `wait_ms` explicitly.
+RESPONSE_WAIT_MS = 600_000  # 10 minutes
+
+
+# --- reusable arg annotations ----------------------------------------------------------
+
+SessionId = Annotated[
+    str,
+    Field(
+        description="The session handle — the stable ① session name (e.g. `claude`, `claude-2`) "
+        "returned by start_session / start_headless_session and carried as each list_sessions "
+        "entry's `session_id`."
+    ),
+]
+StartProject = Annotated[
+    str | None,
+    Field(
+        description="Optional project to launch in — a `list_projects` `project` name, resolved to "
+        "its cwd. Absent ⇒ the env's root. Mutually exclusive with `cwd`."
+    ),
+]
+StartCwd = Annotated[
+    str | None,
+    Field(
+        description="Optional explicit `/work`-relative or absolute launch directory. Mutually "
+        "exclusive with `project`."
+    ),
+]
+
+
+# --- tool output shapes (the adapter's own small models) -------------------------------
+
+
+class StartResult(BaseModel):
+    """The start verbs' handle — the ① session ``name`` (M1)."""
+
+    session_id: str
+
+
+class SessionInfo(BaseModel):
+    """A ``list_sessions`` entry / a ``get_session`` view. ``project`` is intentionally omitted (the
+    075 ① shapes carry no launch-project field)."""
+
+    session_id: str
+    cwd: str
+    status: str
+    mode: str
+
+
+class SessionResponse(BaseModel):
+    """The ``get_session_response`` outcome. ``state`` ∈ ``running | done | error | interrupted``;
+    ``running`` = the bounded wait expired (or the stream ended) with no terminal result, so
+    re-poll. On ``running`` there is no turn/text yet (``turn``/``text`` are ``None``)."""
+
+    turn: int | None
+    state: str
+    text: str | None
+
+
+class SessionLog(BaseModel):
+    """The ``get_session_log`` read — the condensed lines joined into one text blob."""
+
+    text: str
+
+
+# --- helpers ---------------------------------------------------------------------------
+
+
+def _snapshot_status(snapshot: StatusSnapshot) -> str:
+    """Derive the operator's ``status`` from a status snapshot. Headless ⇒ the fine
+    ``HeadlessStatus`` enum verbatim; interactive ⇒ ``StatusSnapshot.status`` is ``None`` (the fine
+    enum is headless-only), so report the coarse ``running`` liveness (the snapshot exists ⇒ the
+    session is live). Never emit the raw ``None``."""
+    if snapshot.status is not None:
+        return snapshot.status.value
+    return SessionState.running.value
+
+
+async def _resolve_cwd(
+    controller: ControllerClient, env: str, project: str | None, cwd: str | None
+) -> str | None:
+    """Collapse the start verbs' ``project?`` / ``cwd?`` into the one ① ``cwd`` (M2). The ① start
+    bodies accept only ``cwd``, so:
+
+    1. **Neither** ⇒ ``None`` (no ① ``cwd`` ⇒ the worker launches in the env's configured cwd = the
+       env root — "missing → root" without synthesising a literal ``root`` path).
+    2. **``cwd`` only** ⇒ passed verbatim (the worker resolves it, D091).
+    3. **``project`` only** ⇒ resolved against the env's project list: exactly one match ⇒ its cwd;
+       none ⇒ unknown-project error; more than one (a name shared across the env's repos — notably
+       ``root`` under a multi-repo env) ⇒ a disambiguation error asking for an explicit ``cwd``.
+    4. **Both** ⇒ an ambiguity error (both designate the launch directory)."""
+    if project is not None and cwd is not None:
+        raise ToolError(
+            "pass either `project` or `cwd`, not both — they both designate the launch directory."
+        )
+    if cwd is not None:
+        return cwd
+    if project is None:
+        return None
+    response = await call_controller(controller.list_projects(env))
+    matches = [view for view in response.projects if view.project == project]
+    if not matches:
+        raise ToolError(
+            f"unknown project '{project}' in env '{env}'. Call list_projects to see the available "
+            "projects, or pass an explicit `cwd`."
+        )
+    if len(matches) > 1:
+        raise ToolError(
+            f"project '{project}' is ambiguous in env '{env}' — {len(matches)} components share "
+            "that name across the env's repos (notably `root` under a multi-repo env). Pass an "
+            "explicit `cwd` to choose the launch directory."
+        )
+    return matches[0].cwd
+
+
+async def _require_headless(controller: ControllerClient, env: str, session_id: str) -> None:
+    """Guard the headless-only drive tools (CT-17): look the session's kind up via its status
+    snapshot and reject an **interactive** session with a clean tool error rather than forwarding a
+    doomed drive call."""
+    snapshot = await call_controller(controller.get_session_status(env, session_id, None))
+    if snapshot.mode != SessionMode.headless:
+        raise ToolError(
+            f"session '{session_id}' in env '{env}' is an interactive session — the drive tools "
+            "(send_session_message / get_session_response / get_session_log / interrupt_session) "
+            "are headless-only. Use start_headless_session to create a driveable session."
+        )
+
+
+def register_session_tools(mcp: FastMCP, context: AdapterContext) -> None:
+    """Register the session tool family onto ``mcp``. The buffered lifecycle + drive ops ride the
+    default controller client; ``get_session_response`` alone rides the dedicated streaming client
+    (``sessions_stream_controller``) for its long-poll."""
+    controller = context.controller
+    stream_controller = context.sessions_stream_controller
+
+    # --- shared lifecycle ---
+
+    @mcp.tool()
+    async def start_session(
+        env: Env, project: StartProject = None, cwd: StartCwd = None
+    ) -> StartResult:
+        """Launch an **interactive** Claude session in a dev environment (the Telegram-drivable
+        one). Give `project` (a list_projects name → its cwd) OR `cwd` to pick the launch directory,
+        or neither for the env's root; passing both is an error. Returns the session handle."""
+        resolved = await _resolve_cwd(controller, env, project, cwd)
+        result = await call_controller(controller.start_session(env, resolved))
+        return StartResult(session_id=result.name)
+
+    @mcp.tool()
+    async def start_headless_session(
+        env: Env, project: StartProject = None, cwd: StartCwd = None
+    ) -> StartResult:
+        """Launch a **headless** (non-interactive) Claude session, driven programmatically via the
+        drive tools. Give `project` OR `cwd` to pick the launch directory, or neither for the env's
+        root; passing both is an error. Returns the session handle."""
+        resolved = await _resolve_cwd(controller, env, project, cwd)
+        snapshot = await call_controller(controller.create_headless_session(env, resolved))
+        return StartResult(session_id=snapshot.name)
+
+    @mcp.tool()
+    async def list_sessions(env: Env) -> list[SessionInfo]:
+        """Enumerate an environment's sessions (both kinds). Each entry is
+        `{session_id, cwd, status, mode}`; `status` is the coarse `running`/`stopped` liveness and
+        `mode` is `interactive`/`headless`."""
+        response = await call_controller(controller.list_sessions(env))
+        return [
+            SessionInfo(
+                session_id=view.name,
+                cwd=view.cwd,
+                status=view.state.value,
+                mode=view.mode.value,
+            )
+            for view in response.sessions
+        ]
+
+    @mcp.tool()
+    async def get_session(
+        env: Env,
+        session_id: SessionId,
+        wait_ms: Annotated[
+            int,
+            Field(
+                description="Wake-on-idle budget in ms: block until the session leaves `busy`, or "
+                "until this elapses (worker-capped at 10s). Default 0 = return immediately."
+            ),
+        ] = 0,
+    ) -> SessionInfo:
+        """Get one session's current state, with optional wake-on-idle. `status` for a headless
+        session is the fine `starting | idle | busy | interrupting | ended | error`; for an
+        interactive session it is the coarse `running`. Returns `{session_id, cwd, status,
+        mode}`."""
+        snapshot = await call_controller(controller.get_session_status(env, session_id, wait_ms))
+        return SessionInfo(
+            session_id=snapshot.name,
+            cwd=snapshot.cwd,
+            status=_snapshot_status(snapshot),
+            mode=snapshot.mode.value,
+        )
+
+    @mcp.tool()
+    async def end_session(env: Env, session_id: SessionId) -> dict[str, str]:
+        """Tear a session down (either kind). Idempotent — ending an already-gone session succeeds.
+        Returns `{}`."""
+        await call_controller(controller.end_session(env, session_id))
+        return {}
+
+    # --- headless-only drive (CT-17: reject an interactive session) ---
+
+    @mcp.tool()
+    async def send_session_message(
+        env: Env,
+        session_id: SessionId,
+        text: Annotated[
+            str,
+            Field(
+                description="The prompt text to send to the idle session; flips it busy "
+                "synchronously. Errors (`session-busy`) if the session is already busy."
+            ),
+        ],
+    ) -> dict[str, str]:
+        """Send a message to an **idle** headless session; returns immediately (`{}`). Flips the
+        session to `busy` synchronously and **errors if it is already busy** (`session-busy` — one
+        message in flight, no queue). Headless-only; errors on an interactive session."""
+        await _require_headless(controller, env, session_id)
+        await call_controller(controller.send_session_message(env, session_id, text))
+        return {}
+
+    @mcp.tool()
+    async def get_session_response(
+        env: Env,
+        session_id: SessionId,
+        wait_ms: Annotated[
+            int,
+            Field(
+                description="Long-poll budget in ms: hold the response stream open until the "
+                "current turn completes, or until this elapses (→ `state: running`, re-poll). "
+                "Defaults to a large value so one call usually returns the whole turn."
+            ),
+        ] = RESPONSE_WAIT_MS,
+    ) -> SessionResponse:
+        """Fetch the response for the current message — the **sole** delivery path (polling only).
+        Long-polls: with a large `wait_ms` one call returns the whole turn. Returns
+        `{turn, state, text}`, `state` ∈ `running | done | error | interrupted` (`running` = the
+        wait expired with no terminal result — re-poll). Headless-only; errors on an interactive
+        session."""
+        await _require_headless(controller, env, session_id)
+        result = await call_controller(
+            stream_controller.stream_session_response(env, session_id, wait_ms, None)
+        )
+        if result is None:
+            return SessionResponse(turn=None, state="running", text=None)
+        if result.interrupted:
+            state = "interrupted"
+        elif result.is_error:
+            state = "error"
+        else:
+            state = "done"
+        return SessionResponse(turn=result.turn, state=state, text=result.result)
+
+    @mcp.tool()
+    async def get_session_log(
+        env: Env,
+        session_id: SessionId,
+        head: Annotated[
+            int | None,
+            Field(
+                description="Optional line count. With `tail=false`, the first N condensed lines; "
+                "with `tail=true`, the last N. Absent ⇒ all lines."
+            ),
+        ] = None,
+        tail: Annotated[
+            bool,
+            Field(
+                description="Read from the tail (last N lines) instead of the head (first N). Only "
+                "meaningful with `head`. Default false."
+            ),
+        ] = False,
+    ) -> SessionLog:
+        """Pull the condensed activity log on demand (forensics). Returns `{text}` — the condensed
+        `StreamProcessor` lines joined by newlines; **no raw-JSON option**. Headless-only; errors on
+        an interactive session."""
+        await _require_headless(controller, env, session_id)
+        head_count = head if not tail else None
+        tail_count = head if tail else None
+        response = await call_controller(
+            controller.get_session_log(env, session_id, head_count, tail_count)
+        )
+        return SessionLog(text="\n".join(response.lines))
+
+    @mcp.tool()
+    async def interrupt_session(env: Env, session_id: SessionId) -> dict[str, str]:
+        """Stop the in-flight work; the session stays alive and its current message resolves as
+        `state: interrupted`. Returns `{}`. Headless-only; errors on an interactive session."""
+        await _require_headless(controller, env, session_id)
+        await call_controller(controller.interrupt_session(env, session_id))
+        return {}
