@@ -56,7 +56,7 @@ overlays on the env pod and provisions their on-share backing (see the controlle
 
 ### The per-env Claude preamble is container-local, not shared (D137)
 
-The per-env Claude preamble — the `CLAUDE.md` the worker renders from the env's manifest facts, which
+The per-env Claude preamble — the `CLAUDE.md` the worker renders from the env's manifest instructions, which
 Claude Code loads as memory for every session — is **not** a shared-home file. It is rendered to
 `/etc/claude-code/CLAUDE.md`, Claude Code's system-level memory path, on a **per-pod, unshared** mount:
 re-rendered from the manifest on every start and never visible to another environment. It was
