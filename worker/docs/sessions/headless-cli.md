@@ -13,11 +13,18 @@ synchronous path.
 
 ## The verbs
 
-- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E]`**
+- **`kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e|--env NAME=VALUE]…`**
   — POST `/local/sessions/headless` and print the assigned name. Every flag is threaded verbatim into
   the create request and set **only when changed** (an unset flag stays nil → the worker's env default);
   `--cwd` is sent unvalidated — the worker's `ResolveLaunchCwd` owns it (D091). `--agent`/`--model` are
   load-bearing; `--reasoning-effort` (renamed from the round-1 `--effort`) is here for parity.
+  `-e`/`--env` is a **repeatable** `StringArray` (never comma-split — a VALUE may contain `,` or `=`)
+  passing env vars through to the spawned `claude`. It is **unrestricted** (no NAME allow/denylist); a
+  malformed token (no `=`, or an empty NAME) is a **usage error → exit 2** raised in the CLI layer
+  **before any request**. The vars persist on the session and are merged onto the worker's own process
+  env at **every turn's** spawn with the **pass-through winning** over an inherited same-name var, and
+  **`CLAUDECODE` is always stripped** — even when passed via `-e` (the nesting-detection carve-out), so
+  the nested `claude` still looks like a fresh top-level session.
 - **`kc session send <name> [--prompt-file F] [--response-file F] [-v|--verbose]`** — the **synchronous**
   send (below).
 - **`kc session interrupt <name>`** — POST `.../interrupt` (204). **Headless-only.**

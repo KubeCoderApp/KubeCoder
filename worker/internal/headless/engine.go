@@ -66,6 +66,10 @@ type sessionState struct {
 	model  *string
 	effort *string
 
+	// env is the create-supplied pass-through NAME=VALUE list, merged onto the worker's own process
+	// env at every turn's spawn (buildEnv), so it persists across turns rather than being first-turn-only.
+	env []string
+
 	// resumeID is the id passed to `--resume` until claude reports its own; sessionID is the
 	// captured id (empty until the first turn). resumeTarget() prefers the captured id.
 	resumeID  string
@@ -174,6 +178,7 @@ func (e *Engine) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSn
 		agent:       req.Agent,
 		model:       req.Model,
 		effort:      req.ReasoningEffort,
+		env:         req.Env,
 		status:      contracts.HeadlessStatusIdle,
 		lastRequest: e.now(),
 		log:         log,
@@ -218,18 +223,19 @@ func (e *Engine) Send(name, message string) error {
 
 	argv := buildArgv(s.resumeTarget(), s.agent, s.model, s.effort)
 	cwd := s.cwd
+	passthroughEnv := s.env
 	e.signal(s)
 	e.mu.Unlock()
 
-	go e.runTurn(s, turnCtx, argv, cwd, message)
+	go e.runTurn(s, turnCtx, argv, cwd, passthroughEnv, message)
 	return nil
 }
 
 // runTurn drives one turn: spawn claude, stream stdout → condense → append to the log, detect the
 // terminal result, capture the session id, then close stdin/reap and resolve. Runs off the lock;
 // only the per-line append + the resolution touch mu (short critical sections).
-func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd, message string) {
-	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(), message)
+func (e *Engine) runTurn(s *sessionState, turnCtx context.Context, argv []string, cwd string, passthroughEnv []string, message string) {
+	proc, err := e.spawn(turnCtx, argv, cwd, buildEnv(passthroughEnv), message)
 	if err != nil {
 		e.finishTurn(s, "spawn failed: "+err.Error(), true)
 		return

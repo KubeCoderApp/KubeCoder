@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -208,8 +209,11 @@ func newSessionCmd() *cobra.Command {
 
 // newCreateHeadlessCmd builds `kc session create-headless`: create a headless (programmatic) session
 // and print its assigned name (CT-14). The five create knobs are first-class flags threaded verbatim
-// into the request (the worker's ResolveLaunchCwd validates --cwd, not the CLI). It owns its exit
-// code via the `exit` seam (0 success / 1 failure), like the connect subcommands.
+// into the request (the worker's ResolveLaunchCwd validates --cwd, not the CLI). The repeatable
+// -e/--env NAME=VALUE flag passes env vars through to the spawned claude; a malformed token is a
+// usage error (exit 2) raised in the CLI layer BEFORE any request/network (the env-sync usage-2
+// precedent). It owns its exit code via the `exit` seam (0 success / 1 failure), like the connect
+// subcommands.
 func newCreateHeadlessCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           "create-headless",
@@ -218,6 +222,14 @@ func newCreateHeadlessCmd() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			envs, _ := cmd.Flags().GetStringArray("env")
+			for _, kv := range envs {
+				if !validEnvToken(kv) {
+					fmt.Fprintf(cmd.ErrOrStderr(), "invalid --env %q: want NAME=VALUE with a non-empty NAME\n", kv)
+					exit(2)
+					return nil
+				}
+			}
 			exit(createHeadlessSession(driveDeps(), headlessCreateRequest(cmd)))
 			return nil
 		},
@@ -227,12 +239,24 @@ func newCreateHeadlessCmd() *cobra.Command {
 	cmd.Flags().String("agent", "", "the agent to drive")
 	cmd.Flags().String("model", "", "the model to drive")
 	cmd.Flags().String("reasoning-effort", "", "the reasoning-effort level")
+	// StringArray (NOT StringSlice): a VALUE may legitimately contain `,` or `=`, so the value must
+	// never comma-split. Repeatable and unrestricted (no NAME allowlist/denylist); the worker merges
+	// each token onto the spawned env with the pass-through winning (CLAUDECODE stays stripped).
+	cmd.Flags().StringArrayP("env", "e", nil, "pass an env var NAME=VALUE to the spawned claude (repeatable; merged onto the process env, pass-through wins)")
 	return cmd
+}
+
+// validEnvToken reports whether a -e/--env token is a well-formed NAME=VALUE: it must contain an `=`
+// with a non-empty NAME before it. The VALUE may be empty (`NAME=`) and may itself contain `=` or
+// `,`; only a missing `=` or an empty NAME is malformed.
+func validEnvToken(kv string) bool {
+	return strings.IndexByte(kv, '=') > 0
 }
 
 // headlessCreateRequest builds the create request from the flags, setting each field ONLY when the
 // flag was changed so an unset flag stays nil (the worker falls back to the env's configured default).
-// Presence via Flags().Changed keeps `--cwd ""` meaningful (force the env.cwd default).
+// Presence via Flags().Changed keeps `--cwd ""` meaningful (force the env.cwd default) and leaves the
+// env pass-through list empty when no -e/--env was supplied.
 func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
 	var req contracts.HeadlessCreateRequest
 	set := func(flag string, dst **string) {
@@ -246,6 +270,9 @@ func headlessCreateRequest(cmd *cobra.Command) contracts.HeadlessCreateRequest {
 	set("agent", &req.Agent)
 	set("model", &req.Model)
 	set("reasoning-effort", &req.ReasoningEffort)
+	if cmd.Flags().Changed("env") {
+		req.Env, _ = cmd.Flags().GetStringArray("env")
+	}
 	return req
 }
 

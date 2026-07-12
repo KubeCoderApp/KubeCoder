@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
@@ -75,6 +76,79 @@ func TestCreateHeadlessRoutesSeam(t *testing.T) {
 	// An unset flag stays nil (the worker falls back to the env default).
 	if gotReq.Resume != nil {
 		t.Errorf("req.Resume = %v, want nil (flag not set)", gotReq.Resume)
+	}
+	// No -e/--env supplied → the env pass-through list stays empty.
+	if gotReq.Env != nil {
+		t.Errorf("req.Env = %v, want nil (no -e/--env supplied)", gotReq.Env)
+	}
+}
+
+// TestCreateHeadlessEnvFlag: -e/--env exists as a repeatable StringArray (NOT StringSlice, so a VALUE
+// is never comma-split).
+func TestCreateHeadlessEnvFlag(t *testing.T) {
+	cmd := findCmd(t, findCmd(t, newRootCmd(), "session"), "create-headless")
+	f := cmd.Flags().Lookup("env")
+	if f == nil {
+		t.Fatal("create-headless must carry --env")
+	}
+	if f.Shorthand != "e" {
+		t.Errorf("--env shorthand = %q, want e", f.Shorthand)
+	}
+	if f.Value.Type() != "stringArray" {
+		t.Errorf("--env value type = %q, want stringArray (StringArray, no comma split)", f.Value.Type())
+	}
+}
+
+// TestCreateHeadlessEnvThreads: repeated -e/--env values thread into req.Env in order, and a value
+// containing `,` and `=` is NOT split (StringArray), and an empty VALUE (`NAME=`) is accepted.
+func TestCreateHeadlessEnvThreads(t *testing.T) {
+	orig := createHeadlessSession
+	t.Cleanup(func() { createHeadlessSession = orig })
+	var gotReq contracts.HeadlessCreateRequest
+	createHeadlessSession = func(_ sessioncli.DriveDeps, req contracts.HeadlessCreateRequest) int {
+		gotReq = req
+		return 0
+	}
+
+	code, _, _ := runCLI(t, []string{
+		"session", "create-headless",
+		"-e", "FOO=bar",
+		"--env", "LIST=a,b=c",
+		"-e", "EMPTY=",
+	})
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	want := []string{"FOO=bar", "LIST=a,b=c", "EMPTY="}
+	if len(gotReq.Env) != len(want) {
+		t.Fatalf("req.Env = %v, want %v (StringArray, in order, no comma split)", gotReq.Env, want)
+	}
+	for i := range want {
+		if gotReq.Env[i] != want[i] {
+			t.Errorf("req.Env[%d] = %q, want %q", i, gotReq.Env[i], want[i])
+		}
+	}
+}
+
+// TestCreateHeadlessMalformedEnvExitsTwo: a token with no `=` or an empty NAME is a usage error → exit
+// 2 raised in the CLI layer, and the create seam is NEVER invoked (rejected before any request).
+func TestCreateHeadlessMalformedEnvExitsTwo(t *testing.T) {
+	orig := createHeadlessSession
+	t.Cleanup(func() { createHeadlessSession = orig })
+	calls := 0
+	createHeadlessSession = func(sessioncli.DriveDeps, contracts.HeadlessCreateRequest) int { calls++; return 0 }
+
+	for _, bad := range []string{"NOEQUALS", "=noname"} {
+		code, _, stderr := runCLI(t, []string{"session", "create-headless", "-e", bad})
+		if code != 2 {
+			t.Errorf("-e %q exit = %d, want 2 (usage error)", bad, code)
+		}
+		if !strings.Contains(stderr, "invalid --env") {
+			t.Errorf("-e %q stderr = %q, want an 'invalid --env' usage line", bad, stderr)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("create seam invoked %d times on a malformed -e token, want 0", calls)
 	}
 }
 

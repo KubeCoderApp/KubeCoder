@@ -78,20 +78,71 @@ func TestBuildArgvOmitsAbsentKnobs(t *testing.T) {
 func TestBuildEnvDropsClaudeCode(t *testing.T) {
 	t.Setenv("CLAUDECODE", "1")
 	t.Setenv("KUBECODER_KEEPME", "yes")
-	env := buildEnv()
+	env := buildEnv(nil)
+	if n := envCount(env, "CLAUDECODE"); n != 0 {
+		t.Errorf("buildEnv leaked CLAUDECODE %d times, want 0", n)
+	}
+	assertEnvOnce(t, env, "KUBECODER_KEEPME", "yes")
+}
+
+// TestBuildEnvMergesPassthrough pins the merge/precedence at the buildEnv level: a pass-through NAME
+// wins over an inherited same-name var and appears EXACTLY once (a naive append-on-top would leave
+// both, and Unix getenv would resolve to the inherited value — inverting the precedence); a
+// pass-through-only NAME is added; an unrelated inherited var is preserved; and CLAUDECODE is stripped
+// from BOTH the inherited env and an explicit `-e CLAUDECODE=…` pass-through (stance (b)).
+func TestBuildEnvMergesPassthrough(t *testing.T) {
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("SHARED", "inherited")
+	t.Setenv("KUBECODER_KEEPME", "yes")
+	env := buildEnv([]string{"SHARED=passthrough", "NEWVAR=added", "CLAUDECODE=nope"})
+
+	assertEnvOnce(t, env, "SHARED", "passthrough") // pass-through wins, exactly once
+	assertEnvOnce(t, env, "NEWVAR", "added")       // pass-through-only NAME added
+	assertEnvOnce(t, env, "KUBECODER_KEEPME", "yes")
+	if n := envCount(env, "CLAUDECODE"); n != 0 {
+		t.Errorf("CLAUDECODE present %d times, want 0 (stripped from inherited AND explicit -e)", n)
+	}
+}
+
+// TestBuildEnvPassthroughEmptyAndDupNames covers an empty VALUE (`NAME=`) and a duplicate NAME across
+// two pass-through tokens (later wins), each resolving to exactly one entry.
+func TestBuildEnvPassthroughEmptyAndDupNames(t *testing.T) {
+	env := buildEnv([]string{"EMPTY=", "DUP=first", "DUP=second"})
+	assertEnvOnce(t, env, "EMPTY", "")
+	assertEnvOnce(t, env, "DUP", "second")
+}
+
+// envCount returns how many entries in env carry NAME (i.e. `NAME=...`).
+func envCount(env []string, name string) int {
+	prefix := name + "="
+	n := 0
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "CLAUDECODE=") {
-			t.Errorf("buildEnv leaked CLAUDECODE: %q", kv)
+		if strings.HasPrefix(kv, prefix) {
+			n++
 		}
 	}
-	found := false
+	return n
+}
+
+// envValue returns the value of the first `NAME=...` entry and whether it was present.
+func envValue(env []string, name string) (string, bool) {
+	prefix := name + "="
 	for _, kv := range env {
-		if kv == "KUBECODER_KEEPME=yes" {
-			found = true
+		if strings.HasPrefix(kv, prefix) {
+			return kv[len(prefix):], true
 		}
 	}
-	if !found {
-		t.Error("buildEnv dropped an unrelated env var")
+	return "", false
+}
+
+// assertEnvOnce asserts NAME appears exactly once in env and carries want.
+func assertEnvOnce(t *testing.T, env []string, name, want string) {
+	t.Helper()
+	if n := envCount(env, name); n != 1 {
+		t.Errorf("%s appears %d times, want exactly 1", name, n)
+	}
+	if v, ok := envValue(env, name); !ok || v != want {
+		t.Errorf("%s = %q (present=%v), want %q", name, v, ok, want)
 	}
 }
 

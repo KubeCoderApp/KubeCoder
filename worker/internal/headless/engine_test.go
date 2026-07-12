@@ -689,6 +689,68 @@ func TestKnobsReachSpawnedCommand(t *testing.T) {
 	collect(t, ch)
 }
 
+// spawnEnvForTurn sends one turn on a session, captures the env handed to the spawner, then resolves
+// the turn so the session returns to idle and can take another send. It returns the spawned env.
+func spawnEnvForTurn(t *testing.T, e *Engine, sp *fakeSpawner, name string) []string {
+	t.Helper()
+	if err := e.Send(name, "go"); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	p := sp.next(t)
+	env := sp.lastCall(t).env
+	p.emit(`{"type":"result","result":"ok"}`)
+	ch, err := e.StreamResponse(context.Background(), name, nil, 0)
+	if err != nil {
+		t.Fatalf("StreamResponse: %v", err)
+	}
+	collect(t, ch)
+	return env
+}
+
+// TestPassthroughEnvReachesSpawn proves the create-supplied -e/--env vars are merged onto the spawned
+// process env at spawn: a pass-through NAME that also exists in the worker's own env resolves to the
+// PASS-THROUGH value and appears exactly once (a buggy append-on-top would leave the inherited entry,
+// which the real child would resolve to instead), a fresh NAME lands, CLAUDECODE stays stripped — and
+// the merge re-applies on the SECOND turn too (not first-turn-only, since every turn re-spawns).
+func TestPassthroughEnvReachesSpawn(t *testing.T) {
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("SHARED", "inherited")
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{
+		Env: []string{"NEWVAR=fresh", "SHARED=passthrough"},
+	})
+
+	assertSpawnEnv := func(env []string, turn int) {
+		if v, ok := envValue(env, "NEWVAR"); !ok || v != "fresh" || envCount(env, "NEWVAR") != 1 {
+			t.Errorf("turn %d NEWVAR = %q (present=%v, count=%d), want fresh once", turn, v, ok, envCount(env, "NEWVAR"))
+		}
+		if v, ok := envValue(env, "SHARED"); !ok || v != "passthrough" || envCount(env, "SHARED") != 1 {
+			t.Errorf("turn %d SHARED = %q (present=%v, count=%d), want passthrough exactly once (pass-through wins)", turn, v, ok, envCount(env, "SHARED"))
+		}
+		if n := envCount(env, "CLAUDECODE"); n != 0 {
+			t.Errorf("turn %d CLAUDECODE present %d times, want 0", turn, n)
+		}
+	}
+
+	assertSpawnEnv(spawnEnvForTurn(t, e, sp, snap.Name), 1)
+	assertSpawnEnv(spawnEnvForTurn(t, e, sp, snap.Name), 2) // merge is per-turn, not cached
+}
+
+// TestPassthroughCannotReintroduceClaudeCode pins stance (b): a session created with `-e CLAUDECODE=1`
+// still spawns with NO CLAUDECODE entry (the explicit pass-through is stripped, like the inherited
+// one), while an unrelated pass-through in the same create still applies.
+func TestPassthroughCannotReintroduceClaudeCode(t *testing.T) {
+	e, sp := newTestEngine(t)
+	snap, _ := e.Create(contracts.HeadlessCreateRequest{
+		Env: []string{"CLAUDECODE=1", "KEEP=yes"},
+	})
+	env := spawnEnvForTurn(t, e, sp, snap.Name)
+	if n := envCount(env, "CLAUDECODE"); n != 0 {
+		t.Errorf("CLAUDECODE present %d times, want 0 (stance (b): explicit -e CLAUDECODE is stripped)", n)
+	}
+	assertEnvOnce(t, env, "KEEP", "yes")
+}
+
 // TestCrossKindNamesViaEngine proves the engine allocates over the durable tmux rows through the
 // shared authority: with a tmux `claude` already persisted, headless creates land on claude-2,
 // claude-3 (names stay in the one space across both kinds; CT-28 dispatch side is in the session

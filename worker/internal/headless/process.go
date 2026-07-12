@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -64,18 +65,73 @@ func buildArgv(resume string, agent, model, effort *string) []string {
 	return argv
 }
 
-// buildEnv is the process environment (port of _build_env): the worker's environment minus
-// CLAUDECODE, so the nested `claude` is not detected as running inside Claude.
-func buildEnv() []string {
+// claudeCodeVar is the nesting-detection env var claude reads to tell it is running inside Claude
+// Code. It is ALWAYS stripped from the spawned env (even an explicit `-e CLAUDECODE=…` pass-through)
+// so the nested `claude` looks like a fresh top-level session — stance (b), the functional carve-out
+// for this one name.
+const claudeCodeVar = "CLAUDECODE"
+
+// buildEnv is the spawned process environment (port of _build_env): the worker's own environment with
+// the create-supplied pass-through NAME=VALUE entries merged ON TOP — a pass-through NAME wins over an
+// inherited same-name var — de-duplicated so each NAME appears exactly once (Unix getenv resolves the
+// FIRST match, so a leftover `NAME=inherited` beside `NAME=passthrough` would invert the precedence),
+// and CLAUDECODE always stripped regardless of source. The pass-through is unrestricted (no NAME
+// allow/denylist); CLAUDECODE is the sole carve-out. Called at every turn's spawn, so the merge is
+// re-applied per turn rather than cached.
+func buildEnv(passthrough []string) []string {
+	// Fold the pass-through into a NAME -> "NAME=VALUE" map (a later duplicate -e for the same NAME
+	// wins) plus the first-seen NAME order (to append the ones with no inherited match).
+	override := make(map[string]string, len(passthrough))
+	var order []string
+	for _, kv := range passthrough {
+		name := envName(kv)
+		if name == "" {
+			continue // the CLI already rejects malformed tokens; ignore defensively
+		}
+		if _, ok := override[name]; !ok {
+			order = append(order, name)
+		}
+		override[name] = kv
+	}
+
 	src := os.Environ()
-	out := make([]string, 0, len(src))
+	out := make([]string, 0, len(src)+len(order))
+	emitted := make(map[string]bool, len(src))
+
+	// Walk the inherited env in order: drop CLAUDECODE, de-dup per NAME, and replace an overridden
+	// NAME with its pass-through value in place.
 	for _, kv := range src {
-		if len(kv) >= len("CLAUDECODE=") && kv[:len("CLAUDECODE=")] == "CLAUDECODE=" {
+		name := envName(kv)
+		if name == claudeCodeVar || emitted[name] {
 			continue
 		}
-		out = append(out, kv)
+		emitted[name] = true
+		if repl, ok := override[name]; ok {
+			out = append(out, repl)
+		} else {
+			out = append(out, kv)
+		}
 	}
+
+	// Append pass-through NAMEs that had no inherited match (first-seen order); CLAUDECODE never lands.
+	for _, name := range order {
+		if name == claudeCodeVar || emitted[name] {
+			continue
+		}
+		emitted[name] = true
+		out = append(out, override[name])
+	}
+
 	return out
+}
+
+// envName returns the NAME of a `NAME=VALUE` env entry (the text before the first `=`), or "" when
+// there is no `=` or the NAME is empty.
+func envName(kv string) string {
+	if i := strings.IndexByte(kv, '='); i > 0 {
+		return kv[:i]
+	}
+	return ""
 }
 
 // userEnvelope is the one stream-json user message a turn writes to stdin.

@@ -154,7 +154,7 @@ func TestCreateHeadlessPrintsName(t *testing.T) {
 	f := &fakeDriveClient{createSnap: contracts.StatusSnapshot{Name: "claude-4"}}
 	d, out, _ := driveDepsFor(f)
 	agent := "reviewer"
-	if code := CreateHeadless(d, contracts.HeadlessCreateRequest{Agent: &agent}); code != 0 {
+	if code := CreateHeadless(d, contracts.HeadlessCreateRequest{Agent: &agent, Env: []string{"FOO=bar", "BAZ=qux"}}); code != 0 {
 		t.Fatalf("CreateHeadless code = %d, want 0", code)
 	}
 	if strings.TrimSpace(out.String()) != "claude-4" {
@@ -162,6 +162,11 @@ func TestCreateHeadlessPrintsName(t *testing.T) {
 	}
 	if f.createReq.Agent == nil || *f.createReq.Agent != "reviewer" {
 		t.Errorf("create req agent = %v, want the threaded reviewer", f.createReq.Agent)
+	}
+	// The env pass-through list forwards verbatim to the client (rides the create request onto the wire).
+	if want := []string{"FOO=bar", "BAZ=qux"}; len(f.createReq.Env) != len(want) ||
+		f.createReq.Env[0] != want[0] || f.createReq.Env[1] != want[1] {
+		t.Errorf("create req env = %v, want %v forwarded", f.createReq.Env, want)
 	}
 }
 
