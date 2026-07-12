@@ -9,6 +9,7 @@ package projectcli
 // as a normal exit-0 informational outcome (WK-10).
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -18,11 +19,25 @@ import (
 // the execution-verb order and the slice.md sketch.
 var infoVerbs = []string{VerbSetup, VerbBuild, VerbTest, VerbLint}
 
+// listEntry is the per-component JSON render shape for `kc project list --output=json`: the same
+// name / effective cwd / description the human columns carry, as single-word lowercase keys. It is a
+// LOCAL projectcli struct, NOT a generated contract — `kc project list` is pure-local (it never
+// contacts the daemon/controller/Kubernetes), so its JSON is a machine-readable local CLI format,
+// not a documented wire surface.
+type listEntry struct {
+	Name        string `json:"name"`
+	Cwd         string `json:"cwd"`
+	Description string `json:"description"`
+}
+
 // RunList renders the component-keyed introspection primitive (WK-08): one row per component with its
-// name, effective cwd, and description, in `projects:` file order. An absent manifest is a loud,
-// non-zero error like the execution verbs (WK-14 — NOT info's exit-0 case); a malformed manifest is
-// the shared loud error. It returns the process exit code and never calls os.Exit.
-func RunList(d Deps) int {
+// name, effective cwd, and description, in `projects:` file order. jsonOutput (--output=json) swaps
+// the human columns for a bare JSON array of {name, cwd, description} objects (an empty manifest →
+// `[]`), mirroring `kc session status --output=json`; the error paths are identical across formats.
+// An absent manifest is a loud, non-zero error like the execution verbs (WK-14 — NOT info's exit-0
+// case); a malformed manifest is the shared loud error. It returns the process exit code and never
+// calls os.Exit.
+func RunList(d Deps, jsonOutput bool) int {
 	m, found, err := Load(d)
 	if err != nil {
 		fmt.Fprintln(d.Err, "kc project:", err)
@@ -32,6 +47,24 @@ func RunList(d Deps) int {
 		fmt.Fprintln(d.Err, notSetUpErr)
 		return exitError
 	}
+
+	if jsonOutput {
+		// A bare array in file order, cwd the effective ResolveCwd value; an empty manifest is `[]`
+		// (a non-nil zero-length slice encodes to `[]`, not `null`), NOT the human "no components"
+		// line. Two-space indent mirrors the status command's json branch.
+		entries := make([]listEntry, len(m.Components))
+		for i, c := range m.Components {
+			entries[i] = listEntry{Name: c.Name, Cwd: ResolveCwd(d.Pwd, c), Description: c.Description}
+		}
+		enc := json.NewEncoder(d.Out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(entries); err != nil {
+			fmt.Fprintln(d.Err, "kc project: failed to encode component list:", err)
+			return exitError
+		}
+		return 0
+	}
+
 	if len(m.Components) == 0 {
 		fmt.Fprintln(d.Out, "no components declared in .kubecoder/project.yaml")
 		return 0

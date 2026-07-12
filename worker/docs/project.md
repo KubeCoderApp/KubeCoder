@@ -109,6 +109,25 @@ They reuse the shared reader (`Load`), the parsed `Manifest`, and `ResolveCwd` �
   worker      /work/KubeCoder/worker      in-pod Go agent
   ```
 
+  **`--output=json`** swaps the human columns for a machine-readable **array of `{name, cwd,
+  description}`** objects — one per component in `projects:` file order, `cwd` the same **effective**
+  `ResolveCwd` value the columns show, `description` verbatim (empty string when absent). It mirrors
+  `kc session status --output=json`'s convention (two-space-indented JSON, absent flag ⇒ the human
+  columns above); an **empty** manifest emits `[]` (exit 0), and an **absent** manifest keeps `list`'s
+  loud non-zero error (WK-14 parity — never `[]`). Because `kc project list` is pure-local, this JSON
+  is a **local CLI format, not a documented wire surface** (no `api/*.md` contract). It is `list`-only:
+  `info` has no `--output`.
+
+  ```json
+  [
+    {
+      "name": "root",
+      "cwd": "/work/KubeCoder",
+      "description": "the KubeCoder monorepo"
+    }
+  ]
+  ```
+
 - **`info` — the token-lean, verb-keyed front door (WK-09).** The **inverse** of `list`: a one-line
   header naming the repo (its directory basename), then one line per verb (`setup`/`build`/`test`/
   `lint`) naming the components that implement it — a component "implements" a verb when it declares
@@ -141,7 +160,9 @@ The two introspection verbs deliberately diverge from each other on an **absent*
   point the reader at.
 - **`list` fails loudly like the execution verbs (WK-14).** An absent manifest is a clear, non-zero
   error on **stderr** (the same "not set up … run `kc project info`" wording the execution verbs
-  use), exit **1** — NOT `info`'s exit-0 case.
+  use), exit **1** — NOT `info`'s exit-0 case. **`--output=json` does not change this**: the error
+  paths are identical across formats (an absent manifest is never `[]`); only the success and empty
+  renders differ.
 - A **malformed** manifest is a loud, non-zero error (exit **1**) for **both** verbs, distinct from
   the absent case — the shared strict-decode error path.
 

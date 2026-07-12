@@ -468,22 +468,27 @@ func newProjectCmd() *cobra.Command {
 }
 
 // newProjectListCmd builds `kc project list`: the component-keyed introspection primitive (name /
-// cwd / description in file order). It is whole-repo introspection, so it takes NO `--project` and
-// NO `-v/--verbose` — `Args: cobra.NoArgs` makes a stray positional AND an unknown flag (`kc project
-// list --project x`) a clean cobra usage error (exit 2). It owns its exit code via the `exit` seam,
-// mirroring the execution verbs (an absent manifest is a loud non-zero error, WK-14).
+// cwd / description in file order). `--output=json` swaps the human columns for a machine-readable
+// JSON array (mirroring `kc session status --output=json`); the flag absent ⇒ human columns. It is
+// whole-repo introspection, so it takes NO `--project` and NO `-v/--verbose` — `Args: cobra.NoArgs`
+// makes a stray positional AND an unknown flag (`kc project list --project x`) a clean cobra usage
+// error (exit 2). It owns its exit code via the `exit` seam, mirroring the execution verbs (an absent
+// manifest is a loud non-zero error, WK-14).
 func newProjectListCmd() *cobra.Command {
-	return &cobra.Command{
+	var output string
+	cmd := &cobra.Command{
 		Use:           "list",
-		Short:         "List the repo's components (name, cwd, description) from .kubecoder/project.yaml",
+		Short:         "List the repo's components (name, cwd, description) from .kubecoder/project.yaml; --output=json emits a JSON array",
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(projectList(projectDeps()))
+			exit(projectList(projectDeps(), output == "json"))
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	return cmd
 }
 
 // newProjectInfoCmd builds `kc project info`: the token-lean, verb-keyed capability map an in-pod

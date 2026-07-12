@@ -844,7 +844,7 @@ func TestProjectIntrospectWiring(t *testing.T) {
 	t.Cleanup(func() { projectList, projectInfo = origList, origInfo })
 
 	var listCalls, infoCalls int
-	projectList = func(projectcli.Deps) int { listCalls++; return 5 }
+	projectList = func(projectcli.Deps, bool) int { listCalls++; return 5 }
 	projectInfo = func(projectcli.Deps) int { infoCalls++; return 6 }
 
 	if code, _, _ := runCLI(t, []string{"project", "list"}); code != 5 {
@@ -869,7 +869,7 @@ func TestProjectIntrospectUsageErrors(t *testing.T) {
 	origList, origInfo := projectList, projectInfo
 	t.Cleanup(func() { projectList, projectInfo = origList, origInfo })
 	var calls int
-	projectList = func(projectcli.Deps) int { calls++; return 0 }
+	projectList = func(projectcli.Deps, bool) int { calls++; return 0 }
 	projectInfo = func(projectcli.Deps) int { calls++; return 0 }
 
 	for _, argv := range [][]string{
@@ -885,6 +885,39 @@ func TestProjectIntrospectUsageErrors(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Errorf("seam called %d times, want 0 (usage errors reject before the seam)", calls)
+	}
+}
+
+// `kc project list` carries the --output flag (json machine-readable mode) and threads its value to
+// the seam's jsonOutput bool (json ⇒ true, absent ⇒ false); `info` carries NO --output flag (the
+// slice scopes json to `list` only).
+func TestProjectListOutputFlag(t *testing.T) {
+	project := findCmd(t, newRootCmd(), "project")
+	if findCmd(t, project, "list").Flags().Lookup("output") == nil {
+		t.Errorf("project list must carry the --output flag")
+	}
+	if findCmd(t, project, "info").Flags().Lookup("output") != nil {
+		t.Errorf("project info must NOT carry the --output flag (list-only)")
+	}
+
+	origList := projectList
+	t.Cleanup(func() { projectList = origList })
+	var gotJSON bool
+	projectList = func(_ projectcli.Deps, jsonOutput bool) int { gotJSON = jsonOutput; return 0 }
+
+	if code, _, _ := runCLI(t, []string{"project", "list", "--output", "json"}); code != 0 {
+		t.Fatalf("project list --output json exit = %d, want 0", code)
+	}
+	if !gotJSON {
+		t.Errorf("project list --output json must thread jsonOutput=true to the seam")
+	}
+
+	gotJSON = true
+	if code, _, _ := runCLI(t, []string{"project", "list"}); code != 0 {
+		t.Fatalf("project list exit = %d, want 0", code)
+	}
+	if gotJSON {
+		t.Errorf("project list without --output must thread jsonOutput=false to the seam")
 	}
 }
 

@@ -2,6 +2,7 @@ package projectcli
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -62,7 +63,7 @@ func lineFor(t *testing.T, out, prefix string) string {
 // description.
 func TestRunListRendersComponents(t *testing.T) {
 	d, out, _ := depsNoRunner(introspectYAML)
-	if code := RunList(d); code != 0 {
+	if code := RunList(d, false); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
 	got := out.String()
@@ -100,7 +101,7 @@ func TestRunListRendersComponents(t *testing.T) {
 // case; the message is clear and points at `kc project info`.
 func TestRunListAbsentFile(t *testing.T) {
 	d, out, errb := depsAbsent()
-	if code := RunList(d); code != exitError {
+	if code := RunList(d, false); code != exitError {
 		t.Fatalf("exit = %d, want %d (absent file, WK-14)", code, exitError)
 	}
 	if out.String() != "" {
@@ -115,7 +116,7 @@ func TestRunListAbsentFile(t *testing.T) {
 // A malformed manifest is a loud, non-zero error for `list`, distinct from the absent case.
 func TestRunListMalformedFile(t *testing.T) {
 	d, _, errb := depsNoRunner("projects:\n  root:\n    bogus: x\n")
-	if code := RunList(d); code != exitError {
+	if code := RunList(d, false); code != exitError {
 		t.Fatalf("exit = %d, want %d (malformed file)", code, exitError)
 	}
 	if !strings.Contains(errb.String(), "malformed .kubecoder/project.yaml") {
@@ -126,11 +127,99 @@ func TestRunListMalformedFile(t *testing.T) {
 // A present-but-empty manifest is a valid, exit-0 outcome for `list` (no components to enumerate).
 func TestRunListEmptyManifest(t *testing.T) {
 	d, out, _ := depsNoRunner("# no components\n")
-	if code := RunList(d); code != 0 {
+	if code := RunList(d, false); code != 0 {
 		t.Fatalf("exit = %d, want 0 (empty manifest is valid)", code)
 	}
 	if !strings.Contains(out.String(), "no components") {
 		t.Errorf("empty manifest must report no components; got:\n%s", out.String())
+	}
+}
+
+// jsonEntry mirrors the render shape for decoding `--output=json`.
+type jsonEntry struct {
+	Name        string `json:"name"`
+	Cwd         string `json:"cwd"`
+	Description string `json:"description"`
+}
+
+// WK-08 + json: `--output=json` renders a bare array of {name, cwd, description} in file order, with
+// cwd the EFFECTIVE ResolveCwd value (the same value the human columns show) — NOT the raw manifest
+// cwd. frontend's explicit cwd (apps/web ≠ its key) and backend's default (key as subfolder) both
+// resolve under the repo root.
+func TestRunListJSONRendersComponents(t *testing.T) {
+	d, out, _ := depsNoRunner(introspectYAML)
+	if code := RunList(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+
+	// Single-word lowercase keys, no camelCase transform.
+	raw := out.String()
+	for _, key := range []string{`"name":`, `"cwd":`, `"description":`} {
+		if !strings.Contains(raw, key) {
+			t.Errorf("JSON output missing lowercase key %s; got:\n%s", key, raw)
+		}
+	}
+
+	var got []jsonEntry
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("output is not a JSON array: %v; got:\n%s", err, raw)
+	}
+	want := []jsonEntry{
+		{"root", "/repo", "the repo itself"},
+		{"frontend", "/repo/apps/web", "the web app"},
+		{"backend", "/repo/backend", "the api"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d entries, want %d; got:\n%s", len(got), len(want), raw)
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Errorf("entry %d = %+v, want %+v", i, got[i], w)
+		}
+	}
+}
+
+// An empty manifest under --output=json emits the bare JSON array `[]` (exit 0), NOT the human "no
+// components" line.
+func TestRunListJSONEmptyManifest(t *testing.T) {
+	d, out, _ := depsNoRunner("# no components\n")
+	if code := RunList(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0 (empty manifest is valid)", code)
+	}
+	if got := strings.TrimSpace(out.String()); got != "[]" {
+		t.Errorf("empty manifest --output=json = %q, want %q", got, "[]")
+	}
+	if strings.Contains(out.String(), "no components") {
+		t.Errorf("empty manifest --output=json leaked the human line; got:\n%s", out.String())
+	}
+}
+
+// WK-14 parity: an absent manifest under --output=json still fails loudly and non-zero — it does NOT
+// emit `[]` exit 0. The loud error goes to stderr; stdout stays empty (no `[]`).
+func TestRunListJSONAbsentFile(t *testing.T) {
+	d, out, errb := depsAbsent()
+	if code := RunList(d, true); code != exitError {
+		t.Fatalf("exit = %d, want %d (absent file, WK-14 parity)", code, exitError)
+	}
+	if out.String() != "" {
+		t.Errorf("absent-file --output=json must NOT write stdout (no `[]`); got stdout:\n%s", out.String())
+	}
+	if !strings.Contains(errb.String(), "not set up") {
+		t.Errorf("absent-file --output=json must keep the loud error; got stderr:\n%s", errb.String())
+	}
+}
+
+// A malformed manifest under --output=json is the shared loud, non-zero error (parity across formats).
+func TestRunListJSONMalformedFile(t *testing.T) {
+	d, out, errb := depsNoRunner("projects:\n  root:\n    bogus: x\n")
+	if code := RunList(d, true); code != exitError {
+		t.Fatalf("exit = %d, want %d (malformed file)", code, exitError)
+	}
+	if out.String() != "" {
+		t.Errorf("malformed --output=json wrote to stdout; want the error on stderr only; got stdout:\n%s", out.String())
+	}
+	if !strings.Contains(errb.String(), "malformed .kubecoder/project.yaml") {
+		t.Errorf("malformed --output=json error must be clear; got:\n%s", errb.String())
 	}
 }
 
