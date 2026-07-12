@@ -185,7 +185,12 @@ class HeadlessCreateRequest(CamelModel):
     ``cwd`` is a ``/work``-relative or absolute launch path the worker resolves through its
     single rule (D091); ``resume`` is a prior ``sessionId`` to resume; ``agent`` / ``model`` /
     ``reasoning_effort`` select the driven agent's parameters (``reasoning_effort`` → the
-    ``claude`` reasoning-effort flag). Absent fields fall back to the env's configured defaults.
+    ``claude`` reasoning-effort flag). ``env`` is an ordered list of already-validated
+    ``NAME=VALUE`` strings passed through to the spawned ``claude`` process environment (slice
+    079) — it maps 1:1 to the ``os.Environ()`` form, so order and duplicate names are preserved;
+    the CLI validates each token before the request, so downstream code trusts the shape. Absent
+    fields fall back to the env's configured defaults; an absent/empty ``env`` adds no
+    pass-through vars.
     """
 
     cwd: str | None = None
@@ -193,6 +198,7 @@ class HeadlessCreateRequest(CamelModel):
     agent: str | None = None
     model: str | None = None
     reasoning_effort: str | None = None  # → reasoningEffort; the claude reasoning-effort flag
+    env: list[str] = Field(default_factory=list)  # ordered NAME=VALUE pass-through vars
 
 
 class HeadlessSendRequest(CamelModel):

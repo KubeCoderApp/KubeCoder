@@ -1797,12 +1797,32 @@ def test_headless_create_request_all_fields_optional() -> None:
     req = HeadlessCreateRequest.model_validate({})
     assert req.cwd is None
     assert req.reasoning_effort is None
+    assert req.env == []  # slice 079: absent env ⇒ no pass-through vars
 
 
 def test_headless_create_request_rejects_unknown_key() -> None:
     # slice 075: extra="forbid" closes the create body (e.g. the round-1 `effort` key is gone).
     with pytest.raises(ValidationError):
         HeadlessCreateRequest.model_validate({"effort": "high"})
+
+
+def test_headless_create_request_env_round_trips_ordered() -> None:
+    # slice 079: the `env` pass-through list serializes on the `env` wire key (single word, no
+    # rename) and round-trips, preserving order and duplicate NAMEs; `,` and `=` are legal inside
+    # a value (the CLI validates each NAME=VALUE token before the request, so the contract trusts
+    # the shape).
+    tokens = ["TZ=UTC", "GREETING=hello,world", "EXPR=a=b", "TZ=Europe/Amsterdam"]
+    req = HeadlessCreateRequest(env=tokens)
+    wire = req.model_dump(by_alias=True)
+    assert wire["env"] == tokens  # order + the duplicate `TZ=` preserved verbatim
+    assert HeadlessCreateRequest.model_validate(wire) == req
+
+
+def test_headless_create_request_env_defaults_empty() -> None:
+    # slice 079: an absent `env` defaults to the empty list (no pass-through vars); a present
+    # empty list is equivalent to absent.
+    assert HeadlessCreateRequest.model_validate({}).env == []
+    assert HeadlessCreateRequest.model_validate({"env": []}).env == []
 
 
 def test_headless_send_request_round_trips() -> None:

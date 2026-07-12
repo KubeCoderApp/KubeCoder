@@ -65,14 +65,26 @@ const GithubLevelRw GithubLevel = "rw"
 // “model“ /
 // “reasoning_effort“ select the driven agent's parameters (“reasoning_effort“
 // → the
-// “claude“ reasoning-effort flag). Absent fields fall back to the env's
-// configured defaults.
+// “claude“ reasoning-effort flag). “env“ is an ordered list of
+// already-validated
+// “NAME=VALUE“ strings passed through to the spawned “claude“ process
+// environment (slice
+// 079) — it maps 1:1 to the “os.Environ()“ form, so order and duplicate names
+// are preserved;
+// the CLI validates each token before the request, so downstream code trusts the
+// shape. Absent
+// fields fall back to the env's configured defaults; an absent/empty “env“ adds
+// no
+// pass-through vars.
 type HeadlessCreateRequest struct {
 	// Agent corresponds to the JSON schema field "agent".
 	Agent *string `json:"agent,omitempty"`
 
 	// Cwd corresponds to the JSON schema field "cwd".
 	Cwd *string `json:"cwd,omitempty"`
+
+	// Env corresponds to the JSON schema field "env".
+	Env []string `json:"env,omitempty"`
 
 	// Model corresponds to the JSON schema field "model".
 	Model *string `json:"model,omitempty"`
