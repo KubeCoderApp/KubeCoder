@@ -25,6 +25,8 @@ All fake-only: no cluster, no network, no clock advance, no recovery pass.
 
 from __future__ import annotations
 
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,13 +45,16 @@ from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.pod_alive import pod_now
 
 from .conftest import (
+    SLOW,
     CaptureEmitter,
     CountingCoreV1,
     DeferredExecutor,
     FakeCoreV1,
+    SlowReadStore,
     _api_exception,
     make_context,
     now,
+    race,
     seed_pod,
     write_env,
 )
@@ -59,6 +64,31 @@ ENV = "pvginkel-da-abc123"
 # The bring-up reads this off the share (write_env plants it in the primary checkout). Port-less —
 # no Service — which keeps the re-drive tests to the pod path they are actually about.
 MANIFEST = {"cwd": "DesignAssistant"}
+
+
+class BlockingReadCore(FakeCoreV1):
+    """A fake apiserver that **serves** the confirming read and then holds the *answer* in flight —
+    and only for the thread named ``watch``, so the other thread's reads (the Retry's bring-up, the
+    marker's own stamp) run normally while the detector's is stuck.
+
+    Serving first is the whole point, and getting it backwards makes the test vacuous: the window
+    this models is *"the verdict was true when it was taken, and became stale in transit"*. A fake
+    that blocked **before** reading would simply return the post-Retry world and the detector would
+    see a live pod — proving nothing. The ``finally`` is what pins the verdict (a 404 → ``absent``)
+    at call time and delivers it late."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.in_read = threading.Event()
+        self.release = threading.Event()
+
+    def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+        try:
+            return super().read_namespaced_pod(name, _ns, **_kw)
+        finally:
+            if threading.current_thread().name == "watch":
+                self.in_read.set()
+                self.release.wait(5)
 
 
 def _hook(
@@ -729,6 +759,103 @@ def test_a_healthy_env_stays_quiet_from_every_entry_point(
     assert not _errors(emitter)
     assert context.store.get(ENV).status is EnvStatus.running
     assert core.pod_reads == reads_after_stamp  # the healthy env costs nothing, on every event
+
+
+# --- the write half is atomic against the record it was decided from --------------------
+# The decision spans a LOCK-FREE record read (gate 2) and a real apiserver round trip (gate 4), so
+# the record can move under it — and the watch runs TWO threads that both enter the hook for the
+# same env while the API thread mutates it. A verdict is therefore only written back after the
+# record is re-read and re-validated INSIDE the store's per-env lock, against the very op instance
+# the evidence was gathered under (the same discipline `pod_alive._stamp` uses; INVARIANT.md's
+# atomicity precondition). Both tests below FAIL if that re-validation is removed.
+
+
+@pytest.mark.parametrize("command", ["stop", "kill"])
+def test_a_commanded_removal_racing_the_record_read_records_nothing(
+    config: ControllerConfig, settings: Settings, tmp_path: Path, command: str
+) -> None:
+    # The race the sequential CT-21 cannot see. The detector reads the record (op=create, marker
+    # present) and PAUSES there; the operator hits Stop; `set_op(stop)` clears the marker and the
+    # pod is deleted. The detector resumes, its confirming read now says "absent" — and a detector
+    # that trusted its stale snapshot would latch a loud "the pod went away, evicted or deleted"
+    # error over a perfectly normal, successful Stop. The window is not hypothetical: the two watch
+    # threads both enter the hook for the same env, and the API thread can Stop it at any instant.
+    #
+    # It cannot happen, and the reason is the ordering: every commanded removal records its op
+    # BEFORE it touches the pod, so a read that finds the pod gone runs strictly after `set_op`
+    # landed — and the in-lock re-read therefore sees it. The lock is what makes that ordering
+    # observable to the writer.
+    #
+    # stop/kill only: they delete the pod on the API thread, which is what opens this window. A
+    # DELETE deletes its pod from the *teardown* (a worker job submitted after `set_op(delete)` is
+    # already durable), so a read that sees that pod gone is likewise strictly after the op write —
+    # the same in-lock re-read declines it. Parametrizing it here would prove nothing: with the
+    # teardown deferred the pod is still up, and with it inline the folder is gone. CT-21 covers it.
+    store = SlowReadStore(tmp_path / "zfs")
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, store, core_v1=core, emitter=emitter, executor=DeferredExecutor()
+    )
+    _running(core, context, on_change, store)
+    context.cache.set_pod(ENV, None)  # a lossy-cache blip — enough to let gate 1 through
+    store.read_delay["slow-mutator"] = SLOW
+
+    race(
+        lambda: context.watch._on_change(ENV),  # the watch thread, paused inside its record read
+        lambda: getattr(context.env_service, command)(ENV),  # the operator, mid-pause
+    )
+
+    final = store.read(ENV)
+    assert final.op is EnvOp.stop  # both stop and kill converge the env to `stopped`
+    assert final.pod_alive_at is None  # the commanded op cleared the marker…
+    assert final.last_error is None  # …so the departure verdict was declined, not written
+    assert not _errors(emitter)
+
+
+def test_a_retry_landing_during_the_confirming_read_records_nothing(
+    config: ControllerConfig, settings: Settings, tmp_path: Path
+) -> None:
+    # The sharper half — and the one the marker check ALONE cannot catch. The detector's confirming
+    # read is in flight (the pod really is gone) when the operator's Retry lands: `set_op(start)`
+    # clears the marker, the bring-up recreates the pod, and the NEW pod is observed alive and
+    # RE-STAMPS the marker. So by the time the detector takes the lock, the record satisfies every
+    # gate again — bring-up op, no error, marker present — and a re-check of those *values* would
+    # happily record a departure error on an env that is healthy and running RIGHT NOW.
+    #
+    # What declines it is that the evidence belongs to an op INSTANCE (op + opSetAt) that is no
+    # longer the one the record is running: it is about the OLD pod, which really did depart, and
+    # the operator has already dealt with it. Evidence gathered under one bring-up never lands under
+    # the next.
+    store = MetadataStore(tmp_path / "zfs")
+    core = BlockingReadCore()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, store, core_v1=core, emitter=emitter
+    )
+    _running(core, context, on_change, store)
+    observed_under = store.read(ENV).op_instance
+
+    _evict(core, context)  # the pod is genuinely gone — the verdict WILL be "absent"
+    watch = threading.Thread(target=lambda: context.departure.check(ENV), name="watch")
+    watch.start()
+    assert core.in_read.wait(5), "the confirming read never started"
+
+    # …and while it is in flight, the operator Retries: a new op instance, a new pod, a new marker.
+    context.env_service.start(ENV)  # inline: clears the error, set_op(start), recreates the pod
+    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True))
+    context.pod_alive.observe(ENV)  # the NEW pod is observed alive → the marker is stamped again
+    assert store.read(ENV).pod_alive_at is not None  # every VALUE gate is satisfied once more…
+    assert store.read(ENV).op_instance != observed_under  # …but it is a different op instance
+
+    core.release.set()
+    watch.join(timeout=5)
+    assert not watch.is_alive()
+
+    final = store.read(ENV)
+    assert final.last_error is None  # the stale verdict was declined
+    assert context.store.get(ENV).status is EnvStatus.running  # the env is healthy, and stays so
+    assert not _errors(emitter)
 
 
 # --- the error text is ONE definition (task 04 reuses it) --------------------------------

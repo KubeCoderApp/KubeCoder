@@ -125,8 +125,14 @@ are load-bearing beyond identity:
   `set_op`, so a legitimate `/start` resets the grace window the recovery pass measures against (see
   [recovery.md](../lifecycle/recovery.md)). `createdAt` is set once and is the wrong anchor for a
   long-lived env that is later started. It is also what makes `(op, opSetAt)` the **identity of an op
-  instance** — *which recording* of `start` this env is running, not merely that it is running one —
-  which the pod-alive marker's stamp relies on (below).
+  instance** (`EnvMetadata.op_instance`) — *which recording* of `start` this env is running, not merely
+  that it is running one. **Both** slice-082 writers depend on it: each decides outside the store lock
+  (their decision includes a k8s confirming read, which the lock is never held across) and writes
+  inside it, re-validating against the instance it decided from — so the pod-alive stamp (below) never
+  records evidence about a superseded bring-up's pod, and the departure detector never records a "your
+  pod was evicted" verdict about a pod the operator has already Retried past (see
+  [recovery.md](../lifecycle/recovery.md)). The op's *value* cannot serve: `/stop` → `/start` returns
+  it to `start`, so only the instance distinguishes one recording from the next.
 - **`lastError`** — set when an async bring-up/teardown fails (there is no pod to read a Failed phase
   from), so status derives `error` and the env is retained; cleared on a retry.
 - **`podAliveAt`** — the **pod-alive marker** (below).

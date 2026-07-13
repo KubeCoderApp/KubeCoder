@@ -107,6 +107,27 @@ class EnvMetadata(BaseModel):
     # An old ``metadata.json`` without the field loads as marker-absent (``extra="ignore"``).
     pod_alive_at: datetime | None = None
 
+    @property
+    def op_instance(self) -> tuple[EnvOp, datetime]:
+        """The identity of the op this record is *currently* running — not just **which** op it is,
+        but **which recording of it** (slice 082).
+
+        ``set_op`` is the sole writer of both halves and refreshes ``op_set_at`` on every call, so a
+        re-recorded op — ``/stop`` → ``/start``, or a ``/start`` on an already-starting env — yields
+        a different instance even though the *value* is ``start`` again. And because ``set_op`` runs
+        under the env lock and writes the file before returning, two successive recordings cannot
+        share a timestamp.
+
+        It exists because both slice-082 writers decide **outside** the lock (each takes a k8s
+        confirming read, which must not be held across the store lock) and write **inside** it. The
+        in-lock re-check compares this instance, so evidence gathered under one op can never be
+        written back under another: the pod-alive stamp declines a marker whose pod belongs to a
+        superseded bring-up (``pod_alive.py``), and the departure detector declines a "the pod is
+        gone" verdict about a pod the operator has already Retried past (``departure.py``). Checking
+        the op's *value* alone is atomic on the value but check-then-act on the identity — exactly
+        the substitution the slice's atomicity precondition forbids."""
+        return (self.op, self.op_set_at)
+
     @model_validator(mode="after")
     def _default_op_set_at(self) -> EnvMetadata:
         # Pre-slice-023 ``metadata.json`` files carry no ``opSetAt`` (``extra="ignore"`` drops

@@ -57,6 +57,27 @@ cache is therefore only the **trigger**; one ``get_pod`` — normalised through 
    record the departure; **failed** → left alone (the failed-pod recorder owns that outcome); a
    failed/timed-out read → do nothing, because the detector never latches on an unknown.
 
+**The write half is serialised, and the verdict is bound to the op *instance* it was decided
+from.** The gates above run **outside** the store lock — they must, because gate 4 is a network
+round trip and the lock is never held across one (the §6.6 lock-ordering rule). So the record is
+mutable for the whole decision, and the watch runs *two* threads that both enter the hook for the
+same env while the API thread mutates it. Writing the verdict back on the strength of the gate-2
+snapshot alone would be a **check-then-act**, and it would fire on a routine ``/stop``: the
+operator's Stop lands mid-read, ``set_op(stop)`` clears the marker and deletes the pod, and the
+stale verdict then latches a loud *"your pod was evicted"* error on a healthy, successfully stopped
+env.
+
+So ``_check`` captures the op instance (``EnvMetadata.op_instance`` — the op **and** its
+``op_set_at`` recording stamp) before it decides, then re-reads and re-validates against it
+**inside** ``MetadataStore.locked``, immediately before recording. Re-checking the op's *value*
+there is not enough: a Retry landing mid-read clears the marker, recreates the pod and has it
+**re-stamped**, so every value gate reads satisfied again — and the verdict, which is about the
+*old* pod, would be recorded on an env that is running right now. Two ordering facts make the
+suppression airtight: ``set_op`` refreshes ``op_set_at`` on every call, so no two recordings share
+an instance; and every commanded removal records its op **before** touching the pod, so a read that
+finds the pod gone necessarily ran *after* the op write that must veto it. (The same discipline,
+for the same reason, as ``PodAliveObserver._stamp``.)
+
 **The cost, stated.** The read runs on the watch thread, bounded by
 ``IMPERATIVE_REQUEST_TIMEOUT_SECONDS`` (k8s.py). Worst case — a resync-replay walking every cached
 env-id — it is one read per env that has genuinely just lost its pod (marker present, error-free,
@@ -172,6 +193,12 @@ class DepartureDetector:
             return  # the env folder raced away under a delete — a no-op, not a crash
         if not _suspect(meta):
             return
+        # The op INSTANCE the verdict is about to be gathered under (``EnvMetadata.op_instance``).
+        # Carried across the read for the same reason the marker's stamp carries it: the record is
+        # mutable for the whole round trip, and the op's *value* is not enough to detect that it
+        # moved — a Retry returns it to ``start``.
+        observed_under = meta.op_instance
+        alive_at = meta.pod_alive_at
         # Gate 3 — the job slot. Defence-in-depth everywhere except create_pod's [delete →
         # recreate] of a dead pod, which runs inside ``gate.job`` and is suppressed by this gate
         # alone. Keep it; do not weaken it — but never rest a suppression argument on it (a merely
@@ -179,18 +206,56 @@ class DepartureDetector:
         if self._env_service.job_in_flight(env_id) is JobKind.bringup:
             return
         # Gate 4 — the confirming read (authoritative, rare). The cache is lossy; only the
-        # apiserver can say whether the pod is alive *now*.
+        # apiserver can say whether the pod is alive *now*. Taken deliberately OUTSIDE the store
+        # lock (the lock is held across the store's own file IO and nothing else — the §6.6
+        # lock-ordering rule), which is exactly why the write half below has to re-validate.
         liveness = pod_now(self._k8s, env_id)
         if liveness not in _DEPARTED:
             return
+
+        # The write half, as ONE unit against the record: re-read inside the store's per-env lock
+        # and record only if the record is STILL the one this verdict is about — same op instance,
+        # still marked, still error-free. Everything between gate 2 and here ran unsynchronised, and
+        # the gap contains a *network round trip*: the API thread can Stop/Kill/Delete the env, and
+        # the operator can Retry it, at any instant inside it.
+        #
+        # This is what makes the suppression hold ACROSS THREADS rather than merely in event order.
+        # Both racing shapes are closed by the same check, and neither is closed without it:
+        #   - a commanded removal (stop/kill/delete) records its op FIRST and only then touches the
+        #     pod — so a read that finds the pod gone necessarily ran after ``set_op`` landed, and
+        #     the re-read sees the new op (and the cleared marker). Without this, a routine Stop
+        #     latches a durable "your pod was evicted" error on a healthy, successfully stopped env.
+        #   - a Retry that lands mid-read clears the marker, recreates the pod and has it re-stamped
+        #     — so every *value* gate is satisfied again and a value-only re-check would happily
+        #     record a departure on an env that is running RIGHT NOW. The op instance is what
+        #     declines it: this verdict is about the OLD pod, under the OLD bring-up.
+        # A ``set_op`` that lands after this write is serialised behind the lock; the error it
+        # finds is the operator's to clear (a successful bring-up clears it —
+        # ``_clear_error_on_success``).
+        with self._meta.locked(env_id):
+            meta = self._meta.read(env_id)
+            if meta is None:
+                return
+            if not _suspect(meta) or meta.op_instance != observed_under:
+                logger.info(
+                    "env %s: departure verdict (%s) declined — the record moved under it "
+                    "(op=%s, marker=%s, error=%s)",
+                    env_id,
+                    liveness,
+                    meta.op,
+                    meta.pod_alive_at,
+                    meta.last_error is not None,
+                )
+                return
+            # ``set_error`` takes the env lock itself; it is re-entrant, so it writes straight
+            # through the one we are holding — the check and the write are one indivisible unit.
+            self._meta.set_error(env_id, departure_error(datetime.now(UTC)))
+        # The reconcile that follows in the composed hook then derives ``error`` (a recorded error
+        # wins over the pod — so this holds even while the terminating pod is still present) and
+        # emits ``environment.error``, which IS the notification.
         logger.warning(
             "env %s: pod departed uncommanded (%s, alive at %s); recording error",
             env_id,
             liveness,
-            meta.pod_alive_at,
+            alive_at,
         )
-        # ``set_error`` takes the env lock itself, so this stays a plain call. The reconcile that
-        # follows in the composed hook then derives ``error`` (a recorded error wins over the pod —
-        # so this holds even while the terminating pod is still present) and emits
-        # ``environment.error``, which IS the notification.
-        self._meta.set_error(env_id, departure_error(datetime.now(UTC)))

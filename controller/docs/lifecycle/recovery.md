@@ -57,11 +57,34 @@ that is merely *submitted* (queued behind four workers, while a cold clone runs 
 **nothing** — for an unbounded time. A suppression argument that leaned on the slot would be false
 exactly when it mattered. See [gate.md](gate.md).
 
+### Every verdict is written back under the lock, against the op instance it was decided from
+
 The invariant correlates **two facts in one record** — the op and the marker — so it is worth nothing
-unless they are written together: `MetadataStore` serialises every read-modify-write **per env**, and
-the marker's stamp binds its evidence to the op *instance* (op + `opSetAt`) it was gathered under, so
-evidence taken under one bring-up can never land under the next. See
+unless they are written together: `MetadataStore` serialises every read-modify-write **per env**. See
 [storage-and-metadata.md](../state/storage-and-metadata.md).
+
+That is necessary but not sufficient, and the gap is the same for **both** slice-082 writers. Each one
+*decides* outside the lock — it has to, because deciding means taking a **k8s confirming read**, and
+the store lock is never held across a network call (the §6.6 lock-ordering rule) — and then *writes*
+inside it. The record is mutable for that entire round trip, and the watch runs **two** threads that
+both enter the hook for the same env while the API thread mutates it. A bare read-then-later-write is
+a **check-then-act**, and it is not hypothetical: it lets a routine Stop be recorded as an eviction.
+
+So each writer captures the **op instance** — the op *and* its `opSetAt`, i.e. **which recording** of
+the op the record is running (`EnvMetadata.op_instance`) — before it decides, and re-reads and
+re-validates against that instance **inside** the lock, immediately before writing:
+
+- the **marker's stamp** declines evidence about a pod belonging to a superseded bring-up
+  (`pod_alive.py`);
+- the **departure detector** declines a "the pod is gone" verdict about a pod the operator has
+  already Retried past (`departure.py`).
+
+The op's *value* is not enough — a `/stop` → `/start` returns it to `start`, and a Retry re-stamps the
+marker, so a value-only re-check sees every gate satisfied again and records a departure on an env
+that is running *right now*. Only the instance distinguishes "this op" from "the next recording of the
+same op". Two ordering facts make it airtight: `set_op` refreshes `opSetAt` on every call (so no two
+recordings share an instance), and every commanded removal records its op **before** it touches the
+pod (so a read that finds the pod gone necessarily ran *after* the op write it must not overwrite).
 
 ## Uncommanded departure: fast, honest, never re-driven (D154)
 

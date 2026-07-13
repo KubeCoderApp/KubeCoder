@@ -39,10 +39,11 @@ and the record is mutable while it is in flight: the full-sync restart (``set_op
 job slot**, so nothing else suppresses it. Checking only that the op is *still* ``create``/``start``
 would then let evidence about the **old** pod land under the **new** start — the marker would claim
 a pod that no longer exists, and the departure detector would page the operator on a healthy
-restart. So the stamp captures the op instance (``_op_instance`` — the op **and** its ``op_set_at``
-recording stamp) before the read, and the in-lock check requires the record to still be that same
-instance. Atomic on the op's *identity*, not merely its value: the check-then-act INVARIANT.md
-forbids, closed one level up.
+restart. So the stamp captures the op instance (``EnvMetadata.op_instance`` — the op **and** its
+``op_set_at`` recording stamp) before the read, and the in-lock check requires the record to still
+be that same instance. Atomic on the op's *identity*, not merely its value: the check-then-act
+INVARIANT.md forbids, closed one level up. The departure detector (``departure.py``) carries the
+same instance across the same window, for the same reason.
 
 **The write half is serialised.** It runs inside the store's per-env lock
 (``MetadataStore.locked``): re-read, re-check (instance unchanged, still unstamped), write. A
@@ -72,7 +73,7 @@ from datetime import UTC, datetime
 from . import naming
 from .k8s import K8sClient
 from .live import LiveCache, PodLiveness, live_pod_from_obj, pod_liveness
-from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
+from .metadata import BRINGUP_OPS, EnvMetadata, MetadataStore
 
 logger = logging.getLogger(__name__)
 
@@ -98,22 +99,6 @@ def pod_now(k8s: K8sClient, env_id: str) -> PodLiveness:
     if obj is None:
         return PodLiveness.absent
     return pod_liveness(live_pod_from_obj(obj))
-
-
-def _op_instance(meta: EnvMetadata) -> tuple[EnvOp, datetime]:
-    """The identity of the op the record is *currently* running — not just which op it is, but
-    **which recording of it**.
-
-    ``set_op`` is the sole writer of both halves and refreshes ``op_set_at`` on every call
-    (metadata.py), so a re-recorded op — ``/stop`` → ``/start``, or a ``/start`` on an already-
-    starting env — yields a different instance even though the *value* is ``start`` again. And
-    because ``set_op`` runs under the env lock and writes the file before returning, two successive
-    recordings cannot share a timestamp.
-
-    The stamp carries this across its confirming read: evidence gathered under one bring-up op may
-    only be written back to that same one. Without it, the in-lock check is atomic on the op's value
-    but check-then-act on its identity — exactly the substitution INVARIANT.md forbids."""
-    return (meta.op, meta.op_set_at)
 
 
 class PodAliveObserver:
@@ -151,11 +136,11 @@ class PodAliveObserver:
             return  # the env folder raced away under a delete — a no-op, not a crash
         if not _stampable(meta):
             return
-        # The op INSTANCE the evidence is about to be gathered under (see ``_op_instance``). The
-        # whole point of carrying it: the op's *value* is not enough — a ``/stop`` → ``/start``
+        # The op INSTANCE the evidence is about to be gathered under (``EnvMetadata.op_instance``).
+        # The whole point of carrying it: the op's *value* is not enough — a ``/stop`` → ``/start``
         # returns it to ``start``, and evidence taken under the old start must not land under the
         # new one.
-        observed_under = _op_instance(meta)
+        observed_under = meta.op_instance
 
         # Gate 3 — the confirming read (authoritative, rare). The cached snapshot may predate a
         # delete that has already happened; only the apiserver can say the pod is alive *now*.
@@ -174,7 +159,7 @@ class PodAliveObserver:
             meta = self._meta.read(env_id)
             if meta is None:
                 return
-            if not _stampable(meta) or _op_instance(meta) != observed_under:
+            if not _stampable(meta) or meta.op_instance != observed_under:
                 return
             self._meta.write(meta.model_copy(update={"pod_alive_at": datetime.now(UTC)}))
         logger.info("env %s: pod observed alive (pod-alive marker set)", env_id)
