@@ -2,6 +2,7 @@ package setup
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -586,6 +587,128 @@ func TestLaunchSessionSkipsWhenAlreadyRunning(t *testing.T) { // TS-03-03
 	}
 	if len(run.calls) != 0 {
 		t.Errorf("calls = %d, want 0 (left running session alone)", len(run.calls))
+	}
+}
+
+// --- the optimistic create split: SpawnSession (no waiting) + AwaitSurvival (the poll) ---
+
+// failingRunner fails every command — the tmux SPAWN itself failing, the create path's one hard
+// failure (the manager maps it to 500 with no row persisted).
+type failingRunner struct{ calls int }
+
+func (r *failingRunner) Run(spec wexec.Spec) (string, error) {
+	r.calls++
+	return "", fmt.Errorf("tmux: no server running")
+}
+
+// SpawnSession launches fresh and returns WITHOUT consulting the survival poll at all (the whole
+// point: the create path no longer pays the settle window). surviveOverride is wired to fail the test
+// if the spawn touches it.
+func TestSpawnSessionLaunchesFreshWithoutPolling(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir()})
+	run := &captureRunner{}
+	l := NewLauncher(cfg, run)
+	l.tmuxAlive = func(string) bool { return false }
+	l.surviveOverride = func() bool {
+		t.Error("SpawnSession must NOT block on the survival poll — that is AwaitSurvival's job")
+		return true
+	}
+
+	if err := l.SpawnSession("claude-2", cfg.LaunchCwd()); err != nil {
+		t.Fatalf("SpawnSession: %v", err)
+	}
+	if len(run.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(run.calls))
+	}
+	spec := run.calls[0]
+	if spec.Args[4] != "claude-2" {
+		t.Errorf("tmux session name = %q, want claude-2", spec.Args[4])
+	}
+	// A create always launches fresh — never a resume (so there is no fallback to fall back to).
+	if strings.Contains(strings.Join(spec.Args, " "), "--resume") {
+		t.Errorf("spawn must be fresh, never a resume: %v", spec.Args)
+	}
+}
+
+// A tmux spawn failure surfaces as an error (the manager persists nothing and 500s).
+func TestSpawnSessionPropagatesSpawnFailure(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: t.TempDir()})
+	run := &failingRunner{}
+	l := NewLauncher(cfg, run)
+	l.tmuxAlive = func(string) bool { return false }
+
+	if err := l.SpawnSession("claude", cfg.LaunchCwd()); err == nil {
+		t.Fatalf("SpawnSession must return the tmux spawn error")
+	}
+	if run.calls != 1 {
+		t.Errorf("calls = %d, want 1 (one spawn attempt, no retry)", run.calls)
+	}
+}
+
+// Skip-if-alive still holds on the spawn path (an already-running session is left alone).
+func TestSpawnSessionSkipsWhenAlreadyRunning(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	run := &captureRunner{}
+	l := NewLauncher(cfg, run)
+	l.tmuxAlive = func(string) bool { return true }
+
+	if err := l.SpawnSession("claude", cfg.LaunchCwd()); err != nil {
+		t.Fatalf("SpawnSession: %v", err)
+	}
+	if len(run.calls) != 0 {
+		t.Errorf("calls = %d, want 0 (left the running session alone)", len(run.calls))
+	}
+}
+
+// V21/D138: the spawn path seeds the per-project trust flags for the CHOSEN launch cwd, exactly as the
+// blocking LaunchSession does — only the WAITING moved to the background, not the pre-launch work.
+func TestSpawnSessionSeedsChosenCwdTrust(t *testing.T) {
+	home := t.TempDir()
+	chosen := t.TempDir()
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	run := &captureRunner{}
+	l := NewLauncher(cfg, run)
+	l.tmuxAlive = func(string) bool { return false }
+
+	if err := l.SpawnSession("claude", chosen); err != nil {
+		t.Fatalf("SpawnSession: %v", err)
+	}
+	projects := readJSON(t, filepath.Join(home, ".claude.json"))["projects"].(map[string]any)
+	proj, ok := projects[chosen].(map[string]any)
+	if !ok {
+		t.Fatalf("chosen-cwd project entry missing: %v", projects)
+	}
+	if proj["hasTrustDialogAccepted"] != true || proj["hasCompletedProjectOnboarding"] != true {
+		t.Errorf("trust flags not seeded for the chosen cwd on the spawn path (V21): %v", proj)
+	}
+}
+
+// AwaitSurvival is the settle-window poll, run on the manager's background watch: it reports the death
+// of a collapsed session and NEVER relaunches (a fresh Claude that dies is a death to reap, not a
+// resume to fall back from). The clock is faked, so the poll never sleeps.
+func TestAwaitSurvivalReportsDeathAndNeverRelaunches(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	run := &captureRunner{}
+	l := NewLauncher(cfg, run)
+	l.newClock = func() clock { return &fakeClock{} }
+	l.tmuxAlive = func(string) bool { return false } // collapsed right after the spawn
+
+	if l.AwaitSurvival("claude") {
+		t.Errorf("AwaitSurvival = true, want false (the session died in the settle window)")
+	}
+	if len(run.calls) != 0 {
+		t.Errorf("calls = %d, want 0 (AwaitSurvival must never relaunch)", len(run.calls))
+	}
+}
+
+func TestAwaitSurvivalTrueWhenSessionStaysUp(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	l := NewLauncher(cfg, &captureRunner{})
+	l.newClock = func() clock { return &fakeClock{} }
+	l.tmuxAlive = func(string) bool { return true }
+
+	if !l.AwaitSurvival("claude") {
+		t.Errorf("AwaitSurvival = false, want true (the session stayed alive across the window)")
 	}
 }
 

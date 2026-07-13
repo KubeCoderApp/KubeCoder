@@ -75,6 +75,38 @@ func TestLaunchSessionFallsBackToHomeWhenWorkRootMissing(t *testing.T) {
 	}
 }
 
+// D091 on the OPTIMISTIC create path: the cwd-existence fallback is shared by both launch shapes, so a
+// spawn into a missing resolved cwd degrades to the WorkRoot fallback (with the loud warning) exactly
+// as the blocking launch does — only the survival WAIT moved off the create path, not the pre-launch
+// work.
+func TestSpawnSessionFallsBackToWorkRoot(t *testing.T) {
+	workRoot := t.TempDir() // exists -> the fallback target
+	home := t.TempDir()     // exists (SeedProjectTrust writes ~/.claude.json)
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{WorkRoot: workRoot, Home: home})
+	missing := filepath.Join(workRoot, "no-such-project") // NOT created
+
+	buf := &bytes.Buffer{}
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	run := &captureRunner{}
+	l := NewLauncher(cfg, run)
+	l.tmuxAlive = func(string) bool { return false }
+	if err := l.SpawnSession("claude", missing); err != nil {
+		t.Fatalf("SpawnSession: %v", err)
+	}
+	if len(run.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(run.calls))
+	}
+	if got := cdTarget(t, run.calls[0]); got != workRoot {
+		t.Errorf("cd target = %q, want the WorkRoot fallback %q (NOT the missing dir %q)", got, workRoot, missing)
+	}
+	if out := buf.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, missing) {
+		t.Errorf("expected the fallback WARN naming the missing cwd %q: %q", missing, out)
+	}
+}
+
 // TS-03-03 (WK-05): the existence fallback emits a LOUD slog.Warn naming BOTH the missing resolved
 // cwd AND the fallback dir actually used. Captured by swapping the DEFAULT logger; no t.Parallel()
 // (slog.SetDefault is process-global).

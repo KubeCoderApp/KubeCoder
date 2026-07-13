@@ -169,20 +169,46 @@ func TestManagerRestoreAllEmitsNoSignal(t *testing.T) {
 	})
 }
 
-// TS-07-04: a launch that does not survive emits ZERO signals (the emit is strictly after launch
-// success) and the error propagates.
-func TestManagerStartFailureEmitsNoSignal(t *testing.T) {
+// TS-07-04 (CT-12): a create whose tmux SPAWN fails emits ZERO signals — the emit is strictly after
+// spawn success — and the error propagates (surface-③ 500). This is the create failure mode that
+// survives the optimistic rewrite; the emit gate moved from "survived" to "spawned", not away.
+func TestManagerStartSpawnFailureEmitsNoSignal(t *testing.T) {
 	l := newFakeLauncher()
-	l.launchErr["claude"] = fmt.Errorf("did not survive")
+	l.spawnErr["claude"] = fmt.Errorf("tmux new-session failed")
 	m, _, _ := newManager(t, l)
 	sig := &fakeOpenSignaler{subs: 1}
 	m.openSignaler = sig
 
 	if _, err := m.Start("", false); err == nil {
-		t.Fatalf("expected Start to error on non-survival")
+		t.Fatalf("expected Start to error when the tmux spawn fails")
 	}
 	if got := len(sig.snapshot()); got != 0 {
-		t.Errorf("forwards = %d, want 0 (no emit on launch failure)", got)
+		t.Errorf("forwards = %d, want 0 (no emit on spawn failure)", got)
+	}
+}
+
+// CT-09 (the emit leg, inverting the old "the emit is strictly after launch SURVIVAL" assertion): a
+// create whose Claude spawns and then dies inside the settle window STILL emits its one open-session
+// signal — the emit happens with survival unknown, so the extension opens the pane immediately. The
+// death is then handled by the background watch (it logs + reaps; see the manager test), not by
+// withholding the signal.
+func TestManagerStartDeathAfterSpawnStillEmits(t *testing.T) {
+	l := newFakeLauncher()
+	l.dies["claude"] = true // spawns fine, collapses inside the launch-settle window
+	m, _, _ := newManager(t, l)
+	sig := &fakeOpenSignaler{subs: 1}
+	m.openSignaler = sig
+
+	out, err := m.Start("", false)
+	if err != nil {
+		t.Fatalf("Start must succeed on a spawned-then-dying Claude: %v", err)
+	}
+	forwards := sig.snapshot()
+	if len(forwards) != 1 || forwards[0].Name != "claude" {
+		t.Fatalf("forwards = %+v, want exactly one claude signal (emitted before survival is known)", forwards)
+	}
+	if !out.Deliverable {
+		t.Errorf("deliverable = false, want true (a subscriber was connected at emit time)")
 	}
 }
 

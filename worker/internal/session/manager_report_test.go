@@ -66,11 +66,14 @@ func TestReportStartedNoEntryHoldsOnly(t *testing.T) {
 	}
 }
 
-// TS-04-03 (ORDERING iii): report-arrives-DURING-a-locked-launch. While Start holds m.mu through
-// the survival poll, the report handler goroutine is BLOCKED on m.mu before holder.Put — so at the
-// moment PATH 2c runs (still under the lock) the holder is EMPTY and 2c folds nothing. When the
-// launch releases the lock, the now-unblocked ReportStarted folds the id into the now-persisted
-// entry via PATH 1b. The test asserts the end-state convergence AND that 2c saw an empty holder.
+// TS-04-03 (ORDERING iii): report-arrives-DURING-a-locked-launch. While Start holds m.mu through the
+// tmux spawn and the persist, the report handler goroutine is BLOCKED on m.mu before holder.Put — so
+// at the moment PATH 2c runs (still under the lock) the holder is EMPTY and 2c folds nothing. When the
+// launch releases the lock, the now-unblocked ReportStarted folds the id into the now-persisted entry
+// via PATH 1b. The test asserts the end-state convergence AND that 2c saw an empty holder.
+//
+// On the optimistic create path this is the NORMAL ordering, not a corner case: the row is persisted
+// before the hook can possibly have reported, so 1b is how a created session gets its id.
 func TestReportStartedDuringLockedLaunchConvergesVia1b(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
@@ -78,8 +81,8 @@ func TestReportStartedDuringLockedLaunchConvergesVia1b(t *testing.T) {
 	var reportDone sync.WaitGroup
 	reportDone.Add(1)
 	started := make(chan struct{})
-	// At the START of LaunchSession (the manager holds m.mu here), fire the report goroutine and
-	// give it time to block on m.mu before the launch proceeds to the post-survival 2c fold.
+	// At the START of the spawn (the manager holds m.mu here), fire the report goroutine and give it
+	// time to block on m.mu before the launch proceeds to the 2c fold.
 	l.beforeLaunch["claude"] = func() {
 		go func() {
 			defer reportDone.Done()
@@ -105,7 +108,7 @@ func TestReportStartedDuringLockedLaunchConvergesVia1b(t *testing.T) {
 	// At Start's return (the lock just released), 2c folded nothing -> the result still carries the
 	// defined empty id (the during-launch report had not yet reached the holder under the lock).
 	if out.Result.SessionId != "" {
-		t.Fatalf("post-survival result sessionId = %q, want empty (2c saw an empty holder)", out.Result.SessionId)
+		t.Fatalf("post-launch result sessionId = %q, want empty (2c saw an empty holder)", out.Result.SessionId)
 	}
 
 	// The now-unblocked ReportStarted folds via 1b; wait for it and assert convergence.

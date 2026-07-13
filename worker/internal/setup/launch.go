@@ -94,9 +94,9 @@ func (l *Launcher) sessionSurvived(name string, settle, poll float64) bool {
 	return l.tmuxAlive(name)
 }
 
-// LaunchSession starts (or resumes) the named Claude session in tmux in the resolved cwd (the
-// launch cd target), skipping when it is already alive: resume -> survival-poll -> fresh-fallback ->
-// raise. An empty sessionID launches fresh. A non-resumable id falls back to a fresh launch (D049).
+// prepareLaunchDir picks the tmux cd target for a launch and seeds the per-project trust flags for
+// it — everything both launch entry points do between "we are going to launch" and the tmux spawn, so
+// the optimistic SpawnSession keeps every pre-launch step the blocking LaunchSession does.
 //
 // Launch-time existence resilience (D091): the manager resolves the cwd, but the resolved dir may be
 // stale/deleted (a manifest cwd that was renamed, a recorded cwd whose project was removed). Rather
@@ -104,12 +104,13 @@ func (l *Launcher) sessionSurvived(name string, settle, poll float64) bool {
 // cfg.WorkRoot if it exists, else cfg.Home — and launches there with a loud warning. The fallback is
 // strictly local: it changes ONLY the tmux cd target, never the manager's seeded/recorded cwd (which
 // stays the original resolved value, D081).
-func (l *Launcher) LaunchSession(name, sessionID, cwd string) error {
-	if l.tmuxAlive(name) {
-		slog.Info("tmux session already running; leaving it", "session", name)
-		return nil
-	}
-
+//
+// V21: the trust flags are seeded for the CHOSEN launch cwd before launching so a session in a
+// non-default cwd never stalls at Claude's folder-trust dialog. Best-effort by construction (D138):
+// SeedProjectTrust routes through the locked-atomic merge helper, which logs its own
+// contention/corrupt/write failures and never blocks the launch (the default cwd is already seeded by
+// SeedLauncherConfig at setup time; the trust seed is an unattended-launch convenience).
+func (l *Launcher) prepareLaunchDir(name, cwd string) string {
 	launchDir := cwd
 	if cwdMissing(launchDir) {
 		fallback := l.cfg.WorkRoot
@@ -120,14 +121,48 @@ func (l *Launcher) LaunchSession(name, sessionID, cwd string) error {
 			"session", name, "cwd", cwd, "fallback", fallback)
 		launchDir = fallback
 	}
-
-	// V21: seed the per-project trust flags for the CHOSEN launch cwd before launching so a
-	// session in a non-default cwd never stalls at Claude's folder-trust dialog. Best-effort by
-	// construction (D138): SeedProjectTrust routes through the locked-atomic merge helper, which logs
-	// its own contention/corrupt/write failures and never blocks the launch (the default cwd is
-	// already seeded by SeedLauncherConfig at setup time; the trust seed is an unattended-launch
-	// convenience).
 	SeedProjectTrust(l.cfg, launchDir)
+	return launchDir
+}
+
+// SpawnSession launches the named session FRESH in tmux and returns as soon as tmux has spawned it —
+// the first half of the manager's OPTIMISTIC create path. It does everything LaunchSession does BEFORE
+// the survival poll (skip-if-alive, the D091 cwd-existence fallback, the V21 trust seed, the tmux
+// new-session) and none of the WAITING, so a create no longer pays the ~3 s settle window before the
+// pane appears. A returned error means the tmux SPAWN itself failed (the create's one hard failure);
+// whether Claude then survives is decided by AwaitSurvival on the manager's background watch. It never
+// resumes and so never needs the resume->fresh fallback: a create always launches fresh.
+func (l *Launcher) SpawnSession(name, cwd string) error {
+	if l.tmuxAlive(name) {
+		slog.Info("tmux session already running; leaving it", "session", name)
+		return nil
+	}
+	launchDir := l.prepareLaunchDir(name, cwd)
+	slog.Info("launching Claude in tmux", "session", name, "mode", "fresh", "cwd", launchDir)
+	return l.launchTmux(name, "", launchDir)
+}
+
+// AwaitSurvival blocks for the launch-settle window and reports whether the named session is still
+// alive at the end of it (bailing the moment it dies) — the second half of SpawnSession, run on the
+// manager's background watch rather than in the create's request path. It is the SAME poll
+// LaunchSession blocks on; it just never relaunches, because a fresh Claude that collapses is a death
+// to reap, not a resume to fall back from.
+func (l *Launcher) AwaitSurvival(name string) bool {
+	return l.sessionSurvived(name, launchSettleSeconds, launchPollSeconds)
+}
+
+// LaunchSession starts (or resumes) the named Claude session in tmux in the resolved cwd (the
+// launch cd target), skipping when it is already alive: resume -> survival-poll -> fresh-fallback ->
+// raise. An empty sessionID launches fresh. A non-resumable id falls back to a fresh launch (D049).
+// It BLOCKS through the survival poll and is the primitive the manager's Clear and boot restore drive
+// (the create path takes the optimistic SpawnSession + AwaitSurvival split instead).
+func (l *Launcher) LaunchSession(name, sessionID, cwd string) error {
+	if l.tmuxAlive(name) {
+		slog.Info("tmux session already running; leaving it", "session", name)
+		return nil
+	}
+
+	launchDir := l.prepareLaunchDir(name, cwd)
 
 	if sessionID != "" {
 		slog.Info("launching Claude in tmux", "session", name, "mode", "resume", "cwd", launchDir)

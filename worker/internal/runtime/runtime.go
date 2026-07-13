@@ -155,7 +155,8 @@ type Sessions interface {
 	// registry / report holder under the manager mutex, arrival-order-independently: it stores the
 	// report (incl. resumedFrom for the status derivation) and, if the named registry entry already
 	// exists, folds the authoritative sessionId/cwd/lastActivityAt into it immediately. A report for
-	// a name with no entry yet is held until the launch/restore step folds it post-survival.
+	// a name with no entry yet is held until the launch/restore step folds it (which on the optimistic
+	// create path happens right after the tmux spawn, before survival is known).
 	ReportStarted(report SessionReport)
 	RestoreAll() error
 	FlipRunningToWasRunning() error

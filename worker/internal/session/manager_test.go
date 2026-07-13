@@ -11,25 +11,29 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
 
-// fakeLauncher is a scripted launcher: it records each LaunchSession call, returns the next
-// scripted survival result (true unless LaunchErr scripts otherwise), and reports tmux
-// liveness from the alive map.
+// fakeLauncher is a scripted launcher covering BOTH launch shapes the manager drives: the BLOCKING
+// LaunchSession (Clear / restore — an error means "did not survive"), and the create path's
+// OPTIMISTIC split, SpawnSession (an error means the tmux spawn itself failed) + AwaitSurvival (the
+// background watch's settle-window poll, scripted per name through dies). Keeping spawn failure and
+// death SEPARATELY scriptable is the point: they are different outcomes now (a failed spawn errors the
+// create; a death after a good spawn does not).
 type fakeLauncher struct {
 	mu        sync.Mutex
 	launches  []launchCall
-	launchErr map[string]error // by name: an error => LaunchSession returns it (non-survival)
+	launchErr map[string]error // by name: an error => the BLOCKING LaunchSession returns it (non-survival)
+	spawnErr  map[string]error // by name: an error => SpawnSession returns it (the tmux spawn failed)
+	dies      map[string]bool  // by name: AwaitSurvival reports false (Claude collapsed in the settle window)
 	alive     map[string]bool
 	attached  map[string]bool // by name: a tmux client is attached (drives Manager.Status)
 	// holder + reportOnLaunch model a started-session report ALREADY waiting in the holder by the
-	// time the launch's post-survival fold runs (ordering ii, PATH 2c): a successful LaunchSession
-	// Puts the scripted report for the name into the shared holder, so the manager's post-survival
-	// holder.Read sees the report, just as it would in production after a resumed session's boot
-	// hook completed its ReportStarted before this name's launch reached survival.
+	// time the launch's fold runs (ordering ii, PATH 2c): a successful launch (either shape) Puts the
+	// scripted report for the name into the shared holder, so the manager's holder.Read sees the
+	// report, just as it would in production when the hook's ReportStarted beat the fold.
 	holder         *ReportHolder
 	reportOnLaunch map[string]Report
 	// beforeLaunch, when set for a name, runs (under no manager lock from the launcher's view, but
-	// WHILE the manager holds m.mu) at the START of LaunchSession — used by the during-launch
-	// ordering test to fire a concurrent ReportStarted and prove it blocks on m.mu.
+	// WHILE the manager holds m.mu) at the START of a launch (either shape) — used by the
+	// during-launch ordering test to fire a concurrent ReportStarted and prove it blocks on m.mu.
 	beforeLaunch map[string]func()
 }
 
@@ -42,6 +46,8 @@ type launchCall struct {
 func newFakeLauncher() *fakeLauncher {
 	return &fakeLauncher{
 		launchErr:      map[string]error{},
+		spawnErr:       map[string]error{},
+		dies:           map[string]bool{},
 		alive:          map[string]bool{},
 		reportOnLaunch: map[string]Report{},
 		beforeLaunch:   map[string]func(){},
@@ -49,12 +55,7 @@ func newFakeLauncher() *fakeLauncher {
 }
 
 func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string) error {
-	f.mu.Lock()
-	hook := f.beforeLaunch[name]
-	f.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
+	f.runBeforeLaunch(name)
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -63,10 +64,58 @@ func (f *fakeLauncher) LaunchSession(name, sessionID, cwd string) error {
 		return err
 	}
 	f.alive[name] = true
+	f.putReport(name)
+	return nil
+}
+
+// SpawnSession models the create path's optimistic spawn: it records the launch and returns as soon
+// as the (fake) tmux session exists. A scripted spawnErr is the tmux SPAWN failing — nothing goes
+// alive, so no row may be persisted. Whether the session then SURVIVES is decided independently by
+// AwaitSurvival (dies), never here.
+func (f *fakeLauncher) SpawnSession(name, cwd string) error {
+	f.runBeforeLaunch(name)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.launches = append(f.launches, launchCall{name, "", cwd})
+	if err := f.spawnErr[name]; err != nil {
+		return err
+	}
+	f.alive[name] = true
+	f.putReport(name)
+	return nil
+}
+
+// AwaitSurvival models the background watch's settle-window poll: a name scripted in dies collapses
+// inside the window (so its tmux session drops out of the alive set, exactly as a dead session does,
+// and the manager's reap sees it dead on the in-lock re-check); any other name reports its current
+// liveness — true after a successful spawn.
+func (f *fakeLauncher) AwaitSurvival(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dies[name] {
+		delete(f.alive, name)
+		return false
+	}
+	return f.alive[name]
+}
+
+// runBeforeLaunch fires the scripted at-the-start-of-the-launch hook (the manager holds m.mu here).
+func (f *fakeLauncher) runBeforeLaunch(name string) {
+	f.mu.Lock()
+	hook := f.beforeLaunch[name]
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+// putReport stages the scripted hook report for a just-launched name into the shared holder. Caller
+// holds f.mu.
+func (f *fakeLauncher) putReport(name string) {
 	if r, ok := f.reportOnLaunch[name]; ok && f.holder != nil {
 		f.holder.Put(name, r)
 	}
-	return nil
 }
 
 func (f *fakeLauncher) TmuxAlive(name string) bool {
@@ -127,6 +176,13 @@ func (f *fakeLauncher) calls() []launchCall {
 // newManager wires a Manager over a t.TempDir() private state dir with a fake launcher, a shared
 // report holder, a fixed now, and a recording kill seam. cfg.WorkRoot is still a TempDir (used by
 // cwd resolution); the registry resolves under the state-dir seam, NOT under WorkRoot.
+//
+// It also pins the create path's survival-watch dispatch: PRODUCTION runs the watch in a goroutine
+// (NewManager's default), but EVERY manager built here runs it SYNCHRONOUSLY, inline in Start's
+// caller, after Start released m.mu. That makes the whole package deterministic by construction — no
+// test sleeps on a watch, and no watch goroutine outlives its test to race the next test's state dir.
+// A test that needs to observe the pre-watch state (the optimistic row before survival is known)
+// overrides m.dispatchWatch itself to HOLD the closure and run it by hand.
 func newManager(t *testing.T, l *fakeLauncher) (*Manager, *config.Config, *[]string) {
 	t.Helper()
 	useStateDir(t, t.TempDir())
@@ -139,6 +195,7 @@ func newManager(t *testing.T, l *fakeLauncher) (*Manager, *config.Config, *[]str
 	m := NewManager(cfg, l, holder)
 	m.now = func() time.Time { return fixedNow }
 	m.kill = func(name string) error { kills = append(kills, name); l.setAlive(name, false); return nil }
+	m.dispatchWatch = func(watch func()) { watch() }
 	return m, cfg, &kills
 }
 
@@ -259,15 +316,18 @@ func TestStartCwdIsWorkRoot(t *testing.T) {
 	}
 }
 
-// TS-04-02 (ORDERING ii): a started-session report waiting in the holder at survival folds into the
-// freshly-persisted entry (PATH 2c — the only case 2c folds a non-empty report).
+// TS-04-02 (ORDERING ii): a started-session report already waiting in the holder when the row is
+// recorded folds into the freshly-persisted entry (PATH 2c — the only case 2c folds a non-empty
+// report). On the optimistic create path the window for this is small (the fold now runs right after
+// the spawn, not after the 3 s poll), which is why PATH 1b — asserted in manager_report_test.go — is
+// the usual way a created row gets its id.
 func TestStartFoldsReportWaitingInHolder(t *testing.T) { // TS-06-04
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 
-	// The report is already waiting in the holder by the time the launch reaches survival (modeled
-	// by the launcher Putting it during LaunchSession), so the manager's post-survival fold reads
-	// the new session's id back via PATH 2c.
+	// The report is already waiting in the holder by the time the launch records the row (modeled by
+	// the launcher Putting it during the spawn), so the manager's fold reads the new session's id back
+	// via PATH 2c.
 	l.reportOnLaunch["claude"] = Report{SessionId: "folded-id", LastActivityAt: "2026-06-19T13:00:00Z"}
 
 	out, err := m.Start("", false)
@@ -298,16 +358,119 @@ func TestStartNoReportYieldsDefinedEmptyId(t *testing.T) { // TS-06-05
 	}
 }
 
-func TestStartNonSurvivalPersistsNothing(t *testing.T) { // m2: persist only after survival
+// CT-12: the create failure that SURVIVES the optimistic rewrite — a failing tmux SPAWN. Start errors
+// (the handler's 500) and persists nothing; there is no session to watch. (This test replaces the old
+// TestStartNonSurvivalPersistsNothing: "persist only after survival" is exactly the invariant this
+// slice inverts — non-survival on create is now a success plus a background reap, asserted below by
+// TestStartOptimisticPersistsAndEmitsBeforeSurvival.)
+func TestStartSpawnFailurePersistsNothing(t *testing.T) {
 	l := newFakeLauncher()
-	l.launchErr["claude"] = fmt.Errorf("did not survive")
+	l.spawnErr["claude"] = fmt.Errorf("tmux new-session failed")
 	m, _, _ := newManager(t, l)
+	m.dispatchWatch = func(func()) { t.Error("a failed spawn must not dispatch a survival watch") }
 
 	if _, err := m.Start("", false); err == nil {
-		t.Fatalf("expected Start to error on non-survival")
+		t.Fatalf("expected Start to error when the tmux spawn itself fails")
 	}
 	if got := ReadRegistry().Sessions; len(got) != 0 {
 		t.Errorf("registry = %+v, want empty (no transient entry persisted)", got)
+	}
+}
+
+// CT-09/CT-10/CT-13/CT-14 — the heart of the optimistic create path, and the inverse of the old
+// "persist only after survival" invariant. Claude is scripted to COLLAPSE inside the settle window,
+// and the watch is HELD (not run) so the test can observe the state at Start's return:
+//
+//   - Start returns SUCCESS with the row persisted and the open-session signal emitted, all BEFORE
+//     survival is known (the watch has not run yet) — CT-09/CT-13.
+//   - Running the watch then logs the death (one slog.Error naming the session) and reaps the row —
+//     CT-10 — deterministically, with no sleep and no monitor tick — CT-14.
+func TestStartOptimisticPersistsAndEmitsBeforeSurvival(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	sig := &fakeOpenSignaler{subs: 1}
+	m.openSignaler = sig
+	l.dies["claude"] = true // the fresh Claude collapses inside the launch-settle window
+	var watch func()
+	m.dispatchWatch = func(w func()) { watch = w } // hold it: Start must not depend on it
+
+	out, err := m.Start("", false)
+	if err != nil {
+		t.Fatalf("Start must succeed on a spawned-then-dying Claude (optimistic create): %v", err)
+	}
+	if out.Result.Name != "claude" || out.Result.State != contracts.SessionStateRunning {
+		t.Errorf("result = %+v, want claude / running", out.Result)
+	}
+	// The row is persisted and the signal emitted with survival still UNKNOWN.
+	if got := ReadRegistry().Sessions; len(got) != 1 || got[0].Name != "claude" {
+		t.Fatalf("registry = %+v, want the optimistically-persisted claude row (CT-09)", got)
+	}
+	if forwards := sig.snapshot(); len(forwards) != 1 || forwards[0].Name != "claude" {
+		t.Fatalf("forwards = %+v, want one open-session signal emitted before survival (CT-09)", forwards)
+	}
+	if !out.Deliverable {
+		t.Errorf("deliverable = false, want true (a subscriber was connected at emit time)")
+	}
+	if watch == nil {
+		t.Fatal("Start dispatched no survival watch")
+	}
+
+	// Now the watch runs (in production: the goroutine finishing its poll ~3 s later).
+	h := captureLogs(t)
+	watch()
+	errs := h.errors()
+	if len(errs) != 1 {
+		t.Fatalf("error log lines = %d %v, want exactly 1 (the death, CT-10)", len(errs), messages(errs))
+	}
+	if got := recordAttrs(errs[0])["name"]; got != "claude" {
+		t.Errorf("death log name attr = %q, want claude", got)
+	}
+	if got := ReadRegistry().Sessions; len(got) != 0 {
+		t.Errorf("registry = %+v, want empty (the watch reaps the dead row, CT-13)", got)
+	}
+}
+
+// The happy create: Claude survives the settle window, so the watch is a pure no-op — the row it did
+// NOT reap is still there and nothing is logged at ERROR.
+func TestStartSurvivingLaunchWatchIsNoOp(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l) // the helper runs the watch synchronously inside Start
+	h := captureLogs(t)
+
+	if _, err := m.Start("", false); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := ReadRegistry().Sessions; len(got) != 1 {
+		t.Errorf("registry = %+v, want the surviving row kept (the watch must not reap it)", got)
+	}
+	if errs := h.errors(); len(errs) != 0 {
+		t.Errorf("error log lines = %d %v, want none on a surviving create", len(errs), messages(errs))
+	}
+}
+
+// The SIGTERM race, from the watch's side: the pod's flip lands between the optimistic persist and the
+// watch's reap. The watch reaps only through reapDead, whose in-lock status re-read refuses a
+// was-running row — so the row survives for the next boot's restore instead of being deleted by a
+// background goroutine racing shutdown. (No new guard was added for this; the existing one covers it.)
+func TestStartWatchNeverReapsWasRunningRow(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManager(t, l)
+	l.dies["claude"] = true
+	var watch func()
+	m.dispatchWatch = func(w func()) { watch = w }
+
+	if _, err := m.Start("", false); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// SIGTERM lands before the watch's poll returns.
+	if err := m.FlipRunningToWasRunning(); err != nil {
+		t.Fatalf("FlipRunningToWasRunning: %v", err)
+	}
+	watch()
+
+	state := ReadRegistry()
+	if len(state.Sessions) != 1 || state.Sessions[0].Status != contracts.SessionRegistryStatusWasRunning {
+		t.Errorf("registry = %+v, want the was-running row KEPT (the watch must never reap it)", state.Sessions)
 	}
 }
 
@@ -398,6 +561,7 @@ func newManagerRealKill(t *testing.T, l *fakeLauncher) (*Manager, *config.Config
 	fixedNow := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	m := NewManager(cfg, l, holder)
 	m.now = func() time.Time { return fixedNow }
+	m.dispatchWatch = func(watch func()) { watch() } // synchronous, like newManager (see its comment)
 	// kill is left as the production killTmuxSession (NewManager's default).
 
 	origAlive := TmuxSessionAlive
@@ -516,9 +680,14 @@ func TestClearUnknownNameIsUnknownSession(t *testing.T) { // TS-05-08 backing
 	}
 }
 
+// CT-11: Clear keeps the BLOCKING survival poll — it drives LaunchSession (whose error means "did not
+// survive"), still fails on a non-surviving relaunch, and dispatches NO background watch. Only the
+// create path is optimistic. (If Clear were rewired onto the optimistic spawn, launchErr would never
+// fire and this test would see a nil error.)
 func TestClearNonSurvivalErrors(t *testing.T) { // TS-05-09 backing
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
+	m.dispatchWatch = func(func()) { t.Error("Clear must not dispatch a survival watch — it blocks on the poll (CT-11)") }
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", Status: contracts.SessionRegistryStatusRunning},
 	}})
@@ -765,10 +934,14 @@ func TestRestoreDeadIdFreshFallbackKeepsSlot(t *testing.T) { // TS-03-02
 	}
 }
 
+// CT-11 (restore leg): the boot restore keeps the BLOCKING poll too — it drives LaunchSession (which
+// owns the resume->fresh fallback), raises loudly when the fresh launch does not survive, and
+// dispatches no background watch.
 func TestRestoreFreshFailureRaises(t *testing.T) { // TS-03-06
 	l := newFakeLauncher()
 	l.launchErr["claude"] = fmt.Errorf("did not survive")
 	m, cfg, _ := newManager(t, l)
+	m.dispatchWatch = func(func()) { t.Error("restore must not dispatch a survival watch — it blocks on the poll (CT-11)") }
 	// Opt into the autoStart gate so the empty-registry branch attempts the fresh seed.
 	cfg.Env.ClaudeCode = &contracts.WorkerClaudeCode{AutoStart: true}
 	if err := m.RestoreAll(); err == nil {

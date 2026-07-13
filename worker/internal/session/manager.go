@@ -25,8 +25,18 @@ const MonitorInterval = 3 * time.Second
 type launcher interface {
 	// LaunchSession starts or resumes the named session (empty id => fresh) in the resolved
 	// absolute cwd (used verbatim as the launch cd target, never WorkRoot-joined), doing the
-	// survival-poll + fresh-fallback dance, and returns an error when it does not survive.
+	// survival-poll + fresh-fallback dance, and returns an error when it does not survive. It BLOCKS
+	// through the poll — Clear and the boot restore drive it; the create path does not.
 	LaunchSession(name, sessionID, cwd string) error
+	// SpawnSession launches the named session FRESH in the resolved absolute cwd and returns as soon
+	// as tmux has spawned it: everything LaunchSession does before the survival poll, none of the
+	// waiting. An error means the tmux SPAWN itself failed. It is the create path's optimistic half —
+	// the manager persists + emits on its success and hands survival to a background watch.
+	SpawnSession(name, cwd string) error
+	// AwaitSurvival blocks the launch-settle window and reports whether the named session is still
+	// alive at the end of it (bailing the moment it dies) — SpawnSession's survival half, driven by
+	// the manager's background watch, never by a request path.
+	AwaitSurvival(name string) bool
 	// TmuxAlive reports tmux liveness for the named session via the same seam launches use.
 	TmuxAlive(name string) bool
 	// TmuxAttached reports whether the named tmux session has a client attached — the daemon-side
@@ -96,6 +106,17 @@ type Manager struct {
 	// main.go injects the SAME instance the headless engine holds via SetNameAuthority so the two
 	// kinds share one lock.
 	authority *NameAuthority
+	// dispatchWatch runs the create path's post-launch survival watch. PRODUCTION default (set in
+	// NewManager): a goroutine — Start returns the moment tmux has spawned Claude and the watch waits
+	// out the settle window off the request path. The in-package tests set it in their newManager
+	// helper to run the watch SYNCHRONOUSLY (and a death-path test holds the closure and runs it by
+	// hand), so the whole suite is deterministic: no sleeps, no tickers, no goroutine outliving a test.
+	// It is field-injected (the kill/now/openSignaler idiom) so NewManager's signature stays stable.
+	//
+	// Whatever it does, it is ALWAYS invoked from OUTSIDE the manager mutex: the watch's death path
+	// reaps through reapDead, whose contract is "caller must NOT hold the lock" — dispatching from
+	// inside Start's critical section would deadlock the synchronous form.
+	dispatchWatch func(watch func())
 
 	// restoreGate is closed EXACTLY once — when RestoreAll returns nil — to release RunMonitor's
 	// reaping (WK-07). The registry is persistent across pod recreation, so reaping before restore
@@ -113,16 +134,17 @@ type Manager struct {
 // signature stable); main.go wires the real opensession.Hub via SetOpenSignaler.
 func NewManager(cfg *config.Config, l launcher, holder *ReportHolder) *Manager {
 	return &Manager{
-		cfg:          cfg,
-		launcher:     l,
-		kill:         killTmuxSession,
-		now:          time.Now,
-		summarizer:   newTranscriptSummarizer(cfg),
-		openSignaler: noopSignaler{},
-		statusSignal: func() {},
-		holder:       holder,
-		authority:    NewNameAuthority(),
-		restoreGate:  make(chan struct{}),
+		cfg:           cfg,
+		launcher:      l,
+		kill:          killTmuxSession,
+		now:           time.Now,
+		summarizer:    newTranscriptSummarizer(cfg),
+		openSignaler:  noopSignaler{},
+		statusSignal:  func() {},
+		holder:        holder,
+		authority:     NewNameAuthority(),
+		dispatchWatch: func(watch func()) { go watch() },
+		restoreGate:   make(chan struct{}),
 	}
 }
 
@@ -219,38 +241,82 @@ func (m *Manager) resolveCwd(requested string) string {
 
 // Start auto-assigns the lowest-free name, launches a fresh Claude in the resolved cwd (an empty
 // cwd defaults to the env's configured launch cwd, so the surface-③ / bot path is unchanged; a
-// non-empty cwd is the TUI's absolute pwd used verbatim), persists the entry (status running)
-// ONLY after the survival poll passes, then folds any waiting hook report from the holder before
-// building the result. A launch that does not survive returns an error (surface-③ maps it to 500)
-// with no transient entry persisted AND no open-session signal (the emit is strictly after launch
-// success).
+// non-empty cwd is the TUI's absolute pwd used verbatim), persists the entry (status running), emits
+// the open-session signal and RETURNS — all as soon as tmux has SPAWNED Claude. The create path is
+// OPTIMISTIC: it does not block on the ~3 s launch-settle survival poll (that was ~3 s of the ~4 s
+// create latency); survival is decided afterwards by a background watch (watchLaunch), which logs a
+// death and reaps the row it optimistically persisted. Clear and the boot restore keep the BLOCKING
+// poll — only create is optimistic.
+//
+// The one create failure that survives is a failing tmux SPAWN (or a failing registry write): it
+// returns an error (surface-③ maps it to 500) with no entry persisted AND no open-session signal
+// (WK-04). A Claude that spawns and then dies instantly now returns SUCCESS — the accepted
+// consequence — and the watch removes the row.
 //
 // On success it emits ONE open-session signal (WK-03) carrying the assigned name + the RECORDED
-// entry cwd (what launchAndRecord persisted, after any FoldReport overwrite — NOT a recomputed
+// entry cwd (what the persist step wrote, after any FoldReport overwrite — NOT a recomputed
 // resolveCwd(cwd), so the emitted cwd can never diverge from the registry cwd a later open-existing
 // carries, WK-02), and reports whether it was deliverable (a subscriber connected at emit time).
 // suppressEmit (the --attach path) skips the Forward and leaves deliverable=false. The emit runs
-// under the manager lock; Forward is non-blocking so it cannot stall the lock.
+// under the manager lock; Forward is non-blocking so it cannot stall the lock. The row is persisted
+// BEFORE the SessionStart hook has reported, so the result's sessionId is typically empty; it
+// converges when ReportStarted folds the real id into the existing row (PATH 1b).
 func (m *Manager) Start(cwd string, suppressEmit bool) (runtime.StartOutcome, error) {
+	out, name, err := m.startLocked(cwd, suppressEmit)
+	if err != nil {
+		return runtime.StartOutcome{}, err
+	}
+	// Dispatch the survival watch OUTSIDE the critical section startLocked just left: its death path
+	// goes through reapDead, which takes m.mu itself ("caller must NOT hold the lock"). Dispatching
+	// from inside would deadlock the synchronous form the tests inject.
+	m.dispatchWatch(func() { m.watchLaunch(name) })
+	return out, nil
+}
+
+// startLocked is Start's critical section: allocate the name, spawn, persist, emit. It returns the
+// allocated name alongside the outcome so Start can dispatch the survival watch for it once the lock
+// is released. Everything it does is unchanged from the blocking era EXCEPT that the persist no longer
+// waits for survival.
+func (m *Manager) startLocked(cwd string, suppressEmit bool) (runtime.StartOutcome, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	// Reserve the name over the cross-kind union (durable tmux rows ∪ live headless set) so it never
-	// collides with a live headless session. The reservation is released once launchAndRecord has
-	// persisted the row (the durable read then covers it) OR the launch failed (no row persisted, so
+	// collides with a live headless session. The reservation is released once spawnAndRecord has
+	// persisted the row (the durable read then covers it) OR the spawn failed (no row persisted, so
 	// the phantom reservation must be dropped) — either way the deferred Release is correct, and it
 	// runs before m.mu.Unlock (LIFO), inside the same critical section that persisted the row.
 	name := m.authority.Allocate(contracts.SessionModeInteractive)
 	defer m.authority.Release(name)
-	result, recordedCwd, err := m.launchAndRecord(name, "", m.resolveCwd(cwd))
+	result, recordedCwd, err := m.spawnAndRecord(name, m.resolveCwd(cwd))
 	if err != nil {
-		return runtime.StartOutcome{}, err // NO emit (WK-04)
+		return runtime.StartOutcome{}, "", err // NO emit, no row (WK-04)
 	}
 	deliverable := false
 	if !suppressEmit {
 		deliverable = m.emitOpenSignal(result.Name, recordedCwd)
 	}
-	return runtime.StartOutcome{Result: result, Deliverable: deliverable}, nil
+	return runtime.StartOutcome{Result: result, Deliverable: deliverable}, name, nil
+}
+
+// watchLaunch is the background half of the optimistic create path: it waits out the launch-settle
+// window on the launcher's survival poll and, when the freshly spawned Claude did NOT survive, logs
+// the death loudly and reaps the row Start optimistically persisted — so a session that collapsed on
+// launch disappears from the list immediately rather than up to a MonitorInterval later.
+//
+// It runs OFF the manager mutex (Start dispatches it after unlocking) and touches the registry only
+// through reapDead, which locks internally and whose in-lock re-checks are the safety guard: a
+// was-running row (the SIGTERM flip landed in the gap) is never reaped, nor is a name that went
+// re-alive (a Clear relaunch). The monitor stays the backstop, unchanged.
+func (m *Manager) watchLaunch(name string) {
+	if m.launcher.AwaitSurvival(name) {
+		return // survived — the optimistic row was right; nothing to do
+	}
+	slog.Error("session died right after launch; reaping the optimistically-recorded entry", "name", name)
+	// reapDead's only failure mode is a failed registry persist, which the sole writer (m.write) has
+	// already logged with the reap framing; logging it here would be the second line for one event.
+	// There is no caller to return it to, and the monitor retries the reap on its next tick.
+	_ = m.reapDead(name)
 }
 
 // OpenExisting requests the extension open an EXISTING session by name (signal-only — it creates no
@@ -275,10 +341,11 @@ func (m *Manager) OpenExisting(name string) (bool, error) {
 // translates the runtime-local report into the session-local Report and stores it in the holder
 // (so the resumedFrom read for /status sees it too); (b) if the named registry entry ALREADY
 // exists, folds the authoritative sessionId/cwd/lastActivityAt into it and persists. A report for a
-// name with no entry yet (no launch in flight) is left in the holder for the post-survival fold
-// (PATH 2c) of launchAndRecord/restoreOne. A report that arrives DURING a locked launch is blocked
-// here on m.mu until the launch releases it, so the launch's PATH-2c fold sees an empty holder and
-// convergence happens through this method once the entry exists.
+// name with no entry yet (no launch in flight) is left in the holder for the launch-time fold (PATH
+// 2c) of record/restoreOne. A report that arrives DURING a locked launch is blocked here on m.mu until
+// the launch releases it, so the launch's PATH-2c fold sees an empty holder and convergence happens
+// through this method once the entry exists. On the OPTIMISTIC create path this 1b fold is the normal
+// way a row gets its id: Start persists the row before the hook can report, so the id lands here.
 func (m *Manager) ReportStarted(report runtime.SessionReport) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -295,7 +362,7 @@ func (m *Manager) ReportStarted(report runtime.SessionReport) {
 	state := m.read()
 	idx := findIndex(state, report.Name)
 	if idx < 0 {
-		return // no entry yet; the launch/restore step folds it post-survival
+		return // no entry yet; the launch/restore step folds it when it records the row
 	}
 	FoldReport(&state.Sessions[idx], r)
 	entry := state.Sessions[idx]
@@ -342,7 +409,7 @@ func (m *Manager) Clear(name string) (contracts.SessionOpResult, error) {
 	}
 	// Clear is a relaunch-in-place, NOT a new session — it never emits an open-session signal
 	// (WK-04). It funnels through launchAndRecord (which never emits), not Start.
-	result, _, err := m.launchAndRecord(name, "", m.resolveCwd(recorded))
+	result, _, err := m.launchAndRecord(name, m.resolveCwd(recorded))
 	return result, err
 }
 
@@ -370,29 +437,43 @@ func (m *Manager) Stop(name string) error {
 	return nil
 }
 
-// launchAndRecord launches the named session fresh (empty id => fresh, otherwise resume) in the
-// resolved absolute cwd, persists a running entry ONLY after survival (seeded with that same cwd),
-// folds any waiting hook report from the holder, and returns the op result PLUS the RECORDED entry
-// cwd (the seeded cwd after any FoldReport overwrite) so Start can emit the open-session signal
-// carrying the exact cwd the registry holds. It NEVER emits a signal itself — the emit lives in
-// Start (so Clear/restore, which also call launchAndRecord, never emit, WK-04). Caller must hold the
-// mutex.
-func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.SessionOpResult, string, error) {
-	// A fresh launch (Start or Clear) reuses a name whose holder may still hold a PRIOR session's
-	// report. Clear it before relaunch so the post-survival fold reads either the NEW hook's report
-	// (new id) or nothing (defined empty id) — never the stale prior id. The lock is held
-	// continuously from here through the post-survival fold, so no ReportStarted for the prior
-	// session can interleave to re-seed the holder.
-	if sessionID == "" {
-		m.holder.Clear(name)
-	}
-	if err := m.launcher.LaunchSession(name, sessionID, cwd); err != nil {
+// spawnAndRecord is the create path's launch step: clear the holder, SPAWN the session fresh (no
+// survival wait — the background watch decides that), then persist + fold. A failing spawn persists
+// nothing. Caller must hold the mutex.
+func (m *Manager) spawnAndRecord(name, cwd string) (contracts.SessionOpResult, string, error) {
+	m.holder.Clear(name)
+	if err := m.launcher.SpawnSession(name, cwd); err != nil {
 		return contracts.SessionOpResult{}, "", err
 	}
+	return m.record(name, cwd)
+}
 
-	// Survival proven by LaunchSession; now persist the entry seeded with the launch cwd and fold
-	// any report the hook left in the holder (defined empty id when no report has landed yet; a
-	// present report also folds its real absolute cwd over the seed, PATH 2c).
+// launchAndRecord is Clear's launch step: relaunch the named session fresh through the BLOCKING
+// LaunchSession (which waits out the survival poll and errors when it does not survive), then persist
+// + fold. Clear stays blocking by design — only the create path is optimistic. Caller must hold the
+// mutex.
+func (m *Manager) launchAndRecord(name, cwd string) (contracts.SessionOpResult, string, error) {
+	m.holder.Clear(name)
+	if err := m.launcher.LaunchSession(name, "", cwd); err != nil {
+		return contracts.SessionOpResult{}, "", err
+	}
+	return m.record(name, cwd)
+}
+
+// record persists the running entry for a just-launched session (seeded with the launch cwd), folds
+// any waiting hook report from the holder, and returns the op result PLUS the RECORDED entry cwd (the
+// seeded cwd after any FoldReport overwrite) so Start can emit the open-session signal carrying the
+// exact cwd the registry holds. It NEVER emits a signal itself — the emit lives in Start (so Clear,
+// which also records, never emits, WK-04).
+//
+// The holder is cleared before every fresh launch (both callers above) because a reused name may still
+// carry a PRIOR session's report: the fold then reads either the NEW hook's report or nothing (a
+// defined empty id) — never the stale prior id. The lock is held continuously from the holder clear
+// through this fold, so no ReportStarted for the prior session can interleave to re-seed the holder.
+// On the create path the row is now persisted BEFORE the hook has had time to report, so the fold
+// usually finds an empty holder and the id arrives later via ReportStarted (PATH 1b) — the normal
+// case, not the rare one. Caller must hold the mutex.
+func (m *Manager) record(name, cwd string) (contracts.SessionOpResult, string, error) {
 	state := m.read()
 	idx := findIndex(state, name)
 	if idx < 0 {
