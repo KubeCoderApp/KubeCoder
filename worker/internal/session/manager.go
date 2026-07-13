@@ -300,23 +300,36 @@ func (m *Manager) startLocked(cwd string, suppressEmit bool) (runtime.StartOutco
 }
 
 // watchLaunch is the background half of the optimistic create path: it waits out the launch-settle
-// window on the launcher's survival poll and, when the freshly spawned Claude did NOT survive, logs
-// the death loudly and reaps the row Start optimistically persisted — so a session that collapsed on
+// window on the launcher's survival poll and, when the freshly spawned Claude did NOT survive, reaps
+// the row Start optimistically persisted and logs the death loudly — so a session that collapsed on
 // launch disappears from the list immediately rather than up to a MonitorInterval later.
 //
 // It runs OFF the manager mutex (Start dispatches it after unlocking) and touches the registry only
 // through reapDead, which locks internally and whose in-lock re-checks are the safety guard: a
 // was-running row (the SIGTERM flip landed in the gap) is never reaped, nor is a name that went
 // re-alive (a Clear relaunch). The monitor stays the backstop, unchanged.
+//
+// The poll bails the moment tmux reports the session gone, which is EXACTLY what a deliberate Stop or
+// Clear inside the settle window also looks like — the launcher cannot tell them apart. So the reap,
+// not the poll, decides whether this was a death: reapDead removes the row only if it is still the
+// running row we launched and it is still dead, and the ERROR line is keyed off that removal. A stop
+// (row already gone), a Clear relaunch (re-alive) and a SIGTERM flip (was-running) therefore reap
+// nothing and log nothing — the console must not carry a "died" ERROR for a deliberate teardown, on
+// the very surface this slice is hardening.
 func (m *Manager) watchLaunch(name string) {
 	if m.launcher.AwaitSurvival(name) {
 		return // survived — the optimistic row was right; nothing to do
 	}
-	slog.Error("session died right after launch; reaping the optimistically-recorded entry", "name", name)
-	// reapDead's only failure mode is a failed registry persist, which the sole writer (m.write) has
-	// already logged with the reap framing; logging it here would be the second line for one event.
-	// There is no caller to return it to, and the monitor retries the reap on its next tick.
-	_ = m.reapDead(name)
+	reaped, err := m.reapDead(name)
+	if err != nil {
+		// The only failure mode is a failed registry persist, which the sole writer (m.write) has
+		// already logged with the reap framing; logging it here would be a second line for one event.
+		// There is no caller to return it to, and the monitor retries the reap on its next tick.
+		return
+	}
+	if reaped {
+		slog.Error("session died right after launch; removed it from the registry", "name", name)
+	}
 }
 
 // OpenExisting requests the extension open an EXISTING session by name (signal-only — it creates no
@@ -746,28 +759,34 @@ func (m *Manager) FlipRunningToWasRunning() error {
 // re-read sees the SIGTERM flip; and a Clear/Start relaunch that went live between the lock-free
 // dead-sample and the reap survives, because the in-lock TmuxAlive re-check sees it alive (WK-06).
 // Caller must NOT hold the lock.
-func (m *Manager) reapDead(name string) error {
+//
+// It reports whether it actually REMOVED the row. That makes this one locked decision the arbiter of
+// "was this a genuine death?" for callers that sampled liveness outside the lock: a false means the
+// row was already gone (a Stop removed it), or the name went re-alive (a Clear relaunched it), or the
+// pod is shutting down (was-running) — none of which is a session dying on its own. watchLaunch keys
+// its death log off it; monitorTick ignores it (a reaper has nothing to say either way).
+func (m *Manager) reapDead(name string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state := m.read()
 	idx := findIndex(state, name)
 	if idx < 0 {
-		return nil // already gone
+		return false, nil // already gone
 	}
 	if state.Sessions[idx].Status != contracts.SessionRegistryStatusRunning {
-		return nil // was-running: pod shutdown — keep for next-boot restore
+		return false, nil // was-running: pod shutdown — keep for next-boot restore
 	}
 	if m.launcher.TmuxAlive(name) {
-		return nil // re-alive in the gap (a relaunch went live) — never reap a live session (WK-06)
+		return false, nil // re-alive in the gap (a relaunch went live) — never reap a live session (WK-06)
 	}
 	state.Sessions = append(state.Sessions[:idx], state.Sessions[idx+1:]...)
 	if err := m.write(state, "op", "reap", "name", name); err != nil {
-		return err
+		return false, err
 	}
 	m.holder.Clear(name)
 	slog.Info("session ended; removed from registry", "name", name)
-	return nil
+	return true, nil
 }
 
 // trackedNames returns the current registry names (a lock-free-safe snapshot under the lock).
@@ -786,13 +805,15 @@ func (m *Manager) trackedNames() []string {
 // sampled dead performs the status-re-check-and-delete as one atomic critical section (reapDead).
 // reapDead's only failure mode is a failed registry persist, which the sole writer has already logged
 // (registry path + error + the reap framing); the loop swallows it — never logging it a second time —
-// and moves on to the next tracked session, as a background loop must.
+// and moves on to the next tracked session, as a background loop must. It ignores the reaped flag too:
+// reapDead already logs the removal it made, and a reaper has nothing to add about the ones it
+// declined (that distinction only matters to watchLaunch, which reports a launch death).
 func (m *Manager) monitorTick() {
 	for _, name := range m.trackedNames() {
 		if m.launcher.TmuxAlive(name) { // lock-free liveness sample (advisory)
 			continue
 		}
-		_ = m.reapDead(name)
+		_, _ = m.reapDead(name)
 	}
 }
 

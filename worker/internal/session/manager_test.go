@@ -35,6 +35,11 @@ type fakeLauncher struct {
 	// WHILE the manager holds m.mu) at the START of a launch (either shape) — used by the
 	// during-launch ordering test to fire a concurrent ReportStarted and prove it blocks on m.mu.
 	beforeLaunch map[string]func()
+	// awaitEntered / awaitRelease, when set, make AwaitSurvival announce that it has entered the poll
+	// and then PARK until the test releases it — a settle window with a controllable duration and no
+	// wall clock (see AwaitSurvival).
+	awaitEntered chan string
+	awaitRelease chan struct{}
 }
 
 type launchCall struct {
@@ -90,7 +95,22 @@ func (f *fakeLauncher) SpawnSession(name, cwd string) error {
 // inside the window (so its tmux session drops out of the alive set, exactly as a dead session does,
 // and the manager's reap sees it dead on the in-lock re-check); any other name reports its current
 // liveness — true after a successful spawn.
+//
+// awaitEntered/awaitRelease model the DURATION of the real 3 s window without any wall clock: the poll
+// announces itself on awaitEntered and then parks until the test closes awaitRelease. That is what lets
+// the production-dispatch test prove Start returned WHILE the poll was still in flight. Both channels
+// are read under f.mu but waited on OFF it, so a parked poll never blocks the launcher's other seams.
 func (f *fakeLauncher) AwaitSurvival(name string) bool {
+	f.mu.Lock()
+	entered, release := f.awaitEntered, f.awaitRelease
+	f.mu.Unlock()
+	if entered != nil {
+		entered <- name
+	}
+	if release != nil {
+		<-release
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.dies[name] {
@@ -173,17 +193,16 @@ func (f *fakeLauncher) calls() []launchCall {
 	return out
 }
 
-// newManager wires a Manager over a t.TempDir() private state dir with a fake launcher, a shared
-// report holder, a fixed now, and a recording kill seam. cfg.WorkRoot is still a TempDir (used by
-// cwd resolution); the registry resolves under the state-dir seam, NOT under WorkRoot.
+// newManagerProdDispatch wires a Manager over a t.TempDir() private state dir with a fake launcher, a
+// shared report holder, a fixed now, and a recording kill seam, KEEPING NewManager's production
+// dispatchWatch (a goroutine). cfg.WorkRoot is still a TempDir (used by cwd resolution); the registry
+// resolves under the state-dir seam, NOT under WorkRoot.
 //
-// It also pins the create path's survival-watch dispatch: PRODUCTION runs the watch in a goroutine
-// (NewManager's default), but EVERY manager built here runs it SYNCHRONOUSLY, inline in Start's
-// caller, after Start released m.mu. That makes the whole package deterministic by construction — no
-// test sleeps on a watch, and no watch goroutine outlives its test to race the next test's state dir.
-// A test that needs to observe the pre-watch state (the optimistic row before survival is known)
-// overrides m.dispatchWatch itself to HOLD the closure and run it by hand.
-func newManager(t *testing.T, l *fakeLauncher) (*Manager, *config.Config, *[]string) {
+// Exactly ONE test uses it — TestStartProductionDispatchIsAsync, which exists to pin the production
+// default itself: the goroutine dispatch is the whole optimistic create path, so without a test that
+// runs it, reverting it to a blocking call would leave the suite green. Every other test takes
+// newManager below, whose synchronous dispatch is what makes the package deterministic.
+func newManagerProdDispatch(t *testing.T, l *fakeLauncher) (*Manager, *config.Config, *[]string) {
 	t.Helper()
 	useStateDir(t, t.TempDir())
 	cfg := &config.Config{WorkRoot: t.TempDir()}
@@ -195,8 +214,21 @@ func newManager(t *testing.T, l *fakeLauncher) (*Manager, *config.Config, *[]str
 	m := NewManager(cfg, l, holder)
 	m.now = func() time.Time { return fixedNow }
 	m.kill = func(name string) error { kills = append(kills, name); l.setAlive(name, false); return nil }
-	m.dispatchWatch = func(watch func()) { watch() }
 	return m, cfg, &kills
+}
+
+// newManager is newManagerProdDispatch with the create path's survival watch pinned to run
+// SYNCHRONOUSLY — inline in Start's caller, after Start released m.mu (dispatching under the lock
+// would deadlock: the watch reaps through reapDead, which takes m.mu). That makes the package
+// deterministic by construction: no test sleeps on a watch, and no watch goroutine outlives its test
+// to race the next test's state dir. A test that needs to observe the pre-watch state (the optimistic
+// row, before survival is known) overrides m.dispatchWatch itself to HOLD the closure and run it by
+// hand.
+func newManager(t *testing.T, l *fakeLauncher) (*Manager, *config.Config, *[]string) {
+	t.Helper()
+	m, cfg, kills := newManagerProdDispatch(t, l)
+	m.dispatchWatch = func(watch func()) { watch() }
+	return m, cfg, kills
 }
 
 // --- start primitive (TS-04-01, TS-06-04/05) ---
@@ -452,6 +484,7 @@ func TestStartSurvivingLaunchWatchIsNoOp(t *testing.T) {
 // watch's reap. The watch reaps only through reapDead, whose in-lock status re-read refuses a
 // was-running row — so the row survives for the next boot's restore instead of being deleted by a
 // background goroutine racing shutdown. (No new guard was added for this; the existing one covers it.)
+// Nothing was reaped, so nothing is logged as a death either: the pod is shutting down, not collapsing.
 func TestStartWatchNeverReapsWasRunningRow(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
@@ -466,11 +499,128 @@ func TestStartWatchNeverReapsWasRunningRow(t *testing.T) {
 	if err := m.FlipRunningToWasRunning(); err != nil {
 		t.Fatalf("FlipRunningToWasRunning: %v", err)
 	}
+	h := captureLogs(t)
 	watch()
 
 	state := ReadRegistry()
 	if len(state.Sessions) != 1 || state.Sessions[0].Status != contracts.SessionRegistryStatusWasRunning {
 		t.Errorf("registry = %+v, want the was-running row KEPT (the watch must never reap it)", state.Sessions)
+	}
+	if errs := h.errors(); len(errs) != 0 {
+		t.Errorf("error log lines = %v, want none (a pod shutdown is not a launch death)", messages(errs))
+	}
+}
+
+// A DELIBERATE teardown inside the settle window is not a death — and must not be logged as one. The
+// survival poll bails the moment tmux reports the session gone and cannot tell a kill from a collapse,
+// so the REAP is the arbiter: it removes the row only if that row is still the running row we launched
+// and it is still dead. A stop (row already gone) and a clear (the name is live again under a fresh
+// tmux session) therefore reap nothing and emit no ERROR — the worker console this slice is hardening
+// must not carry a false "session died right after launch" for a user-requested stop.
+func TestStartWatchNoDeathLogOnDeliberateTeardown(t *testing.T) {
+	t.Run("stop inside the settle window", func(t *testing.T) {
+		l := newFakeLauncher()
+		m, _, _ := newManager(t, l)
+		var watch func()
+		m.dispatchWatch = func(w func()) { watch = w } // hold the watch: the teardown lands first
+
+		if _, err := m.Start("", false); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if err := m.Stop("claude"); err != nil { // kills tmux and removes the row
+			t.Fatalf("Stop: %v", err)
+		}
+		h := captureLogs(t)
+		watch() // the poll sees the session gone — because the STOP killed it
+
+		if errs := h.errors(); len(errs) != 0 {
+			t.Errorf("error log lines = %v, want none (a deliberate stop is not a launch death)", messages(errs))
+		}
+		if got := ReadRegistry().Sessions; len(got) != 0 {
+			t.Errorf("registry = %+v, want empty (the stop already removed the row)", got)
+		}
+	})
+
+	t.Run("clear inside the settle window", func(t *testing.T) {
+		l := newFakeLauncher()
+		m, _, _ := newManager(t, l)
+		var watch func()
+		m.dispatchWatch = func(w func()) { watch = w }
+
+		if _, err := m.Start("", false); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		if _, err := m.Clear("claude"); err != nil { // kills and relaunches fresh in the same slot
+			t.Fatalf("Clear: %v", err)
+		}
+		h := captureLogs(t)
+		watch() // the name is live again (the relaunch) — no death, no reap
+
+		if errs := h.errors(); len(errs) != 0 {
+			t.Errorf("error log lines = %v, want none (a clear relaunch is not a launch death)", messages(errs))
+		}
+		if got := ReadRegistry().Sessions; len(got) != 1 {
+			t.Errorf("registry = %+v, want the relaunched row kept (the watch must not reap it)", got)
+		}
+	})
+}
+
+// CT-09/CT-14 — the PRODUCTION dispatch default, and the ONLY test in the package that runs it: every
+// other Manager here replaces dispatchWatch with the synchronous runner, so without this test the one
+// line that makes create optimistic (NewManager's `go watch()`) would be exercised by nothing, and
+// reverting it to a blocking call — restoring the ~3 s create this task exists to remove — would leave
+// the whole suite green.
+//
+// The fake's survival poll PARKS until released, standing in for the settle window with no wall clock:
+// Start must return with the poll still in flight (that IS the wait the create no longer pays).
+// Releasing the poll then lets the watch see the death and reap, which the test awaits through the
+// status-changed poke the sole registry writer fires on a successful persist — so nothing here sleeps.
+func TestStartProductionDispatchIsAsync(t *testing.T) {
+	l := newFakeLauncher()
+	m, _, _ := newManagerProdDispatch(t, l) // keeps NewManager's dispatchWatch: go watch()
+	l.dies["claude"] = true                 // the fresh Claude has collapsed — observable once the poll is released
+	l.awaitEntered = make(chan string, 1)
+	l.awaitRelease = make(chan struct{})
+	persists := make(chan struct{}, 4)
+	m.statusSignal = func() { persists <- struct{}{} } // write() fires this on every successful persist
+
+	started := make(chan error, 1)
+	go func() { _, err := m.Start("", false); started <- err }()
+
+	// THE assertion: Start returns while the survival poll is still parked — the watch is off the
+	// request path. A synchronous dispatch would park here until the timeout.
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Start did not return while the survival poll was still in flight — the create path is " +
+			"blocking on it; the production dispatch must run the watch in a goroutine (CT-09)")
+	}
+	// The watch really did run (it reached the poll), and the create really did persist its row.
+	select {
+	case name := <-l.awaitEntered:
+		if name != "claude" {
+			t.Fatalf("the watch polled %q, want claude", name)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the background watch never reached the survival poll")
+	}
+	<-persists // the optimistic create's own persist (it landed before Start returned)
+	if got := ReadRegistry().Sessions; len(got) != 1 {
+		t.Fatalf("registry = %+v, want the optimistically-persisted row while the poll is still running", got)
+	}
+
+	// Release the window: the watch observes the death and reaps the row on its own goroutine.
+	close(l.awaitRelease)
+	select {
+	case <-persists:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the background watch never reaped the dead row")
+	}
+	if got := ReadRegistry().Sessions; len(got) != 0 {
+		t.Errorf("registry = %+v, want empty (the async watch reaped the dead row)", got)
 	}
 }
 
@@ -1013,8 +1163,12 @@ func TestMonitorInLockReCheckGuardsWasRunning(t *testing.T) { // TS-04-05
 	if err := m.FlipRunningToWasRunning(); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.reapDead("claude"); err != nil {
+	reaped, err := m.reapDead("claude")
+	if err != nil {
 		t.Fatalf("reapDead: %v", err)
+	}
+	if reaped {
+		t.Errorf("reapDead reported a reap of a was-running entry; it must decline (and so report false)")
 	}
 	if len(ReadRegistry().Sessions) != 1 {
 		t.Errorf("a was-running entry must NEVER be reaped (in-lock re-check is the guard)")
@@ -1089,8 +1243,14 @@ func TestReapDeadSkipsAliveSession(t *testing.T) {
 	// alive so the IN-LOCK TmuxAlive re-check inside reapDead sees it alive and skips deletion.
 	l.setAlive("claude", true)
 
-	if err := m.reapDead("claude"); err != nil {
+	reaped, err := m.reapDead("claude")
+	if err != nil {
 		t.Fatalf("reapDead: %v", err)
+	}
+	// The declined reap is reported as such — that false is what tells watchLaunch a relaunch went live
+	// under this name rather than the session dying (so it logs no death).
+	if reaped {
+		t.Errorf("reapDead reported a reap of a re-alive session; it must decline (and so report false)")
 	}
 	if len(ReadRegistry().Sessions) != 1 {
 		t.Errorf("an alive session must survive reap (in-lock TmuxAlive re-check, WK-06)")
