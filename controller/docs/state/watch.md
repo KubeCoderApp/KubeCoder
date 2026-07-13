@@ -9,9 +9,12 @@ feeds.
 `WatchLoop` (`watch.py`) runs one daemon thread per watched resource (pods, services), each doing
 `list → watch → relist`, normalising objects into the `LiveCache` (`live.py`). An **initial
 synchronous resync** warms the cache before `/readyz` flips ready (`start`); after that the streams
-keep it current. After each cache change the loop calls back into `on_change` so the event reconciler
-can emit on a status transition and the notification manager can start/stop a subscriber (the two are
-composed in `build_context`); a one-time `on_synced` baselines statuses without emitting.
+keep it current. After each cache change the loop calls back into `on_change` so the pod-alive
+observation can stamp the durable marker (`pod_alive.py`, see
+[storage-and-metadata.md](storage-and-metadata.md)), the event reconciler can emit on a status
+transition, and the notification manager can start/stop a subscriber — composed in that order in
+`build_context` (the observation runs **ahead of** the reconciler, so a decision taken off the marker
+sees the state this event carries); a one-time `on_synced` baselines statuses without emitting.
 
 ## Self-healing and the crash-only watchdog
 

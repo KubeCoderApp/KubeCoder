@@ -21,6 +21,7 @@ from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
+from .pod_alive import PodAliveObserver
 from .podcomposer import PodComposer
 from .projects import ProjectService
 from .recovery import RecoveryLoop, RecoveryService
@@ -62,6 +63,7 @@ class ControllerContext:
     repo_service: RepoService
     capacity: CapacityService
     watch: WatchLoop
+    pod_alive: PodAliveObserver
     recovery: RecoveryService
     recovery_loop: RecoveryLoop
     repo_cleanup_service: RepoCleanupService
@@ -198,18 +200,32 @@ def build_context(
         reconcile=reconciler.reconcile,
     )
 
-    # The watch exposes a single on_change hook; compose it so BOTH the reconciler (emits on a
-    # status transition) and the subscription manager (start/stop the per-env SSE task) are poked.
+    # 082 — the pod-alive marker: durably records "under the current op, this env's pod was
+    # observed alive". Observed from the watch's change hook (below) and from the recovery pass
+    # (the backfill).
+    pod_alive = PodAliveObserver(metadata_store, cache)
+
+    # The watch exposes a single on_change hook; compose it so the pod-alive observation, the
+    # reconciler (emits on a status transition) and the subscription manager (start/stop the per-env
+    # SSE task) are all poked. The observation runs FIRST — ahead of ``reconciler.reconcile`` — so a
+    # decision taken off the marker is taken against the state this event carries, not the previous
+    # one (slice 082; the testing.py composition root must stay identical).
     def on_change(env_id: str) -> None:
+        pod_alive.observe(env_id)
         reconciler.reconcile(env_id)
         notifications.on_env_changed(env_id)
 
     watch = WatchLoop(k8s, cache, on_change=on_change, on_synced=reconciler.baseline)
 
     # 023 — the stuck-env recovery backstop: a startup kick (after the watch warms the cache)
-    # plus a periodic daemon, both wired into the app lifespan.
+    # plus a periodic daemon, both wired into the app lifespan. It is also 082's marker backfill.
     recovery = RecoveryService(
-        metadata_store, cache, reconciler, storage=storage, env_service=env_service
+        metadata_store,
+        cache,
+        reconciler,
+        storage=storage,
+        env_service=env_service,
+        pod_alive=pod_alive,
     )
     recovery_loop = RecoveryLoop(recovery)
 
@@ -235,6 +251,7 @@ def build_context(
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,
+        pod_alive=pod_alive,
         recovery=recovery,
         recovery_loop=recovery_loop,
         repo_cleanup_service=repo_cleanup_service,

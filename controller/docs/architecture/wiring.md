@@ -14,7 +14,8 @@ it across every request. Tests build the same shape from fakes. The layers it wi
   `errors.py` (the problem+json handler). Routes do no k8s/disk work directly.
 - **Service layer** — `environment_service.py`, `sync_service.py`, `tunnel.py`, `sessions.py`,
   `repos.py`, `capacity.py`, `store.py` (the `Environment` projection), `podcomposer.py`,
-  `storage.py`, the event `EventReconciler`, `recovery.py`, the `NotificationSubscriptionManager`.
+  `storage.py`, the event `EventReconciler`, `recovery.py`, `pod_alive.py` (the pod-alive marker),
+  the `NotificationSubscriptionManager`.
 - **Infrastructure layer** — `k8s.py` (the only place that touches the `kubernetes` client),
   `gitclient.py`, `worker_client.py`, `metadata.py`, `live.py` (the watch's cache), `watch.py`,
   the `EventEmitter`.

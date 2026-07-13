@@ -13,6 +13,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from kubecoder_contracts import WorkerStatus
@@ -44,6 +45,46 @@ class LivePod:
 class LiveService:
     load_balancer_ip: str | None = None  # metallb-assigned, held for the env's lifetime
     dns_name: str | None = None  # dns.webathome.org/hostname annotation, if present
+
+
+# The k8s pod phases that mean the pod is dead for good. THE definition in the tree: status.py
+# derives ``error`` from it and :func:`pod_liveness` classifies a corpse with it — a second copy
+# anywhere would let the two drift apart. ``Succeeded`` is unreachable (env pods are
+# ``restartPolicy: Always``), so ``Failed`` is the whole set.
+FAILED_PHASES = {"Failed"}
+
+
+class PodLiveness(StrEnum):
+    """How an env's pod reads to the controller — the ONE alive/terminating/failed decision, taken
+    over a :class:`LivePod` (or its absence) and nowhere else (slice 082).
+
+    It lives here, next to the raw-k8s-object extraction it is derived from, so every consumer —
+    the pod-alive marker (``pod_alive.py``), the departure detector, the imperative ``create_pod``
+    seam — asks the same question and gets the same answer. Nobody re-derives "is this pod dead"
+    from a raw object of their own.
+
+    ``alive`` = present, **not terminating**, **not failed**. ``Pending`` and ``Running`` both
+    count, ready or not: a pod evicted before it ever went Ready still existed. The two exclusions
+    are load-bearing — a dying pod (a ``/stop`` → ``/start`` restart still tearing the old pod
+    down) and a corpse (an evicted pod the operator is retrying against) are **not** evidence that
+    the env's pod is up.
+    """
+
+    absent = "absent"
+    alive = "alive"
+    terminating = "terminating"  # a deletion timestamp is set — the pod is on its way out
+    failed = "failed"  # a corpse (Failed phase, e.g. an eviction) — present, but dead
+
+
+def pod_liveness(pod: LivePod | None) -> PodLiveness:
+    """Classify an env's pod (from the cache, or from a fresh :func:`live_pod_from_obj`)."""
+    if pod is None:
+        return PodLiveness.absent
+    if pod.deleting:
+        return PodLiveness.terminating
+    if pod.phase in FAILED_PHASES:
+        return PodLiveness.failed
+    return PodLiveness.alive
 
 
 def _get(obj: Any, *path: str) -> Any:

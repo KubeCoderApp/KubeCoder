@@ -30,7 +30,8 @@ from . import layout
 from .env_gate import JobKind
 from .events import EventReconciler
 from .live import LiveCache
-from .metadata import EnvMetadata, EnvOp, MetadataStore
+from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
+from .pod_alive import PodAliveObserver
 from .storage import StorageManager
 
 if TYPE_CHECKING:
@@ -46,15 +47,20 @@ GRACE = 300.0
 # ``POD_DELETE_WAIT_SECONDS`` — deliberately not controller-config fields.
 TICK = 60.0
 
-# The recovered-env operations the pass acts on (a pending bring-up). A stop CAN stick (a pod
-# wedged Terminating leaves the env in stopping); that is cleared by the operator-triggered Kill
-# escape hatch (slice 051), not by this automatic pass — auto-recovery of a stuck stop is out of
-# scope, so the pass deliberately acts only on bring-up ops.
-_BRINGUP_OPS = {EnvOp.create, EnvOp.start}
+# The recovered-env operations the pass acts on (a pending bring-up — ``metadata.BRINGUP_OPS``, the
+# same set the pod-alive marker is stamped under). A stop CAN stick (a pod wedged Terminating leaves
+# the env in stopping); that is cleared by the operator-triggered Kill escape hatch (slice 051), not
+# by this automatic pass — auto-recovery of a stuck stop is out of scope, so the pass deliberately
+# acts only on bring-up ops.
 
 
 class RecoveryService:
-    """The pure recovery pass: detect stuck-in-bring-up envs + record an error (D2/D3)."""
+    """The pure recovery pass: detect stuck-in-bring-up envs + record an error (D2/D3).
+
+    It is also the **pod-alive backfill** (slice 082): it already walks every env folder and reads
+    the live cache, and its startup kick runs *after* the watch has warmed that cache — so every
+    env whose pod is running right now (including one that has been running since long before the
+    marker existed) gets observed and stamped here, on the way past."""
 
     def __init__(
         self,
@@ -63,12 +69,15 @@ class RecoveryService:
         events: EventReconciler,
         storage: StorageManager,
         env_service: EnvironmentService,
+        pod_alive: PodAliveObserver,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._meta = metadata_store
         self._cache = cache
         self._events = events
+        # The pod-alive marker's second observation point (the watch's change hook is the first).
+        self._pod_alive = pod_alive
         # The storage manager drives the orphan-folder sweep's removal (slice 062, D131).
         self._storage = storage
         # The environment service exposes the gate's read-only in-flight query (skip a live
@@ -80,7 +89,8 @@ class RecoveryService:
         self._clock = clock
 
     def recover_stuck(self) -> None:
-        """Scan every env folder; record an error on each genuinely stuck bring-up.
+        """Scan every env folder; stamp the pod-alive marker on each env whose pod the cache shows
+        alive, and record an error on each genuinely stuck bring-up.
 
         Iterates ``list_env_ids()`` (every folder on the share, not only cached envs) because a
         create interrupted before the Service existed is on disk but never seen by the watch
@@ -88,6 +98,10 @@ class RecoveryService:
         now = self._clock()
         for env_id in self._meta.list_env_ids():
             try:
+                # The backfill, before the judgement: an env with a live pod is stamped here (the
+                # only observation point a never-changing, already-running pod ever reaches — it
+                # fires no watch events), and is by definition not stuck.
+                self._pod_alive.observe(env_id)
                 self._recover_one(env_id, now)
             except Exception:  # noqa: BLE001 — one env's failure must not abort the pass
                 logger.exception("recovery pass failed for env %s", env_id)
@@ -138,7 +152,7 @@ class RecoveryService:
         (>300s pre-pod) bring-up still holds the job slot, so the gate reports it in-flight and it
         is never flagged ``error`` at the source (R-005)."""
         return (
-            meta.op in _BRINGUP_OPS
+            meta.op in BRINGUP_OPS
             and meta.last_error is None
             and self._cache.get_pod(meta.env_id) is None
             and (now - meta.op_set_at).total_seconds() >= GRACE

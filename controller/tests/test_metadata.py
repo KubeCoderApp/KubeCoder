@@ -347,7 +347,8 @@ def test_every_mutator_serialises_its_read_modify_write(tmp_path: Path, mutator:
 def test_locked_seam_makes_an_external_read_check_write_atomic(tmp_path: Path) -> None:
     # CT-03: the `locked` seam — a mutation written outside the store's own mutators (read the op,
     # check it is still the expected one, write) is atomic against a concurrent set_op when it runs
-    # under store.locked(). This is the shape the pod-alive marker stamp needs.
+    # under store.locked(). This is the shape the pod-alive marker stamp uses (pod_alive.py; the
+    # real field is raced in test_pod_alive.py, CT-07).
     store = SlowReadStore(tmp_path)
     store.write(new_metadata("e-1", "ns/Repo"))
     store.read_delay["slow-mutator"] = SLOW
@@ -365,6 +366,61 @@ def test_locked_seam_makes_an_external_read_check_write_atomic(tmp_path: Path) -
     assert final is not None
     assert final.op is EnvOp.stop  # the stamp never rolls the op back
     assert final.name == "stamped"  # and the stamp itself landed (it held the lock first)
+
+
+# --- slice 082: the pod-alive marker on the record (CT-07/CT-09) ------------------------
+
+
+def test_new_metadata_is_unstamped_by_construction(tmp_path: Path) -> None:
+    # CT-07: a create writes a brand-new record — no marker, so a fresh bring-up has no evidence.
+    assert new_metadata("e-1", "ns/Repo").pod_alive_at is None
+
+
+def test_old_metadata_without_the_marker_reads_as_marker_absent(tmp_path: Path) -> None:
+    # CT-09: a pre-slice-082 metadata.json (no podAliveAt) validates (extra="ignore") and reads as
+    # marker-absent — the pre-existing envs the backfill then stamps from a live observation.
+    store = MetadataStore(tmp_path)
+    created = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    raw = json.dumps(
+        {
+            "envId": "e-old",
+            "repo": "ns/Repo",
+            "op": "start",
+            "createdAt": created.isoformat(),
+            "opSetAt": created.isoformat(),
+        }
+    )
+    path = store.metadata_path("e-old")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw, encoding="utf-8")
+
+    loaded = store.read("e-old")
+    assert loaded is not None
+    assert loaded.pod_alive_at is None
+
+
+@pytest.mark.parametrize("op", [EnvOp.start, EnvOp.stop, EnvOp.delete, EnvOp.create])
+def test_set_op_clears_the_marker_for_every_op(tmp_path: Path, op: EnvOp) -> None:
+    # CT-07: set_op is the ONE clearer — the marker means "under the CURRENT op", so any new op
+    # invalidates it (this is what makes every commanded pod removal structurally quiet).
+    store = MetadataStore(tmp_path)
+    stamped = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
+    store.write(new_metadata("e-1", "ns/Repo").model_copy(update={"pod_alive_at": stamped}))
+
+    updated = store.set_op("e-1", op)
+
+    assert updated.pod_alive_at is None
+    assert store.read("e-1").pod_alive_at is None
+
+
+def test_the_marker_round_trips_camelcase_on_disk(tmp_path: Path) -> None:
+    # It is a durable field like its siblings: camelCase on disk, read back as a datetime.
+    store = MetadataStore(tmp_path)
+    stamped = datetime(2026, 7, 1, 12, 0, tzinfo=UTC)
+    store.write(new_metadata("e-1", "ns/Repo").model_copy(update={"pod_alive_at": stamped}))
+
+    assert '"podAliveAt"' in store.metadata_path("e-1").read_text(encoding="utf-8")
+    assert store.read("e-1").pod_alive_at == stamped
 
 
 def test_concurrent_record_recent_does_not_lose_an_mru_entry(tmp_path: Path) -> None:

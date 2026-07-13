@@ -1,9 +1,11 @@
 """Per-env ``metadata.json`` on the ZFS share + the recents MRU file (D046).
 
 The env's ZFS folder is the durable home for the small amount of state that can't be
-derived from live k8s objects: identity (``envId``/``repo``), ``createdAt``, and the
+derived from live k8s objects: identity (``envId``/``repo``), ``createdAt``, the
 controller-managed desired-op marker (``create|start|stop|delete``) that — together with
-live pod/service state — derives ``status`` (status.py). The env's *shape* is NOT stored
+live pod/service state — derives ``status`` (status.py), and the **pod-alive marker**
+(``podAliveAt``, slice 082): the one fact the in-memory ``LiveCache`` cannot survive a restart
+with — *under the current op, this env's pod was observed alive*. The env's *shape* is NOT stored
 here; it is read from the on-disk ``.kubecoder/config.yaml`` on every reconstitution
 (D045, manifest_reader.py).
 
@@ -61,6 +63,11 @@ class EnvOp(StrEnum):
     delete = "delete"
 
 
+# The ops that bring an env *up* — the only ops under which a pod-alive observation is recorded
+# (pod_alive.py) and the only ops a bring-up can be stuck in (recovery.py). One definition, shared.
+BRINGUP_OPS = {EnvOp.create, EnvOp.start}
+
+
 class EnvMetadata(BaseModel):
     """The durable per-env record (identity + lifecycle), persisted as ``metadata.json``."""
 
@@ -84,6 +91,21 @@ class EnvMetadata(BaseModel):
     # cleared via ``set_name``. An old ``metadata.json`` without the field loads cleanly
     # (``extra="ignore"``).
     name: str | None = None
+    # THE POD-ALIVE MARKER (slice 082): *under the current ``op``, the controller has observed this
+    # env's pod ALIVE* — present, not terminating, not failed (``live.pod_liveness``). It is
+    # evidence of OBSERVATION, not of creation: it is stamped from a live-cache observation on the
+    # watch's change hook and on the recovery pass (pod_alive.py), so it reaches envs that were
+    # already running before this field existed (a controller deploy does not restart env pods).
+    # A **timestamp**, not a bool: same field, same write cost, and it records *when* the evidence
+    # was taken — which is what makes a later "the pod went away" decision legible in the log.
+    # Absent (None) ⇒ no pod has been observed alive under the current op, so a pod-less env is not
+    # (yet) evidence of anything having departed.
+    #
+    # Cleared by ``set_op`` and NOTHING else. Every commanded pod removal (stop/kill/delete, the
+    # compensating delete) records its op *first*, so the marker is already gone by the time the pod
+    # is; and a create writes a brand-new record (``new_metadata``), unstamped by construction.
+    # An old ``metadata.json`` without the field loads as marker-absent (``extra="ignore"``).
+    pod_alive_at: datetime | None = None
 
     @model_validator(mode="after")
     def _default_op_set_at(self) -> EnvMetadata:
@@ -231,13 +253,21 @@ class MetadataStore:
             _atomic_write(path, meta.model_dump_json(by_alias=True, indent=2) + "\n")
 
     def set_op(self, env_id: str, op: EnvOp) -> EnvMetadata:
+        """Record a new desired op — and, with it, **clear the pod-alive marker**.
+
+        The marker means "under the *current* op, the pod was observed alive", so a new op
+        invalidates it by definition: this is the marker's ONE clearer (slice 082). It is what makes
+        every commanded pod removal structurally quiet — stop/kill/delete all record their op before
+        touching the pod, so the env carries no evidence by the time the pod goes away."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:
                 raise KeyError(env_id)
             # Refresh ``op_set_at`` alongside the op so a legitimate ``/start`` (or any op change)
             # resets the recovery grace window (D1).
-            updated = meta.model_copy(update={"op": op, "op_set_at": datetime.now(UTC)})
+            updated = meta.model_copy(
+                update={"op": op, "op_set_at": datetime.now(UTC), "pod_alive_at": None}
+            )
             self.write(updated)
             return updated
 

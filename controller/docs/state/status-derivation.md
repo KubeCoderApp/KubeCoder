@@ -19,6 +19,11 @@ re-derives the same value — there is no stored status to drift.
 | create/start | present, Ready | running |
 | create/start | present, not-ready | provisioning / starting |
 
+The failed-phase set the table reads (`FAILED_PHASES`) lives in `live.py`, next to the pod extraction
+and the one `pod_liveness` alive/terminating/failed predicate every other consumer resolves through
+(the pod-alive marker, see [storage-and-metadata.md](storage-and-metadata.md)) — one source of truth,
+so the table and that predicate cannot drift.
+
 The **provisioning vs starting** split mirrors the two creation paths in the lifecycle state machine —
 a first build (`op=create`) reads `provisioning`, a resume (`op=start`) reads `starting`. A recorded
 bring-up failure wins over the absent pod, because such a failure never created a pod to read a phase

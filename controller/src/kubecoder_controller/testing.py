@@ -598,6 +598,7 @@ def make_context(
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.events import EventEmitter, EventReconciler
     from kubecoder_controller.notifications import NotificationSubscriptionManager
+    from kubecoder_controller.pod_alive import PodAliveObserver
     from kubecoder_controller.podcomposer import PodComposer
     from kubecoder_controller.projects import ProjectService
     from kubecoder_controller.recovery import RecoveryLoop, RecoveryService
@@ -690,7 +691,12 @@ def make_context(
         open_stream=notifications_stream,
     )
 
+    # 082 — the pod-alive marker + the composed hook, IDENTICAL to the production root (context.py):
+    # the observation runs ahead of the reconciler.
+    pod_alive = PodAliveObserver(metadata_store, cache)
+
     def on_change(env_id: str) -> None:
+        pod_alive.observe(env_id)
         reconciler.reconcile(env_id)
         notifications.on_env_changed(env_id)
 
@@ -715,6 +721,7 @@ def make_context(
         reconciler,
         storage=storage,
         env_service=env_service,
+        pod_alive=pod_alive,
         **recovery_kwargs,
     )
     recovery_loop = RecoveryLoop(recovery)
@@ -740,6 +747,7 @@ def make_context(
         repo_service=repo_service,
         capacity=capacity,
         watch=watch,
+        pod_alive=pod_alive,
         recovery=recovery,
         recovery_loop=recovery_loop,
         repo_cleanup_service=repo_cleanup_service,

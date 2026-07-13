@@ -117,8 +117,9 @@ a `<slug>/` parent or a `repos/` sibling.
 ## metadata.json
 
 `EnvMetadata` (`metadata.py`) is the durable per-env record: `envId`, `repo`, `createdAt`, the desired
-`op`, `opSetAt`, and a recorded `lastError`. The env's *shape* is **not** stored here — it is read from
-the on-disk manifest every reconstitution (D045). Two fields are load-bearing beyond identity:
+`op`, `opSetAt`, a recorded `lastError`, and the pod-alive marker `podAliveAt`. The env's *shape* is
+**not** stored here — it is read from the on-disk manifest every reconstitution (D045). Three fields
+are load-bearing beyond identity:
 
 - **`opSetAt`** — when the current `op` was last recorded. Stamped on create and refreshed on every
   `set_op`, so a legitimate `/start` resets the grace window the recovery pass measures against (see
@@ -126,6 +127,53 @@ the on-disk manifest every reconstitution (D045). Two fields are load-bearing be
   long-lived env that is later started.
 - **`lastError`** — set when an async bring-up/teardown fails (there is no pod to read a Failed phase
   from), so status derives `error` and the env is retained; cleared on a retry.
+- **`podAliveAt`** — the **pod-alive marker** (below).
+
+### The pod-alive marker (`podAliveAt`, slice 082)
+
+> **Under the current `op`, the controller has observed this env's pod *alive*.**
+
+Live pod state exists only in the in-memory `LiveCache`, so a controller restart erases it — and an
+env whose pod was evicted then looks exactly like a bring-up that never had a pod. `podAliveAt` is
+that one fact, made **durable**. Absent (`null` / the field missing, as on every pre-082
+`metadata.json`) means *no pod has been observed alive under the current op* — so a pod-less env is
+not, by itself, evidence that anything departed.
+
+**Alive** is decided by the single predicate `live.pod_liveness` (`live.py`, alongside the pod
+extraction and the `FAILED_PHASES` set `status.py` derives `error` from — one home, no second copy):
+the pod object is **present**, carries **no deletion timestamp**, and is **not in a failed phase**.
+`Pending` and `Running` both count, ready or not — a pod evicted before it ever went Ready still
+existed.
+
+It is stamped by `PodAliveObserver` (`pod_alive.py`) from **two observation points**: the watch's
+composed change hook (ahead of the event reconciler, in both composition roots) and the recovery
+pass, whose startup kick runs *after* the watch has warmed the cache and so **backfills** every
+already-running env — including envs that were running long before this field existed (a controller
+deploy does not restart env pods). It is evidence of *observation*, not of creation: no bring-up need
+have run in this process.
+
+The **two exclusions are load-bearing** — they are what make the marker's suppression structural:
+
+- a **terminating** pod never stamps. After `/stop` → `/start` (the routine restart — `start()`
+  proceeds on a `stopping` env), `set_op(start)` has cleared the marker while the *old* pod is still
+  Terminating. If the dying pod could re-stamp it, a departure detector would latch a false error on
+  every restart.
+- a **failed** pod never stamps. On a Retry against an evicted corpse, `set_op(start)` clears the
+  marker while the corpse is still present. If the corpse could stamp it, a failed-pod recorder would
+  re-fire during the operator's own Retry.
+
+**`set_op` clears it, and nothing else does** (`set_error`/`clear_error`/`set_name` all preserve it).
+That is what makes every commanded pod removal quiet: stop, kill, delete and the compensating delete
+all record their op **before** touching the pod, so the marker is already gone when the pod goes. A
+create writes a brand-new record (`new_metadata`), unstamped by construction.
+
+The stamp is a read-check-write **inside** the store's per-env lock (the `locked(env_id)` seam
+below): re-read the record, check the op is still a bring-up op (`create`/`start`) and the marker is
+still absent, write. So a `set_op` racing the stamp can neither be rolled back by it nor slip between
+its check and its write — the op and the marker are always written as one consistent pair. Writes are
+**transitions, not events**: an already-stamped env is never re-written, so a steady-state running
+env costs zero metadata writes per watch event (it does cost one record *read* per hook entry — the
+same order as the reconcile the hook already runs).
 
 Writes are **atomic** (tmp file + rename) so a concurrent read never sees a partial file. The repo
 **recents MRU** (`<zfs>/system/recents.json`) is maintained here too — deduped, capped at 10, pushed

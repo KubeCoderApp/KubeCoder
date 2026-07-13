@@ -23,6 +23,7 @@ from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.pod_alive import PodAliveObserver
 from kubecoder_controller.recovery import GRACE, RecoveryLoop, RecoveryService
 from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
@@ -91,7 +92,13 @@ def _build(
     storage = StorageManager(storage_aligned_config(config, metadata_store.root))
     env_service = _StubEnvService()
     recovery = RecoveryService(
-        metadata_store, cache, reconciler, storage=storage, env_service=env_service, clock=clock
+        metadata_store,
+        cache,
+        reconciler,
+        storage=storage,
+        env_service=env_service,
+        pod_alive=PodAliveObserver(metadata_store, cache),
+        clock=clock,
     )
     return recovery, cache, store, emitter, clock, env_service
 
@@ -335,6 +342,50 @@ def test_lifespan_startup_kick_recovers_stuck_env(
         assert context.store.get("env-healthy").status != EnvStatus.error
     # the loop was stopped cleanly on lifespan exit
     assert context.recovery_loop._stop.is_set()
+
+
+def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-08 (slice 082): the backfill, through the WIRED lifespan. An env that has been running
+    # since long before the marker existed (op=start, healthy pod in the cluster, no pod event will
+    # ever fire for it) is stamped by the startup recovery kick — which runs after watch.start()
+    # warmed the cache. And the pass touches nothing else: no op change (op_set_at unchanged) and
+    # no pod created.
+    from fastapi.testclient import TestClient
+
+    from kubecoder_controller.app import create_app
+
+    write_env(metadata_store, "env-running", REPO, op=EnvOp.start, op_set_at=BASE)
+    before = metadata_store.read("env-running")
+    assert before.pod_alive_at is None
+    core = FakeCoreV1(pods=[_cluster_pod("env-running")])
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
+    )
+
+    with TestClient(create_app(context)):  # watch.start() warms the cache → the recovery kick
+        after = metadata_store.read("env-running")
+        assert after.pod_alive_at is not None  # backfilled from the observation
+        assert after.op is EnvOp.start and after.op_set_at == before.op_set_at  # no op change
+        assert after.last_error is None
+        assert core.pods_named == {}  # the pass creates no pod
+
+
+def test_the_recovery_pass_does_not_stamp_a_pod_less_or_dead_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The backfill observes; it does not invent. A pod-less env (the stuck bring-up the pass errors)
+    # and an env whose pod is a corpse both stay marker-absent — the one thing the invariant costs.
+    recovery, cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store)
+    write_env(metadata_store, "env-podless", REPO, op=EnvOp.start, op_set_at=BASE)
+    write_env(metadata_store, "env-corpse", REPO, op=EnvOp.start, op_set_at=BASE)
+    cache.set_pod("env-corpse", LivePod(phase="Failed", ready=False))
+
+    recovery.recover_stuck()
+
+    assert metadata_store.read("env-podless").pod_alive_at is None
+    assert metadata_store.read("env-corpse").pod_alive_at is None
 
 
 def test_loop_stop_exits_thread_cleanly(

@@ -24,10 +24,8 @@ from __future__ import annotations
 
 from kubecoder_contracts import EnvStatus
 
-from .live import LivePod
+from .live import FAILED_PHASES, LivePod
 from .metadata import EnvOp
-
-_FAILED_PHASES = {"Failed"}
 
 
 def derive_status(op: EnvOp, pod: LivePod | None, errored: bool = False) -> EnvStatus:
@@ -43,7 +41,10 @@ def derive_status(op: EnvOp, pod: LivePod | None, errored: bool = False) -> EnvS
     pending = EnvStatus.provisioning if op == EnvOp.create else EnvStatus.starting
     if pod is None:
         return pending
-    if pod.phase in _FAILED_PHASES:
+    # The failed-phase set lives in live.py (``FAILED_PHASES``), next to the pod extraction and the
+    # one alive/terminating/failed predicate every other consumer resolves through — one source of
+    # truth, so this table and that predicate cannot drift (slice 082).
+    if pod.phase in FAILED_PHASES:
         return EnvStatus.error
     if pod.ready:
         return EnvStatus.running

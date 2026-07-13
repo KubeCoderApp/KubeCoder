@@ -8,9 +8,19 @@ or no termination) carries no reason.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
 
 from kubecoder_contracts import ClaudeCodeStatus, TunnelState, TunnelStatus, WorkerStatus
-from kubecoder_controller.live import WorkerStatusCache, live_pod_from_obj
+from kubecoder_controller.live import (
+    FAILED_PHASES,
+    LivePod,
+    PodLiveness,
+    WorkerStatusCache,
+    live_pod_from_obj,
+    pod_liveness,
+)
 
 
 def _status(env_id: str, *, session_state: str = "running") -> WorkerStatus:
@@ -380,3 +390,64 @@ def test_worker_status_cache_pop_missing_is_noop_and_isolated() -> None:
     assert cache.get("env-a") is None
     assert cache.get("env-b") is b  # untouched
     assert cache.get("env-missing") is None
+
+
+# --- slice 082: the ONE alive/terminating/failed predicate (CT-04/CT-05/CT-06/CT-10) ----
+
+
+@pytest.mark.parametrize("phase", ["Pending", "Running"])
+@pytest.mark.parametrize("ready", [True, False])
+def test_pending_and_running_pods_are_alive_ready_or_not(phase: str, ready: bool) -> None:
+    # CT-04: alive = present, not terminating, not failed — Pending and Running both count, ready
+    # or not (a pod evicted before it ever went Ready still existed).
+    assert pod_liveness(LivePod(phase=phase, ready=ready)) is PodLiveness.alive
+
+
+def test_absent_pod_is_absent() -> None:
+    assert pod_liveness(None) is PodLiveness.absent
+
+
+def test_a_pod_with_a_deletion_timestamp_is_terminating_not_alive() -> None:
+    # CT-05: the terminating exclusion — a dying pod (the old pod of a /stop → /start restart) is
+    # never evidence that the env's pod is up.
+    pod = LivePod(phase="Running", ready=True, deleting=True)
+    assert pod_liveness(pod) is PodLiveness.terminating
+
+
+def test_a_failed_pod_is_failed_not_alive() -> None:
+    # CT-06: the failed exclusion — an evicted corpse is present, but dead.
+    assert pod_liveness(LivePod(phase="Failed", ready=False)) is PodLiveness.failed
+
+
+def test_terminating_wins_over_failed() -> None:
+    # A corpse already being reaped classifies as terminating; either way it is NOT alive, which is
+    # the property every consumer of the marker depends on.
+    pod = LivePod(phase="Failed", ready=False, deleting=True)
+    assert pod_liveness(pod) is PodLiveness.terminating
+
+
+def test_the_predicate_runs_over_the_watch_extraction() -> None:
+    # The predicate is taken over a LivePod, so it works identically on a raw k8s object (a model
+    # object in production, a dict in FakeCoreV1) once run through live_pod_from_obj.
+    obj = {
+        "metadata": {"deletion_timestamp": "2026-07-01T12:00:00Z"},
+        "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
+    }
+    assert pod_liveness(live_pod_from_obj(obj)) is PodLiveness.terminating
+    assert pod_liveness(live_pod_from_obj({"status": {"phase": "Failed"}})) is PodLiveness.failed
+    assert pod_liveness(live_pod_from_obj({"status": {"phase": "Running"}})) is PodLiveness.alive
+
+
+def test_failed_phases_has_exactly_one_home() -> None:
+    # CT-10: status.py resolves "failed" through live.FAILED_PHASES — there is no second phase
+    # predicate/constant in the tree (grep-able: the "Failed" literal appears once, in live.py).
+    from kubecoder_controller import live, status
+
+    assert status.FAILED_PHASES is FAILED_PHASES
+    assert not hasattr(status, "_FAILED_PHASES")
+
+    src = Path(live.__file__).parent
+    holders = sorted(
+        path.name for path in src.glob("*.py") if '"Failed"' in path.read_text(encoding="utf-8")
+    )
+    assert holders == ["live.py"]
