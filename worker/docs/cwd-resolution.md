@@ -52,9 +52,9 @@ The resolved directory may be stale or deleted (a renamed manifest cwd, a remove
 than brick the env at the launch-claude step, the launcher's shared `prepareLaunchDir` — reached by
 **both** launch halves, `SpawnSession` (create) and `LaunchSession` (clear/restore) — degrades a
 **missing** dir to a fallback — the work root if it exists, else `$HOME` — and launches there with a
-loud `slog.Warn` (D091). The fallback is strictly local: it changes only the tmux `cd` target, never the registry's
-seeded/recorded cwd, which stays the original resolved value (D081). A bad cwd makes the env come up
-with a warning, not fail.
+loud `slog.Warn` (D091). The fallback is strictly local: it changes only the tmux `cd` target, never
+the registry's seeded/recorded cwd, which stays the original resolved value (D081). A bad cwd makes
+the env come up with a warning, not fail.
 
 The operator-facing *display* of a cwd (relative-under-`/work`) is a separate render-layer concern
 (D087); the canonical recorded form is always the absolute path. The session picker's display side is
