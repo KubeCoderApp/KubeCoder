@@ -56,11 +56,14 @@ step's record, not a second log of the write, and it stays.
   under one lock (`LowestFreeNameOver`), so a headless create and a tmux start never collide, and a
   `{name}` op dispatches to whichever kind owns it. See
   [headless-engine.md](headless-engine.md) for the authority and the headless kind.
-- **Start** launches a fresh session in the resolved cwd and persists the entry **only after** the
-  survival poll passes (no transient entry on a failed launch). It allocates its name through the
-  cross-kind `NameAuthority` (over the union of the durable rows **and** the live headless set), so a
-  tmux start and a headless create never collide; the reservation is released once the row persists
-  (the durable read then covers it).
+- **Start** launches a fresh session in the resolved cwd and persists the entry **optimistically** —
+  as soon as tmux has spawned Claude, without waiting out the survival poll (D157, the create path's
+  optimistic open: see [../setup/claude-launch.md](../setup/claude-launch.md)). A failing spawn still
+  persists nothing and emits nothing; a session that spawns and then dies is reaped by the background
+  watch. It allocates its name through the cross-kind `NameAuthority` (over the union of the durable
+  rows **and** the live headless set), so a tmux start and a headless create never collide; the
+  reservation is released once the row persists (the durable read then covers it). The row is seeded
+  **before** the hook report lands, so its session id starts empty and fills in on the fold.
 - **Status** returns the interactive half of the unified status snapshot (`StatusSnapshot`, mode
   `interactive`), whose **`attached`** field comes from **daemon-side tmux-attach detection**
   (`session.AttachedTmuxSessions` → `tmux list-clients -F '#{client_session}'`, reached through the

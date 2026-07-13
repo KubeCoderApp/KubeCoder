@@ -49,9 +49,10 @@ picked.
 ## Launch-time existence fallback
 
 The resolved directory may be stale or deleted (a renamed manifest cwd, a removed project). Rather
-than brick the env at the launch-claude step, `Launcher.LaunchSession` degrades a **missing** dir to
-a fallback — the work root if it exists, else `$HOME` — and launches there with a loud `slog.Warn`
-(D091). The fallback is strictly local: it changes only the tmux `cd` target, never the registry's
+than brick the env at the launch-claude step, the launcher's shared `prepareLaunchDir` — reached by
+**both** launch halves, `SpawnSession` (create) and `LaunchSession` (clear/restore) — degrades a
+**missing** dir to a fallback — the work root if it exists, else `$HOME` — and launches there with a
+loud `slog.Warn` (D091). The fallback is strictly local: it changes only the tmux `cd` target, never the registry's
 seeded/recorded cwd, which stays the original resolved value (D081). A bad cwd makes the env come up
 with a warning, not fail.
 

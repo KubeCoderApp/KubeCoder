@@ -57,9 +57,49 @@ hold regardless of any operator `~/.tmux.conf`. Each `;` is a standalone argv el
 separator) and `wexec` runs tmux directly (no shell), so the `;` and `#T` pass through literally.
 
 `tmux new-session -d` returns success the instant the detached session is created, so its exit code
-says nothing about whether Claude survived. `LaunchSession` therefore **polls** liveness across a 3s
-settle window, bailing the moment the session dies. Resume by recorded id is the only robust
-unattended resume — a bare `--continue` would need a TTY or guess — so a non-surviving `--resume`
-falls back to a **fresh** launch keeping the slot (D049). Only a genuinely failing fresh launch raises
-(failing setup → `/readyz` not ready, the correct loud failure). A missing launch dir degrades to a
-fallback (D091, see [../cwd-resolution.md](../cwd-resolution.md)).
+says nothing about whether Claude survived. The launcher therefore **polls** liveness across a 3s
+settle window, bailing the moment the session dies — and its two callers take that poll differently:
+
+- **`Clear` and the boot restore** drive `LaunchSession`, which **blocks** on the poll. Resume by
+  recorded id is the only robust unattended resume — a bare `--continue` would need a TTY or guess —
+  so a non-surviving `--resume` falls back to a **fresh** launch keeping the slot (D049). Only a
+  genuinely failing fresh launch raises (failing setup → `/readyz` not ready, the correct loud
+  failure).
+- **Create** takes the same work split in two — `SpawnSession` (everything up to and including the
+  `tmux new-session -d`) and `AwaitSurvival` (the poll alone, run off the request path) — see the
+  optimistic create path below.
+
+Both halves share `prepareLaunchDir`, so a missing launch dir degrades to a fallback on either path
+(D091, see [../cwd-resolution.md](../cwd-resolution.md)).
+
+## The optimistic create path (D157)
+
+On **create** the worker persists the registry row, emits the open-session signal, and **returns as
+soon as tmux has spawned Claude** (`Manager.Start` → `spawnAndRecord` → `SpawnSession`); survival is
+decided afterwards on a background watch (`watchLaunch` → `AwaitSurvival`). That deliberately breaks,
+**for the create path only**, the "persist ONLY after survival" invariant and "the emit is strictly
+after launch success" (WK-03): the blocking poll was ~3s of a ~4s create, and the operator took the
+latency over the guarantee.
+
+What still holds: a failing tmux **spawn** (or a failing registry write) still errors with **no row
+and no emit** (WK-04, a 500 on surface ③), and **`Clear` and the boot restore keep the blocking poll**
+and D049's resume→fresh fallback — only create is optimistic.
+
+The accepted consequence: a fresh Claude that dies instantly now yields a **successful** create whose
+session then disappears from the list once reaped, instead of a 500. The **reap**, not the poll, is
+the arbiter of a death — a deliberate teardown inside the settle window (a `Stop`, whose row is
+already gone; a `Clear` relaunch, which is re-alive; a SIGTERM flip, which is was-running) is
+indistinguishable from a death to the poll, so it reaps nothing and logs nothing. A real launch death
+is reaped and logged by whichever reaper gets there first: the watch (its `slog.Error` *session died
+right after launch* plus the reap's `slog.Info`) or, when the 3s monitor tick wins the race, the
+monitor (the reap's `slog.Info` alone). The dead row always goes; the ERROR line is the watch's.
+
+Because the row is persisted before the `SessionStart` hook has reported, a create's `sessionId` is
+**typically empty**, converging to the real id when the report folds (see
+[../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md)).
+
+The open-session signal's one consumer — the **VS Code extension** — needs no change for any of this:
+it sends `exec kc session attach <name>`, so when attach exits with the dying tmux session there is no
+shell to fall back to and VS Code disposes the pane with its exit alert (the extension's
+[restore flow](../../../vscode-extension/docs/restore-flow.md)). Nothing lingers, nothing is
+suppressed.
