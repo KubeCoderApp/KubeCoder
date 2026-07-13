@@ -353,9 +353,9 @@ func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() erro
 	// flip, then flip running->was-running + persist BEFORE teardown, then drain the SSE handlers,
 	// then shut ALL three servers down gracefully, then return cleanly.
 	stopBG()
-	if err := flip(); err != nil {
-		slog.Error("failed to persist was-running on shutdown", "error", err)
-	}
+	// A failed persist is logged by the session manager's sole registry writer (registry path + error
+	// + the shutdown framing), so it is NOT logged again here; shutdown continues best-effort.
+	_ = flip()
 
 	// Broadcast shutdown on the SSE hubs so the two long-lived stream handlers return + unsubscribe
 	// BEFORE the graceful Shutdowns — otherwise the first Shutdown would block on a parked handler for

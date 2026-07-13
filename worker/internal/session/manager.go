@@ -153,8 +153,17 @@ func (m *Manager) read() contracts.RuntimeState {
 	return ReadRegistry()
 }
 
-func (m *Manager) write(state contracts.RuntimeState) error {
+// write persists the registry and, on a successful persist ONLY, fires the freshness poke. Because it
+// is the SINGLE funnel every registry mutation passes through, it is also the single place a failed
+// persist is LOGGED: one slog.Error carrying the registry PATH and the error (plus the caller's
+// key/value context pairs, e.g. "op", "start", "name", "claude"), after which the error is returned
+// unchanged. Logging here rather than at each call site is what makes "every registry-write failure is
+// logged exactly once" hold for EVERY caller — including callers that do not exist yet — so a caller
+// must never add its own error log for a write failure (#198: the state-dir EACCES that made the prd
+// session-create 500 undiagnosable).
+func (m *Manager) write(state contracts.RuntimeState, logCtx ...any) error {
 	if err := WriteRegistry(state); err != nil {
+		slog.Error("failed to persist session registry", append([]any{"path", RegistryPath(), "error", err}, logCtx...)...)
 		return err
 	}
 	// Fire the freshness poke ONLY after a successful persist, under m.mu (the caller holds it), so a
@@ -286,8 +295,9 @@ func (m *Manager) ReportStarted(report runtime.SessionReport) {
 	}
 	FoldReport(&state.Sessions[idx], r)
 	entry := state.Sessions[idx]
-	if err := m.write(state); err != nil {
-		slog.Error("failed to persist folded session report", "name", report.Name, "error", err)
+	// The sole writer logs a failed persist (path + error + this context); the fold is simply dropped
+	// (the holder keeps the report, so a later write converges).
+	if err := m.write(state, "op", "fold-report", "name", report.Name); err != nil {
 		return
 	}
 	slog.Info("folded session report", "name", report.Name, "sessionId", entry.SessionId)
@@ -348,7 +358,7 @@ func (m *Manager) Stop(name string) error {
 		return nil // already gone — idempotent
 	}
 	state.Sessions = append(state.Sessions[:idx], state.Sessions[idx+1:]...)
-	if err := m.write(state); err != nil {
+	if err := m.write(state, "op", "stop", "name", name); err != nil {
 		return err
 	}
 	m.holder.Clear(name)
@@ -391,7 +401,7 @@ func (m *Manager) launchAndRecord(name, sessionID, cwd string) (contracts.Sessio
 		FoldReport(&state.Sessions[idx], report)
 	}
 	entry := state.Sessions[idx]
-	if err := m.write(state); err != nil {
+	if err := m.write(state, "op", "launch", "name", name); err != nil {
 		return contracts.SessionOpResult{}, "", err
 	}
 
@@ -508,7 +518,7 @@ func (m *Manager) upsert(state *contracts.RuntimeState, entry contracts.SessionE
 	} else {
 		state.Sessions[idx] = entry
 	}
-	if err := m.write(*state); err != nil {
+	if err := m.write(*state, "op", "restore", "name", entry.Name); err != nil {
 		return contracts.SessionEntry{}, err
 	}
 	return entry, nil
@@ -626,8 +636,8 @@ func (m *Manager) Status(name string) (contracts.StatusSnapshot, error) {
 // FlipRunningToWasRunning flips ALL running entries to was-running and persists the registry.
 // It is the SIGTERM transaction body, called BEFORE any session is torn down so the disk
 // reflects the pod-shutdown intent; the monitor's in-lock re-check then refuses to reap a
-// was-running entry. A persist failure is returned (the caller logs and continues shutting
-// down best-effort).
+// was-running entry. A persist failure is logged by the sole writer (path + error + the shutdown
+// framing) and returned; the caller continues shutting down best-effort without logging it again.
 func (m *Manager) FlipRunningToWasRunning() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -641,7 +651,7 @@ func (m *Manager) FlipRunningToWasRunning() error {
 		}
 	}
 	slog.Info("received SIGTERM; flipping running sessions to was-running", "count", count)
-	return m.write(state)
+	return m.write(state, "op", "sigterm-flip")
 }
 
 // reapDead removes a tracked session that has ended in tmux IF AND ONLY IF its persisted
@@ -667,7 +677,7 @@ func (m *Manager) reapDead(name string) error {
 		return nil // re-alive in the gap (a relaunch went live) — never reap a live session (WK-06)
 	}
 	state.Sessions = append(state.Sessions[:idx], state.Sessions[idx+1:]...)
-	if err := m.write(state); err != nil {
+	if err := m.write(state, "op", "reap", "name", name); err != nil {
 		return err
 	}
 	m.holder.Clear(name)
@@ -689,14 +699,15 @@ func (m *Manager) trackedNames() []string {
 
 // monitorTick samples tmux liveness LOCK-FREE for every tracked session, then for each session
 // sampled dead performs the status-re-check-and-delete as one atomic critical section (reapDead).
+// reapDead's only failure mode is a failed registry persist, which the sole writer has already logged
+// (registry path + error + the reap framing); the loop swallows it — never logging it a second time —
+// and moves on to the next tracked session, as a background loop must.
 func (m *Manager) monitorTick() {
 	for _, name := range m.trackedNames() {
 		if m.launcher.TmuxAlive(name) { // lock-free liveness sample (advisory)
 			continue
 		}
-		if err := m.reapDead(name); err != nil {
-			slog.Error("monitor: failed to reap ended session", "name", name, "error", err)
-		}
+		_ = m.reapDead(name)
 	}
 }
 
