@@ -77,13 +77,14 @@ Both halves share `prepareLaunchDir`, so a missing launch dir degrades to a fall
 On **create** the worker persists the registry row, emits the open-session signal, and **returns as
 soon as tmux has spawned Claude** (`Manager.Start` → `spawnAndRecord` → `SpawnSession`); survival is
 decided afterwards on a background watch (`watchLaunch` → `AwaitSurvival`). That deliberately breaks,
-**for the create path only**, the "persist ONLY after survival" invariant and "the emit is strictly
-after launch success" (WK-03): the blocking poll was ~3s of a ~4s create, and the operator took the
-latency over the guarantee.
+**for the create path only**, two invariants the blocking era held: "persist ONLY after survival" and
+"the emit is strictly after launch success". The poll was ~3s of a ~4s create, and the operator took
+the latency over the guarantee.
 
-What still holds: a failing tmux **spawn** (or a failing registry write) still errors with **no row
-and no emit** (WK-04, a 500 on surface ③), and **`Clear` and the boot restore keep the blocking poll**
-and D049's resume→fresh fallback — only create is optimistic.
+What still holds: the failures that strike **before the row exists** — a failing tmux **spawn** or a
+failing registry write — still error with **no row and no emit** (a 500 on surface ③), and **`Clear`
+and the boot restore keep the blocking poll** and D049's resume→fresh fallback — only create is
+optimistic.
 
 The accepted consequence: a fresh Claude that dies instantly now yields a **successful** create whose
 session then disappears from the list once reaped, instead of a 500. The **reap**, not the poll, is
