@@ -46,10 +46,26 @@ func IsExecVerb(verb string) bool {
 	return false
 }
 
-// Terse init.d-style status tags (WK-04). The fixed widths keep the two tags column-aligned.
+// Terse init.d-style status tags (WK-04). The two tags are the same length, so one padding rule
+// column-aligns both.
 const (
 	statusOK     = "[  OK  ]"
 	statusFailed = "[FAILED]"
+)
+
+// The status-line layout constants (WK-04):
+//   - statusGap is the fixed gap between the prefix and the tag in the NO-TTY layout — the
+//     fallback whenever Deps.Width carries no usable width (a pipe, a redirect, the remote fan-out,
+//     a test). It is the historical layout and stays byte-for-byte what it was.
+//   - statusMinGap is the smallest gap the right-aligned layout will squeeze the padding down to;
+//     a prefix so long that even this gap does not fit falls back rather than overlapping the tag,
+//     computing negative padding, or truncating the statement.
+//   - statusTrailing is the column kept free after the closing `]` in the right-aligned layout, so
+//     the tag ends one column short of the right edge.
+const (
+	statusGap      = "    "
+	statusMinGap   = 1
+	statusTrailing = 1
 )
 
 // Exit codes owned by the runner (surfaced verbatim through the cli-layer `exit` seam):
@@ -86,6 +102,14 @@ type Deps struct {
 	// Err is the hard-error sink (absent/malformed/unknown-component).
 	Out io.Writer
 	Err io.Writer
+	// Width is the terminal width (columns) the status markers are right-aligned at (WK-04). It is
+	// resolved ONCE, at construction (NewDeps, from the real terminal) — there is no resize
+	// handling, and the render path NEVER reaches for a terminal itself. Its zero value means "no
+	// usable width" and selects the fixed-gap fallback layout, so every no-TTY caller gets the
+	// historical bytes for free: NewDepsForRepo (the remote /projects fan-out, whose transcript is a
+	// wire payload and must never become terminal-width-dependent) never sets it, and neither does a
+	// test's Deps literal.
+	Width int
 }
 
 // Load reads and strict-parses the manifest. It returns (manifest, found, err): found=false means
@@ -160,11 +184,11 @@ func runComponents(d Deps, verb string, comps []Component, verbose bool) int {
 		for _, stmt := range stmts {
 			out, err := d.Runner.Run(wexec.Spec{Args: []string{stmt}, Cwd: cwd, Shell: true})
 			if err != nil {
-				writeStatus(d.Out, c.Name, stmt, statusFailed)
+				writeStatus(d.Out, d.Width, c.Name, stmt, statusFailed)
 				writeOutput(d.Out, out)
 				return exitError
 			}
-			writeStatus(d.Out, c.Name, stmt, statusOK)
+			writeStatus(d.Out, d.Width, c.Name, stmt, statusOK)
 			if verbose {
 				writeOutput(d.Out, out)
 			}
@@ -236,9 +260,27 @@ func ResolveCwd(repoRoot string, c Component) string {
 	return filepath.Join(repoRoot, c.Name)
 }
 
-// writeStatus prints one terse init.d status line: `<component>: <statement>    <tag>` (WK-04).
-func writeStatus(w io.Writer, name, stmt, status string) {
-	fmt.Fprintf(w, "%s: %s    %s\n", name, stmt, status)
+// writeStatus prints one terse init.d status line (WK-04). width is the caller's terminal width
+// (Deps.Width) — see statusLine for the two layouts.
+func writeStatus(w io.Writer, width int, name, stmt, status string) {
+	io.WriteString(w, statusLine(width, name, stmt, status)+"\n")
+}
+
+// statusLine renders one status line `<component>: <statement>` + gap + tag, init.d-style. With a
+// usable width the tag is RIGHT-ALIGNED at it: the padding is stretched so the closing `]` lands
+// one column short of the right edge (a single space follows it), which puts every marker — both
+// tags, whatever the statement's length — in the same column. Without one (width 0, a degenerate
+// width, or a prefix too long for even statusMinGap to fit) the fixed statusGap layout is used
+// verbatim: the statement is never truncated and the padding is never negative; the marker simply
+// runs past the right edge and the terminal wraps it. It is pure over its arguments — the width
+// arrives from Deps, resolved by the constructor, never read from a terminal here.
+func statusLine(width int, name, stmt, status string) string {
+	prefix := name + ": " + stmt
+	pad := width - statusTrailing - len(status) - len(prefix)
+	if pad < statusMinGap {
+		return prefix + statusGap + status
+	}
+	return prefix + strings.Repeat(" ", pad) + status + strings.Repeat(" ", statusTrailing)
 }
 
 // writeOutput dumps a command's captured combined output verbatim, guaranteeing a trailing newline

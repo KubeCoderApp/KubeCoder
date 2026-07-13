@@ -115,6 +115,11 @@ is unit-tested with fakes.
   (an unknown verb is a **404** before any repo is touched). The optional `ProjectCommandRequest`
   body carries a `project` component selector (absent = **all** components in all repos), decoded
   **forgivingly** like the other ③ write routes. The run fans out over the env's repos, fail-fast
-  across them, and captures the terse init.d-style transcript + exit code. **A command that runs but
-  fails is a normal `200` `{ok:false, exitCode:<nonzero>, output}` — not an HTTP error.** A `project`
-  selector present in **no** repo is a **404**; a malformed manifest a **500**.
+  across them, and captures the terse init.d-style transcript + exit code. The captured `output` is
+  always the **no-TTY** layout — the fixed four-space gap before `[  OK  ]`/`[FAILED]`, never the
+  terminal-width-aligned one `kc project` prints on a real terminal (see
+  [../project.md](../project.md#terse-initd-style-output)). That is a property of **construction**:
+  the fan-out's `projectcli.Deps` carries no width, so this wire payload cannot drift with whatever
+  terminal the daemon happens to have been started with. **A command that runs but fails is a normal
+  `200` `{ok:false, exitCode:<nonzero>, output}` — not an HTTP error.** A `project` selector present in
+  **no** repo is a **404**; a malformed manifest a **500**.

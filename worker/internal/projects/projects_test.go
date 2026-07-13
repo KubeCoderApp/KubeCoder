@@ -155,8 +155,12 @@ func TestRun_Passing_OkTrue(t *testing.T) {
 	if !res.Ok || res.ExitCode != 0 {
 		t.Errorf("res = %+v, want ok=true exitCode=0", res)
 	}
-	if !strings.Contains(res.Output, "[  OK  ]") {
-		t.Errorf("output = %q, want a terse OK status line", res.Output)
+	// Byte-exact: the transcript is a WIRE payload (the POST /projects/{verb} body), so it must stay
+	// the no-TTY fixed-gap layout — never padded to whatever terminal width the daemon was started
+	// with. The guarantee is by construction (NewDepsForRepo carries no width; see its test in
+	// projectcli/seams_test.go); this pins the bytes it produces.
+	if want := "root: echo hi    [  OK  ]\n"; res.Output != want {
+		t.Errorf("output = %q, want exactly %q (the terse, width-independent transcript)", res.Output, want)
 	}
 	if len(runner.calls) != 1 || runner.calls[0].Cwd != "/work/RepoA" {
 		t.Errorf("runner calls = %+v, want one at cwd /work/RepoA", runner.calls)
@@ -178,8 +182,10 @@ func TestRun_FailingCommand_OkFalseNonzeroExit(t *testing.T) {
 	if res.Ok || res.ExitCode == 0 {
 		t.Errorf("res = %+v, want ok=false exitCode!=0", res)
 	}
-	if !strings.Contains(res.Output, "[FAILED]") || !strings.Contains(res.Output, "boom output") {
-		t.Errorf("output = %q, want the FAILED status + the failed command's dump", res.Output)
+	// Byte-exact, as above: the [FAILED] status line in the fixed-gap no-TTY layout, then the failed
+	// command's dump.
+	if want := "root: make boom    [FAILED]\nboom output\n"; res.Output != want {
+		t.Errorf("output = %q, want exactly %q (FAILED status + the failed command's dump)", res.Output, want)
 	}
 }
 

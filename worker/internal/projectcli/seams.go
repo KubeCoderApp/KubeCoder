@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"golang.org/x/term"
+
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 )
 
@@ -18,8 +20,9 @@ const DefaultProjectYAML = ".kubecoder/project.yaml"
 const ProjectYAMLEnvOverride = "KUBECODER_PROJECT_YAML"
 
 // NewDeps wires the production seams: the on-disk byte source, the real subprocess runner, the
-// process working directory as the repo root, and os.Stdout/os.Stderr. This is the only file that
-// touches the real filesystem — the reader and runner logic are pure over the Deps seams.
+// process working directory as the repo root, os.Stdout/os.Stderr, and the real terminal width the
+// status markers are right-aligned at. This is the only file that touches the real filesystem or
+// terminal — the reader and runner logic are pure over the Deps seams.
 func NewDeps() Deps {
 	return Deps{
 		Source: readProjectYAML,
@@ -27,7 +30,27 @@ func NewDeps() Deps {
 		Pwd:    getwd(),
 		Out:    os.Stdout,
 		Err:    os.Stderr,
+		Width:  stdoutWidth(),
 	}
+}
+
+// stdoutWidth resolves the width Deps.Width carries for the CLI path. It is a var so a test can
+// assert the CLI constructor takes its width from the real terminal WITHOUT needing one (mirroring
+// the cli-layer function seams); production always resolves the real os.Stdout terminal.
+var stdoutWidth = func() int { return terminalWidth(os.Stdout) }
+
+// terminalWidth returns f's width in columns, or 0 — the "no usable width" fallback signal — when f
+// is not a terminal (a pipe, a redirect, a capture buffer) or its size cannot be read. `kc project`
+// is a short-lived foreground run, so the width is read ONCE at construction: there is no resize
+// handling. Pure over its argument so it is unit-testable against a non-terminal file without
+// swapping the os.Stdout global (the sessioncli fileIsTerminal precedent); term.GetSize is the same
+// call cexec's currentSize uses.
+func terminalWidth(f *os.File) int {
+	w, _, err := term.GetSize(int(f.Fd()))
+	if err != nil {
+		return 0
+	}
+	return w
 }
 
 // NewDepsForRepo wires the production seams for a SPECIFIC repo root rather than the process cwd:
@@ -38,6 +61,11 @@ func NewDeps() Deps {
 // KUBECODER_PROJECT_YAML override is deliberately NOT consulted here (the fan-out addresses each
 // repo by absolute path); a missing/unreadable file collapses to ok=false, the "not set up" signal
 // the fan-out skips — same as readProjectYAML.
+//
+// It deliberately leaves Deps.Width at its zero value: the fan-out's transcript is captured into a
+// buffer and returned as the surface-③ POST /projects/{verb} body, a WIRE payload — so it renders
+// the fixed-gap no-TTY layout ALWAYS, by construction, and can never become dependent on whatever
+// terminal (if any) the daemon happens to have been started with.
 func NewDepsForRepo(repoRoot string, out, errW io.Writer) Deps {
 	path := filepath.Join(repoRoot, DefaultProjectYAML)
 	return Deps{

@@ -80,11 +80,33 @@ component's resolved working directory.
 Output is deliberately spare — the primary consumer is an agent, so token count matters (WK-04). One
 status line per statement, ending `[  OK  ]` or `[FAILED]`; **on success the command's output is
 discarded**, on failure the `[FAILED]` line is printed, that command's captured output is dumped, and
-the run stops:
+the run stops. Nothing else is emitted on the success path — the CLI never logs (D155,
+[binary-modes.md](binary-modes.md#d155--slog-is-the-daemons-channel-the-kc-cli-emits-no-slog)).
+
+**Marker alignment.** On a terminal the markers are column-aligned init.d-style: the tag is padded
+out so its closing `]` lands **one column short of the right edge** (a single space follows it), which
+puts every marker in the same column whatever the statement's length. The width is the **real terminal
+width**, read **once at construction** (`NewDeps` → `term.GetSize` on stdout) — there is **no resize
+handling**, and the renderer itself never touches a terminal: the width arrives as a `Deps.Width` seam,
+so the layout is unit-testable with fakes.
 
 ```
 backend: poetry install --no-interaction    [  OK  ]
-backend: poetry run pytest --co -q           [FAILED]
+backend: poetry run pytest --co -q          [FAILED]
+<output of the failed command>
+```
+
+**No usable width ⇒ the fixed-gap fallback**, byte-for-byte the pre-alignment layout: a fixed
+four-space gap between the statement and the tag, no trailing space. This is what a pipe, a redirect,
+a capture buffer, and the remote `/projects` fan-out get (its `Deps` carries no width **by
+construction**, so the wire transcript can never become terminal-width-dependent — see
+[api/surface-3.md](api/surface-3.md#the-remote-project-command-surface-slice-076)). The same fallback
+catches a statement too long to fit the width and a degenerate width: the padding is never negative
+and the statement is **never truncated** — the marker simply runs past the right edge and wraps.
+
+```
+backend: poetry install --no-interaction    [  OK  ]
+backend: poetry run pytest --co -q    [FAILED]
 <output of the failed command>
 ```
 
