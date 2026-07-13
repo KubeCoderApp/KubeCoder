@@ -50,8 +50,10 @@ linked files. Plan-writers survey this index to build the required-reading list 
   the §6.6 lock-ordering rule.
 - **[lifecycle/sync.md](lifecycle/sync.md)** — light-touch sync (D090, never pull/delete), the restart
   fingerprint, and the safe/partial/full mode gate.
-- **[lifecycle/recovery.md](lifecycle/recovery.md)** — stuck-env self-heal: detect an interrupted
-  bring-up past grace and record an error for the operator to Retry (never auto-re-drive).
+- **[lifecycle/recovery.md](lifecycle/recovery.md)** — the pod-alive marker invariant and the two ways
+  an env loses its pod: an **uncommanded departure** (evicted/deleted → `error` in seconds, notify,
+  never auto-re-drive — D154, incl. the rule a future pod delete must obey) and a **stuck bring-up**
+  (interrupted past grace → record an error for the operator to Retry — D2/D131).
 - **[lifecycle/admission.md](lifecycle/admission.md)** — the per-node environment count cap (D066) and
   the informational `/capacity` memory view.
 

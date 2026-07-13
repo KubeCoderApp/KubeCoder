@@ -83,6 +83,23 @@ def _stampable(meta: EnvMetadata) -> bool:
     return meta.op in BRINGUP_OPS and meta.pod_alive_at is None
 
 
+def pod_now(k8s: K8sClient, env_id: str) -> PodLiveness:
+    """The env's pod as the apiserver has it *now*, classified by the one predicate — **the
+    confirming read**, and the only one in the tree: the marker's stamp takes it before it writes,
+    and the departure detector (``departure.py``) takes it before it records. One seam, so the two
+    can never disagree about what the cluster says.
+
+    The pod name is deterministic (it *is* the env-id, ``naming.pod_name``), so a single read
+    settles the question. The raw object is a ``V1Pod`` model in production and a plain dict in
+    ``FakeCoreV1``, so it is normalised through the watch's own ``live_pod_from_obj`` extraction —
+    never a hand-rolled walk, which would pass every test in the suite and misbehave in production.
+    An absent pod (``get_pod`` → 404 → None) classifies as :attr:`PodLiveness.absent`."""
+    obj = k8s.get_pod(naming.pod_name(env_id))
+    if obj is None:
+        return PodLiveness.absent
+    return pod_liveness(live_pod_from_obj(obj))
+
+
 def _op_instance(meta: EnvMetadata) -> tuple[EnvOp, datetime]:
     """The identity of the op the record is *currently* running — not just which op it is, but
     **which recording of it**.
@@ -142,7 +159,7 @@ class PodAliveObserver:
 
         # Gate 3 — the confirming read (authoritative, rare). The cached snapshot may predate a
         # delete that has already happened; only the apiserver can say the pod is alive *now*.
-        if self._pod_now(env_id) is not PodLiveness.alive:
+        if pod_now(self._k8s, env_id) is not PodLiveness.alive:
             return
 
         # The write half, as ONE unit against the record: re-read inside the store's per-env lock
@@ -161,13 +178,3 @@ class PodAliveObserver:
                 return
             self._meta.write(meta.model_copy(update={"pod_alive_at": datetime.now(UTC)}))
         logger.info("env %s: pod observed alive (pod-alive marker set)", env_id)
-
-    def _pod_now(self, env_id: str) -> PodLiveness:
-        """The env's pod as the apiserver has it *now*, classified by the one predicate. The pod
-        name is deterministic (it is the env-id), so one read settles the question. The raw object
-        is a ``V1Pod`` model in production and a plain dict in ``FakeCoreV1``, so it is normalised
-        through the watch's own ``live_pod_from_obj`` extraction — never a hand-rolled walk."""
-        obj = self._k8s.get_pod(naming.pod_name(env_id))
-        if obj is None:
-            return PodLiveness.absent
-        return pod_liveness(live_pod_from_obj(obj))

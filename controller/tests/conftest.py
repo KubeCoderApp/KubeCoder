@@ -25,6 +25,7 @@ from kubecoder_controller.testing import (
     SAMPLE_CONFIG,
     SAMPLE_MANIFEST,
     ControllerApp,
+    DeferredExecutor,
     FakeCoreV1,
     FakeRbacV1,
     FakeRepoFetcher,
@@ -50,7 +51,10 @@ __all__ = [
     "SAMPLE_CONFIG",
     "SAMPLE_MANIFEST",
     "SLOW",
+    "CaptureEmitter",
     "ControllerApp",
+    "CountingCoreV1",
+    "DeferredExecutor",
     "FakeCoreV1",
     "FakeRbacV1",
     "FakeRepoFetcher",
@@ -111,6 +115,39 @@ def race(slow: Callable[[], object], fast: Callable[[], object]) -> None:
     for t in (a, b):
         t.join(timeout=10)
         assert not t.is_alive(), f"{t.name} did not finish — the store deadlocked"
+
+
+class CaptureEmitter:
+    """An ``EventEmitter``-shaped stub that records every emitted envelope. ONE copy, shared by
+    every test that asserts on surface-② emissions (recovery, the departure detector). Pass it to
+    ``make_context(emitter=…)`` to capture what the *composed* hook emits — the context's real
+    ``EventEmitter`` is disabled in tests (no callback URLs) and drops everything."""
+
+    def __init__(self) -> None:
+        self.events: list[Any] = []
+
+    @property
+    def enabled(self) -> bool:
+        return True
+
+    def emit(self, envelope: Any) -> None:
+        self.events.append(envelope)
+
+
+class CountingCoreV1(FakeCoreV1):
+    """A fake apiserver that counts imperative pod reads. ONE copy, shared by the two features whose
+    read economy is a requirement, not a nicety — both take a *confirming read* on the watch thread
+    and must not take it in the steady state: the pod-alive marker's stamp (an already-stamped env
+    never reaches the apiserver again) and the departure detector (an unmarked or already-errored
+    env issues no read at all)."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.pod_reads = 0
+
+    def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.pod_reads += 1
+        return super().read_namespaced_pod(name, _ns, **_kw)
 
 
 # The optional Samba /work sidecar config block (slice 069, D139). Kept OUT of SAMPLE_CONFIG on

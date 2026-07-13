@@ -1,12 +1,161 @@
-# Stuck-environment recovery
+# Recovery — uncommanded pod departures and stuck bring-ups
 
-A bring-up runs fire-and-forget on a worker thread: it applies the env's objects, then creates the
-pod. If the controller **process dies between the object-apply and the pod-create**, the env is left
-with objects applied, no pod, and — because the failure was a process death, not an exception — no
-recorded error. Since [status is pure](../state/status-derivation.md), such an env re-derives
-`provisioning`/`starting` forever and nothing recovers it. `recovery.py` is the runtime backstop.
+Env pods are **imperative**: nothing in Kubernetes recreates one, and nothing in the controller does
+either. So when an env loses its pod, the controller has to notice, decide what happened, and say so.
+Two failure shapes need that, and they are not the same shape:
 
-## Detect and record — never auto-re-drive
+- **an uncommanded departure** — the pod was **evicted / drained / deleted** and KubeCoder never asked
+  for it. The env *had* a pod; now it does not. Caught in **seconds**, on the watch's change hook
+  (`departure.py`, D154).
+- **a stuck bring-up** — the controller **process died** between the object-apply and the pod-create,
+  so the env has objects, **no pod**, and no recorded error. It never had a pod. Caught by the periodic
+  **recovery pass** (`recovery.py`, D2/D131), which is also the backstop for a departure whose events
+  were lost.
+
+Both end the same way — **record an error, notify, and wait for the operator**. Neither ever
+auto-re-drives.
+
+## The invariant both rest on: the pod-alive marker
+
+> **The pod-alive marker means: *under the current op, the controller observed this env's pod
+> **alive***.**
+>
+> **Alive** = the pod object is present, carries **no deletion timestamp**, and is **not in a failed
+> phase**. (Pending and Running both count — a pod evicted before it ever went Ready still existed.)
+>
+> It is **set** on observing such a pod (`pod_alive.py`) and **cleared** by `MetadataStore.set_op` —
+> and by nothing else.
+
+It is a durable timestamp (`podAliveAt`) on `metadata.json`, because the fact it records cannot live
+in the `LiveCache`: a controller restart erases that cache, and an env whose pod was evicted would
+then look exactly like a bring-up that never had a pod. It records **observation**, not creation — so
+it reaches envs that were already running long before the field existed (a controller deploy does not
+restart env pods; the recovery pass backfills them on its startup kick).
+
+**The rule every detector branch obeys:**
+
+> **A detector branch — terminating pod, absent pod, failed pod — fires only when the marker is
+> present, and only after an authoritative read confirms the pod is not alive *now*.**
+>
+> The marker says *"it was alive under this op"*. The read says *"it is not alive now"*. **The
+> difference between those two facts is the incident** — and nothing else in the system is.
+
+**The two exclusions are load-bearing.** A **terminating** pod never stamps the marker: after
+`/stop` → `/start` (the routine full-sync restart — `start()` proceeds on a `stopping` env),
+`set_op(start)` has cleared the marker while the *old* pod is still Terminating, and if the dying pod
+could re-stamp it, the departure detector would latch a false error on **every** restart. A **failed**
+pod never stamps it either: on a Retry against an evicted corpse, `set_op(start)` clears the marker
+while the corpse is still present, and if the corpse could stamp it, the failed-pod recorder would
+re-fire during the operator's own Retry.
+
+**Why this closes every commanded removal, structurally.** Every commanded pod removal records its op
+**first** — stop, kill, delete, and the compensating delete after a supersede all `set_op` before they
+touch the pod — and `set_op` clears the marker. So after any commanded change the env holds **no
+evidence** until a *new* pod is observed alive. There is no list of special cases to keep in sync, and
+**no dependence on the bring-up job slot**: the slot is acquired on the *worker* thread, so a bring-up
+that is merely *submitted* (queued behind four workers, while a cold clone runs for minutes) holds
+**nothing** — for an unbounded time. A suppression argument that leaned on the slot would be false
+exactly when it mattered. See [gate.md](gate.md).
+
+The invariant correlates **two facts in one record** — the op and the marker — so it is worth nothing
+unless they are written together: `MetadataStore` serialises every read-modify-write **per env**, and
+the marker's stamp binds its evidence to the op *instance* (op + `opSetAt`) it was gathered under, so
+evidence taken under one bring-up can never land under the next. See
+[storage-and-metadata.md](../state/storage-and-metadata.md).
+
+## Uncommanded departure: fast, honest, never re-driven (D154)
+
+The detector runs on the watch's composed change hook, **ahead of the reconciler** — which is what
+makes the transition `running → error` in **one step**. It used to be `running → starting` (a pod-less
+bring-up op is a *pending* status — see [status-derivation.md](../state/status-derivation.md)), then
+five or six minutes of limbo, then an error claiming *"the controller restarted mid-bring-up"* —
+untrue for an env that had been running for weeks. Now the recorded error is in place *before* the
+reconcile re-derives status, and a recorded error wins over the pod, so the flicker cannot happen even
+while the terminating pod is still present.
+
+**The gates, cheapest and most decisive first:**
+
+1. **the cache** — the `LiveCache` does not show an alive pod. A healthy running env stops here, on
+   every event, at zero IO cost.
+2. **the record** (one read: op, error and marker together) — a bring-up op, no error recorded yet
+   (the error is a **latch**: once written, every later event is a no-op), and **the marker present**.
+   This gate comes **before** the read, which is what keeps an interrupted or not-yet-started bring-up
+   — pod-less, error-less, and hit on *every* hook entry — from reading the apiserver at all.
+3. **the job slot** — defence-in-depth, *except* in one place (below), where it is the whole
+   suppressor.
+4. **the confirming read** — one `get_pod`, authoritative and rare.
+
+**Why a cache observation is never enough.** The `LiveCache` is lossy by construction (see
+[watch.md](../state/watch.md)): `set_pod(env_id, None)` **pops** the slot, so on a `DELETED` the cache
+*always* reads pod-absent — including for a pod that has already been replaced; `replace_pods` swaps
+the whole map on any relist, and the pods and services threads relist **independently**, so a
+services-thread reconnect can momentarily wipe a live env's pod entry; and the watch thread processes
+events serially, so a stale snapshot can be handled long after the world moved on. The cache is
+therefore only the **trigger**. One `get_pod` — normalised through the same `live_pod_from_obj`
+extraction the watch uses and classified by the same one `pod_liveness` predicate (`pod_alive.pod_now`
+— one seam, so the marker and the detector can never disagree about what the cluster says) — converts
+*"the cache suggests trouble"* into *"the cluster confirms it"*, as of the point of decision:
+
+| the authoritative pod is… | outcome |
+| --- | --- |
+| **alive** | do not fire — healthy, or freshly recreated. This is what neutralises every lossy-cache shape. |
+| **terminating** | **record the departure** — caught while the pod is still there to prove it existed. |
+| **absent** | **record the departure** — the pod is genuinely gone. |
+| **failed** | left alone — a corpse's `error` status still derives purely from the phase (the failed-pod recorder is a separate branch under the same invariant). |
+| read failed / timed out | **do nothing** — never latch on an unknown. The next hook entry retries. |
+
+**Error and notify, at once; never auto-re-drive.** The env reaches `error` within seconds and the
+operator re-drives with the Retry/Start they already have. The **notification is the existing
+`environment.error` event** — already the only *loud* Telegram event (D107) — so there is no new event
+type, no wire-contract change and no bot change (see [events.md](../surfaces/events.md)). Auto-re-drive
+was considered and **rejected**: an API eviction and a manual `kubectl delete pod` are
+indistinguishable at the watch, so re-driving would fight a deliberate delete and thrash against a
+pressured node. For the same reason **no policy here branches on which one it was**. The detection path
+creates no pod and submits no bring-up, ever; a successful Retry clears the recorded error, so a
+recovered env converges `running`, not `error`.
+
+**Cost.** The confirming read is the one piece of synchronous network IO on the watch thread. Gate 2
+bounds it: only an env that is marked, error-free, and shows no alive pod in the cache reads at all —
+i.e. one that has *genuinely just lost its pod*, plus the rare lossy-cache blip — and the error latch
+then stops any repeat. The read is bounded (`IMPERATIVE_REQUEST_TIMEOUT_SECONDS`, see
+[imperative-client.md](../kubernetes/imperative-client.md)), and an apiserver slow enough to matter has
+already broken the watch itself, which the crash-only watchdog polices.
+
+**Blast radius — and the port-less gap.** The change hook is **not** a pod-delete hook: it fires for
+every pod **and service** event, and from the resync replay for **every cached env-id** on each stream
+reconnect (the routine 300 s server timeout of *both* streams). That is a feature — a force-delete
+(zero grace) produces no further pod events at all, so the env's own Service churn, or the next
+replay, is what carries the detection. The exception: a **port-less env** has no Service, so once its
+pod is gone it drops out of `LiveCache.env_ids()` entirely and the replay never revisits it. For such
+an env a departure lost in a stream gap is caught **only by the recovery pass**.
+
+## The rule a controller-initiated pod delete must obey
+
+The dangerous interval is **the window in which the env has no live pod while the marker is still
+present** — precisely what the absent branch fires on. Today's five pod deletes are all safe, but they
+are safe for **two different reasons**, and a future one must pick one of them deliberately:
+
+> **A controller-initiated pod delete must ensure that, for the whole window in which the env has no
+> live pod, *either*:**
+> **(a) the marker is clear** — record a new op first (`set_op` is today's only clearer), as stop, kill,
+> delete and the compensating delete all do; **or**
+> **(b) the deleting code holds the env's job slot for the entire window** — i.e. it deletes *and*
+> recreates the pod inside `gate.job`, as `create_pod` does when it replaces a dead same-named pod.
+>
+> A raw `delete_pod` that does neither leaves the marker intact with no pod, and the departure looks
+> uncommanded: the detector will latch a loud, durable `error` on a healthy env.
+
+Note what is *not* the reason (b) is safe. "A failed pod cannot be carrying the marker" is a category
+error — the marker lives on the **env record**, not on the pod, and the very pod being deleted may have
+stamped it while it was alive. It is safe because the `[delete → recreate]` window lies **entirely
+inside** `gate.job`, so the slot is provably held for its whole length; there, and only there, the
+detector's in-flight gate is *the* suppressor rather than defence-in-depth.
+
+**This binds [slice 083](../../../KubeCoderSpecs/decisions.md) (restart envs on deploy, D156):** its
+restart deletes a **live** pod, so it must pick (a) or (b) — a restart that deletes outside both
+conditions would flag every healthy env it rolled as `error`.
+
+## Stuck bring-up: detect and record — never auto-re-drive (D2)
 
 `RecoveryService.recover_stuck` scans **every env folder on the share** (not only cached envs — a
 create interrupted before its Service ever existed is on disk but unseen by the watch). An env is
@@ -19,6 +168,11 @@ For a stuck env it **records an error** so status derives `error` and the env is
 operator to **Retry** — it deliberately does **not** auto-re-drive the bring-up. The operator's Retry
 re-runs the existing bring-up, which the idempotent-apply fixes make safe to repeat (see
 [imperative-client.md](../kubernetes/imperative-client.md)). One env's failure never aborts the pass.
+
+The pass is also the **pod-alive backfill**: it already walks every env folder and reads the live cache,
+and its startup kick runs *after* the watch has warmed that cache — so every env whose pod is running
+right now, including one that has been running since long before the marker existed, is observed and
+stamped on the way past.
 
 A stuck **stop** (a pod ignoring graceful termination, leaving the env in `stopping`) is out of this
 pass's scope — it acts only on bring-up ops (`create`/`start`). The operator clears such an env with
@@ -64,3 +218,13 @@ before the folder).
 injected clock, a directly-callable tick for tests). A one-shot startup kick is wired into the app
 lifespan **after** the watch warms the cache, so a pre-warm pass can never mass-error healthy running
 envs; the periodic loop then takes over (see [wiring.md](../architecture/wiring.md)).
+
+## The one thing the invariant costs
+
+An env whose pod is **already gone, already terminating, or already failed at the instant the controller
+starts** never gets a marker — nothing ever observes it alive. That is a one-off, one-deploy window (it
+can only affect an env whose pod departed *before* this shipped, i.e. one that is already broken), and
+it is paid for deliberately: the marker-absent path stays **honest about not knowing** rather than
+guessing. Letting a terminating or failed pod count as evidence would buy that back at the price of a
+false error on every routine restart and every Retry — which is the whole reason the two exclusions
+exist.

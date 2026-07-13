@@ -32,6 +32,7 @@ from kubecoder_controller.pod_alive import PodAliveObserver
 
 from .conftest import (
     SLOW,
+    CountingCoreV1,
     FakeCoreV1,
     SlowReadStore,
     _api_exception,
@@ -56,19 +57,6 @@ class CountingStore(MetadataStore):
     def write(self, meta: EnvMetadata) -> None:
         self.writes += 1
         super().write(meta)
-
-
-class CountingCoreV1(FakeCoreV1):
-    """A fake apiserver that counts the marker's confirming reads (the read economy: an env that is
-    already stamped must never reach the apiserver again)."""
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.pod_reads = 0
-
-    def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
-        self.pod_reads += 1
-        return super().read_namespaced_pod(name, _ns, **_kw)
 
 
 def _hook(

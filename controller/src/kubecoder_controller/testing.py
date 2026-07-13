@@ -571,6 +571,39 @@ class InlineExecutor:
         pass
 
 
+class DeferredExecutor:
+    """An ``Executor``-shaped stub that **queues** submitted work instead of running it, and runs
+    it only when the test says so (:meth:`run_pending`).
+
+    This is the *production* shape of an async job, and :class:`InlineExecutor` is not: the job slot
+    is acquired on the **worker** thread (``env_gate.job``), so between ``executor.submit`` and a
+    pool thread picking the work up, ``job_in_flight`` reports **nothing in flight** — for an
+    unbounded time (four workers; a cold clone runs for minutes). ``InlineExecutor`` runs the
+    bring-up *inside* ``submit``, so by the time a test looks, the slot is either held or already
+    released — a suppression it would prove by holding the slot proves nothing about the real
+    window (slice 082: no suppression argument for a window outside ``gate.job`` may rest on the
+    slot).
+
+    So: submit here, assert ``job_in_flight(env_id) is None``, feed the events that must stay quiet,
+    *then* :meth:`run_pending` to let the bring-up actually run."""
+
+    def __init__(self) -> None:
+        self.pending: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+
+    def submit(self, fn: Any, *args: Any, **kwargs: Any) -> None:
+        self.pending.append((fn, args, kwargs))
+
+    def run_pending(self) -> None:
+        """Run (and drain) every queued job, in submit order. A job that submits further work
+        queues it for the next call — never re-entrantly, so a test's control never runs away."""
+        queued, self.pending = self.pending, []
+        for fn, args, kwargs in queued:
+            fn(*args, **kwargs)
+
+    def shutdown(self, wait: bool = True) -> None:  # noqa: FBT001, FBT002 — mirror Executor
+        pass
+
+
 class RecordingGit:
     """A :class:`GitClient`-shaped stub that records clone/checkout/sync/gc requests without
     touching git. ``sync_repo`` is the light-touch shim: a target whose checkout dir-name
@@ -664,9 +697,12 @@ def make_context(
     exit_fn: Any | None = None,
     notifications_stream: Any | None = None,
     recovery_clock: Any | None = None,
+    executor: Any | None = None,
+    emitter: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
     from kubecoder_controller.dead_weight import DeadWeightDetector
+    from kubecoder_controller.departure import DepartureDetector
     from kubecoder_controller.environment_service import EnvironmentService
     from kubecoder_controller.events import EventEmitter, EventReconciler
     from kubecoder_controller.notifications import NotificationSubscriptionManager
@@ -699,7 +735,11 @@ def make_context(
     repo_service = RepoService(FakeRepoFetcher(repo_items or []), metadata_store)
     capacity = CapacityService(config, settings, store, k8s)
 
-    emitter = EventEmitter(settings.callback_urls, settings.callback_secret)
+    # The event sink. The default ``EventEmitter`` is *disabled* here (no callback URLs configured
+    # in the sample settings), so it drops every envelope — a test that asserts on emissions passes
+    # its own recording stub instead (``emitter=``), and gets exactly what the wired reconciler
+    # emits through the composed hook.
+    emitter = emitter or EventEmitter(settings.callback_urls, settings.callback_secret)
     reconciler = EventReconciler(store, metadata_store, emitter)
     # Forward the optional test seams to WatchLoop; None falls through to its production
     # defaults (kubernetes.watch.Watch / time.monotonic / os._exit).
@@ -710,7 +750,9 @@ def make_context(
         watch_kwargs["clock"] = clock
     if exit_fn is not None:
         watch_kwargs["exit_fn"] = exit_fn
-    executor = InlineExecutor()
+    # Synchronous by default (a bring-up completes inside ``submit``, so a test can assert on its
+    # result); ``executor=DeferredExecutor()`` models the real queued-but-not-yet-running job.
+    executor = executor or InlineExecutor()
     composer = PodComposer(config, settings.namespace, settings.catalog_secret_name)
     git_client = git or RecordingGit()
     env_service = EnvironmentService(
@@ -763,12 +805,15 @@ def make_context(
         open_stream=notifications_stream,
     )
 
-    # 082 — the pod-alive marker + the composed hook, IDENTICAL to the production root (context.py):
-    # the observation runs ahead of the reconciler, and confirms against the (fake) apiserver.
+    # 082 — the pod-alive marker + the uncommanded-departure detector + the composed hook, IDENTICAL
+    # to the production root (context.py): observation and detection run ahead of the reconciler,
+    # and both confirm against the (fake) apiserver.
     pod_alive = PodAliveObserver(metadata_store, cache, k8s)
+    departure = DepartureDetector(metadata_store, cache, k8s, env_service)
 
     def on_change(env_id: str) -> None:
         pod_alive.observe(env_id)
+        departure.check(env_id)
         reconciler.reconcile(env_id)
         notifications.on_env_changed(env_id)
 
@@ -820,6 +865,7 @@ def make_context(
         capacity=capacity,
         watch=watch,
         pod_alive=pod_alive,
+        departure=departure,
         recovery=recovery,
         recovery_loop=recovery_loop,
         repo_cleanup_service=repo_cleanup_service,

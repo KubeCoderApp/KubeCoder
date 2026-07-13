@@ -11,10 +11,17 @@ feeds.
 synchronous resync** warms the cache before `/readyz` flips ready (`start`); after that the streams
 keep it current. After each cache change the loop calls back into `on_change` so the pod-alive
 observation can stamp the durable marker (`pod_alive.py`, see
-[storage-and-metadata.md](storage-and-metadata.md)), the event reconciler can emit on a status
-transition, and the notification manager can start/stop a subscriber — composed in that order in
-`build_context` (the observation runs **ahead of** the reconciler, so a decision taken off the marker
-sees the state this event carries); a one-time `on_synced` baselines statuses without emitting.
+[storage-and-metadata.md](storage-and-metadata.md)), the **uncommanded-departure detector** can record
+an error on an env whose pod was evicted or deleted (`departure.py`, see
+[recovery.md](../lifecycle/recovery.md)), the event reconciler can emit on a status transition, and the
+notification manager can start/stop a subscriber — composed in that order in `build_context`.
+**Observation and detection run ahead of the reconciler**, so the reconcile that follows derives status
+from the state *this* event carries: that is what makes a departure go `running → error` in one step,
+with no `starting` flicker. A one-time `on_synced` baselines statuses without emitting.
+
+Note what the hook is **not**: it is not a pod-delete hook. It fires for every pod **and service**
+event, and the resync replay below fires it for **every cached env-id** on each reconnect — which is
+exactly why a departure whose pod events were lost in a stream gap is still caught.
 
 ## Self-healing and the crash-only watchdog
 

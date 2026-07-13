@@ -14,6 +14,7 @@ import httpx
 from .capacity import CapacityService
 from .config import ControllerConfig, Settings
 from .dead_weight import DeadWeightDetector
+from .departure import DepartureDetector
 from .environment_service import EnvironmentService
 from .events import EventEmitter, EventReconciler
 from .gitclient import GitClient
@@ -64,6 +65,7 @@ class ControllerContext:
     capacity: CapacityService
     watch: WatchLoop
     pod_alive: PodAliveObserver
+    departure: DepartureDetector
     recovery: RecoveryService
     recovery_loop: RecoveryLoop
     repo_cleanup_service: RepoCleanupService
@@ -204,14 +206,22 @@ def build_context(
     # observed alive". Triggered from the watch's change hook (below) and from the recovery pass
     # (the backfill); confirmed against the apiserver (the cache is lossy), hence the k8s client.
     pod_alive = PodAliveObserver(metadata_store, cache, k8s)
+    # 082 — the uncommanded-departure detector: the env's pod was evicted / drained / deleted and
+    # KubeCoder did not ask for it. Gated on the marker above (that is what makes every commanded
+    # removal structurally quiet) and confirmed against the apiserver. It records an honest error;
+    # it never re-drives. The job slot (via the service's read-only in-flight query) is its gate 3.
+    departure = DepartureDetector(metadata_store, cache, k8s, env_service)
 
     # The watch exposes a single on_change hook; compose it so the pod-alive observation, the
-    # reconciler (emits on a status transition) and the subscription manager (start/stop the per-env
-    # SSE task) are all poked. The observation runs FIRST — ahead of ``reconciler.reconcile`` — so a
-    # decision taken off the marker is taken against the state this event carries, not the previous
-    # one (slice 082; the testing.py composition root must stay identical).
+    # departure check, the reconciler (emits on a status transition) and the subscription manager
+    # (start/stop the per-env SSE task) are all poked. Observation and detection run FIRST — ahead
+    # of ``reconciler.reconcile`` — so the reconcile that follows derives the env's status from the
+    # state this event carries, not the previous one: that is what makes an uncommanded departure
+    # go ``running → error`` in ONE step, with no ``starting`` flicker in between (slice 082; the
+    # testing.py composition root must stay identical).
     def on_change(env_id: str) -> None:
         pod_alive.observe(env_id)
+        departure.check(env_id)
         reconciler.reconcile(env_id)
         notifications.on_env_changed(env_id)
 
@@ -252,6 +262,7 @@ def build_context(
         capacity=capacity,
         watch=watch,
         pod_alive=pod_alive,
+        departure=departure,
         recovery=recovery,
         recovery_loop=recovery_loop,
         repo_cleanup_service=repo_cleanup_service,

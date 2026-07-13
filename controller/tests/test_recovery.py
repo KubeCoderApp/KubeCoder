@@ -30,6 +30,7 @@ from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
+    CaptureEmitter,
     FakeCoreV1,
     make_context,
     make_store,
@@ -51,20 +52,6 @@ class FakeClock:
 
     def __call__(self) -> datetime:
         return self.now
-
-
-class CaptureEmitter:
-    """An EventEmitter-shaped stub that records every emitted envelope."""
-
-    def __init__(self) -> None:
-        self.events: list[Any] = []
-
-    @property
-    def enabled(self) -> bool:
-        return True
-
-    def emit(self, envelope: Any) -> None:
-        self.events.append(envelope)
 
 
 class _StubEnvService:

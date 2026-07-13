@@ -30,6 +30,20 @@ bring-up failure wins over the absent pod, because such a failure never created 
 from. Sticky-running across an involuntary pod restart is intentionally not modelled (it would need
 stored history); a briefly not-ready pod reads as provisioning/starting.
 
+## `LivePod.deleting` is consumed — but not here (D154)
+
+A **terminating** pod (`deleting=True` — a deletion timestamp is set) is *still a present pod* to this
+table, and reads exactly as it always has: `op=stop` → `stopping`, and under a bring-up op it derives
+the pending value from its `ready` flag. **The truth table is unchanged.**
+
+What changed is that the flag is now *read* by someone: the [uncommanded-departure
+detector](../lifecycle/recovery.md) consumes it (through the one `pod_liveness` predicate in `live.py`)
+as the **earliest signal** that an env's pod is leaving — the moment it starts terminating, while the pod
+is still there to prove it existed. The detector records an error, and *that* recorded error is what
+this table then turns into `error` — on the row that was already here (a recorded error wins over the
+pod). So a departing env goes `running → error` in one step rather than flickering through `starting`,
+without this function learning a single new rule.
+
 ## The status_reason rider (D092)
 
 When the env detail is projected (`store.py`), a curated `status_reason` is attached for the operator:

@@ -1,0 +1,742 @@
+"""Uncommanded pod departure (slice 082, CT-11..CT-24).
+
+The env's pod was evicted / drained / deleted and **KubeCoder did not ask for it**. The detector
+must reach ``error`` within *seconds* (no 300 s grace, no flicker through ``starting``), say
+something honest about what happened, and — this is where the bugs live — stay **completely quiet**
+on every removal the controller itself commanded.
+
+Everything here drives the **composed change hook** (``make_context``'s ``on_change``, wired exactly
+as ``context.py`` wires it: observe → check → reconcile), entered the way production enters it: a
+pod event, a **service** event, and a **resync replay**. Nothing calls the detector directly.
+
+Two rules this file is written to obey, both from ``INVARIANT.md``:
+
+- **Seed both worlds.** ``seed_pod`` puts the pod where the watch *and* an imperative ``get_pod``
+  can see it. A suppression test that seeds only the cache would pass because the fake apiserver
+  404s — i.e. for the wrong reason, and it would keep passing with the marker gate deleted. So the
+  marker's state is asserted **explicitly** in every suppression test.
+- **Never prove a suppression by holding the job slot.** The slot is taken on the *worker* thread,
+  so a merely queued bring-up holds nothing — for an unbounded time. The restart tests use
+  :class:`DeferredExecutor` and assert ``job_in_flight`` is ``None`` at the moment the events are
+  fed, so what they prove is the marker, not the slot.
+
+All fake-only: no cluster, no network, no clock advance, no recovery pass.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from kubecoder_contracts import EnvStatus, EventType
+from kubecoder_controller import naming
+from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
+from kubecoder_controller.context import ControllerContext
+from kubecoder_controller.departure import departure_error
+from kubecoder_controller.env_gate import SafePoint
+from kubecoder_controller.k8s import K8sClient
+from kubecoder_controller.live import LivePod, PodLiveness
+from kubecoder_controller.metadata import EnvOp, MetadataStore
+from kubecoder_controller.pod_alive import pod_now
+
+from .conftest import (
+    CaptureEmitter,
+    CountingCoreV1,
+    DeferredExecutor,
+    FakeCoreV1,
+    _api_exception,
+    make_context,
+    now,
+    seed_pod,
+    write_env,
+)
+
+REPO = "pvginkel/DesignAssistant"
+ENV = "pvginkel-da-abc123"
+# The bring-up reads this off the share (write_env plants it in the primary checkout). Port-less —
+# no Service — which keeps the re-drive tests to the pod path they are actually about.
+MANIFEST = {"cwd": "DesignAssistant"}
+
+
+def _hook(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    **kwargs: Any,
+) -> tuple[ControllerContext, Any]:
+    """The wired composition root: (context, on_change) — the hook the watch calls, with the
+    departure check composed ahead of the reconciler exactly as production wires it."""
+    context = make_context(config, settings, metadata_store, **kwargs)
+    return context, context.watch._on_change
+
+
+def _pod(env_id: str = ENV, **kwargs: Any) -> dict[str, Any]:
+    return {
+        "metadata": {
+            "name": naming.pod_name(env_id),
+            "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
+        },
+        **kwargs,
+    }
+
+
+def _service_obj(env_id: str = ENV) -> dict[str, Any]:
+    return {
+        "metadata": {
+            "name": naming.service_name(env_id),
+            "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
+        },
+        "status": {"load_balancer": {"ingress": [{"ip": "10.2.1.9"}]}},
+    }
+
+
+def _live(core: FakeCoreV1, context: ControllerContext, **kwargs: Any) -> dict[str, Any]:
+    """A pod that is alive in BOTH worlds — the cluster (what the confirming read asks) and the
+    cache (what triggers the hook)."""
+    obj = seed_pod(core, ENV, **kwargs)
+    context.cache.set_pod(
+        ENV,
+        LivePod(
+            phase=kwargs.get("phase", "Running"),
+            ready=kwargs.get("ready", True),
+            deleting=kwargs.get("deleting", False),
+        ),
+    )
+    return obj
+
+
+def _running(
+    core: FakeCoreV1,
+    context: ControllerContext,
+    on_change: Any,
+    store: MetadataStore,
+    *,
+    op: EnvOp = EnvOp.create,
+) -> None:
+    """An env that is up and **marked**: the pod is alive in both worlds and one hook entry has
+    stamped the pod-alive marker — the precondition every departure branch is gated on."""
+    write_env(store, ENV, REPO, op=op, manifest=MANIFEST)
+    _live(core, context)
+    on_change(ENV)
+    assert store.read(ENV).pod_alive_at is not None, "the fixture must leave the env MARKED"
+    assert context.store.get(ENV).status is EnvStatus.running
+
+
+def _evict(core: FakeCoreV1, context: ControllerContext) -> None:
+    """The pod is gone from the cluster and from the cache — an eviction whose events the watch
+    already processed (``DELETED`` pops the cache slot)."""
+    core.delete_namespaced_pod(naming.pod_name(ENV), "kubecoder-prd")
+    context.cache.set_pod(ENV, None)
+
+
+def _errors(emitter: CaptureEmitter) -> list[Any]:
+    return [e for e in emitter.events if e.type is EventType.error]
+
+
+# --- CT-11: the invariant as a property — no marker, no branch, ever --------------------
+
+
+@pytest.mark.parametrize("cache_shape", ["terminating", "absent"])
+@pytest.mark.parametrize("entry", ["pod-event", "service-event", "resync-replay"])
+def test_no_marker_no_branch_for_any_cache_shape_from_any_entry_point(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    cache_shape: str,
+    entry: str,
+) -> None:
+    # CT-11: THE invariant, as a property. The marker is the whole gate: with no marker, nothing
+    # the detector can be shown — a dying pod, no pod at all — is evidence that anything departed,
+    # because nothing ever observed this env's pod alive under this op. Holds from every entry
+    # point the composed hook has.
+    core = CountingCoreV1()
+    emitter = CaptureEmitter()
+    context, _on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start)  # unmarked: no pod ever seen alive
+    core.services = [_service_obj()]  # so the env survives a relist (it is replayed)
+    if cache_shape == "terminating":
+        pod = seed_pod(core, ENV, deleting=True, ready=False)
+        context.cache.set_pod(ENV, LivePod(phase="Running", ready=False, deleting=True))
+        pod_event = {"type": "MODIFIED", "object": pod}
+    else:
+        # The pod is gone from the cluster entirely, so the event that carries it is the DELETED
+        # (which pops the cache slot) — not a MODIFIED, which would put it back.
+        context.cache.set_pod(ENV, None)
+        pod_event = {"type": "DELETED", "object": _pod()}
+
+    if entry == "pod-event":
+        context.watch.on_event("pods", pod_event)
+    elif entry == "service-event":
+        context.watch.on_event("services", {"type": "MODIFIED", "object": _service_obj()})
+    else:
+        context.watch._resync_and_replay("pods")
+
+    meta = metadata_store.read(ENV)
+    assert meta.pod_alive_at is None  # the gate this test is ABOUT — assert it, don't assume it
+    assert meta.last_error is None
+    assert not _errors(emitter)
+    assert core.pod_reads == 0  # and an unmarked env never even reaches the apiserver (CT-16)
+
+
+# --- CT-12/CT-13: the terminating branch — fast, and with no flicker --------------------
+
+
+def test_a_terminating_pod_records_the_error_on_that_very_event(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-12: the strong signal — the departure is caught while the pod is still THERE to prove it
+    # existed. No clock is advanced and no recovery pass runs anywhere in this test: the env is in
+    # `error` on the terminating MODIFIED itself, seconds after the eviction, not 300 s later.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+    op_set_at = metadata_store.read(ENV).op_set_at
+
+    # the eviction: the pod is now Terminating in the cluster, and the watch delivers it
+    terminating = seed_pod(core, ENV, deleting=True, ready=False)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
+
+    meta = metadata_store.read(ENV)
+    assert meta.last_error is not None
+    assert context.store.get(ENV).status is EnvStatus.error
+    # the grace window was never in play — the anchor it is measured from has not even moved
+    assert meta.op_set_at == op_set_at
+
+
+def test_the_real_eviction_sequence_produces_no_starting_flicker(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-13: the whole bug, end to end. Today the env goes running → starting (a pod-less bring-up
+    # op is a PENDING status) → 5 minutes of limbo → a false "the controller restarted" error.
+    # Against the real event sequence — two terminating MODIFIEDs, then the DELETED — the env must
+    # make exactly ONE transition, straight to error: the recorded error wins over the pod
+    # (status.py), so even the still-present terminating pod cannot derive `starting`.
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    _running(core, context, on_change, metadata_store)
+
+    terminating = seed_pod(core, ENV, deleting=True, ready=False)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
+    core.delete_namespaced_pod(naming.pod_name(ENV), "kubecoder-prd")
+    context.watch.on_event("pods", {"type": "DELETED", "object": terminating})
+
+    types = [e.type for e in emitter.events]
+    assert types == [EventType.ready, EventType.error]  # ONE transition, and it is the right one
+    assert EventType.starting not in types
+    assert EventType.provisioning not in types
+    assert context.store.get(ENV).status is EnvStatus.error
+
+
+# --- CT-14: the absent branch ----------------------------------------------------------
+
+
+def test_an_absent_pod_records_the_error_on_the_next_hook_entry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-14: the pod is simply gone (a force-delete, or the terminating events were lost in a
+    # stream gap). The cache is pod-less, the cluster has no such pod, and the marker says it WAS
+    # alive under this op → the confirming read 404s → absent → error, with no clock advance.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _evict(core, context)
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is not None
+    assert context.store.get(ENV).status is EnvStatus.error
+
+
+# --- CT-15: the confirming read is what makes a lossy cache harmless --------------------
+
+
+def test_a_stale_deleted_after_a_recreate_does_not_record(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Lossy shape 1: `set_pod(env_id, None)` POPS the slot, so on a DELETED the cache ALWAYS reads
+    # pod-absent — including when the pod the DELETED refers to has already been replaced by a live
+    # one. The cache alone would fire here. The read says the pod is alive: no error.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    context.cache.set_pod(ENV, None)  # the stale DELETED — but the cluster still has a live pod
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None
+    assert context.store.get(ENV).status is not EnvStatus.error
+
+
+def test_a_relist_that_wiped_the_cache_entry_does_not_record(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Lossy shape 2: `replace_pods` swaps the WHOLE map on any relist, and the two watch threads
+    # relist independently — so a services-thread reconnect can momentarily wipe a live env's pod
+    # entry. The read restores the truth.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    context.cache.replace_pods({})
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None
+
+
+def test_a_stale_terminating_snapshot_after_the_bringup_completed_does_not_record(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Lossy shape 3: the watch thread handles events serially, so a terminating snapshot can be
+    # processed long after the world moved on — the new pod is already up. The read answers as of
+    # the point of DECISION, not as of the event.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    context.cache.set_pod(ENV, LivePod(phase="Running", ready=False, deleting=True))
+    on_change(ENV)  # the stale terminating snapshot — the cluster's pod is alive
+
+    assert metadata_store.read(ENV).last_error is None
+
+
+def test_the_confirming_read_classifies_a_pod_with_no_status_block(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The dual shape, half 1: a pod object with NO `status` key at all (a just-created pod the
+    # apiserver has not filled in yet). `live_pod_from_obj` defaults it to phase "Unknown", not
+    # deleting, not failed → ALIVE. A hand-rolled `obj["status"]["phase"]` walk would raise here
+    # (and be swallowed as "no error recorded"), or worse, read it as departed.
+    core = FakeCoreV1(pods=[_pod()])  # no "status" block
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+    core.pods = [_pod()]  # …and the cluster's pod goes back to having no status block
+    context.cache.set_pod(ENV, None)
+
+    assert pod_now(context.k8s, ENV) is PodLiveness.alive
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None
+
+
+def test_the_confirming_read_classifies_a_model_object_not_just_a_dict() -> None:
+    # The dual shape, half 2: `get_pod` returns a plain DICT from FakeCoreV1 but a V1Pod MODEL
+    # object in production. Both are normalised through the watch's own `live_pod_from_obj`
+    # extraction, so the classification is proved here against the attribute-shaped object the
+    # suite otherwise never sees — a dict-only walk would pass every other test and misbehave on
+    # the cluster.
+    class ModelCoreV1(FakeCoreV1):
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            return SimpleNamespace(
+                metadata=SimpleNamespace(name=name, deletion_timestamp="2026-07-01T12:00:00Z"),
+                status=SimpleNamespace(phase="Running", conditions=[], container_statuses=[]),
+                spec=SimpleNamespace(node_name="srvk8s4"),
+            )
+
+    k8s = K8sClient("kubecoder-prd", ModelCoreV1(), None)
+
+    assert pod_now(k8s, ENV) is PodLiveness.terminating
+
+
+# --- CT-16: read economy ---------------------------------------------------------------
+
+
+def test_a_latched_error_issues_no_further_confirming_reads(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-16: the error is the latch. Once it is recorded, gate 2 stops every later event ahead of
+    # the read — so a departed env costs exactly ONE confirming read, not one per event for as long
+    # as it stays down. (The unmarked-env half of CT-16 is asserted in CT-11.)
+    core = CountingCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+    _evict(core, context)
+
+    on_change(ENV)
+    assert metadata_store.read(ENV).last_error is not None
+    reads_after_latch = core.pod_reads
+    for _ in range(5):
+        on_change(ENV)
+
+    assert core.pod_reads == reads_after_latch
+
+
+# --- CT-17: never latch on an unknown --------------------------------------------------
+
+
+@pytest.mark.parametrize("boom", [_api_exception(500), TimeoutError("apiserver timed out")])
+def test_a_failing_confirming_read_records_nothing_and_never_raises(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    boom: Exception,
+) -> None:
+    # CT-17: an apiserver blip / timeout on the read is an UNKNOWN, and the detector never latches a
+    # loud, durable error on an unknown. It also must not raise into the watch thread — that would
+    # kill the stream the whole controller runs on. The blip is *armed* after the fixture, so the
+    # env is genuinely marked (the marker's own confirming read had to succeed first).
+    class BoomCore(FakeCoreV1):
+        armed = False
+
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            if self.armed:
+                raise boom
+            return super().read_namespaced_pod(name, _ns, **_kw)
+
+    core = BoomCore()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+    context.cache.set_pod(ENV, None)
+    core.armed = True
+
+    on_change(ENV)  # must not raise
+
+    assert metadata_store.read(ENV).last_error is None
+
+
+# --- CT-18: the error is HONEST --------------------------------------------------------
+
+
+def test_the_recorded_error_says_what_actually_happened(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-18: the detail is what the operator reads — it becomes the env's status_reason and the body
+    # of the bot's error card. The old text ("the controller restarted mid-bring-up") was simply
+    # false for an evicted running env, which is half of what this slice exists to fix.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _evict(core, context)
+    on_change(ENV)
+
+    error = metadata_store.read(ENV).last_error
+    assert error == departure_error(error.time)  # ONE definition of the text — task 04 reuses it
+    detail = error.detail.lower()
+    assert "without kubecoder stopping it" in detail  # it was not us
+    assert "evicted" in detail and "deleted" in detail  # it was one of these — we cannot tell which
+    assert "start it" in detail  # and this is how you get it back
+    assert "restart" not in detail  # NEVER claim a controller restart that did not happen
+    assert "never created" not in detail  # the pod existed — the marker is the proof
+    assert context.store.get(ENV).status_reason == error.detail
+
+
+# --- CT-19/CT-20: one page per departure; nothing re-driven; cleared by the Retry -------
+
+
+def test_exactly_one_error_event_per_departure(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-19: the notification IS `environment.error` (the only loud Telegram event, D107). One
+    # departure must page the operator ONCE, however many events the eviction produces.
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    _running(core, context, on_change, metadata_store)
+
+    terminating = seed_pod(core, ENV, deleting=True, ready=False)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
+    _evict(core, context)
+    context.watch.on_event("pods", {"type": "DELETED", "object": terminating})
+    for _ in range(3):
+        on_change(ENV)
+
+    assert len(_errors(emitter)) == 1
+
+
+def test_the_detector_creates_no_pod_and_a_start_clears_the_error_and_re_drives(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-20: the frozen policy is error-and-notify, NEVER auto-re-drive — the detection path must
+    # not create a pod or submit a bring-up, ever. The operator's Retry is what re-drives, and it
+    # converges `running`, not `error` (the successful bring-up clears the recorded error).
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _evict(core, context)
+    for _ in range(3):
+        on_change(ENV)
+
+    error = metadata_store.read(ENV).last_error
+    assert error is not None
+    assert core.pods_named == {}  # nothing was re-driven: no pod was created by the detector
+    assert metadata_store.read(ENV).last_error.time == error.time  # latched, not re-recorded
+
+    context.env_service.start(ENV)  # the Retry the operator already has (InlineExecutor: it runs)
+
+    assert metadata_store.read(ENV).last_error is None  # the re-drive cleared it
+    assert naming.pod_name(ENV) in core.pods_named  # and the bring-up created the pod
+    assert metadata_store.read(ENV).pod_alive_at is None  # set_op(start) cleared the marker
+
+
+# --- CT-21: every COMMANDED removal is structurally quiet -------------------------------
+
+
+@pytest.mark.parametrize("command", ["stop", "kill", "delete"])
+def test_a_commanded_removal_records_nothing_with_no_job_slot_held(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    command: str,
+) -> None:
+    # CT-21: stop / kill / delete all record their op BEFORE touching the pod, and `set_op` clears
+    # the marker — so the env carries no evidence by the time its pod goes away. Structural, not a
+    # special case. Driven on the DEFERRED executor so no job slot is held while the pod's events
+    # are fed: what suppresses these is the marker, not the slot.
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config,
+        settings,
+        metadata_store,
+        core_v1=core,
+        emitter=emitter,
+        executor=executor,
+    )
+    _running(core, context, on_change, metadata_store)
+
+    getattr(context.env_service, command)(ENV)
+    assert context.env_service.job_in_flight(ENV) is None  # nothing holds the slot — by design
+    assert metadata_store.read(ENV).pod_alive_at is None  # the op write cleared the marker
+
+    # the dying pod's events: it is still there, Terminating, then gone
+    terminating = seed_pod(core, ENV, deleting=True, ready=False)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
+    _evict(core, context)
+    context.watch.on_event("pods", {"type": "DELETED", "object": terminating})
+
+    assert metadata_store.read(ENV).last_error is None
+    assert not _errors(emitter)
+
+
+def test_the_compensating_delete_after_a_supersede_records_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-21, the fourth removal: a bring-up superseded *after* create_pod deletes the pod it just
+    # created (the I1 compensating delete). It is quiet for the same reason as the other three —
+    # the superseding stop wrote its op first, so the marker was already gone.
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    write_env(metadata_store, ENV, REPO, op=EnvOp.stop, manifest=MANIFEST)
+
+    def hook(safe_point: SafePoint, env_id: str) -> None:
+        if safe_point is SafePoint.after_pod:
+            context.env_service.stop(env_id)  # supersede + set_op(stop) + delete_pod
+
+    context.env_service.gate.on_safe_point = hook
+    context.env_service.start(ENV)  # inline: the bring-up runs, is superseded, and compensates
+
+    assert ("pod", naming.pod_name(ENV)) in core.deleted  # the compensating delete fired
+    assert context.env_service.job_in_flight(ENV) is None
+    assert metadata_store.read(ENV).pod_alive_at is None
+
+    context.cache.set_pod(ENV, None)
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None
+    assert not _errors(emitter)
+
+
+# --- CT-22: THE false positive — /stop → /start with the bring-up merely QUEUED ----------
+
+
+def test_a_stop_start_restart_with_the_bringup_queued_records_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-22: the routine full-sync restart, and the false positive that would fire on EVERY one of
+    # them. /start proceeds while the env is still `stopping`, so the old pod is still Terminating
+    # when the new bring-up is submitted — and that bring-up is merely QUEUED: `job_in_flight` is
+    # None (the slot is taken on the worker thread), so nothing but the marker suppresses this.
+    # `set_op(start)` cleared the marker, and a terminating pod cannot re-stamp it (pod_alive.py).
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config,
+        settings,
+        metadata_store,
+        core_v1=core,
+        emitter=emitter,
+        executor=executor,
+    )
+    _running(core, context, on_change, metadata_store)
+
+    context.env_service.stop(ENV)
+    # the apiserver still serves the old pod, Terminating, for the whole grace period
+    terminating = seed_pod(core, ENV, deleting=True, ready=False)
+    context.env_service.start(ENV)  # queued behind the deferred executor
+
+    assert context.env_service.job_in_flight(ENV) is None, "no slot is held — and none is needed"
+    assert metadata_store.read(ENV).pod_alive_at is None  # THE gate: set_op(start) cleared it
+    assert metadata_store.read(ENV).op is EnvOp.start
+
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
+
+    assert metadata_store.read(ENV).last_error is None
+    assert not _errors(emitter)
+
+    # …and now let the queued bring-up actually run: the new pod comes up and the env converges.
+    _evict(core, context)  # the old pod finishes terminating
+    executor.run_pending()
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": _live(core, context)})
+
+    assert metadata_store.read(ENV).last_error is None
+    assert context.store.get(ENV).status is EnvStatus.running
+    assert metadata_store.read(ENV).pod_alive_at is not None  # the NEW pod re-stamped the marker
+
+
+# --- CT-23: a submitted-but-queued bring-up with no pod at all ---------------------------
+
+
+def test_a_queued_create_with_no_pod_records_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-23: a fresh create, submitted and sitting in the queue behind four busy workers. There is
+    # no pod, no slot held, and no marker — so there is nothing to have departed. This env is hit on
+    # EVERY hook entry (it is in no cache), and it must stay silent on all of them.
+    core = CountingCoreV1()
+    emitter = CaptureEmitter()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config,
+        settings,
+        metadata_store,
+        core_v1=core,
+        emitter=emitter,
+        executor=executor,
+    )
+    env = context.env_service.create(REPO).env_id
+
+    assert context.env_service.job_in_flight(env) is None
+    assert metadata_store.read(env).pod_alive_at is None
+
+    for _ in range(5):
+        context.watch._on_change(env)
+
+    assert metadata_store.read(env).last_error is None
+    assert not _errors(emitter)
+    assert core.pod_reads == 0  # no marker → not one confirming read (CT-16)
+
+
+def test_a_queued_start_on_a_stopped_env_records_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-23, the other half: a Start on a cleanly stopped env — pod-less, marker-less (the stop
+    # cleared it) — with the bring-up queued.
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config,
+        settings,
+        metadata_store,
+        core_v1=core,
+        emitter=emitter,
+        executor=executor,
+    )
+    write_env(metadata_store, ENV, REPO, op=EnvOp.stop, manifest=MANIFEST)
+
+    context.env_service.start(ENV)
+
+    assert context.env_service.job_in_flight(ENV) is None
+    assert metadata_store.read(ENV).pod_alive_at is None
+    for _ in range(3):
+        on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None
+    assert not _errors(emitter)
+
+
+# --- CT-24: blast radius — the hook is not a pod-delete hook -----------------------------
+
+
+def test_a_departure_is_detected_from_a_service_event(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-24: the hook fires for every pod AND service event. A force-delete (zero grace) produces no
+    # further pod events at all, so the env's own Service churn — or its LB IP landing on the other
+    # watch thread — is what carries the detection. Nothing here is a pod event.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _evict(core, context)
+    context.watch.on_event("services", {"type": "MODIFIED", "object": _service_obj()})
+
+    assert metadata_store.read(ENV).last_error is not None
+    assert context.store.get(ENV).status is EnvStatus.error
+
+
+def test_a_departure_is_detected_from_a_resync_replay(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-24: and from the resync replay, which walks EVERY cached env-id on each stream reconnect —
+    # the routine 300 s server timeout of both streams. This is the backstop for a departure whose
+    # events were lost in the stream gap (for an env with a Service; a port-less env drops out of
+    # the cache and is caught only by the recovery pass).
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+    core.services = [_service_obj()]  # the env keeps its Service, so the replay still visits it
+
+    core.delete_namespaced_pod(naming.pod_name(ENV), "kubecoder-prd")
+    context.watch._resync_and_replay("pods")  # relist (the pod is gone) + replay every env-id
+
+    assert metadata_store.read(ENV).last_error is not None
+    assert context.store.get(ENV).status is EnvStatus.error
+
+
+@pytest.mark.parametrize("entry", ["service-event", "resync-replay"])
+def test_a_healthy_env_stays_quiet_from_every_entry_point(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, entry: str
+) -> None:
+    # CT-24, the other side: the detector runs at moments when no pod event happened at all (an
+    # env's main Service is created moments before its pod, and MetalLB's LB-IP lands later as a
+    # MODIFIED on the other thread). A healthy env must be silent on all of them — and free: gate 1
+    # stops on the cached live pod, with no read and no disk touched.
+    core = CountingCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    _running(core, context, on_change, metadata_store)
+    core.services = [_service_obj()]
+    reads_after_stamp = core.pod_reads
+
+    if entry == "service-event":
+        context.watch.on_event("services", {"type": "MODIFIED", "object": _service_obj()})
+    else:
+        context.watch._resync_and_replay("services")
+
+    assert metadata_store.read(ENV).last_error is None
+    assert not _errors(emitter)
+    assert context.store.get(ENV).status is EnvStatus.running
+    assert core.pod_reads == reads_after_stamp  # the healthy env costs nothing, on every event
+
+
+# --- the error text is ONE definition (task 04 reuses it) --------------------------------
+
+
+def test_the_departure_error_is_the_internal_slug_and_carries_the_time() -> None:
+    stamp = now()
+    error = departure_error(stamp)
+
+    assert error.type == "internal"  # the existing slug — no new ProblemType
+    assert error.time == stamp
