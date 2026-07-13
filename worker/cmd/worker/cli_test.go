@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"log"
 	"log/slog"
 	"os"
 	"strings"
@@ -1037,10 +1038,21 @@ func TestSessionAttachWiring(t *testing.T) {
 // -race build is clean).
 //
 // dispatch also installs the mode's slog channel (D155), and slog.SetDefault is process-global — so
-// runDispatch saves and restores the default logger in the SAME defer that restores the stdio
-// swap. Without that, every dispatch-driven test would leave a package-`main` default handler bound
-// to the devNull file this harness closes moments later, for every later test in the package. The
-// installed logger is RETURNED (captured before the restore) so a test can assert on the channel
+// runDispatch restores the whole logging state in the SAME defer that restores the stdio swap.
+// Without that, every dispatch-driven test would leave the package's default channel pointing at the
+// handler dispatch installed — a silentHandler (a `kc` argv) or a TextHandler bound to the devNull
+// file this harness closes moments later (a `worker` argv) — for every later test in the package.
+//
+// Restoring the default LOGGER is not enough, and this is the subtle half: slog.SetDefault ALSO
+// re-points the stdlib `log` package's output at a handlerWriter wrapping the new handler, and zeroes
+// log's flags. Putting the original logger back does NOT undo that — SetDefault skips the log
+// rewiring precisely when the logger it installs carries slog's built-in defaultHandler, which is
+// what the pre-test default holds. And that built-in handler emits THROUGH log.Output, so a
+// logger-only restore leaves slog.Default() alive-looking but writing into the handler dispatch
+// installed. So log's writer + flags are restored explicitly, after the SetDefault (which may itself
+// have rewired them).
+//
+// The installed logger is RETURNED (captured before the restore) so a test can assert on the channel
 // dispatch actually selected.
 func runDispatch(t *testing.T, argv []string) (code int, exited bool, logger *slog.Logger) {
 	t.Helper()
@@ -1050,6 +1062,7 @@ func runDispatch(t *testing.T, argv []string) (code int, exited bool, logger *sl
 
 	origStdout, origStderr := os.Stdout, os.Stderr
 	origLogger := slog.Default()
+	origLogWriter, origLogFlags := log.Writer(), log.Flags()
 	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatalf("open %s: %v", os.DevNull, err)
@@ -1058,6 +1071,8 @@ func runDispatch(t *testing.T, argv []string) (code int, exited bool, logger *sl
 	defer func() {
 		os.Stdout, os.Stderr = origStdout, origStderr
 		slog.SetDefault(origLogger)
+		log.SetOutput(origLogWriter)
+		log.SetFlags(origLogFlags)
 		_ = devNull.Close()
 	}()
 

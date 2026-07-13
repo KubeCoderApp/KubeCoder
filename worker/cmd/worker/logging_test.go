@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"log"
 	"log/slog"
 	"strings"
 	"testing"
@@ -90,6 +91,59 @@ func TestModeHandlerDaemonWritesTextRecords(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("daemon channel wrote %q, want it to contain %q", got, want)
 		}
+	}
+}
+
+// The harness's own contract: runDispatch leaves the package's default logging channel exactly as it
+// found it — ALIVE. Restoring `slog.Default()` alone does not achieve that: slog.SetDefault also
+// re-points stdlib `log`'s output at the handler it installs, and it skips that rewiring when the
+// logger being restored carries slog's built-in defaultHandler (which the pre-test default does) —
+// and that handler emits THROUGH log.Output. So a logger-only restore would leave every later test in
+// the package writing into the handler dispatch installed: a silentHandler (dead) after a `kc` argv,
+// or a TextHandler bound to the devNull runDispatch closes after a `worker` argv.
+//
+// This is the assertion the next writer would otherwise reach for and get a green-looking dead
+// channel from. Not parallel: it touches the process-global logging state (and restores it).
+func TestRunDispatchRestoresTheDefaultChannel(t *testing.T) {
+	for _, argv := range [][]string{{"worker"}, {"kc"}} {
+		t.Run(argv[0], func(t *testing.T) {
+			origRun := runServe
+			t.Cleanup(func() { runServe = origRun })
+			runServe = func() error { return nil }
+
+			// Stand in for the process's real log sink so the channel's LIVENESS is observable. It is
+			// installed BEFORE the call on purpose: the damage a logger-only restore does is to leave
+			// log's WRITER pointing at the handler dispatch installed, and re-pointing log at a buffer
+			// afterwards would paper over exactly that.
+			origWriter, origFlags := log.Writer(), log.Flags()
+			t.Cleanup(func() { log.SetOutput(origWriter); log.SetFlags(origFlags) })
+			var buf bytes.Buffer
+			log.SetOutput(&buf)
+			beforeLogger, beforeWriter, beforeFlags := slog.Default(), log.Writer(), log.Flags()
+
+			runDispatch(t, argv)
+
+			if slog.Default() != beforeLogger {
+				t.Errorf("runDispatch(%v) did not restore slog.Default()", argv)
+			}
+			if log.Writer() != beforeWriter {
+				t.Errorf("runDispatch(%v) left stdlib log writing to %T — slog.SetDefault re-points it at the "+
+					"handler dispatch installed, and restoring the logger does not undo that", argv, log.Writer())
+			}
+			if log.Flags() != beforeFlags {
+				t.Errorf("runDispatch(%v) left log.Flags() = %d, want %d (slog.SetDefault zeroes them)",
+					argv, log.Flags(), beforeFlags)
+			}
+
+			// The default channel must still carry a record end-to-end: slog's built-in default handler
+			// emits THROUGH log.Output, so a stale log writer silently swallows (a `kc` argv → the
+			// silentHandler) or writes into the closed devNull (a `worker` argv).
+			slog.Info("after runDispatch")
+			if !strings.Contains(buf.String(), "after runDispatch") {
+				t.Errorf("after runDispatch(%v) the package's default slog channel is dead (sink got %q)",
+					argv, buf.String())
+			}
+		})
 	}
 }
 
