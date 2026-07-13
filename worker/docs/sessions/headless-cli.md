@@ -21,7 +21,10 @@ synchronous path.
   `-e`/`--env` is a **repeatable** `StringArray` (never comma-split — a VALUE may contain `,` or `=`)
   passing env vars through to the spawned `claude`. It is **unrestricted** (no NAME allow/denylist); a
   malformed token (no `=`, or an empty NAME) is a **usage error → exit 2** raised in the CLI layer
-  **before any request**. The vars persist on the session and are merged onto the worker's own process
+  **before any request** — the command's **own** `invalid --env …` message on stderr, with **no** usage
+  block (unlike a wrong positional count or a bad flag, which cobra rejects and prints *with* the usage
+  block; see [../binary-modes.md](../binary-modes.md#no-rejection-is-ever-silent)).
+  The vars persist on the session and are merged onto the worker's own process
   env at **every turn's** spawn with the **pass-through winning** over an inherited same-name var, and
   **`CLAUDECODE` is always stripped** — even when passed via `-e` (the nesting-detection carve-out), so
   the nested `claude` still looks like a fresh top-level session.

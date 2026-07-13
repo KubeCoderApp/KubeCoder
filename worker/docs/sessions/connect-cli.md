@@ -42,7 +42,8 @@ Two **orthogonal** axes — the flags override a smart default:
   - `--no-attach` still emits but **never** falls back to an in-place attach: deliverable → the
     confirmation; no subscriber → a **distinct honest line** telling the operator to re-run
     `kc session` (never the false "Opening…" line, never silent).
-  - `--attach` and `--no-attach` are **mutually exclusive** (a usage error if both). They apply to
+  - `--attach` and `--no-attach` are **mutually exclusive** (setting both is a cobra usage error: it
+    prints the `Error: …` line plus the command's usage block to stderr and exits 2). They apply to
     bare `session`, `session create`, and `session reconnect`; `session attach` carries neither.
 
 ## The interactive picker
@@ -111,7 +112,9 @@ new session"). The path is **not** validated by the CLI — sent verbatim; the w
 `ResolveLaunchCwd` rule plus its launch-time missing-dir fallback degrade a bad path with a warning
 (D091), rather than the CLI bricking. It is a **local** flag on bare `kc session` and `kc session
 create` only — not a persistent flag on the `session` parent, and not on `reconnect`/`attach`, so
-`kc session reconnect --cwd` is cobra's unknown-flag usage error (exit 2). Presence is detected via
+`kc session reconnect --cwd` is cobra's unknown-flag usage error: it **prints** `Error: unknown flag:
+--cwd` plus `reconnect`'s usage block to stderr and exits 2 (never silently — see
+[../binary-modes.md](../binary-modes.md#no-rejection-is-ever-silent)). Presence is detected via
 `Flags().Changed("cwd")`, so `--cwd ""` is honoured (forces `""` → the env.cwd default) and an absent
 flag means "show the picker". On the 1-running bare-`session` path no create happens, so `--cwd` is inert
 there — it applies only to a create.

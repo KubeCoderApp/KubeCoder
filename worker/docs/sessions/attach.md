@@ -18,6 +18,9 @@ resume) and attaches the instant the session appears. It reuses the exact-match 
 
 - **0** — attached (in production `exec` replaces the process image, so this isn't reached; tests use
   a recording seam).
-- **2** — wrong positional count (a usage error).
+- **2** — wrong positional count (a usage error). This one is **`Attach`'s own** check, not cobra's:
+  `attach` deliberately carries no `Args` validator, so it prints its own one-line message to stderr and
+  **no usage block** (unlike a bad *flag* on `attach`, which is cobra's rejection and does print the
+  usage block — see [../binary-modes.md](../binary-modes.md#no-rejection-is-ever-silent)).
 - **3** — the session never appeared within the window.
 - **1** — any other failure (tmux not on PATH, exec failure).

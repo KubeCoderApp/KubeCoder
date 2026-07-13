@@ -131,7 +131,9 @@ func TestCreateHeadlessEnvThreads(t *testing.T) {
 }
 
 // TestCreateHeadlessMalformedEnvExitsTwo: a token with no `=` or an empty NAME is a usage error → exit
-// 2 raised in the CLI layer, and the create seam is NEVER invoked (rejected before any request).
+// 2 raised in the CLI layer, and the create seam is NEVER invoked (rejected before any request). It is
+// the COMMAND's own message: RunE exits through the seam and returns nil, so cobra appends no usage
+// block to it (slice 081 — this must stay true now that SilenceUsage is gone).
 func TestCreateHeadlessMalformedEnvExitsTwo(t *testing.T) {
 	orig := createHeadlessSession
 	t.Cleanup(func() { createHeadlessSession = orig })
@@ -139,12 +141,15 @@ func TestCreateHeadlessMalformedEnvExitsTwo(t *testing.T) {
 	createHeadlessSession = func(sessioncli.DriveDeps, contracts.HeadlessCreateRequest) int { calls++; return 0 }
 
 	for _, bad := range []string{"NOEQUALS", "=noname"} {
-		code, _, stderr := runCLI(t, []string{"session", "create-headless", "-e", bad})
+		code, stdout, stderr := runCLI(t, []string{"session", "create-headless", "-e", bad})
 		if code != 2 {
 			t.Errorf("-e %q exit = %d, want 2 (usage error)", bad, code)
 		}
 		if !strings.Contains(stderr, "invalid --env") {
 			t.Errorf("-e %q stderr = %q, want an 'invalid --env' usage line", bad, stderr)
+		}
+		if strings.Contains(stdout, "Usage:") {
+			t.Errorf("-e %q gained a usage block — the command reports itself and returns nil; got:\n%s", bad, stdout)
 		}
 	}
 	if calls != 0 {

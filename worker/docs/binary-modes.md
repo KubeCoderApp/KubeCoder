@@ -57,10 +57,36 @@ argv[0]), so help always reads `kc` regardless of how the CLI was invoked.
   verbatim from the old bare-`worker`; the daemon is reached only via the `worker` invocation name.
 - `kc <command> --help` prints that command's usage to stdout and exits 0 — including
   `kc session --help` (which lists `create`/`reconnect`/`attach`) and the bare-category `kc env`.
-- An unrecognised command (`kc bogus`, or a stray `kc session bogus`) prints an error to **stderr**
-  and exits with the usage code **2** — it never silently starts the service.
 - The `worker` invocation name has **no help**: it does not parse subcommands, so a bare `worker` (or
   `worker anything`) serves rather than printing help.
+
+## No rejection is ever silent
+
+**No command in the `kc` tree silences cobra** — there is no `SilenceErrors`/`SilenceUsage` anywhere in
+the tree. So every rejection cobra raises (an unknown command, an unknown/bad flag, a parse error, an
+`Args`-validator failure) **prints its own diagnostic to stderr** and exits with the usage code **2**:
+it never silently starts the service, and never exits with zero bytes of output. An in-pod agent that
+gets a bare exit code has no way to correct itself, so the diagnostic is the contract.
+
+Cobra has **two** rejection shapes, and both are in use here:
+
+- a **resolved command** (`kc session status` with no name, `kc project list --project x`, a stray
+  `kc session bogus`) prints the `Error: …` line **plus the full usage block** — self-correcting: the
+  flags and arguments the command *does* accept are right there;
+- a **root-level unknown command** (`kc bogus`) prints the `Error: …` line **plus a
+  `Run 'kc --help' for usage.` pointer**, and no usage block — cobra rejects it during resolution, before
+  execution, which is a different branch. This is by design; the root is not "aligned" to the other shape.
+
+Both halves land on **stderr**, including the usage block: cobra writes it through the *root's out
+writer*, and the binary binds no writer on the root, so it falls back to `os.Stderr`. That is also why
+production must never `SetOut` the root — the same writer field carries every **help** render, which
+must keep going to **stdout** (above).
+
+A handful of exit-2 rejections are raised by the **command itself**, not cobra — `env sync`'s invalid
+`--mode`, `kc session create-headless`'s malformed `-e/--env` token, and `kc session attach`'s wrong
+positional count. Those print their own one-line message to stderr and **no usage block** (their `RunE`
+exits through the `exit` seam and returns nil, so cobra adds nothing). Same code, deliberately terser
+shape.
 
 ## Exit-code convention
 
@@ -68,34 +94,44 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
 
 - **0** — success, including bare `kc` and any help render, and a clean daemon return.
 - **2** — a usage error on the `kc` CLI: an unknown command, a bad flag, or an `Args`-validator
-  failure. These are the only paths that reach `dispatch` through cobra's `Execute()` error.
+  failure. These are the only paths that reach `dispatch` through cobra's `Execute()` error, and **each
+  one prints** — the error line plus the usage block (or, at the root, the `--help` pointer), on stderr;
+  see [No rejection is ever silent](#no-rejection-is-ever-silent) above. A few commands raise their own
+  exit 2 from inside `RunE` instead (marked below); those print their own message and no usage block.
 - **1** — a generic runtime failure. The **daemon** run() failure maps to **1**: `dispatch`'s
   `worker`-name arm logs `slog.Error("worker failed", …)` and exits 1 directly (bypassing cobra), so
   a daemon failure never collapses into the usage→2 path.
 - The connect/exec commands surface their **own** integer codes directly from `RunE`:
-  `session attach` → 3 (never live) / 2 (wrong positional count) / 1 (attach failure);
+  `session attach` → 3 (never live) / 2 (wrong positional count — **its own** message, no usage block:
+  `attach` deliberately carries no cobra `Args` validator, so `Attach` owns the check) / 1 (attach
+  failure);
   `cexec` → 125 (transport) / 255 (setup or usage) / the remote exit code verbatim;
   `env sync` → 0 (success) / 3 (a `409` controller refusal — both env-not-running and a safe-sync
   restart-required) / 4 (a `403` authorization refusal) / 5 (controller unreachable / transport
-  failure) / 2 (a bad flag or an invalid `--mode` value, raised in the cli layer before any call) /
+  failure) / 2 (a bad flag — **cobra's** error line + usage block — or an invalid `--mode` value,
+  **its own** message with no usage block, raised in the cli layer before any call) /
   1 (any other controller status — `401`/`404`/`422`/`500` — or the missing-precondition case where
   `KUBECODER_ENV_TOKEN` / `KUBECODER_CONTROLLER_URL` is unset);
   `env rename` → 0 (success — the rename applied; the propagation-wait observed the new name **or**
   timed out as the non-failing "renamed, propagation unobserved") / 3 (a refusal — a `422` invalid
   name **or** a `409` name-conflict / env-deleting) / 4 (a `403` authorization refusal) / 5
-  (controller unreachable / transport failure) / 2 (the wrong positional count, `ExactArgs(1)` raised
-  in the cli layer before any call) / 1 (any other controller status — `401`/`404`/`500` — or the
+  (controller unreachable / transport failure) / 2 (the wrong positional count — cobra's `ExactArgs(1)`,
+  so the error line + usage block print before any call) / 1 (any other controller status —
+  `401`/`404`/`500` — or the
   missing-precondition case). **Note `env rename` folds `422` into exit 3** (a `422` invalid name is
   a refusal), whereas `env sync` maps `422` to exit 1 — these are different rows, not the same code.
 - The `kc project` execution verbs (`setup`/`build`/`test`/`lint`) → 0 (all selected components'
   statements succeeded, all-skips included) / 1 (the first non-zero statement — fail-fast — or an
-  absent/malformed `.kubecoder/project.yaml`) / 2 (a bad flag, a stray arg, or an unknown component
-  named in `--project`, raised before any statement runs) ([project.md](project.md)).
+  absent/malformed `.kubecoder/project.yaml`) / 2 (a bad flag or a stray arg — **cobra's** error line +
+  usage block — or an unknown component named in `--project`, the runner's **own** message; all raised
+  before any statement runs) ([project.md](project.md)).
 - The `kc session` headless-drive verbs (`create-headless`/`send`/`interrupt`/`status`/`end`) share
   one map ([sessions/headless-cli.md](sessions/headless-cli.md)): **0** success / **1** a generic
   runtime failure (daemon unreachable, transport error, a `send` prompt-read failure, a persistent
   response-stream failure, or a `send` turn that resolved as error/interrupted) / **2** a usage error
-  (wrong positional count / bad flag, raised by cobra before RunE) / **3** (`send` only) the session
+  (wrong positional count / bad flag, raised — and **printed**, error line + usage block — by cobra
+  before RunE; `create-headless`'s malformed `-e/--env` token is the one exit 2 the command raises
+  itself, with its own message and no usage block) / **3** (`send` only) the session
   is busy with an in-flight turn (the localhost `409 session-busy`) — "retry later" / **4** the named
   session cannot serve this op (unknown for `send`/`interrupt`/`status`; interactive for
   `send`/`interrupt`, which are headless-only) / **130** (`send` only) killed by SIGINT/SIGTERM after

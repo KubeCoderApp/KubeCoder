@@ -101,11 +101,17 @@ func dispatch(argv []string) {
 	// os.Exits its own code from inside RunE (via the exit seam), so control returns here for ONLY
 	// two cobra-handled paths:
 	//   - a non-nil error → a cobra usage/resolution error (unknown command, bad flag, an Args
-	//     validator failure); cobra has already printed the error + usage to stderr → exit 2.
+	//     validator failure). NO command in the tree silences cobra (newRootCmd sets no Silence* flag
+	//     anywhere), so the rejection is NEVER silent: cobra has already printed its own diagnostic —
+	//     the error line plus the usage block on a resolved command, or the error line plus a
+	//     `Run 'kc --help' for usage.` pointer for a root-level unknown command → exit 2.
 	//   - a nil error → cobra rendered help (bare `kc`, the `help` command, any `--help`/`-h`, or a
 	//     memberless category parent) → exit 0.
-	// The command-specific 3/125/255/remote codes are surfaced from RunE before control ever reaches
-	// here, so they can never collapse into this generic usage path.
+	// dispatch deliberately sets NO out/err writer on the root, so BOTH halves of that diagnostic land
+	// on os.Stderr (cobra's usage block writes through the root's OUT writer, which falls back to
+	// stderr) while help keeps rendering to stdout. The command-specific 3/125/255/remote codes are
+	// surfaced from RunE before control ever reaches here, so they can never collapse into this
+	// generic usage path.
 	if err := newRootCmd().Execute(); err != nil {
 		exit(2)
 		return

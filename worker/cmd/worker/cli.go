@@ -70,6 +70,18 @@ func isCexecSymlink(argv0 string) bool {
 // arguments or compose live under a category (`session`, `env`); `cexec` is a vetted top-level verb;
 // help is cobra's built-in. The root name is the hardcoded literal `kc`, not derived from argv[0],
 // so help always reads `kc` regardless of how the CLI was invoked.
+//
+// NO command in this tree sets SilenceErrors/SilenceUsage (slice 081): a rejection cobra raises
+// itself — an unknown command, an unknown/bad flag, an Args-validator failure — must ALWAYS print its
+// diagnostic rather than exit 2 with zero output. Two invariants follow and are load-bearing:
+//   - Every action RunE surfaces its code through the `exit` seam and then returns NIL. A non-nil RunE
+//     return would now make cobra append a usage block after the command's own message; the commands
+//     that report an error themselves (`env sync`'s bad --mode, `create-headless`'s malformed --env,
+//     `session attach`'s positional count, cexec's grammar) rely on that nil to stay quiet.
+//   - Production sets NO out/err writer on the root (neither here nor in dispatch), so cobra's error
+//     line (ErrOrStderr) AND its usage block (OutOrStderr — the root's OUT writer) both fall back to
+//     os.Stderr, while the help path (OutOrStdout) still renders to os.Stdout. Do not SetOut the root
+//     to stderr to "align" the two: that would divert every help render to stderr.
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "kc",
@@ -79,8 +91,6 @@ func newRootCmd() *cobra.Command {
 			"(The env daemon itself runs under the `worker` invocation name, not from this tree.)",
 		// Bare `kc` prints help and exits 0 — it must NEVER start the service (the footgun-guard, D125).
 		// Leaving RunE nil makes cobra render help for the bare invocation and return nil.
-		SilenceErrors: false, // keep cobra's default error+usage print for an unknown command.
-		SilenceUsage:  false,
 	}
 
 	root.AddCommand(
@@ -138,11 +148,10 @@ func depsWithCwd(cmd *cobra.Command) sessioncli.Deps {
 // session` (zero args) still hits the parent RunE → the smart default. The --attach/--no-attach
 // transport flags are on bare/create/reconnect; `session attach` carries NEITHER (WK-11).
 func newSessionCmd() *cobra.Command {
-	// The session parent does NOT silence errors/usage: its `Args: cobra.NoArgs` (and the
-	// both-transport-flags mutual-exclusion) turn a stray `kc session bogus` / `--attach
-	// --no-attach` into a usage error that cobra must print (error + usage to stderr) on its way to
-	// the dispatch usage→2 arm — matching root-level unknown-command behaviour. Its bare RunE always
-	// exits and returns nil, so there is no runtime error for cobra to double-print.
+	// The parent's `Args: cobra.NoArgs` (and the both-transport-flags mutual exclusion) turn a stray
+	// `kc session bogus` / `--attach --no-attach` into a cobra usage error — the error line plus the
+	// usage block — on its way to the dispatch usage→2 arm. Its bare RunE always exits through the
+	// `exit` seam and returns nil, so there is no runtime error for cobra to append usage to.
 	session := &cobra.Command{
 		Use:   "session",
 		Short: "Connect to Claude sessions (smart default / create / reconnect / attach)",
@@ -157,11 +166,9 @@ func newSessionCmd() *cobra.Command {
 	addLaunchCwdFlag(session)
 
 	create := &cobra.Command{
-		Use:           "create",
-		Short:         "Start a fresh session in the current directory and attach",
-		Args:          cobra.NoArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "create",
+		Short: "Start a fresh session in the current directory and attach",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(startSession(depsWithCwd(cmd)))
 			return nil
@@ -171,11 +178,9 @@ func newSessionCmd() *cobra.Command {
 	addLaunchCwdFlag(create)
 
 	reconnectCmd := &cobra.Command{
-		Use:           "reconnect",
-		Short:         "Open the interactive session picker for the current directory",
-		Args:          cobra.NoArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "reconnect",
+		Short: "Open the interactive session picker for the current directory",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(reconnect(sessioncli.NewDeps(transportOf(cmd))))
 			return nil
@@ -187,12 +192,12 @@ func newSessionCmd() *cobra.Command {
 		create,
 		reconnectCmd,
 		&cobra.Command{
-			Use:           "attach <name>",
-			Short:         "Non-interactively attach to a named live session (never creates one)",
-			SilenceErrors: true,
-			SilenceUsage:  true,
+			Use:   "attach <name>",
+			Short: "Non-interactively attach to a named live session (never creates one)",
 			// No Args validator: Attach owns the positional-count check (exit 2 with its own message),
-			// so its codes/messages stay unchanged across the migration. No transport flags (WK-11).
+			// so its codes/messages stay unchanged across the migration — and, because RunE still returns
+			// nil, cobra appends no usage block to it. A bad FLAG is still cobra's own usage error.
+			// No transport flags (WK-11).
 			RunE: func(cmd *cobra.Command, args []string) error {
 				exit(attachSession(sessioncli.NewAttachDeps(), args))
 				return nil
@@ -216,11 +221,9 @@ func newSessionCmd() *cobra.Command {
 // subcommands.
 func newCreateHeadlessCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:           "create-headless",
-		Short:         "Create a headless (programmatic) Claude session and print its assigned name",
-		Args:          cobra.NoArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "create-headless",
+		Short: "Create a headless (programmatic) Claude session and print its assigned name",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			envs, _ := cmd.Flags().GetStringArray("env")
 			for _, kv := range envs {
@@ -284,11 +287,9 @@ func newSendCmd() *cobra.Command {
 	var promptFile, responseFile string
 	var verbose bool
 	cmd := &cobra.Command{
-		Use:           "send <name>",
-		Short:         "Send a prompt to a headless session and stream its response synchronously",
-		Args:          cobra.ExactArgs(1),
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "send <name>",
+		Short: "Send a prompt to a headless session and stream its response synchronously",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(sendSession(driveSendDeps(), args[0], promptFile, responseFile, verbose))
 			return nil
@@ -304,11 +305,9 @@ func newSendCmd() *cobra.Command {
 // as interrupted (CT-06). Headless-only; ExactArgs(1) makes the wrong positional count a usage error.
 func newInterruptCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:           "interrupt <name>",
-		Short:         "Interrupt a headless session's in-flight turn",
-		Args:          cobra.ExactArgs(1),
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "interrupt <name>",
+		Short: "Interrupt a headless session's in-flight turn",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(interruptSession(driveDeps(), args[0]))
 			return nil
@@ -321,11 +320,9 @@ func newInterruptCmd() *cobra.Command {
 func newStatusCmd() *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
-		Use:           "status <name>",
-		Short:         "Show a session's status (both kinds); --output=json emits the raw snapshot",
-		Args:          cobra.ExactArgs(1),
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "status <name>",
+		Short: "Show a session's status (both kinds); --output=json emits the raw snapshot",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(statusSession(driveDeps(), args[0], output == "json"))
 			return nil
@@ -339,11 +336,9 @@ func newStatusCmd() *cobra.Command {
 // makes the wrong positional count a usage error.
 func newEndCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:           "end <name>",
-		Short:         "End a session (both kinds); idempotent",
-		Args:          cobra.ExactArgs(1),
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "end <name>",
+		Short: "End a session (both kinds); idempotent",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(endSession(driveDeps(), args[0]))
 			return nil
@@ -376,12 +371,10 @@ func newEnvCmd() *cobra.Command {
 // DIFFERS from `env sync`: rename folds a 422 invalid name into exit 3, where sync maps 422 to 1.
 func newEnvRenameCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:           "rename <new name>",
-		Short:         "Rename this env's display name via the controller (clears it on a blank name)",
-		Long:          "rename changes this pod's own environment display name by calling the controller's rename API with this env's self-action token, then waits for the new name to propagate to the in-pod prompt. The controller owns trimming/clearing/validation; a blank name clears the display name. Multi-word names must be quoted.",
-		Args:          cobra.ExactArgs(1),
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "rename <new name>",
+		Short: "Rename this env's display name via the controller (clears it on a blank name)",
+		Long:  "rename changes this pod's own environment display name by calling the controller's rename API with this env's self-action token, then waits for the new name to propagate to the in-pod prompt. The controller owns trimming/clearing/validation; a blank name clears the display name. Multi-word names must be quoted.",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(envRename(renamecli.NewDeps(), args[0]))
 			return nil
@@ -397,12 +390,10 @@ func newEnvRenameCmd() *cobra.Command {
 func newEnvSyncCmd() *cobra.Command {
 	var mode string
 	cmd := &cobra.Command{
-		Use:           "sync",
-		Short:         "Reconcile this env to its current manifest via the controller",
-		Long:          "sync reconciles this pod's own environment to its on-disk manifest by calling the controller's sync API with this env's self-action token. --mode selects the sync mode (safe-sync default).",
-		Args:          cobra.NoArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "sync",
+		Short: "Reconcile this env to its current manifest via the controller",
+		Long:  "sync reconciles this pod's own environment to its on-disk manifest by calling the controller's sync API with this env's self-action token. --mode selects the sync mode (safe-sync default).",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			switch mode {
 			case synccli.ModeSafe, synccli.ModePartial, synccli.ModeFull:
@@ -426,14 +417,16 @@ func newEnvSyncCmd() *cobra.Command {
 // does not intercept `-h`/`--help` under DisableFlagParsing, so the Q2 leading-help is recognised
 // inside grammar.go, not here. The Long renders cexec's single shared Usage() so `kc help
 // cexec` matches the leading-help text.
+//
+// With flag parsing disabled and no Args validator, cobra can raise NO error for `cexec` — every
+// rejection is the grammar's own (its usage errors are exit 255, never the tree's usage 2), so the
+// command carries no Silence* flags either: there is nothing for them to suppress.
 func newCexecCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "cexec <container> [-s | <command> [args…]]",
 		Short:              "Exec into a sibling tool container in the same env pod",
 		Long:               cexec.Usage(),
 		DisableFlagParsing: true,
-		SilenceErrors:      true,
-		SilenceUsage:       true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(cexecRun(cexecDeps(), args))
 			return nil
@@ -471,17 +464,15 @@ func newProjectCmd() *cobra.Command {
 // cwd / description in file order). `--output=json` swaps the human columns for a machine-readable
 // JSON array (mirroring `kc session status --output=json`); the flag absent ⇒ human columns. It is
 // whole-repo introspection, so it takes NO `--project` and NO `-v/--verbose` — `Args: cobra.NoArgs`
-// makes a stray positional AND an unknown flag (`kc project list --project x`) a clean cobra usage
-// error (exit 2). It owns its exit code via the `exit` seam, mirroring the execution verbs (an absent
-// manifest is a loud non-zero error, WK-14).
+// makes a stray positional AND an unknown flag (`kc project list --project x`) a cobra usage error
+// that PRINTS its error line plus the usage block (exit 2). It owns its exit code via the `exit` seam,
+// mirroring the execution verbs (an absent manifest is a loud non-zero error, WK-14).
 func newProjectListCmd() *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
-		Use:           "list",
-		Short:         "List the repo's components (name, cwd, description) from .kubecoder/project.yaml; --output=json emits a JSON array",
-		Args:          cobra.NoArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "list",
+		Short: "List the repo's components (name, cwd, description) from .kubecoder/project.yaml; --output=json emits a JSON array",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(projectList(projectDeps(), output == "json"))
 			return nil
@@ -497,11 +488,9 @@ func newProjectListCmd() *cobra.Command {
 // every other verb an ABSENT manifest is a normal exit-0 "not set up" report (WK-10).
 func newProjectInfoCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:           "info",
-		Short:         "Print a token-lean, verb-keyed map of the repo's build/test automation",
-		Args:          cobra.NoArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   "info",
+		Short: "Print a token-lean, verb-keyed map of the repo's build/test automation",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(projectInfo(projectDeps()))
 			return nil
@@ -509,20 +498,19 @@ func newProjectInfoCmd() *cobra.Command {
 	}
 }
 
-// newProjectVerbCmd builds one execution verb (setup/build/test/lint). The `--project` and
+// newProjectVerbCmd builds one execution verb (setup/build/test/lint) — ALL FOUR are built from this
+// one constructor, so anything set here lands on four registered commands at once. The `--project` and
 // `-v/--verbose` flags are registered PER VERB (not persistent on the parent) so `kc project list
-// --project x` (task 03) is a clean cobra unknown-flag usage error (exit 2). `--project` is a
+// --project x` is an unknown-flag usage error that prints its diagnostic (exit 2). `--project` is a
 // StringSlice, giving WK-06's union of repeatable AND comma-list values for free; the runner owns
 // the unknown-component and manifest-error exit codes via the `exit` seam.
 func newProjectVerbCmd(verb, short string) *cobra.Command {
 	var projects []string
 	var verbose bool
 	cmd := &cobra.Command{
-		Use:           verb,
-		Short:         short,
-		Args:          cobra.NoArgs,
-		SilenceErrors: true,
-		SilenceUsage:  true,
+		Use:   verb,
+		Short: short,
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(projectRun(projectDeps(), verb, projects, verbose))
 			return nil

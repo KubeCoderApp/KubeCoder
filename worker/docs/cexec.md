@@ -159,3 +159,10 @@ The remote command's exit code passes through **verbatim**. A transport/stream f
 (with a distinguishing stderr line); a cexec setup or usage error maps to 255 — missing `POD_NAME`,
 no in-cluster config, bad args, a mutual-exclusion violation, a **malformed/empty activation file**,
 or a **declared activation wrapper the preflight cannot resolve** (the preflight hard-error).
+
+**255, never the tree's usage 2.** `cexec` sets `DisableFlagParsing` and carries no `Args` validator, so
+cobra parses nothing after `cexec` and can raise **no** error for it — `internal/cexec`'s grammar is the
+sole parser and the sole reporter of a bad invocation, and every one of its usage errors is **255** with
+its own `Usage()` text. The generic cobra usage code **2**
+([binary-modes.md](binary-modes.md#no-rejection-is-ever-silent)) is therefore unreachable through
+`cexec`, in both the `kc cexec …` and the bare `cexec …` symlink form.

@@ -70,7 +70,8 @@ component's resolved working directory.
   selection being their union (WK-06). Omitting it runs **all** components. The selected subset
   always runs in file order, not selection order. An unknown component name is a clear usage-style
   error raised before any statement runs. The flag is registered **per verb**, not on the `project`
-  parent, so `kc project list --project x` is a clean cobra unknown-flag error.
+  parent, so `kc project list --project x` is a cobra unknown-flag error: it **prints**
+  `Error: unknown flag: --project` plus `list`'s usage block to stderr and exits 2.
 - **Skips (WK-03).** A selected component with no statements for the verb (e.g. `root` has no
   `build`) is a one-line skip note, not a status line and not a failure.
 
@@ -93,8 +94,12 @@ backend: poetry run pytest --co -q           [FAILED]
 ## The introspection verbs
 
 `kc project list` and `kc project info` read the same manifest but never run anything — they are
-whole-repo introspection, so they take **no** `--project` and **no** `-v/--verbose` (the flags are
-per execution-verb, so `kc project list --project x` is a clean cobra unknown-flag error, exit 2).
+whole-repo introspection, so they take **no** `--project` and **no** `-v/--verbose`. The flags are
+per execution-verb, so `kc project list --project x`, `kc project list -v`, and `kc project info -v` are
+cobra unknown-flag errors: each **prints** its `Error: …` line plus that command's usage block to
+**stderr** and exits 2 (never a silent exit — see
+[binary-modes.md](binary-modes.md#no-rejection-is-ever-silent)). A stray positional (`kc project list
+strayarg`) is the same shape, via `Args: cobra.NoArgs`.
 They reuse the shared reader (`Load`), the parsed `Manifest`, and `ResolveCwd` — no re-parsing.
 
 - **`list` — the component-keyed primitive (WK-08).** One row per component in `projects:` file
@@ -193,10 +198,13 @@ usage errors reach the generic usage-2 path (see [binary-modes.md](binary-modes.
   (the project is not set up — the message points at `kc project info`); or a **malformed**
   `project.yaml` (invalid YAML, an unknown key, a wrong-shaped verb field). The absent and malformed
   messages are distinct.
-- **2** — a bad flag or stray argument (cobra usage error), or an unknown component named in
-  `--project` (a usage-style error raised before any statement runs).
+- **2** — a bad flag or stray argument (a cobra usage error: it **prints** the `Error: …` line plus that
+  command's usage block to stderr — no `kc project` rejection is ever silent), or an unknown component
+  named in `--project` (the runner's own usage-style message, raised before any statement runs, with no
+  usage block).
 
 The introspection verbs share this map with **one deliberate exception**: `info` exits **0** on an
 absent manifest (its "not set up" report is a normal outcome, WK-10), whereas `list` exits **1** on
 an absent manifest like the execution verbs (WK-14). Both exit **1** on a malformed manifest and
-**2** on a bad flag / stray argument (e.g. `kc project list --project x`).
+**2** on a bad flag / stray argument (e.g. `kc project list --project x`, which prints
+`Error: unknown flag: --project` and `list`'s usage block).

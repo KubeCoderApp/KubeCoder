@@ -567,7 +567,9 @@ func TestEnvSyncExplicitMode(t *testing.T) {
 }
 
 // TS-03-03: an invalid --mode is a usage error (exit 2) raised in the cli layer BEFORE the seam — the
-// seam is never called, and a clear message is written to stderr.
+// seam is never called, and a clear message is written to stderr. It is the COMMAND's own message: RunE
+// exits through the seam and returns nil, so cobra appends no usage block to it (slice 081 — the
+// command must not start dumping usage now that SilenceUsage is gone).
 func TestEnvSyncInvalidModeExitsTwo(t *testing.T) {
 	origEnvSync := envSync
 	t.Cleanup(func() { envSync = origEnvSync })
@@ -575,7 +577,7 @@ func TestEnvSyncInvalidModeExitsTwo(t *testing.T) {
 	var calls int
 	envSync = func(synccli.Deps, string) int { calls++; return 0 }
 
-	code, _, stderr := runCLI(t, []string{"env", "sync", "--mode", "bogus"})
+	code, stdout, stderr := runCLI(t, []string{"env", "sync", "--mode", "bogus"})
 	if code != 2 {
 		t.Fatalf("env sync --mode bogus exit = %d, want 2 (usage error)", code)
 	}
@@ -584,6 +586,9 @@ func TestEnvSyncInvalidModeExitsTwo(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "invalid --mode") || !strings.Contains(stderr, "bogus") {
 		t.Errorf("invalid --mode must print a clear stderr message; got:\n%s", stderr)
+	}
+	if strings.Contains(stdout, "Usage:") {
+		t.Errorf("env sync --mode bogus gained a usage block — the command reports itself and returns nil; got:\n%s", stdout)
 	}
 }
 
