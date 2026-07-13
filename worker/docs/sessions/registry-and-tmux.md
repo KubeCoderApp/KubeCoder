@@ -36,12 +36,19 @@ surface ③ and the MCP `clear` tool:
 
 **Every mutation funnels through one writer, `Manager.write`** — which is therefore also the single
 place a failed persist is *observed*. On success it fires the status-changed freshness poke (never on
-failure, WK-08); on failure it emits **exactly one** `slog.Error` carrying the **registry path**, the
-error, and the caller's `op`/`name` context, then returns the error unchanged. **No caller logs a
-write failure itself** (a caller-side log would double-log, and a caller that forgot one would be
-silent — which is exactly how a state-dir `EACCES` reached prd as a bare 500 with nothing in the
-console, #197/#198). A new registry mutation gets this observability for free by going through
-`write`.
+failure, WK-08); on failure it emits **exactly one** `slog.Error` — `failed to persist session
+registry` — carrying the **registry path**, the error, and the caller's `op` (`launch` / `stop` /
+`reap` / `restore` / `fold-report` / `sigterm-flip`) and `name`, then returns the error unchanged.
+**No caller of `write` logs the write failure itself**: a caller-side log would double-log it, and a
+caller that forgot one would be silent — which is exactly how a state-dir `EACCES` reached prd as a
+bare 500 with nothing in the console (#197/#198). A new registry mutation gets this observability for
+free by going through `write`.
+
+That rule is about *the registry write*, not about the console as a whole. A failure that also fails
+an enclosing operation still gets that operation's own, differently-framed record — a restore-time
+write failure prints `failed to persist session registry` **and** `setup step failed` (`step`
+`launch-claude`), because `setupstate.RunSetup` records every failing step. That second line is the
+step's record, not a second log of the write, and it stays.
 
 - **Names** are auto-assigned lowest-free in the `claude`, `claude-2`, `claude-3`, … scheme. That
   scheme is now **shared across both session kinds** (tmux + headless, D149): `session.NameAuthority`

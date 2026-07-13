@@ -4,12 +4,56 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// recordingHandler captures the slog Records serveLoop emits through the default logger. Mutex-guarded:
+// serveLoop logs from its own goroutine in these tests.
+type recordingHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *recordingHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *recordingHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.records = append(h.records, r.Clone())
+	return nil
+}
+
+func (h *recordingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *recordingHandler) WithGroup(string) slog.Handler      { return h }
+
+// errorMessages returns the messages of every ERROR-level record captured.
+func (h *recordingHandler) errorMessages() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, r := range h.records {
+		if r.Level == slog.LevelError {
+			out = append(out, r.Message)
+		}
+	}
+	return out
+}
+
+// captureLogs installs a recording handler as the default logger for the test (serveLoop logs through
+// the package-level slog functions), restoring the prior default on cleanup.
+func captureLogs(t *testing.T) *recordingHandler {
+	t.Helper()
+	h := &recordingHandler{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return h
+}
 
 // fakeServer is a scripted httpServer: ListenAndServe blocks until Shutdown is called (then
 // returns http.ErrServerClosed) unless serveErr is set, in which case it returns that error
@@ -198,6 +242,54 @@ func TestServeLoopUnregisterErrorDoesNotAbortTeardown(t *testing.T) {
 	}
 	if rec.count("unregister-errored") != 1 {
 		t.Errorf("the (failing) unregister should still have run once; order=%v", rec.snapshot())
+	}
+}
+
+// TS-04-04 (CT-07): a FAILING flip — the SIGTERM registry persist — makes serveLoop log NOTHING of its
+// own. The session manager's sole registry writer already logged that one failed write (path + error +
+// "op", "sigterm-flip"); a caller-side line here would be the SECOND error line for a single failure,
+// which is exactly the double-log this task removed (#198). serveLoop still continues teardown
+// best-effort and returns nil. This is the guard for the removed log in serveLoop's OWN package — the
+// in-package manager test cannot observe it, because the duplicate never lived at that layer.
+func TestServeLoopFlipFailureIsNotLoggedAgain(t *testing.T) {
+	h := captureLogs(t)
+	rec := &orderRecorder{}
+	srv := newFakeServerOrdered(rec, "shutdown-srv")
+	localSrv := newFakeServerOrdered(rec, "shutdown-local")
+	mcpSrv := newFakeServerOrdered(rec, "shutdown-mcp")
+	// The manager's write() returns its error AFTER logging it; the flip closure hands that same error
+	// to serveLoop.
+	flip := func() error {
+		rec.record("flip")
+		return errors.New("open /var/lib/kubecoder-worker/runtime-state.json.tmp: permission denied")
+	}
+	unregister := func() { rec.record("unregister") }
+
+	done := make(chan error, 1)
+	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}, unregister) }()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serveLoop returned %v, want nil (a failed flip does not abort teardown)", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("serveLoop did not return after SIGTERM")
+	}
+	if msgs := h.errorMessages(); len(msgs) != 0 {
+		t.Errorf("serveLoop emitted %d error line(s) %v for the failed flip, want 0 — the sole registry writer already logged it", len(msgs), msgs)
+	}
+	// Teardown still completed best-effort despite the failed persist.
+	if rec.count("flip") != 1 || rec.count("unregister") != 1 {
+		t.Errorf("teardown did not complete after a failed flip; order=%v", rec.snapshot())
+	}
+	if srv.calls() != 1 || localSrv.calls() != 1 || mcpSrv.calls() != 1 {
+		t.Errorf("all three Shutdowns should still run after a failed flip; order=%v", rec.snapshot())
 	}
 }
 
