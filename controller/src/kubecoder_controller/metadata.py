@@ -21,12 +21,19 @@ sits under ``<zfs>/system/`` (D061). The pool root holds per-project ``<slug>/``
 ``repos/`` sibling, so enumeration (:meth:`list_env_ids`) walks two levels down to the
 ``envs/<hash>/metadata.json`` and never mistakes a ``<slug>/`` parent or ``repos/`` for an env.
 
-Writes are atomic (tmp + rename) so a concurrent read never sees a partial file.
+Writes are atomic (tmp + rename) so a concurrent read never sees a partial file, and every
+read-modify-write is serialised **per env** (the recents MRU under its own lock) so two concurrent
+mutators cannot lose an update — see :class:`MetadataStore` for the why, and
+:meth:`MetadataStore.locked` for the seam a new in-lock mutation composes through. Reads are
+deliberately lock-free.
 """
 
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -90,14 +97,69 @@ class EnvMetadata(BaseModel):
 
 
 class MetadataStore:
-    """Reads/writes per-env ``metadata.json`` and the recents MRU on the mounted ZFS share."""
+    """Reads/writes per-env ``metadata.json`` and the recents MRU on the mounted ZFS share.
+
+    **Mutations are serialised per env.** Every mutator is a read-modify-write — ``read()`` →
+    ``model_copy(update=…)`` → atomic write — and ``model_copy`` carries the writer's *whole*
+    snapshot of the record. The tmp+rename write makes each *write* atomic; it does NOT serialise
+    the *pair*, so two mutators that interleave lose an update: a ``set_error`` from a bring-up
+    pool thread that read before a concurrent ``set_op(stop)`` landed writes the old op straight
+    back, and the env then never derives ``stopped``. Four threads mutate this store — the API
+    thread (``set_op`` / ``clear_error`` / ``set_name``), the bring-up pool threads (``set_error``
+    / ``clear_error``), the recovery thread (``set_error``) and the watch thread (the pod-alive
+    marker) — so each read-modify-write is held under the env's own lock and is one indivisible
+    unit against that record. The lock is **per env** (an ``EnvGate``-style registry: the registry
+    lock guards only find-or-create, never the work), so one env's file IO never serialises
+    another's, and it is held across the store's own file IO and nothing else — never a k8s call,
+    a reconcile or an event emit (the §6.6 lock-ordering rule, ``env_gate.py``).
+
+    The lock is **re-entrant** because the mutators write through the public :meth:`write`, which
+    takes the same lock: a blind whole-record write (the create path) has to serialise against a
+    concurrent mutator too, or the create-vs-mutate pair would leak the same lost update back in.
+
+    **Reads stay lock-free** — and the reason is structural, not just performance. The tmp+rename
+    write already guarantees a reader sees a complete file, and ``EventReconciler.reconcile`` calls
+    :meth:`read` (via ``_event_for``) *while holding its own lock* (``events.py``), so locking the
+    read path would introduce a reconciler-lock → store-lock ordering edge. No cycle exists today
+    (no store mutator reconciles), so it is latent rather than a live deadlock — do not casually
+    lock reads and close it.
+
+    The scope is **in-process**: the controller is a single replica whose other coordination is
+    in-memory too (the ``LiveCache``, the ``EnvGate``), so an in-process lock covers every writer.
+    A second replica would need file locking on the share — out of scope, and not built.
+    """
 
     def __init__(self, zfs_root: Path) -> None:
         self._root = zfs_root
+        # The per-env lock registry (the EnvGate pattern, env_gate.py): ``_registry_lock`` guards
+        # ONLY the find-or-create; the per-env lock is taken after it is released, so one env's
+        # write never queues behind another env's. Entries are never pruned — an env-id is unique
+        # and an entry is one lock object, so a deleted env leaves nothing that grows.
+        self._registry_lock = threading.Lock()
+        self._env_locks: dict[str, threading.RLock] = {}
+        # The recents MRU is a read-modify-write on ONE shared file, so it gets its own single
+        # lock — not an env lock (the file belongs to no env).
+        self._recents_lock = threading.Lock()
 
     @property
     def root(self) -> Path:
         return self._root
+
+    @contextmanager
+    def locked(self, env_id: str) -> Iterator[None]:
+        """Hold the env's mutation lock for a whole read-modify-write.
+
+        Every mutator below runs under it. It is also the seam for a **new** in-lock mutation whose
+        check must happen inside the serialisation (read the record, check it, write — as one
+        unit): ``with store.locked(env_id): …``. Re-entrant, so code holding it can write through
+        :meth:`write`. Hold it across the store's own file IO and nothing else."""
+        with self._registry_lock:
+            lock = self._env_locks.get(env_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._env_locks[env_id] = lock
+        with lock:
+            yield
 
     # --- env folders -------------------------------------------------------------------
 
@@ -147,6 +209,9 @@ class MetadataStore:
         return orphans
 
     def read(self, env_id: str) -> EnvMetadata | None:
+        """Lock-free by design — the tmp+rename write means a reader always sees a complete file,
+        and ``EventReconciler.reconcile`` calls this while holding its own lock, so taking the env
+        lock here would create a reconciler-lock → store-lock ordering edge (class docstring)."""
         # A malformed env-id (no ``<slug>-<hash>`` split) can never name a real env, so it is
         # not-found rather than a 500 at the layout derivation (a bogus GET stays a clean 404).
         if not naming.is_valid_env_id(env_id):
@@ -157,48 +222,56 @@ class MetadataStore:
         return EnvMetadata.model_validate_json(path.read_text(encoding="utf-8"))
 
     def write(self, meta: EnvMetadata) -> None:
-        path = self.metadata_path(meta.env_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(path, meta.model_dump_json(by_alias=True, indent=2) + "\n")
+        """Blind whole-record write (the create path — and every mutator's write half). Takes the
+        env lock so a create-path write cannot interleave with a mutator's read-modify-write; the
+        lock is re-entrant, so a mutator already holding it writes straight through."""
+        with self.locked(meta.env_id):
+            path = self.metadata_path(meta.env_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(path, meta.model_dump_json(by_alias=True, indent=2) + "\n")
 
     def set_op(self, env_id: str, op: EnvOp) -> EnvMetadata:
-        meta = self.read(env_id)
-        if meta is None:
-            raise KeyError(env_id)
-        # Refresh ``op_set_at`` alongside the op so a legitimate ``/start`` (or any op change)
-        # resets the recovery grace window (D1).
-        updated = meta.model_copy(update={"op": op, "op_set_at": datetime.now(UTC)})
-        self.write(updated)
-        return updated
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None:
+                raise KeyError(env_id)
+            # Refresh ``op_set_at`` alongside the op so a legitimate ``/start`` (or any op change)
+            # resets the recovery grace window (D1).
+            updated = meta.model_copy(update={"op": op, "op_set_at": datetime.now(UTC)})
+            self.write(updated)
+            return updated
 
     def set_error(self, env_id: str, error: ErrorInfo) -> EnvMetadata:
         """Record an async-bring-up failure (→ status ``error``). Idempotent overwrite."""
-        meta = self.read(env_id)
-        if meta is None:
-            raise KeyError(env_id)
-        updated = meta.model_copy(update={"last_error": error})
-        self.write(updated)
-        return updated
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None:
+                raise KeyError(env_id)
+            updated = meta.model_copy(update={"last_error": error})
+            self.write(updated)
+            return updated
 
     def clear_error(self, env_id: str) -> EnvMetadata:
         """Drop a recorded error (e.g. on a retrying ``/start``)."""
-        meta = self.read(env_id)
-        if meta is None:
-            raise KeyError(env_id)
-        updated = meta.model_copy(update={"last_error": None})
-        self.write(updated)
-        return updated
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None:
+                raise KeyError(env_id)
+            updated = meta.model_copy(update={"last_error": None})
+            self.write(updated)
+            return updated
 
     def set_name(self, env_id: str, name: str | None) -> EnvMetadata:
         """Set (``name``) or clear (``None``) the env's display name (slice 052). Stores exactly
         what it is handed — the caller passes the already-trimmed value for a set and ``None`` for a
         clear, never an empty string. Does not touch ``op``/``op_set_at``."""
-        meta = self.read(env_id)
-        if meta is None:
-            raise KeyError(env_id)
-        updated = meta.model_copy(update={"name": name})
-        self.write(updated)
-        return updated
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None:
+                raise KeyError(env_id)
+            updated = meta.model_copy(update={"name": name})
+            self.write(updated)
+            return updated
 
     # --- recents MRU -------------------------------------------------------------------
 
@@ -217,12 +290,15 @@ class MetadataStore:
         return [str(item) for item in items] if isinstance(items, list) else []
 
     def record_recent(self, repo: str) -> None:
-        """Push ``repo`` to the front of the MRU (deduped, capped at 10)."""
-        current = [r for r in self.recents() if r != repo]
-        current.insert(0, repo)
-        path = self._recents_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write(path, json.dumps({"repos": current[:RECENTS_LIMIT]}, indent=2) + "\n")
+        """Push ``repo`` to the front of the MRU (deduped, capped at 10). Under the recents lock:
+        this is a read-modify-write on one shared file, so two concurrent creates would otherwise
+        lose an MRU entry — cosmetic in effect, identical in kind to the per-env lost update."""
+        with self._recents_lock:
+            current = [r for r in self.recents() if r != repo]
+            current.insert(0, repo)
+            path = self._recents_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(path, json.dumps({"repos": current[:RECENTS_LIMIT]}, indent=2) + "\n")
 
 
 def new_metadata(env_id: str, repo: str, op: EnvOp = EnvOp.create) -> EnvMetadata:

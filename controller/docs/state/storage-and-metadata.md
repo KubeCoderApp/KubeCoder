@@ -130,3 +130,36 @@ the on-disk manifest every reconstitution (D045). Two fields are load-bearing be
 Writes are **atomic** (tmp file + rename) so a concurrent read never sees a partial file. The repo
 **recents MRU** (`<zfs>/system/recents.json`) is maintained here too — deduped, capped at 10, pushed
 on each create — feeding [repo-discovery.md](../config/repo-discovery.md).
+
+## Mutations are serialised per env
+
+Every mutator (`set_op`, `set_error`, `clear_error`, `set_name`) is a **read-modify-write** —
+`read()` → `model_copy(update=…)` → atomic write — and `model_copy` carries the writer's *whole*
+snapshot of the record. The atomic write makes each **write** atomic; it does **not** serialise the
+**pair**, so two interleaved mutators lose an update. That matters because several threads mutate
+this store concurrently: the **API thread** (`set_op`/`clear_error` on stop/kill/start/reset/delete,
+`set_name` on a rename), the **bring-up pool threads** (`set_error` on a failed bring-up,
+`clear_error` on a successful one), the **recovery thread** (`set_error`) and the **watch thread**
+(the pod-alive marker, see [recovery.md](../lifecycle/recovery.md)). A `set_error` that read before
+a concurrent `set_op(stop)` landed would write the old op straight back — the env would never derive
+`stopped`, and a lost `set_op(delete)` would defeat the recovery pass's delete-resume.
+
+So each read-modify-write is held under the **env's own lock** (`MetadataStore.locked` — an
+`EnvGate`-style registry: the registry lock guards only find-or-create, never the work), making it
+one indivisible unit against that record. The lock is **per env**, so one env's file IO never
+serialises another's; it is **re-entrant**, because the mutators write through the public `write()`,
+which takes the same lock (a blind create-path write has to serialise against a concurrent mutator
+too); and it is held across the store's own file IO and nothing else — never a k8s call, a
+reconcile, or an event emit (the lock-ordering rule in [gate.md](../lifecycle/gate.md)). A new
+in-lock mutation whose check must happen *inside* the serialisation (read → check → write, as the
+marker stamp does) composes through the same `locked(env_id)` seam. The recents MRU is a
+read-modify-write on **one shared file**, so it has its own single lock.
+
+**Reads stay lock-free**, deliberately: the tmp+rename write already guarantees a reader sees a
+complete file, and `EventReconciler.reconcile` reads the record *while holding its own lock*, so
+locking the read path would introduce a reconciler-lock → store-lock ordering edge (latent today —
+no store mutator reconciles — but it is why reads must not casually take the lock).
+
+The scope is **in-process**, which is the right scope: the controller is a single replica whose
+other coordination (the `LiveCache`, the `EnvGate`) is in-memory too, so an in-process lock covers
+every writer. A second replica would need file locking on the share — noted, not built.
