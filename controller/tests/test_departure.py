@@ -38,7 +38,7 @@ from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
 from kubecoder_controller.context import ControllerContext
 from kubecoder_controller.departure import departure_error
-from kubecoder_controller.env_gate import SafePoint
+from kubecoder_controller.env_gate import JobKind, SafePoint
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LivePod, PodLiveness
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -920,6 +920,129 @@ def test_a_retry_landing_during_the_confirming_read_records_nothing(
     assert final.last_error is None  # the stale verdict was declined
     assert context.store.get(ENV).status is EnvStatus.running  # the env is healthy, and stays so
     assert not _errors(emitter)
+
+
+def test_a_bringup_already_holding_the_slot_declines_the_verdict(
+    config: ControllerConfig, settings: Settings, tmp_path: Path
+) -> None:
+    # THE carve-out, pinned directly (INVARIANT.md §"The job slot is defence-in-depth — with exactly
+    # one carve-out"): a window a bring-up opens *inside* `gate.job` is covered by the slot for its
+    # whole length, and there the gate is not defence-in-depth — it is *the* suppressor. Here the
+    # bring-up is parked at `before_pod` with the slot HELD and the pod genuinely absent, which is
+    # what create_pod's [delete → recreate] (task 05) will make routine.
+    #
+    # This is the case the epoch alone cannot catch — the job acquired the slot BEFORE the baseline
+    # was read, so its bump is already inside the baseline and nothing "moves" at the write. Only
+    # `in_flight` declines it. The two gate-3 reads cover disjoint halves of the timeline, and this
+    # is the half `in_flight` owns.
+    store = MetadataStore(tmp_path / "zfs")
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config, settings, store, core_v1=core, emitter=emitter, executor=executor
+    )
+    _running(core, context, on_change, store)
+    store.set_error(ENV, ErrorInfo(type="internal", title="bring-up failed", time=now()))
+    context.env_service.start(ENV)  # the Retry: set_op(start); the bring-up is QUEUED
+    context.pod_alive.observe(ENV)  # the still-alive pod re-stamps the marker
+    _evict(core, context)  # the pod is evicted; the bring-up is about to recreate it
+
+    parked, release = threading.Event(), threading.Event()
+
+    def park_before_pod(safe_point: SafePoint, _env_id: str) -> None:
+        if safe_point is SafePoint.before_pod:
+            parked.set()
+            release.wait(5)
+
+    context.env_service.gate.on_safe_point = park_before_pod
+    worker = threading.Thread(target=executor.run_pending, name="bringup")
+    worker.start()
+    assert parked.wait(5), "the bring-up never reached its safe point"
+    assert context.env_service.job_in_flight(ENV) is JobKind.bringup  # the slot is HELD…
+
+    context.departure.check(ENV)  # …so the detector must not judge this env's pod at all
+
+    assert store.read(ENV).last_error is None
+    assert not _errors(emitter)
+
+    release.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert naming.pod_name(ENV) in core.pods_named  # the Retry completed; the env is healthy
+    assert store.read(ENV).last_error is None
+
+
+def test_a_bringup_that_starts_inside_gate_3_itself_declines_the_verdict(
+    config: ControllerConfig, settings: Settings, tmp_path: Path
+) -> None:
+    # Gate 3 is TWO reads of the gate, and their ORDER is the whole mechanism. `job()` bumps the
+    # epoch on the worker thread as it takes the slot, so a bring-up that acquires *between* the two
+    # reads folds its own bump into the baseline — and then the write half compares an epoch that
+    # "never moved" and records anyway. The window is two adjacent statements wide, but the outcome
+    # is the worst one in the slice: a durable `error` latched on an env whose pod is alive and
+    # running (a recorded error wins over the pod), plus a false page, during the operator's own
+    # Retry. Reading the baseline FIRST is what closes it: a job that acquires at or after the
+    # baseline lands its bump above it; a job that was already holding the slot is caught by
+    # `in_flight`. This test fails if the two reads are swapped back.
+    #
+    # No task-05 code is needed to reach it: the bring-up is parked at `before_pod`, so the slot is
+    # held and the epoch is bumped while the pod is still genuinely absent — exactly the shape
+    # create_pod's [delete → recreate] will make routine.
+    store = MetadataStore(tmp_path / "zfs")
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config, settings, store, core_v1=core, emitter=emitter, executor=executor
+    )
+    _running(core, context, on_change, store)
+    # An `error` env whose pod is still UP (the bring-up failed after create_pod) — the one state in
+    # which a Retry legitimately re-stamps the marker under the SAME op instance, so no record gate
+    # can decline anything. The job epoch is the only signal left.
+    store.set_error(ENV, ErrorInfo(type="internal", title="bring-up failed", time=now()))
+    context.env_service.start(ENV)  # the Retry: set_op(start); the bring-up is QUEUED
+    context.pod_alive.observe(ENV)  # the still-alive pod re-stamps the marker
+    marked_under = store.read(ENV).op_instance
+    _evict(core, context)  # …and now the pod is evicted, while the bring-up still sits queued
+
+    parked, release = threading.Event(), threading.Event()
+
+    def park_before_pod(safe_point: SafePoint, _env_id: str) -> None:
+        if safe_point is SafePoint.before_pod:
+            parked.set()  # slot HELD, epoch bumped — and the pod not yet recreated
+            release.wait(5)
+
+    context.env_service.gate.on_safe_point = park_before_pod
+    worker = threading.Thread(target=executor.run_pending, name="bringup")
+
+    # The interleave, made deterministic: the worker picks the job up *inside* gate 3 — after its
+    # in-flight answer has been computed (still `None`: the job was queued) and before the next
+    # statement runs. Whichever of gate 3's two reads happens second sees a world where a bring-up
+    # is already holding the slot.
+    real_in_flight = context.env_service.job_in_flight
+
+    def in_flight_then_the_worker_wakes(env_id: str) -> Any:
+        answer = real_in_flight(env_id)  # None — nothing holds the slot *yet*
+        if not parked.is_set():
+            worker.start()
+            assert parked.wait(5), "the bring-up never reached its safe point"
+        return answer  # …the stale answer gate 3 goes on to act upon
+
+    context.env_service.job_in_flight = in_flight_then_the_worker_wakes
+
+    context.departure.check(ENV)  # the confirming read sees the pod absent — it genuinely is
+
+    assert real_in_flight(ENV) is JobKind.bringup  # the slot was PROVABLY held at write time
+    assert store.read(ENV).op_instance == marked_under  # and no record gate moved at all
+    assert store.read(ENV).last_error is None  # …so only the epoch could decline it — and did
+    assert not _errors(emitter)
+
+    release.set()  # let the Retry finish: the pod comes back and the env is healthy
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert naming.pod_name(ENV) in core.pods_named
+    assert store.read(ENV).last_error is None  # nothing was left latched on a running env
 
 
 def test_a_bringup_that_runs_inside_the_confirming_read_declines_the_verdict(

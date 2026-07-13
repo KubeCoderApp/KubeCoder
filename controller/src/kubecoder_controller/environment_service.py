@@ -446,7 +446,11 @@ class EnvironmentService:
         The companion to :meth:`job_in_flight` for a caller that decides across slow work: the
         departure detector captures it before its apiserver read and re-checks it before recording,
         so a bring-up that ran under that read — recreating the very pod the read saw missing —
-        invalidates the verdict instead of being invisible to it (slice 082)."""
+        invalidates the verdict instead of being invisible to it (slice 082).
+
+        Capture it **before** asking :meth:`job_in_flight`, never after: the bump lands on the
+        worker thread as the slot is acquired, so a job starting between the two reads would fold
+        its own bump into a later baseline and vanish. See ``EnvGate.job_epoch``."""
         return self._gate.job_epoch(env_id)
 
     def resume_delete(self, env_id: str) -> None:

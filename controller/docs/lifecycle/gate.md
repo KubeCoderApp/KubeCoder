@@ -79,11 +79,19 @@ outside it touches `EnvGate` directly):
   — as if it had never run. The epoch (monotonic, bumped on every slot **acquire**) makes that visible:
   capture it, re-read it before acting, and decline if it moved.
 
-The [departure detector](recovery.md) is the caller that needs it — it consults the slot and then takes
-a 30 s-bounded apiserver read before writing — and it is the reason `create_pod`'s
+**Ask them in this order: `job_epoch` first, then `in_flight`.** The bump happens on the worker thread
+as the slot is acquired, so a job that acquires *between* the two reads lands its bump ahead of a later
+baseline — folding itself into that baseline and going unseen, leaving the caller comparing an epoch
+that "never moved". Taken baseline-first the two answers cover **disjoint halves of the timeline**, and
+nothing falls between them: a job already holding the slot is reported by `in_flight`; a job that takes
+it at or after the baseline moves the epoch.
+
+The [departure detector](recovery.md) is the caller that needs both — it consults the gate and then
+takes a 30 s-bounded apiserver read before writing — and it is the reason `create_pod`'s
 `[delete → recreate]` window is *actually* suppressed by the slot rather than merely documented as
-being. A future reader that acts on `in_flight` across anything slow should take the epoch too; one
-that acts on it immediately (recovery, on its own thread, with no IO in between) does not need to.
+being. A future reader that acts on `in_flight` across anything slow must take the epoch too, in that
+order; one that acts on it immediately (recovery, on its own thread, with no IO in between) does not
+need to.
 
 ## Testing seams
 

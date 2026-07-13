@@ -159,6 +159,14 @@ class EnvGate:
         about the env's pod. It only ever increases, so a stale reader can never mistake a new job
         for its own quiet window.
 
+        **Capture the epoch BEFORE asking :meth:`in_flight`** — the order is the mechanism, not a
+        detail. The bump happens on the worker thread as the slot is acquired, so a job acquiring
+        *between* the two reads lands its bump ahead of a later baseline, folding itself into that
+        baseline and going unseen: the reader then compares an epoch that "never moved". Read in the
+        right order the two answers are exhaustive and cover disjoint halves of the timeline — a job
+        already holding the slot is reported by ``in_flight``; a job that takes it at or after the
+        baseline moves the epoch — so a reader that checks **both** cannot be surprised by either.
+
         (An entry pruned by :meth:`discard` — success-path teardown only — restarts the count at 0.
         A reader that captured a higher epoch therefore sees a *different* value and declines; and
         by then the env's ``metadata.json`` is gone, so every writer is already a no-op.)"""

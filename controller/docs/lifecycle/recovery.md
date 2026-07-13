@@ -105,12 +105,22 @@ while the terminating pod is still present.
    This gate comes **before** the read, which is what keeps an interrupted or not-yet-started bring-up
    — pod-less, error-less, and hit on *every* hook entry — from reading the apiserver at all.
 3. **the job slot** — defence-in-depth, *except* in one place (below), where it is the whole
-   suppressor. Asked **twice**: `in_flight` answers *"is a bring-up running right now"*, which is a
-   point-in-time fact and therefore worthless to a decision that spans a network call — so the gate's
-   **job epoch** (`EnvGate.job_epoch`, *"how many jobs have started for this env"*) is captured with
-   it and re-checked at the write. A bring-up that starts, mutates the pod and finishes *entirely
-   inside* the confirming read would otherwise leave `in_flight` reading `None` on both sides of its
-   own window, as if it had never run.
+   suppressor. Asked **twice**, because one question is not enough: `in_flight` answers *"is a
+   bring-up running right now"*, a point-in-time fact and therefore worthless to a decision that
+   spans a network call — so the gate's **job epoch** (`EnvGate.job_epoch`, *"how many jobs have
+   started for this env"*) is captured with it and re-checked at the write. A bring-up that starts,
+   mutates the pod and finishes *entirely inside* the confirming read would otherwise leave
+   `in_flight` reading `None` on both sides of its own window, as if it had never run.
+
+   **The epoch baseline is read *before* `in_flight`, and the order is the mechanism.** The bump
+   happens on the worker thread as the slot is acquired, so a bring-up that acquires *between* the
+   two reads would land its bump ahead of a later baseline — folding itself into the baseline and
+   going unseen, so the write half compares an epoch that "never moved". Read in this order the two
+   answers cover **disjoint halves of the timeline** and nothing falls between them: a job already
+   holding the slot is reported by `in_flight`; a job that takes it at or after the baseline moves
+   the epoch. (Which is also why the write half does not re-ask `in_flight`: a job running at write
+   time either was running at gate 3 — and we returned — or started after the baseline, and moved
+   the epoch.)
 4. **the confirming read** — one `get_pod`, authoritative and rare.
 
 **Why a cache observation is never enough.** The `LiveCache` is lossy by construction (see

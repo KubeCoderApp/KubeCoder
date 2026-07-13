@@ -219,14 +219,27 @@ class DepartureDetector:
         # queued bring-up holds no slot).
         #
         # ``in_flight`` alone is only a *point-in-time* answer, and this decision is not a point —
-        # it spans the apiserver read below. So the job EPOCH is captured with it and re-checked at
-        # the write: a bring-up that starts, deletes the dead pod, recreates it and finishes, all
-        # inside our read, would otherwise leave ``in_flight`` reading ``None`` on both sides of the
+        # it spans the apiserver read below. So the job EPOCH is captured too and re-checked at the
+        # write: a bring-up that starts, deletes the dead pod, recreates it and finishes, all inside
+        # our read, would otherwise leave ``in_flight`` reading ``None`` on both sides of its own
         # window, as if it had never run. The epoch is what makes the slot's suppression a fact at
-        # the moment of writing rather than a fact at the moment of asking.
+        # the moment of *writing* rather than at the moment of asking.
+        #
+        # THE ORDER OF THESE TWO READS IS THE MECHANISM, and it must stay this way. ``job()`` bumps
+        # the epoch on the worker thread as it acquires the slot, so a bring-up that acquires
+        # *between* the two reads would bump the epoch BEFORE a later baseline read — folding its
+        # own bump into the baseline, and so making itself invisible to the write half, which then
+        # sees an epoch that "never moved". Baseline first, and the two reads are exhaustive:
+        #   - a job holding the slot BEFORE the baseline and still holding it → ``in_flight``
+        #     reports it here, and we return;
+        #   - a job that acquires the slot AT OR AFTER the baseline → its bump lands above the
+        #     baseline, so the write half sees the epoch move and declines — whether it is still
+        #     running by then or has already come and gone.
+        # (So the write half need not re-ask ``in_flight``: a job running at write time either was
+        # running here — and we returned — or started after the baseline and moved the epoch.)
+        ran_jobs = self._env_service.job_epoch(env_id)
         if self._env_service.job_in_flight(env_id) is JobKind.bringup:
             return
-        ran_jobs = self._env_service.job_epoch(env_id)
         # Gate 4 — the confirming read (authoritative, rare). The cache is lossy; only the
         # apiserver can say whether the pod is alive *now*. Taken deliberately OUTSIDE the store
         # lock (the lock is held across the store's own file IO and nothing else — the §6.6
