@@ -76,3 +76,53 @@ def test_neither_mode_is_usage_error() -> None:
     # TS-CN-08-03: passing NEITHER metadata_store= nor root= is a usage error → ValueError.
     with pytest.raises(ValueError):
         build_controller_app()
+
+
+# --- FakeCoreV1: one pod collection, two views that cannot disagree (slice 082) ---------
+
+
+def test_a_fixture_seeded_pod_is_visible_to_both_the_list_and_the_get() -> None:
+    # The trap this closes: the watch lists `pods`, while an imperative get reads `pods_named`. A
+    # `FakeCoreV1(pods=[…])` fixture used to show the watch a pod that `get_pod` then 404'd on — so
+    # the pod-alive marker's confirming read would silently see "gone" and never stamp, and a
+    # suppression test in a later task (whose detector GATES on the marker) would pass vacuously.
+    from kubecoder_controller.k8s import K8sClient
+    from kubecoder_controller.testing import seed_pod
+    from kubecoder_controller.watch import env_id_of
+
+    core = FakeCoreV1()
+    seed_pod(core, "proj-abc123")
+    k8s = K8sClient("kubecoder-prd", core, None)
+
+    listed = [env_id_of(pod) for pod in k8s.list_pods()]
+    got = k8s.get_pod("proj-abc123")
+
+    assert listed == ["proj-abc123"]  # the watch sees it…
+    assert got is not None  # …and so does the imperative read
+
+
+def test_a_pod_created_through_the_write_path_is_listed_too() -> None:
+    # The other direction of the same union: a pod created through the write path is a pod in the
+    # cluster, so the watch's list must show it (mirroring list_namespaced_service).
+    from kubecoder_controller.k8s import K8sClient
+
+    core = FakeCoreV1()
+    k8s = K8sClient("kubecoder-prd", core, None)
+    core.create_namespaced_pod("kubecoder-prd", {"metadata": {"name": "proj-abc123"}})
+
+    assert len(k8s.list_pods()) == 1
+    assert k8s.get_pod("proj-abc123") is not None
+
+
+def test_deleting_a_fixture_seeded_pod_removes_it_from_both_views() -> None:
+    from kubecoder_controller.k8s import K8sClient
+    from kubecoder_controller.testing import seed_pod
+
+    core = FakeCoreV1()
+    seed_pod(core, "proj-abc123")
+    k8s = K8sClient("kubecoder-prd", core, None)
+
+    k8s.delete_pod("proj-abc123")
+
+    assert k8s.list_pods() == []
+    assert k8s.get_pod("proj-abc123") is None

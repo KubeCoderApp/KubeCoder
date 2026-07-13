@@ -33,19 +33,35 @@ a false error on every restart. A **failed** pod never stamps: on a Retry agains
 ``set_op(start)`` clears the marker while the corpse is still present; if the corpse could stamp it,
 the failed-pod recorder would re-fire during the operator's own Retry.
 
-**The stamp is atomic against a racing op change.** The write half runs inside the store's per-env
-serialisation (``MetadataStore.locked``): re-read the record, check the op is *still* a bring-up op
-and the marker is *still* absent, write. So a concurrent ``set_op`` can neither be rolled back by
-the stamp nor slip between its check and its write — and because every commanded pod removal records
-its op *first*, a commanded removal racing the confirming read ends with the marker cleared either
-way. The k8s read is deliberately taken **outside** the lock (the lock is held across the store's
-own file IO and nothing else — the §6.6 lock-ordering rule).
+**Evidence is bound to the op *instance* it was gathered under.** The confirming read takes time,
+and the record is mutable while it is in flight: the full-sync restart (``set_op(stop)`` →
+``delete_pod`` → ``set_op(start)``) can run to completion during that round trip, and it holds **no
+job slot**, so nothing else suppresses it. Checking only that the op is *still* ``create``/``start``
+would then let evidence about the **old** pod land under the **new** start — the marker would claim
+a pod that no longer exists, and the departure detector would page the operator on a healthy
+restart. So the stamp captures the op instance (``_op_instance`` — the op **and** its ``op_set_at``
+recording stamp) before the read, and the in-lock check requires the record to still be that same
+instance. Atomic on the op's *identity*, not merely its value: the check-then-act INVARIANT.md
+forbids, closed one level up.
 
-**The cost, stated.** Gate order is cheapest-first, so the reads are bounded by the marker itself:
-an env whose cached pod is not alive costs nothing; an env that is **already stamped** stops at the
+**The write half is serialised.** It runs inside the store's per-env lock
+(``MetadataStore.locked``): re-read, re-check (instance unchanged, still unstamped), write. A
+``set_op`` racing it either lands first (this stamp then sees a new instance and declines) or waits
+(and then clears the marker this stamp just wrote) — the record can never end up carrying another
+op's evidence. The k8s read is deliberately taken **outside** the lock (the lock is held across the
+store's own file IO and nothing else — the §6.6 lock-ordering rule), which is exactly why the
+instance check has to exist.
+
+**The cost, stated.** The confirming read is the first synchronous network IO on the watch thread,
+so its exposure is worth saying out loud. Gate order is cheapest-first, and the marker bounds it: an
+env whose cached pod is not alive costs nothing; an env that is **already stamped** stops at the
 record read and issues **no** k8s read, ever. Only an env that is unstamped *and* looks alive
-confirms — i.e. essentially once per bring-up, at the moment the new pod comes up, plus the rare
-stale-cache blip. Steady state is one record read per hook entry and zero writes.
+confirms — essentially once per bring-up, when its new pod comes up, plus the rare stale-cache blip.
+The read is bounded (``IMPERATIVE_REQUEST_TIMEOUT_SECONDS``, k8s.py) and an apiserver slow enough to
+matter has already broken the watch itself, which the crash-only watchdog polices. A slow read
+cannot produce a *wrong* stamp — the op-instance check turns lateness into a declined stamp, retried
+on the next hook entry — it can only delay one. Steady state: one record read per hook entry, zero
+writes, zero k8s reads.
 """
 
 from __future__ import annotations
@@ -56,9 +72,31 @@ from datetime import UTC, datetime
 from . import naming
 from .k8s import K8sClient
 from .live import LiveCache, PodLiveness, live_pod_from_obj, pod_liveness
-from .metadata import BRINGUP_OPS, MetadataStore
+from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
 
 logger = logging.getLogger(__name__)
+
+
+def _stampable(meta: EnvMetadata) -> bool:
+    """The record accepts a stamp: it is under a bring-up op and carries no marker yet (the marker
+    is a *transition* — an already-stamped env is never re-written)."""
+    return meta.op in BRINGUP_OPS and meta.pod_alive_at is None
+
+
+def _op_instance(meta: EnvMetadata) -> tuple[EnvOp, datetime]:
+    """The identity of the op the record is *currently* running — not just which op it is, but
+    **which recording of it**.
+
+    ``set_op`` is the sole writer of both halves and refreshes ``op_set_at`` on every call
+    (metadata.py), so a re-recorded op — ``/stop`` → ``/start``, or a ``/start`` on an already-
+    starting env — yields a different instance even though the *value* is ``start`` again. And
+    because ``set_op`` runs under the env lock and writes the file before returning, two successive
+    recordings cannot share a timestamp.
+
+    The stamp carries this across its confirming read: evidence gathered under one bring-up op may
+    only be written back to that same one. Without it, the in-lock check is atomic on the op's value
+    but check-then-act on its identity — exactly the substitution INVARIANT.md forbids."""
+    return (meta.op, meta.op_set_at)
 
 
 class PodAliveObserver:
@@ -94,23 +132,32 @@ class PodAliveObserver:
         meta = self._meta.read(env_id)
         if meta is None:
             return  # the env folder raced away under a delete — a no-op, not a crash
-        if meta.op not in BRINGUP_OPS or meta.pod_alive_at is not None:
+        if not _stampable(meta):
             return
+        # The op INSTANCE the evidence is about to be gathered under (see ``_op_instance``). The
+        # whole point of carrying it: the op's *value* is not enough — a ``/stop`` → ``/start``
+        # returns it to ``start``, and evidence taken under the old start must not land under the
+        # new one.
+        observed_under = _op_instance(meta)
 
         # Gate 3 — the confirming read (authoritative, rare). The cached snapshot may predate a
         # delete that has already happened; only the apiserver can say the pod is alive *now*.
         if self._pod_now(env_id) is not PodLiveness.alive:
             return
 
-        # The write half, as ONE unit against the record: the op is re-read *inside* the store's
-        # per-env lock, so a ``set_op`` racing this stamp either lands first (and this stamp then
-        # sees the new op and declines) or waits (and then clears the marker this stamp just
-        # wrote). It can never end up as {op: <new>, marker: present}.
+        # The write half, as ONE unit against the record: re-read inside the store's per-env lock
+        # and write only if the record is STILL the one the evidence belongs to — same op instance,
+        # still unstamped. A ``set_op`` that landed while the read was in flight (the full-sync
+        # restart's ``set_op(stop)`` → ``delete_pod`` → ``set_op(start)`` is the sequence that
+        # matters, and it holds no job slot) changes the instance, so the stamp declines and the
+        # marker stays clear — no branch can fire until the NEW pod is observed alive. A ``set_op``
+        # that lands after this write is serialised behind the lock and clears the marker itself.
+        # Either way the record can never carry evidence gathered under a different op.
         with self._meta.locked(env_id):
             meta = self._meta.read(env_id)
             if meta is None:
                 return
-            if meta.op not in BRINGUP_OPS or meta.pod_alive_at is not None:
+            if not _stampable(meta) or _op_instance(meta) != observed_under:
                 return
             self._meta.write(meta.model_copy(update={"pod_alive_at": datetime.now(UTC)}))
         logger.info("env %s: pod observed alive (pod-alive marker set)", env_id)

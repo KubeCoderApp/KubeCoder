@@ -203,9 +203,10 @@ def seed_pod(
     ready: bool = True,
     deleting: bool = False,
 ) -> dict[str, Any]:
-    """Seed ``env_id``'s pod into the fake cluster, as the apiserver would hold it: env-id labelled,
-    and present in BOTH of ``FakeCoreV1``'s pod stores — the ``pods`` list the watch resync lists,
-    and the ``pods_named`` map an imperative ``read_namespaced_pod`` reads (``K8sClient.get_pod``).
+    """Seed ``env_id``'s pod into the fake cluster's pod collection, as the apiserver would hold it:
+    env-id labelled, named after the env (``naming.pod_name``), and therefore visible to BOTH the
+    watch's list and an imperative ``read_namespaced_pod`` (``K8sClient.get_pod``) — ``FakeCoreV1``
+    keeps its two pod stores consistent, so there is no way to seed one and not the other.
 
     Use it whenever a test needs the pod to be *real* rather than merely cached: the pod-alive
     marker's stamp confirms against the apiserver, so a cache entry alone is (deliberately) not
@@ -224,8 +225,7 @@ def seed_pod(
     }
     if deleting:
         obj["metadata"]["deletion_timestamp"] = "2026-07-01T12:00:00Z"
-    core.pods = [p for p in core.pods if _obj_name(p) != naming.pod_name(env_id)] + [obj]
-    core.pods_named[naming.pod_name(env_id)] = obj
+    core.pods = [p for p in core.pods if pod_key(p) != naming.pod_name(env_id)] + [obj]
     return obj
 
 
@@ -278,6 +278,15 @@ def _obj_labels(obj: Any) -> dict[str, str]:
         return {}
     labels = meta.get("labels") if isinstance(meta, dict) else getattr(meta, "labels", None)
     return labels or {}
+
+
+def pod_key(obj: Any) -> str | None:
+    """The name a pod is addressable by in :class:`FakeCoreV1` — its ``metadata.name``, or, for a
+    fixture pod written without one, its env-id label (the controller's pod name **is** the env-id,
+    ``naming.pod_name``). One key for both of the fake's pod views, so a pod that the watch can list
+    is a pod an imperative ``get`` can read."""
+    name = _obj_name(obj)
+    return name if name else _obj_labels(obj).get(LABEL_ENV_ID)
 
 
 def _labels_match(obj: Any, label_selector: str | None) -> bool:
@@ -346,7 +355,27 @@ class FakeCoreV1:
         )
 
     def list_namespaced_pod(self, _ns: str, **_kw: Any) -> Any:
-        return SimpleNamespace(items=self.pods)
+        # ONE pod collection, two views — exactly as ``list_namespaced_service`` already does for
+        # Services. ``self.pods`` is the fixture/watch-seeded list and ``self.pods_named`` holds
+        # pods created through the write path; a real apiserver lists and gets the same objects, so
+        # the two are unioned here (keyed by ``pod_key``, the created one winning), and
+        # ``read_namespaced_pod`` resolves against the same union. That is what stops a
+        # ``FakeCoreV1(pods=[…])`` fixture from showing the watch a pod an imperative ``get_pod``
+        # cannot find — a divergence the pod-alive marker's confirming read would silently read as
+        # "the pod is gone".
+        keyless = [obj for obj in self.pods if pod_key(obj) is None]
+        return SimpleNamespace(items=[*self._pod_union().values(), *keyless])
+
+    def _pod_union(self) -> dict[str, Any]:
+        """Every addressable pod in the fake cluster, keyed by ``pod_key`` (a pod created through
+        the write path wins over a same-named fixture pod)."""
+        union: dict[str, Any] = {}
+        for obj in self.pods:
+            key = pod_key(obj)
+            if key is not None:
+                union[key] = obj
+        union.update(self.pods_named)
+        return union
 
     def list_namespaced_service(
         self, _ns: str, label_selector: str | None = None, **_kw: Any
@@ -453,9 +482,13 @@ class FakeCoreV1:
                 self.pods_named.pop(name, None)
                 raise _api_exception(404)
             return self.pods_named[name]
-        if name not in self.pods_named:
+        # Resolved against the SAME union the list path serves (see list_namespaced_pod), so a
+        # fixture pod seeded into ``pods`` is readable here too — the fake cannot show the watch a
+        # pod that an imperative get then 404s on.
+        pod = self._pod_union().get(name)
+        if pod is None:
             raise _api_exception(404)
-        return self.pods_named[name]
+        return pod
 
     def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("pod", name))
@@ -465,7 +498,10 @@ class FakeCoreV1:
             # clears after this many read polls — until then a recreate hits the 409.
             self._terminating[name] = self._linger_delete_polls
         else:
+            # Gone from the cluster, so gone from BOTH views (a deleted fixture pod must not keep
+            # showing up in the list — one pod collection, one truth).
             self.pods_named.pop(name, None)
+            self.pods = [obj for obj in self.pods if pod_key(obj) != name]
 
     def delete_namespaced_service(self, name: str, _ns: str, **_kw: Any) -> Any:
         self.deleted.append(("service", name))

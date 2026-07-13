@@ -124,7 +124,9 @@ are load-bearing beyond identity:
 - **`opSetAt`** — when the current `op` was last recorded. Stamped on create and refreshed on every
   `set_op`, so a legitimate `/start` resets the grace window the recovery pass measures against (see
   [recovery.md](../lifecycle/recovery.md)). `createdAt` is set once and is the wrong anchor for a
-  long-lived env that is later started.
+  long-lived env that is later started. It is also what makes `(op, opSetAt)` the **identity of an op
+  instance** — *which recording* of `start` this env is running, not merely that it is running one —
+  which the pod-alive marker's stamp relies on (below).
 - **`lastError`** — set when an async bring-up/teardown fails (there is no pod to read a Failed phase
   from), so status derives `error` and the env is retained; cleared on a retry.
 - **`podAliveAt`** — the **pod-alive marker** (below).
@@ -179,18 +181,33 @@ That is what makes every commanded pod removal quiet: stop, kill, delete and the
 all record their op **before** touching the pod, so the marker is already gone when the pod goes. A
 create writes a brand-new record (`new_metadata`), unstamped by construction.
 
-The stamp's write half is a read-check-write **inside** the store's per-env lock (the `locked(env_id)`
-seam below): re-read the record, check the op is still a bring-up op (`create`/`start`) and the marker
-is still absent, write. So a `set_op` racing the stamp can neither be rolled back by it nor slip
-between its check and its write — the op and the marker are always written as one consistent pair.
-(The apiserver read is taken *outside* the lock: the lock is held across the store's own file IO and
-nothing else — the lock-ordering rule in [gate.md](../lifecycle/gate.md).)
+**The evidence is bound to the op *instance* it was gathered under.** The confirming read takes time,
+and the record is mutable while it is in flight: the full-sync restart (`set_op(stop)` → `delete_pod`
+→ `set_op(start)`) can run to completion during that round trip, and it holds **no job slot**, so
+nothing else suppresses it. Because it returns `op` to the *value* `start`, an in-lock check that only
+asked "is this still a bring-up op?" would happily write the **old** pod's evidence under the **new**
+start — the marker would then claim a pod that no longer exists, and the departure detector would page
+the operator on a healthy restart. So the stamp captures the op instance — `(op, opSetAt)` — *before*
+the read, and writes only if the record is still that same instance. Atomic on the op's **identity**,
+not merely its value.
+
+The write half is therefore a read-check-write **inside** the store's per-env lock (the `locked(env_id)`
+seam below): re-read, check the instance is unchanged and the marker still absent, write. A `set_op`
+racing it either lands first (the stamp sees a new instance and declines) or waits (and then clears
+the marker the stamp just wrote) — the record can never carry another op's evidence. (The apiserver
+read is taken *outside* the lock: the lock is held across the store's own file IO and nothing else —
+the lock-ordering rule in [gate.md](../lifecycle/gate.md) — which is precisely why the instance check
+has to exist.)
 
 **Writes — and confirming reads — are transitions, not events.** The gates run cheapest-first: the
 cache check is free; the record read then short-circuits any **already-stamped** env, so it never
 reaches the apiserver again; only an env that is unstamped *and* looks alive confirms — essentially
 once per bring-up, when its new pod comes up. Steady state is one record read per hook entry (the
-same order as the reconcile the hook already runs), zero writes, and zero k8s reads.
+same order as the reconcile the hook already runs), zero writes, and zero k8s reads. That read is the
+**first synchronous network IO on the watch thread** — bounded by the imperative client's 30 s
+deadline, and an apiserver slower than that has already broken the watch itself (which the crash-only
+watchdog polices, see [watch.md](watch.md)). A slow read cannot produce a *wrong* stamp: the
+op-instance check turns lateness into a declined stamp, retried on the next hook entry.
 
 Writes are **atomic** (tmp file + rename) so a concurrent read never sees a partial file. The repo
 **recents MRU** (`<zfs>/system/recents.json`) is maintained here too — deduped, capped at 10, pushed

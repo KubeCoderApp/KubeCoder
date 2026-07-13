@@ -16,6 +16,7 @@ All fake-only: no cluster, no network, no threads except the two the atomicity t
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -341,6 +342,71 @@ def test_a_stamp_racing_a_set_op_never_leaves_op_start_with_the_marker_present(
     final = store.read(ENV)
     assert final.op is EnvOp.stop  # the stamp never rolls the commanded op back
     assert final.pod_alive_at is None  # and never leaves evidence under the new op
+
+
+# --- M1 (round 2): evidence belongs to the op INSTANCE it was gathered under -------------
+
+
+def test_a_stop_start_during_the_confirming_read_does_not_stamp_the_old_pods_evidence(
+    tmp_path: Path,
+) -> None:
+    # The r2 regression. The dangerous interval is [record read → lock taken], and the confirming
+    # read's round trip sits inside it. The full-sync restart (set_op(stop) → delete_pod →
+    # set_op(start)) runs to completion during that flight and holds NO job slot — and it returns
+    # the op's *value* to `start`, so a value-only check passes. The evidence, though, is about
+    # the OLD pod, which no longer exists: stamping it would leave {op: start(T2), marker: present}
+    # with no pod in the cluster — exactly what task 03's detector latches a durable error on, on a
+    # healthy routine restart. The op-INSTANCE check (op + op_set_at) is what declines it.
+    in_read, release = threading.Event(), threading.Event()
+
+    class BlockingCore(FakeCoreV1):
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            served = super().read_namespaced_pod(name, _ns, **_kw)  # served: the pod IS alive
+            in_read.set()
+            release.wait(5)
+            return served  # …but the response lands late, after the restart
+
+    core, store, cache = BlockingCore(), MetadataStore(tmp_path), LiveCache()
+    store.write(new_metadata(ENV, REPO, EnvOp.start))
+    seed_pod(core, ENV)  # the OLD pod, alive in the cluster
+    cache.set_pod(ENV, LivePod(phase="Running", ready=True))
+    observer = _observer(store, cache, core)
+
+    watch = threading.Thread(target=lambda: observer.observe(ENV), name="watch")
+    watch.start()
+    assert in_read.wait(5), "the confirming read never started"
+
+    store.set_op(ENV, EnvOp.stop)  # the full-sync restart, on the API thread…
+    core.delete_namespaced_pod(ENV, "kubecoder-prd")  # …the old pod goes…
+    store.set_op(ENV, EnvOp.start)  # …and op=start is re-recorded (a NEW instance)
+
+    release.set()
+    watch.join(timeout=5)
+    assert not watch.is_alive()
+
+    final = store.read(ENV)
+    assert final.op is EnvOp.start  # the restart's op stands
+    assert final.pod_alive_at is None  # but it carries no evidence — the old pod's is not its own
+    assert core.pods_named == {} and core.pods == []  # and indeed there is no pod at all
+
+
+def test_a_re_recorded_same_op_is_a_new_instance(tmp_path: Path) -> None:
+    # The instance is (op, op_set_at), not op alone: a /start on an already-starting env re-records
+    # the same VALUE, and that must still count as a new instance (set_op cleared the marker, so
+    # evidence from before it must not be written back).
+    core, store, cache = FakeCoreV1(), MetadataStore(tmp_path), LiveCache()
+    store.write(new_metadata(ENV, REPO, EnvOp.start))
+    before = store.read(ENV)
+    seed_pod(core, ENV)
+    cache.set_pod(ENV, LivePod(phase="Running", ready=True))
+
+    after = store.set_op(ENV, EnvOp.start)
+
+    assert after.op is before.op  # same op value…
+    assert after.op_set_at > before.op_set_at  # …different recording — a different instance
+    # and a stamp taken now belongs to the NEW instance, so it lands normally
+    _observer(store, cache, core).observe(ENV)
+    assert store.read(ENV).pod_alive_at is not None
 
 
 # --- CT-09: no repeat writes (and no repeat reads); an old record reads as marker-absent -
