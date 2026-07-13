@@ -62,8 +62,19 @@ code matches it.
 
 ## Logging
 
-- Use `log/slog` with structured key/value pairs, never `fmt.Print`. `main.go` installs the
-  default text handler once.
+- **slog is the daemon's channel; the `kc` CLI prints and never logs** (D155, see
+  [binary-modes.md](binary-modes.md#d155--slog-is-the-daemons-channel-the-kc-cli-emits-no-slog)).
+  Which of the two rules below applies is decided by the code's *mode*, not by the package:
+  - **Daemon-reachable code** (the setup steps, the servers, the capabilities, the session manager):
+    use `log/slog` with structured key/value pairs, never `fmt.Print`.
+  - **CLI-reachable code** (`sessioncli`, `projectcli`, `synccli`, `renamecli`, `cexec`): **print** —
+    to an **injected** `io.Writer` for stdout/stderr, never `slog`, and never the process globals
+    directly (so the output is testable). `dispatch` installs a dead slog handler on every non-daemon
+    arm, so a stray log line from a CLI path is silently dropped, not shown.
+  - Shared code reached from both (`internal/exec`'s `OSRunner`) logs: it is the daemon's line, and
+    it disappears by itself under the CLI's channel.
+- `dispatch` (`cmd/worker/main.go`) installs the default handler once, per mode — the daemon's text
+  handler at `INFO` on stderr, the CLI's silent one.
 - Log at `INFO` for lifecycle milestones (`run`, "rendered CLAUDE.md…", "starting tunnel",
   "worker serving", "linked tunnel auth to shared dir…", "tunnel unregistered"), `WARN` for
   recoverable degradations (resume didn't survive → fresh fallback), and `ERROR` inside the

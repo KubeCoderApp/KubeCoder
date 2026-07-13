@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -1034,13 +1035,21 @@ func TestSessionAttachWiring(t *testing.T) {
 // tree). The redirect swaps the process-global os.Stdout/os.Stderr, so its callers must NOT be run
 // with t.Parallel() — they share that global within the package's serial run (guaranteed today; the
 // -race build is clean).
-func runDispatch(t *testing.T, argv []string) (code int, exited bool) {
+//
+// dispatch also installs the mode's slog channel (D155), and slog.SetDefault is process-global — so
+// runDispatch saves and restores the default logger in the SAME defer that restores the stdio
+// swap. Without that, every dispatch-driven test would leave a package-`main` default handler bound
+// to the devNull file this harness closes moments later, for every later test in the package. The
+// installed logger is RETURNED (captured before the restore) so a test can assert on the channel
+// dispatch actually selected.
+func runDispatch(t *testing.T, argv []string) (code int, exited bool, logger *slog.Logger) {
 	t.Helper()
 	origExit := exit
 	t.Cleanup(func() { exit = origExit })
 	exit = func(c int) { exited = true; code = c }
 
 	origStdout, origStderr := os.Stdout, os.Stderr
+	origLogger := slog.Default()
 	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatalf("open %s: %v", os.DevNull, err)
@@ -1048,11 +1057,12 @@ func runDispatch(t *testing.T, argv []string) (code int, exited bool) {
 	os.Stdout, os.Stderr = devNull, devNull
 	defer func() {
 		os.Stdout, os.Stderr = origStdout, origStderr
+		slog.SetDefault(origLogger)
 		_ = devNull.Close()
 	}()
 
 	dispatch(argv)
-	return code, exited
+	return code, exited, slog.Default()
 }
 
 // TS-01-01 / TS-01-02: invoked as `worker`, dispatch routes straight to the runServe seam (no cobra,
@@ -1075,7 +1085,7 @@ func TestDispatchWorkerNameServes(t *testing.T) {
 			var served int
 			runServe = func() error { served++; return c.runErr }
 
-			code, exited := runDispatch(t, []string{c.argv0})
+			code, exited, _ := runDispatch(t, []string{c.argv0})
 			if !exited {
 				t.Fatalf("dispatch(%q) did not call exit; want exit %d", c.argv0, c.wantCode)
 			}
@@ -1103,7 +1113,7 @@ func TestDispatchNonWorkerNameRoutesToCLI(t *testing.T) {
 			served := false
 			runServe = func() error { served = true; return nil }
 
-			code, exited := runDispatch(t, []string{argv0})
+			code, exited, _ := runDispatch(t, []string{argv0})
 			if !exited {
 				t.Fatalf("dispatch(%q) did not call exit", argv0)
 			}
@@ -1138,7 +1148,7 @@ func TestDispatchCexecShortCircuit(t *testing.T) {
 			served := false
 			runServe = func() error { served = true; return nil }
 
-			code, exited := runDispatch(t, c.argv)
+			code, exited, _ := runDispatch(t, c.argv)
 			if !exited {
 				t.Fatalf("dispatch(%v) did not call exit", c.argv)
 			}
@@ -1163,7 +1173,7 @@ func TestDispatchEmptyArgvRoutesToCLI(t *testing.T) {
 	served := false
 	runServe = func() error { served = true; return nil }
 
-	code, exited := runDispatch(t, []string{})
+	code, exited, _ := runDispatch(t, []string{})
 	if !exited {
 		t.Fatal("dispatch([]) did not call exit (it must route to the CLI, not panic)")
 	}

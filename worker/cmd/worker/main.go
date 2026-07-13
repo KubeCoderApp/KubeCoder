@@ -21,12 +21,17 @@
 // basename(argv[0]) is `cexec`), with the container as the first arg after argv[0] — a pre-cobra
 // short-circuit (isCexecSymlink). Bare `kc` prints help and exits 0; it never serves. The
 // worker itself writes no tasks file.
+//
+// slog is the DAEMON's channel (D155): dispatch installs a text handler at Info on stderr for the
+// `worker` name and a fully silent handler for every other arm, so the `kc` CLI (cobra tree and
+// cexec symlink alike) emits no log records and speaks to the user on stdout/stderr only.
 package main
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -59,35 +64,38 @@ import (
 const shutdownTimeout = 10 * time.Second
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	dispatch(os.Args)
 }
 
 // dispatch selects the worker's mode from argv[0]'s basename (D125) and routes through the shared
 // `exit`/`runServe`/`cexecRun` seams, so all three modes are unit-testable without a real bind. It
 // is extracted from main() (which passes os.Args) so tests can drive it with explicit argv.
+//
+// It is ALSO the one place the mode's LOGGING CHANNEL is selected (D155): slog is the daemon's
+// channel; the `kc` CLI — the cobra tree AND the cexec symlink short-circuit — emits no slog at all
+// and prints to stdout/stderr only. The channel is installed here, before any arm runs, so the
+// daemon's earliest run() lines still land while no CLI path can leak a log record (the shared
+// internal/exec OSRunner logs every command it runs; under `kc project setup` those lines used to
+// interleave with the terse status output).
 func dispatch(argv []string) {
+	daemon := isDaemonInvocation(argv)
+	slog.SetDefault(slog.New(modeHandler(daemon, os.Stderr)))
+
 	// cexec symlink short-circuit (D079): checked BEFORE the basename switch and cobra, because the
 	// symlink argv carries the container as the first arg after argv[0] with no command token, so
-	// cobra would misresolve it. The post-argv[0] args (argv[1:]) flow verbatim to cexec.Run.
+	// cobra would misresolve it. The post-argv[0] args (argv[1:]) flow verbatim to cexec.Run. It is a
+	// CLI arm, so it runs on the silent channel — `cexec` must not log differently depending on
+	// whether it was reached through the symlink or as `kc cexec …`.
 	if len(argv) > 0 && isCexecSymlink(argv[0]) {
 		exit(cexecRun(cexecDeps(), argv[1:]))
 		return
 	}
 
-	// An empty argv (only reachable from a test) cannot index argv[0]; fall through to the CLI arm
-	// (it never serves) rather than panic. filepath.Base("") is "." for a present-but-empty argv[0].
-	name := ""
-	if len(argv) > 0 {
-		name = filepath.Base(argv[0])
-	}
-
-	// The `worker` invocation name is the ONLY one that serves — an exact ==, never a prefix, so an
-	// unknown basename can never fall through to the daemon (footgun-safe reading of D125). It does
-	// not build cobra, parse subcommands, or print help; trailing args are ignored. A run() error
-	// maps to exit 1 EXPLICITLY (these lines moved verbatim off the deleted `serve` RunE), so the
-	// serve→1 contract can never collapse into cobra's usage→2 path.
-	if name == "worker" {
+	// The `worker` invocation name is the ONLY one that serves. It does not build cobra, parse
+	// subcommands, or print help; trailing args are ignored. A run() error maps to exit 1 EXPLICITLY
+	// (these lines moved verbatim off the deleted `serve` RunE), so the serve→1 contract can never
+	// collapse into cobra's usage→2 path.
+	if daemon {
 		if err := runServe(); err != nil {
 			slog.Error("worker failed", "error", err)
 			exit(1)
@@ -118,6 +126,42 @@ func dispatch(argv []string) {
 	}
 	exit(0)
 }
+
+// isDaemonInvocation reports whether argv selects the daemon: basename(argv[0]) is EXACTLY `worker`
+// — an exact ==, never a prefix, so an unknown basename can never fall through to the daemon
+// (footgun-safe reading of D125). An empty argv (only reachable from a test) cannot index argv[0];
+// it is not the daemon and falls through to the CLI arm (which never serves) rather than panicking.
+// filepath.Base("") is "." for a present-but-empty argv[0].
+func isDaemonInvocation(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	return filepath.Base(argv[0]) == "worker"
+}
+
+// modeHandler returns the logging channel for the selected mode (D155): the daemon logs — a text
+// handler at Info, on w (os.Stderr in production, unchanged in level, destination, and format) — and
+// every other mode gets the silent channel. w is a parameter so a test can assert what each channel
+// actually writes to its sink.
+func modeHandler(daemon bool, w io.Writer) slog.Handler {
+	if daemon {
+		return slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
+	}
+	return silentHandler{}
+}
+
+// silentHandler is the `kc` CLI's logging channel (D155): a DEAD slog sink, with no sink at all. It
+// reports not-enabled at EVERY level — so `slog.Default().Enabled(ctx, …)` is false for
+// Debug/Info/Warn/Error and a `slog.Info(…)` on any CLI-reachable path short-circuits before it
+// formats a record — and it drops any record handed to it regardless, so it emits nothing at any
+// level, ever. That is the enforcement of the rule, not a loophole: a CLI path with something to say
+// PRINTS it (the cli packages already print through injected stdout/stderr writers); it never logs.
+type silentHandler struct{}
+
+func (silentHandler) Enabled(context.Context, slog.Level) bool  { return false }
+func (silentHandler) Handle(context.Context, slog.Record) error { return nil }
+func (h silentHandler) WithAttrs([]slog.Attr) slog.Handler      { return h }
+func (h silentHandler) WithGroup(string) slog.Handler           { return h }
 
 func run() error {
 	cfg, err := config.Load(config.Environ())

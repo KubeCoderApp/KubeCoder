@@ -13,8 +13,9 @@ The worker is a **single static Go binary** that selects its mode from its own *
   own code: none is part of the worker daemon's lifecycle, and none adds a worker→controller surface
   (they dial the localhost sub-path or the Kubernetes API server, never the controller; D002).
 
-`dispatch` (`cmd/worker/main.go`) owns this selection — `main` is `slog.SetDefault(...)` +
-`dispatch(os.Args)`. The basename match is an **exact `==`** on `worker`, so an unknown basename can
+`dispatch` (`cmd/worker/main.go`) owns this selection — `main` is just `dispatch(os.Args)`, and
+`dispatch` selects both the mode **and** its logging channel (D155, below) before any arm runs. The
+basename match is an **exact `==`** on `worker`, so an unknown basename can
 never fall through to the daemon (the footgun-safe reading of D125): only the literal `worker`
 invocation name ever serves. The `kc` symlink and the `worker` binary are the **same image file**;
 the mode is purely argv[0]-driven (see Packaging).
@@ -87,6 +88,42 @@ A handful of exit-2 rejections are raised by the **command itself**, not cobra �
 positional count. Those print their own one-line message to stderr and **no usage block** (their `RunE`
 exits through the `exit` seam and returns nil, so cobra adds nothing). Same code, deliberately terser
 shape.
+
+## D155 — slog is the daemon's channel; the `kc` CLI emits no slog
+
+**Decision.** `slog` belongs to the **daemon**. The `kc` CLI — the whole cobra tree *and* the `cexec`
+symlink short-circuit — **emits no slog at all**; it speaks to the user on **stdout/stderr** only.
+`dispatch` installs the channel per mode, at the same point it selects the mode: the `worker` name
+gets the text handler at `INFO` on stderr (unchanged in level, destination, and format); every other
+arm gets a **dead** handler — not enabled at any level *and* with no sink, so a record can neither be
+formatted nor written. A CLI path with something to say must **print** it; there is no level above
+which logging leaks back in.
+
+**Why.** The shared `internal/exec` `OSRunner` logs every command it runs (`slog.Info("run", "cmd",
+…)`), which is exactly right for the daemon — on a *successful* setup step that line is the only
+place the argv appears — but under `kc project setup` it interleaved with the terse init.d status
+output the operator's rule forbids (*no output beyond the status line except when the command
+fails*):
+
+```
+time=… level=INFO msg=run cmd="echo setup" cwd=/work/KubeCoderTestRepo
+root: echo setup    [  OK  ]
+```
+
+Silencing at the **mode seam** rather than at the runner (or per command tree) fixes every current
+*and future* CLI path at once, and costs nothing: the CLI packages already print through injected
+writers and already document "never slog" (`sessioncli`, `projectcli`, `synccli`, `renamecli`,
+`cexec`), and the statement text a CLI user needs is already in the user-facing transcript. The
+`cexec` arm is silenced too, so the same code cannot log differently depending on whether it was
+reached as `kc cexec …` or through the symlink.
+
+The **daemon keeps full observability** — the setup steps, the serving lines, the shutdown handlers,
+and the surface-③ `/projects` fan-out (whose transcript is captured into buffers while its `run`
+lines go to pod stderr). Nothing about the daemon's channel changes.
+
+The dead handler is deliberately observable: `slog.Default().Enabled(ctx, …)` is **false** at every
+standard level under a CLI arm, so the rule is provable from a unit test that drives `dispatch` —
+no file-descriptor capture, no extra seam.
 
 ## Exit-code convention
 
