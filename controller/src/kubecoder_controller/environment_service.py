@@ -440,6 +440,15 @@ class EnvironmentService:
         bring-up is live; make delete-resume idempotent)."""
         return self._gate.in_flight(env_id)
 
+    def job_epoch(self, env_id: str) -> int:
+        """How many async jobs have **started** for ``env_id`` (``EnvGate.job_epoch``). Read-only.
+
+        The companion to :meth:`job_in_flight` for a caller that decides across slow work: the
+        departure detector captures it before its apiserver read and re-checks it before recording,
+        so a bring-up that ran under that read — recreating the very pod the read saw missing —
+        invalidates the verdict instead of being invisible to it (slice 082)."""
+        return self._gate.job_epoch(env_id)
+
     def resume_delete(self, env_id: str) -> None:
         """Re-submit a teardown for an env found ``op=delete`` on disk (startup delete-resume,
         R-004 — wired into ``recover_stuck``). Idempotent: a no-op when the env is gone / not

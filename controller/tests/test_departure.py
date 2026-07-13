@@ -32,7 +32,7 @@ from typing import Any
 
 import pytest
 
-from kubecoder_contracts import EnvStatus, EventType
+from kubecoder_contracts import EnvStatus, ErrorInfo, EventType
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
@@ -374,6 +374,70 @@ def test_the_confirming_read_classifies_a_model_object_not_just_a_dict() -> None
     k8s = K8sClient("kubecoder-prd", ModelCoreV1(), None)
 
     assert pod_now(k8s, ENV) is PodLiveness.terminating
+
+
+# --- the `failed` row: a corpse is task 06's, not ours ----------------------------------
+
+
+def test_a_failed_corpse_records_no_departure_error(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The node-pressure eviction that leaves the pod OBJECT behind (phase Failed) — the operator's
+    # actual prd symptom, and the row of the decision table that hands the outcome to task 06. A
+    # corpse is *present*, so it did not depart: this detector must stay silent and let the env's
+    # `error` status keep deriving purely from the phase, so that task 06 can name the eviction
+    # honestly. Without this test the suite is green against a tree that latches "your pod was
+    # removed without KubeCoder stopping it" on every corpse — destroying 06's premise a task early.
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    _running(core, context, on_change, metadata_store)
+
+    _live(core, context, phase="Failed", ready=False)  # evicted in place: the corpse remains
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None  # NOT ours to record — task 06 owns it
+    assert context.store.get(ENV).status is EnvStatus.error  # …and status still derives it
+    assert context.store.get(ENV).status_reason is None  # no departure text on a corpse
+    # The env DID transition running → error (off the phase), so one error event is expected — the
+    # point is that no *departure* error was recorded behind it.
+    assert len(_errors(emitter)) == 1
+
+
+def test_a_corpse_re_confirms_each_hook_entry_until_an_error_latches_it(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The read economy of the corpse, stated rather than glossed. The error latch (gate 2) is what
+    # bounds the confirming read to one per departure — and a corpse has no error recorded (task 06
+    # will record one), so it is the one shape the latch does NOT bound: it re-confirms on every
+    # hook entry. Small and temporary, but real, and pinned here so it cannot silently become
+    # something worse.
+    #
+    # WHEN TASK 06 LANDS this first assertion flips (its recorder writes an error on the first
+    # entry, which latches gate 2 and stops the reads) — that is the intended change, and it belongs
+    # in 06's diff, not in a silent drift here.
+    core = CountingCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+    _live(core, context, phase="Failed", ready=False)
+
+    base = core.pod_reads
+    for _ in range(5):
+        on_change(ENV)
+    assert core.pod_reads == base + 5  # one confirming read per hook entry — no latch to stop them
+
+    # …and ANY recorded error latches gate 2, which is what makes the reads stop (this is the
+    # property task 06's recorder inherits for free).
+    metadata_store.set_error(
+        ENV, ErrorInfo(type="internal", title="the pod was evicted", time=now())
+    )
+    latched = core.pod_reads
+    for _ in range(5):
+        on_change(ENV)
+
+    assert core.pod_reads == latched  # not one further read
 
 
 # --- CT-16: read economy ---------------------------------------------------------------
@@ -855,6 +919,66 @@ def test_a_retry_landing_during_the_confirming_read_records_nothing(
     final = store.read(ENV)
     assert final.last_error is None  # the stale verdict was declined
     assert context.store.get(ENV).status is EnvStatus.running  # the env is healthy, and stays so
+    assert not _errors(emitter)
+
+
+def test_a_bringup_that_runs_inside_the_confirming_read_declines_the_verdict(
+    config: ControllerConfig, settings: Settings, tmp_path: Path
+) -> None:
+    # Gate 3's real shape. `job_in_flight` is a POINT-IN-TIME answer, and the decision is not a
+    # point — it spans a 30 s-bounded apiserver read. A bring-up can be queued (slot: None) when the
+    # gate is asked, take the slot while the read is in flight, delete and recreate the pod, and
+    # release the slot again — leaving `in_flight` reading None on BOTH sides of the window, as if
+    # it had never run. The verdict ("absent") was true when taken and is a lie by the time it
+    # lands.
+    #
+    # This is the env state INVARIANT.md §"The case this does not cover" documents as legitimate,
+    # and it is the ONE case where none of the record gates move: an `error` env whose pod is still
+    # alive is Retried, so `set_op(start)` clears the marker and the still-alive pod RE-STAMPS it
+    # under the SAME op instance. Record-wise, nothing changed. Only the job epoch declines it — and
+    # it must, because the pod the read saw missing is the one KubeCoder is recreating right now.
+    # Recording here would page the operator during their own Retry and, if the bring-up's
+    # `_clear_error_on_success` had already run, latch a permanent `error` on a healthy env.
+    #
+    # It is the window task 05's [delete → recreate] will live in, and it is closed BEFORE 05 opens
+    # it: here the bring-up simply recreates the pod (today's create_pod), which is enough to make
+    # the read stale.
+    store = MetadataStore(tmp_path / "zfs")
+    core = BlockingReadCore()
+    emitter = CaptureEmitter()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config, settings, store, core_v1=core, emitter=emitter, executor=executor
+    )
+    _running(core, context, on_change, store)
+    # The env fails AFTER create_pod (reconcile_front_services / the reconcile) — an `error` env
+    # whose pod is still up, which is what lets `start()` legitimately proceed against a live pod.
+    store.set_error(ENV, ErrorInfo(type="internal", title="bring-up failed", time=now()))
+
+    context.env_service.start(ENV)  # the Retry: set_op(start) clears the marker; bring-up QUEUED
+    context.pod_alive.observe(ENV)  # the still-alive pod re-stamps it — under the NEW instance
+    marked_under = store.read(ENV).op_instance
+    assert store.read(ENV).pod_alive_at is not None
+    assert context.env_service.job_in_flight(ENV) is None  # queued: the slot is NOT held
+
+    _evict(core, context)  # …and now the pod is evicted, for real
+    watch = threading.Thread(target=lambda: context.departure.check(ENV), name="watch")
+    watch.start()
+    assert core.in_read.wait(5), "the confirming read never started"
+
+    # The queued bring-up gets picked up and runs to completion INSIDE the read: it takes the slot,
+    # recreates the pod, and releases the slot. `in_flight` is None again by the time we look.
+    executor.run_pending()
+    assert context.env_service.job_in_flight(ENV) is None
+    assert naming.pod_name(ENV) in core.pods_named  # the pod is back — the verdict is now a lie
+    assert store.read(ENV).op_instance == marked_under  # and NO record gate moved
+
+    core.release.set()
+    watch.join(timeout=5)
+    assert not watch.is_alive()
+
+    final = store.read(ENV)
+    assert final.last_error is None  # declined — the pod it was about is being recreated
     assert not _errors(emitter)
 
 

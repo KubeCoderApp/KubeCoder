@@ -62,6 +62,11 @@ class _EnvEntry:
     lock: threading.Lock = field(default_factory=threading.Lock)
     slot: threading.Lock = field(default_factory=threading.Lock)
     in_flight: tuple[JobKind, int] | None = None
+    # How many async jobs have STARTED for this env — bumped on every slot acquire (slice 082).
+    # ``in_flight`` answers "is one running *right now*", a point-in-time fact and therefore useless
+    # to a decision taken across a network call; this answers "did one run since I looked", which is
+    # the fact such a decision actually needs. See :meth:`EnvGate.job_epoch`.
+    job_epoch: int = 0
 
 
 class EnvGate:
@@ -121,6 +126,9 @@ class EnvGate:
         try:
             with entry.lock:
                 entry.in_flight = (kind, entry.generation)
+                # The epoch advances on ACQUIRE, so "the epoch is unchanged" means no job has even
+                # begun since it was read — which is what an out-of-lock reader needs to know.
+                entry.job_epoch += 1
                 gen = entry.generation
             yield gen
         finally:
@@ -135,6 +143,28 @@ class EnvGate:
         entry = self._entry(env_id)
         with entry.lock:
             return entry.in_flight[0] if entry.in_flight is not None else None
+
+    def job_epoch(self, env_id: str) -> int:
+        """How many async jobs have **started** for this env (slice 082). Read-only.
+
+        :meth:`in_flight` is a *point-in-time* fact, and a caller that acts on it across slow work
+        does a check-then-act: the slot can be taken, the job can mutate the env's pod, and the slot
+        can be released again, all inside that caller's window — leaving ``in_flight`` reading
+        ``None`` both before and after, as if nothing had happened. That is exactly the window
+        ``create_pod``'s ``[delete → recreate]`` of a dead pod lives in, and the departure detector
+        (``departure.py``) decides across a 30 s-bounded apiserver read.
+
+        The epoch closes it: capture it alongside the ``in_flight`` check, re-read it before acting,
+        and **decline if it moved** — any job that ran under you has invalidated what you learned
+        about the env's pod. It only ever increases, so a stale reader can never mistake a new job
+        for its own quiet window.
+
+        (An entry pruned by :meth:`discard` — success-path teardown only — restarts the count at 0.
+        A reader that captured a higher epoch therefore sees a *different* value and declines; and
+        by then the env's ``metadata.json`` is gone, so every writer is already a no-op.)"""
+        entry = self._entry(env_id)
+        with entry.lock:
+            return entry.job_epoch
 
     def generation(self, env_id: str) -> int:
         """Introspection (seam 3): peek the generation WITHOUT lazily creating an entry (an

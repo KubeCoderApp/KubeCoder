@@ -50,12 +50,26 @@ cache is therefore only the **trigger**; one ``get_pod`` — normalised through 
    suppression argument here may rest on it). It carries the argument in exactly **one** place: the
    ``[delete → recreate]`` window ``create_pod`` opens on a dead same-named pod lies entirely
    *inside* ``gate.job``, so the slot is provably held for its whole length. There the gate is not
-   defence-in-depth — it is *the* suppressor.
+   defence-in-depth — it is *the* suppressor, which is why asking ``in_flight`` **once** is not
+   enough: that is a point-in-time answer, and the decision is not a point. The **job epoch**
+   (``EnvGate.job_epoch``) is captured with it and re-checked at the write, so a bring-up that runs
+   *entirely inside* the confirming read cannot slip through the gap between the two ``None``\\ s it
+   leaves behind. Keep both; do not weaken them.
 4. **the confirming read** (authoritative, rare) — the pod name is deterministic (it *is* the
    env-id), so one read settles the question: **alive** → do not fire (healthy, or freshly
    recreated — this is what neutralises every lossy-cache shape); **terminating** or **absent** →
    record the departure; **failed** → left alone (the failed-pod recorder owns that outcome); a
    failed/timed-out read → do nothing, because the detector never latches on an unknown.
+
+**The ``failed`` row is a cross-task interface, not an oversight.** A corpse (Failed phase — the
+node-pressure eviction that leaves the pod object behind) is *present*, so it is not a departure;
+its ``error`` status still derives purely from the phase (status.py), exactly as it always has, and
+naming the eviction honestly is the failed-pod recorder's job. Until that lands there is no error
+recorded for a corpse — and therefore **no latch**, so such an env re-confirms on every hook entry
+(one ``get_pod`` per entry: the pod's own events, its Service's, and the ≤300 s resync replay). That
+is the one shape whose read cost the error latch does *not* bound. It is small and it is temporary —
+the recorder's error latches gate 2 like any other — but it is stated here rather than glossed,
+because the cost argument below is otherwise untrue for it.
 
 **The write half is serialised, and the verdict is bound to the op *instance* it was decided
 from.** The gates above run **outside** the store lock — they must, because gate 4 is a network
@@ -203,8 +217,16 @@ class DepartureDetector:
         # recreate] of a dead pod, which runs inside ``gate.job`` and is suppressed by this gate
         # alone. Keep it; do not weaken it — but never rest a suppression argument on it (a merely
         # queued bring-up holds no slot).
+        #
+        # ``in_flight`` alone is only a *point-in-time* answer, and this decision is not a point —
+        # it spans the apiserver read below. So the job EPOCH is captured with it and re-checked at
+        # the write: a bring-up that starts, deletes the dead pod, recreates it and finishes, all
+        # inside our read, would otherwise leave ``in_flight`` reading ``None`` on both sides of the
+        # window, as if it had never run. The epoch is what makes the slot's suppression a fact at
+        # the moment of writing rather than a fact at the moment of asking.
         if self._env_service.job_in_flight(env_id) is JobKind.bringup:
             return
+        ran_jobs = self._env_service.job_epoch(env_id)
         # Gate 4 — the confirming read (authoritative, rare). The cache is lossy; only the
         # apiserver can say whether the pod is alive *now*. Taken deliberately OUTSIDE the store
         # lock (the lock is held across the store's own file IO and nothing else — the §6.6
@@ -229,22 +251,39 @@ class DepartureDetector:
         #     — so every *value* gate is satisfied again and a value-only re-check would happily
         #     record a departure on an env that is running RIGHT NOW. The op instance is what
         #     declines it: this verdict is about the OLD pod, under the OLD bring-up.
+        #   - a bring-up that RUNS under the read — the one case where the op instance does NOT move
+        #     (a re-drive against a still-alive pod legitimately re-stamps the marker under the same
+        #     op, INVARIANT.md §"The case this does not cover") and where create_pod's [delete →
+        #     recreate] of a dead pod makes the read's "absent" a lie by the time it lands. The
+        #     job epoch declines it. Nothing else here can: the record is untouched, so every
+        #     record gate still reads exactly as it did.
         # A ``set_op`` that lands after this write is serialised behind the lock; the error it
         # finds is the operator's to clear (a successful bring-up clears it —
         # ``_clear_error_on_success``).
+        #
+        # The gate query under the store lock is safe by construction: the gate's short lock is a
+        # LEAF (env_gate.py holds it across nothing at all), so store → gate cannot cycle. The §6.6
+        # ban is on the other direction — never a store write, a reconcile or any k8s/IO under the
+        # GATE's lock — and it is untouched here.
         with self._meta.locked(env_id):
             meta = self._meta.read(env_id)
             if meta is None:
                 return
-            if not _suspect(meta) or meta.op_instance != observed_under:
+            if (
+                not _suspect(meta)
+                or meta.op_instance != observed_under
+                or self._env_service.job_epoch(env_id) != ran_jobs
+            ):
                 logger.info(
-                    "env %s: departure verdict (%s) declined — the record moved under it "
-                    "(op=%s, marker=%s, error=%s)",
+                    "env %s: departure verdict (%s) declined — the world moved under it "
+                    "(op=%s, marker=%s, error=%s, jobs=%s→%s)",
                     env_id,
                     liveness,
                     meta.op,
                     meta.pod_alive_at,
                     meta.last_error is not None,
+                    ran_jobs,
+                    self._env_service.job_epoch(env_id),
                 )
                 return
             # ``set_error`` takes the env lock itself; it is re-entrant, so it writes straight

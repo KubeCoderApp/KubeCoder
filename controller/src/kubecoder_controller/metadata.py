@@ -156,6 +156,12 @@ class MetadataStore:
     another's, and it is held across the store's own file IO and nothing else — never a k8s call,
     a reconcile or an event emit (the §6.6 lock-ordering rule, ``env_gate.py``).
 
+    The one thing that may be *read* under it is a **leaf** in-memory query — one that takes no
+    further lock and does no IO. The departure detector re-checks the gate's ``job_epoch`` inside
+    this lock (slice 082), and the gate's short lock is held across nothing at all, so store → gate
+    cannot cycle. §6.6 bans the *other* direction (a store write under the gate's lock); it is
+    untouched.
+
     The lock is **re-entrant** because the mutators write through the public :meth:`write`, which
     takes the same lock: a blind whole-record write (the create path) has to serialise against a
     concurrent mutator too, or the create-vs-mutate pair would leak the same lost update back in.

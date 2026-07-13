@@ -100,6 +100,31 @@ def test_job_slot_is_mutually_exclusive_and_reports_in_flight() -> None:
     assert gate.in_flight(ENV) is None  # both released
 
 
+def test_job_epoch_counts_started_jobs_and_survives_a_job_that_came_and_went() -> None:
+    # Slice 082. `in_flight` is a point-in-time fact: a job can take the slot, do its work and
+    # release it entirely inside another thread's window, leaving `in_flight` reading None on BOTH
+    # sides — as if it had never run. That is the blind spot the departure detector would decide in
+    # (it consults the gate, then takes a 30s-bounded apiserver read, then writes). The epoch is the
+    # fact that survives time passing: it only ever goes up, and it goes up on ACQUIRE.
+    gate = EnvGate()
+    assert gate.job_epoch(ENV) == 0  # a never-seen env has run nothing
+
+    before = gate.job_epoch(ENV)
+    with gate.job(ENV, JobKind.bringup):
+        assert gate.job_epoch(ENV) == before + 1  # bumped on acquire, not on release
+    after_one = gate.job_epoch(ENV)
+
+    # …the job is over: `in_flight` is None again, exactly as it was BEFORE the job ran — which is
+    # why a reader holding `before` cannot distinguish the two states from `in_flight` alone.
+    assert gate.in_flight(ENV) is None
+    assert after_one != before  # but the epoch can, and does
+
+    with gate.job(ENV, JobKind.teardown):  # every job kind counts — any of them may touch the pod
+        pass
+    assert gate.job_epoch(ENV) == after_one + 1
+    assert gate.job_epoch("env-bbb222") == 0  # strictly per env
+
+
 def test_job_yields_current_generation() -> None:
     gate = EnvGate()
     gate.supersede(ENV)  # generation → 1

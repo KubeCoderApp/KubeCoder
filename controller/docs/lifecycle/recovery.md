@@ -105,7 +105,12 @@ while the terminating pod is still present.
    This gate comes **before** the read, which is what keeps an interrupted or not-yet-started bring-up
    — pod-less, error-less, and hit on *every* hook entry — from reading the apiserver at all.
 3. **the job slot** — defence-in-depth, *except* in one place (below), where it is the whole
-   suppressor.
+   suppressor. Asked **twice**: `in_flight` answers *"is a bring-up running right now"*, which is a
+   point-in-time fact and therefore worthless to a decision that spans a network call — so the gate's
+   **job epoch** (`EnvGate.job_epoch`, *"how many jobs have started for this env"*) is captured with
+   it and re-checked at the write. A bring-up that starts, mutates the pod and finishes *entirely
+   inside* the confirming read would otherwise leave `in_flight` reading `None` on both sides of its
+   own window, as if it had never run.
 4. **the confirming read** — one `get_pod`, authoritative and rare.
 
 **Why a cache observation is never enough.** The `LiveCache` is lossy by construction (see
@@ -124,7 +129,7 @@ extraction the watch uses and classified by the same one `pod_liveness` predicat
 | **alive** | do not fire — healthy, or freshly recreated. This is what neutralises every lossy-cache shape. |
 | **terminating** | **record the departure** — caught while the pod is still there to prove it existed. |
 | **absent** | **record the departure** — the pod is genuinely gone. |
-| **failed** | left alone — a corpse's `error` status still derives purely from the phase (the failed-pod recorder is a separate branch under the same invariant). |
+| **failed** | left alone — a corpse is *present*, so it did not depart; its `error` status still derives purely from the phase, and naming the eviction honestly is the failed-pod recorder's branch (a separate branch under the same invariant). |
 | read failed / timed out | **do nothing** — never latch on an unknown. The next hook entry retries. |
 
 **Error and notify, at once; never auto-re-drive.** The env reaches `error` within seconds and the
@@ -139,10 +144,19 @@ recovered env converges `running`, not `error`.
 
 **Cost.** The confirming read is the one piece of synchronous network IO on the watch thread. Gate 2
 bounds it: only an env that is marked, error-free, and shows no alive pod in the cache reads at all —
-i.e. one that has *genuinely just lost its pod*, plus the rare lossy-cache blip — and the error latch
-then stops any repeat. The read is bounded (`IMPERATIVE_REQUEST_TIMEOUT_SECONDS`, see
-[imperative-client.md](../kubernetes/imperative-client.md)), and an apiserver slow enough to matter has
-already broken the watch itself, which the crash-only watchdog polices.
+i.e. one that has *genuinely just lost its pod*, plus the rare lossy-cache blip — and the **recorded
+error is a latch**, so the repeats stop. The read is bounded
+(`IMPERATIVE_REQUEST_TIMEOUT_SECONDS`, see [imperative-client.md](../kubernetes/imperative-client.md)),
+and an apiserver slow enough to matter has already broken the watch itself, which the crash-only
+watchdog polices.
+
+**The one shape the latch does not bound is the corpse**, and it is worth naming rather than glossing.
+A `Failed` pod records no error *here* (the row above hands that outcome to the failed-pod recorder), so
+until an error is recorded for it — by that recorder, or by anything else — such an env re-confirms on
+**every** hook entry: its own pod events, its Service's, and the ≤300 s resync replay of both streams.
+That is a small, steady drip per corpse, not a loop, and any recorded error ends it via gate 2. It is
+stated here because the paragraph above would otherwise be untrue for exactly the eviction flavour the
+operator hit on prd (node pressure leaves the pod object behind).
 
 **Blast radius — and the port-less gap.** The change hook is **not** a pod-delete hook: it fires for
 every pod **and service** event, and from the resync replay for **every cached env-id** on each stream
@@ -172,7 +186,16 @@ Note what is *not* the reason (b) is safe. "A failed pod cannot be carrying the 
 error — the marker lives on the **env record**, not on the pod, and the very pod being deleted may have
 stamped it while it was alive. It is safe because the `[delete → recreate]` window lies **entirely
 inside** `gate.job`, so the slot is provably held for its whole length; there, and only there, the
-detector's in-flight gate is *the* suppressor rather than defence-in-depth.
+detector's job-slot gate is *the* suppressor rather than defence-in-depth.
+
+That last sentence is a claim about the **detector**, so the detector has to earn it. Holding the slot
+for the whole window is necessary but not sufficient: the detector *asks* about the slot at one instant
+and *acts* on the answer after a network round trip, so a bring-up can take the slot, delete and
+recreate the pod, and release it again entirely inside that gap — and a detector that only asked
+`in_flight` would see `None` before and `None` after, conclude nothing had happened, and record "your
+pod went away" about a pod KubeCoder had just recreated. That is why the gate is asked as a **job
+epoch** and re-checked under the store lock (above): it converts "no bring-up is running" into "no
+bring-up has run since I looked", which is the fact option (b) actually depends on.
 
 **This binds [slice 083](../../../KubeCoderSpecs/decisions.md) (restart envs on deploy, D156):** its
 restart deletes a **live** pod, so it must pick (a) or (b) — a restart that deletes outside both

@@ -49,6 +49,13 @@ guards *only* the in-memory generation compare/bump. `set_op`, `reconcile`, the 
 exception to the "no slow work under a lock" instinct: it is *meant* to be held across the whole
 bring-up/teardown, and §6.6 does not apply to it.
 
+The rule is **directional**, and the direction matters: it bans taking the *store* lock (or any IO)
+under the **gate's** short lock. The reverse — reading `job_in_flight` / `job_epoch` while holding the
+store's per-env lock, which the departure detector's write half does — is safe **by construction**,
+because the gate's short lock is a **leaf**: it is held across nothing at all, so it can never be the
+waiting end of a cycle. Keep it that way; the moment something slow runs under the gate's short lock,
+that guarantee (and this rule) is gone.
+
 Because the generation bump (under the short lock) and the op write (after it) are deliberately not one
 atomic step, a genuinely-concurrent same-env start and stop have a few-instruction window in which a
 bring-up could stay current under `op=stop`. This is an accepted residual: the generation is the sole
@@ -57,12 +64,26 @@ full-restart) is sequential stop→start, never concurrent; and closing it would
 metadata-write-under-the-gate-lock. It is strictly better than the pre-gate behaviour, where a
 stop-during-bring-up was fully broken.
 
-## What recovery reads
+## What the readers outside the gate get
 
-The gate exposes one read-only query — "is a job (and which kind) in flight for env X?" — that
-`RecoveryService` is handed (via `EnvironmentService.job_in_flight`). Recovery uses it to skip an env
-whose bring-up is genuinely in flight (so a legitimately slow bring-up is never flagged `error`) and to
-make delete-resume idempotent across its 60s loop. See [recovery.md](recovery.md).
+The gate exposes two read-only queries (both via `EnvironmentService`, which owns the gate — nothing
+outside it touches `EnvGate` directly):
+
+- **`job_in_flight`** — "is a job (and which kind) in flight for env X?" `RecoveryService` uses it to
+  skip an env whose bring-up is genuinely in flight (so a legitimately slow bring-up is never flagged
+  `error`) and to make delete-resume idempotent across its 60s loop. See [recovery.md](recovery.md).
+- **`job_epoch`** — "how many jobs have **started** for env X?" (slice 082). The same question asked so
+  that it survives *time passing*, which is what a caller deciding across slow work actually needs.
+  `in_flight` is a **point-in-time** fact: a job can take the slot, mutate the env's pod, and release
+  the slot again entirely inside one caller's window, leaving `in_flight` reading `None` on both sides
+  — as if it had never run. The epoch (monotonic, bumped on every slot **acquire**) makes that visible:
+  capture it, re-read it before acting, and decline if it moved.
+
+The [departure detector](recovery.md) is the caller that needs it — it consults the slot and then takes
+a 30 s-bounded apiserver read before writing — and it is the reason `create_pod`'s
+`[delete → recreate]` window is *actually* suppressed by the slot rather than merely documented as
+being. A future reader that acts on `in_flight` across anything slow should take the epoch too; one
+that acts on it immediately (recovery, on its own thread, with no IO in between) does not need to.
 
 ## Testing seams
 
