@@ -78,12 +78,24 @@ backing.
 
 `StorageManager.ensure_env(env_id, persistent_overlay_dirs, service_subfolders)` creates the env tree
 (idempotent, never touching an existing checkout): `work/`, one `home/<dir>` per persistent overlay,
-one `sidecars/<subfolder>` per service, and `state/` (the worker-private dir, chowned to the home uid
-once at create so it survives a restart, D099). It **chowns only a freshly-created** overlay/sidecar
-dir to the home uid (an already-present dir — and its content/ownership — is left untouched, so a
-service that re-owned its data dir survives a restart and a persistent overlay's contents persist,
-CT-07). It also chowns the work tree to the home uid after the root-running controller clones into it
-(`chown_env_work` — see [provisioning.md](../lifecycle/provisioning.md)). On a **reset** it wipes
+one `sidecars/<subfolder>` per service, and `state/` (the worker-private dir, D099). It **chowns only
+a freshly-created** overlay/sidecar dir to the home uid (an already-present dir — and its
+content/ownership — is left untouched, so a service that re-owned its data dir survives a restart and
+a persistent overlay's contents persist, CT-07).
+
+`state/` is the deliberate exception: its **ownership is reconciled on every bring-up** — create,
+start *and* reset — by a recursive chown to the home uid (`_chown_state_tree`, modelled on
+`chown_env_work`; only the ownership, never the contents, so a restart still preserves the worker's
+sessions). The dir gets created root-owned behind the controller's back — the pod's hostPath mount is
+`DirectoryOrCreate`, so the kubelet creates it as root if it wins the race, and `reset_state` recreates
+it as the root-running controller — and the worker runs as the home uid, so under the old create-once
+chown a root-owned `state/` made the worker's registry write fail EACCES and `kc session create` 500
+forever, with neither `/start` nor `/reset` healing it (prd, 2026-07-12; slice 080). A non-root
+controller (the tests) logs the chown failure instead of raising.
+
+The manager also chowns the work tree to the home uid after the root-running controller clones into it
+(`chown_env_work`, run at the end of each bring-up — see
+[provisioning.md](../lifecycle/provisioning.md)). On a **reset** it wipes
 `work/` **and** `state/` (`reset_work` + `reset_state` — a fresh start has no sessions to restore;
 `metadata.json`, `home/`, and `sidecars/` all survive, D090/D096); a **restart** (stop→start)
 preserves `state/` so the worker can restore its sessions (D069); and a **delete** removes only the

@@ -22,9 +22,10 @@ only ``envs/<hash>/``, never the ``<slug>/`` parent or ``repos/``) leave it inta
 (CT-07/CT-08).
 
 ``state/`` is the worker's private state directory (D099 / slice 044): the controller owns its
-*lifecycle* — created + chowned (uid 1000) at create via the create-once primitive (so a restart
-preserves it), wiped on reset (:meth:`reset_state`), removed on delete with the env folder — but
-never reads or writes its *contents*. Env pods hostPath-mount the *node* paths
+*lifecycle* — created on every bring-up (its contents preserved, so a restart keeps the worker's
+sessions) with its ownership **reconciled** to the home uid each time (slice 080), wiped on reset
+(:meth:`reset_state`), removed on delete with the env folder — but never reads or writes its
+*contents*. Env pods hostPath-mount the *node* paths
 ``<zfsHostPath>/<slug>/envs/<hash>/{work, home/*, sidecars/*, state}`` — D050; the dev container
 mounts ``state`` at ``/var/lib/kubecoder-worker``. On delete, the whole env folder is removed.
 
@@ -167,17 +168,27 @@ class StorageManager:
 
         Provisions ``work/``, the worker-private ``state/`` (D099 / slice 044), one
         ``home/<dir>`` per persistent home overlay (D096), and one ``sidecars/<subfolder>`` per
-        catalog service. A *freshly* created overlay/sidecar/state dir is chowned to the home uid
-        so the env (or a sidecar that runs as that uid, e.g. opensearch/minio) can write it; an
-        already-present dir is left untouched so a service that re-owns its data dir as a
-        different uid (e.g. postgres' root entrypoint dropping to the postgres user) isn't
-        disturbed on a restart, and a persistent overlay's / the worker state's contents survive
-        (CT-07/CT-08)."""
+        catalog service.
+
+        A *freshly* created **overlay/sidecar** dir is chowned to the home uid so the env (or a
+        sidecar that runs as that uid, e.g. opensearch/minio) can write it; an already-present one
+        is left untouched so a service that re-owns its data dir as a different uid (e.g.
+        postgres' root entrypoint dropping to the postgres user) isn't disturbed on a restart, and
+        a persistent overlay's contents survive (D096 / CT-07).
+
+        ``state/`` is the exception: its ownership is **reconciled on every bring-up**
+        (:meth:`_chown_state_tree`, like ``work/``'s :meth:`chown_env_work`) because the dir can be
+        created root-owned behind the controller's back. Its *contents* are still never touched, so
+        a restart preserves them (D099 / CT-08)."""
         base = self.env_dir(env_id)
         (base / WORK_DIRNAME).mkdir(parents=True, exist_ok=True)
-        # The worker-private state dir is unconditional (not tied to overlay/sidecar lists);
-        # create-once + chown so a restart bring-up preserves it (D099 / slice 044, CT-08).
-        self._ensure_chowned_dir(base / STATE_DIRNAME)
+        # The worker-private state dir is unconditional (not tied to overlay/sidecar lists). Its
+        # contents survive a restart bring-up (D099 / slice 044, CT-08); its ownership is
+        # reconciled every bring-up (slice 080) — NOT create-once, which left a root-owned dir
+        # unwritable for the worker forever.
+        state = base / STATE_DIRNAME
+        state.mkdir(parents=True, exist_ok=True)
+        self._chown_state_tree(state)
         for dirname in persistent_overlay_dirs:
             self._ensure_chowned_dir(base / ENV_HOME_SUBDIR / dirname)
         for sub in service_subfolders:
@@ -185,10 +196,34 @@ class StorageManager:
 
     def _ensure_chowned_dir(self, path: Path) -> None:
         """Create ``path`` (and parents) if absent, chowning ONLY a freshly-created dir to the
-        home uid — leaving an already-present dir (and its content/ownership) untouched."""
+        home uid — leaving an already-present dir (and its content/ownership) untouched. Serves
+        the home overlays and the sidecar data dirs, whose create-once semantics are deliberate
+        (D096 / CT-07); ``state/`` is reconciled instead (:meth:`_chown_state_tree`)."""
         if not path.exists():
             path.mkdir(parents=True)
             self._chown_to_home_uid(path)
+
+    def _chown_state_tree(self, state: Path) -> None:
+        """Chown the worker-private ``state/`` tree to the home uid — **reconciling**: run on every
+        bring-up, whether or not this call created the dir (slice 080).
+
+        The dir gets created root-owned behind the controller's back — the pod's hostPath mount is
+        ``DirectoryOrCreate`` (the kubelet creates it as root if the pod wins the race), and
+        :meth:`reset_state` recreates it as the root-running controller. The worker runs as the home
+        uid, so a root-owned ``state/`` makes its registry write fail EACCES and ``session create``
+        500 forever — and a create-once chown never repaired it. Recursive (so a root-owned
+        ``runtime-state.json`` is healed too) and never follows symlinks, exactly like
+        :meth:`chown_env_work`; tolerates a non-root controller (logs instead of failing) so tests
+        don't need root."""
+        uid = self._config.storage.home_uid
+        if not state.exists():
+            return
+        try:
+            os.chown(state, uid, uid)
+            for path in state.rglob("*"):
+                os.chown(path, uid, uid, follow_symlinks=False)
+        except OSError as exc:
+            logger.warning("chown of state dir %s to uid %d failed: %s", state, uid, exc)
 
     def chown_env_work(self, env_id: str) -> None:
         """Chown the env's ``work`` tree (incl. the cloned repos) to the home uid.
@@ -232,10 +267,11 @@ class StorageManager:
 
     def reset_state(self, env_id: str) -> None:
         """Wipe-and-recreate ONLY ``<zfs>/<env-id>/state`` — the worker's private state dir (D099
-        / slice 044). A reset rebuilds the env under the same env-id, so the worker's private
-        state starts fresh; the subsequent ``ensure_env`` re-chowns the recreated dir. Sibling of
-        :meth:`reset_work` (which keeps its 'ONLY work/' contract). The controller never reads or
-        writes the dir's contents."""
+        / slice 044). A reset rebuilds the env under the same env-id, so the worker's private state
+        starts fresh. The dir is recreated **root-owned** (the controller runs as root); it is the
+        reconciling chown in the subsequent ``ensure_env`` (:meth:`_chown_state_tree`) that hands it
+        back to the home uid. Sibling of :meth:`reset_work` (which keeps its 'ONLY work/' contract).
+        The controller never reads or writes the dir's contents."""
         state = self.env_dir(env_id) / STATE_DIRNAME
         shutil.rmtree(state, ignore_errors=True)
         state.mkdir(parents=True, exist_ok=True)

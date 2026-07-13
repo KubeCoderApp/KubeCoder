@@ -10,10 +10,26 @@ from kubecoder_controller.storage import StorageManager
 
 from .conftest import SAMPLE_CONFIG
 
+HOME_UID = 1000  # config.storage.home_uid's default — the uid the env pod (and the worker) runs as
+
 
 def _manager(tmp_path: Path) -> StorageManager:
     data = {**SAMPLE_CONFIG, "storage": {**SAMPLE_CONFIG["storage"], "zfsMountPath": str(tmp_path)}}
     return StorageManager(ControllerConfig.model_validate(data))
+
+
+def _chown_spy(monkeypatch) -> list[tuple[Path, int, int, bool]]:
+    """Record every ``os.chown`` the storage module performs as ``(path, uid, gid,
+    follow_symlinks)`` — the observation seam for the reconciling state chown (slice 080), which
+    calls ``os.chown`` directly (like ``chown_env_work``) rather than routing through
+    ``_chown_to_home_uid``. Recording instead of chowning also keeps the tests root-free."""
+    calls: list[tuple[Path, int, int, bool]] = []
+
+    def fake_chown(path, uid: int, gid: int, *, follow_symlinks: bool = True) -> None:
+        calls.append((Path(path), uid, gid, follow_symlinks))
+
+    monkeypatch.setattr(storage_mod.os, "chown", fake_chown)
+    return calls
 
 
 def test_ensure_env_creates_tree(tmp_path: Path) -> None:
@@ -215,31 +231,100 @@ def test_reset_work_preserves_home_and_sidecars(tmp_path: Path) -> None:
 
 
 def test_state_dir_created_and_chowned_at_create(tmp_path: Path, monkeypatch) -> None:
-    # TS-06-01 (CT-07): ensure_env provisions <env-id>/state and chowns it via the create-once
-    # primitive (a logged no-op without root, so it never raises).
+    # TS-06-01 (slice 080 CT-01): ensure_env provisions <env-id>/state and chowns it to the home
+    # uid (observed through the os.chown spy — the state chown no longer routes through
+    # _chown_to_home_uid).
     mgr = _manager(tmp_path)
-    chowned: list[Path] = []
-    monkeypatch.setattr(mgr, "_chown_to_home_uid", lambda path: chowned.append(path))
+    chowned = _chown_spy(monkeypatch)
     mgr.ensure_env("env-1", [], [])
     base = tmp_path / "env" / "envs" / "1"
     assert (base / "state").is_dir()
-    assert base / "state" in chowned  # freshly created → chowned once
+    assert (base / "state", HOME_UID, HOME_UID, True) in chowned  # freshly created → chowned
 
 
-def test_state_dir_preserved_across_restart(tmp_path: Path, monkeypatch) -> None:
-    # TS-06-02 (CT-08): a re-bring-up (restart) leaves the state dir and its contents untouched —
-    # create-once never re-chowns or wipes a present dir.
+def test_state_dir_rechowned_and_preserved_across_restart(tmp_path: Path, monkeypatch) -> None:
+    # TS-06-02 (slice 080 CT-01/CT-04, archive CT-08): a restart bring-up over an ALREADY-PRESENT
+    # state dir re-chowns it (the reconciling chown — the create-once behaviour left a root-owned
+    # dir, e.g. one the kubelet's DirectoryOrCreate made, unwritable for the worker forever) while
+    # its contents survive untouched.
     mgr = _manager(tmp_path)
     mgr.ensure_env("env-1", [], [])
     base = tmp_path / "env" / "envs" / "1"
     (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
 
-    chowned: list[Path] = []
-    monkeypatch.setattr(mgr, "_chown_to_home_uid", lambda path: chowned.append(path))
+    chowned = _chown_spy(monkeypatch)
     mgr.ensure_env("env-1", [], [])  # restart bring-up
 
+    assert (base / "state", HOME_UID, HOME_UID, True) in chowned  # present → STILL re-chowned
     assert (base / "state" / "worker.db").read_text(encoding="utf-8") == "priv"  # preserved
-    assert base / "state" not in chowned  # already present → not re-chowned
+
+
+def test_state_dir_chown_reconciles_a_root_owned_dir_it_did_not_create(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Slice 080 CT-01 (the outage regression test): the state dir already exists before the very
+    # first ensure_env — the kubelet's hostPath DirectoryOrCreate created it root:root — and is
+    # nonetheless chowned to the home uid on that bring-up.
+    mgr = _manager(tmp_path)
+    base = tmp_path / "env" / "envs" / "1"
+    (base / "state").mkdir(parents=True)  # created behind the controller's back (kubelet)
+    chowned = _chown_spy(monkeypatch)
+
+    mgr.ensure_env("env-1", [], [])
+
+    assert (base / "state", HOME_UID, HOME_UID, True) in chowned
+
+
+def test_state_dir_chown_is_recursive_and_does_not_follow_symlinks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Slice 080 CT-04: the reconciling chown walks the state tree (so a root-owned
+    # runtime-state.json left by a host-side fix is healed too) and never follows a symlink.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    base = tmp_path / "env" / "envs" / "1"
+    (base / "state" / "runtime-state.json").write_text("{}", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.write_text("x", encoding="utf-8")
+    (base / "state" / "link").symlink_to(outside)
+
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_env("env-1", [], [])  # bring-up over the populated dir
+
+    assert (base / "state" / "runtime-state.json", HOME_UID, HOME_UID, False) in chowned
+    assert (base / "state" / "link", HOME_UID, HOME_UID, False) in chowned  # the link itself…
+    assert outside not in [path for path, *_ in chowned]  # …never its target
+
+
+def test_state_dir_chown_tolerates_non_root_and_absent_dir(tmp_path: Path) -> None:
+    # Slice 080 CT-03: the REAL os.chown runs here (no spy) — without root it fails, and the
+    # failure must be logged, not raised, so a bring-up never dies on it; an absent state dir is
+    # not an error either.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])  # no raise (the chown to uid 1000 no-ops or logs)
+    base = tmp_path / "env" / "envs" / "1"
+    (base / "state" / "runtime-state.json").write_text("{}", encoding="utf-8")
+    mgr.ensure_env("env-1", [], [])  # idempotent: a second bring-up over a present dir, no raise
+    mgr._chown_state_tree(tmp_path / "nowhere")  # absent dir → no raise
+
+
+def test_reset_state_then_ensure_env_rechowns_the_recreated_dir(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Slice 080 CT-05: the reset route (reset_state rmtree+mkdir's the dir as root, then ensure_env
+    # runs) ends with state/ owned by the home uid — silently broken under create-once, since the
+    # recreated dir already existed by the time ensure_env looked.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    base = tmp_path / "env" / "envs" / "1"
+    (base / "state" / "worker.db").write_text("priv", encoding="utf-8")
+
+    mgr.reset_state("env-1")
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_env("env-1", [], [])  # the reset bring-up's ensure_env
+
+    assert not (base / "state" / "worker.db").exists()  # the reset wiped it
+    assert (base / "state", HOME_UID, HOME_UID, True) in chowned  # …and the dir is re-chowned
 
 
 def test_reset_state_wipes_and_recreates(tmp_path: Path) -> None:
