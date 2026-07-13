@@ -91,8 +91,8 @@ handling**, and the renderer itself never touches a terminal: the width arrives 
 so the layout is unit-testable with fakes.
 
 ```
-backend: poetry install --no-interaction    [  OK  ]
-backend: poetry run pytest --co -q          [FAILED]
+backend: poetry install --no-interaction    [  OK  ] 
+backend: poetry run pytest --co -q          [FAILED] 
 <output of the failed command>
 ```
 
