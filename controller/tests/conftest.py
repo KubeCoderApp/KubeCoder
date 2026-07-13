@@ -10,13 +10,16 @@ import …`` relies on, and keeps the three pytest fixtures (``config``/``settin
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.metadata import MetadataStore
+from kubecoder_controller.metadata import EnvMetadata, MetadataStore
 from kubecoder_controller.testing import (
     PLACEMENT_NODE_LABELS,
     SAMPLE_CONFIG,
@@ -33,6 +36,7 @@ from kubecoder_controller.testing import (
     make_store,
     now,
     sample_settings,
+    seed_pod,
     seed_worker_status,
     storage_aligned_config,
     write_env,
@@ -41,25 +45,73 @@ from kubecoder_controller.testing import (
 # Re-exported so every existing ``from .conftest import …`` keeps resolving after the move into
 # ``kubecoder_controller.testing``. Listed in ``__all__`` so the re-exports are not flagged unused.
 __all__ = [
+    "LEAD",
     "PLACEMENT_NODE_LABELS",
     "SAMPLE_CONFIG",
     "SAMPLE_MANIFEST",
+    "SLOW",
     "ControllerApp",
     "FakeCoreV1",
     "FakeRbacV1",
     "FakeRepoFetcher",
     "InlineExecutor",
     "RecordingGit",
+    "SlowReadStore",
     "_api_exception",
     "build_controller_app",
     "make_context",
     "make_store",
     "now",
+    "race",
     "sample_settings",
+    "seed_pod",
     "seed_worker_status",
     "storage_aligned_config",
     "write_env",
 ]
+
+# --- the store-race harness (slice 082) ------------------------------------------------
+# ONE copy, shared by every test that races a read-modify-write against the store's per-env lock
+# (test_metadata.py's mutator races, test_pod_alive.py's marker stamp). A subtle threading harness
+# is exactly the thing not to have two of.
+
+SLOW = 0.3  # the slow reader's pause — long enough for the racer to complete inside it
+LEAD = 0.05  # the slow mutator's head start, so the racer runs inside its read-modify-write
+
+
+class SlowReadStore(MetadataStore):
+    """A store whose ``read()`` takes an **unconditional**, bounded pause — keyed by calling thread,
+    so the racing thread stays fast.
+
+    The pause never *waits on the other thread*: a mutator holds the env lock across its whole
+    read-modify-write, so a read that blocked until the racer finished would deadlock against the
+    lock. A plain sleep instead widens the read→write window — on an **unserialised** store the
+    racer slips in and its update is lost (the test fails); on the **serialised** one the racer
+    simply blocks on the lock and then reads the fresh record (the test passes). Both terminate."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.read_delay: dict[str, float] = {}  # thread name -> seconds to pause after the read
+
+    def read(self, env_id: str) -> EnvMetadata | None:
+        meta = super().read(env_id)
+        time.sleep(self.read_delay.get(threading.current_thread().name, 0.0))
+        return meta
+
+
+def race(slow: Callable[[], object], fast: Callable[[], object]) -> None:
+    """Start ``slow`` (whose read pauses — seed ``SlowReadStore.read_delay["slow-mutator"]``), let
+    it get inside its read-modify-write, then run ``fast``. Joins with a timeout and asserts both
+    threads finished — a hang is a failure, not a stuck suite."""
+    a = threading.Thread(target=slow, name="slow-mutator")
+    b = threading.Thread(target=fast, name="fast-mutator")
+    a.start()
+    time.sleep(LEAD)
+    b.start()
+    for t in (a, b):
+        t.join(timeout=10)
+        assert not t.is_alive(), f"{t.name} did not finish — the store deadlocked"
+
 
 # The optional Samba /work sidecar config block (slice 069, D139). Kept OUT of SAMPLE_CONFIG on
 # purpose (plan §1a): samba is always-on when present, so folding it into the shared fixture would

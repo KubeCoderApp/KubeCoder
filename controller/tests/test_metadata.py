@@ -12,6 +12,8 @@ import pytest
 from kubecoder_contracts import ErrorInfo
 from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
 
+from .conftest import SLOW, SlowReadStore, race
+
 
 def test_write_read_roundtrip(tmp_path: Path) -> None:
     store = MetadataStore(tmp_path)
@@ -254,31 +256,6 @@ BRINGUP_ERROR = ErrorInfo(
     type="internal", title="bring-up failed", time=datetime(2026, 7, 1, tzinfo=UTC)
 )
 
-SLOW = 0.3  # the slow reader's pause — long enough for the racer to complete inside it
-LEAD = 0.05  # the slow mutator's head start, so the racer runs inside its read-modify-write
-
-
-class SlowReadStore(MetadataStore):
-    """A store whose ``read()`` takes an **unconditional**, bounded pause — keyed by calling thread,
-    so the racing thread stays fast.
-
-    The pause never *waits on the other thread*: under the fix a mutator holds the env lock across
-    its whole read-modify-write, so a read that blocked until the racer finished would deadlock
-    against the lock. A plain sleep instead widens the read→write window — on the **unserialised**
-    store the racer slips in and its update is lost (the test fails); on the **serialised** one the
-    racer simply blocks on the lock and then reads the fresh record (the test passes). Both
-    terminate."""
-
-    def __init__(self, root: Path) -> None:
-        super().__init__(root)
-        self.read_delay: dict[str, float] = {}  # thread name -> seconds to pause after the read
-
-    def read(self, env_id: str) -> EnvMetadata | None:
-        meta = super().read(env_id)
-        time.sleep(self.read_delay.get(threading.current_thread().name, 0.0))
-        return meta
-
-
 class SlowRecentsStore(MetadataStore):
     """A store whose ``recents()`` pauses unconditionally — widens ``record_recent``'s
     read-modify-write window on the one shared MRU file the same way."""
@@ -287,20 +264,6 @@ class SlowRecentsStore(MetadataStore):
         items = super().recents()
         time.sleep(0.1)
         return items
-
-
-def _race(slow: Callable[[], object], fast: Callable[[], object]) -> None:
-    """Start ``slow`` (whose read pauses), let it get inside its read-modify-write, then run
-    ``fast``. Joins with a timeout and asserts both threads finished — a hang is a failure, not a
-    stuck suite."""
-    a = threading.Thread(target=slow, name="slow-mutator")
-    b = threading.Thread(target=fast, name="fast-mutator")
-    a.start()
-    time.sleep(LEAD)
-    b.start()
-    for t in (a, b):
-        t.join(timeout=10)
-        assert not t.is_alive(), f"{t.name} did not finish — the store deadlocked"
 
 
 @pytest.mark.parametrize("op", [EnvOp.stop, EnvOp.delete])
@@ -313,7 +276,7 @@ def test_concurrent_set_error_does_not_roll_back_a_set_op(tmp_path: Path, op: En
     store.write(new_metadata("e-1", "ns/Repo"))
     store.read_delay["slow-mutator"] = SLOW
 
-    _race(lambda: store.set_error("e-1", BRINGUP_ERROR), lambda: store.set_op("e-1", op))
+    race(lambda: store.set_error("e-1", BRINGUP_ERROR), lambda: store.set_op("e-1", op))
 
     final = store.read("e-1")
     assert final is not None
@@ -337,7 +300,7 @@ def test_every_mutator_serialises_its_read_modify_write(tmp_path: Path, mutator:
         "set_name": lambda: store.set_name("e-1", "renamed"),
     }
 
-    _race(slow[mutator], lambda: store.set_op("e-1", EnvOp.stop))
+    race(slow[mutator], lambda: store.set_op("e-1", EnvOp.stop))
 
     final = store.read("e-1")
     assert final is not None
@@ -360,7 +323,7 @@ def test_locked_seam_makes_an_external_read_check_write_atomic(tmp_path: Path) -
             if meta.op is EnvOp.create:  # the in-lock check, inside the serialisation
                 store.write(meta.model_copy(update={"name": "stamped"}))
 
-    _race(stamp, lambda: store.set_op("e-1", EnvOp.stop))
+    race(stamp, lambda: store.set_op("e-1", EnvOp.stop))
 
     final = store.read("e-1")
     assert final is not None
@@ -503,7 +466,7 @@ def test_concurrent_mutations_across_envs_do_not_serialise_on_each_other(tmp_pat
         store.set_op("e-2", EnvOp.stop)
         elapsed.append(time.monotonic() - started)
 
-    _race(lambda: store.set_error("e-1", BRINGUP_ERROR), other_env)
+    race(lambda: store.set_error("e-1", BRINGUP_ERROR), other_env)
 
     assert elapsed[0] < SLOW / 2  # e-2's mutation did not wait on e-1's in-flight write
     assert store.read("e-2").op is EnvOp.stop

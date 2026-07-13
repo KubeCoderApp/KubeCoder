@@ -152,6 +152,18 @@ already-running env — including envs that were running long before this field 
 deploy does not restart env pods). It is evidence of *observation*, not of creation: no bring-up need
 have run in this process.
 
+**The cache is the trigger; an authoritative read is the evidence.** The `LiveCache` is written only
+by the pods watch thread, so it is routinely stale in exactly the window that matters: between a
+`delete_pod` returning and that pod's terminating `MODIFIED` being delivered (an ordinary scheduling
+delay — or an unbounded stream-reconnect gap), it still holds the **pre-deletion** snapshot of a pod
+that is already dying. The hook, meanwhile, fires on *any* pod **or service** event and on every
+resync replay — and a bring-up's own `create_service` replace fires one squarely inside that window.
+A stamp taken from the cache alone would therefore record "alive" for the very pod a `/stop` just
+deleted, re-opening the `/stop` → `/start` false positive the marker exists to prevent. So the stamp
+**confirms against the apiserver** before it writes: one `get_pod`, normalised through the watch's
+own `live_pod_from_obj` extraction and classified by the same one predicate. A failed or timed-out
+confirmation simply does not stamp (never latch on an unknown); the next hook entry retries.
+
 The **two exclusions are load-bearing** — they are what make the marker's suppression structural:
 
 - a **terminating** pod never stamps. After `/stop` → `/start` (the routine restart — `start()`
@@ -167,13 +179,18 @@ That is what makes every commanded pod removal quiet: stop, kill, delete and the
 all record their op **before** touching the pod, so the marker is already gone when the pod goes. A
 create writes a brand-new record (`new_metadata`), unstamped by construction.
 
-The stamp is a read-check-write **inside** the store's per-env lock (the `locked(env_id)` seam
-below): re-read the record, check the op is still a bring-up op (`create`/`start`) and the marker is
-still absent, write. So a `set_op` racing the stamp can neither be rolled back by it nor slip between
-its check and its write — the op and the marker are always written as one consistent pair. Writes are
-**transitions, not events**: an already-stamped env is never re-written, so a steady-state running
-env costs zero metadata writes per watch event (it does cost one record *read* per hook entry — the
-same order as the reconcile the hook already runs).
+The stamp's write half is a read-check-write **inside** the store's per-env lock (the `locked(env_id)`
+seam below): re-read the record, check the op is still a bring-up op (`create`/`start`) and the marker
+is still absent, write. So a `set_op` racing the stamp can neither be rolled back by it nor slip
+between its check and its write — the op and the marker are always written as one consistent pair.
+(The apiserver read is taken *outside* the lock: the lock is held across the store's own file IO and
+nothing else — the lock-ordering rule in [gate.md](../lifecycle/gate.md).)
+
+**Writes — and confirming reads — are transitions, not events.** The gates run cheapest-first: the
+cache check is free; the record read then short-circuits any **already-stamped** env, so it never
+reaches the apiserver again; only an env that is unstamped *and* looks alive confirms — essentially
+once per bring-up, when its new pod comes up. Steady state is one record read per hook entry (the
+same order as the reconcile the hook already runs), zero writes, and zero k8s reads.
 
 Writes are **atomic** (tmp file + rename) so a concurrent read never sees a partial file. The repo
 **recents MRU** (`<zfs>/system/recents.json`) is maintained here too — deduped, capped at 10, pushed

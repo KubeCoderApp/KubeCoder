@@ -201,9 +201,9 @@ def build_context(
     )
 
     # 082 — the pod-alive marker: durably records "under the current op, this env's pod was
-    # observed alive". Observed from the watch's change hook (below) and from the recovery pass
-    # (the backfill).
-    pod_alive = PodAliveObserver(metadata_store, cache)
+    # observed alive". Triggered from the watch's change hook (below) and from the recovery pass
+    # (the backfill); confirmed against the apiserver (the cache is lossy), hence the k8s client.
+    pod_alive = PodAliveObserver(metadata_store, cache, k8s)
 
     # The watch exposes a single on_change hook; compose it so the pod-alive observation, the
     # reconciler (emits on a status transition) and the subscription manager (start/stop the per-env

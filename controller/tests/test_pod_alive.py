@@ -1,18 +1,21 @@
 """The pod-alive marker (slice 082, CT-04..CT-09).
 
 The marker means *"under the current op, the controller observed this env's pod alive"*. These
-tests drive it the way production does — seed an env folder + the live cache, then enter the
-**composed change hook** (`make_context`'s `on_change`, wired identically to `context.py`) — so the
-stamp is proved reachable **without any bring-up running in this process**: that is what makes it
-reach envs that were already running before the field existed.
+tests drive it the way production does — seed an env folder, the live cache **and the fake
+cluster**, then enter the **composed change hook** (`make_context`'s `on_change`, wired like
+`context.py`) — so the stamp is proved reachable **without any bring-up running in this process**:
+that is what makes it reach envs that were already running before the field existed.
+
+Note the two-sided seeding: the cache is only the *trigger*, and the stamp confirms against the
+apiserver (the cache is lossy — a stale-alive snapshot of an already-deleted pod is exactly the
+false positive `test_a_stale_alive_cache_entry_does_not_stamp` pins). `seed_pod` puts the pod in
+both stores of `FakeCoreV1`; a test that seeds only the cache is asserting the *absence* of a stamp.
 
 All fake-only: no cluster, no network, no threads except the two the atomicity test races.
 """
 
 from __future__ import annotations
 
-import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,11 +24,21 @@ import pytest
 
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
+from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod
 from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.pod_alive import PodAliveObserver
 
-from .conftest import make_context, write_env
+from .conftest import (
+    SLOW,
+    FakeCoreV1,
+    SlowReadStore,
+    _api_exception,
+    make_context,
+    race,
+    seed_pod,
+    write_env,
+)
 
 REPO = "pvginkel/DesignAssistant"
 ENV = "pvginkel-da-abc123"
@@ -44,8 +57,17 @@ class CountingStore(MetadataStore):
         super().write(meta)
 
 
-def _observer(store: MetadataStore, cache: LiveCache) -> PodAliveObserver:
-    return PodAliveObserver(store, cache)
+class CountingCoreV1(FakeCoreV1):
+    """A fake apiserver that counts the marker's confirming reads (the read economy: an env that is
+    already stamped must never reach the apiserver again)."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.pod_reads = 0
+
+    def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.pod_reads += 1
+        return super().read_namespaced_pod(name, _ns, **_kw)
 
 
 def _hook(
@@ -54,10 +76,28 @@ def _hook(
     metadata_store: MetadataStore,
     **kwargs: Any,
 ) -> tuple[Any, Any]:
-    """The wired composition root: returns (context, on_change) — the hook the watch calls, with
-    the observation composed ahead of the reconciler exactly as production wires it."""
+    """The wired composition root: returns (context, on_change) — the hook the watch calls, with the
+    observation composed ahead of the reconciler exactly as production wires it."""
     context = make_context(config, settings, metadata_store, **kwargs)
     return context, context.watch._on_change
+
+
+def _observer(store: MetadataStore, cache: LiveCache, core: FakeCoreV1) -> PodAliveObserver:
+    return PodAliveObserver(store, cache, K8sClient("kubecoder-prd", core, None))
+
+
+def _live(core: FakeCoreV1, cache: LiveCache, **kwargs: Any) -> None:
+    """Seed a pod that is alive in BOTH worlds — the cluster (what the stamp confirms against) and
+    the cache (what triggers it)."""
+    seed_pod(core, ENV, **kwargs)
+    cache.set_pod(
+        ENV,
+        LivePod(
+            phase=kwargs.get("phase", "Running"),
+            ready=kwargs.get("ready", True),
+            deleting=kwargs.get("deleting", False),
+        ),
+    )
 
 
 # --- CT-04: an observed live pod stamps the marker, with no bring-up in this process ----
@@ -76,11 +116,12 @@ def test_observing_a_live_pod_stamps_the_marker(
     phase: str,
     ready: bool,
 ) -> None:
-    # CT-04: seed the env folder + the cache and drive the composed hook — no create/start ran in
-    # this process. Pending and Running, ready and not-ready, all count as alive.
-    context, on_change = _hook(config, settings, metadata_store)
+    # CT-04: seed the env folder, the cluster and the cache, then drive the composed hook — no
+    # create/start ran in this process. Pending and Running, ready and not-ready, all count alive.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, ENV, REPO, op=op)
-    context.cache.set_pod(ENV, LivePod(phase=phase, ready=ready))
+    _live(core, context.cache, phase=phase, ready=ready)
 
     on_change(ENV)
 
@@ -93,9 +134,10 @@ def test_a_live_pod_under_a_non_bringup_op_does_not_stamp(
 ) -> None:
     # The op gate: a still-present pod under a commanded stop/delete is not evidence of a bring-up
     # having come up — the marker only ever attaches to a create/start.
-    context, on_change = _hook(config, settings, metadata_store)
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, ENV, REPO, op=op)
-    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True))
+    _live(core, context.cache)
 
     on_change(ENV)
 
@@ -113,18 +155,91 @@ def test_an_absent_pod_never_stamps(
     assert metadata_store.read(ENV).pod_alive_at is None
 
 
+# --- M1 (round 1): the cache is the TRIGGER; the apiserver is the EVIDENCE ---------------
+
+
+def test_a_stale_alive_cache_entry_does_not_stamp(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The regression the confirming read exists for. The LiveCache is written only by the pods
+    # watch thread, so between `delete_pod` returning and the terminating MODIFIED being delivered
+    # it still holds the PRE-DELETION snapshot (deleting=False, Running). Meanwhile the bring-up's
+    # own create_service replace fires a main-Service MODIFIED → the hook → observe. If the stamp
+    # trusted the cache, it would record "alive" for the pod /stop just deleted, and task 03's
+    # detector would then latch a durable error on a healthy /stop → /start restart.
+    core = FakeCoreV1()
+    context, _on_change = _hook(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start)
+    # the cluster's truth: the old pod is Terminating…
+    seed_pod(core, ENV, deleting=True)
+    # …but the cache still holds the stale pre-deletion snapshot.
+    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True, deleting=False))
+
+    # the hook, entered from a SERVICE event — no pod event has been delivered at all
+    context.watch.on_event(
+        "services",
+        {
+            "type": "MODIFIED",
+            "object": {
+                "metadata": {
+                    "name": ENV,
+                    "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: ENV},
+                },
+                "status": {"load_balancer": {"ingress": [{"ip": "10.2.1.9"}]}},
+            },
+        },
+    )
+
+    assert metadata_store.read(ENV).pod_alive_at is None
+
+
+def test_a_cache_entry_for_a_pod_the_cluster_no_longer_has_does_not_stamp(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The same lossiness, one step further on: the pod is already gone from the cluster while the
+    # cache still shows it alive. The confirming read answers 404 → absent → no stamp.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start)
+    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True))  # cluster has no such pod
+
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).pod_alive_at is None
+
+
+def test_a_failed_confirming_read_never_stamps_and_never_raises(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An apiserver blip on the confirming read: never latch on an unknown, never raise into the
+    # watch thread. The next hook entry retries.
+    class BoomCore(FakeCoreV1):
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            raise _api_exception(500)
+
+    core = BoomCore()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start)
+    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True))
+
+    on_change(ENV)  # must not raise
+
+    assert metadata_store.read(ENV).pod_alive_at is None
+
+
 # --- CT-05: a terminating pod does not stamp (the /stop → /start restart) ---------------
 
 
 def test_the_terminating_old_pod_of_a_stop_start_restart_does_not_stamp(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-05: /stop then /start with the OLD pod still Terminating in the cache. set_op(start) has
-    # cleared the marker (start() proceeds on a `stopping` env); the dying pod must not re-stamp it,
-    # or the departure detector would latch a false error on every routine restart.
-    context, on_change = _hook(config, settings, metadata_store)
-    write_env(metadata_store, ENV, REPO, op=EnvOp.create, manifest=None)
-    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True))
+    # CT-05: /stop then /start with the OLD pod still Terminating. set_op(start) has cleared the
+    # marker (start() proceeds on a `stopping` env); the dying pod must not re-stamp it, or the
+    # departure detector would latch a false error on every routine restart.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, ENV, REPO, op=EnvOp.create)
+    _live(core, context.cache)
     on_change(ENV)  # the env is up: the marker is stamped
     assert metadata_store.read(ENV).pod_alive_at is not None
 
@@ -132,14 +247,14 @@ def test_the_terminating_old_pod_of_a_stop_start_restart_does_not_stamp(
     metadata_store.set_op(ENV, EnvOp.stop)
     # …and /start proceeds while the old pod is still Terminating.
     metadata_store.set_op(ENV, EnvOp.start)
-    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True, deleting=True))
+    _live(core, context.cache, deleting=True)
 
     on_change(ENV)  # the terminating MODIFIED events of the dying pod
     on_change(ENV)
 
     assert metadata_store.read(ENV).pod_alive_at is None
-    # …and the NEW pod, once it comes up, does stamp it.
-    context.cache.set_pod(ENV, LivePod(phase="Pending", ready=False))
+    # …and the NEW pod, once it is really up, does stamp it.
+    _live(core, context.cache, phase="Pending", ready=False)
     on_change(ENV)
     assert metadata_store.read(ENV).pod_alive_at is not None
 
@@ -147,16 +262,16 @@ def test_the_terminating_old_pod_of_a_stop_start_restart_does_not_stamp(
 # --- CT-06: a failed pod does not stamp (the Retry against a corpse) --------------------
 
 
-@pytest.mark.parametrize("phase", ["Failed"])
 def test_a_failed_corpse_does_not_stamp_on_a_retrying_start(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, phase: str
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-06: an env with an evicted corpse still in the cache; the operator hits Retry →
-    # set_op(start) clears the marker, and the corpse must not re-stamp it (or the failed-pod
-    # recorder would re-fire during the operator's own Retry).
-    context, on_change = _hook(config, settings, metadata_store)
+    # CT-06: an env with an evicted corpse still present; the operator hits Retry → set_op(start)
+    # clears the marker, and the corpse must not re-stamp it (or the failed-pod recorder would
+    # re-fire during the operator's own Retry).
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, ENV, REPO, op=EnvOp.start)
-    context.cache.set_pod(ENV, LivePod(phase=phase, ready=False, restart_reason="Evicted"))
+    _live(core, context.cache, phase="Failed", ready=False)
 
     on_change(ENV)
     metadata_store.set_op(ENV, EnvOp.start)  # the Retry
@@ -173,9 +288,10 @@ def test_set_op_clears_the_marker(
 ) -> None:
     # CT-07: set_op is the marker's ONE clearer — every op, including a start (a re-drive must not
     # inherit the previous pod's evidence).
-    context, on_change = _hook(config, settings, metadata_store)
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, ENV, REPO, op=EnvOp.start)
-    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True))
+    _live(core, context.cache)
     on_change(ENV)
     assert metadata_store.read(ENV).pod_alive_at is not None
 
@@ -191,7 +307,9 @@ def test_other_mutators_leave_the_marker_alone(tmp_path: Path) -> None:
 
     store = MetadataStore(tmp_path)
     store.write(new_metadata(ENV, REPO))
-    PodAliveObserver(store, _cache_with_live_pod()).observe(ENV)
+    core, cache = FakeCoreV1(), LiveCache()
+    _live(core, cache)
+    _observer(store, cache, core).observe(ENV)
     stamped = store.read(ENV).pod_alive_at
     assert stamped is not None
 
@@ -202,95 +320,105 @@ def test_other_mutators_leave_the_marker_alone(tmp_path: Path) -> None:
     assert store.read(ENV).pod_alive_at == stamped
 
 
-def _cache_with_live_pod() -> LiveCache:
-    cache = LiveCache()
-    cache.set_pod(ENV, LivePod(phase="Running", ready=True))
-    return cache
-
-
-class SlowReadStore(MetadataStore):
-    """test_metadata.py's racing idiom, reused verbatim: a per-thread-name read pause that widens a
-    read-modify-write window without ever waiting on the other thread."""
-
-    def __init__(self, root: Path) -> None:
-        super().__init__(root)
-        self.read_delay: dict[str, float] = {}
-
-    def read(self, env_id: str) -> EnvMetadata | None:
-        meta = super().read(env_id)
-        time.sleep(self.read_delay.get(threading.current_thread().name, 0.0))
-        return meta
-
-
-def _race(slow: Any, fast: Any) -> None:
-    a = threading.Thread(target=slow, name="slow-mutator")
-    b = threading.Thread(target=fast, name="fast-mutator")
-    a.start()
-    time.sleep(0.05)  # LEAD — let the slow one get inside its read-modify-write
-    b.start()
-    for t in (a, b):
-        t.join(timeout=10)
-        assert not t.is_alive(), f"{t.name} did not finish — the store deadlocked"
-
-
 def test_a_stamp_racing_a_set_op_never_leaves_op_start_with_the_marker_present(
     tmp_path: Path,
 ) -> None:
-    # CT-07: the real field in test_metadata.py's `locked`-seam race (which used a stand-in). With a
-    # concurrent set_op(stop) forced to interleave, the record must never end up
-    # {op: start, marker: present}: either the stamp lands first and the stop then clears it, or the
-    # stamp sees the new op and declines. The op is never rolled back either way.
+    # CT-07: the real field in test_metadata.py's `locked`-seam race (which used a stand-in), on the
+    # shared SlowReadStore/race harness. With a concurrent set_op(stop) forced to interleave, the
+    # record must never end up {op: start, marker: present}: either the stamp lands first and the
+    # stop then clears it, or the stamp sees the new op and declines. The op is never rolled back
+    # either way (the slow read widens the stamp's IN-LOCK re-read — the check the lock makes
+    # atomic).
     store = SlowReadStore(tmp_path)
     store.write(new_metadata(ENV, REPO, EnvOp.start))
-    store.read_delay["slow-mutator"] = 0.3
-    observer = PodAliveObserver(store, _cache_with_live_pod())
+    store.read_delay["slow-mutator"] = SLOW
+    core, cache = FakeCoreV1(), LiveCache()
+    _live(core, cache)
+    observer = _observer(store, cache, core)
 
-    _race(lambda: observer.observe(ENV), lambda: store.set_op(ENV, EnvOp.stop))
+    race(lambda: observer.observe(ENV), lambda: store.set_op(ENV, EnvOp.stop))
 
     final = store.read(ENV)
     assert final.op is EnvOp.stop  # the stamp never rolls the commanded op back
     assert final.pod_alive_at is None  # and never leaves evidence under the new op
 
 
-# --- CT-09: no repeat writes; an old record reads as marker-absent ----------------------
+# --- CT-09: no repeat writes (and no repeat reads); an old record reads as marker-absent -
 
 
-def test_a_steady_state_running_env_costs_no_repeat_writes(
+def test_a_steady_state_running_env_costs_no_repeat_writes_or_confirming_reads(
     config: ControllerConfig, settings: Settings, tmp_path: Path
 ) -> None:
     # CT-09: writes are transitions, not events — the hook stamps once, then never writes again for
-    # a steady-state running env, however many events arrive.
+    # a steady-state running env, however many events arrive. The confirming read is a transition
+    # too: the marker gate (gate 2) short-circuits ahead of it, so a stamped env never reaches the
+    # apiserver again.
     store = CountingStore(tmp_path / "zfs")
-    context, on_change = _hook(config, settings, store)
+    core = CountingCoreV1()
+    context, on_change = _hook(config, settings, store, core_v1=core)
     write_env(store, ENV, REPO, op=EnvOp.start)
-    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True))
+    _live(core, context.cache)
 
     on_change(ENV)
-    writes_after_stamp = store.writes
+    writes_after_stamp, reads_after_stamp = store.writes, core.pod_reads
     for _ in range(5):
         on_change(ENV)
 
     assert store.read(ENV).pod_alive_at is not None
     assert store.writes == writes_after_stamp  # not one further write
+    assert core.pod_reads == reads_after_stamp  # nor one further confirming read
 
 
-def test_the_hook_contains_a_failing_stamp(
+def test_an_env_with_no_pod_in_the_cache_never_reaches_the_apiserver(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The hook runs on the watch thread: one env's stamp failure must never raise into it.
-    class BoomStore(MetadataStore):
-        def read(self, env_id: str) -> EnvMetadata | None:
-            raise OSError("the share went away")
+    # Read economy from the other side: gate 1 (the free cache check) keeps a pod-less env — the
+    # stuck bring-up, hit on every hook entry — off both the disk and the apiserver.
+    core = CountingCoreV1()
+    _context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start)
 
-    cache = _cache_with_live_pod()
-    PodAliveObserver(BoomStore(metadata_store.root), cache).observe(ENV)  # must not raise
+    for _ in range(5):
+        on_change(ENV)
+
+    assert core.pod_reads == 0
+
+
+# --- containment: the hook must never raise into the watch thread -----------------------
+
+
+def test_the_composed_hook_contains_a_failing_stamp(
+    config: ControllerConfig, settings: Settings, tmp_path: Path
+) -> None:
+    # The plan's edge requirement is about THE HOOK: a store failure inside the stamp must not raise
+    # into the watch thread. Driven through the real composed on_change (not the observer alone), so
+    # a future refactor that moved the containment out of `observe` fails here.
+    class BoomStore(MetadataStore):
+        def write(self, meta: EnvMetadata) -> None:
+            if meta.pod_alive_at is not None:  # exactly the stamp write
+                raise OSError("the share went away")
+            super().write(meta)
+
+    store = BoomStore(tmp_path / "zfs")
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, store, core_v1=core)
+    write_env(store, ENV, REPO, op=EnvOp.start)
+    _live(core, context.cache)
+
+    on_change(ENV)  # must not raise
+
+    assert store.read(ENV).pod_alive_at is None  # the stamp failed; the env is otherwise fine
+    assert context.store.get(ENV) is not None  # and the rest of the hook still ran
 
 
 def test_an_env_folder_that_raced_away_is_a_no_op(tmp_path: Path) -> None:
     # Edge: the record vanished under a delete between the cache observation and the stamp's re-read
     # → a no-op, and no folder is recreated on the share.
     store = MetadataStore(tmp_path)
-    PodAliveObserver(store, _cache_with_live_pod()).observe(ENV)
+    core, cache = FakeCoreV1(), LiveCache()
+    _live(core, cache)
+
+    _observer(store, cache, core).observe(ENV)
 
     assert store.read(ENV) is None
     assert not store.metadata_path(ENV).exists()
@@ -299,26 +427,17 @@ def test_an_env_folder_that_raced_away_is_a_no_op(tmp_path: Path) -> None:
 # --- the wiring: a real pod event through the real WatchLoop reaches the marker ---------
 
 
-def _cluster_pod(env_id: str, *, phase: str = "Running", deleting: bool = False) -> dict[str, Any]:
-    obj: dict[str, Any] = {
-        "metadata": {"labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id}},
-        "status": {"phase": phase, "conditions": [{"type": "Ready", "status": "True"}]},
-        "spec": {"node_name": "srvk8s4"},
-    }
-    if deleting:
-        obj["metadata"]["deletion_timestamp"] = "2026-07-01T12:00:00Z"
-    return obj
-
-
 def test_a_pod_event_through_the_wired_watch_stamps_the_marker(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The composed hook is wired into the WatchLoop (both composition roots wire it identically):
-    # a plain pod MODIFIED event — the cache update AND the observation — stamps the marker.
-    context = make_context(config, settings, metadata_store)
+    # The composed hook is wired into the WatchLoop (both composition roots wire it identically): a
+    # plain pod MODIFIED event — the cache update AND the observation — stamps the marker.
+    core = FakeCoreV1()
+    context = make_context(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, ENV, REPO, op=EnvOp.start)
+    pod = seed_pod(core, ENV)
 
-    context.watch.on_event("pods", {"type": "MODIFIED", "object": _cluster_pod(ENV)})
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": pod})
 
     assert metadata_store.read(ENV).pod_alive_at is not None
 
@@ -326,11 +445,11 @@ def test_a_pod_event_through_the_wired_watch_stamps_the_marker(
 def test_a_terminating_pod_event_through_the_wired_watch_does_not_stamp(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    context = make_context(config, settings, metadata_store)
+    core = FakeCoreV1()
+    context = make_context(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, ENV, REPO, op=EnvOp.start)
+    pod = seed_pod(core, ENV, deleting=True)
 
-    context.watch.on_event(
-        "pods", {"type": "MODIFIED", "object": _cluster_pod(ENV, deleting=True)}
-    )
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": pod})
 
     assert metadata_store.read(ENV).pod_alive_at is None

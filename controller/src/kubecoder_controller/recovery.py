@@ -47,12 +47,6 @@ GRACE = 300.0
 # ``POD_DELETE_WAIT_SECONDS`` — deliberately not controller-config fields.
 TICK = 60.0
 
-# The recovered-env operations the pass acts on (a pending bring-up — ``metadata.BRINGUP_OPS``, the
-# same set the pod-alive marker is stamped under). A stop CAN stick (a pod wedged Terminating leaves
-# the env in stopping); that is cleared by the operator-triggered Kill escape hatch (slice 051), not
-# by this automatic pass — auto-recovery of a stuck stop is out of scope, so the pass deliberately
-# acts only on bring-up ops.
-
 
 class RecoveryService:
     """The pure recovery pass: detect stuck-in-bring-up envs + record an error (D2/D3).
@@ -146,11 +140,17 @@ class RecoveryService:
         self._events.reconcile(env_id)
 
     def _is_stuck(self, meta: EnvMetadata, now: datetime) -> bool:
-        """A bring-up is stuck iff op is create/start, no recorded error, no live pod, the grace
-        window (measured from ``op_set_at``) has elapsed, AND no bring-up is actually in flight for
-        it. The in-flight guard (RD-2) is *additional* to the 300s grace: a legitimately slow
-        (>300s pre-pod) bring-up still holds the job slot, so the gate reports it in-flight and it
-        is never flagged ``error`` at the source (R-005)."""
+        """A bring-up is stuck iff op is a bring-up op (``BRINGUP_OPS`` — create/start, the same set
+        the pod-alive marker is stamped under), no recorded error, no live pod, the grace window
+        (measured from ``op_set_at``) has elapsed, AND no bring-up is actually in flight for it.
+
+        Only bring-up ops: a **stop** CAN stick too (a pod wedged Terminating leaves the env in
+        ``stopping``), but that is cleared by the operator-triggered Kill escape hatch (slice 051) —
+        auto-recovery of a stuck stop is deliberately out of this pass's scope.
+
+        The in-flight guard (RD-2) is *additional* to the 300s grace: a legitimately slow (>300s
+        pre-pod) bring-up still holds the job slot, so the gate reports it in-flight and it is never
+        flagged ``error`` at the source (R-005)."""
         return (
             meta.op in BRINGUP_OPS
             and meta.last_error is None

@@ -34,8 +34,10 @@ from kubecoder_contracts import (
     WorkerStatus,
 )
 
+from . import naming
 from .app import create_app
 from .config import ControllerConfig, Settings
+from .constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
 from .context import PROJECT_COMMAND_TIMEOUT, ControllerContext
 from .dead_weight import DeadWeightDetector
 from .k8s import K8sClient
@@ -191,6 +193,40 @@ def write_env(
         manifest_path = store.env_dir(env_id) / "work" / repo_name / ".kubecoder" / "config.yaml"
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+
+def seed_pod(
+    core: FakeCoreV1,
+    env_id: str,
+    *,
+    phase: str = "Running",
+    ready: bool = True,
+    deleting: bool = False,
+) -> dict[str, Any]:
+    """Seed ``env_id``'s pod into the fake cluster, as the apiserver would hold it: env-id labelled,
+    and present in BOTH of ``FakeCoreV1``'s pod stores — the ``pods`` list the watch resync lists,
+    and the ``pods_named`` map an imperative ``read_namespaced_pod`` reads (``K8sClient.get_pod``).
+
+    Use it whenever a test needs the pod to be *real* rather than merely cached: the pod-alive
+    marker's stamp confirms against the apiserver, so a cache entry alone is (deliberately) not
+    enough to stamp. ``deleting=True`` gives it a deletion timestamp (Terminating); ``phase`` /
+    ``ready`` drive the liveness classification. Returns the seeded object."""
+    obj: dict[str, Any] = {
+        "metadata": {
+            "name": naming.pod_name(env_id),
+            "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
+        },
+        "status": {
+            "phase": phase,
+            "conditions": [{"type": "Ready", "status": "True" if ready else "False"}],
+        },
+        "spec": {"node_name": "srvk8s4"},
+    }
+    if deleting:
+        obj["metadata"]["deletion_timestamp"] = "2026-07-01T12:00:00Z"
+    core.pods = [p for p in core.pods if _obj_name(p) != naming.pod_name(env_id)] + [obj]
+    core.pods_named[naming.pod_name(env_id)] = obj
+    return obj
 
 
 def seed_worker_status(
@@ -692,8 +728,8 @@ def make_context(
     )
 
     # 082 — the pod-alive marker + the composed hook, IDENTICAL to the production root (context.py):
-    # the observation runs ahead of the reconciler.
-    pod_alive = PodAliveObserver(metadata_store, cache)
+    # the observation runs ahead of the reconciler, and confirms against the (fake) apiserver.
+    pod_alive = PodAliveObserver(metadata_store, cache, k8s)
 
     def on_change(env_id: str) -> None:
         pod_alive.observe(env_id)

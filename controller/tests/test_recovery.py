@@ -21,6 +21,7 @@ from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
 from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.events import EventReconciler
+from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.pod_alive import PodAliveObserver
@@ -28,7 +29,14 @@ from kubecoder_controller.recovery import GRACE, RecoveryLoop, RecoveryService
 from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
 
-from .conftest import FakeCoreV1, make_context, make_store, storage_aligned_config, write_env
+from .conftest import (
+    FakeCoreV1,
+    make_context,
+    make_store,
+    seed_pod,
+    storage_aligned_config,
+    write_env,
+)
 
 REPO = "pvginkel/DesignAssistant"
 BASE = datetime(2026, 6, 21, 12, 0, 0, tzinfo=UTC)
@@ -77,13 +85,18 @@ class _StubEnvService:
 
 
 def _build(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    core: FakeCoreV1 | None = None,
 ) -> tuple[
     RecoveryService, LiveCache, EnvironmentStore, CaptureEmitter, FakeClock, _StubEnvService
 ]:
     """A RecoveryService over real metadata store + cache + reconciler + storage with a capturing
-    emitter, a light env-service stub (records resume-delete dispatches), and an injected datetime
-    clock (defaults to BASE)."""
+    emitter, a light env-service stub (records resume-delete dispatches), an injected datetime clock
+    (defaults to BASE), and a fake apiserver the pod-alive backfill confirms against (seed pods into
+    it with ``seed_pod``)."""
+    core = core if core is not None else FakeCoreV1()
     cache = LiveCache()
     store = make_store(config, settings, metadata_store, cache, WorkerStatusCache())
     emitter = CaptureEmitter()
@@ -91,13 +104,15 @@ def _build(
     clock = FakeClock()
     storage = StorageManager(storage_aligned_config(config, metadata_store.root))
     env_service = _StubEnvService()
+    # The pod-alive backfill confirms an observation against the apiserver, so the pass carries a
+    # (fake) k8s client too. ``core`` is the same fake the caller seeds pods into via ``seed_pod``.
     recovery = RecoveryService(
         metadata_store,
         cache,
         reconciler,
         storage=storage,
         env_service=env_service,
-        pod_alive=PodAliveObserver(metadata_store, cache),
+        pod_alive=PodAliveObserver(metadata_store, cache, K8sClient("kubecoder-prd", core, None)),
         clock=clock,
     )
     return recovery, cache, store, emitter, clock, env_service
@@ -359,7 +374,9 @@ def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
     write_env(metadata_store, "env-running", REPO, op=EnvOp.start, op_set_at=BASE)
     before = metadata_store.read("env-running")
     assert before.pod_alive_at is None
-    core = FakeCoreV1(pods=[_cluster_pod("env-running")])
+    core = FakeCoreV1()
+    seed_pod(core, "env-running")  # a healthy pod the cluster has been running all along
+    pods_before = dict(core.pods_named)
     context = make_context(
         config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()
     )
@@ -369,7 +386,7 @@ def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
         assert after.pod_alive_at is not None  # backfilled from the observation
         assert after.op is EnvOp.start and after.op_set_at == before.op_set_at  # no op change
         assert after.last_error is None
-        assert core.pods_named == {}  # the pass creates no pod
+        assert core.pods_named == pods_before  # the pass creates (and deletes) no pod
 
 
 def test_the_recovery_pass_does_not_stamp_a_pod_less_or_dead_env(
@@ -377,15 +394,34 @@ def test_the_recovery_pass_does_not_stamp_a_pod_less_or_dead_env(
 ) -> None:
     # The backfill observes; it does not invent. A pod-less env (the stuck bring-up the pass errors)
     # and an env whose pod is a corpse both stay marker-absent — the one thing the invariant costs.
-    recovery, cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store)
+    core = FakeCoreV1()
+    recovery, cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store, core)
     write_env(metadata_store, "env-podless", REPO, op=EnvOp.start, op_set_at=BASE)
     write_env(metadata_store, "env-corpse", REPO, op=EnvOp.start, op_set_at=BASE)
+    seed_pod(core, "env-corpse", phase="Failed", ready=False)
     cache.set_pod("env-corpse", LivePod(phase="Failed", ready=False))
 
     recovery.recover_stuck()
 
     assert metadata_store.read("env-podless").pod_alive_at is None
     assert metadata_store.read("env-corpse").pod_alive_at is None
+
+
+def test_the_recovery_backfill_does_not_stamp_from_a_stale_alive_cache_entry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # M1 (round 1), on the pass's own observation point: the periodic pass reads the same lossy
+    # cache, which can still hold a pre-deletion snapshot of a pod the cluster already marked
+    # Terminating. The confirming read is what keeps the backfill honest too.
+    core = FakeCoreV1()
+    recovery, cache, _store, _emitter, _clock, _env = _build(config, settings, metadata_store, core)
+    write_env(metadata_store, "env-dying", REPO, op=EnvOp.start, op_set_at=BASE)
+    seed_pod(core, "env-dying", deleting=True)  # the cluster: Terminating
+    cache.set_pod("env-dying", LivePod(phase="Running", ready=True))  # the cache: stale
+
+    recovery.recover_stuck()
+
+    assert metadata_store.read("env-dying").pod_alive_at is None
 
 
 def test_loop_stop_exits_thread_cleanly(
