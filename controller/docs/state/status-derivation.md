@@ -57,6 +57,23 @@ When the env detail is projected (`store.py`), a curated `status_reason` is atta
   k8s watch drives it as the pod's waiting condition changes) — see
   [events.md](../surfaces/events.md).
 
+### A Failed-phase pod is no longer riderless (D154)
+
+The second bullet still holds — a failed pod never gets a *pending* rider, and the truth table above
+is unchanged — but the env is no longer left **without an explanation**. A `Failed` pod (the
+node-pressure eviction that leaves the pod object behind) was always *loud* and always *mute*: the
+table derived `error` from the phase, which emitted `environment.error`, while nothing recorded
+**why**. The [failed-pod recorder](../lifecycle/recovery.md) now records an honest error for it, so
+the rider arrives through the **first** bullet — the recorded-`last_error` branch that already wins —
+with no new rule here. Derivation stays a pure function of `(op, pod, errored)`; what changed is that
+something now writes `errored`.
+
+**The gap, stated:** a pod that reaches a failed phase **without ever having been observed alive
+under the current op** carries no pod-alive marker, so the recorder declines it and nothing explains
+it. Such an env still derives `error` off the phase and still emits exactly one loud
+`environment.error` — no worse than before — but its card carries no `status_reason`. See [the price
+of the marker](../lifecycle/recovery.md).
+
 ## Worker-derived detail is presence-based (D092/D099)
 
 The worker's live detail — advisory-setup progress (`setup`), session state, and tunnel state —

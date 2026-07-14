@@ -223,12 +223,14 @@ def pod_liveness_from_obj(obj: Any) -> PodLiveness:
     """Classify a **raw k8s pod object** — a ``V1Pod`` model object in production, a plain dict in
     ``FakeCoreV1`` — or its absence (``None``: a 404, i.e. no pod at all).
 
-    THE seam between a raw object and the one liveness question, and the only one in the tree: the
-    marker's confirming read (``pod_alive.pod_now``), the departure detector and the imperative
-    ``create_pod``'s already-exists branch all classify through it. Nobody re-derives "is this pod
-    dead" from a raw object of their own — a hand-rolled dict walk would pass every test against the
-    fake and misbehave in production against a model object, so the composition
-    (:func:`live_pod_from_obj` → :func:`pod_liveness`) lives here, once.
+    The composition (:func:`live_pod_from_obj` → :func:`pod_liveness`) for a caller that holds a raw
+    object and wants **only** the verdict — the imperative ``create_pod``'s already-exists branch,
+    which holds a pod *name* rather than an env-id. The watch-thread callers reach the same two
+    functions through the confirming read (``pod_alive.pod_snapshot_now`` →
+    :func:`pod_liveness`), which keeps the :class:`LivePod` because the failed-pod recorder names
+    the pod's own reason. Either way it is this extraction and this one predicate: nobody
+    re-derives "is this pod dead" from a raw object of their own — a hand-rolled dict walk would
+    pass every test against the fake and misbehave in production against a model object.
 
     It lives in this module — the leaf that imports nothing from the package — precisely so
     ``k8s.py`` can reach it without an import cycle (``pod_alive`` imports ``K8sClient``)."""

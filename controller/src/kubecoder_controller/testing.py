@@ -202,6 +202,7 @@ def seed_pod(
     phase: str = "Running",
     ready: bool = True,
     deleting: bool = False,
+    reason: str | None = None,
 ) -> dict[str, Any]:
     """Seed ``env_id``'s pod into the fake cluster's pod collection, as the apiserver would hold it:
     env-id labelled, named after the env (``naming.pod_name``), and therefore visible to BOTH the
@@ -211,7 +212,10 @@ def seed_pod(
     Use it whenever a test needs the pod to be *real* rather than merely cached: the pod-alive
     marker's stamp confirms against the apiserver, so a cache entry alone is (deliberately) not
     enough to stamp. ``deleting=True`` gives it a deletion timestamp (Terminating); ``phase`` /
-    ``ready`` drive the liveness classification. Returns the seeded object."""
+    ``ready`` drive the liveness classification; ``reason`` sets the **pod-level**
+    ``status.reason`` — ``Evicted`` on a node-pressure eviction, which ``live_pod_from_obj`` lifts
+    into ``LivePod.restart_reason`` and the failed-pod recorder turns into its message. Returns the
+    seeded object."""
     obj: dict[str, Any] = {
         "metadata": {
             "name": naming.pod_name(env_id),
@@ -225,6 +229,8 @@ def seed_pod(
     }
     if deleting:
         obj["metadata"]["deletion_timestamp"] = "2026-07-01T12:00:00Z"
+    if reason is not None:
+        obj["status"]["reason"] = reason
     core.pods = [p for p in core.pods if pod_key(p) != naming.pod_name(env_id)] + [obj]
     return obj
 

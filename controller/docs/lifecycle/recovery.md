@@ -6,7 +6,9 @@ Two failure shapes need that, and they are not the same shape:
 
 - **an uncommanded departure** — the pod was **evicted / drained / deleted** and KubeCoder never asked
   for it. The env *had* a pod; now it does not. Caught in **seconds**, on the watch's change hook
-  (`departure.py`, D154).
+  (`departure.py`, D154). Eviction has **two flavours**, and the other one leaves the pod *there*: a
+  node-pressure eviction does not remove the object, it marks it `Failed` / `reason: Evicted`. Same
+  hook, same gates, same read — a different message (**the corpse**, below).
 - **a stuck bring-up** — the controller **process died** between the object-apply and the pod-create,
   so the env has objects, **no pod**, and no recorded error. It never had a pod. Caught by the periodic
   **recovery pass** (`recovery.py`, D2/D131), which is also the backstop for a **departure the detector
@@ -141,7 +143,7 @@ extraction the watch uses and classified by the same one `pod_liveness` predicat
 | **alive** | do not fire — healthy, or freshly recreated. This is what neutralises every lossy-cache shape. |
 | **terminating** | **record the departure** — caught while the pod is still there to prove it existed. |
 | **absent** | **record the departure** — the pod is genuinely gone. |
-| **failed** | left alone — a corpse is *present*, so it did not depart; its `error` status still derives purely from the phase, and naming the eviction honestly is the failed-pod recorder's branch (a separate branch under the same invariant). |
+| **failed** | **record the eviction** — a corpse is *present*, so it did not depart, but it is dead for good: name what happened, in the corpse's own words (below). |
 | read failed / timed out | **do nothing** — never latch on an unknown. The next hook entry retries. |
 
 **Error and notify, at once; never auto-re-drive.** The env reaches `error` within seconds and the
@@ -162,14 +164,6 @@ error is a latch**, so the repeats stop. The read is bounded
 and an apiserver slow enough to matter has already broken the watch itself, which the crash-only
 watchdog polices.
 
-**The one shape the latch does not bound is the corpse**, and it is worth naming rather than glossing.
-A `Failed` pod records no error *here* (the row above hands that outcome to the failed-pod recorder), so
-until an error is recorded for it — by that recorder, or by anything else — such an env re-confirms on
-**every** hook entry: its own pod events, its Service's, and the ≤300 s resync replay of both streams.
-That is a small, steady drip per corpse, not a loop, and any recorded error ends it via gate 2. It is
-stated here because the paragraph above would otherwise be untrue for exactly the eviction flavour the
-operator hit on prd (node pressure leaves the pod object behind).
-
 **Blast radius — and the port-less gap.** The change hook is **not** a pod-delete hook: it fires for
 every pod **and service** event, and from the resync replay for **every cached env-id** on each stream
 reconnect (the routine 300 s server timeout of *both* streams). That is a feature — a force-delete
@@ -177,6 +171,50 @@ reconnect (the routine 300 s server timeout of *both* streams). That is a featur
 replay, is what carries the detection. The exception: a **port-less env** has no Service, so once its
 pod is gone it drops out of `LiveCache.env_ids()` entirely and the replay never revisits it. For such
 an env a departure lost in a stream gap is caught **only by the recovery pass**.
+
+## The corpse: the eviction that leaves the pod behind (D154)
+
+A node-pressure eviction does **not** remove the pod. It leaves the object in phase `Failed` with
+`status.reason=Evicted`, and — env pods being `restartPolicy: Always`, with nothing in the controller
+or in Kubernetes to recreate one — that pod is dead for good. Such an env was already **loud** and
+completely **mute**: [status derivation](../state/status-derivation.md) read the failed phase as
+`error`, which emitted the one loud `environment.error`, while *nothing recorded why* — so the
+operator's error card explained nothing beyond a bare `Last restart: Evicted` line.
+
+The recorder is the `failed` row of the table above: the **same** hook, the **same** gates in the
+**same** order, the **same** confirming read and the **same** serialised write half as the departure
+branch — only the words differ. That is deliberate: a `failed` verdict is exactly as racy as an
+`absent` one (an operator Retry landing mid-read replaces the corpse), so a second, unguarded write
+path for it would have to re-derive every suppression the first one already has, and would get one of
+them wrong.
+
+**The message is curated, never dumped.** The recorded detail is what the operator reads (it becomes
+the `status_reason` and the body of the error card), so it says what happened in words: an `Evicted`
+pod gets the eviction sentence — the node came under memory/disk pressure, the pod is dead, Start it —
+and a failed pod carrying **no** reason (or one this controller does not recognise) gets an honest
+message that claims **no** cause rather than inventing one. The raw Kubernetes token is never pasted
+into the sentence; the bot already shows it on its own line.
+
+**One incident, one message — and it falls out of the invariant, not out of a guard:**
+
+- **repeat observations** of the same corpse are no-ops, because the recorded error is the **latch**
+  (gate 2). The corpse therefore costs exactly **one** confirming read, like every other incident.
+- **a later removal of that corpse** — a k8s reap, or the operator clearing it by hand — records no
+  *second*, contradictory "your pod went away" error: the departure branch is declined by that same
+  gate, and the eviction message stays the message.
+- **the operator's Retry** — against a corpse that was already dead when `/start` ran, i.e. the common
+  case — is silent for its **whole** length, including the slow half where `create_service`'s replace
+  enters this hook with the corpse still lying there: `set_op(start)` cleared the marker, and a failed
+  pod is **never evidence**, so nothing re-stamps it. Note what this does *not* rest on: the job slot,
+  which a merely queued bring-up does not hold.
+
+**The one case it does not cover** is the one the invariant already names: a bring-up that starts
+against a **live** pod re-stamps the marker (correctly — the pod is alive), so if *that* pod is then
+evicted mid-bring-up, the recorder fires during the operator's own Retry. The error is honest — a real
+eviction happened — and the completing bring-up clears it, so the env converges `running`. It is
+**not** suppressed by letting a failed pod stamp the marker: that would re-open the quiet-Retry
+re-fire above, which is strictly worse. So "exactly once" holds for the common Retry, and is not
+claimed as an absolute.
 
 ## The rule a controller-initiated pod delete must obey
 
@@ -372,3 +410,13 @@ it is paid for deliberately: the marker-absent path stays **honest about not kno
 guessing. Letting a terminating or failed pod count as evidence would buy that back at the price of a
 false error on every routine restart and every Retry — which is the whole reason the two exclusions
 exist.
+
+**For the failed pod that price has a name, and it is a documented gap.** A pod that reaches a failed
+phase **without ever having been observed alive under the current op** carries no marker, so gate 2
+declines and the corpse gets **no explanatory error**. Two histories reach it: a pod created and
+evicted between two observations, and the one-off env whose corpse already existed when this controller
+first started. Such an env still derives `error` from the phase and still emits **exactly one** loud
+`environment.error` — **no worse than before the recorder existed** — but its card carries no
+`status_reason` to explain it. The recovery pass's marker-absent branch is the backstop for the
+*pod-less* version of that history; for the corpse, the gap stands. It is **not** to be closed by
+letting a failed pod stamp the marker.

@@ -72,7 +72,7 @@ from datetime import UTC, datetime
 
 from . import naming
 from .k8s import K8sClient
-from .live import LiveCache, PodLiveness, pod_liveness, pod_liveness_from_obj
+from .live import LiveCache, LivePod, PodLiveness, live_pod_from_obj, pod_liveness
 from .metadata import BRINGUP_OPS, EnvMetadata, MetadataStore
 
 logger = logging.getLogger(__name__)
@@ -84,19 +84,29 @@ def _stampable(meta: EnvMetadata) -> bool:
     return meta.op in BRINGUP_OPS and meta.pod_alive_at is None
 
 
-def pod_now(k8s: K8sClient, env_id: str) -> PodLiveness:
-    """The env's pod as the apiserver has it *now*, classified by the one predicate — **the
-    confirming read**, and the only one in the tree: the marker's stamp takes it before it writes,
-    and the departure detector (``departure.py``) takes it before it records. One seam, so the two
-    can never disagree about what the cluster says.
+def pod_snapshot_now(k8s: K8sClient, env_id: str) -> LivePod | None:
+    """The env's pod as the apiserver has it *now* — **the confirming read**, and the only one in
+    the tree: the marker's stamp takes it before it writes, and the departure detector
+    (``departure.py``) takes it before it records. One seam, so the two can never disagree about
+    what the cluster says.
 
     The pod name is deterministic (it *is* the env-id, ``naming.pod_name``), so a single read
-    settles the question. Classifying the raw object it reads back is not this function's business:
-    that is ``live.pod_liveness_from_obj`` — the one raw-object → :class:`PodLiveness` seam, which
-    the imperative ``create_pod`` (holding a pod *name*, not an env-id) asks directly. This is the
-    read-by-env-id wrapper over it, and an absent pod (404 → ``None``) classifies as
-    :attr:`PodLiveness.absent`."""
-    return pod_liveness_from_obj(k8s.get_pod(naming.pod_name(env_id)))
+    settles the question. It hands back the **snapshot**, not just the verdict, because one caller
+    needs more than the verdict: the failed-pod recorder names the pod's *own* reason (``Evicted``)
+    in the error it records, and re-reading the pod to get it would be a second round trip against a
+    world that has moved. Normalised through the same ``live_pod_from_obj`` extraction the watch
+    uses (a ``V1Pod`` in production, a dict in ``FakeCoreV1``); an absent pod (404 → ``None``) stays
+    ``None`` and classifies as :attr:`PodLiveness.absent`."""
+    obj = k8s.get_pod(naming.pod_name(env_id))
+    if obj is None:
+        return None
+    return live_pod_from_obj(obj)
+
+
+def pod_now(k8s: K8sClient, env_id: str) -> PodLiveness:
+    """The confirming read's **verdict** — :func:`pod_snapshot_now` classified by the one predicate
+    (``live.pod_liveness``). What a caller that only asks *"is this pod alive now?"* wants."""
+    return pod_liveness(pod_snapshot_now(k8s, env_id))
 
 
 class PodAliveObserver:

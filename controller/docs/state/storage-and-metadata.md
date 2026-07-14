@@ -179,8 +179,9 @@ The **two exclusions are load-bearing** — they are what make the marker's supp
   Terminating. If the dying pod could re-stamp it, a departure detector would latch a false error on
   every restart.
 - a **failed** pod never stamps. On a Retry against an evicted corpse, `set_op(start)` clears the
-  marker while the corpse is still present. If the corpse could stamp it, a failed-pod recorder would
-  re-fire during the operator's own Retry.
+  marker while the corpse is still present. If the corpse could stamp it, the [failed-pod
+  recorder](../lifecycle/recovery.md) would re-fire during the operator's own Retry — which is the
+  Retry that actually happens.
 
 **`set_op` clears it, and nothing else does** (`set_error`/`clear_error`/`set_name` all preserve it).
 That is what makes every commanded pod removal quiet: stop, kill, delete and the compensating delete

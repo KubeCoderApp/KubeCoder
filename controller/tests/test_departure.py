@@ -37,10 +37,10 @@ from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
 from kubecoder_controller.context import ControllerContext
-from kubecoder_controller.departure import departure_error
+from kubecoder_controller.departure import departure_error, failed_pod_error
 from kubecoder_controller.env_gate import JobKind, SafePoint
 from kubecoder_controller.k8s import K8sClient
-from kubecoder_controller.live import LivePod, PodLiveness
+from kubecoder_controller.live import LivePod, PodLiveness, live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.pod_alive import pod_now
 
@@ -153,6 +153,24 @@ def _running(
     on_change(ENV)
     assert store.read(ENV).pod_alive_at is not None, "the fixture must leave the env MARKED"
     assert context.store.get(ENV).status is EnvStatus.running
+
+
+def _corpse(
+    core: FakeCoreV1, context: ControllerContext, *, reason: str | None = "Evicted"
+) -> dict[str, Any]:
+    """The node-pressure eviction that leaves the pod OBJECT behind: phase ``Failed`` with the
+    pod-level ``reason: Evicted``, in BOTH worlds — the cluster (what the confirming read asks) and
+    the cache (what triggers the hook).
+
+    Two things it deliberately does not fake. The cached snapshot is built by ``live_pod_from_obj``
+    — the watch's own extraction — so the pod-level reason is *lifted* exactly as production lifts
+    it (live.py) rather than hand-stubbed. And the corpse is seeded into the write-path store too,
+    so it OWNS the pod name: a Retry's ``create_pod`` then hits the plain AlreadyExists 409 and
+    takes the replace path, as it does on the cluster."""
+    obj = seed_pod(core, ENV, phase="Failed", ready=False, reason=reason)
+    core.pods_named[naming.pod_name(ENV)] = obj
+    context.cache.set_pod(ENV, live_pod_from_obj(obj))
+    return obj
 
 
 def _evict(core: FakeCoreV1, context: ControllerContext) -> None:
@@ -376,18 +394,22 @@ def test_the_confirming_read_classifies_a_model_object_not_just_a_dict() -> None
     assert pod_now(k8s, ENV) is PodLiveness.terminating
 
 
-# --- the `failed` row: a corpse is task 06's, not ours ----------------------------------
+# --- CT-30: the `failed` row — the corpse the eviction leaves behind --------------------
 
 
-def test_a_failed_corpse_records_no_departure_error(
+def test_an_evicted_corpse_records_the_eviction_error_not_the_departure_one(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The node-pressure eviction that leaves the pod OBJECT behind (phase Failed) — the operator's
-    # actual prd symptom, and the row of the decision table that hands the outcome to task 06. A
-    # corpse is *present*, so it did not depart: this detector must stay silent and let the env's
-    # `error` status keep deriving purely from the phase, so that task 06 can name the eviction
-    # honestly. Without this test the suite is green against a tree that latches "your pod was
-    # removed without KubeCoder stopping it" on every corpse — destroying 06's premise a task early.
+    # CT-30, and the before/after of this task: until it landed, this test asserted the corpse
+    # recorded NOTHING (the `failed` row was task 03's explicit non-outcome). The node-pressure
+    # eviction — the operator's actual prd symptom — does not remove the pod: it leaves the OBJECT
+    # behind in phase Failed. Such an env was already *loud* (the failed phase derives `error` on
+    # its own, which emits the one loud Telegram event) and completely *mute*: nothing recorded WHY,
+    # so the error card explained nothing.
+    #
+    # And it must be the EVICTION text, not the departure one. A corpse is *present*, so "the pod
+    # was removed without KubeCoder stopping it" would be a plain lie about what the operator is
+    # looking at — the two incidents stay distinguishable, which is the whole point of the split.
     core = FakeCoreV1()
     emitter = CaptureEmitter()
     context, on_change = _hook(
@@ -395,49 +417,275 @@ def test_a_failed_corpse_records_no_departure_error(
     )
     _running(core, context, on_change, metadata_store)
 
-    _live(core, context, phase="Failed", ready=False)  # evicted in place: the corpse remains
+    _corpse(core, context)
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None  # NOT ours to record — task 06 owns it
-    assert context.store.get(ENV).status is EnvStatus.error  # …and status still derives it
-    assert context.store.get(ENV).status_reason is None  # no departure text on a corpse
-    # The env DID transition running → error (off the phase), so one error event is expected — the
-    # point is that no *departure* error was recorded behind it.
+    error = metadata_store.read(ENV).last_error
+    assert error == failed_pod_error("Evicted", error.time)  # …the eviction text
+    assert error != departure_error(error.time)  # …and NOT the departure text
+    detail = error.detail.lower()
+    assert "evicted" in detail and "pressure" in detail  # it names what actually happened
+    assert "start the environment" in detail  # and how to get it back
+    assert context.store.get(ENV).status is EnvStatus.error
+    # The card now EXPLAINS the error it was already showing (the recorded detail wins as the
+    # status_reason — store.py), and the operator was paged exactly once.
+    assert context.store.get(ENV).status_reason == error.detail
     assert len(_errors(emitter)) == 1
 
 
-def test_a_corpse_re_confirms_each_hook_entry_until_an_error_latches_it(
+def test_a_corpse_records_once_pages_once_and_reads_the_apiserver_once(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The read economy of the corpse, stated rather than glossed. The error latch (gate 2) is what
-    # bounds the confirming read to one per departure — and a corpse has no error recorded (task 06
-    # will record one), so it is the one shape the latch does NOT bound: it re-confirms on every
-    # hook entry. Small and temporary, but real, and pinned here so it cannot silently become
-    # something worse.
+    # CT-30, idempotence — and it is NOT a new guard: the recorded error IS the latch (gate 2), so
+    # every later hook entry for the same corpse is a no-op *ahead of the read*. The corpse's own
+    # MODIFIEDs, its Service's events and the ≤300 s resync replay all keep arriving while it lies
+    # there; none of them may record a second error, page a second time, or cost a second read.
     #
-    # WHEN TASK 06 LANDS this first assertion flips (its recorder writes an error on the first
-    # entry, which latches gate 2 and stops the reads) — that is the intended change, and it belongs
-    # in 06's diff, not in a silent drift here.
+    # Until this task landed, this test asserted the opposite half — that a corpse, having nothing
+    # recorded, re-confirmed on EVERY hook entry forever. The latch is the efficiency property the
+    # recorder delivers, so it is asserted rather than deleted.
     core = CountingCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    _running(core, context, on_change, metadata_store)
+    corpse = _corpse(core, context)
+
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": corpse})
+    recorded = metadata_store.read(ENV).last_error
+    assert recorded is not None
+    latched_reads = core.pod_reads
+
+    for _ in range(5):
+        on_change(ENV)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": corpse})
+    context.watch.on_event("services", {"type": "MODIFIED", "object": _service_obj()})
+    context.watch._resync_and_replay("pods")
+
+    assert metadata_store.read(ENV).last_error == recorded  # the same error, not a second one
+    assert len(_errors(emitter)) == 1  # ONE page for the incident
+    assert core.pod_reads == latched_reads  # …and not one further confirming read
+
+
+def test_a_failed_pod_with_no_reason_still_gets_an_honest_message(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-30: Kubernetes does not always say why a pod failed. The message must still be honest and
+    # non-empty — never a blank card, never the pending rider ("Starting pod", which a failed pod
+    # must never get), and never a claim of an eviction the cluster did not report.
+    core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)
-    _live(core, context, phase="Failed", ready=False)
 
-    base = core.pod_reads
-    for _ in range(5):
-        on_change(ENV)
-    assert core.pod_reads == base + 5  # one confirming read per hook entry — no latch to stop them
+    _corpse(core, context, reason=None)  # dead, and the cluster said nothing about why
+    on_change(ENV)
 
-    # …and ANY recorded error latches gate 2, which is what makes the reads stop (this is the
-    # property task 06's recorder inherits for free).
-    metadata_store.set_error(
-        ENV, ErrorInfo(type="internal", title="the pod was evicted", time=now())
+    error = metadata_store.read(ENV).last_error
+    assert error == failed_pod_error(None, error.time)
+    detail = error.detail
+    assert detail.strip()  # never blank
+    assert "evicted" not in detail.lower()  # never claim what the cluster did not say…
+    assert "will not restart it" in detail  # …but do say the pod is dead for good
+    assert "Start it" in detail
+    assert context.store.get(ENV).status_reason == detail
+    assert context.store.get(ENV).status_reason != "Starting pod"
+
+
+# --- CT-31: the quiet Retry — the case that actually happens -----------------------------
+
+
+def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-31, THE case: the operator's Retry of an env whose pod was already dead when /start ran.
+    # The recorder must stay quiet for the WHOLE Retry — including its slow half, where the
+    # create_service replace enters this very hook with the corpse still lying there (create_pod has
+    # not replaced it yet), and including any resync-replay in between. Otherwise the operator's own
+    # fix pages them for the incident they are already fixing.
+    #
+    # The mechanism is the MARKER, and this test is written so that only the marker can pass it: the
+    # bring-up is merely QUEUED (DeferredExecutor), so `job_in_flight` is None and the job slot
+    # suppresses exactly nothing. `set_op(start)` cleared the marker, and a failed pod is never
+    # evidence (pod_alive.py), so the corpse cannot re-stamp it.
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config,
+        settings,
+        metadata_store,
+        core_v1=core,
+        emitter=emitter,
+        executor=executor,
     )
-    latched = core.pod_reads
-    for _ in range(5):
+    _running(core, context, on_change, metadata_store)
+    _corpse(core, context)
+    on_change(ENV)  # the eviction itself: recorded, and the operator paged — once
+    assert len(_errors(emitter)) == 1
+
+    context.env_service.start(ENV)  # the Retry, queued behind the deferred executor
+
+    assert context.env_service.job_in_flight(ENV) is None, "no slot is held — and none is needed"
+    assert metadata_store.read(ENV).pod_alive_at is None  # THE gate: set_op(start) cleared it
+    assert metadata_store.read(ENV).last_error is None  # /start cleared the error too
+    # /start re-renders the card itself, and that envelope is typed `error`: clearing the error
+    # takes the eviction explanation off the card while the corpse — still there, still Failed —
+    # keeps the status at `error` (a status_reason change re-renders; events.py). That is the
+    # operator's own action redrawing their own card (`last_error` already None, and the bot EDITS a
+    # tracked card, which never notifies) — not this recorder firing. Anything MORE would be.
+    assert _errors(emitter)[-1].data.last_error is None
+    rendered = len(_errors(emitter))
+
+    # The Retry's slow half, with the corpse STILL present: the create_service replace fires a
+    # service MODIFIED into this hook, and the ≤300 s replay walks the env for good measure.
+    context.watch.on_event("services", {"type": "MODIFIED", "object": _service_obj()})
+    context.watch._resync_and_replay("pods")
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None  # not one word about the corpse
+    assert metadata_store.read(ENV).pod_alive_at is None  # the corpse never re-stamped the marker
+    assert len(_errors(emitter)) == rendered  # and not one event out of the recorder
+
+    # …and now let the queued bring-up run: create_pod replaces the corpse (slice 082's fifth pod
+    # delete) and the env converges out of `error`.
+    executor.run_pending()
+    context.watch.on_event(
+        "pods", {"type": "MODIFIED", "object": core.pods_named[naming.pod_name(ENV)]}
+    )
+
+    assert ("pod", naming.pod_name(ENV)) in core.deleted  # the corpse was replaced, not left
+    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).pod_alive_at is not None  # the NEW pod stamped the marker
+    assert context.store.get(ENV).status is not EnvStatus.error
+
+
+def test_an_eviction_during_the_retry_of_a_live_pod_fires_and_then_self_heals(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-31, the KNOWN EXCEPTION (INVARIANT.md, "The case this does not cover") — documented, not
+    # forbidden. An env can sit in `error` with its pod still ALIVE: _bring_up's try covers
+    # everything after create_pod, so a failure there records an error while the pod is up. A /start
+    # on such an env proceeds; set_op(start) clears the marker and the still-alive pod immediately
+    # RE-STAMPS it — correctly, because it is alive. If that pod is then evicted mid-bring-up, this
+    # recorder DOES fire during the operator's own Retry.
+    #
+    # That is honest — a real eviction happened — and the completing bring-up clears it, so the env
+    # converges `running`. The forbidden "fix" is to let a failed pod stamp the marker: that would
+    # re-open the quiet-Retry re-fire above, which is strictly worse.
+    core = FakeCoreV1()
+    executor = DeferredExecutor()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, executor=executor
+    )
+    _running(core, context, on_change, metadata_store)
+    # the bring-up failed AFTER its pod was up (reconcile_front_services, the event reconcile)
+    metadata_store.set_error(
+        ENV, ErrorInfo(type="internal", title="environment bring-up failed", time=now())
+    )
+    assert context.store.get(ENV).status is EnvStatus.error
+
+    context.env_service.start(ENV)  # the Retry, queued
+    on_change(ENV)  # …and the still-live pod re-stamps the marker under the new op
+
+    assert metadata_store.read(ENV).pod_alive_at is not None
+
+    _corpse(core, context)  # the pod is evicted while the bring-up is still queued
+    on_change(ENV)
+
+    error = metadata_store.read(ENV).last_error
+    assert error == failed_pod_error("Evicted", error.time)  # it fires — and it is not wrong to
+
+    executor.run_pending()  # the bring-up runs: it replaces the corpse and clears the error
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": _live(core, context)})
+
+    assert metadata_store.read(ENV).last_error is None  # _clear_error_on_success
+    assert context.store.get(ENV).status is EnvStatus.running  # the env converges, not sticks
+
+
+# --- CT-32: one incident, one message — precedence over the departure branch -------------
+
+
+def test_the_reap_of_a_recorded_corpse_records_no_second_error(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-32: k8s garbage-collects the corpse eventually (or the operator clears it by hand), and the
+    # pod object finally disappears — which is exactly what the DEPARTURE branch fires on. It must
+    # not fire: the incident already has a message, and "the pod was removed without KubeCoder
+    # stopping it" would overwrite the eviction that explains it with something both vaguer and
+    # false. The no-recorded-error gate is what declines it — the same gate that makes the recorder
+    # idempotent.
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    _running(core, context, on_change, metadata_store)
+    corpse = _corpse(core, context)
+    on_change(ENV)
+    recorded = metadata_store.read(ENV).last_error
+    assert recorded == failed_pod_error("Evicted", recorded.time)
+
+    _evict(core, context)  # the corpse is reaped: the pod object is gone from the cluster
+    context.watch.on_event("pods", {"type": "DELETED", "object": corpse})
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error == recorded  # intact — no departure text on top
+    assert context.store.get(ENV).status_reason == recorded.detail
+    assert len(_errors(emitter)) == 1  # and no second page
+
+
+def test_a_stale_failed_snapshot_after_the_corpse_was_replaced_records_nothing(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-32, the other half: the watch handles events serially, so a Failed snapshot can be handled
+    # long after a Retry replaced the corpse with a healthy pod. The confirming read answers as of
+    # the point of DECISION — it sees the live pod — so nothing is recorded. This is precisely why
+    # the failed branch goes behind the same read as the departure branch, and never off the cache.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    # the cache carries the stale corpse; the cluster's pod (seeded by the fixture) is alive
+    context.cache.set_pod(ENV, LivePod(phase="Failed", ready=False, restart_reason="Evicted"))
+    on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None
+
+
+# --- CT-33: the documented gap — a corpse that was never observed alive ------------------
+
+
+def test_a_corpse_with_no_marker_records_nothing_and_is_still_loud_exactly_once(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-33, the gap the invariant costs, tested as such. A pod that reached a failed phase without
+    # ever having been observed alive under the current op carries NO marker — a pod created and
+    # evicted between two observations, or the one-off env whose corpse already existed when this
+    # controller first started. Gate 2 declines, so no explanation is recorded.
+    #
+    # BOTH halves matter, and the second is what makes the gap acceptable rather than a regression:
+    # the env still derives `error` from the phase and still emits exactly ONE loud
+    # environment.error — no worse than before the slice, just unexplained. The forbidden "fix" is
+    # to let a failed pod stamp the marker: that re-opens CT-31's quiet Retry.
+    core = CountingCoreV1()
+    emitter = CaptureEmitter()
+    context, on_change = _hook(
+        config, settings, metadata_store, core_v1=core, emitter=emitter
+    )
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start, manifest=MANIFEST)  # never seen alive
+    _corpse(core, context)
+
+    for _ in range(3):
         on_change(ENV)
 
-    assert core.pod_reads == latched  # not one further read
+    meta = metadata_store.read(ENV)
+    assert meta.pod_alive_at is None  # the gate this test is ABOUT — assert it, don't assume it
+    assert meta.last_error is None  # …so the card carries no explanation: the gap, stated
+    assert core.pod_reads == 0  # an unmarked env does not even reach the apiserver
+    assert context.store.get(ENV).status is EnvStatus.error  # but the env IS loud…
+    assert len(_errors(emitter)) == 1  # …exactly once, as it already was
+    assert context.store.get(ENV).status_reason is None
 
 
 # --- CT-16: read economy ---------------------------------------------------------------
@@ -1114,3 +1362,21 @@ def test_the_departure_error_is_the_internal_slug_and_carries_the_time() -> None
 
     assert error.type == "internal"  # the existing slug — no new ProblemType
     assert error.time == stamp
+
+
+@pytest.mark.parametrize("reason", ["Evicted", "NodeShutdown", None])
+def test_the_failed_pod_error_never_dumps_a_raw_kubernetes_token(reason: str | None) -> None:
+    # The curation contract (store.py): the recorded detail is what the operator READS — the env's
+    # status_reason and the body of the bot's error card — so it is prose, never a raw k8s reason
+    # token pasted into a sentence. (The bot already shows the token itself on its own
+    # `Last restart:` line; the detail's job is to say what it MEANS.) An unrecognised token is
+    # therefore handled exactly like no token at all: an honest message that claims no cause.
+    stamp = now()
+    error = failed_pod_error(reason, stamp)
+
+    assert error.type == "internal"  # the existing slug — no new ProblemType
+    assert error.time == stamp
+    assert error.detail.strip()
+    if reason is not None:
+        assert reason not in error.detail
+    assert error == failed_pod_error(reason, stamp)  # ONE definition of the text

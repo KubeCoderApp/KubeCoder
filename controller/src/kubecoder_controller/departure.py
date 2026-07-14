@@ -1,11 +1,22 @@
-"""Uncommanded pod departure — the env's pod went away and **KubeCoder did not ask for it**
-(slice 082, D154): an API eviction, a ``kubectl drain``, a plain ``kubectl delete pod``.
+"""The env's pod is gone, or dead, and **KubeCoder did not ask for it** (slice 082, D154): an API
+eviction, a ``kubectl drain``, a plain ``kubectl delete pod`` — or a node-pressure eviction, which
+does not remove the pod at all but leaves it behind as a ``Failed`` **corpse**.
 
-Env pods are imperative — nothing recreates one. Before this module, such an env flickered to
+Two incidents, **one decision procedure**: the same gates, the same confirming read and the same
+serialised write half decide both, and they differ only in the words they record — the departure
+(:func:`departure_error`) or the eviction (:func:`failed_pod_error`). That is deliberate. A
+``failed`` verdict is exactly as racy as an ``absent`` one (an operator Retry landing mid-read
+replaces the corpse), so a second, unguarded write path for the corpse would have to re-derive every
+suppression this one already has, and would get one of them wrong.
+
+Env pods are imperative — nothing recreates one. Before this module, a departed env flickered to
 ``starting`` (a pod-less bring-up op is a *pending* status, status.py), sat there for the recovery
 pass's 300 s grace, and was then handed an error claiming *"the controller restarted
 mid-bring-up"* — which was untrue. This detector catches the departure **the moment the pod starts
 terminating**, while the pod is still there to prove it existed, and records an **honest** error.
+The corpse's failure was the mirror image — *loud but mute*: ``derive_status`` already read its
+failed phase as ``error`` and already emitted ``environment.error``, but nothing recorded **why**,
+so the operator's error card explained nothing. Now it does.
 
 **The policy: error + notify at once, never auto-re-drive.** The env reaches ``error`` within
 seconds and the operator re-drives with the Retry they already have. The notification is the
@@ -58,18 +69,39 @@ cache is therefore only the **trigger**; one ``get_pod`` — normalised through 
 4. **the confirming read** (authoritative, rare) — the pod name is deterministic (it *is* the
    env-id), so one read settles the question: **alive** → do not fire (healthy, or freshly
    recreated — this is what neutralises every lossy-cache shape); **terminating** or **absent** →
-   record the departure; **failed** → left alone (the failed-pod recorder owns that outcome); a
+   record the departure; **failed** → record the eviction, naming the corpse's own reason; a
    failed/timed-out read → do nothing, because the detector never latches on an unknown.
 
-**The ``failed`` row is a cross-task interface, not an oversight.** A corpse (Failed phase — the
-node-pressure eviction that leaves the pod object behind) is *present*, so it is not a departure;
-its ``error`` status still derives purely from the phase (status.py), exactly as it always has, and
-naming the eviction honestly is the failed-pod recorder's job. Until that lands there is no error
-recorded for a corpse — and therefore **no latch**, so such an env re-confirms on every hook entry
-(one ``get_pod`` per entry: the pod's own events, its Service's, and the ≤300 s resync replay). That
-is the one shape whose read cost the error latch does *not* bound. It is small and it is temporary —
-the recorder's error latches gate 2 like any other — but it is stated here rather than glossed,
-because the cost argument below is otherwise untrue for it.
+**"Exactly once" is a consequence of the invariant, not of a guard.** The corpse's message fires
+once per incident, and the two things that make that true were already here:
+
+- **repeat observations** of the same corpse are no-ops, because the recorded error is the latch
+  (gate 2) — which also means the corpse is no longer the one shape whose read cost the latch fails
+  to bound: it now costs **one** confirming read, like every other incident. The same gate is what
+  makes a later **reap** of that corpse (k8s garbage-collecting it, or the operator deleting it by
+  hand) record no *second*, contradictory "your pod went away" error: the eviction message stays the
+  message.
+- **the operator's Retry** — the common one, against a corpse that was already dead when ``/start``
+  ran — is silent for its *whole* length, including the slow half between ``create_service``'s
+  replace (which enters this hook, with the corpse still present) and ``create_pod``'s replacement
+  of the corpse: ``set_op(start)`` clears the marker, and a failed pod is **never evidence**
+  (``pod_alive.py``), so nothing re-stamps it and gate 2 declines every entry. Note what this does
+  **not** rest on: the job slot, which a merely *queued* bring-up does not hold.
+
+**The one case it does not cover, stated rather than hidden** (``INVARIANT.md``, "The case this does
+not cover"): a bring-up that starts against a **live** pod re-stamps the marker legitimately, so if
+*that* pod is evicted mid-bring-up this recorder fires during the operator's own Retry. The error is
+honest — a real eviction happened — and the completing bring-up clears it
+(``_clear_error_on_success``), so the env converges ``running``. It is not suppressed by letting a
+failed pod stamp the marker: that would re-open the Retry re-fire above, which is worse.
+
+**And the gap it cannot cover.** A pod that reaches a failed phase **without ever having been
+observed alive under the current op** carries no marker, so gate 2 declines and no explanatory error
+is recorded. Two ways in: a pod created and evicted between two observations, and the one-off env
+whose corpse already existed when this controller first started. Such an env still derives ``error``
+from the phase and still emits exactly one loud ``environment.error`` — no worse than before the
+slice — but its card carries no explanation. That is the documented price of the marker
+(``recovery.md``); the fix is *not* to let a failed pod count as evidence.
 
 **The write half is serialised, and the verdict is bound to the op *instance* it was decided
 from.** The gates above run **outside** the store lock — they must, because gate 4 is a network
@@ -110,7 +142,9 @@ gone, so the replay never revisits them, and for them the recovery pass is the o
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import TYPE_CHECKING
 
 from kubecoder_contracts import ErrorInfo, ProblemType
@@ -119,17 +153,23 @@ from .env_gate import JobKind
 from .k8s import K8sClient
 from .live import LiveCache, PodLiveness, pod_liveness
 from .metadata import BRINGUP_OPS, EnvMetadata, MetadataStore
-from .pod_alive import pod_now
+from .pod_alive import pod_snapshot_now
 
 if TYPE_CHECKING:
     from .environment_service import EnvironmentService
 
 logger = logging.getLogger(__name__)
 
-# The two verdicts of the confirming read that ARE an uncommanded departure. ``alive`` is a healthy
-# (or freshly recreated) pod; ``failed`` is a corpse, which the failed-pod recorder owns — its
-# ``error`` status still derives purely from the phase (status.py), exactly as it always has.
+# The two verdicts of the confirming read that are a *departure* — the pod is not there any more.
+# ``alive`` is a healthy (or freshly recreated) pod and fires nothing; ``failed`` is a corpse, still
+# present, and it is the OTHER incident this module records (:func:`failed_pod_error`).
 _DEPARTED = frozenset({PodLiveness.terminating, PodLiveness.absent})
+
+# The pod-level ``status.reason`` k8s writes on a node-pressure eviction — lifted by
+# ``live_pod_from_obj`` into ``LivePod.restart_reason`` (live.py) and curated into operator language
+# below. It is the ONLY reason token this module recognises, and the raw token is never surfaced:
+# the message says what happened, in words (store.py's curation contract).
+_EVICTED = "Evicted"
 
 
 def departure_error(time: datetime) -> ErrorInfo:
@@ -153,23 +193,72 @@ def departure_error(time: datetime) -> ErrorInfo:
     )
 
 
+def failed_pod_error(reason: str | None, time: datetime) -> ErrorInfo:
+    """The honest error text for the **other** eviction flavour: the pod that stayed behind.
+
+    A node-pressure eviction does not remove the pod object — it leaves it in a ``Failed`` phase
+    with ``status.reason=Evicted``. That env was already *loud* (``derive_status`` reads a failed
+    phase as ``error``, which emits ``environment.error``) but **mute**: nothing recorded why, so
+    the operator's error card explained nothing. This is the explanation, and it is what the
+    operator reads — the detail becomes the env's ``status_reason`` (store.py) and the body of the
+    bot's error card.
+
+    ``reason`` is the pod's own ``LivePod.restart_reason``. It is **curated, never dumped**: the
+    eviction gets the sentence it deserves, and anything else — an unrecognised reason token, or no
+    reason at all — gets a message that is honest about **not knowing why**, rather than claiming an
+    eviction that may not have happened. Both are non-empty and both name a *dead* pod: env pods are
+    ``restartPolicy: Always`` and nothing recreates one, so a failed pod is terminally dead and the
+    env stays ``error`` until the operator Starts it."""
+    if reason == _EVICTED:
+        return ErrorInfo(
+            type=str(ProblemType.internal),
+            title="the environment's pod was evicted",
+            detail=(
+                "Kubernetes evicted the environment's pod — the node it was running on came under "
+                "pressure (it ran out of memory or disk). The pod is dead and nothing will restart "
+                "it; Start the environment to bring it back up."
+            ),
+            time=time,
+        )
+    return ErrorInfo(
+        type=str(ProblemType.internal),
+        title="the environment's pod died",
+        detail=(
+            "the environment's pod stopped and Kubernetes will not restart it — an eviction or a "
+            "node failure are the usual causes, but the cluster did not say which. The environment "
+            "is down and will not come back on its own; Start it to bring it back up."
+        ),
+        time=time,
+    )
+
+
 def _suspect(meta: EnvMetadata) -> bool:
-    """The record permits a departure verdict: it is under a bring-up op, carries no error yet (the
-    latch), and **holds the marker** — the controller observed this env's pod alive under this very
-    op, so a pod-less env now is a pod that *went away*, not one that never existed."""
+    """The record permits a verdict — either of them: it is under a bring-up op, carries no error
+    yet (the latch), and **holds the marker** — the controller observed this env's pod alive under
+    this very op, so a pod-less env now is a pod that *went away*, and a corpse now is a pod that
+    *died*, rather than one that never existed.
+
+    The no-error gate is a **gate, never an overwrite**, and it is load-bearing twice over:
+    idempotence (one incident → one message, so a corpse's reap records no second, contradictory
+    departure error) *and* the safety of ``create_pod``'s give-up — which exits its
+    ``[delete → recreate]`` window with the env marked and pod-less, and hands off to this gate by
+    recording its error while it still holds the job slot (INVARIANT.md, "The pod deletes"). Letting
+    a more specific message overwrite a recorded one would silently re-open that window."""
     return (
         meta.op in BRINGUP_OPS and meta.last_error is None and meta.pod_alive_at is not None
     )
 
 
 class DepartureDetector:
-    """Records an honest ``error`` on an env whose pod departed uncommanded.
+    """Records an honest ``error`` on an env whose pod went away — or died in place — uncommanded.
 
     Wired into the composed watch change hook, **ahead of the reconciler** in both composition
     roots — which is what makes the transition ``running → error`` in one step instead of ``running
     → starting → error``: the reconcile that follows re-derives the status with the error already
     recorded, and a recorded error wins over the pod (status.py), so the flicker cannot happen even
-    while the terminating pod is still present."""
+    while the terminating pod is still present. For the corpse the ordering matters for a second
+    reason: the status was *already* ``error`` (off the failed phase), and it is the recorded error
+    that turns the operator's card from a bare status into an explanation."""
 
     def __init__(
         self,
@@ -185,7 +274,7 @@ class DepartureDetector:
         self._env_service = env_service
 
     def check(self, env_id: str) -> None:
-        """Record the departure error if ``env_id``'s pod is gone or dying under a bring-up that
+        """Record the honest error if ``env_id``'s pod is gone, dying, or dead under a bring-up that
         had already seen it alive. A no-op otherwise.
 
         Never raises: it runs on the watch thread, where one env's failure — a store error, an
@@ -244,8 +333,23 @@ class DepartureDetector:
         # apiserver can say whether the pod is alive *now*. Taken deliberately OUTSIDE the store
         # lock (the lock is held across the store's own file IO and nothing else — the §6.6
         # lock-ordering rule), which is exactly why the write half below has to re-validate.
-        liveness = pod_now(self._k8s, env_id)
-        if liveness not in _DEPARTED:
+        #
+        # ONE read, ONE predicate, TWO incidents — and the same gates decided both, which is what
+        # makes them equally suppressible. ``failed`` is a corpse: still present (so it did not
+        # depart), terminally dead (env pods are restartPolicy: Always), and the reason it carries
+        # is the message. ``alive`` fires nothing — it is what neutralises every lossy-cache shape,
+        # including a stale ``Failed`` snapshot handled after a Retry already replaced the corpse.
+        pod = pod_snapshot_now(self._k8s, env_id)
+        liveness = pod_liveness(pod)
+        if liveness is PodLiveness.failed:
+            # A corpse is present by definition (``pod_liveness`` classifies ``None`` as absent), so
+            # its own reason is in hand — no second read against a world that has moved on.
+            record: Callable[[datetime], ErrorInfo] = partial(
+                failed_pod_error, pod.restart_reason
+            )
+        elif liveness in _DEPARTED:
+            record = departure_error
+        else:
             return
 
         # The write half, as ONE unit against the record: re-read inside the store's per-env lock
@@ -301,12 +405,12 @@ class DepartureDetector:
                 return
             # ``set_error`` takes the env lock itself; it is re-entrant, so it writes straight
             # through the one we are holding — the check and the write are one indivisible unit.
-            self._meta.set_error(env_id, departure_error(datetime.now(UTC)))
+            self._meta.set_error(env_id, record(datetime.now(UTC)))
         # The reconcile that follows in the composed hook then derives ``error`` (a recorded error
-        # wins over the pod — so this holds even while the terminating pod is still present) and
-        # emits ``environment.error``, which IS the notification.
+        # wins over the pod — so this holds even while the terminating pod, or the corpse, is still
+        # present) and emits ``environment.error``, which IS the notification.
         logger.warning(
-            "env %s: pod departed uncommanded (%s, alive at %s); recording error",
+            "env %s: pod gone or dead uncommanded (%s, alive at %s); recording error",
             env_id,
             liveness,
             alive_at,
