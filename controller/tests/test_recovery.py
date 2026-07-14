@@ -35,6 +35,7 @@ from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
     CaptureEmitter,
+    DeferredExecutor,
     FakeCoreV1,
     make_context,
     make_store,
@@ -182,6 +183,11 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     # is produced BOTH by a bring-up that died before the pod-create AND by a pod that departed
     # before this controller ever observed it alive — so it asserts NEITHER "the controller
     # restarted" NOR "the pod was never created" as fact, and it is not the departure text either.
+    #
+    # CT-26a (task 04a): and it stops at what the pass CHECKS. It reads metadata.json and the live
+    # pod cache — nothing else — so it may claim nothing about the env's OBJECTS, and (see CT-26b)
+    # nothing about whether a BRING-UP IS RUNNING for the env. The assertions are on the claims the
+    # operator would read, not on the prose.
     recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
@@ -201,12 +207,68 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     text = f"{meta.last_error.title} {meta.last_error.detail}".lower()
     assert "controller restarted" not in text  # the claim the old text made as fact
     assert "never created" not in text and "was never" not in text  # ditto
+    assert "objects" not in text  # never checked: only metadata.json + the pod cache are read
+    assert "no bring-up" not in text  # cannot be known: a QUEUED bring-up is invisible (CT-26b)
+    assert "not running" not in text and "nothing is running" not in text  # ditto, any phrasing
     assert "may have" in text  # the possibilities are named as possibilities
     assert "retry" in text  # and it points at the action the operator has
     env = store.get("env-create")
     assert env.status == EnvStatus.error
     assert env.status_reason == meta.last_error.detail
     assert EventType.error in _error_types(emitter)
+
+
+def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-26b (slice 082, task 04a): the shape that makes "no bring-up is running for it" a LIE,
+    # driven end-to-end through the wired services. The job slot is acquired on the WORKER thread
+    # (INVARIANT.md, "the job slot is defence-in-depth"), so between executor.submit and a pool
+    # thread picking the work up — four bring-up workers, and a cold clone runs for minutes —
+    # job_in_flight reports NOTHING in flight, for an unbounded time, while op_set_at was stamped at
+    # submit. DeferredExecutor IS that window (InlineExecutor runs the bring-up inside submit and
+    # cannot express it).
+    #
+    # The pass STILL records the error here — unchanged and correct: the grace makes the shape rare
+    # and the bring-up's own _clear_error_on_success drops the error when it lands (asserted at the
+    # bottom). What must not happen is the TEXT telling the operator, as fact, that no bring-up is
+    # running for their env while their clone sits in the queue.
+    env_id = "pvginkel-da-queued"
+    executor = DeferredExecutor()
+    clock = FakeClock()
+    context = make_context(
+        config,
+        settings,
+        metadata_store,
+        core_v1=FakeCoreV1(),
+        executor=executor,
+        recovery_clock=clock,
+    )
+    # a stopped env (no pod, no error) — its Start proceeds and is merely QUEUED behind the executor
+    write_env(metadata_store, env_id, REPO, op=EnvOp.stop, manifest={"cwd": "DesignAssistant"})
+
+    context.env_service.start(env_id)
+
+    assert context.env_service.job_in_flight(env_id) is None  # queued: the slot is NOT held
+    assert context.cache.get_pod(env_id) is None  # and no pod exists yet
+    queued = metadata_store.read(env_id)
+    assert queued.op is EnvOp.start and queued.last_error is None and queued.pod_alive_at is None
+    # …and the bring-up is still sitting in the queue when the grace window elapses.
+    clock.now = queued.op_set_at + timedelta(seconds=GRACE + 60)
+
+    context.recovery.recover_stuck()
+
+    error = metadata_store.read(env_id).last_error
+    assert error is not None  # the error IS recorded — that behaviour is unchanged
+    text = f"{error.title} {error.detail}".lower()
+    assert "no bring-up" not in text  # THE claim it cannot make: this env's bring-up is QUEUED
+    assert "not running" not in text and "nothing is running" not in text
+    assert "objects" not in text
+    assert "may have" in text and "retry" in text  # still both possibilities + the action
+
+    executor.run_pending()  # the queued bring-up finally runs…
+
+    assert metadata_store.read(env_id).last_error is None  # …and clears the error: self-limiting
 
 
 def test_marked_env_whose_pod_vanished_while_down_gets_the_departure_error(

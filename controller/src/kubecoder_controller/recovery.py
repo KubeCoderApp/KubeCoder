@@ -79,20 +79,39 @@ def _no_pod_error(time: datetime) -> ErrorInfo:
 
     So the text asserts **neither cause as fact** — not *"the controller restarted"*, not *"the pod
     was never created"*: the old wording claimed both, and told an env that had been running for
-    weeks before it was evicted that its pod had never existed. What it states instead is what is
-    actually known — no pod, no bring-up running, past the grace window — plus both possibilities
-    and the action. It is what the operator reads: the detail becomes the env's ``status_reason``
-    (store.py) and the body of the bot's error card."""
+    weeks before it was evicted that its pod had never existed.
+
+    What it states instead is exactly what **this pass establishes**: the env has **no pod** (the
+    live cache shows none) and the ``create``/``start`` it is under was set **more than the grace
+    window ago** (``op_set_at``) — plus both possibilities, and the action. Two further claims are
+    deliberately **absent**, because the pass cannot make them either:
+
+    * *the environment's objects are in place* — it reads ``metadata.json`` and the live **pod**
+      cache, and nothing else: it never looks at the ConfigMap / Secret / Service / RBAC. The very
+      failure it is describing is a process death *during* the object-apply → pod-create span, which
+      can land **between** two object applies and leave the objects partial.
+    * *no bring-up is running for it* — all it has is ``job_in_flight(env_id) != JobKind.bringup``,
+      and the job slot is acquired on the **worker** thread (``env_gate.job``): between
+      ``executor.submit`` and a pool thread picking the work up — four bring-up workers, and a cold
+      clone runs for minutes — ``job_in_flight`` reports **nothing in flight, for an unbounded
+      time**, while ``op_set_at`` was stamped at *submit*. So a bring-up queued past the grace
+      window reaches this branch, and must not be told, as fact, that nothing is running for it.
+      The error is still recorded — that shape is self-limiting (the grace makes it rare, and the
+      bring-up's own ``_clear_error_on_success`` drops the error when it lands) — but the *sentence*
+      says no such thing.
+
+    It is what the operator reads: the detail becomes the env's ``status_reason`` (store.py) and the
+    body of the bot's error card."""
     return ErrorInfo(
         # No more specific slug fits a controller-side stuck bring-up (D2).
         type=str(ProblemType.internal),
         title="the environment has no pod",
         detail=(
-            "the environment's objects are in place but it has no pod, no bring-up is running "
-            "for it, and it has been that way past the recovery grace window. Its bring-up may "
-            "have been interrupted before the pod was created, or the pod may have gone away "
-            "while KubeCoder was not watching — this cannot be told apart after the fact. Retry "
-            "to bring the environment back up."
+            "the environment has no pod, and the create or start it is under was issued more "
+            "than the recovery grace window ago. Its bring-up may have been interrupted before "
+            "the pod was created, or the pod may have gone away while KubeCoder was not "
+            "watching — this cannot be told apart after the fact. Retry to bring the environment "
+            "back up."
         ),
         time=time,
     )

@@ -243,7 +243,7 @@ Two histories reach the pass with the *same* shape (no pod, no error, past grace
 | the marker is… | what is known | the error recorded |
 | --- | --- | --- |
 | **present** | the controller observed this env's pod **alive** under this very op, and it is gone now | the **departure** error — literally `departure.departure_error`, the *one* definition of that text (`departure.py`). Same incident, same words. |
-| **absent** | nothing ever observed a pod for this op | an error that **claims no cause**: it says what is known (no pod, no bring-up running, past the grace window), names *both* possible histories, and points at Retry. |
+| **absent** | nothing ever observed a pod for this op | an error that **claims no cause**: it says only what the pass establishes (no pod; the `create`/`start` it is under was set more than the grace window ago), names *both* possible histories, and points at Retry. |
 
 The marker-present branch exists because a departure can be **invisible to the live detector**, and
 for two structural reasons rather than bad luck: a pod that vanished **while the controller was
@@ -257,6 +257,26 @@ original case — every deploy restarts the controller), or a pod that departed 
 ever observed it alive*, so nothing could stamp the marker (the one-off window below). So it asserts
 neither. The old text asserted both — *"the controller restarted mid-bring-up: … its pod was never
 created"* — and handed that verdict to an env that had been running for weeks before it was evicted.
+
+**And it stops at what the pass actually checks.** Two more claims are missing from that text on
+purpose, because they are not the pass's to make:
+
+- *the environment's objects are in place* — the pass reads `metadata.json` and the live **pod**
+  cache, and nothing else; it never looks at the ConfigMap / Secret / Service / RBAC. The failure it
+  is describing is a process death *during* the object-apply → pod-create span, which can land
+  **between** two object applies and leave them partial.
+- *no bring-up is running for it* — the in-flight query is **not** proof of that. The job slot is
+  acquired on the **worker** thread (see [gate.md](gate.md)), so a bring-up that has been
+  *submitted* but is still queued behind the four bring-up workers — a cold-repo clone runs for
+  minutes — reports nothing in flight for an unbounded time, while `opSetAt` was stamped at
+  *submit*. Such an env can sail past the 300 s grace with its bring-up still in the queue.
+
+The pass still **records** the error for that env, and that is deliberate: the shape is
+self-limiting — the grace window keeps it rare, and the queued bring-up's own success clears the
+error the moment it lands (see the sticky-error guard below), so the env converges `running`. What
+it must not do is tell the operator, *as fact*, that nothing is running for their environment while
+their cold clone sits in the queue. That is the same class of lie as "the controller restarted" —
+the symptom that opened this slice — and the sentence, not the branch, is where it is fixed.
 
 The pass **stamps before it judges**: the marker backfill runs at the top of the per-env loop, so an
 env whose pod the warmed cache shows alive is stamped on the way past — and such an env is not stuck
