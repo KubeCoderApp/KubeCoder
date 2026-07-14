@@ -99,7 +99,7 @@ reduces both to **eight** things. A difference in any of them needs the pod recr
 | `memory` | the dev container's memory limit |
 | `ports` | the set of ports the environment exposes (a port added, removed, renamed or renumbered) |
 | `services` | the catalog services running alongside you, and which of their ports are exposed |
-| `tools` | the tool sidecars — one added or removed, or an edit to one's image, command, args, env or resources |
+| `tools` | the tool sidecars — one added or removed, or an edit to one's image, command, args, tty, workingDir, env or resources |
 | `secrets` | which catalog secrets are projected into the environment |
 | `github` | the GitHub access level |
 | `shared-repos` | the set of extra repos marked `shared: true` — adding one, removing one, or flipping the flag on an existing one (a shared repo is mounted into the pod, so the pod's mounts change) |
