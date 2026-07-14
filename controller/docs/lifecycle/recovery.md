@@ -195,33 +195,47 @@ Kubernetes token pasted into a sentence. The token is not lost by that: the bot 
 logs it verbatim — the log is where dumping is exactly right, because it is read by an operator
 *diagnosing*, not one reading a card.
 
-**And the message claims only what the controller knows.** What the recorder is handed is not the
-pod's `status.reason` — it is whatever `live._restart_reason` **lifted** into `LivePod.restart_reason`:
-a pod-level reason **only** when it is exactly `Evicted`, otherwise the container's own involuntary
-reason (a `CrashLoopBackOff` back-off, a non-clean `last_state.terminated`). A graceful node shutdown
-is therefore recognised through its container's `ContainerStatusUnknown`; a pod-level token with no
-container-level counterpart (`NodeAffinity`, `UnexpectedAdmissionError`, a bare `Shutdown`) is dropped
-by that extraction and reaches the recorder as **nothing at all**.
+**And the message claims only what the controller knows — which is less than the pod object carries.**
+What the recorder is handed is **not** the pod's `status.reason`. It is whatever `live._restart_reason`
+lifted into `LivePod.restart_reason`, and that extraction was written (slice 007) to answer *"why did
+this pod **restart**"*, not *"why did this pod **die**"*. It reads exactly two fields on a container —
+`state.waiting.reason` (only `CrashLoopBackOff`) and `last_state.terminated`, the termination of a
+**previous** instance, i.e. a restart the pod *survived*. It **never reads `state.terminated`**, which
+is where the terminal reason of the instance that just died lives.
 
-So `restart_reason is None` means *"this controller holds no cause"*, and it does **not** mean *"the
-cluster reported none"* — nothing here ever read the pod-level field for any value but `Evicted`. The
-message must not make the second claim, and does not: **no branch says "the cluster did not say"**.
-(It used to, on every non-`Evicted` corpse — printed directly beneath the bot's own `Last restart:`
-line showing the token, so the card contradicted itself one line apart. That is the claim task 06a
-retired.)
+So on a corpse, what actually arrives is: `Evicted` (the one pod-level token that is lifted); or a
+token from an **earlier restart the pod survived** (`OOMKilled`, `Error`); or **nothing** — and
+"nothing" is the *common* case, because it swallows both shapes one would most expect to speak:
+
+- a **graceful node reboot** — pod-level `Shutdown`, and the dead container's `state.terminated:
+  ContainerStatusUnknown`. Both fields are unread; the recorder gets `None`.
+- an **admission reject** — pod-level `NodeAffinity`, `UnexpectedAdmissionError`. Same.
+
+`restart_reason is None` therefore means *"this controller holds no cause"*, and it does **not** mean
+*"the cluster reported none"* — nothing here ever read the fields that would say. The message must not
+make the second claim, and does not: **no branch says "the cluster did not say"**. (It used to, on
+every non-`Evicted` corpse — printed directly beneath the bot's own `Last restart:` line showing a
+token, so the card contradicted itself one line apart. That is the claim task 06a retired.)
 
 | what the recorder **holds** (`LivePod.restart_reason`) | what the detail says |
 | --- | --- |
 | `Evicted` | the eviction sentence: the node came under memory/disk pressure, the pod is dead, Start it. |
-| **a reason it cannot curate** — a node reboot's `ContainerStatusUnknown`, a `CrashLoopBackOff`, an `Error`/`OOMKilled` termination | the pod is dead and must be Started; Kubernetes **did** report a reason and the controller is holding it, but it cannot translate it into a cause. Consistent with the card, which is showing that very token. |
-| **nothing** | the pod is dead and must be Started, and the controller has **no cause to name** for it. It says that, and nothing about what the cluster did or did not report. |
+| **a token from an earlier restart the pod survived** (`OOMKilled`, `Error` in `last_state.terminated`) — the only non-`Evicted` token the extraction lifts | the pod is dead and must be Started; a reason **is** in hand (the bot is showing it on `Last restart:`, so denying it would contradict the card), and it is about that earlier restart, so it names **no cause for the death**. The message says exactly that — it does not dress a stale restart token up as the cluster's statement about this death. |
+| **nothing** — the node reboot, the admission reject, anything whose token the extraction drops | the pod is dead and must be Started, and the controller has **no cause to name** for it. It says that, and nothing about what the cluster did or did not report. |
 
-**The known gap, stated rather than papered over.** For the last row the pod object may well *carry*
-the answer (`status.reason: NodeAffinity`) while the controller, having never lifted it, cannot name
-it — the message is honest but poorer than the cluster's own knowledge. Closing that means lifting
-pod-level tokens into `LivePod` (a change to what the bot's `Last restart:` line shows and to slice
-007's restart-reason contract, not to this recorder), which is a **separate change** — parked in
-Triage as [#211](https://trello.com/c/MvS9jEHx/211-controller-drops-every-pod-level-failure-reason-but-evicted).
+Neither of the last two rows offers *"perhaps an eviction"* as a guess: a node-pressure eviction
+**always** carries pod-level `Evicted`, which is lifted unconditionally, so it always takes the first
+row — and the other two have thereby *established* that this death was not one.
+
+**The known gap, stated rather than papered over.** The pod object routinely carries the answer while
+the controller cannot name it: the reboot's `Shutdown` / `ContainerStatusUnknown`, the admission
+reject's `NodeAffinity`. Both the **pod-level** token and the corpse's **terminal container** reason
+(`state.terminated`) are dropped by the extraction, so the message is honest but poorer than the
+cluster's own knowledge — and, for the same reason, the bot renders **no** `Last restart:` line for
+those pods at all. Closing it means teaching `live._restart_reason` to answer the *death* question as
+well as the *restart* one, which moves what the bot's `Last restart:` line shows and touches slice
+007's restart-reason contract — a **separate change**, not a text fix in this recorder. Parked in
+Triage as [#211](https://trello.com/c/MvS9jEHx/211-controller-cannot-see-why-a-pod-died-the-restart-reason-extraction-answers-the-wrong-question).
 
 **One incident, one message — and it falls out of the invariant, not out of a guard:**
 
