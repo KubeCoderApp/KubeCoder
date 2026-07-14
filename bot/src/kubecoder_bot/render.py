@@ -586,12 +586,15 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     if env.status == EnvStatus.error:
         # An errored env is the case Reset exists for (a wrecked checkout), but Reset is refused
         # unless the env is `stopped`, so the error keyboard offers Kill as the route there: the
-        # controller's kill refuses only while op==delete, and a pod-less env with op=stop derives
-        # `stopped` even with the error flag still set — so a Kill on an errored (hence pod-less)
-        # env lands it on `stopped`, from where Reset is offered and clears the error. Kill routes
-        # through its own confirm flow (CB_KILL), never an immediate kill. The two recovery controls
-        # share the top row and the two housekeeping controls the second, so the back control takes
-        # its own bottom row (one lone row — the four non-back controls come in an even count).
+        # controller's kill refuses only while op==delete, and it sets op=stop + force-removes the
+        # pod, under which the env derives `stopped` as soon as the pod is gone — the error flag
+        # does not hold it back (op=stop is read before the errored branch). A bring-up that failed
+        # left no pod, so that Kill lands on `stopped` at once; an env errored on a dead pod (a
+        # Failed phase) passes briefly through `stopping` while the force-deleted pod goes. Either
+        # way it reaches `stopped`, where Reset is offered and clears the error. Kill routes through
+        # its own confirm flow (CB_KILL), never an immediate kill. The two recovery controls share
+        # the top row and the two housekeeping controls the second, so the back control takes its
+        # own bottom row (one lone row — the four non-back controls come in an even count).
         return [
             [button("Retry", cb(CB_START, eid)), button("Kill", cb(CB_KILL, eid))],
             [button("Delete", cb(CB_DELETE, eid)), rename],
@@ -727,10 +730,12 @@ def stop_confirm(env_id: str, label: str) -> RenderedMessage:
 
 
 def kill_confirm(env_id: str, label: str) -> RenderedMessage:
-    """Confirm a force-kill of a stuck env before the controller force-removes its pod. Kill is
-    the slice-023 recovery escape hatch for a transitional env a graceful stop can't unstick, so
-    the copy is stronger and distinct from Stop's — it names the forced pod removal. The cancel
-    routes back to the env detail (``cb(CB_ENV, env_id)``), mirroring the other confirm dialogs."""
+    """Confirm a force-kill before the controller force-removes the env's pod. Kill is the recovery
+    control, raised from two kinds of env: a transitional one a graceful stop can't unstick (the
+    slice-023 escape hatch) and an errored one, where Kill is the route back to `stopped` and hence
+    to Reset (slice 095). The copy is stronger and distinct from Stop's — it names the forced pod
+    removal — and stays generic across both callers. The cancel routes back to the env detail
+    (``cb(CB_ENV, env_id)``), mirroring the other confirm dialogs."""
     text = (
         f"Kill <b>{esc(label)}</b>?\n"
         "This force-removes the pod to recover a stuck env; the env can be started again."

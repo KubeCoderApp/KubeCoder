@@ -31,8 +31,12 @@ env offers Delete (re-trigger teardown) but no Kill (the controller 409s a Kill 
 flight) and **no Rename** (a deleting env is on its way out). And an *errored* one (slice 095): Reset —
 the repair for the wrecked checkout that typically caused the error — is refused unless the env is
 `stopped`, so an `error` env offers Kill as its route there. The controller takes a Kill from any env
-that is not being deleted, and an errored env has no pod, so the Kill converges it to `stopped` at
-once; Reset is then offered on the stopped keyboard and clears the error. Delete and Kill always route
+that is not being deleted: it sets the env's desired op to *stop* and force-removes the pod, and under
+that op the env reads `stopped` as soon as the pod is gone — the recorded error does not hold it back.
+A bring-up that failed left no pod behind, so the Kill lands such an env on `stopped` at once; an env
+that errored on a *dead* pod (a `Failed` phase — an eviction, say) passes briefly through `stopping`
+while the force-deleted pod goes away. Either way it reaches `stopped`, where Reset is offered and
+clears the error. Delete and Kill always route
 through their confirm dialogs, never an immediate action. Rename opens a free-text capture prompt — see
 [confirmations.md](confirmations.md).
 

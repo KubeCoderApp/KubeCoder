@@ -30,10 +30,13 @@ noise (pinned in `test_render.py`).
 
 `stop_confirm` and `kill_confirm` are the two env-lifecycle confirms added in slice 051 (#25/#29).
 `stop_confirm` gates the **graceful** Stop on a `running` env and names that it tears the pod down but
-the env can be started again. `kill_confirm` is the **escape hatch** offered in place of Stop on the
-transitional states (`stopping`/`starting`/`provisioning`): its copy is stronger and distinct — it
-names that the pod is **force-removed** to recover a stuck env. Kill is kept off `deleting` (where the
-controller would `409`), so the bot never offers it where it would be refused.
+the env can be started again. `kill_confirm` gates the **force-kill**: its copy is stronger and
+distinct — it names that the pod is **force-removed**. It is raised by the Kill control, which the bot
+offers on the transitional states (`stopping`/`starting`/`provisioning`) in place of Stop, and — since
+slice 095 — on `error`, where Kill is an errored env's route back to `stopped` and hence to Reset (see
+[button-rows.md](button-rows.md)). The copy is deliberately generic across both callers. Kill is kept
+off `deleting` (where the controller would `409`), so the bot never offers it where it would be
+refused.
 
 ### Confirm-on-fuzzy create (D076)
 

@@ -613,7 +613,8 @@ def test_transient_detail_offers_kill_delete_back(status: EnvStatus) -> None:  #
     assert cb(render.CB_DELETE, "e-1") in data  # Delete control present
     assert cb(render.CB_MENU, "ls") in data  # « Back to the env list
     assert cb(render.CB_ENV, "e-1") not in data  # no manual-refresh re-fetch
-    # two rows, mirroring the stopped/error shape: [Kill, Delete] / [« Back]
+    # two rows: [Kill, Delete] / [Rename, « Back] — three non-back controls, so the back control
+    # pairs off rather than taking a lone row (pinned exactly in the row-shape test below).
     assert len(env_detail.buttons) == 2
 
 
@@ -644,8 +645,9 @@ def test_provisioning_starting_still_offer_delete() -> None:  # BT-02
 
 
 def test_running_detail_keeps_stop_not_kill() -> None:  # BT-02
-    # A running env keeps Stop (now the confirm trigger) and never offers Kill — Kill belongs only
-    # on the transitional states where a graceful stop is what's failing.
+    # A running env keeps Stop (now the confirm trigger) and never offers Kill — a graceful stop is
+    # what a healthy env wants, and Kill belongs where that stop is failing (the transitional
+    # states) or where the env must reach `stopped` to be repaired (error, slice 095).
     data = _flat_data(render.env_detail(make_env("e-1", status=EnvStatus.running)))
     assert cb(render.CB_STOP, "e-1") in data
     assert not any(d.startswith(render.CB_KILL) for d in data)
