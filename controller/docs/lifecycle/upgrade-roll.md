@@ -159,7 +159,9 @@ half-rolled with **nothing recorded**. The store's per-env lock makes the two wr
 | Where the write failed | What the env is left holding | Who, if anyone, revisits it |
 | --- | --- | --- |
 | `set_op` landed, `set_error` did not — **pod gone** (the refused-`start()` leg) | `op=start`, no *new* error, no pod → **`starting`**, still counting against admission | The **recovery pass**: a pod-less bring-up env past `GRACE` **with no recorded error** gets recovery's own *generic* no-pod error ([recovery.md](recovery.md)) → `error` + the loud event, minutes late and in recovery's words rather than the roll's |
-| `set_op` landed, `set_error` did not — **pod still there** (the un-deletable-pod leg) | `op=start`, no *new* error, the pod → **`running`** if it is Ready, **`starting`** if not | **Nothing.** The quiet stale worker the mechanism exists to prevent, reached only by a *triple* fault (graceful delete failed → force-Kill failed → store write failed). The log line is the only thing that says so |
+| `set_op` landed, `set_error` did not — **pod still alive** (the un-deletable-pod leg) | `op=start`, no *new* error, a live pod → **`running`** if it is Ready, **`starting`** if not | **Nothing.** The quiet stale worker the mechanism exists to prevent, reached only by a *triple* fault (graceful delete failed → force-Kill failed → store write failed). The log line is the only thing that says so |
+| …but the pod is **terminating** (the delete reached the API server and *then* failed the client) | same record; the pod is on its way out, so the env settles **pod-less** | The **recovery pass** — once the pod finishes going, this env satisfies `_is_stuck` exactly like the pod-gone row, so it **self-heals**. Telling the operator "only you can fix this" here would be as false as promising a rescue that never comes |
+| …but the pod is a **failed corpse** | same record; the corpse stays in the cluster → **`error`** (the Failed phase) | **Nothing.** A corpse does not go away on its own, so the cache keeps showing a pod and recovery — which requires *no* pod — never looks at the env |
 | `set_op` did not land | `op=stop`, no *new* error → **`stopped`** (pod gone) or **`stopping`** (pod there) | **Nothing** — recovery deliberately never re-drives a stuck stop; only the operator's Kill clears it |
 | **any of the above, on an env that arrived already in `error`** (CT-10's live-stale-pod-in-`error` — and what a *previous* roll's un-deletable-pod failure leaves behind) | the **old** error survives all of it: `stop` does not touch it, `kill` never clears it, `start` raises admission *before* `clear_error` → **`error`** | **Nothing.** `recovery._is_stuck` requires `last_error is None`, so a pre-existing error makes the env invisible to the backstop — and the card the operator sees is about the *earlier* incident, not this one |
 
@@ -179,9 +181,15 @@ pod is classified through the one `pod_liveness` predicate, so a pod the delete 
 failed is reported as **terminating**, not as a worker still serving. Nothing about the state is
 inferred from what the roll was trying to do — every version of this line that reconstructed the state
 from "the facts that matter" got some cell of it wrong (the op it meant to write, a pod assumed Ready,
-an error the env arrived with). Telling an operator "it reads `starting` and recovery will flag it"
-about an env that really reads `error` — and that **no pass will ever revisit** — is worse than saying
-nothing.
+an error the env arrived with).
+
+**And the same goes for the other half of the sentence — *who* will revisit this env.** It is answered
+against recovery's actual predicate (`_is_stuck`: pod-less **+** bring-up op **+** no recorded error),
+and the question is *where the env settles*, not what it holds this instant: a **terminating** pod
+settles pod-less, so that env self-heals and the line says so; a **corpse** does not, so it does not.
+Both directions of that claim are lies worth avoiding — promising a rescue that never comes (an env
+holding an older error), and telling an operator "nothing but you will bring it back" about an env that
+recovery flags on its own a few minutes later.
 
 **The invariant the pass leaves behind:** when it returns, **no env is left running a pod stamped with
 an older or absent deployment id.** Every such env has either been driven onto a new pod (`stop` →

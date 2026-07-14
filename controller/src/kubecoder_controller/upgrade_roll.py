@@ -224,11 +224,15 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     leaves a **terminating** pod, which is on its way out and must not be reported as a stale worker
     still serving traffic.
 
-    Who, if anyone, will clean this up is read off the same record: recovery flags an env only when
-    it is **pod-less, under a bring-up op, and carries no error** (``recovery._is_stuck``) — so an
-    env still holding an older error is one *nothing* in the system will ever revisit, and saying
-    "recovery will flag it" of such an env is precisely the false promise this function exists to
-    stop making."""
+    Who, if anyone, will clean this up is read off the same record and the same predicate: recovery
+    flags an env only when it is **pod-less, under a bring-up op, and carries no error**
+    (``recovery._is_stuck``). Two consequences the line must get right, because they pull in
+    opposite directions: an env still holding an **older** error is one *nothing* in the system will
+    ever revisit (saying "recovery will flag it" of it is the false promise this function exists to
+    stop making) — while an env whose pod is merely **terminating** *does* self-heal, because that
+    pod finishes going and the env then satisfies recovery's predicate exactly like a pod-less one.
+    So the question is not "is there a pod right now" but **"where is this env settling"**; a corpse
+    settles nowhere (it stays in the cluster, and recovery never looks at an env that has a pod)."""
     status = derive_status(meta.op, pod, errored=meta.last_error is not None)
     liveness = pod_liveness(pod)
     if liveness is PodLiveness.alive:
@@ -237,10 +241,16 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
             "force-Kill removed it — so this environment is still serving the PREVIOUS "
             "deployment's worker"
         )
-    elif pod is not None:
+    elif liveness is PodLiveness.terminating:
         where = (
-            f"with the pod neither delete could remove now {liveness} — it is going away on its "
-            "own, and the env will settle pod-less under the op above"
+            "with the pod neither delete could remove now TERMINATING — the delete reached the API "
+            "server even though the call came back an error — so it is on its way out and this env "
+            "will settle POD-LESS on its own"
+        )
+    elif liveness is PodLiveness.failed:
+        where = (
+            "with the pod neither delete could remove now a FAILED corpse — it runs no worker, but "
+            "it is still there and nothing removes it on its own"
         )
     else:
         where = "with no pod"
@@ -253,16 +263,30 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
         if meta.last_error is not None
         else ""
     )
-    if pod is None and meta.op in BRINGUP_OPS and meta.last_error is None:
+    # Recovery's own predicate, and the whole of it (``recovery._is_stuck``): **no live pod, a
+    # bring-up op, no recorded error**, past the grace window. A pod that is TERMINATING satisfies
+    # the first clause as soon as it finishes going — which is the state the sentence above just
+    # promised — so it is rescued exactly like a pod-less env, only later. A corpse is not: it stays
+    # in the cluster, so the cache keeps showing a pod and recovery never looks. Gating this on
+    # ``pod is None`` (rather than on where the pod is HEADED) is what let the line promise
+    # self-healing in one breath and deny it in the next.
+    settles_pod_less = liveness in {PodLiveness.absent, PodLiveness.terminating}
+    if settles_pod_less and meta.op in BRINGUP_OPS and meta.last_error is None:
+        when = (
+            "once its pod has finished going away and the grace window elapses"
+            if pod is not None
+            else "once the grace window elapses"
+        )
         rescue = (
-            "The recovery pass will flag it with its own generic no-pod error once the grace "
-            "window elapses."
+            f"The recovery pass will flag it with its own generic no-pod error {when}: a pod-less "
+            "bring-up env carrying no recorded error is precisely what it looks for. So this one "
+            "does heal — in recovery's words rather than the roll's."
         )
     else:
         rescue = (
-            "NOTHING in the system will revisit it — recovery only ever touches an env that is "
-            "pod-less, under a bring-up op AND carries no error. Nothing but you will bring it "
-            "back."
+            "NOTHING in the system will revisit it — recovery only ever touches an env that "
+            "settles POD-LESS, under a bring-up op AND carrying no error. Nothing but you will "
+            "bring it back."
         )
     return f"It reads `{status}` {where}.{stale_error} {rescue}"
 

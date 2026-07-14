@@ -775,42 +775,82 @@ def test_an_env_that_arrives_already_in_error_is_named_error_and_promised_no_res
     assert context.store.get("env-a").status is EnvStatus.error
 
 
-def test_a_pod_the_delete_marked_but_could_not_confirm_is_not_reported_as_still_serving(
-    config: ControllerConfig,
+def _marking_delete(core: FakeCoreV1, cache: Any, obj: dict[str, Any], **patch: Any) -> Any:
+    """A delete that REACHES the API server — the object is mutated as the server would have — and
+    only *then* fails the client (a late 500; the shape ``_cause`` exists to render). The watch has
+    since put the mutated pod in the cache, lifted through the real ``live_pod_from_obj``, so the
+    cached pod is exactly what the watch would have made it.
+
+    ``patch`` is the metadata/status the server set: a ``deletion_timestamp`` (→ **terminating**),
+    or a ``Failed`` phase (→ a **corpse**). Both are pods the roll's deletes "did not remove", and
+    they settle in opposite directions — which is the whole point."""
+    real_delete = core.delete_namespaced_pod
+
+    def mark_then_fail(name: str, _ns: str, **kwargs: Any) -> Any:
+        marked = {
+            **obj,
+            "metadata": {**obj["metadata"], **patch.get("metadata", {})},
+            "status": {**obj.get("status", {}), **patch.get("status", {})},
+        }
+        cache.set_pod(name, live_pod_from_obj(marked))
+        return real_delete(name, _ns, **kwargs)  # WedgedCore raises for this env
+
+    return mark_then_fail
+
+
+def _roll_only_write_fails(store: MetadataStore) -> Any:
+    """``set_error`` that fails **only** the roll's own record-write (recognised by its detail), so
+    the store is healthy again for anything that writes later — e.g. the recovery pass. Without
+    that, a test could never tell "nothing revisits this env" from "the store was still broken"."""
+    writable = store.set_error
+
+    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+        if "KubeCoder was deployed" in (error.detail or ""):
+            raise OSError("the metadata store is unwritable")
+        return writable(env_id, error)
+
+    return unwritable
+
+
+def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_not_abandoned(
     settings: Settings,
     metadata_store: MetadataStore,
     caplog: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The delete REACHED the API server — the pod has its deletionTimestamp — and then the call
-    # failed (a 500 on the way back; the shape `_cause` exists to render). The pod in the cache is
-    # therefore TERMINATING, not alive: it is on its way out, and the line must not tell the
-    # operator the pod "was not removed" and is "still serving the PREVIOUS deployment's worker".
-    # The pod clause is classified through `pod_liveness` — the tree's ONE liveness predicate.
+    # failed. The pod is therefore TERMINATING, not alive: it is on its way out, so (a) the line
+    # must not tell the operator the pod "was not removed" and is "still serving the PREVIOUS
+    # deployment's worker", and (b) — the half that matters most — it must NOT say that nothing will
+    # revisit the env. A terminating pod settles POD-LESS, which is exactly recovery's predicate
+    # (pod-less + bring-up op + no recorded error), so this env DOES heal itself. Saying "nothing
+    # but you will bring it back" of an env that self-heals is the same false record as promising a
+    # rescue that never comes — pointing the other way. Both halves are driven, the rescue against
+    # the REAL recovery pass.
+    past_grace = datetime.now(UTC) + timedelta(seconds=GRACE + 10)
     core = WedgedCore(wedged={"env-wedged"}, force_wedged={"env-wedged"})
-    context = make_context(config, settings, metadata_store, core_v1=core)
+    emitter = CaptureEmitter()
+    context = make_context(
+        ROOMY,
+        settings,
+        metadata_store,
+        core_v1=core,
+        emitter=emitter,
+        recovery_clock=lambda: past_grace,
+    )
     write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
     obj = _seed_running(core, context.cache, "env-wedged", deployment_id=OLD)
-
-    real_delete = core.delete_namespaced_pod
-
-    def mark_then_fail(name: str, _ns: str, **kwargs: Any) -> Any:
-        # The watch sees the deletion timestamp the API server set, even though the call raised —
-        # lifted through the real ``live_pod_from_obj``, so the cached pod is terminating exactly as
-        # the watch would have made it (``deletion_timestamp`` is the extraction's key).
-        marked = {
-            **obj,
-            "metadata": {**obj["metadata"], "deletion_timestamp": "2026-07-14T00:00:00Z"},
-        }
-        context.cache.set_pod(name, live_pod_from_obj(marked))
-        return real_delete(name, _ns, **kwargs)  # WedgedCore raises for this env
-
-    monkeypatch.setattr(core, "delete_namespaced_pod", mark_then_fail)
-
-    def unwritable(_env_id: str, _error: ErrorInfo) -> Any:
-        raise OSError("the metadata store is unwritable")
-
-    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+    monkeypatch.setattr(
+        core,
+        "delete_namespaced_pod",
+        _marking_delete(
+            core,
+            context.cache,
+            obj,
+            metadata={"deletion_timestamp": "2026-07-14T00:00:00Z"},
+        ),
+    )
+    monkeypatch.setattr(metadata_store, "set_error", _roll_only_write_fails(metadata_store))
 
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
@@ -818,10 +858,64 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_not_reported_as_still_
     loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
     assert len(loud) == 1
     message = loud[0].getMessage()
-    assert "terminating" in message  # what the pod REALLY is…
-    assert "going away on its own" in message
+    assert "TERMINATING" in message  # what the pod REALLY is…
+    assert "settle POD-LESS on its own" in message
     assert "STILL UP" not in message  # …not the live-stale-worker story
-    assert "still serving the PREVIOUS deployment's worker" not in message
+    assert "recovery pass will flag it" in message  # …and it DOES get rescued…
+    assert "NOTHING in the system will revisit it" not in message  # …so never "only you can"
+
+    # And the promise is kept: the pod finishes going (the watch delivers the DELETED) and the REAL
+    # recovery pass flags the env — its own generic error, and the loud event the roll could not
+    # fire.
+    context.cache.set_pod("env-wedged", None)
+    context.recovery.recover_stuck()
+
+    assert metadata_store.read("env-wedged").last_error.title == "the environment has no pod"
+    assert context.store.get("env-wedged").status is EnvStatus.error
+    assert EventType.error in _types(emitter)
+
+
+def test_a_corpse_the_delete_could_not_remove_is_not_promised_a_rescue(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The other side of the same coin, and why the rescue clause asks where the env is SETTLING
+    # rather than whether a pod exists right now: the pod the deletes could not remove has gone to a
+    # Failed phase — a corpse. It runs no worker, but it does NOT go away on its own, so the cache
+    # keeps showing a pod and `recovery._is_stuck` (which requires no live pod) never looks at the
+    # env. This one really is "nothing but you", and the line must say so — the exact opposite of
+    # the terminating cell it would otherwise be lumped in with.
+    past_grace = datetime.now(UTC) + timedelta(seconds=GRACE + 10)
+    core = WedgedCore(wedged={"env-corpse"}, force_wedged={"env-corpse"})
+    context = make_context(
+        config, settings, metadata_store, core_v1=core, recovery_clock=lambda: past_grace
+    )
+    write_env(metadata_store, "env-corpse", REPO, op=EnvOp.start)
+    obj = _seed_running(core, context.cache, "env-corpse", deployment_id=OLD)
+    monkeypatch.setattr(
+        core,
+        "delete_namespaced_pod",
+        _marking_delete(core, context.cache, obj, status={"phase": "Failed"}),
+    )
+    monkeypatch.setattr(metadata_store, "set_error", _roll_only_write_fails(metadata_store))
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
+    assert len(loud) == 1
+    message = loud[0].getMessage()
+    assert "FAILED corpse" in message
+    assert "nothing removes it on its own" in message
+    assert "NOTHING in the system will revisit it" in message  # …and this time that is TRUE:
+    assert "recovery pass will flag it" not in message
+
+    context.recovery.recover_stuck()  # the real pass, past grace — and it declines the env
+
+    assert metadata_store.read("env-corpse").last_error is None  # nothing recorded it after all
 
 
 def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
