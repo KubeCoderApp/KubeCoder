@@ -31,9 +31,10 @@ There is nothing to memorise beyond that: any other command, and any stray text 
 expecting, just brings the intro back. (Deliberately, the bot registers no native Telegram `/`
 command menu — the action bar is the menu.)
 
-Every screen carries a **« Back** button — always labelled exactly that — taking you one step up:
-from an environment's card to the list, from a confirm dialog back to the card, from a picker to
-where you came from.
+Back controls are always labelled exactly **« Back**, and take you one step up: from an
+environment's card to the list, from a confirm dialog back to the card, from a picker to where
+you came from. Not every screen needs one — the environment list, for one, has no back button;
+the action bar is always there to move on with.
 
 And you cannot get trapped: the action bar keeps working even in the middle of a flow. Tapping
 **Create** mid-create starts the flow over; **Envs** or **Capacity** abandon it and do their job.
@@ -119,8 +120,8 @@ only* it names what was left unapplied and still needs the restart.
 ### Sessions
 
 **Sessions** (on a running environment) lists the environment's Claude sessions — name, state,
-folder, last activity — with **Stop** and **Clear** per session, plus **Start new** and
-**Refresh**.
+folder, last activity — with a **Stop `<name>`** and a **Clear `<name>`** button per session,
+plus **Start new** and **Refresh**.
 
 - **Start new** first asks *where*: a launch-folder picker with one row per candidate folder. Mind
   that the picker's **« Back** cancels — it is not "start it anyway".

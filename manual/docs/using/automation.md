@@ -1,7 +1,6 @@
 # Automation — MCP and headless sessions
 
-Everything the [Telegram page](telegram.md) does with buttons, a machine can do too. There are two
-doors:
+Machines get their own doors into KubeCoder — two of them:
 
 - **The MCP adapter** — a network service inside the cluster that exposes KubeCoder's environment,
   project and session operations as MCP tools. This is how an autonomous agent *outside* any
@@ -12,6 +11,11 @@ doors:
 
 The two compose: an MCP client can itself create and drive headless sessions through the adapter —
 the same headless sessions `kc` drives from within the pod.
+
+The automation surface covers environments, projects and sessions — not everything on
+[the Telegram page](telegram.md) has a counterpart here. There is no capacity view (a create that
+does not fit is simply refused, with the reason in the error), and no tunnel control (the tunnel
+attaches a human's editor — see [the tunnel page](../behavior/tunnel.md)).
 
 ## The MCP adapter
 
@@ -82,7 +86,7 @@ restart is refused with a `restart-required` error naming the pending change cla
 
 | Tool | Does |
 | --- | --- |
-| `list_projects` | the components commands can run in — `{project, description, cwd}` rows |
+| `list_projects` | the components commands can run in — `{project, description, cwd}` rows; a `repo` field joins a row only when the same project name appears in more than one of the env's repos |
 | `build_project` / `test_project` / `lint_project` / `setup_project` | run the matching `kc project` verb, in one component or (with no `project`) all of them |
 
 The four run verbs **block until the command finishes** — minutes, for a slow build — and then
