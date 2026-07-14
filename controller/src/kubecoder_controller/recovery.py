@@ -27,8 +27,8 @@ incident it is looking at**, and records the error that is true of it: marker **
 controller observed this env's pod alive under this very op and it is now gone ⇒ the **departure**
 error, from ``departure.departure_error`` — one definition, never forked. Marker **absent** ⇒
 nothing ever observed a pod under this op, and the pass **cannot tell** an interrupted bring-up from
-a pod that departed before this controller ever saw it — so it asserts neither
-(:func:`_no_pod_error`).
+a pod that departed before this controller ever saw it — nor either of those from a bring-up that is
+merely still **queued** on the executor — so it asserts no cause at all (:func:`_no_pod_error`).
 """
 
 from __future__ import annotations
@@ -55,9 +55,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# How long an env may sit in ``create``/``start`` with no pod and no error before the pass
-# treats it as a stuck (interrupted) bring-up — well past a normal in-flight bring-up so a
-# legitimate start is never judged stuck (D4). Measured from ``op_set_at`` (D1).
+# How long an env may sit in ``create``/``start`` with no pod and no error before the pass treats it
+# as a stuck (interrupted) bring-up — set well past the ordinary bring-up, so the pass is a backstop
+# and not a race with the happy path (D4). It is a **heuristic, not a guarantee**: a bring-up a pool
+# thread has picked up holds the job slot and is skipped however slow it is, but one still QUEUED
+# behind the four bring-up workers (a cold clone runs for minutes) holds no slot and can sail past
+# this window — such an env IS judged stuck, deliberately and self-limitingly (see
+# :func:`_no_pod_error` and ``_clear_error_on_success``). Measured from ``op_set_at`` (D1).
 GRACE = 300.0
 # How often the periodic loop runs the pass (D4). Module-level constants in the style of
 # ``POD_DELETE_WAIT_SECONDS`` — deliberately not controller-config fields.
@@ -68,22 +72,26 @@ def _no_pod_error(time: datetime) -> ErrorInfo:
     """The text for a pod-less env carrying **no** pod-alive marker — the branch that must be honest
     about what it cannot know (slice 082).
 
-    Two different histories produce *"no pod, and no pod was ever observed alive under this op"*,
-    and **the pass cannot tell them apart**:
+    **Three** histories produce *"no pod, and no pod was ever observed alive under this op"*, and
+    **the pass cannot tell them apart**:
 
     1. the bring-up genuinely never got a pod — a process death between the object-apply and the
        pod-create (slice 023; and every deploy restarts the controller);
     2. the pod departed (or was already terminating/failed) **before this controller ever observed
        it alive**, so nothing could stamp the marker — the one-off first-start window the invariant
-       deliberately costs (``recovery.md``, "the one thing the invariant costs").
+       deliberately costs (``recovery.md``, "the one thing the invariant costs");
+    3. the bring-up simply **has not run yet** — submitted, but still queued behind the four
+       bring-up workers past the grace window (the third bullet below; CT-26b pins it). Nothing was
+       interrupted and no pod ever went away: there is not yet anything to see.
 
-    So the text asserts **neither cause as fact** — not *"the controller restarted"*, not *"the pod
-    was never created"*: the old wording claimed both, and told an env that had been running for
-    weeks before it was evicted that its pod had never existed.
+    So the text asserts **no cause as fact** — not *"the controller restarted"*, not *"the pod was
+    never created"*: the old wording claimed both, and told an env that had been running for weeks
+    before it was evicted that its pod had never existed. It names the histories it cannot rule out
+    as *possibilities*, and does not claim they are exhaustive of anything.
 
     What it states instead is exactly what **this pass establishes**: the env has **no pod** (the
     live cache shows none) and the ``create``/``start`` it is under was set **more than the grace
-    window ago** (``op_set_at``) — plus both possibilities, and the action. Two further claims are
+    window ago** (``op_set_at``) — plus those possibilities, and the action. Two further claims are
     deliberately **absent**, because the pass cannot make them either:
 
     * *the environment's objects are in place* — it reads ``metadata.json`` and the live **pod**
@@ -109,9 +117,9 @@ def _no_pod_error(time: datetime) -> ErrorInfo:
         detail=(
             "the environment has no pod, and the create or start it is under was issued more "
             "than the recovery grace window ago. Its bring-up may have been interrupted before "
-            "the pod was created, or the pod may have gone away while KubeCoder was not "
-            "watching — this cannot be told apart after the fact. Retry to bring the environment "
-            "back up."
+            "the pod was created, its pod may have gone away while KubeCoder was not watching, "
+            "or its bring-up may not have run yet — KubeCoder cannot tell which from here. Retry "
+            "to bring the environment back up."
         ),
         time=time,
     )

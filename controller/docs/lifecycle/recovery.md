@@ -219,8 +219,16 @@ conditions would flag every healthy env it rolled as `error`.
 create interrupted before its Service ever existed is on disk but unseen by the watch). An env is
 **stuck** iff its op is `create`/`start`, it has no recorded error, it has no live pod, and the grace
 window — measured from `opSetAt` (see [storage-and-metadata.md](../state/storage-and-metadata.md)) —
-has elapsed. The grace is well past a normal in-flight bring-up, so a legitimately-slow start is never
-judged stuck.
+has elapsed. The grace is set well past the ordinary bring-up, so the pass is a **backstop** and not a
+race with the happy path.
+
+It is a **heuristic, not a guarantee**, and the difference matters: a bring-up that a pool thread has
+picked up holds the [job slot](gate.md) and is skipped for however long it runs (a >300 s clone
+included), but one that is still **queued** behind the four bring-up workers holds no slot — and a
+cold-repo clone ahead of it in the queue can leave it there past the grace window. Such an env *is*
+judged stuck and flagged `error`. That is deliberate and self-limiting (see the sticky-error guard
+below), and it is exactly why the text the pass records claims **no cause** — see the marker-absent
+branch.
 
 For such an env it **records an error** so status derives `error` and the env is retained for the
 operator to **Retry** — it deliberately does **not** auto-re-drive the bring-up. The operator's Retry
@@ -243,7 +251,7 @@ Two histories reach the pass with the *same* shape (no pod, no error, past grace
 | the marker is… | what is known | the error recorded |
 | --- | --- | --- |
 | **present** | the controller observed this env's pod **alive** under this very op, and it is gone now | the **departure** error — literally `departure.departure_error`, the *one* definition of that text (`departure.py`). Same incident, same words. |
-| **absent** | nothing ever observed a pod for this op | an error that **claims no cause**: it says only what the pass establishes (no pod; the `create`/`start` it is under was set more than the grace window ago), names *both* possible histories, and points at Retry. |
+| **absent** | nothing ever observed a pod for this op | an error that **claims no cause**: it says only what the pass establishes (no pod; the `create`/`start` it is under was set more than the grace window ago), names the histories it cannot rule out as *possibilities*, and points at Retry. |
 
 The marker-present branch exists because a departure can be **invisible to the live detector**, and
 for two structural reasons rather than bad luck: a pod that vanished **while the controller was
@@ -251,12 +259,16 @@ down** produces no `DELETED` at all (the restarted controller's relist simply ne
 **port-less env** has no Service, so once its pod is gone it drops out of `LiveCache.env_ids()` and
 the resync replay never revisits it — for that env the pass is the **only** backstop.
 
-The marker-absent branch is where the honesty is load-bearing. Two things produce it and **the pass
-cannot tell them apart**: a bring-up that died between the object-apply and the pod-create (D2's
-original case — every deploy restarts the controller), or a pod that departed *before this controller
-ever observed it alive*, so nothing could stamp the marker (the one-off window below). So it asserts
-neither. The old text asserted both — *"the controller restarted mid-bring-up: … its pod was never
-created"* — and handed that verdict to an env that had been running for weeks before it was evicted.
+The marker-absent branch is where the honesty is load-bearing. **Three** histories produce it and
+**the pass cannot tell them apart**: a bring-up that died between the object-apply and the pod-create
+(D2's original case — every deploy restarts the controller); a pod that departed *before this
+controller ever observed it alive*, so nothing could stamp the marker (the one-off window below); or
+a bring-up that **has not run yet** — submitted, but still queued past the grace window (the second
+bullet below), where nothing was interrupted and no pod ever went away. So the text asserts **none**
+of them. The old text asserted the first two as fact — *"the controller restarted mid-bring-up: … its
+pod was never created"* — and handed that verdict to an env that had been running for weeks before it
+was evicted. Today's names them as possibilities, and claims no more than that: it does not tell the
+operator the truth is one of the ones it lists.
 
 **And it stops at what the pass actually checks.** Two more claims are missing from that text on
 purpose, because they are not the pass's to make:

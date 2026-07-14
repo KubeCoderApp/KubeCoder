@@ -210,6 +210,9 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     assert "objects" not in text  # never checked: only metadata.json + the pod cache are read
     assert "no bring-up" not in text  # cannot be known: a QUEUED bring-up is invisible (CT-26b)
     assert "not running" not in text and "nothing is running" not in text  # ditto, any phrasing
+    assert "told apart" not in text  # nor are the named histories claimed to be EXHAUSTIVE: a
+    # queued bring-up (CT-26b) is none of them, so "which of these it is cannot be told apart"
+    # would itself be a claim the pass cannot make.
     assert "may have" in text  # the possibilities are named as possibilities
     assert "retry" in text  # and it points at the action the operator has
     env = store.get("env-create")
@@ -264,7 +267,11 @@ def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
     assert "no bring-up" not in text  # THE claim it cannot make: this env's bring-up is QUEUED
     assert "not running" not in text and "nothing is running" not in text
     assert "objects" not in text
-    assert "may have" in text and "retry" in text  # still both possibilities + the action
+    # For THIS env neither of the two original histories is true — nothing was interrupted and no
+    # pod ever went away; its bring-up has simply not run yet. So the text must not present the
+    # histories it names as the only ones there are.
+    assert "told apart" not in text
+    assert "may have" in text and "retry" in text  # possibilities + the action, as before
 
     executor.run_pending()  # the queued bring-up finally runs…
 
