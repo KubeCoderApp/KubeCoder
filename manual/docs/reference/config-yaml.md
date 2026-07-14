@@ -41,12 +41,18 @@ Four classes. Every key below says which one it is in.
 
 ### 1. A sync applies it, no restart
 
-[`kc env sync`](cli/kc-env-sync.md) (or **Sync** in Telegram) applies these to a
-running environment straight away:
+[`kc env sync`](cli/kc-env-sync.md) (or **Sync** in Telegram) applies these to a running environment
+without recreating the pod:
 
 - a **new entry under `repos:`** whose checkout is not on disk yet — sync clones it;
 - **`sslOffload`** on a port that already exists — the HTTPS front door is a change to the edge, not
   to the pod.
+
+**With one catch: a `safe-sync` — the default, and the Telegram *Sync* button — refuses outright if
+*any* class-2 change below is also pending.** It applies nothing at all in that case: no clone, no
+front door. So these land straight away only when nothing restart-forcing is waiting alongside them;
+otherwise use `partial-sync` (applies these, leaves the rest) or `full-sync` (applies everything and
+restarts).
 
 Sync never pulls, never deletes, never switches branches. See [Syncing an
 environment](../behavior/sync.md).
@@ -235,11 +241,14 @@ Extra repositories checked out alongside the primary one. A list of entries:
 | `ref` | the branch to check out — **on a fresh clone only** |
 | `shared` | `true` = one clone shared by every environment of this project, *mounted* into the pod (default `false`) |
 
-- An **ordinary** entry (`shared` absent or `false`): adding one is picked up by **any sync** — the
-  missing checkout is cloned. Removing one changes nothing; the checkout stays on disk.
+- An **ordinary** entry (`shared` absent or `false`): adding one is picked up by a sync — the missing
+  checkout is cloned, no restart needed (class 1: a `safe-sync` does it as long as nothing
+  restart-forcing is pending). Removing one changes nothing; the checkout stays on disk.
 - A **shared** entry: the clone is made outside `/work` and mounted in, so the *mount set* changes
-  and the pod must be recreated. **Adding, removing, or flipping `shared` forces a restart.** A sync
-  will clone it and then tell you the mount is still waiting on the restart — see [the shared-repo
+  and the pod must be recreated. **Adding, removing, or flipping `shared` forces a restart** — which
+  means a `safe-sync` **refuses and clones nothing**. A `partial-sync` clones it and then tells you
+  the mount is still waiting on the restart; a `full-sync` clones it and restarts, so the mount is
+  there when the pod comes back. See [the shared-repo
   wrinkle](../behavior/sync.md#one-wrinkle-a-shared-repo-is-cloned-but-not-yet-there).
 - Sync **never pulls** an existing checkout and **never deletes** one.
 
@@ -455,8 +464,9 @@ Like [`tools`](#tools), `ports` is split across classes — the restart check co
 
 **Forces a restart** (class 2): a port **added, removed, renamed or renumbered**.
 
-**Applied by any sync** (class 1): toggling **`sslOffload`** on a port that already exists — the
-HTTPS front door is an edge change, not a pod change.
+**Applied by a sync, without a restart** (class 1): toggling **`sslOffload`** on a port that already
+exists — the HTTPS front door is an edge change, not a pod change. (As with every class-1 change, a
+`safe-sync` still refuses if something restart-forcing is pending alongside it.)
 
 **Read when the pod is built** (class 3): an existing port's **`type`**. It is not part of the
 restart comparison, so a `type`-only edit produces no restart warning — a `safe-sync` reports a
@@ -477,8 +487,10 @@ homeOverlays:
 ```
 
 Each entry is a **single direct child** of the home directory: not absolute, no `/`, not `.` or
-`..`. Anything else is rejected. Naming a directory that is already built in is harmless — the lists
-are merged, not duplicated.
+`..`. Anything else is rejected. Naming a built-in directory **verbatim** is harmless — the lists are
+merged, not duplicated — but naming one with different dotting (`npm-global` for the built-in
+`.npm-global`) is an error, as are two entries that reduce to the same name; see
+[Validation](#validation-and-where-the-errors-show-up).
 
 **Read when the pod is built** — no sync applies it, and no sync warns about it. Rebuild the pod.
 
@@ -505,7 +517,10 @@ to come up, and the failure is reported on the environment.
 
 ## Validation, and where the errors show up
 
-The file is parsed **strictly**:
+The file is rejected in two places — but both reach you the same way (see below), so treat this as
+one list of things that will not fly.
+
+**When the file is parsed:**
 
 - **An unknown key is an error, not a warning.** A typo (`porst:`, `sslOfload:`) fails the whole
   file. There is no key that is silently ignored.
@@ -515,7 +530,22 @@ The file is parsed **strictly**:
 - `shmSize`, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
 - `sslOffload: true` is only valid on a `type: http` port.
 - `activationWrapper`, when present, must be a non-empty argv whose first element is not blank.
-- A `homeOverlays` entry must be a single home-relative directory name.
+- A `homeOverlays` entry must be a single home-relative directory name (no `/`, not absolute, not
+  `.` or `..`).
+
+**When the environment is composed** — these depend on the deployment's catalog and on how names
+collide inside the pod, so a file that parses can still be rejected here:
+
+- An unknown toolchain `use:`.
+- A tool `name` that collides with a **reserved container name** — the profile's dev container, or
+  KubeCoder's own `home-seed` init container.
+- A `homeOverlays` entry whose **derived volume name** (the directory minus its leading dot:
+  `.gradle` → `gradle`) is not a valid DNS label, or collides with a built-in one. Naming a built-in
+  **verbatim** is a harmless duplicate (`.npm-global` is fine), but naming it *differently dotted* is
+  an error (`npm-global` is not). By the same rule, two entries that reduce to the same name — yours
+  `gradle` and a selected toolchain's `.gradle` — cannot coexist.
+- A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
+  shared repo's; and two shared repos claiming the same `path`.
 
 Where the failure lands depends on what you were doing:
 

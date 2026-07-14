@@ -60,7 +60,7 @@ projects:                    # the build units, keyed by component name
     test: poetry run pytest .
     lint: poetry run ruff check .
 
-autopatch:                   # reserved; validated, but nothing reads it today
+autopatch:                   # reserved: parsed, but nothing reads it today
   cycle: 2w
 ```
 
@@ -79,9 +79,9 @@ The **order of the keys in the file is load-bearing**: components run, and are l
 order. A repository does not have to declare `root` — a repo that is only sub-projects can declare
 only those.
 
-The component names are what you pass elsewhere as `--project`: to
-[`kc project build`](cli/kc-project-build.md) and its siblings, to `kc session`, and to the bot's
-project commands.
+The component names are what `--project` takes on the four execution verbs —
+[`kc project build`](cli/kc-project-build.md), `setup`, `test`, `lint` — and what
+[`kc project list`](cli/kc-project-list.md) reports.
 
 ### `setup` / `build` / `test` / `lint`
 
@@ -136,6 +136,10 @@ reads. On `root`, it is the repository's own description.
 
 The name of the component's Jenkins pipeline. A repository has one Jenkinsfile, so this normally
 lives on `root`; a per-component override is allowed but rare.
+
+**Nothing reads it today** — like `autopatch:` below, it is parsed and carried with the repository,
+but no KubeCoder command acts on it. Declaring it hooks nothing up; it records the pipeline's name
+where the rest of the repository's automation is described.
 
 ## `autopatch:`
 
