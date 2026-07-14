@@ -22,7 +22,13 @@ folder; read `task.json` and `plan.md` there and implement exactly that in this 
    specs repo, staged **by name** (it is a shared working tree).
 6. **Never work around an environmental problem** (broken harness, missing tool or credential,
    un-runnable test infra). Stop and report `blocked` — that is correct behavior, not failure.
-7. **Batch independent tool calls into one message.** Every extra turn replays your whole context
+7. **Ground every claim you write about the system's behavior.** When the task produces prose that
+   describes how the code behaves — manual pages, reference docs, help text — verify each claim
+   against the source before you write it, never from memory or inference. Where you cannot verify
+   one, write the vaguer true sentence rather than the precise unverified one. This binds hardest
+   when you are *fixing* a finding: sharpening a vague sentence into a precise and wrong one is the
+   most common way these tasks fail the next review.
+8. **Batch independent tool calls into one message.** Every extra turn replays your whole context
    (cache reads dominate session cost): read `task.json`, `plan.md`, and the files they cite
    together, and pair independent commands in a single message rather than one per turn. Writes
    too: when files have no dependency on each other — a set of new files, their test twins, an
