@@ -461,9 +461,10 @@ def validate_catalog_names(manifest: Manifest, config: ControllerConfig) -> None
 
     A pure, free-standing validator like :func:`validate_home_overlays` /
     :func:`validate_shared_repos`, run at BOTH seams: at the head of :meth:`PodComposer.compose` (so
-    the sync path, which composes a candidate but never provisions, gets a clean ``422``) AND from
-    ``_bring_up`` before ``storage.ensure_env`` provisions the overlay dirs + service subfolders
-    (the create path). Calling it twice on the create path is harmless.
+    the sync path, which composes its candidate before it clones/restarts/reconciles anything, is
+    refused with a clean ``422`` having touched nothing) AND from ``_bring_up`` before
+    ``storage.ensure_env`` provisions the overlay dirs + service subfolders (the create path).
+    Calling it twice on the create path is harmless.
 
     It sits at the head of ``compose`` — NOT at the top of ``_pod`` where the other two guards sit —
     because ``compose`` dereferences two of these catalogs before ``_pod`` is ever entered:
@@ -474,22 +475,29 @@ def validate_catalog_names(manifest: Manifest, config: ControllerConfig) -> None
     ``validation_error``.
 
     Raises :class:`ManifestInvalid`, so all three land as the same clean ``validation_error`` the
-    unknown-``use`` rejection already does: sync ``422`` / create ``environment.error``. EVERY
-    unknown name is reported in one message, so a manifest with three typos is fixed in one round
-    trip. An unknown ``secrets`` value is the one that must not reach composition at all: the
-    composed ``secretKeyRef`` is emitted blind (``_catalog_ref``), the kubelet then cannot start the
-    dev container, and the pod sits Pending — no ``error`` status, forever.
+    unknown-``use`` rejection already does: sync ``422`` / create ``environment.error``. Every
+    unknown name **of the three it owns** is reported in one message, so a manifest with three typos
+    is fixed in one round trip; an unknown toolchain ``use`` is NOT aggregated with them (it is
+    raised, first-one-wins, by ``_selected_toolchains`` — which this guard precedes). An unknown
+    ``secrets`` value is the one that must not reach composition at all: the composed
+    ``secretKeyRef`` is emitted blind (``_catalog_ref``), the kubelet then cannot start the dev
+    container, and the pod sits Pending — no ``error`` status, forever.
 
-    An absent ``profile`` is valid (it resolves to ``config.default_profile``, whose catalog
-    membership ``config.py`` already checks at config load), as are an empty ``services`` /
-    ``secrets`` block.
+    An absent ``profile`` — or an empty one, which ``ControllerConfig.profile`` resolves the same
+    falsy way — is valid: it means ``config.default_profile``, whose catalog membership
+    ``config.py`` already checks at config load. Empty ``services`` / ``secrets`` blocks are valid
+    too.
 
     NOT covered: the composer's FIXED catalog keys — ``GITHUB_CATALOG_KEY`` and the three
     ``KUBECONFIG_*_KEY`` files — are controller-authored, not manifest-authored, and are not
     cross-checked against ``config.secret_catalog`` anywhere. A deployment whose catalog omits one
     of them still composes a pod referencing it (and wedges the same way)."""
     problems: list[str] = []
-    if manifest.profile is not None and manifest.profile not in config.profiles:
+    # FALSY, not ``is not None``: ``ControllerConfig.profile`` resolves ``name or default_profile``,
+    # so an empty string is a fall-back to the default exactly as an absent key is. Gating on
+    # ``is not None`` would make the guard and the resolver disagree on what "absent" means, and
+    # would reject a manifest (``profile: ""``) that composes today.
+    if manifest.profile and manifest.profile not in config.profiles:
         problems.append(f"profile={manifest.profile!r} names a profile absent from the catalog")
     for name, _expose in _normalized_services(manifest):
         if name not in config.services:

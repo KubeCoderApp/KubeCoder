@@ -300,18 +300,19 @@ class EnvironmentService:
                 if manifest.cwd is None:
                     manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
 
-                # Validate home_overlays + shared repos (and resolve toolchain selectors) BEFORE
-                # provisioning so a rejected entry — an unknown toolchain ``use``, or an
-                # unparseable/unsafe shared-repo url — raises ManifestInvalid (→ environment.error)
-                # without ever mkdir'ing a stray dir or cloning anything (D096/D115/D122).
+                # Validate the manifest BEFORE provisioning, so a rejected manifest raises
+                # ManifestInvalid (→ environment.error) without ever mkdir'ing a stray dir, cloning
+                # anything, or — for a mistyped ``secrets`` value — applying a pod that would sit
+                # Pending forever on an unresolvable secretKeyRef (D096/D115/D122).
+                #
+                # The catalog-name guard runs FIRST, and does so at both seams: on the sync path it
+                # is compose()'s first statement, ahead of _pod's toolchain resolution, and the same
+                # order here keeps the two seams reporting the same fault for the same manifest.
+                # (validate_home_overlays resolves the toolchain selectors, so it would otherwise
+                # pre-empt this guard on create only.) All three are pure — compose() re-runs them.
+                validate_catalog_names(manifest, self._config)
                 validate_home_overlays(manifest, self._config)
                 validate_shared_repos(manifest, self._config)
-                # Same seam for the three catalog-backed names (profile / services[].use / secrets
-                # values): rejected before ensure_env mkdirs the overlay dirs + service subfolders,
-                # and — for a mistyped secrets value — before any pod is applied (an unknown
-                # secretKeyRef leaves the pod Pending forever, never `error`). compose() runs the
-                # same pure guard for the sync seam.
-                validate_catalog_names(manifest, self._config)
                 self._storage.ensure_env(
                     env_id,
                     persistent_overlay_dirs(manifest, self._config),

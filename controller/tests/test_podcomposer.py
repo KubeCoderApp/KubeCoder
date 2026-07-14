@@ -3152,11 +3152,34 @@ def test_catalog_guard_reports_every_unknown_name_at_once() -> None:
     assert "ghost-key" in msg
 
 
+def test_catalog_guard_precedes_the_toolchain_rejection() -> None:
+    # TS-CAT-05: the toolchain `use` check is a SEPARATE rejection (raising on the first unknown
+    # selector), not part of the aggregate — so a manifest with both kinds of typo reports the three
+    # names this guard owns, and the toolchain only once they are clean. Pinned because it is the
+    # rejection order the api contract states, and it must hold at BOTH seams (here: compose; the
+    # create seam's ordering is pinned in test_environment_service).
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "profile": "ghost-profile", "tools": [{"use": "ghost-toolchain"}]}
+        )
+    msg = str(exc.value)
+    assert "ghost-profile" in msg
+    assert "ghost-toolchain" not in msg  # the toolchain check has not run yet
+
+
 def test_manifest_without_profile_composes_on_the_default() -> None:
     # TS-CAT-06: `profile` is OPTIONAL — an absent one resolves to config.default_profile (whose
     # own catalog membership is checked at config load). The guard must not narrow this.
     manifest_dict = {k: v for k, v in SAMPLE_MANIFEST.items() if k != "profile"}
     composed = _compose_manifest(manifest_dict)
+    assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
+
+
+def test_empty_profile_composes_on_the_default() -> None:
+    # TS-CAT-06: an EMPTY profile is falsy, and ControllerConfig.profile resolves `name or
+    # default_profile` — so it means the default, exactly as an absent key does, and composed that
+    # way before the guard existed. The guard gates on the same falsiness, so it narrows nothing.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "profile": ""})
     assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
 
 

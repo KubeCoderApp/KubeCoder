@@ -378,6 +378,29 @@ def test_create_unknown_catalog_name_records_validation_error(
     assert env.env_id not in h.core.pods_named  # no pod applied — nothing to wedge Pending
 
 
+def test_create_catalog_guard_precedes_the_toolchain_rejection(tmp_path: Path) -> None:
+    # TS-ENV-05: the create seam runs the catalog-name guard BEFORE validate_home_overlays (which
+    # resolves the toolchain selectors and would otherwise pre-empt it here but not on the sync
+    # path). So a manifest with both kinds of typo reports the same fault at both seams — the
+    # profile, not the toolchain.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "profile": "ghost-profile",
+        "tools": [{"use": "ghost-toolchain"}],
+    }
+    h = _harness(tmp_path, git=WritingGit(manifest))
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None
+    assert refreshed.last_error is not None
+    assert refreshed.last_error.detail is not None
+    assert "ghost-profile" in refreshed.last_error.detail
+    assert "ghost-toolchain" not in refreshed.last_error.detail
+
+
 # 'npm-global' is the alternate-dotting bypass (derived home-npm-global collides on the DERIVED
 # name even though the authored string differs from .npm-global — M1); '.local' is the ImageVolume
 # tier. '.npm-global' is NO LONGER here — now a legitimate verbatim-system dedup (F3/slice 054).

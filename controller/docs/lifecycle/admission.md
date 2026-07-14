@@ -60,16 +60,18 @@ the same things:
   composes and applies. A `ManifestInvalid` here is *recorded*, not raised (the bring-up is async and
   has no pod to read a phase from): `_record_error(validation_error, ".kubecoder/config.yaml is
   invalid")` → status `error` → an `environment.error` event.
-- **sync** — `sync_service.sync` composes a *candidate* and provisions nothing. It maps
-  `ManifestInvalid` to `422 problem+json` `validation-error` — and maps **nothing else**, so anything
-  the composer raises that is not a `ManifestInvalid` escapes to Starlette as a plain 500.
+- **sync** — `sync_service.sync` composes its *candidate* **first**, before it does anything: the
+  repo clones, the `full_sync` stop→start, and the front-Service reconcile all come after. So a
+  manifest refused at compose leaves the running env untouched. It maps `ManifestInvalid` to
+  `422 problem+json` `validation-error` — and maps **nothing else**, so anything the composer raises
+  that is not a `ManifestInvalid` escapes to Starlette as a plain 500.
 
 Hence the shape every manifest check shares: a **pure, free-standing** validator in `podcomposer.py`
 (deliberately not a composer method) raising `ManifestInvalid`, callable from both seams.
 
 | guard | refuses |
 | --- | --- |
-| `validate_catalog_names` | a `profile`, a `services` entry, or a `secrets` **value** naming an entry absent from `profiles` / `services` / `secretCatalog` — every unknown name in the manifest in one message |
+| `validate_catalog_names` | a `profile`, a `services` entry, or a `secrets` **value** naming an entry absent from `profiles` / `services` / `secretCatalog` — every unknown name **of those three** in one message (the toolchain check below is separate, and raises on the first) |
 | `validate_home_overlays` | a `homeOverlays` / selected-toolchain overlay entry whose derived volume name is invalid or collides ([pod-composition.md](../kubernetes/pod-composition.md)) |
 | `validate_shared_repos` | a `shared: true` repo whose url won't parse, or whose derived clone folder / mount path collides |
 | `_selected_toolchains` | a `tools[].use` naming a toolchain absent from the catalog — this one checks *inside* the catalog lookup, so it is correct wherever the lookup is first reached |
@@ -92,6 +94,12 @@ sync, `internal` rather than `validation_error` on create.
 On the create path the guards run **after the clone** (the manifest comes from the clone) and
 **before** the post-manifest `storage.ensure_env`, so a rejected manifest mkdirs no overlay/service
 dir and applies no pod. `compose()` then re-runs them; they are pure, so the second call is free.
+
+Their **order** there is load-bearing too, for a smaller reason: `validate_catalog_names` goes first,
+because `validate_home_overlays` resolves the toolchain selectors (via `_selected_toolchains`) and
+would otherwise pre-empt it — but only on create, where it is called explicitly, and not on sync,
+where the catalog guard is `compose()`'s first statement. Same order at both seams ⇒ the same manifest
+reports the same fault whichever seam refuses it.
 
 ### Why an unknown `secrets` value has to be refused here
 
