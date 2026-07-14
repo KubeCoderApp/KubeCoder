@@ -165,12 +165,20 @@ logger = logging.getLogger(__name__)
 # present, and it is the OTHER incident this module records (:func:`failed_pod_error`).
 _DEPARTED = frozenset({PodLiveness.terminating, PodLiveness.absent})
 
-# The pod-level ``status.reason`` k8s writes on a node-pressure eviction — lifted by
-# ``live_pod_from_obj`` into ``LivePod.restart_reason`` (live.py) and curated into operator language
-# below. It is the ONLY reason token this module curates, and no raw token is ever dumped into the
-# message: the message says what happened, in words (store.py's curation contract). A token this
-# module does not curate is still *reported* by the cluster, and :func:`failed_pod_error` says so
-# rather than claiming it was never given.
+# The pod-level ``status.reason`` k8s writes on a node-pressure eviction — the one token this module
+# curates into operator language (below). No raw token is ever dumped into the message: the message
+# says what happened, in words (store.py's curation contract).
+#
+# What this module is handed is NOT the pod's ``status.reason`` — it is whatever
+# ``live._restart_reason`` **lifted** into ``LivePod.restart_reason``: a pod-level reason only when
+# it is exactly ``Evicted``, otherwise the container's own involuntary reason (a
+# ``CrashLoopBackOff`` back-off, a non-clean ``last_state.terminated`` — a graceful node shutdown
+# reaches us this way, as ``ContainerStatusUnknown``). Every other pod-level token — ``Shutdown``
+# with no container status, ``NodeAffinity``, ``UnexpectedAdmissionError`` — is dropped by that
+# extraction and arrives here as ``None``. So ``reason is None`` means **this controller is holding
+# no cause**, and it does NOT mean the cluster reported none: nothing here ever looked.
+# :func:`failed_pod_error` is written to that distinction — it claims only what the controller
+# knows.
 _EVICTED = "Evicted"
 
 
@@ -205,23 +213,28 @@ def failed_pod_error(reason: str | None, time: datetime) -> ErrorInfo:
     operator reads — the detail becomes the env's ``status_reason`` (store.py) and the body of the
     bot's error card.
 
-    ``reason`` is the pod's own ``LivePod.restart_reason``, and it is **curated, never dumped**: the
-    detail is prose, never a raw Kubernetes token pasted into a sentence. The token already has a
-    home — the bot renders it on its own ``Last restart:`` line, immediately **above** this text
-    (render.py) — and the detail's job is to say what it *means*.
+    ``reason`` is the **lifted** ``LivePod.restart_reason`` (see ``_EVICTED`` above — it is *not*
+    the pod's raw ``status.reason``), and it is **curated, never dumped**: the detail is prose,
+    never a Kubernetes token in a sentence. The token is not lost by that — the bot renders it on
+    its own ``Last restart:`` line whenever the pod object is still there (render.py), and task 07
+    logs it verbatim — and the detail's job is to say what it *means*.
 
-    Three outcomes, and the split between the last two is the one that matters. *"I have no cause I
-    can name for you"* and *"the cluster did not say"* are **different claims**, and only the first
-    is true of a reason this controller does not curate:
+    Three outcomes, and **every one of them claims only what this controller knows**. The message
+    never says *"the cluster did not say"*: this module reads no pod-level token but ``Evicted``, so
+    it has not established that claim and cannot make it — that is exactly the sentence this
+    function used to ship, and it was false under a card that showed the token one line up.
 
     - ``Evicted`` — the node-pressure eviction, the reason this detector exists for. It gets the
       sentence it deserves.
-    - **a reported reason this controller does not curate** — ``Shutdown`` on a graceful node reboot
-      (routine on a single-node homelab), ``NodeAffinity``, ``UnexpectedAdmissionError``. The
-      controller cannot name the cause and will not guess; it must **not** claim the cluster was
-      silent, because it was not. The token is on the card one line up, and a detail that denies it
-      would contradict the line above it, in the operator's face.
-    - **no reason at all** — here the cluster really did say nothing, and the message says so.
+    - **a reason held but not curated** — a node reboot's ``ContainerStatusUnknown``, a
+      ``CrashLoopBackOff``, an ``Error``/``OOMKilled`` termination. Kubernetes *did* report a reason
+      and the controller is holding it; it simply cannot translate it into a cause, and will not
+      guess. Saying so is honest — and it is consistent with the card, which is showing that very
+      token.
+    - **no reason held** — the ``None`` above: the extraction handed us nothing (a pod-level
+      ``NodeAffinity`` / ``UnexpectedAdmissionError`` / bare ``Shutdown`` lands here, with its token
+      dropped). The controller has **no cause to name**, and that is all the message says. What it
+      must *not* do is blame the cluster for a silence the controller never checked for.
 
     All three are non-empty, all three are prose, and all three name a *dead* pod: env pods are
     ``restartPolicy: Always`` and nothing recreates one, so a failed pod is terminally dead and the
@@ -242,11 +255,11 @@ def failed_pod_error(reason: str | None, time: datetime) -> ErrorInfo:
             type=str(ProblemType.internal),
             title="the environment's pod died",
             detail=(
-                "the environment's pod stopped and Kubernetes will not restart it. The cluster "
-                "reported a reason for the failure — it is on the pod's own restart line — but it "
-                "is not one KubeCoder can translate, so there is no cause it can name for you; an "
-                "eviction, a node reboot or a node failure are the usual ones. The environment is "
-                "down and will not come back on its own; Start it to bring it back up."
+                "the environment's pod stopped and Kubernetes will not restart it. Kubernetes "
+                "reported a reason for the failure, but not one KubeCoder can translate into a "
+                "cause — an eviction, a node reboot or a node failure are the usual ones. The "
+                "environment is down and will not come back on its own; Start it to bring it back "
+                "up."
             ),
             time=time,
         )
@@ -254,9 +267,9 @@ def failed_pod_error(reason: str | None, time: datetime) -> ErrorInfo:
         type=str(ProblemType.internal),
         title="the environment's pod died",
         detail=(
-            "the environment's pod stopped and Kubernetes will not restart it — an eviction or a "
-            "node failure are the usual causes, but the cluster did not say which. The environment "
-            "is down and will not come back on its own; Start it to bring it back up."
+            "the environment's pod stopped and Kubernetes will not restart it, and KubeCoder has "
+            "no cause to name for it — an eviction or a node failure are the usual ones. The "
+            "environment is down and will not come back on its own; Start it to bring it back up."
         ),
         time=time,
     )
