@@ -60,6 +60,27 @@ of the function:
 An object with no status yet classifies as *not dead* — the safe direction: a pod the controller
 cannot judge is left alone.
 
+### When the name does not free up: two failures, two sentences
+
+The wait after the delete (and after a read that found the pod `terminating`) is capped at
+`POD_DELETE_WAIT_SECONDS` (60 s). At the cap the name is still taken, so **the create never
+happens** and `create_pod` raises `PodNameStillTaken`. Its `str()` is what the operator reads:
+`_bring_up` records it verbatim as the error `detail`, which becomes the env's `status_reason` and
+the body of the bot's error card. So it names **what the controller did**, and the two cases do not
+share a sentence:
+
+| Failure outcome | The message says |
+| --- | --- |
+| `already-exists-dead-not-gone` | the pod was dead, **the controller deleted it**, it was still present 60 s later, and the replacement pod was never created |
+| `already-exists-terminating-not-gone` | the pod still holds the name, **the controller did not delete it** (it read `terminating`/`absent`), it was still present 60 s later, and the new pod was never created |
+
+The original AlreadyExists 409 is **chained** (`raise … from exc`) as diagnostic context, never used
+as the message: it says the pod *"already exists"*, which on the replace path the controller had
+just made false itself — and *"did the controller delete it?"* is precisely the question this
+seam's error text and [logs](../lifecycle/recovery.md) exist to answer. (The separate
+*object-being-deleted* 409 — a pod the controller never touched, still Terminating at the cap —
+does re-raise unchanged: that 409's own text is honest, and its re-raise is slice 006 LV-01 / #67.)
+
 **Why this delete is safe.** It is the only controller-initiated pod delete **not** preceded by an
 op change of its own, so it needs its own argument (slice 082's pod-delete rule; see
 [recovery](../lifecycle/recovery.md)). It is *not* "a dead pod cannot be carrying the pod-alive
@@ -68,5 +89,12 @@ have stamped it while it was alive. The reason is the **window**: the only dange
 `[corpse deleted → new pod created]`, during which the env has the marker but no pod — precisely
 what the departure detector's absent branch fires on. That interval lies entirely inside
 `create_pod`, which is only ever called from inside `_bring_up`'s `gate.job` slot, so the job slot
-is provably held for its whole length and the detector's epoch/in-flight gate suppresses it. Hence
-`create_pod` deletes **and** recreates inside the one call, with no early return between them.
+is provably held for its whole length and the detector's epoch/in-flight gate suppresses it.
+
+The `…-not-gone` raise above **is** an exit from that window — the corpse is gone and no pod
+replaces it — and it is safe for the second half of the same argument, which is load-bearing and
+therefore written down: `_bring_up`'s `except Exception` → `_record_error` sits **inside** the same
+`with self._gate.job(...)` block, so the failure is latched **while the slot is still held**, and
+the recorded error then trips the detector's own no-recorded-error gate (`departure._suspect`).
+There is no instant at which the env sits marked, pod-less, error-free **and** slot-free. Any future
+exit between the delete and the create must keep that true.

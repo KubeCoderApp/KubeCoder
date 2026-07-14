@@ -41,6 +41,45 @@ POD_DELETE_POLL_SECONDS = 0.5
 IMPERATIVE_REQUEST_TIMEOUT_SECONDS = 30.0
 
 
+class PodNameStillTaken(Exception):
+    """The env pod's name was **still held** when :meth:`K8sClient.wait_for_pod_gone` hit
+    ``POD_DELETE_WAIT_SECONDS``, so :meth:`K8sClient.create_pod` never created the new pod
+    (slice 082).
+
+    Its ``str()`` is **operator-facing text**, not a developer note: ``_bring_up`` records it
+    verbatim as the recorded error's ``detail`` (``environment_service.py``), the store promotes
+    that to ``status_reason`` and the bot renders it as the error card's body. So it says what the
+    controller actually *did*. The original AlreadyExists 409 — whose message says the pod "already
+    exists" — is kept as the **chained cause** (diagnostic context in the traceback) and never as
+    the message: on the replace path the controller had itself just deleted that pod, so "already
+    exists" would be a plain lie about the incident the operator is reading."""
+
+
+def _name_still_taken(name: str, liveness: PodLiveness, *, deleted: bool) -> str:
+    """The sentence :class:`PodNameStillTaken` carries. **Two incidents, two sentences** — they are
+    not the same event and one message may not serve both:
+
+    - the controller found a **corpse**, deleted it, and the pod was still there at the cap: the
+      controller destroyed a pod and the replacement never went up;
+    - the controller **deleted nothing** — the pod read ``terminating`` (it is going away under
+      someone else's hand) or ``absent`` — and the name was still taken at the cap: the controller
+      only waited.
+
+    Both end the same way (no new pod, bring-up fails), but "who deleted the pod" is exactly the
+    question slice 082's logs and error text exist to answer, so the message names it."""
+    if deleted:
+        return (
+            f"pod {name} was dead ({liveness}) and the controller deleted it, but it was still "
+            f"present {POD_DELETE_WAIT_SECONDS:.0f}s after the delete; the replacement pod was "
+            f"never created"
+        )
+    return (
+        f"pod {name} still holds the pod name — the controller did not delete it (it read as "
+        f"{liveness}) — and it was still present {POD_DELETE_WAIT_SECONDS:.0f}s later; the new pod "
+        f"was never created"
+    )
+
+
 def _truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -307,13 +346,32 @@ class K8sClient:
             recovered the env. Delete it, then create the new pod (slice 082).
 
         Outcomes: ``created`` | ``already-exists-live`` → no-op | ``already-exists-terminating`` →
-        waited, then created | ``already-exists-dead`` → deleted + created.
+        waited, then created | ``already-exists-dead`` → deleted + created. Two failure outcomes,
+        both raising :class:`PodNameStillTaken` (the name was still taken at
+        ``POD_DELETE_WAIT_SECONDS``, so **the create never happened**), and they are **not** the
+        same incident — the message says which one occurred, because "did the controller delete the
+        pod?" is the question this seam's error text exists to answer:
 
-        The ``[delete → recreate]`` window is the one interval in which the env carries the
-        pod-alive marker with no pod, and it is safe **only** because it lies entirely inside
-        ``_bring_up``'s ``gate.job`` slot, which the departure detector's epoch/in-flight gate
-        suppresses on (slice 082 INVARIANT, "The pod deletes"). So there is deliberately **no**
-        early return between the delete and the create.
+        - ``already-exists-dead-not-gone`` — the corpse was **deleted** and it did not go.
+        - ``already-exists-terminating-not-gone`` — the controller **deleted nothing** (the pod read
+          ``terminating``/``absent``) and the name never freed.
+
+        The original 409 is chained (``raise … from exc``) as diagnostic context; it is never the
+        message, because it says the pod "already exists" — which, on the replace path, the
+        controller had just made false itself.
+
+        **Why the ``[delete → recreate]`` window is safe.** It is the one interval in which the env
+        carries the pod-alive marker with no pod — precisely what the departure detector's absent
+        branch fires on (slice 082 INVARIANT, "The pod deletes"). This method is only ever called
+        from inside ``_bring_up``'s ``with self._gate.job(...)`` slot, and the detector's
+        epoch/in-flight gate suppresses it for as long as that slot is held. The
+        ``…-not-gone`` raise above **does** exit the window between the delete and the create — and
+        that exit is safe for a second reason, which has to hold: ``_bring_up``'s ``except
+        Exception`` → ``_record_error`` sits **inside** the same ``with`` block
+        (``environment_service.py``), so the failure is latched **while the slot is still held**,
+        and the recorded error then trips the detector's own no-recorded-error gate
+        (``departure._suspect``). There is no instant at which the env sits marked, pod-less,
+        error-free **and** slot-free. A future exit from this window must keep that true.
 
         Any other 409 or status re-raises unchanged."""
         from kubernetes.client.rest import ApiException
@@ -328,14 +386,16 @@ class K8sClient:
                 if liveness is PodLiveness.alive:
                     logger.info("pod %s already exists and is alive; leaving it in place", name)
                     return
-                if liveness is PodLiveness.failed:
+                deleted = liveness is PodLiveness.failed
+                if deleted:
                     logger.warning("pod %s is dead (%s); replacing it", name, liveness)
                     self.delete_pod(name)
                 # The corpse just deleted, a pod that started terminating between the create and
                 # the read, or one that raced away entirely: the name is on its way out. Wait for
                 # it (an already-gone pod returns at once), then create.
                 if not self.wait_for_pod_gone(name):
-                    raise exc
+                    message = _name_still_taken(name, liveness, deleted=deleted)
+                    raise PodNameStillTaken(message) from exc
             elif _is_being_deleted_conflict(exc):
                 if not self.wait_for_pod_gone(name):
                     raise exc  # still terminating at the cap → propagate → _bring_up → error

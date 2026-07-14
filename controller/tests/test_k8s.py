@@ -13,6 +13,12 @@ and a **dead** one (an evicted corpse holding the name) is deleted and replaced,
 Retry actually recovers the env. Both the raw-dict shape the fake serves and the model-object shape
 production serves are exercised, because a dict-only classification would pass every test here and
 misbehave against a ``V1Pod``.
+
+When that same-named pod is still there at the cap the create never happens and ``create_pod``
+raises ``PodNameStillTaken``, whose ``str()`` the operator reads on the error card — so the tests
+below pin what it *says*: the controller's own delete is named where it happened, never claimed
+where it did not, and the word "already exists" (the chained 409's, about a pod the controller had
+just deleted) never reaches the operator.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from kubecoder_controller.k8s import (
     IMPERATIVE_REQUEST_TIMEOUT_SECONDS,
     POD_DELETE_WAIT_SECONDS,
     K8sClient,
+    PodNameStillTaken,
 )
 from kubecoder_controller.live import PodLiveness
 from kubecoder_controller.metadata import EnvOp, MetadataStore
@@ -348,6 +355,72 @@ def test_the_dead_or_alive_decision_delegates_to_the_one_predicate(
     assert core.deletes == []  # ...and the seam obeyed its verdict, not a phase of its own
 
 
+# --- the corpse was deleted and it did not go (slice 082, CT-27b) -----------------------
+#
+# The one failure the replace path added. `_bring_up` records str(exc) verbatim as the error
+# `detail`, which the store promotes to `status_reason` and the bot renders as the error card's
+# body — so what propagates out of create_pod here IS the operator's sentence, and it has to be
+# true: the controller deleted this pod, so it may not report that the pod "already exists".
+
+TERMINATING_POD = {
+    "metadata": {"name": "env-pod", "deletion_timestamp": "2026-07-14T10:00:00Z"},
+    "status": {"phase": "Running"},
+}
+
+
+def test_create_pod_names_its_own_delete_when_the_corpse_will_not_go() -> None:
+    # CT-27b: a corpse holding the name, whose delete never clears (the fake lingers it far past
+    # the cap; the clock seam jumps past POD_DELETE_WAIT_SECONDS so the wait gives up at once and
+    # the test stays instant). The bring-up still fails — but with an honest account of the
+    # incident: the pod was dead, THE CONTROLLER DELETED IT, it was still there at the cap, and the
+    # replacement was never created. The original 409 is chained context, not the message.
+    clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
+    core = FakeCoreV1(linger_delete_polls=99)  # the deleted pod lingers past every poll we take
+    core.pods_named["env-pod"] = dict(CORPSE)
+    client = K8sClient("ns", core, None, clock=lambda: next(clock), sleep=lambda _s: None)
+
+    with pytest.raises(PodNameStillTaken) as caught:
+        client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
+
+    detail = str(caught.value)
+    assert ("pod", "env-pod") in core.deleted  # the controller destroyed the pod...
+    assert "already exists" not in detail  # ...so the operator may NOT be told it still exists
+    assert "the controller deleted it" in detail  # what actually happened, named
+    assert f"{POD_DELETE_WAIT_SECONDS:.0f}s" in detail  # and how long it waited before giving up
+    assert "never created" in detail  # the create did not happen
+    assert core.pods_named["env-pod"]["marker"] == "corpse"  # ...as the fake confirms
+    assert caught.value.__cause__.status == 409  # the 409 survives as diagnostic context
+
+
+def test_create_pod_does_not_claim_a_delete_it_never_made() -> None:
+    # CT-27b, the other half: the plain-AlreadyExists 409's pod reads TERMINATING — going away under
+    # someone else's hand — so the seam deletes nothing and only waits, and the name is still taken
+    # at the cap. The same failure type, a different incident: the message must not credit the
+    # controller with a delete it never made. One message may not serve both cases.
+    clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
+
+    class Core:
+        def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
+            raise _api_exception(409, body='pods "env-pod" already exists')  # not being deleted
+
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            return TERMINATING_POD  # on its way out, and it never actually goes
+
+        def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            raise AssertionError("a terminating pod is not the controller's to delete")
+
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
+
+    with pytest.raises(PodNameStillTaken) as caught:
+        client.create_pod(POD)
+
+    detail = str(caught.value)
+    assert "the controller did not delete it" in detail  # no delete happened — do not claim one
+    assert "terminating" in detail  # what the read actually saw
+    assert "already exists" not in detail
+    assert caught.value.__cause__.status == 409
+
+
 # --- the operator's Retry, end to end (slice 082, CT-27) --------------------------------
 
 RETRY_ENV = "pvginkel-da-abc123"
@@ -385,6 +458,43 @@ def test_a_start_against_an_evicted_corpse_recovers_the_env(
     assert "marker" not in core.pods_named[name]  # ...and a freshly composed pod replaced it
     assert "spec" in core.pods_named[name]
     assert metadata_store.read(RETRY_ENV).last_error is None  # the env left `error`
+
+
+def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # CT-27c, end to end: the same Retry against a corpse — but this time the delete does not take.
+    # The bring-up fails (as it must: no pod was created), and what the OPERATOR ends up reading —
+    # metadata's last_error.detail, which becomes the env's status_reason and the bot's error-card
+    # body — says the controller deleted the pod and the pod did not go. It does NOT say the pod
+    # "already exists": the controller had just deleted it, and that sentence is the lie this test
+    # exists to prevent.
+    monkeypatch.setattr(k8s_module, "POD_DELETE_WAIT_SECONDS", 0.0)  # the wait gives up at once
+    core = FakeCoreV1(linger_delete_polls=99)  # ...against a delete that never clears
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, RETRY_ENV, RETRY_REPO, op=EnvOp.start, manifest=RETRY_MANIFEST)
+    metadata_store.set_error(
+        RETRY_ENV, ErrorInfo(type="internal", title="pod evicted", time=now())
+    )
+    name = naming.pod_name(RETRY_ENV)
+    core.pods_named[name] = {
+        "metadata": {"name": name},
+        "status": {"phase": "Failed", "reason": "Evicted"},
+        "marker": "corpse",
+    }
+
+    context.env_service.start(RETRY_ENV)
+
+    assert ("pod", name) in core.deleted  # the controller deleted the corpse...
+    assert core.pods_named[name]["marker"] == "corpse"  # ...it stayed, so nothing replaced it
+    detail = metadata_store.read(RETRY_ENV).last_error.detail
+    assert "already exists" not in detail  # the sentence this task removes
+    assert "the controller deleted it" in detail  # the sentence it replaces it with
+    assert "never created" in detail
+    assert context.store.get(RETRY_ENV).status is EnvStatus.error  # and the env stays `error`
 
 
 # --- create_service reconcile-in-place (slice 023, D8) ---------------------------------

@@ -190,6 +190,12 @@ are safe for **two different reasons**, and a future one must pick one of them d
 > delete and the compensating delete all do; **or**
 > **(b) the deleting code holds the env's job slot for the entire window** — i.e. it deletes *and*
 > recreates the pod inside `gate.job`, as `create_pod` does when it replaces a dead same-named pod.
+> **And it may only leave that window without a pod by recording an `error` before it releases the
+> slot**: `create_pod` can give up between the delete and the create (the same-named pod never went
+> away — [`PodNameStillTaken`](../kubernetes/imperative-client.md)), and what makes *that* exit safe
+> is that `_bring_up`'s `except Exception` → `_record_error` runs **inside** the same
+> `with self._gate.job(...)` block, so the error is latched while the slot is still held and the
+> detector's own no-recorded-error gate (`_suspect`) takes over the instant the slot's does not.
 >
 > A raw `delete_pod` that does neither leaves the marker intact with no pod, and the departure looks
 > uncommanded: the detector will latch a loud, durable `error` on a healthy env.
