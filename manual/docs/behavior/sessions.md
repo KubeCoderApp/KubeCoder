@@ -111,8 +111,8 @@ Every pod restart — a Stop and Start, a `full-sync`, a node moving the pod —
 | Survives a restart | **Yes.** The environment keeps a durable record of them and relaunches every one on the way back up, resuming where it left off. If a session cannot be resumed, its slot is kept and a fresh session takes its place under the same name. | **No.** They live in the worker's memory, and the restart takes them — the session, and its log with it. |
 
 What the restart takes from a headless session is the **session**, not the **conversation**. Claude
-keeps the conversation itself under a *session id*, on the environment's durable home — so a new
-headless session can pick it back up:
+keeps the conversation itself under a *session id*, on the shared home — so a new headless session
+can pick it back up:
 
 ```sh
 kc session status claude-2                                        # ... Session ID: 4f1c8e02-...
@@ -131,17 +131,27 @@ Two things make that work, and both are easy to get wrong:
   soon as the first turn starts producing output — a session that has never been sent a prompt has no
   id yet. (An *interactive* session's `status` shows no id; this is a headless-only field.)
 
-**If the pod restarted before you wrote the id down, it is not lost.** Claude's transcripts live on
-the environment's durable home, one directory per project folder and one file per conversation, each
-**named for its session id**:
+**If the pod restarted before you wrote the id down, it is not lost.** Claude keeps its transcripts
+under `~/.claude/projects/` — one directory per working directory it has ever run in, and inside it
+one file per conversation, each **named for its session id**:
 
 ```sh
-ls ~/.claude/projects/*/          # 4f1c8e02-....jsonl, ...
+ls -t ~/.claude/projects/*/       # newest first: 4f1c8e02-....jsonl, ...
 ```
 
-That store survives pod restarts — which is exactly *why* `--resume` works across one — so the ids
-are recoverable after the fact. What the restart destroyed is the mapping from `claude-2` to the id,
-not the conversation behind it.
+`~/.claude` is on the **shared home** — the *one* home mounted into every KubeCoder environment on
+the host, which is why your Claude login follows you from environment to environment. Two things
+follow from that, and the second one is the reason to read the listing carefully:
+
+- **The transcripts outlive the environment.** A restart leaves them standing — which is exactly why
+  `--resume` works across one — and so do a Reset and a Delete: they are not part of the
+  environment's own storage.
+- **The listing is not scoped to your environment.** It shows the conversations of *every*
+  environment, bucketed by the directory they ran in — and two unrelated repositories checked out
+  under the same directory name land in the same bucket. Pick by recency (`-t` above), or look inside
+  the file, before you resume one.
+
+What the restart destroyed is the mapping from `claude-2` to its id — not the conversation behind it.
 
 A **Reset** is harsher than a restart: it wipes the durable record too, so the environment comes back
 with no sessions at all. See [the lifecycle page](lifecycle.md#reset).

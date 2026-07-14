@@ -8,11 +8,15 @@ one destroys the environment. They are easy to mix up, so start here:
 | **Stop** | the pod | everything on disk: your checkouts, your uncommitted work, the environment's address, its identity |
 | **Start** | nothing | everything |
 | **Kill** | the pod — **ungracefully** | everything on disk (Kill is Stop without the manners) |
-| **Reset** | **your working tree** — every checkout under `/work` and every uncommitted change in it | the environment itself: same id, same name, same address; the persistent home; the shared repositories |
-| **Delete** | **the whole environment** — pod, working tree, address, secrets, identity | nothing |
+| **Reset** | **your working tree** — every checkout under `/work` and every uncommitted change in it | the environment itself: same id, same name, same address; its caches; the shared repositories |
+| **Delete** | **the whole environment** — pod, working tree, address, secrets, identity | nothing *of the environment* |
 
 Only **Reset** and **Delete** take work away from you, and neither is reversible. Everything else can
 be undone by doing the opposite.
+
+None of the five touches the **shared home** — the one home every KubeCoder environment mounts, where
+your Claude login, its conversation transcripts and your git identity live. It is not part of any
+environment, so no environment operation can take it from you.
 
 ## Stop
 
@@ -53,9 +57,11 @@ hooks, the lot.
 It also clears the worker's private state, so the environment comes back with **no sessions** (the
 interactive registry is part of what is wiped).
 
-What Reset keeps: the environment's id and display name, its address, its secrets, the persistent
-home directory (so Claude's own configuration and credentials survive), the service data folders,
-and the shared repository clones (they live outside `/work`).
+What Reset keeps: the environment's id and display name, its address, its secrets, its
+per-environment home caches (the package and editor-server caches KubeCoder keeps across restarts),
+the service data folders, and the shared repository clones (they live outside `/work`). The shared
+home is untouched, so your Claude login and its conversation transcripts survive a Reset as they
+survive everything else.
 
 **Reset is only permitted on a stopped environment.** A running one is refused — as is an
 `error`ed one, and one in any transitional state. That is deliberate: the one destructive operation
