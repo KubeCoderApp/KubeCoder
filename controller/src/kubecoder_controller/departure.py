@@ -399,6 +399,11 @@ class DepartureDetector:
         # depart), terminally dead (env pods are restartPolicy: Always), and the reason it carries
         # is the message. ``alive`` fires nothing — it is what neutralises every lossy-cache shape,
         # including a stale ``Failed`` snapshot handled after a Retry already replaced the corpse.
+        # READ #2 (slice 082) — the single most valuable line in an eviction incident: this read
+        # decides whether a durable, LOUD error is latched on an env. Its four outcomes are logged
+        # HERE, at the call site, and not inside ``pod_snapshot_now`` — the marker's stamp takes the
+        # very same read for the opposite reason (may I write durable evidence?), and one line at
+        # the shared seam could not tell an operator which branch of this slice was even running.
         pod = pod_snapshot_now(self._k8s, env_id)
         liveness = pod_liveness(pod)
         if liveness is PodLiveness.failed:
@@ -410,6 +415,14 @@ class DepartureDetector:
         elif liveness in _DEPARTED:
             record = departure_error
         else:
+            # "I checked, and the pod is fine" — the line an operator chasing a phantom eviction
+            # needs, and the one outcome of this read that used to be silent.
+            logger.info(
+                "env %s: confirming read says the pod is %s — nothing departed (alive at %s)",
+                env_id,
+                liveness,
+                alive_at,
+            )
             return
 
         # The write half, as ONE unit against the record: re-read inside the store's per-env lock
@@ -469,9 +482,42 @@ class DepartureDetector:
         # The reconcile that follows in the composed hook then derives ``error`` (a recorded error
         # wins over the pod — so this holds even while the terminating pod, or the corpse, is still
         # present) and emits ``environment.error``, which IS the notification.
-        logger.warning(
-            "env %s: pod gone or dead uncommanded (%s, alive at %s); recording error",
-            env_id,
-            liveness,
-            alive_at,
-        )
+        #
+        # TWO incidents, TWO lines — the same split the two curated error texts make one layer up
+        # (``failed_pod_error`` vs ``departure_error``). One line carrying a liveness field for both
+        # would leave the log contradicting the error card the operator is reading beside it: a
+        # corpse is *still there* and a departed pod is *gone*, and only one of them ever names a
+        # cause. The raw ``restart_reason`` token belongs HERE and nowhere else: the error card is
+        # deliberately curated (it never dumps a k8s token), and the log is the surface an operator
+        # diagnoses from.
+        if liveness is PodLiveness.failed and pod.restart_reason is not None:
+            logger.warning(
+                "env %s: the pod died in place, uncommanded — the corpse is still there (%s, alive "
+                "at %s), and the only reason Kubernetes gives for it is %s; recording the "
+                "failed-pod error",
+                env_id,
+                liveness,
+                alive_at,
+                pod.restart_reason,
+            )
+        elif liveness is PodLiveness.failed:
+            # The common real-world corpse (a node reboot, an admission reject): the extraction
+            # lifts only ``Evicted`` and a surviving-restart token, so the controller is holding
+            # nothing. Say exactly that — do not allege the cluster reported nothing (this module
+            # never read the fields that would say) and do not guess an eviction (an eviction always
+            # carries ``Evicted`` and takes the branch above). The extraction gap is Triage #211.
+            logger.warning(
+                "env %s: the pod died in place, uncommanded — the corpse is still there (%s, alive "
+                "at %s) and the controller holds no reason for it; recording the failed-pod error",
+                env_id,
+                liveness,
+                alive_at,
+            )
+        else:
+            logger.warning(
+                "env %s: the pod went away, uncommanded (%s, alive at %s); recording the departure "
+                "error",
+                env_id,
+                liveness,
+                alive_at,
+            )

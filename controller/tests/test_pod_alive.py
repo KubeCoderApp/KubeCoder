@@ -16,6 +16,7 @@ All fake-only: no cluster, no network, no threads except the two the atomicity t
 
 from __future__ import annotations
 
+import logging
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +35,7 @@ from .conftest import (
     SLOW,
     CountingCoreV1,
     FakeCoreV1,
+    MovingStore,
     SlowReadStore,
     _api_exception,
     make_context,
@@ -507,3 +509,109 @@ def test_a_terminating_pod_event_through_the_wired_watch_does_not_stamp(
     context.watch.on_event("pods", {"type": "MODIFIED", "object": pod})
 
     assert metadata_store.read(ENV).pod_alive_at is None
+
+
+# --- CT-35: the confirming read is a MEANINGFUL read, so it logs its outcome (task 07) --
+#
+# The read decides whether durable evidence (`podAliveAt`) is written, and that marker is the
+# precondition for every later branch in this slice — including the loud ones. So it logs what it
+# found and whether it stamped, at THIS call site: the departure detector takes the very same read
+# (`pod_alive.pod_snapshot_now`) for the opposite reason — *may I latch a durable error?* — and one
+# line at the shared seam would leave an operator unable to tell which branch was even running.
+
+POD_ALIVE_LOGGER = "kubecoder_controller.pod_alive"
+
+
+def _stamp_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == POD_ALIVE_LOGGER]
+
+
+@pytest.mark.parametrize(
+    ("shape", "found"),
+    [
+        ("alive", "alive"),
+        ("terminating", "terminating"),
+        ("failed", "failed"),
+        ("absent", "absent"),
+    ],
+)
+def test_the_confirming_read_logs_what_it_found_and_whether_it_stamped(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    shape: str,
+    found: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35: all FOUR outcomes of the read leave exactly one line per stamp attempt (folded with the
+    # stamp's own line — never a second one beside it). The cache is the trigger and is deliberately
+    # stale-alive in every shape here; the apiserver is what decides, and the line says which.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start)
+    if shape == "alive":
+        seed_pod(core, ENV)
+    elif shape == "terminating":
+        seed_pod(core, ENV, deleting=True)
+    elif shape == "failed":
+        seed_pod(core, ENV, phase="Failed", ready=False)
+    context.cache.set_pod(ENV, LivePod(phase="Running", ready=True))  # the (lossy) trigger
+
+    with caplog.at_level(logging.INFO, logger=POD_ALIVE_LOGGER):
+        on_change(ENV)
+
+    lines = _stamp_lines(caplog)
+    assert len(lines) == 1  # ONE line per stamp attempt
+    message = lines[0].getMessage()
+    assert found in message  # what the read found
+    stamped = metadata_store.read(ENV).pod_alive_at is not None
+    assert stamped is (shape == "alive")
+    assert ("marker set" in message) is stamped  # …and whether it stamped
+
+
+def test_a_restart_landing_under_the_confirming_read_logs_the_declined_stamp(
+    config: ControllerConfig,
+    settings: Settings,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35: the decline the read itself cannot see — the op instance moved under it (a /stop →
+    # /start racing the read; the threading test above proves it happens, this pins what it SAYS).
+    # It is the signature an operator staring at a marker-less running env is looking for, and it
+    # was completely silent.
+    store = MovingStore(tmp_path / "zfs")
+    core = FakeCoreV1()
+    context, _on_change = _hook(config, settings, store, core_v1=core)
+    write_env(store, ENV, REPO, op=EnvOp.start)
+    _live(core, context.cache)
+    store.arm(EnvOp.start)  # the restart lands while the confirming read is in flight
+
+    with caplog.at_level(logging.INFO, logger=POD_ALIVE_LOGGER):
+        context.pod_alive.observe(ENV)
+
+    assert store.read(ENV).pod_alive_at is None  # declined: the evidence is about the OLD pod
+    lines = _stamp_lines(caplog)
+    assert len(lines) == 1
+    assert "moved under the read" in lines[0].getMessage()
+    assert "marker set" not in lines[0].getMessage()  # it did not stamp, and does not say it did
+
+
+def test_a_stamped_env_says_nothing_further(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The steady state stays QUIET: an already-stamped env stops at gate 2, ahead of the read — so
+    # the marker's line is a transition, not a per-event drumbeat on the watch thread.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, ENV, REPO, op=EnvOp.start)
+    _live(core, context.cache)
+
+    with caplog.at_level(logging.INFO, logger=POD_ALIVE_LOGGER):
+        on_change(ENV)
+        assert len(_stamp_lines(caplog)) == 1  # the stamp
+        caplog.clear()
+        for _ in range(5):
+            on_change(ENV)
+
+    assert _stamp_lines(caplog) == []

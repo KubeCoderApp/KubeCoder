@@ -60,8 +60,9 @@ linked files. Plan-writers survey this index to build the required-reading list 
 ## Kubernetes (`kubernetes/`)
 
 - **[kubernetes/imperative-client.md](kubernetes/imperative-client.md)** — `K8sClient` (D051):
-  imperative per-env CRUD, the per-call timeout, and the idempotent applies (terminating-pod wait,
-  already-exists no-op, in-place Service reconcile).
+  imperative per-env CRUD, the per-call timeout, the idempotent applies (terminating-pod wait,
+  already-exists no-op, in-place Service reconcile), and the operation log — one line per mutation,
+  plus the reads that decide a branch.
 - **[kubernetes/pod-composition.md](kubernetes/pod-composition.md)** — composing the per-env objects:
   the shared home + overlays + ImageVolume, placement, the dev container, and service/tool sidecars
   (D029/D030/D078).

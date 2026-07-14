@@ -7,6 +7,14 @@ the event loop via ``anyio.to_thread`` at the call sites in the API layer.
 
 Construction is split so tests can inject a fake ``CoreV1Api``: :meth:`connect` loads the
 in-cluster (or local) config and builds the real client; the constructor just holds it.
+
+**Every mutating operation leaves exactly one log line** — kind, object name, outcome, from one
+settled vocabulary (:func:`_log_mutation`) — plus the handful of **reads whose result changes the
+branch taken** (``create_pod``'s existing-pod classify, ``wait_for_pod_gone``'s poll; the two
+confirming reads live at their own call sites, ``pod_alive.py`` / ``departure.py``). Routine reads
+stay silent. Because this module is the only place that touches the ``kubernetes`` client, nothing
+can mutate the cluster unlogged — which is what lets the log answer *"did the controller delete that
+pod?"* after an incident (slice 082; ``docs/kubernetes/imperative-client.md``).
 """
 
 from __future__ import annotations
@@ -77,6 +85,52 @@ def _name_still_taken(name: str, liveness: PodLiveness, *, deleted: bool) -> str
         f"pod {name} still holds the pod name — the controller did not delete it (it read as "
         f"{liveness}) — and it was still present {POD_DELETE_WAIT_SECONDS:.0f}s later; the new pod "
         f"was never created"
+    )
+
+
+def _log_mutation(kind: str, name: str, outcome: str) -> None:
+    """The ONE line every mutating Kubernetes operation leaves: the object **kind**, its **name**
+    and the **outcome**, at INFO (slice 082).
+
+    This seam is the only place in the controller that touches the ``kubernetes`` client, so nothing
+    can mutate the cluster unlogged — which is what lets the log answer *"did the controller delete
+    that pod?"* on prd. The outcome vocabulary is settled and shared with ``create_pod``'s
+    docstring (and with ``_name_still_taken``'s two sentences): ``created`` | ``replaced`` |
+    ``already-exists-live → no-op`` | ``already-exists-terminating → waited, then created`` |
+    ``already-exists-dead → deleted + created`` | ``already-exists-dead-not-gone`` |
+    ``already-exists-terminating-not-gone`` | ``deleted`` | ``not-found (already gone)``.
+
+    The two *-not-gone* failures are louder than INFO and carry their own sentences
+    (:func:`_log_name_still_taken`); so is the corpse delete ``create_pod`` is about to make. Secret
+    material never reaches a log line: only the Secret's **name** is ever logged."""
+    logger.info("k8s %s %s: %s", kind, name, outcome)
+
+
+def _log_name_still_taken(name: str, liveness: PodLiveness, *, deleted: bool) -> None:
+    """The log's half of :func:`_name_still_taken` — **two failures, two lines**, for the same
+    reason the error text has two sentences: the operator reads the error card and the log side by
+    side, and they may not disagree about the one question this slice exists to answer.
+
+    - ``already-exists-dead-not-gone`` — **the controller deleted a pod** and put nothing back.
+    - ``already-exists-terminating-not-gone`` — the controller **deleted nothing** and only waited.
+
+    Both are ``error``: a bring-up that destroyed a pod and then failed is the incident this slice
+    was written for. Neither ever logs ``created`` — the create did not happen."""
+    if deleted:
+        logger.error(
+            "k8s pod %s: already-exists-dead-not-gone — the pod was dead (%s) and the controller "
+            "deleted it, but it was still present %.0fs later; no pod was created",
+            name,
+            liveness,
+            POD_DELETE_WAIT_SECONDS,
+        )
+        return
+    logger.error(
+        "k8s pod %s: already-exists-terminating-not-gone — the pod read %s and the controller "
+        "deleted nothing, but the name was still taken %.0fs later; no pod was created",
+        name,
+        liveness,
+        POD_DELETE_WAIT_SECONDS,
     )
 
 
@@ -234,13 +288,16 @@ class K8sClient:
 
     def apply_config_map(self, body: dict[str, Any]) -> None:
         self._create_or_replace(
+            "configmap",
             self.core_v1.create_namespaced_config_map,
             self.core_v1.replace_namespaced_config_map,
             body,
         )
 
     def apply_secret(self, body: dict[str, Any]) -> None:
+        # The kind + the object NAME reach the log; the Secret's data never does (code-style.md).
         self._create_or_replace(
+            "secret",
             self.core_v1.create_namespaced_secret,
             self.core_v1.replace_namespaced_secret,
             body,
@@ -248,6 +305,7 @@ class K8sClient:
 
     def apply_service_account(self, body: dict[str, Any]) -> None:
         self._create_or_replace(
+            "serviceaccount",
             self.core_v1.create_namespaced_service_account,
             self.core_v1.replace_namespaced_service_account,
             body,
@@ -255,6 +313,7 @@ class K8sClient:
 
     def apply_role(self, body: dict[str, Any]) -> None:
         self._create_or_replace(
+            "role",
             self.rbac_v1.create_namespaced_role,
             self.rbac_v1.replace_namespaced_role,
             body,
@@ -262,6 +321,7 @@ class K8sClient:
 
     def apply_role_binding(self, body: dict[str, Any]) -> None:
         self._create_or_replace(
+            "rolebinding",
             self.rbac_v1.create_namespaced_role_binding,
             self.rbac_v1.replace_namespaced_role_binding,
             body,
@@ -280,12 +340,13 @@ class K8sClient:
         existing = self.get_service(name)
         if existing is None:
             self.core_v1.create_namespaced_service(self.namespace, body=body, **self._timeout())
+            _log_mutation("service", name, "created")
             return
         _set_service_ports(existing, body["spec"]["ports"])
         self.core_v1.replace_namespaced_service(
             name, self.namespace, body=existing, **self._timeout()
         )
-        logger.info("service %s reconciled (ports updated, IP preserved)", name)
+        _log_mutation("service", name, "replaced (ports updated, clusterIP + LB IP preserved)")
 
     def reconcile_front_services(self, env_id: str, desired: list[dict[str, Any]]) -> None:
         """Converge the env's HTTPS-offload front Services to ``desired`` (slice 026, D086),
@@ -297,32 +358,24 @@ class K8sClient:
         existing = {_service_name(svc): svc for svc in self.list_front_services(env_id)}
         desired_by_name = {body["metadata"]["name"]: body for body in desired}
 
-        created = updated = 0
+        # One line per OBJECT, not one aggregate summary per reconcile: the straggler deletes
+        # already log through ``delete_service``, so a summary on top would say the same thing twice
+        # and would still not name the objects an incident is about (slice 082).
         for name, body in desired_by_name.items():
             current = existing.get(name)
             if current is None:
                 self.core_v1.create_namespaced_service(self.namespace, body=body, **self._timeout())
-                created += 1
+                _log_mutation("service", name, "created")
             else:
                 _set_service_annotations(current, body["metadata"]["annotations"])
                 _set_service_ports(current, body["spec"]["ports"])
                 self.core_v1.replace_namespaced_service(
                     name, self.namespace, body=current, **self._timeout()
                 )
-                updated += 1
+                _log_mutation("service", name, "replaced (annotations + ports updated)")
 
-        stragglers = [name for name in existing if name not in desired_by_name]
-        for name in stragglers:
+        for name in [name for name in existing if name not in desired_by_name]:
             self.delete_service(name)
-
-        if created or updated or stragglers:
-            logger.info(
-                "env %s front services reconciled: +%d ~%d -%d",
-                env_id,
-                created,
-                updated,
-                len(stragglers),
-            )
 
     def create_pod(self, body: dict[str, Any]) -> None:
         """Create the env pod, idempotently. The happy path (first-time create, or a /start when
@@ -379,45 +432,95 @@ class K8sClient:
         name = body["metadata"]["name"]
         try:
             self.core_v1.create_namespaced_pod(self.namespace, body=body, **self._timeout())
+            _log_mutation("pod", name, "created")
             return
         except ApiException as exc:
             if _is_already_exists_conflict(exc):
+                # READ #3 (slice 082): the read that decides whether a pod is DESTROYED, so all four
+                # of its outcomes are logged — never just the two that end in a mutation. The line
+                # sits at this call site (not inside ``get_pod`` or ``pod_liveness_from_obj``, which
+                # cannot see why the read was taken and would fire for every caller alike).
                 liveness = pod_liveness_from_obj(self.get_pod(name))
                 if liveness is PodLiveness.alive:
-                    logger.info("pod %s already exists and is alive; leaving it in place", name)
+                    _log_mutation(
+                        "pod", name, "already-exists-live → no-op (the pod is left in place)"
+                    )
                     return
                 deleted = liveness is PodLiveness.failed
                 if deleted:
-                    logger.warning("pod %s is dead (%s); replacing it", name, liveness)
+                    logger.warning(
+                        "k8s pod %s: the existing pod read %s — a corpse holding the name; "
+                        "deleting it and creating a new one",
+                        name,
+                        liveness,
+                    )
                     self.delete_pod(name)
+                else:
+                    logger.info(
+                        "k8s pod %s: the existing pod read %s — the name is on its way out; "
+                        "waiting for it to free up",
+                        name,
+                        liveness,
+                    )
                 # The corpse just deleted, a pod that started terminating between the create and
                 # the read, or one that raced away entirely: the name is on its way out. Wait for
                 # it (an already-gone pod returns at once), then create.
                 if not self.wait_for_pod_gone(name):
+                    # The two failure outcomes, told apart HERE — the caller holds ``deleted``, the
+                    # wait does not (see :meth:`wait_for_pod_gone`).
+                    _log_name_still_taken(name, liveness, deleted=deleted)
                     message = _name_still_taken(name, liveness, deleted=deleted)
                     raise PodNameStillTaken(message) from exc
+                outcome = (
+                    "already-exists-dead → deleted + created"
+                    if deleted
+                    else "already-exists-terminating → waited, then created"
+                )
             elif _is_being_deleted_conflict(exc):
                 if not self.wait_for_pod_gone(name):
+                    # A pod the controller never touched, still Terminating at the cap: the same
+                    # failure outcome as the read-it-terminating branch above (it deleted nothing).
+                    # The raw 409 re-raises unchanged — its own text is honest (slice 006 LV-01).
+                    _log_name_still_taken(name, PodLiveness.terminating, deleted=False)
                     raise exc  # still terminating at the cap → propagate → _bring_up → error
+                outcome = "already-exists-terminating → waited, then created"
             else:
                 raise
         self.core_v1.create_namespaced_pod(self.namespace, body=body, **self._timeout())
+        _log_mutation("pod", name, outcome)
 
     def wait_for_pod_gone(self, name: str) -> bool:
         """Poll ``get_pod`` until the same-named (Terminating) pod is gone, capped at
         ``POD_DELETE_WAIT_SECONDS``. Returns ``True`` once it is gone within the cap, ``False`` if
         the cap is hit while it is still present. Used both by :meth:`create_pod` (recreate-after-
-        terminate) and by teardown (wait-before-remove-folder — R-003)."""
+        terminate) and by teardown (wait-before-remove-folder — R-003).
+
+        READ #4 (slice 082): a wait that actually had to **poll** is itself the diagnostic signal —
+        *how long did the pod take to go* — so it logs its outcome (gone, or the cap hit). A wait
+        whose pod was already gone polls nothing and stays silent.
+
+        Both log lines are **neutral about who deleted the pod**: this method cannot know. Only the
+        caller holds that (``create_pod``'s ``deleted`` flag), and it is the caller that names the
+        failure outcome — the same split :func:`_name_still_taken` makes in the error text."""
         start = self._clock()
+        polls = 0
         while self.get_pod(name) is not None:
             if self._clock() - start >= POD_DELETE_WAIT_SECONDS:
-                logger.error(
-                    "pod %s still terminating after %.0fs; giving up on the wait",
+                logger.warning(
+                    "k8s pod %s: still present %.0fs into the wait; giving up on the wait",
                     name,
                     POD_DELETE_WAIT_SECONDS,
                 )
                 return False
+            polls += 1
             self._sleep(POD_DELETE_POLL_SECONDS)
+        if polls:
+            logger.info(
+                "k8s pod %s: waited %.1fs for the pod to go — it is gone (%d poll(s))",
+                name,
+                self._clock() - start,
+                polls,
+            )
         return True
 
     def delete_front_services(self, env_id: str) -> None:
@@ -428,36 +531,39 @@ class K8sClient:
             self.delete_service(_service_name(svc))
 
     def delete_pod(self, name: str) -> None:
-        self._delete(self.core_v1.delete_namespaced_pod, name)
+        self._delete("pod", self.core_v1.delete_namespaced_pod, name)
 
     def force_delete_pod(self, name: str) -> None:
         """Force-delete the pod: an immediate, zero-grace deletion (slice 051, CT-01) for the Kill
         escape hatch — a pod ignoring graceful termination is removed at once. Routes through the
         same 404-tolerant, timed delete seam as ``delete_pod`` (graceful deletion is unchanged for
         stop/teardown); the only difference is the zero ``grace_period_seconds``."""
-        self._delete(self.core_v1.delete_namespaced_pod, name, grace_period_seconds=0)
+        self._delete("pod", self.core_v1.delete_namespaced_pod, name, grace_period_seconds=0)
 
     def delete_service(self, name: str) -> None:
-        self._delete(self.core_v1.delete_namespaced_service, name)
+        self._delete("service", self.core_v1.delete_namespaced_service, name)
 
     def delete_secret(self, name: str) -> None:
-        self._delete(self.core_v1.delete_namespaced_secret, name)
+        self._delete("secret", self.core_v1.delete_namespaced_secret, name)
 
     def delete_config_map(self, name: str) -> None:
-        self._delete(self.core_v1.delete_namespaced_config_map, name)
+        self._delete("configmap", self.core_v1.delete_namespaced_config_map, name)
 
     def delete_service_account(self, name: str) -> None:
-        self._delete(self.core_v1.delete_namespaced_service_account, name)
+        self._delete("serviceaccount", self.core_v1.delete_namespaced_service_account, name)
 
     def delete_role(self, name: str) -> None:
-        self._delete(self.rbac_v1.delete_namespaced_role, name)
+        self._delete("role", self.rbac_v1.delete_namespaced_role, name)
 
     def delete_role_binding(self, name: str) -> None:
-        self._delete(self.rbac_v1.delete_namespaced_role_binding, name)
+        self._delete("rolebinding", self.rbac_v1.delete_namespaced_role_binding, name)
 
     # --- helpers ----------------------------------------------------------------------
 
     def _get(self, read_fn: Any, name: str) -> Any | None:
+        # A ROUTINE read: it says nothing about what the controller did, so its happy path is silent
+        # (slice 082). The reads that *decide* something log at their call site, where the branch
+        # they decide is in hand — never here, which cannot tell one caller from another.
         from kubernetes.client.rest import ApiException
 
         try:
@@ -467,20 +573,26 @@ class K8sClient:
                 return None
             raise
 
-    def _create_or_replace(self, create_fn: Any, replace_fn: Any, body: dict[str, Any]) -> None:
+    def _create_or_replace(
+        self, kind: str, create_fn: Any, replace_fn: Any, body: dict[str, Any]
+    ) -> None:
+        # ``kind`` is carried in because the outcome line names it and this helper cannot derive it
+        # from the two API functions it was handed (slice 082).
         from kubernetes.client.rest import ApiException
 
+        name = body["metadata"]["name"]
         try:
             create_fn(self.namespace, body=body, **self._timeout())
         except ApiException as exc:
             if exc.status == 409:  # already exists → replace in place
-                replace_fn(
-                    body["metadata"]["name"], self.namespace, body=body, **self._timeout()
-                )
+                replace_fn(name, self.namespace, body=body, **self._timeout())
+                _log_mutation(kind, name, "replaced")
             else:
                 raise
+        else:
+            _log_mutation(kind, name, "created")
 
-    def _delete(self, delete_fn: Any, name: str, **opts: Any) -> None:
+    def _delete(self, kind: str, delete_fn: Any, name: str, **opts: Any) -> None:
         from kubernetes.client.rest import ApiException
 
         try:
@@ -488,3 +600,8 @@ class K8sClient:
         except ApiException as exc:
             if exc.status != 404:  # already gone is success
                 raise
+            # A 404 is success, and the line says so — "deleted" would be a lie about an object this
+            # controller never removed.
+            _log_mutation(kind, name, "not-found (already gone)")
+        else:
+            _log_mutation(kind, name, "deleted")

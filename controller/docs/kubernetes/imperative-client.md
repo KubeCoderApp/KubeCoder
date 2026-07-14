@@ -98,3 +98,70 @@ therefore written down: `_bring_up`'s `except Exception` → `_record_error` sit
 the recorded error then trips the detector's own no-recorded-error gate (`departure._suspect`).
 There is no instant at which the env sits marked, pod-less, error-free **and** slot-free. Any future
 exit between the delete and the create must keep that true.
+
+## Every mutating operation logs one line
+
+When a pod vanishes on prd, the log has to answer one question: **did the controller delete it?**
+This module is the *only* place that touches the `kubernetes` client, so it is the one seam where
+that can be guaranteed — nothing can mutate the cluster unlogged. Every mutating operation therefore
+leaves **exactly one** INFO line naming the **kind** (pod, service — main *and* the HTTPS-offload
+front services — ConfigMap, Secret, ServiceAccount, Role, RoleBinding), the **object name**, and the
+**outcome** (`_log_mutation`). Stdlib `logging`, `%`-style lazy args, no structured-logging
+framework ([code-style](../code-style.md)); a Secret's line carries its *name*, never its data.
+
+One settled vocabulary, shared with `create_pod`'s outcomes above:
+
+| Outcome | Level | What it means |
+| --- | --- | --- |
+| `created` | INFO | the object was created |
+| `replaced` | INFO | it existed (a 409, or a `create_service` reconcile) and was replaced in place |
+| `already-exists-live → no-op` | INFO | the existing pod is alive and was left alone (D7) |
+| `already-exists-terminating → waited, then created` | INFO | the name was on its way out; the wait cleared it |
+| `already-exists-dead → deleted + created` | INFO | the corpse was deleted and the new pod created |
+| `already-exists-dead-not-gone` | **ERROR** | *the controller deleted a pod and put nothing back* |
+| `already-exists-terminating-not-gone` | **ERROR** | the controller deleted nothing; the name never freed |
+| `deleted` | INFO | the delete removed the object |
+| `not-found (already gone)` | INFO | the 404-tolerant delete found nothing (never "deleted") |
+
+The two failures are the incident this seam exists to make diagnosable, so they are the loudest lines
+in the module and they are **two**, not one — the same split, for the same reason, as the two
+sentences in the section above (`_log_name_still_taken` mirrors `_name_still_taken`). Never collapse
+them: the log and the error card the operator is reading beside it may not disagree about who deleted
+the pod. Neither ever logs `created` — on those paths the create did not happen.
+
+Counting the lines on a corpse replace: it is **two mutating operations** (a delete and a create),
+but the path also runs the classify read and a wait that really does poll, so the trace an operator
+sees is *classified dead → deleted → waited → created*. "One line per mutating operation" is a rule
+about mutations, not a budget for the path.
+
+### The reads that log — and the ones that do not
+
+The rule is: **log a read whose result changes the branch taken.** Four qualify, and each logs its
+outcome at its **call site** — never inside the shared seams (`get_pod`, `pod_alive.pod_snapshot_now`,
+`pod_alive.pod_now`, `live.pod_liveness_from_obj`), which cannot see *why* the read was taken and
+would fire identically for every caller:
+
+1. **The pod-alive stamp's confirming read** (`pod_alive.py`) — it decides whether the durable
+   `podAliveAt` marker is written, and that marker is the precondition for every branch in
+   [recovery](../lifecycle/recovery.md)'s departure detection. It logs what the read found (alive /
+   terminating / failed / absent) and whether it stamped — including the decline the read cannot see,
+   where the op instance moved under it (a `/stop` → `/start` racing the read).
+2. **The departure detector's confirming read** (`departure.py`) — it decides whether a durable,
+   *loud* error is latched on an env: the single most valuable line in an eviction incident. Two
+   incidents, **two lines** (the corpse that stayed behind vs the pod that went away), mirroring the
+   two curated error texts; the `alive` outcome logs too ("I checked, the pod is fine"). The corpse's
+   line carries the raw `restart_reason` token **verbatim** — the error card is deliberately curated
+   and never dumps a Kubernetes token, and the log is the surface where dumping it is exactly right.
+   When the controller holds no token (the common node-reboot corpse: the extraction lifts only
+   `Evicted` and a surviving-restart token) the line says *that*, and neither alleges the cluster was
+   silent nor guesses an eviction.
+3. **`create_pod`'s read of an existing same-named pod** — the read that decides whether a pod is
+   **destroyed**; all four outcomes log, and the `failed` one is a WARNING (a pod is about to be
+   deleted). Its result is also what selects between the two failure outcomes above.
+4. **`wait_for_pod_gone`, when it actually had to poll** — how long the pod took to go, plus its
+   outcome (gone, or the cap hit). An instant-gone wait is silent. Both of its lines stay **neutral
+   about who deleted the pod**: it cannot know (teardown calls it too), and only the caller holds
+   that flag — which is why the failure outcome is named at the call site.
+
+Everything else is silent: `_get`'s happy path, the `list_*` reads, `ping`. The watch is the
+system's record of what *exists*; this seam's job is to record what the controller *did*.

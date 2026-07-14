@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.metadata import EnvMetadata, MetadataStore
+from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore
 from kubecoder_controller.testing import (
     PLACEMENT_NODE_LABELS,
     SAMPLE_CONFIG,
@@ -59,6 +59,7 @@ __all__ = [
     "FakeRbacV1",
     "FakeRepoFetcher",
     "InlineExecutor",
+    "MovingStore",
     "RecordingGit",
     "SlowReadStore",
     "_api_exception",
@@ -115,6 +116,33 @@ def race(slow: Callable[[], object], fast: Callable[[], object]) -> None:
     for t in (a, b):
         t.join(timeout=10)
         assert not t.is_alive(), f"{t.name} did not finish — the store deadlocked"
+
+
+class MovingStore(MetadataStore):
+    """A store that lets the world move **under a decision**, deterministically and on one thread.
+
+    The two watch-thread deciders — the pod-alive stamp and the departure detector — each read the
+    record, take a network round trip, and then re-read *inside* the store lock before they write,
+    because the record is mutable for the whole flight. ``arm(op)`` makes exactly that happen: the
+    next ``read`` hands the caller the record it asked for and then records ``op`` on it, so the
+    in-lock re-read sees a different op instance (and a cleared marker) — the ``/stop`` → ``/start``
+    or the operator's Stop landing mid-read. ONE copy, shared by both (the threading races in those
+    files prove the same thing under real concurrency; this is the cheap, deterministic twin used
+    where the *declined* path's observable behaviour — its log line — is what is under test)."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self._armed: EnvOp | None = None
+
+    def arm(self, op: EnvOp) -> None:
+        self._armed = op
+
+    def read(self, env_id: str) -> EnvMetadata | None:
+        meta = super().read(env_id)
+        if self._armed is not None:
+            op, self._armed = self._armed, None  # exactly once — set_op reads the record itself
+            self.set_op(env_id, op)
+        return meta
 
 
 class CaptureEmitter:

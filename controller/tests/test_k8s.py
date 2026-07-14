@@ -23,6 +23,7 @@ just deleted) never reaches the operator.
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -1080,3 +1081,455 @@ def test_every_imperative_method_carries_request_timeout() -> None:
         "delete_namespaced_role",
         "delete_namespaced_role_binding",
     }
+
+
+# --- every mutating operation logs one line (slice 082, CT-34..CT-36) -------------------
+#
+# "Very little controller logging — nothing of the Kubernetes API operations; hard to diagnose."
+# When a pod vanishes on prd the log must answer **"did the controller delete it?"**, so every
+# mutation through this seam — the only place that touches the `kubernetes` client — leaves exactly
+# ONE line naming the kind, the object name and the outcome, from one settled vocabulary. The reads
+# that *decide* a branch log too (`create_pod`'s classify, `wait_for_pod_gone`'s poll); the routine
+# ones stay silent.
+#
+# The assertions run against the captured RECORDS, never against ruff: the rule set does not carry
+# the `G` (logging-format) family, so the lazy-%s contract is proved by `record.args` being there
+# while `record.msg` still holds its placeholders (an f-string would leave `args` empty).
+
+K8S_LOGGER = "kubecoder_controller.k8s"
+_MUTATION_MSG = "k8s %s %s: %s"  # the ONE message shape every mutating operation logs through
+
+
+def _ops(caplog: pytest.LogCaptureFixture) -> list[tuple[Any, ...]]:
+    """Every MUTATION record, as the ``(kind, name, outcome)`` the call deferred to the logger. It
+    reads the args rather than the formatted string on purpose: that is what pins the lazy-%s rule
+    (CT-36), and it keeps a read line from ever being mistaken for a mutation line."""
+    return [r.args for r in caplog.records if r.msg == _MUTATION_MSG]
+
+
+def _livenesses(caplog: pytest.LogCaptureFixture) -> list[PodLiveness]:
+    """Every `PodLiveness` any line deferred to the logger — the read outcomes, as logged."""
+    return [a for r in caplog.records for a in (r.args or ()) if isinstance(a, PodLiveness)]
+
+
+class _ClearingCore:
+    """A CoreV1 stand-in whose same-named pod holds the name at the create (a plain AlreadyExists
+    409) and is **gone by the next read** — it finished terminating, or raced away entirely. Seeded
+    with the object the classify read sees (``None`` → a 404 → the `absent` classification), which
+    is what makes the two silent-until-now outcomes of `create_pod`'s read drivable."""
+
+    def __init__(self, first_read: Any) -> None:
+        self.first_read = first_read
+        self.creates = 0
+        self.reads = 0
+
+    def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.creates += 1
+        if self.creates == 1:
+            raise _api_exception(409, body='pods "env-pod" already exists')  # not being deleted
+        return body
+
+    def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.reads += 1
+        if self.reads == 1 and self.first_read is not None:
+            return self.first_read
+        raise _api_exception(404)
+
+
+def test_every_create_logs_its_kind_name_and_outcome(caplog: pytest.LogCaptureFixture) -> None:
+    # CT-34: one line per mutating operation, for every kind the controller creates — and the
+    # Secret's line carries its NAME and nothing else (never its data).
+    core, rbac = FakeCoreV1(), FakeRbacV1()
+    client = K8sClient("ns", core, rbac, sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.apply_config_map({"metadata": {"name": "cm-x"}})
+        client.apply_secret({"metadata": {"name": "sec-x"}, "stringData": {"TOKEN": "s3cret"}})
+        client.apply_service_account(SA)
+        client.apply_role(ROLE)
+        client.apply_role_binding(ROLE_BINDING)
+        client.create_service(SVC_NEW)
+        client.create_pod(POD)
+
+    assert _ops(caplog) == [
+        ("configmap", "cm-x", "created"),
+        ("secret", "sec-x", "created"),
+        ("serviceaccount", "kc-env-x", "created"),
+        ("role", "kc-env-x", "created"),
+        ("rolebinding", "kc-env-x", "created"),
+        ("service", "env-svc", "created"),
+        ("pod", "env-pod", "created"),
+    ]
+    assert len(caplog.records) == 7  # one line each — nothing else on the happy path
+    assert not [r for r in caplog.records if "s3cret" in r.getMessage()]  # never the data
+
+
+def test_every_replace_logs_the_replaced_outcome(caplog: pytest.LogCaptureFixture) -> None:
+    # CT-34: the 409 → replace-in-place branch of every apply_* (the conflicting fakes raise a plain
+    # AlreadyExists on the second create), plus create_service's read-modify-write reconcile.
+    core, rbac = _ConflictingCore(), _ConflictingRbac()
+    client = K8sClient("ns", core, rbac, sleep=lambda _s: None)
+    for body, apply_once in (
+        ({"metadata": {"name": "cm-x"}}, client.apply_config_map),
+        ({"metadata": {"name": "sec-x"}}, client.apply_secret),
+        ({"metadata": {"name": "sa-x"}}, client.apply_service_account),
+        ({"metadata": {"name": "role-x"}}, client.apply_role),
+        ({"metadata": {"name": "rb-x"}}, client.apply_role_binding),
+    ):
+        apply_once(body)  # the create — logged, and not what this test is about
+    client.create_service(SVC_NEW)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.apply_config_map({"metadata": {"name": "cm-x"}})
+        client.apply_secret({"metadata": {"name": "sec-x"}})
+        client.apply_service_account({"metadata": {"name": "sa-x"}})
+        client.apply_role({"metadata": {"name": "role-x"}})
+        client.apply_role_binding({"metadata": {"name": "rb-x"}})
+        client.create_service(SVC_NEW)  # present → reconciled in place
+
+    kinds_and_outcomes = [(kind, outcome) for kind, _name, outcome in _ops(caplog)]
+    assert kinds_and_outcomes[:5] == [
+        ("configmap", "replaced"),
+        ("secret", "replaced"),
+        ("serviceaccount", "replaced"),
+        ("role", "replaced"),
+        ("rolebinding", "replaced"),
+    ]
+    kind, name, outcome = _ops(caplog)[5]
+    assert (kind, name) == ("service", "env-svc")
+    assert outcome.startswith("replaced")  # …and it says the identity was preserved
+    assert len(caplog.records) == 6
+
+
+def test_delete_logs_deleted_and_a_404_delete_says_it_was_already_gone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-34: a delete that removed the object says `deleted`; the 404-tolerant branch says
+    # `not-found (already gone)`. A line claiming "deleted" for an object this controller never
+    # removed would be a lie — and precisely the lie an incident log must not tell.
+    core = FakeCoreV1()
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
+
+    def delete_404(name: str, _ns: str, **_kw: Any) -> Any:
+        raise _api_exception(404)
+
+    class Rbac:
+        delete_namespaced_role = staticmethod(delete_404)
+
+    client = K8sClient("ns", core, Rbac())
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.delete_pod("env-pod")
+        client.delete_role("kc-env-x")  # always 404s
+
+    assert _ops(caplog) == [
+        ("pod", "env-pod", "deleted"),
+        ("role", "kc-env-x", "not-found (already gone)"),
+    ]
+
+
+def test_a_live_same_named_pod_logs_the_no_op_and_nothing_else(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-34/CT-35: the already-exists-LIVE outcome — the D7 success no-op. ONE line, and it names
+    # both what the read found and what the seam did (nothing).
+    core = FakeCoreV1()
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}, "status": {"phase": "Running"}}
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
+
+    assert _ops(caplog) == [
+        ("pod", "env-pod", "already-exists-live → no-op (the pod is left in place)")
+    ]
+    assert len(caplog.records) == 1
+
+
+def test_the_corpse_replace_leaves_the_whole_trace(caplog: pytest.LogCaptureFixture) -> None:
+    # CT-34/CT-35, the trace the operator actually wants: *classified dead → deleted → waited →
+    # created*. TWO of those four are mutating operations (the delete and the create) and they are
+    # the two mutation lines; the others are read #3 (the classify) and read #4 (the wait, which
+    # after a delete really does poll). "One line per mutating operation" is a rule about mutations,
+    # not a budget for the path — so the count assertion is scoped to the mutation records.
+    core = FakeCoreV1(linger_delete_polls=2)  # the deleted corpse lingers for one poll
+    core.pods_named["env-pod"] = dict(CORPSE)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
+
+    assert _ops(caplog) == [
+        ("pod", "env-pod", "deleted"),
+        ("pod", "env-pod", "already-exists-dead → deleted + created"),
+    ]
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 4  # classify, delete, wait, create
+    assert caplog.records[0].levelno == logging.WARNING  # the classify: a pod is about to be killed
+    assert PodLiveness.failed in _livenesses(caplog)  # …and it says what the read found
+    assert "poll" in messages[2]  # read #4: how long the corpse took to go
+
+
+def test_a_terminating_same_named_pod_logs_the_wait_then_the_create(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-34: the object-being-deleted 409 (the full-sync restart racing the old pod's grace period).
+    # It is a CREATE outcome, not a read: the wait logs that it had to poll, and the create logs
+    # `already-exists-terminating → waited, then created`.
+    core = FakeCoreV1(linger_delete_polls=2)
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
+    core.delete_namespaced_pod("env-pod", "ns")  # someone else's delete — not through the client
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.create_pod({"metadata": {"name": "env-pod"}, "marker": "recreated"})
+
+    assert _ops(caplog) == [
+        ("pod", "env-pod", "already-exists-terminating → waited, then created")
+    ]
+    assert len(caplog.records) == 2  # the wait (it polled) + the create
+    assert "poll" in caplog.records[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    ("first_read", "expected"),
+    [(TERMINATING_POD, PodLiveness.terminating), (None, PodLiveness.absent)],
+)
+def test_the_two_silent_outcomes_of_the_existing_pod_read_now_log(
+    first_read: Any, expected: PodLiveness, caplog: pytest.LogCaptureFixture
+) -> None:
+    # CT-35, the genuine gap: task 05 logged the read's `alive` and `failed` outcomes and said
+    # nothing at all when it read `terminating` or `absent` — the code fell straight through to the
+    # wait. All four outcomes of the read that decides whether a pod is destroyed are logged now.
+    core = _ClearingCore(first_read)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.create_pod(POD)
+
+    assert _livenesses(caplog) == [expected]  # the read's outcome, named
+    assert _ops(caplog) == [
+        ("pod", "env-pod", "already-exists-terminating → waited, then created")
+    ]
+
+
+def test_the_dead_not_gone_failure_names_the_delete_the_controller_made(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-34, the incident this whole slice exists for: the controller destroyed a pod and put
+    # nothing back. It must be the loudest thing in the file, it must never claim `created`, and it
+    # must say — in the log, exactly as `PodNameStillTaken` says it on the error card — that THE
+    # CONTROLLER deleted the pod.
+    clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
+    core = FakeCoreV1(linger_delete_polls=99)  # the deleted corpse never clears
+    core.pods_named["env-pod"] = dict(CORPSE)
+    client = K8sClient("ns", core, None, clock=lambda: next(clock), sleep=lambda _s: None)
+
+    with (
+        caplog.at_level(logging.INFO, logger=K8S_LOGGER),
+        pytest.raises(PodNameStillTaken),
+    ):
+        client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
+
+    failures = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(failures) == 1
+    message = failures[0].getMessage()
+    assert "already-exists-dead-not-gone" in message  # the outcome, by its settled name
+    assert "the controller deleted it" in message  # …and what that means, in words
+    assert "no pod was created" in message
+    assert ("pod", "env-pod", "deleted") in _ops(caplog)  # the delete happened — and is logged
+    assert not [op for op in _ops(caplog) if op[2] == "created"]  # the create never did
+
+
+def test_the_terminating_not_gone_failure_claims_no_delete_it_never_made(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-34, the OTHER failure — and it is not the same incident. The pod read `terminating` (it is
+    # going away under someone else's hand), so the controller deleted NOTHING and only waited.
+    # Collapsing the two into one "create_pod gave up" line throws away exactly the bit 05a split
+    # the error text for, and would leave the log contradicting the card beside it.
+    clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
+
+    class Core:
+        def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
+            raise _api_exception(409, body='pods "env-pod" already exists')  # not being deleted
+
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            return TERMINATING_POD  # on its way out, and it never actually goes
+
+        def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            raise AssertionError("a terminating pod is not the controller's to delete")
+
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
+
+    with (
+        caplog.at_level(logging.INFO, logger=K8S_LOGGER),
+        pytest.raises(PodNameStillTaken),
+    ):
+        client.create_pod(POD)
+
+    failures = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(failures) == 1
+    message = failures[0].getMessage()
+    assert "already-exists-terminating-not-gone" in message  # the OTHER outcome, told apart
+    assert "the controller deleted nothing" in message
+    assert "the controller deleted it" not in message  # never credit a delete that never happened
+    assert not _ops(caplog)  # nothing was deleted and nothing created — no mutation line at all
+
+
+def test_the_being_deleted_409_give_up_logs_the_terminating_not_gone_outcome(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-34: the object-being-deleted 409 that never clears. The controller touched nothing here
+    # either, so it is the same failure outcome — and the raw 409 still re-raises unchanged (slice
+    # 006 LV-01, #67): this task logs the outcome and changes no behaviour.
+    clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
+
+    class Core:
+        def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
+            raise _api_exception(
+                409, body='object is being deleted: pods "env-pod" already exists'
+            )
+
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            return POD  # always present (stuck Terminating)
+
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER), pytest.raises(Exception) as caught:
+        client.create_pod(POD)
+
+    assert caught.value.status == 409  # the raw 409 still propagates, untouched
+    failures = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(failures) == 1
+    assert "already-exists-terminating-not-gone" in failures[0]
+    assert "the controller deleted nothing" in failures[0]
+    assert not _ops(caplog)
+
+
+def test_reconcile_front_services_logs_per_object_and_no_aggregate_summary(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-34: the per-object lines REPLACE the aggregate summary — the straggler deletes already log
+    # through `delete_service`, so a summary on top would say the same thing twice and still not
+    # name the objects. No read is taken on this path, so the record count is exactly the operation
+    # count.
+    core = FakeCoreV1()
+    k8s = K8sClient("ns", core, None)
+    svc_a = _front_body(ENV_A, "web", 5000)
+    svc_b = _front_body(ENV_A, "api", 8080)
+    name_a = svc_a["metadata"]["name"]
+    name_b = svc_b["metadata"]["name"]
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        k8s.reconcile_front_services(ENV_A, [svc_a, svc_b])
+
+    assert _ops(caplog) == [("service", name_a, "created"), ("service", name_b, "created")]
+    assert len(caplog.records) == 2  # two operations, two lines — and no summary
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        k8s.reconcile_front_services(ENV_A, [_front_body(ENV_A, "web", 9090)])
+
+    kinds_names = [(kind, name) for kind, name, _outcome in _ops(caplog)]
+    outcomes = [outcome for _kind, _name, outcome in _ops(caplog)]
+    assert kinds_names == [("service", name_a), ("service", name_b)]
+    assert outcomes[0].startswith("replaced") and outcomes[1] == "deleted"
+    assert len(caplog.records) == 2
+
+
+def test_a_wait_that_polled_logs_and_an_instant_one_does_not(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35, read #4: a wait that had to POLL is itself the diagnostic signal (how long the pod took
+    # to go). A wait whose pod was already gone polls nothing and says nothing.
+    core = FakeCoreV1(linger_delete_polls=2)
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
+    core.delete_namespaced_pod("env-pod", "ns")
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        assert client.wait_for_pod_gone("env-pod") is True
+
+    assert len(caplog.records) == 1
+    assert "poll" in caplog.records[0].getMessage()
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        assert client.wait_for_pod_gone("env-pod") is True  # already gone — nothing to wait for
+
+    assert caplog.records == []
+
+
+def test_the_give_up_line_stays_neutral_about_who_deleted_the_pod(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35, read #4: `wait_for_pod_gone` fires on BOTH failure paths — the one where the controller
+    # deleted the pod and the one where it did not — and it cannot tell them apart (the caller holds
+    # the flag). So its line says only what it knows: the pod is still there and the wait is over.
+    # Naming a delete here would re-make in the log exactly the mistake 05a took out of the error
+    # text. Teardown calls this too, with no create_pod in sight.
+    clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
+
+    class Core:
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            return {"metadata": {"name": name}}  # always present (stuck Terminating)
+
+    client = K8sClient("ns", Core(), None, clock=lambda: next(clock), sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        assert client.wait_for_pod_gone("env-pod") is False
+
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert "giving up on the wait" in message
+    assert "delet" not in message.lower()  # it does not know, so it does not say
+
+
+def test_the_routine_reads_stay_silent(caplog: pytest.LogCaptureFixture) -> None:
+    # CT-35: the watch is the system's record of what EXISTS; this seam's job is to record what the
+    # controller DID. So the list_* reads, `ping`, and `_get`'s happy path emit nothing. (`_get` is
+    # also `get_pod`'s seam — and `get_pod` is exactly where a blanket "a get that finds its object
+    # is silent" assertion would go wrong: the pod-alive stamp and the departure detector both issue
+    # one and both MUST log. The noise lives at those call sites, in their own modules; the seam
+    # itself is silent, which is what this pins.)
+    core = FakeCoreV1()
+    core.services_named["env-svc"] = dict(SVC_NEW)
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
+    client = K8sClient("ns", core, None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.list_pods()
+        client.list_services()
+        client.list_front_services("env-aaa111")
+        client.list_nodes()
+        client.read_node("srvk8s4")
+        client.ping()
+        assert client.get_service("env-svc") is not None  # _get's happy path…
+        assert client.get_secret("absent") is None  # …and its 404-tolerant one
+        assert client.get_pod("env-pod") is not None  # the seam itself never logs
+
+    assert caplog.records == []
+
+
+def test_the_lines_come_from_the_module_logger_and_defer_their_args(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-36: stdlib logging, the module's own logger, `%`-style LAZY args — no f-strings (which
+    # would leave `record.args` empty), no structured-logging framework, no new dependency. `ruff`
+    # cannot enforce this (the `G` family is not in the selected rule set), so it is proved against
+    # the records themselves.
+    core = FakeCoreV1(linger_delete_polls=2)
+    core.pods_named["env-pod"] = dict(CORPSE)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.apply_config_map({"metadata": {"name": "cm-x"}})
+        client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})  # the corpse replace
+        client.delete_service("env-svc")
+
+    assert caplog.records  # not vacuously green
+    for record in caplog.records:
+        assert record.name == K8S_LOGGER  # the module's stdlib logger, no custom names
+        assert record.args, f"{record.msg!r} formatted eagerly — an f-string, not lazy args"
+        assert "%" in record.msg  # the placeholders survive into the record

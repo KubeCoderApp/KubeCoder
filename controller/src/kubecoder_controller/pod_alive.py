@@ -152,7 +152,19 @@ class PodAliveObserver:
 
         # Gate 3 — the confirming read (authoritative, rare). The cached snapshot may predate a
         # delete that has already happened; only the apiserver can say the pod is alive *now*.
-        if pod_now(self._k8s, env_id) is not PodLiveness.alive:
+        #
+        # READ #1 (slice 082): this read decides whether DURABLE evidence is written, and that
+        # marker is the precondition for every later branch in this slice — including the loud ones.
+        # So all four of its outcomes are logged, HERE rather than inside ``pod_now`` /
+        # ``pod_snapshot_now``: the detector takes the very same read for the opposite reason (may I
+        # latch a durable error?), and a line at the shared seam could not tell the two apart.
+        liveness = pod_now(self._k8s, env_id)
+        if liveness is not PodLiveness.alive:
+            logger.info(
+                "env %s: pod-alive marker not set — the confirming read says the pod is %s",
+                env_id,
+                liveness,
+            )
             return
 
         # The write half, as ONE unit against the record: re-read inside the store's per-env lock
@@ -168,6 +180,16 @@ class PodAliveObserver:
             if meta is None:
                 return
             if not _stampable(meta) or meta.op_instance != observed_under:
+                # The decline the read itself cannot see: the op instance moved under it (a /stop →
+                # /start racing the read). Worth a line — it is what an operator staring at a
+                # marker-less running env is looking for.
+                logger.info(
+                    "env %s: pod-alive marker not set — the pod read alive but the record moved "
+                    "under the read (op=%s, marker=%s)",
+                    env_id,
+                    meta.op,
+                    meta.pod_alive_at,
+                )
                 return
             self._meta.write(meta.model_copy(update={"pod_alive_at": datetime.now(UTC)}))
-        logger.info("env %s: pod observed alive (pod-alive marker set)", env_id)
+        logger.info("env %s: pod observed %s — pod-alive marker set", env_id, liveness)

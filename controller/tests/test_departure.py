@@ -25,6 +25,7 @@ All fake-only: no cluster, no network, no clock advance, no recovery pass.
 
 from __future__ import annotations
 
+import logging
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,6 +51,7 @@ from .conftest import (
     CountingCoreV1,
     DeferredExecutor,
     FakeCoreV1,
+    MovingStore,
     SlowReadStore,
     _api_exception,
     make_context,
@@ -1563,6 +1565,180 @@ def test_the_departure_error_is_the_internal_slug_and_carries_the_time() -> None
 
     assert error.type == "internal"  # the existing slug — no new ProblemType
     assert error.time == stamp
+
+
+# --- CT-35: the confirming read logs its outcome, and the TWO incidents are told apart --
+#
+# This is the single most valuable line in an eviction incident: the read that decides whether a
+# durable, LOUD error is latched on an env. Task 06 gave the detector two error records (the corpse
+# and the departure) and one WARNING straddling both, naming neither and dropping `restart_reason`
+# entirely. The log may not contradict the error card the operator is reading beside it — so the two
+# incidents are two lines, and the corpse names the raw token when the controller holds one (this is
+# the one surface where dumping it is exactly right; the card is deliberately curated).
+
+DEPARTURE_LOGGER = "kubecoder_controller.departure"
+
+
+def _logged(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == DEPARTURE_LOGGER]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "token"),
+    [
+        ({"reason": "Evicted"}, "Evicted"),  # the node-pressure eviction: the pod-level token
+        ({"reason": None, "restarted_with": "OOMKilled"}, "OOMKilled"),  # the only container token
+    ],
+)
+def test_the_corpse_line_logs_the_raw_reason_token_the_controller_holds(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    kwargs: dict[str, Any],
+    token: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35: the corpse incident, with the raw token in the record's ARGS. The error card never
+    # dumps it (a tested curation contract) — the LOG is where an operator diagnosing an incident
+    # wants it verbatim, and `failed_pod_error`'s docstring promises this line. The token is already
+    # in hand (task 06 kept the snapshot precisely so it would be); no pod is re-read for it.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _corpse(core, context, **kwargs)
+    assert context.cache.get_pod(ENV).restart_reason == token  # the LIFTED token, as prd lifts it
+
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is not None  # it recorded — this is that incident
+    lines = _logged(caplog)
+    assert len(lines) == 1  # ONE line: folded, not appended
+    assert token in (lines[0].args or ())  # the raw token, deferred to the logger
+    message = lines[0].getMessage()
+    assert "died in place" in message  # the corpse incident…
+    assert "went away" not in message  # …and NOT the departure one
+    assert token in message
+
+
+def test_the_node_reboot_corpse_logs_that_the_controller_holds_no_reason(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35 + CT-30h: the common real-world corpse, in the shape kubelet ACTUALLY leaves — a
+    # graceful node reboot (pod-level `Shutdown`, the dead container's `state.terminated:
+    # ContainerStatusUnknown`). `live._restart_reason` reads neither, so the recorder is handed
+    # `None`: the "why did my env die at 03:00?" incident reaches this line with NO token at all.
+    #
+    # The honest line says the controller holds no reason. It may not invent one, may not guess an
+    # eviction (which always carries `Evicted` and takes the other branch), and may not claim the
+    # cluster was silent — the same mistake 06a took out of the error card one layer up. And it may
+    # not be omitted: a corpse with no token is still an incident.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _corpse(core, context, reason="Shutdown", died_with="ContainerStatusUnknown")
+    assert context.cache.get_pod(ENV).restart_reason is None  # re-derived: BOTH tokens are dropped
+
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is not None
+    lines = _logged(caplog)
+    assert len(lines) == 1
+    message = lines[0].getMessage()
+    assert "died in place" in message  # still the corpse incident, still logged
+    assert "holds no reason" in message  # what IS true: nothing is in hand
+    assert "did not say" not in message  # never allege a silence this module never looked for
+    assert "evict" not in message.lower()  # never guess an eviction this pod cannot have had
+
+
+def test_the_departure_logs_a_different_incident_from_the_corpse(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35: the pod that WENT AWAY — a distinguishable line, not one message with a liveness field
+    # doing double duty. A corpse is still present and may name a cause; a departed pod is gone and
+    # never can. An operator reading the log must be able to tell which of the two error cards they
+    # are about to see.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _evict(core, context)
+
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error == departure_error(
+        metadata_store.read(ENV).last_error.time
+    )
+    lines = _logged(caplog)
+    assert len(lines) == 1
+    message = lines[0].getMessage()
+    assert "went away" in message and "departure error" in message
+    assert "died in place" not in message  # the corpse's words, on the departure's line: never
+    assert "corpse" not in message
+
+
+def test_an_alive_confirming_read_says_so(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35, the genuine silence gap: when the read came back ALIVE the detector simply returned and
+    # said nothing — yet "I checked, the pod is fine" is exactly the line an operator chasing a
+    # phantom eviction needs. Driven through the lossy-cache shape that reaches it in production (a
+    # stale DELETED popped the cache slot while the cluster's pod is alive and well).
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    context.cache.set_pod(ENV, None)  # the trigger — and the cluster still has a live pod
+
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        on_change(ENV)
+
+    assert metadata_store.read(ENV).last_error is None  # nothing recorded, and nothing wrong
+    lines = _logged(caplog)
+    assert len(lines) == 1
+    assert "nothing departed" in lines[0].getMessage()
+    assert "alive" in lines[0].getMessage()
+
+
+def test_the_declined_verdict_keeps_its_line(
+    config: ControllerConfig,
+    settings: Settings,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35: the world-moved decline already logged (op, marker, error, jobs) and still does — the
+    # fold is a SPLIT of the recorded-incident WARNING, not a rewrite of this line. The Stop lands
+    # between the record read and the in-lock re-read, exactly as the threading race above proves it
+    # can; here it is the deterministic twin, and what it pins is what the operator reads.
+    store = MovingStore(tmp_path / "zfs")
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, store, core_v1=core)
+    _running(core, context, on_change, store)
+    _evict(core, context)  # the pod is genuinely gone — the verdict WILL be "absent"…
+    store.arm(EnvOp.stop)  # …but the operator's Stop lands under the confirming read
+
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        context.departure.check(ENV)
+
+    assert store.read(ENV).last_error is None  # declined, not written
+    lines = _logged(caplog)
+    assert len(lines) == 1
+    message = lines[0].getMessage()
+    assert "declined" in message
+    assert "recording" not in message  # it recorded nothing, and never says it did
 
 
 @pytest.mark.parametrize("reason", ["Evicted", "NodeShutdown", None])
