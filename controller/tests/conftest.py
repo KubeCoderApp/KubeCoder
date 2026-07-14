@@ -193,7 +193,8 @@ class CountingCoreV1(FakeCoreV1):
 # purpose (plan §1a): samba is always-on when present, so folding it into the shared fixture would
 # grow every composed pod a sidecar + a Service port and break the port-less→no-Service tests.
 # Samba tests opt in by merging {**SAMPLE_CONFIG, "samba": SAMBA_CONFIG_BLOCK}. camelCase keys match
-# the chart-delivered config; resources is limits-only (the namespace LimitRange zeroes requests).
+# the chart-delivered config; resources is limits-only (the composer books the memory request at 0
+# when it composes the sidecar — D124).
 SAMBA_CONFIG_BLOCK: dict[str, Any] = {
     "image": "registry:5000/samba:latest",
     "configMap": "kubecoder-samba-config",

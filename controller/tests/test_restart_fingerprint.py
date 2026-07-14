@@ -484,45 +484,61 @@ def test_tool_resources_canonicalisation_equivalent_yields_no_delta() -> None:
     assert _deltas(running, candidate) == []
 
 
-def _set_tool_requests(pod: dict[str, Any], tool_name: str, requests: dict[str, str]) -> None:
-    """Mutate ``pod`` in place to give the named tool's init container an explicit ``requests``
-    block (the shape the *running* pod carries that a limits-only composed candidate does not)."""
-    for init in pod["spec"]["initContainers"]:
-        if init.get("name") != tool_name:
-            continue
-        init["resources"]["requests"] = requests
+def _mirror_limits_into_requests(pod: dict[str, Any]) -> None:
+    """Mutate ``pod`` in place into the shape every env RUNNING before slice 095 carries: each
+    container's ``requests`` mirrors its ``limits``. That is what Kubernetes' defaulting pass did to
+    the limits-only pods the composer used to emit (it mirrors limits → requests before admission
+    runs, which is why the D124 LimitRange never fired — #209)."""
+    for container in pod["spec"]["initContainers"] + pod["spec"]["containers"]:
+        limits = (container.get("resources") or {}).get("limits")
+        if limits:
+            container["resources"]["requests"] = dict(limits)
 
 
 def test_tool_requests_ignored_entirely_yields_no_delta() -> None:
     # MAJOR-1 / CT-03 / CT-10 (#88): a tool declares ONLY limits (the model permits omitting
-    # requests). The composed candidate carries no requests; the RUNNING pod carries
-    # ``requests.memory: 0`` for the same limits — the actual LimitRange-zeroed shape. Requests do
-    # not participate in the tool-resources fingerprint at all, so an UNCHANGED tool (same limits)
-    # yields NO `tools` delta — otherwise every safe/partial sync reports a perpetual
-    # needs-restart. A genuinely different LIMIT must still report a delta.
+    # requests), and composition itself now books its memory request at 0 (D124) — so this reads the
+    # REALLY-composed shape, not a hand-synthesized one. Requests do not participate in the
+    # tool-resources fingerprint at all (limits-only compare), so an UNCHANGED tool yields NO
+    # `tools` delta — otherwise every safe/partial sync reports a perpetual needs-restart. A
+    # genuinely different LIMIT must still report a delta.
     candidate = _compose(
         {"tools": [_tool(resources={"limits": {"memory": "512Mi", "cpu": "500m"}})]}
     )
-    running_pod = copy.deepcopy(candidate.pod)
-    _set_tool_requests(running_pod, "buildtool", {"memory": "0"})
-    # sanity: the running pod really carries the LimitRange-zeroed request the candidate lacks
     tool_init = next(
-        i for i in running_pod["spec"]["initContainers"] if i["name"] == "buildtool"
+        i for i in candidate.pod["spec"]["initContainers"] if i["name"] == "buildtool"
     )
-    assert tool_init["resources"]["requests"] == {"memory": "0"}
-    assert "requests" not in candidate.pod["spec"]["initContainers"][0]["resources"]
-
+    assert tool_init["resources"]["requests"] == {"memory": "0"}  # composed, not synthesized
     running_fp = fingerprint(
-        running_pod, candidate.service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
+        candidate.pod, candidate.service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
     )
     assert compute_restart_deltas(running_fp, _candidate_fp(candidate)) == []
 
-    # ...but a genuinely different LIMIT against that same LimitRange-zeroed running pod still
-    # reports a `tools` delta (limits are what is compared).
+    # ...but a genuinely different LIMIT still reports a `tools` delta (limits are what is compared)
     bigger = _compose(
         {"tools": [_tool(resources={"limits": {"memory": "1Gi", "cpu": "500m"}})]}
     )
     assert compute_restart_deltas(running_fp, _candidate_fp(bigger)) == [RestartDeltaField.tools]
+
+
+def test_prezeroing_running_pod_yields_no_delta_against_zeroed_candidate() -> None:
+    # UPGRADE SAFETY (slice 095): every env running at deploy time carries ``requests == limits`` on
+    # EVERY container (Kubernetes mirrored each limit into a request), while the candidate the
+    # controller now composes carries ``requests.memory: "0"``. That difference must restart
+    # nothing: ``requests.memory`` participates in no fingerprint member — the dev container's
+    # resources member skips ``memory`` in both sections, and the tool member compares limits only —
+    # so the whole fleet must report NO delta at the first sync after the deploy.
+    candidate = _compose(
+        {"tools": [_tool(resources={"limits": {"memory": "512Mi", "cpu": "500m"}})]}
+    )
+    running_pod = copy.deepcopy(candidate.pod)
+    _mirror_limits_into_requests(running_pod)
+    dev = running_pod["spec"]["containers"][0]
+    assert dev["resources"]["requests"] == {"memory": "8Gi"}  # sanity: the pre-095 running shape
+    running_fp = fingerprint(
+        running_pod, candidate.service, catalog_secret_name=CATALOG, dev_container_name=DEV_NAME
+    )
+    assert compute_restart_deltas(running_fp, _candidate_fp(candidate)) == []
 
 
 def test_tool_explicit_different_requests_yields_no_delta() -> None:

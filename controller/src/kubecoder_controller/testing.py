@@ -53,6 +53,11 @@ from .storage import StorageManager
 from .store import EnvironmentStore
 from .watch import WatchLoop
 
+# The container ``resources`` blocks below cover BOTH branches of the composer's memory-request
+# zeroing (D124), so every test composing against this corpus exercises the real shapes: the dev
+# container, postgres and the esp-idf toolchain are LIMITS-ONLY (as the real chart is) and come out
+# of composition with ``requests.memory: "0"``; minio carries an EXPLICIT request, which the
+# composer must never overwrite.
 SAMPLE_CONFIG: dict[str, Any] = {
     "defaultProfile": "claude-dev",
     "externalBaseUrl": "https://kubecoder.home",
@@ -62,7 +67,7 @@ SAMPLE_CONFIG: dict[str, Any] = {
             "mainContainer": {
                 "name": "dev",
                 "image": "registry:5000/kube-coder-dev:latest",
-                "resources": {"limits": {"memory": "8Gi"}, "requests": {"memory": "8Gi"}},
+                "resources": {"limits": {"memory": "8Gi"}},
             },
             "capabilities": ["claude-code", "code-tunnel"],
             "codeTunnel": {"autoStart": True},
@@ -83,7 +88,11 @@ SAMPLE_CONFIG: dict[str, Any] = {
             "container": {
                 "name": "minio",
                 "image": "registry:5000/minio:latest",
-                "resources": {"limits": {"memory": "512Mi"}},
+                # The one EXPLICIT request in the corpus — the composer preserves it (D124).
+                "resources": {
+                    "limits": {"memory": "512Mi"},
+                    "requests": {"memory": "256Mi"},
+                },
             },
             "subfolder": "minio",
             "ports": [{"port": 9000, "type": "http"}],

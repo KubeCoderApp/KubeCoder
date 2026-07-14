@@ -123,8 +123,10 @@ root-`cp` shape, populates the shared `/busybox` before the pod is Ready:
   `readOnly` is belt-and-suspenders, not the mechanism.
 
 The share-init is **not** added to the startup memory guard: like the home-seed init it is a
-synthesized `cp` with no `resources` config surface, so there is nothing to guard (it relies on the
-namespace `LimitRange` at runtime).
+synthesized `cp` with no `resources` config surface, so there is nothing to guard. It is composed with
+no `resources` block at all, so it declares neither a limit nor a request — the composer's
+memory-request zeroing (D124, [pod-composition.md](pod-composition.md)) skips it, because Kubernetes
+defaults a request only *from* a limit.
 
 ### The build-script ConfigMap volume
 

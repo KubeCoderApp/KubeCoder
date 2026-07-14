@@ -451,6 +451,46 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
         seen_path.add(extra.path)
 
 
+def _zero_memory_request(container: dict[str, Any]) -> None:
+    """Book **no** memory request for a composed container that declares a memory limit (D124).
+
+    Kubernetes defaults an omitted request **to the container's limit**, in the API server's
+    defaulting pass — *before* admission plugins run, so a namespace ``LimitRange`` carrying
+    ``defaultRequest.memory: "0"`` never reaches a container that declares a limit. A limits-only
+    container therefore books its full limit as a scheduling request. Capacity here is governed
+    solely by the environment *count* cap (``maxEnvironments``), so the composer writes
+    ``requests.memory: "0"`` itself: limits still cap per-container usage, but the scheduler-facing
+    request is 0 — a deliberate overcommit (``docs/lifecycle/admission.md``).
+
+    **Memory only.** No other resource key ever gains a request: the dev container's
+    ``restart_fingerprint._normalized_resources`` member compares every NON-memory key in *both*
+    ``limits`` and ``requests``, so injecting (say) a cpu request would churn a false
+    ``restart_required`` delta on every running env at the first sync after a deploy.
+
+    An **explicit** ``requests.memory`` — the author's deliberate choice, including an explicit
+    ``"0"`` — always wins and is never overwritten. A container with no memory limit (or no
+    ``resources`` at all, like the two run-to-completion inits) is left alone: there is nothing for
+    Kubernetes to mirror. ``resources`` is an unvalidated raw dict on every path, so an odd shape
+    the composer did not compose passes through untouched rather than raising.
+
+    The rewrite is **copy-on-write**, deliberately: every builder *shallow*-copies its container,
+    so the nested ``resources`` block is still the object living in :class:`ControllerConfig` (and,
+    for the profile/service/toolchain raw dicts, in the very dict that config was validated from),
+    shared by every env and all four bring-up threads. Mutating it in place would write an explicit
+    request back into the config — after which every later compose would take the preserve branch
+    and quietly stop zeroing."""
+    resources = container.get("resources")
+    if not isinstance(resources, dict):
+        return
+    limits = resources.get("limits")
+    if not isinstance(limits, dict) or "memory" not in limits:
+        return
+    requests = resources.get("requests", {})
+    if not isinstance(requests, dict) or "memory" in requests:
+        return
+    container["resources"] = {**resources, "requests": {**requests, "memory": "0"}}
+
+
 class PodComposer:
     def __init__(
         self,
@@ -787,6 +827,13 @@ class PodComposer:
                 sorted(f"{path}={slug}" for path, slug, _url, _ref in shared_repos)
             )
         meta["annotations"] = annotations
+        containers = [self._dev_container(env_id, manifest, profile, name)]
+        # The ONE seam every container builder converges on (six of them, four of which never write
+        # a ``resources`` key themselves — it rides in from the config/contract raw dict). Zeroing
+        # here rather than per-builder means no builder can ship a request-booking container by
+        # omission: a memory limit with no explicit request books 0 (D124), always.
+        for container in (*init_containers, *containers):
+            _zero_memory_request(container)
         return {
             "apiVersion": "v1",
             "kind": "Pod",
@@ -809,7 +856,7 @@ class PodComposer:
                 "affinity": self._affinity(),
                 "tolerations": self._tolerations(),
                 "initContainers": init_containers,
-                "containers": [self._dev_container(env_id, manifest, profile, name)],
+                "containers": containers,
                 "volumes": self._volumes(env_id, manifest),
             },
         }
@@ -1246,7 +1293,9 @@ class PodComposer:
         subPath files — NO home stack, NO ``.local``/kubeconfig, NO catalog secret, NO shared
         ``/tmp``//run/user, NO ``state``/``worker``/``env-config``, and NO ``env`` list. That
         ``/work``-only isolation is what structurally confines an ``smbd`` compromise (CT-01).
-        ``resources`` passes through verbatim (limits-only; startup-guarded)."""
+        ``resources`` comes straight from config (limits-only; startup-guarded) — the pod-level
+        :func:`_zero_memory_request` pass then books its memory request at 0, like every other
+        composed container (D124)."""
         samba = self._config.samba
         assert samba is not None  # gated by the caller (config.samba is not None)
         return {

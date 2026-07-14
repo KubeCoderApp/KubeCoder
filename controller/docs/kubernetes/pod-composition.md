@@ -149,7 +149,7 @@ The stamp is deliberately **not** a restart-fingerprint member ([sync.md](../lif
 must never act on it — the only consumer is the controller's boot pass, which restarts every env whose
 running pod's stamp differs from the controller's own.
 
-## Pod-level hygiene: service links off, requests policy-zeroed
+## Pod-level hygiene: service links off, memory requests zeroed at composition
 
 The env Pod sets `enableServiceLinks: false` (D105) so the kubelet does **not** auto-inject
 Docker-link-style env vars (`<SVCNAME>_SERVICE_HOST`, `<SVCNAME>_PORT`, `<SVCNAME>_PORT_8080_TCP*`)
@@ -161,16 +161,39 @@ every KubeCoder pod.
 
 Per-node capacity is governed **solely** by the environment **count** cap
 ([admission.md](../lifecycle/admission.md), D023/D066), so composed pods must not let memory
-**requests** gate scheduling. The composer (and the chart) therefore declare memory **limits** only and
-no requests; a namespace `LimitRange` (`type: Container`, `defaultRequest.memory: "0"`) forces every
-container that omits a request to a 0 request, instead of the Kubernetes default of mirroring the limit
-into the request (D124). Limits are retained, so per-container usage stays capped; only the
-scheduler-facing request is zeroed. The `LimitRange` lives in the chart and is namespace-wide, so it
-also zeroes the controller/bot pods' default requests — deliberate under the count-cap-only intent. A
-consequence the restart fingerprint must respect: the running pod then carries `requests.memory: 0`
-while a freshly composed candidate omits requests, so the tool-sidecar fingerprint compares **limits
-only** and never defaults a request from a limit — otherwise the zeroed running requests would churn a
-perpetual false restart-needed delta.
+**requests** gate scheduling. The composer therefore writes `requests.memory: "0"` itself (D124), as a
+single post-pass (`_zero_memory_request`) over the assembled `initContainers` + `containers` — the one
+seam all six container builders converge on, so no builder can ship a request-booking container by
+omission. The rule: a composed container that declares `resources.limits.memory` and **no** explicit
+`resources.requests.memory` gets a 0 memory request. Limits are retained, so per-container usage stays
+capped; only the scheduler-facing request is zeroed.
+
+Three properties bound it. It is **memory-only** — no other resource key ever gains a request (a
+composer-injected cpu request would churn a false restart-needed delta on every running env, since the
+dev container's fingerprint member compares every non-memory key in *both* sections). It **never
+overwrites an explicit request** — an author's `requests.memory`, including an explicit `"0"`, always
+wins; a container with no memory limit, or no `resources` block at all (the two run-to-completion
+inits), is left alone, since Kubernetes defaults a request only *from* a limit. And it is
+**copy-on-write**: the builders shallow-copy their containers, so a composed `resources` block is still
+the object living in the `ControllerConfig` (shared by every env and all four bring-up threads) — the
+pass replaces it rather than mutating it, or the config would gain an explicit request and every later
+compose would quietly stop zeroing.
+
+**Composition is the only place this can be done.** The API server's defaulting pass mirrors `limits`
+→ `requests` *before* admission plugins run, so a namespace `LimitRange` carrying
+`defaultRequest.memory: "0"` finds the request already set and skips the container: it can never zero a
+container that declares a limit. Until this landed, every composed container therefore booked its full
+limit as a scheduling request (#209) — a full-toolchain env pod booking many times what its `dev`
+container suggests. The result of the fix is a **deliberate overcommit**: limits cap what a container
+may *use*, while the scheduler sees a 0 request, so the env **count** cap is the only scheduling gate.
+The accepted tail risk (node-level OOM if envs run near their limits at once) and the deferred
+honest-requests work are in [admission.md](../lifecycle/admission.md).
+
+A consequence the restart fingerprint must respect: an env pod that started *before* this change
+carries `requests == limits` (the API server's mirrored default) while a freshly composed candidate
+carries `requests.memory: "0"`. Requests participate in **no** fingerprint member — the dev container's
+resources member skips `memory` in both `limits` and `requests`, and the tool-sidecar member compares
+**limits only** — so the difference churns no false restart-needed delta ([sync.md](../lifecycle/sync.md)).
 
 ## The shared home and its overlays
 

@@ -343,9 +343,10 @@ class SambaConfig(ConfigModel):
     image: str  # the samba image ref (registry:5000/samba:latest, digest-pinned at deploy by 056)
     config_map: str  # authoring key configMap — chart ConfigMap: smb.conf + 00-make-users.sh
     credential_secret: str  # authoring key credentialSecret — the dedicated samba-only Secret
-    # Raw k8s resources dict (D029/D030 convention); limits-only (no requests — the namespace
-    # LimitRange zeroes requests, D124). Passed to the sidecar verbatim; the startup guard enforces
-    # ``resources.limits.memory`` presence.
+    # Raw k8s resources dict (D029/D030 convention); limits-only — the composer books the memory
+    # request at 0 when it composes the sidecar (D124), so the chart declares no requests. Otherwise
+    # passed to the sidecar verbatim; the startup guard enforces ``resources.limits.memory``
+    # presence.
     resources: dict[str, Any]
 
 
@@ -358,10 +359,11 @@ class DefaultManifestConfig(ConfigModel):
 
 
 class NodeConfig(ConfigModel):
-    # The admission gate's hard cap: how many environments may run on this node. A count
-    # cap (not memory) is the gate because the node is ballooned — its reported allocatable
-    # memory is unreliable. Keyed by node name; the controller resolves which node an env
-    # lands on from the node's placement labels (zpool topology, read from node metadata).
+    # The admission gate's hard cap: how many environments may run on this node. A count cap (not
+    # memory) is the gate by policy (D066) — env pods book a 0 memory request (D124), so the
+    # scheduler does not bound them and this count is the only capacity governor. Keyed by node
+    # name; the controller resolves which node an env lands on from the node's placement labels
+    # (zpool topology, read from node metadata).
     max_environments: int
 
 

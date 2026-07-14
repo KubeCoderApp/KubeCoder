@@ -294,10 +294,11 @@ def _normalized_tool_resources(
     parsed bytes, an unparseable extended key kept by raw value.
 
     Requests do not participate in the tool-resources fingerprint at all: capacity is governed by
-    the env count cap and a namespace LimitRange (``defaultRequest.memory: 0``), so KubeCoder
-    composes limits-only sidecars and the running pod carries ``requests.memory: 0`` for them.
-    Comparing limits only means a limits-only candidate produces no ``tools`` delta against that
-    LimitRange-zeroed running pod, while a genuinely different *limit* still does (#88)."""
+    the env count cap, so the composer books every composed container's memory request at 0 (D124,
+    ``podcomposer._zero_memory_request``) and a tool's *request* carries no meaning to compare.
+    Comparing limits only also means a running pod predating that zeroing — one carrying
+    ``requests == limits``, the Kubernetes-defaulted shape — produces no ``tools`` delta against a
+    freshly composed candidate, while a genuinely different *limit* still does (#88/#209)."""
     resources = _get(container, "resources") or {}
     limits = _get(resources, "limits") or {}
     normalized = [(key, _normalize_resource_value(key, limits[key])) for key in sorted(limits)]

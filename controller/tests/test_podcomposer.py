@@ -1210,7 +1210,11 @@ def test_tool_sidecar_native_and_named() -> None:
         {"name": "HOME", "value": "/home/ubuntu"},
         {"name": "IDF_TARGET", "value": "esp32"},
     ]
-    assert sidecar["resources"] == {"limits": {"memory": "2Gi"}}
+    # The declared limit passes through; the memory request is booked at 0 by composition (D124).
+    assert sidecar["resources"] == {
+        "limits": {"memory": "2Gi"},
+        "requests": {"memory": "0"},
+    }
 
 
 def test_tool_sidecar_omits_workingdir_but_env_always_has_home() -> None:
@@ -1305,7 +1309,11 @@ def test_toolchain_sidecar_native_and_named() -> None:
     assert sidecar["image"] == "registry:5000/esp-idf:latest"
     assert sidecar["command"] == ["sleep", "infinity"]  # explicit catalog command, NOT injected cat
     assert "tty" not in sidecar  # no tty default injected (the raw dict carries none)
-    assert sidecar["resources"] == {"limits": {"memory": "2Gi"}}
+    # The catalog limit passes through; the memory request is booked at 0 by composition (D124).
+    assert sidecar["resources"] == {
+        "limits": {"memory": "2Gi"},
+        "requests": {"memory": "0"},
+    }
     mounts = _mounts_map(sidecar)
     assert mounts["work"] == "/work"
     assert mounts["home"] == "/home/ubuntu"
@@ -2396,11 +2404,15 @@ def test_samba_sidecar_container_port_445() -> None:
     assert sidecar["ports"] == [{"containerPort": 445, "name": "samba"}]
 
 
-def test_samba_sidecar_resources_verbatim() -> None:
-    # TS-02-06: resources pass through verbatim from config (limits.memory present; the composer
-    # injects no requests — the namespace LimitRange zeroes them, D124).
+def test_samba_sidecar_resources_from_config_with_zeroed_request() -> None:
+    # TS-02-06: the config's limits pass through verbatim (limits.memory present), and the composer
+    # books samba's memory request at 0 like every other composed container (D124) — samba's config
+    # block is limits-only, so it takes the zeroing branch.
     sidecar = _sidecar(_compose_samba(), "samba")
-    assert sidecar["resources"] == SAMBA_CONFIG_BLOCK["resources"]
+    assert sidecar["resources"] == {
+        **SAMBA_CONFIG_BLOCK["resources"],
+        "requests": {"memory": "0"},
+    }
 
 
 def test_samba_appended_before_home_seed() -> None:
@@ -2924,3 +2936,120 @@ def test_deployment_stamp_is_on_the_pod_only() -> None:
     assert composed.front_services  # the offloaded port really composed a front Service
     for obj in others:
         assert DEPLOYMENT_ID_ANNOTATION not in (obj["metadata"].get("annotations") or {})
+
+
+# --- slice 095: the memory request is booked at 0 at composition (D124) -----------------
+
+
+def _requests(container: dict) -> dict:
+    return container["resources"]["requests"]
+
+
+def test_dev_container_memory_request_zeroed() -> None:
+    # The dev container reaches the pod spec by ``spec.containers`` (not ``initContainers``), and it
+    # is limits-only in the corpus (as the chart is) — so it takes the ZEROING branch: the limit is
+    # untouched and the scheduler-facing request is 0. Without this, Kubernetes' defaulting pass
+    # mirrors the limit into the request and the pod books its full limit at schedule time (#209).
+    dev = _compose().pod["spec"]["containers"][0]
+    assert dev["resources"] == {"limits": {"memory": "8Gi"}, "requests": {"memory": "0"}}
+
+
+def test_native_sidecar_memory_request_zeroed_and_explicit_request_preserved() -> None:
+    # The two branches, on one really-composed pod, over the OTHER container list
+    # (``initContainers``, where every native sidecar lives): postgres is limits-only → zeroed;
+    # minio declares an explicit request → the author's value survives, never overwritten.
+    composed = _compose()  # SAMPLE_MANIFEST selects both services
+    assert _sidecar(composed, "postgres")["resources"] == {
+        "limits": {"memory": "1Gi"},
+        "requests": {"memory": "0"},
+    }
+    assert _sidecar(composed, "minio")["resources"] == {
+        "limits": {"memory": "512Mi"},
+        "requests": {"memory": "256Mi"},
+    }
+
+
+def test_explicit_dev_container_request_preserved() -> None:
+    # The preserve branch on the dev container too: a profile whose mainContainer declares its own
+    # memory request keeps it verbatim — an explicit request is a deliberate authoring choice.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["resources"] = {
+        "limits": {"memory": "8Gi"},
+        "requests": {"memory": "4Gi"},
+    }
+    dev = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict).pod["spec"]["containers"][0]
+    assert dev["resources"] == {"limits": {"memory": "8Gi"}, "requests": {"memory": "4Gi"}}
+
+
+def test_container_without_resources_is_emitted_untouched() -> None:
+    # A container with NO ``resources`` block at all (the run-to-completion home-seed init) is left
+    # exactly as composed: no limit means Kubernetes has nothing to mirror into a request, so there
+    # is nothing to zero — and the pass must not synthesize a resources block.
+    home_seed = _sidecar(_compose(), "home-seed")
+    assert "resources" not in home_seed
+    assert home_seed["image"] == "registry:5000/kube-coder-dev:latest"  # still a valid container
+
+
+def test_zeroing_is_memory_only() -> None:
+    # THE regression that protects every RUNNING env: the dev container's restart-fingerprint
+    # resources member compares every NON-memory key in both ``limits`` and ``requests``, so a
+    # composer-injected cpu request would churn a false `restart_required` delta on every env at the
+    # first sync after the deploy. A cpu limit with no cpu request must therefore stay request-less.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["resources"] = {
+        "limits": {"memory": "8Gi", "cpu": "2"}
+    }
+    dev = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict).pod["spec"]["containers"][0]
+    assert _requests(dev) == {"memory": "0"}  # exactly one key — no cpu request invented
+
+
+def test_existing_requests_block_gains_memory_only() -> None:
+    # A ``requests`` block that exists but carries no ``memory`` key: the memory request is added,
+    # its sibling request keys are passed through untouched.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["resources"] = {
+        "limits": {"memory": "8Gi", "cpu": "2"},
+        "requests": {"cpu": "500m"},
+    }
+    dev = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict).pod["spec"]["containers"][0]
+    assert _requests(dev) == {"cpu": "500m", "memory": "0"}
+
+
+def test_compose_never_mutates_the_config() -> None:
+    # THE TRAP, and the only reliable detector of it: every builder SHALLOW-copies its container, so
+    # a composed container's nested ``resources`` block is still the object living in the
+    # ControllerConfig — and for the profile/service/toolchain raw dicts, in the very dict that
+    # config was validated from (here a copy of SAMPLE_CONFIG; in production the parsed config YAML,
+    # shared across every env and all four bring-up threads). An in-place zeroing would write an
+    # EXPLICIT request back into the config, so every later compose would take the preserve branch
+    # and silently stop zeroing — with a green suite. Compose TWICE and assert both halves: the
+    # config (and its source dict) is byte-identical afterwards, and compose #2 still zeroes.
+    raw = copy.deepcopy({**SAMPLE_CONFIG, "samba": SAMBA_CONFIG_BLOCK})
+    before = copy.deepcopy(raw)
+    config = ControllerConfig.model_validate(raw)
+    manifest = Manifest.model_validate(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}, _TOOL_RENAMED]}
+    )
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
+    first = composer.compose(
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+    )
+    second = composer.compose(
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
+    )
+    # nothing the composer did not compose was touched — the config and its source dict alike
+    assert raw == before
+    assert config.profiles["claude-dev"].main_container["resources"] == {
+        "limits": {"memory": "8Gi"}
+    }
+    assert config.services["postgres"].container["resources"] == {"limits": {"memory": "1Gi"}}
+    assert config.toolchains["esp-idf"].container["resources"] == {"limits": {"memory": "2Gi"}}
+    assert config.samba is not None
+    assert config.samba.resources == {"limits": {"memory": "256Mi"}}
+    # ...and the SECOND compose still takes the zeroing branch, for all four container kinds
+    assert first.pod == second.pod
+    assert _requests(second.pod["spec"]["containers"][0]) == {"memory": "0"}  # profile (dev)
+    for name in ("postgres", "esp-idf", "esp-idf-tool", "samba"):
+        assert _requests(_sidecar(second, name)) == {"memory": "0"}, name

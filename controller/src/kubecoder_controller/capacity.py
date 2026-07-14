@@ -1,15 +1,19 @@
 """The admission gate + ``/capacity`` view (R12/D013/D051).
 
-The **gate is a per-node environment *count* cap**, not a memory check: the node is
-ballooned, so its reported allocatable memory is unreliable. The cap lives in the controller
-config as a ``nodes`` map (``{srvk8s4: {maxEnvironments: 5}}``); the controller resolves
-which node an env lands on from the **zpool topology read off node metadata** (the node
-whose labels satisfy the configured env placement). On create/start the gate blocks when the
-target node already runs ``maxEnvironments`` (counting ``provisioning|starting|running`` —
+The **gate is a per-node environment *count* cap**, not a memory check (D066): the composer books
+every env container's memory request at 0 (D124), so the scheduler does not bound env pods by memory
+and this count is the only capacity governor — a deliberate overcommit. The cap lives in the
+controller config as a ``nodes`` map (``{srvk8s4: {maxEnvironments: 5}}``); the controller resolves
+which node an env lands on from the **zpool topology read off node metadata** (the node whose labels
+satisfy the configured env placement). On create/start the gate blocks when the target node already
+runs ``maxEnvironments`` (counting ``provisioning|starting|running`` —
 ``EnvStatus.counts_against_admission``), returning ``409 admission-blocked``.
 
 ``/capacity`` still reports the node's allocatable memory for visibility, but that figure is
-**informational only** (ballooning makes it untrustworthy) — it does not gate.
+**informational only** — it does not gate, and it UNDER-reports: the running total sums each env's
+dev-container limit alone (``Environment.memory_limit`` ← ``config.profile_memory_limit``), so the
+service/tool/samba sidecars an env also runs are invisible to it. Honest capacity accounting is
+deferred work.
 """
 
 from __future__ import annotations
