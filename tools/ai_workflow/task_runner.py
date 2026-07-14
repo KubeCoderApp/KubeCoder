@@ -180,6 +180,24 @@ only a count. Write non-trivial findings to {task_dir}/test_results_r{round}.md.
 Then write your verdict to {verdict_path}.
 """
 
+RETEST_PROMPT = """\
+You are re-testing task {task_id} of slice {slice_name} (branch {branch}, test
+round {round}) after the code-writer resolved a review round. Task folder:
+{task_dir}
+
+Scope: confirm the suites and the lint gate are green and that the writer's fix
+commits (the last commits on git diff {merge_base}..HEAD) regressed nothing.
+
+Do NOT re-audit the reviewer's findings, and do not re-derive the task's claims
+from source to confirm the fix is "genuinely" right — the code-reviewer
+re-checks its own findings on the next round, so that work is thrown away.
+Report only what the suites or a direct probe of the fix actually turn up.
+
+Fix-and-commit what is simple and report only a count. Write non-trivial
+findings to {task_dir}/test_results_r{round}.md. Then write your verdict to
+{verdict_path}.
+"""
+
 REVIEWER_PROMPT = """\
 Review the complete branch diff for task {task_id} of slice {slice_name}
 (review round {round}): git diff {merge_base}..HEAD on branch {branch}.
@@ -763,10 +781,10 @@ class Runner:
                 self._save_state()
                 retest, retest_session = self._spawn(
                     "code-tester",
-                    TESTER_PROMPT.format(
+                    RETEST_PROMPT.format(
                         task_id=task_id, slice_name=self.slice_name,
                         branch=branch, round=retest_r, task_dir=task_dir,
-                        slice_dir=self.slice_dir, merge_base=merge_base,
+                        merge_base=merge_base,
                         verdict_path=task_dir / f"tester_result_r{retest_r}.json",
                     ),
                     project_dir, task_dir / f"tester_result_r{retest_r}.json",
