@@ -22,15 +22,17 @@ under `charts/kubecoder/` (per-stage values under `configs/prd/kubecoder/`); the
 (the env doesn't persist across Bash calls):
 
 ```bash
-export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass BAO_CACERT=/work/HelmCharts/homelab-root.crt
-cat /etc/ssl/certs/ca-certificates.crt /work/HelmCharts/homelab-root.crt > /tmp/ca-combined.crt
-export SSL_CERT_FILE=/tmp/ca-combined.crt REQUESTS_CA_BUNDLE=/tmp/ca-combined.crt
+export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass
 . /work/Ansible/scripts/bao-login.sh        # logs into OpenBao (read-only use here)
 . scripts/setup-env.sh prd                  # do NOT pipe these — piping loses the exports
 poetry run deploy prd/kubecoder
 ```
 
-This also applies the chart's terraform-backed storage anchor. Hand back the full deploy output.
+This also applies the chart's terraform-backed storage anchor. Hand back the full deploy output. No CA
+setup is needed for any of it: the env image trusts the homelab step-ca root (baked into
+`kube-coder-dev-base`, Trello #205), so `bao`, `curl`, git, Claude and Python reach `https://` homelab
+services out of the box — if you hit a certificate error here, the pod is running a pre-#205 image
+rather than needing `SSL_CERT_FILE`/`BAO_CACERT` set by hand.
 
 **Inspecting the cluster.** `~/.kube/config-prd` is full prd admin; the `development`-namespace
 kubeconfig at `/home/ubuntu/claude-kubeconfig.yaml` (context `claude-code`) is writable in that
