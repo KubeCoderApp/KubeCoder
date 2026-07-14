@@ -710,7 +710,7 @@ def test_an_unrecordable_failure_under_a_stuck_stop_says_stopping_not_running(
     message = loud[0].getMessage()
     assert "`stopping`" in message
     assert "PREVIOUS deployment's worker" in message  # it IS still serving the old worker…
-    assert "no pass ever re-drives a stuck stop" in message  # …and only a Kill clears it
+    assert "only ever looks at pod-LESS environments" in message  # …and nothing will rescue it
 
 
 def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
@@ -810,6 +810,44 @@ def test_an_unrecordable_failure_on_a_live_stale_pod_reads_running_and_only_the_
     message = loud[0].getMessage()
     assert "`running`" in message
     assert "PREVIOUS deployment's worker" in message
+
+
+def test_the_unrecorded_line_derives_the_status_it_names_rather_than_assuming_ready(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The same triple fault as above, but the un-deletable stale pod is alive and NOT Ready (a
+    # crash-looping or mid-restart worker — gate 1 admits it, `PodLiveness.alive` does not require
+    # readiness). `derive_status` answers `running` only for a READY pod, so this env reads
+    # `starting`. A line that hard-codes `running` for "pod still up" would name a status the
+    # operator never sees — which is why the line does not summarise the truth-table by hand but
+    # runs `derive_status` over the op that landed and the pod the env is left with.
+    core = WedgedCore(wedged={"env-wedged"}, force_wedged={"env-wedged"})
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-wedged", deployment_id=OLD, ready=False)
+    writable = metadata_store.set_error
+
+    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+        if env_id == "env-wedged":
+            raise OSError("the metadata store is unwritable")
+        return writable(env_id, error)
+
+    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    assert _stamp(core, "env-wedged") == OLD  # the stale pod is still up — just not Ready
+    assert context.store.get("env-wedged").status is EnvStatus.starting  # …so it reads `starting`
+    loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
+    message = loud[0].getMessage()
+    assert "`starting`" in message  # the status the operator will REALLY see…
+    assert "`running`" not in message  # …not the one the pod-still-up cell used to hard-code
+    assert "PREVIOUS deployment's worker" in message  # …and the stale worker is still named
 
 
 # --- the operator-facing message (CT-24) -----------------------------------------------------
