@@ -83,8 +83,11 @@ It also **records the same intent as a Stop**, and that intent wins over whateve
 was doing: once the pod is gone, a killed environment reads **`stopped`** — including one that was
 in `error` when you killed it. You get the stopped controls (Start, Reset, Delete), not Retry. What
 Kill does *not* do is throw the failure away: the environment keeps the error text it last recorded,
-so you may still see that explanation on its card while it sits there stopped. The next successful
-Start clears it.
+so you may still see that explanation on its card while it sits there stopped.
+
+That text is dropped the **moment you Start it** (or Reset it) — up front, not held back until the
+build works. So a Start that fails does not leave the old message sitting there: you get whatever
+*that* attempt recorded instead, and a Start that succeeds leaves the environment clean.
 
 Because the pod gets no shutdown, the things the environment does *on the way out* do not happen —
 notably the tunnel's clean deregistration. That is the price of the escape hatch; it is not a reason
@@ -116,8 +119,9 @@ depends on the status:
 **Retry is a Start.** An environment lands in `error` when a build fails (a bad
 `.kubecoder/config.yaml`, a clone that would not clone) or when its pod goes away without KubeCoder
 asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder deliberately **never recreates
-the pod for you**: it tells you, and waits. Fix what broke, then Retry — a successful build clears
-the error and the environment converges to `running`.
+the pod for you**: it tells you, and waits. Fix what broke, then Retry — the recorded error is
+dropped as the Retry starts, and the environment converges to `running` if the build works, or back
+to `error` — carrying *that* attempt's explanation — if it does not.
 
 If a Retry keeps failing on a wrecked checkout, the way out is Stop → **Reset** — which is where
 this page began.
