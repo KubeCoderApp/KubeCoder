@@ -30,7 +30,11 @@ uv-workspace member behind them:
 - `kubecoder-manual` — nginx over the [operator manual](operator-manual.md)'s MkDocs build
   (`manual/`). Its toolchain is the `manual` **dependency group** in the root `pyproject.toml`, not
   a workspace member: the manual is not a Python package, and a member would drag mkdocs into
-  `uv sync --all-packages` and into pytest's `testpaths` for no benefit.
+  `uv sync --all-packages` and into pytest's `testpaths` for no benefit. The group is still resolved
+  in the **one shared `uv.lock`**, though — uv pins a single version per package for the whole
+  workspace, so a docs-only dependency can move a version every app image gets (adding mkdocs pulled
+  `markdown-it-py` back from 4.x to 3.x). It is not isolation, only separation: a group that will
+  not co-resolve with the apps is a lock conflict, not a private environment.
 - `kubecoder-ingress` — the controller pod's pure-routing nginx front door
   (`controller/Dockerfile.ingress`; see [controller-ingress.md](../platform/controller-ingress.md)).
   It carries config files only, no application code.

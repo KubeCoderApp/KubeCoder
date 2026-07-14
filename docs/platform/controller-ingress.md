@@ -42,10 +42,26 @@ This is what keeps redirects honest. MkDocs uses directory URLs, so `GET /help/c
 slash) draws a 301 from the manual's nginx. Had the ingress stripped the prefix, that container
 would only ever see `/config` and — under `proxy_set_header Host $http_host` — would send the
 browser to `https://kubecoder.home/config/`, which falls through the catch-all into the controller
-as a 404. With the prefix preserved the redirect is `/help/config/`, which is correct. The manual's
-nginx additionally sets **`absolute_redirect off`** (deviation #1) so that redirect is relative and
-cannot downgrade the scheme — the container speaks plain http and would otherwise build the URL from
-`$scheme`.
+as a 404. With the prefix preserved the redirect is `/help/config/`, which is correct.
+
+## Both containers turn `absolute_redirect` off
+
+Deviation #1, and it is needed in **both** nginx configs — the directive only governs the redirects
+the container it sits in *generates*, and each generates its own:
+
+- the **manual** emits the directory 301s above (`/help/config` → `/help/config/`);
+- the **ingress** emits the bare-path redirect (`= /help` → `/help/`).
+
+Left on (nginx's default, with `port_in_redirect`), nginx rewrites any `Location` starting with `/`
+into `$scheme://$http_host:<listening port><path>`. Both containers speak plain http behind the
+TLS-offloading edge, so the scheme is downgraded — and the listening port is a **pod-internal
+container port**, so the ingress's redirect would come out as `http://kubecoder.home:8090/help/`:
+8090 is not published by the Service and is unknown to the central nginx, making the bare `/help`
+entry point — the form a human types — a dead end. Off, both redirects go out relative and the
+browser resolves them against the origin it actually used.
+
+The manual's directory 301s cross the ingress untouched: nginx deliberately does not rewrite a
+*relative upstream* `Location` (and the snippet sets `proxy_redirect off`).
 
 ## The timeout ladder
 
