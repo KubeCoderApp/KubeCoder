@@ -86,7 +86,7 @@ Which buttons you get depends on the status — every verb is offered exactly wh
 | `stopped` | Start, Delete, Reset, Rename |
 | `provisioning` / `starting` | Kill, Delete, Rename |
 | `stopping` | Kill, Rename |
-| `error` | Retry, Delete, Rename |
+| `error` | Retry, Kill, Delete, Rename |
 | `deleting` | Delete (re-trigger) |
 
 What Stop, Start, Kill, Reset and Delete actually do — what each destroys and what survives — is

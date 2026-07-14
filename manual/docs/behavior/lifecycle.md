@@ -66,7 +66,8 @@ survive everything else.
 **Reset is only permitted on a stopped environment.** A running one is refused — as is an
 `error`ed one, and one in any transitional state. That is deliberate: the one destructive operation
 in the set requires you to have deliberately stopped the environment first, so it cannot be reached
-in one tap from a pod that is doing work. Stop it, then Reset it.
+in one tap from a pod that is doing work. Stop it, then Reset it. An `error`ed environment has no
+Stop — [Kill](#kill) it instead: that lands it on `stopped` too, and Reset opens up there.
 
 Reach for Reset when the checkout is beyond saving — a wrecked tree, a corrupted dependency
 directory, a repository you would rather re-clone than repair. **Commit or push anything you care
@@ -77,10 +78,14 @@ about first.** Nothing in KubeCoder does that for you.
 The force escape hatch. Kill deletes the pod **immediately, with zero grace** — no shutdown, no
 cleanup, no chance for anything in the pod to write anything out.
 
-It exists for one situation: an environment **wedged in a transitional state** — stuck `stopping`,
-stuck `starting`, stuck `provisioning` — that a graceful Stop cannot clear, because the graceful
-path is exactly what is failing. Kill removes the pod anyway and the environment converges to
-`stopped`, from where you can Start it, Reset it, or Delete it.
+It exists for two situations. The first is an environment **wedged in a transitional state** — stuck
+`stopping`, stuck `starting`, stuck `provisioning` — that a graceful Stop cannot clear, because the
+graceful path is exactly what is failing. Kill removes the pod anyway and the environment converges
+to `stopped`, from where you can Start it, Reset it, or Delete it.
+
+The second is an environment in **`error`**. It has no Stop, and [Reset](#reset) — the repair for the
+wrecked checkout that usually put it there — is offered only on a `stopped` environment. Kill is the
+road between the two: Kill it, then Reset it.
 
 Kill destroys nothing on disk: the working tree, the Service, the IP, the secrets and the identity
 are all left alone. It is Stop with the grace period set to nothing.
@@ -120,7 +125,7 @@ depends on the status:
 | `provisioning` / `starting` | a pod is being built | **Kill**, **Delete**, Rename |
 | `stopping` | the pod is going away | **Kill**, Rename |
 | `deleting` | teardown under way | **Delete** (re-trigger) |
-| `error` | the last build failed, or the pod was lost | **Retry**, **Delete**, Rename |
+| `error` | the last build failed, or the pod was lost | **Retry**, **Kill**, **Delete**, Rename |
 
 **Retry is a Start.** An environment lands in `error` when a build fails (a bad
 `.kubecoder/config.yaml`, a clone that would not clone) or when its pod goes away without KubeCoder
@@ -129,37 +134,8 @@ the pod for you**: it tells you, and waits. Fix what broke, then Retry — the r
 dropped as the Retry starts, and the environment converges to `running` if the build works, or back
 to `error` — carrying *that* attempt's explanation — if it does not.
 
-### An errored environment cannot be Reset from Telegram
-
-If a Retry keeps failing because the *checkout itself* is wrecked — a malformed
-`.kubecoder/config.yaml` in the repository, say — Reset is the operation that would fix it. **The
-bot cannot get you there**, and the reason is visible in the table above: an `error`'d environment
-offers **Retry, Delete, Rename**, and **Reset only ever appears on a `stopped` environment**. There
-is no Stop button on the error card, and no Kill button either.
-
-And you cannot reliably catch it in passing, either. Retry moves the environment to `starting`, whose
-keyboard *does* carry **Kill** — but a build that fails on a bad manifest fails in **milliseconds**,
-so in the ordinary case the environment is back in `error` before the screen has finished redrawing.
-There is nothing to tap.
-
-So, for a wrecked checkout, the road from Telegram is **Delete and recreate**. That is a real cost —
-you lose the environment's id, its display name, its address, and its per-environment caches — but the
-working tree was going in the bin either way, and everything on the *shared* home (Claude's login, its
-conversation transcripts) is untouched by a Delete.
-
-If you drive the controller's API directly, there is a shorter way: a **kill** is accepted on an
-errored environment and lands it on `stopped`, from where Reset is available. The bot simply does not
-offer that button today.
-
-**When the `starting` window *is* long enough to use.** Kill is reachable whenever a bring-up actually
-takes time, and two ordinary things make it do so:
-
-- **A slow or hung build** — a large image pull, a pod that never goes ready. It sits in `starting`
-  indefinitely, and Kill is exactly the button for it. This is what Kill was built for.
-- **A queued build.** Builds run on a small pool, so a Retry can wait behind other environments'
-  bring-ups — a cold clone runs for minutes — while yours shows `starting` and offers Kill the whole
-  time.
-
-If you do catch it, Kill lands you on `stopped` and Reset opens up. Just do not *plan* on it: whether
-that window exists is a property of how busy the controller is, not of your environment.
+**When a Retry cannot fix it.** If the build keeps failing because the *checkout itself* is wrecked —
+a malformed `.kubecoder/config.yaml` in the repository, say — the operation you want is [Reset](#reset),
+and Reset is offered only on a `stopped` environment. **Kill** is how you get there from `error`: it
+lands the environment on `stopped`, keeping everything on disk, and Reset takes it from there.
 
