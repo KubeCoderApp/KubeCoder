@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 )
 
 // boolPtr is a test helper for the PTYForce *bool expectations.
@@ -187,7 +189,12 @@ func TestParseBareIsUsageNotHelp(t *testing.T) {
 	}
 }
 
-// TS-05-02: cexec.Run with a leading --help prints Usage() to Out (stdout) and returns 0.
+// TS-05-02: cexec.Run with a leading --help prints Usage() to Out (stdout) and returns 0 — followed
+// by the manual footer (slice 084). cobra never renders this help (DisableFlagParsing keeps `-h` away
+// from it), so this path is where `kc cexec -h` and the bare `cexec` symlink get the same pointer
+// every other `kc <cmd> -h` gets from the root's usage template. The footer is APPENDED, never baked
+// into usageText — cobra renders that as the command's Long, and a footer inside it would print twice
+// under `kc help cexec`.
 func TestRunLeadingHelpPrintsUsage(t *testing.T) {
 	for _, tok := range []string{"-h", "--help"} {
 		var out, errb bytes.Buffer
@@ -195,8 +202,15 @@ func TestRunLeadingHelpPrintsUsage(t *testing.T) {
 		if code := Run(d, []string{tok}); code != 0 {
 			t.Errorf("Run([%q]) = %d, want 0", tok, code)
 		}
-		if out.String() != Usage()+"\n" {
-			t.Errorf("Run([%q]) Out = %q, want Usage()+newline", tok, out.String())
+		if want := Usage() + "\n" + manual.Footer; out.String() != want {
+			t.Errorf("Run([%q]) Out = %q, want Usage()+newline+the manual footer (%q)", tok, out.String(), want)
+		}
+		if n := strings.Count(out.String(), manual.URL); n != 1 {
+			t.Errorf("Run([%q]) printed the manual URL %d times, want exactly 1", tok, n)
+		}
+		if strings.Contains(Usage(), manual.URL) {
+			t.Error("usageText embeds the manual footer — it must stay footer-free, or cobra's `kc help cexec` " +
+				"(Long + usage block) would print it twice")
 		}
 		if errb.Len() != 0 {
 			t.Errorf("Run([%q]) wrote to stderr %q, want nothing (help is not an error)", tok, errb.String())

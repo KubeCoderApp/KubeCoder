@@ -40,7 +40,9 @@ const indexIntro = "# The kc CLI\n\n" +
 	"the project's own automation, reconciles the environment with its configuration, and reaches into\n" +
 	"the sibling tool containers. It is on the `PATH` of every environment pod.\n\n" +
 	"Each page below is that command's own `--help` output, captured verbatim — the same text `kc help\n" +
-	"<command>` prints in the pod.\n\n"
+	"<command>` prints in the pod.\n\n" +
+	"`kc`'s own help also lists `help` and `completion`. Those two come from the command-line framework\n" +
+	"rather than from KubeCoder — they behave as they do in any such tool, and have no page here.\n\n"
 
 // Page is one rendered page of the reference: the command it documents, the file it lands in, and
 // its Markdown content.
@@ -126,13 +128,24 @@ func FileName(commandPath string) string {
 	return strings.ReplaceAll(commandPath, " ", "-") + ".md"
 }
 
-// commands returns root and every visible descendant, depth-first (cobra returns sorted siblings).
-// Hidden and deprecated commands are not part of the CLI's advertised surface and get no page.
+// Documented reports whether a command (and its subtree) belongs in the reference. Hidden and
+// deprecated commands are not part of the CLI's advertised surface — cobra keeps both out of its own
+// help listings — so neither gets a page.
+//
+// This is THE rule, and the coverage test in cmd/worker uses this same function rather than a second
+// copy of the predicate: were the two to disagree, the gate would demand a page the generator refuses
+// to write (and has already pruned), leaving an author with a red build whose only instruction is to
+// re-run the command that produced it.
+func Documented(c *cobra.Command) bool {
+	return !c.Hidden && c.Deprecated == ""
+}
+
+// commands returns root and every documented descendant, depth-first (cobra returns sorted siblings).
 func commands(root *cobra.Command) []*cobra.Command {
 	var out []*cobra.Command
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
-		if c.Hidden || c.Deprecated != "" {
+		if !Documented(c) {
 			return
 		}
 		out = append(out, c)

@@ -10,6 +10,9 @@ the sibling tool containers. It is on the `PATH` of every environment pod.
 Each page below is that command's own `--help` output, captured verbatim — the same text `kc help
 <command>` prints in the pod.
 
+`kc`'s own help also lists `help` and `completion`. Those two come from the command-line framework
+rather than from KubeCoder — they behave as they do in any such tool, and have no page here.
+
 | Command | What it does |
 | --- | --- |
 | [`kc`](kc.md) | KubeCoder in-pod connect/exec CLI |

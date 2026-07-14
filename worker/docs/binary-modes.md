@@ -60,14 +60,18 @@ argv[0]), so help always reads `kc` regardless of how the CLI was invoked.
   `kc session --help` (which lists `create`/`reconnect`/`attach`) and the bare-category `kc env`.
 - The `worker` invocation name has **no help**: it does not parse subcommands, so a bare `worker` (or
   `worker anything`) serves rather than printing help.
-- Every help render ends with the **manual footer** — `Full manual: https://kubecoder.home/help/`.
-  It is appended to cobra's **default usage template** (extended, not forked) on the **root**, in
-  `newRootCmd`: cobra resolves an unset help/usage template by walking up to the parent, and every
-  help render ends with the usage string, so that one line puts the footer on every command's help
-  **and** on the usage block cobra prints on a usage error (exit 2). The one surface it does not
-  reach is `kc cexec -h`, whose `-h` never reaches cobra (`DisableFlagParsing`) and which prints
-  `cexec.Usage()` itself; `kc help cexec` renders through cobra and does carry it. There is **no `kc
-  man` subcommand** — the footer is the whole pointer.
+- Every help render ends with the **manual footer** — `Full manual: https://kubecoder.home/help/`
+  (`internal/manual`, the single source). There is **no `kc man` subcommand**; the footer is the whole
+  pointer. It has **two renderers**, because the CLI has two help engines:
+  - the **cobra tree** — the footer is appended to cobra's **default usage template** (extended, not
+    forked) on the **root**, in `newRootCmd`. Cobra resolves an unset help/usage template by walking
+    up to the parent, and every help render ends with the usage string, so that one line puts the
+    footer on every command's help **and** on the usage block cobra prints on a usage error (exit 2).
+  - **cexec's grammar** — `kc cexec -h` (and the bare `cexec` symlink) never reaches cobra
+    (`DisableFlagParsing`, WK-08), so `cexec.Run`'s leading-help path prints `cexec.Usage()` and
+    appends the same footer itself. It is appended, never baked into `usageText`: cobra renders that
+    text as the command's `Long`, so a footer inside it would print **twice** under `kc help cexec`
+    (which renders the Long *and* the usage block).
 
 ## The generated CLI reference
 
@@ -76,7 +80,11 @@ The operator manual's `kc` section (`manual/docs/reference/cli/`) is **generated
 into a fenced block — one committed page per command, plus the section index. It is deliberately not
 `cobra/doc`'s markdown generator (which reflows help into prose): a page is the text the operator
 sees in their own shell, footer included. Cobra's built-in `help` / `completion` are materialised
-before capture — so the root page lists them, exactly as the CLI does — but get no page of their own.
+before capture — so the root page lists them, exactly as the CLI does — but get **no page of their
+own** (they are the framework's commands, not KubeCoder's; the section index says so). A **hidden or
+deprecated** command gets none either — `clidocs.Documented` is that rule, and the coverage test
+shares the function rather than restating it, so the gate can never demand a page the generator
+refuses to write.
 
 Regenerate (from `worker/`) and commit the result:
 

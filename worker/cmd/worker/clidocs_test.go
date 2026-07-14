@@ -74,11 +74,14 @@ const regenHint = "Regenerate from worker/: go test ./cmd/worker -run TestCLIRef
 
 // Every command in the real tree has a committed page — the check that stops a new `kc` subcommand
 // from landing undocumented. It re-derives the expected file names from the tree rather than from the
-// generator, so a bug in the generator's own naming cannot make this pass.
+// generator, so a bug in the generator's own naming cannot make this pass. What it does NOT re-derive
+// is which commands are documented at all: that predicate is clidocs.Documented, shared with the
+// generator on purpose — a second copy here could disagree and demand a page the generator refuses to
+// write.
 func TestCLIReferenceCoversEveryCommand(t *testing.T) {
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
-		if c.Hidden {
+		if !clidocs.Documented(c) {
 			return
 		}
 		file := strings.ReplaceAll(c.CommandPath(), " ", "-") + ".md"

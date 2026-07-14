@@ -29,7 +29,13 @@ func testTree() *cobra.Command {
 	hidden := &cobra.Command{Use: "secret", Short: "hidden", Hidden: true,
 		RunE: func(*cobra.Command, []string) error { return nil }}
 
-	root.AddCommand(cat, leaf, hidden)
+	// Neither hidden NOR deprecated commands are part of the advertised surface (cobra keeps both out
+	// of its help listings), so neither may get a page — and the coverage test in cmd/worker must not
+	// demand one, which is why both sides share clidocs.Documented.
+	deprecated := &cobra.Command{Use: "legacy", Short: "old", Deprecated: "use create",
+		RunE: func(*cobra.Command, []string) error { return nil }}
+
+	root.AddCommand(cat, leaf, hidden, deprecated)
 	return root
 }
 
@@ -72,10 +78,31 @@ func TestRenderPageSet(t *testing.T) {
 	}
 	if len(pages) != len(want) {
 		t.Errorf("rendered %d pages (%v), want exactly %d — cobra's built-in help/completion get no page, "+
-			"and a hidden command gets none either", len(pages), fileNames(pages), len(want))
+			"and a hidden or deprecated command gets none either", len(pages), fileNames(pages), len(want))
 	}
-	if got["kc-help.md"] || got["kc-completion.md"] || got["kc-secret.md"] {
-		t.Errorf("a built-in (help/completion) or hidden command was given a page; have %v", fileNames(pages))
+	if got["kc-help.md"] || got["kc-completion.md"] || got["kc-secret.md"] || got["kc-legacy.md"] {
+		t.Errorf("a built-in (help/completion), hidden, or deprecated command was given a page; have %v",
+			fileNames(pages))
+	}
+}
+
+// The documented set is ONE predicate, shared with the coverage test in cmd/worker: a command that
+// gets no page must be one the gate does not demand a page for, or the drift gate reds permanently
+// and tells its author to run the command that just failed.
+func TestDocumented(t *testing.T) {
+	cases := []struct {
+		name string
+		cmd  *cobra.Command
+		want bool
+	}{
+		{"plain", &cobra.Command{Use: "create"}, true},
+		{"hidden", &cobra.Command{Use: "secret", Hidden: true}, false},
+		{"deprecated", &cobra.Command{Use: "legacy", Deprecated: "use create"}, false},
+	}
+	for _, c := range cases {
+		if got := Documented(c.cmd); got != c.want {
+			t.Errorf("Documented(%s) = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
@@ -120,8 +147,11 @@ func TestRenderRootCaptureListsBuiltins(t *testing.T) {
 			t.Errorf("root capture does not list %q; got:\n%s", want, root.Content)
 		}
 	}
-	if strings.Contains(root.Content, "secret") {
-		t.Errorf("root capture lists the hidden command; got:\n%s", root.Content)
+	for _, gone := range []string{"secret", "legacy"} {
+		if strings.Contains(root.Content, gone) {
+			t.Errorf("root capture lists the %q command — cobra keeps hidden AND deprecated commands out "+
+				"of its listing, so the capture must not show them; got:\n%s", gone, root.Content)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
@@ -1256,8 +1257,13 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 		if code != 0 {
 			t.Errorf("%v exit = %d, want 0 (leading help)", args, code)
 		}
-		if out.String() != cexec.Usage()+"\n" {
-			t.Errorf("%v Out = %q, want cexec.Usage()+newline", args, out.String())
+		// The grammar prints Usage() and — because cobra never renders THIS help (DisableFlagParsing) —
+		// the manual footer every other `kc <cmd> -h` inherits from the root's usage template (slice 084).
+		if want := cexec.Usage() + "\n" + manual.Footer; out.String() != want {
+			t.Errorf("%v Out = %q, want cexec.Usage()+newline+the manual footer", args, out.String())
+		}
+		if n := strings.Count(out.String(), manual.URL); n != 1 {
+			t.Errorf("%v printed the manual footer %d times, want exactly 1", args, n)
 		}
 	}
 
@@ -1279,6 +1285,11 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 // <cmd>` — for a command at any depth, and for the DisableFlagParsing `cexec` (whose cobra help is
 // its Long). It must appear exactly once: a duplicate would mean the footer got baked into a
 // command's own text as well as the template.
+//
+// The ONE surface not in this matrix is `kc cexec -h`, which cobra never renders (its `-h` goes
+// straight to the grammar) and which therefore needs a buffer-backed cexec.Deps to observe:
+// TestCexecLeadingHelpThroughCobra asserts the footer there. Between the two, no `kc <cmd> -h` is
+// left without it.
 func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 	for _, argv := range [][]string{
 		{},                                   // bare kc
@@ -1309,7 +1320,7 @@ func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 			if len(argv) == 1 && argv[0] == "session" {
 				return // the smart default, not a help render — it has no footer to carry.
 			}
-			if n := strings.Count(stdout, "Full manual: "+manualURL); n != 1 {
+			if n := strings.Count(stdout, "Full manual: "+manual.URL); n != 1 {
 				t.Errorf("%v printed the manual footer %d times, want exactly 1; got:\n%s", argv, n, stdout)
 			}
 		})
@@ -1328,7 +1339,7 @@ func TestManualFooterOnUsageErrorBlock(t *testing.T) {
 	if !strings.Contains(stderr, "unknown flag") {
 		t.Errorf("the usage error must print its diagnostic to stderr; got:\n%s", stderr)
 	}
-	if !strings.Contains(stdout, "Full manual: "+manualURL) {
+	if !strings.Contains(stdout, "Full manual: "+manual.URL) {
 		t.Errorf("the usage block printed on a usage error must carry the manual footer; got:\n%s", stdout)
 	}
 }

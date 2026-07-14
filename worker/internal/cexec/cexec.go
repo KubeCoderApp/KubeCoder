@@ -37,6 +37,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 )
 
 // Exit codes (A4):
@@ -154,8 +156,15 @@ func Run(d Deps, argv []string) int {
 	if err != nil {
 		// Q2: a LEADING -h/--help prints cexec's own usage to stdout and exits 0 — a help request,
 		// not a setup error. Every other parse error is a usage error mapped to 255.
+		//
+		// This is the ONE help surface cobra never renders (DisableFlagParsing keeps `-h` away from it,
+		// WK-08), so the manual footer every other `kc <cmd> -h` gets from the root's usage template has
+		// to be appended here — for `kc cexec -h` and for the bare `cexec` symlink alike. It is appended,
+		// not baked into usageText, because cobra renders that text as the command's Long: a footer
+		// inside it would print twice under `kc help cexec` (slice 084).
 		if errors.Is(err, errHelp) {
 			fmt.Fprintln(d.Out, Usage())
+			fmt.Fprint(d.Out, manual.Footer)
 			return 0
 		}
 		fmt.Fprintln(d.Err, "cexec:", err)
