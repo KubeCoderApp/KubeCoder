@@ -29,8 +29,8 @@ session that is already gone is fine.
 
 ```sh
 kc session                    # the smart default: create, open, or offer a picker
-kc session create             # always a fresh session
-kc session reconnect          # always the picker for this directory's sessions
+kc session create             # always creates, never opens an existing session
+kc session reconnect          # always the picker (which can also start a new session)
 kc session attach claude-2    # attach a named live session in this terminal (never creates one)
 ```
 
@@ -38,6 +38,29 @@ kc session attach claude-2    # attach a named live session in this terminal (ne
 → start a fresh session; exactly one → open that one; more than one → show the picker. (A *stopped*
 session in the directory counts as nothing — the automatic path never opens a dead session, though
 the `reconnect` picker does list it.)
+
+`kc session reconnect` is a picker, not a read-only list: alongside the sessions it offers **Start
+new session**, and in a directory with no sessions at all that — with *Exit* — is all it offers. Run
+it without a terminal (from a script, say) and it prints the list and exits **1** rather than opening
+anything; `kc session attach <name>` is the scriptable one.
+
+### Which directory a new session starts in
+
+Any command that **creates** an interactive session — `kc session create`, `kc session`'s create
+branch, and the picker's *Start new session* — first asks **where**. It offers a short list of the
+environment's known project folders, with the one you are standing in preselected when it is among
+them, so a single Enter launches where you already are.
+
+Two consequences worth knowing before you hit a key:
+
+- **Esc cancels the create.** Not "launch in the current folder" — the command exits quietly, having
+  started **nothing**. If you dismiss the picker and then go looking for your session, that is why
+  there isn't one.
+- **The folder you pick is where the session launches**, which need not be your shell's current
+  directory.
+
+Pass **`--cwd <path>`** to skip the picker entirely and launch there. With no terminal (a script) or
+no candidate folders, there is no picker either — the session starts in the current directory.
 
 **Where the session opens may not be the terminal you typed in.** By default these commands
 **signal your editor** rather than taking over the terminal: if a VS Code window is attached to the
@@ -87,24 +110,38 @@ Every pod restart — a Stop and Start, a `full-sync`, a node moving the pod —
 | --- | --- | --- |
 | Survives a restart | **Yes.** The environment keeps a durable record of them and relaunches every one on the way back up, resuming where it left off. If a session cannot be resumed, its slot is kept and a fresh session takes its place under the same name. | **No.** They live in the worker's memory, and the restart takes them — the session, and its log with it. |
 
-The **conversation** behind a headless session outlives the session, though — Claude keeps it under
-a *session id*, and a new headless session can pick it back up:
+What the restart takes from a headless session is the **session**, not the **conversation**. Claude
+keeps the conversation itself under a *session id*, on the environment's durable home — so a new
+headless session can pick it back up:
 
 ```sh
-kc session status claude-2          # ... Session ID: 4f1c8e02-...
-kc session create-headless --resume 4f1c8e02-...
+kc session status claude-2                                        # ... Session ID: 4f1c8e02-...
+kc session create-headless --cwd work/myrepo --resume 4f1c8e02-...
 ```
 
-Mind the difference between the two identifiers, because only one of them resumes anything:
+Two things make that work, and both are easy to get wrong:
 
-- the **name** (`claude-2`) is what `kc session create-headless` prints and what every other
-  `kc session` verb takes. It is reused as soon as the session is gone.
-- the **session id** is Claude's own — it appears **only** in `kc session status <name>` (and in its
-  `--output=json` snapshot), and only **after the session's first turn**: a freshly created session
-  has no id yet.
+- **Resume from the directory the conversation ran in.** Claude files its conversations per project
+  folder, so a resume launched somewhere else is not looking where your conversation is. Give
+  `--resume` the same `--cwd` the original session had.
+- **Do not confuse the name with the id.** The **name** (`claude-2`) is what `create-headless` prints
+  and what every other `kc session` verb takes — and it is handed to the next session as soon as this
+  one is gone. The **session id** is Claude's own, and it is the only thing `--resume` accepts. For a
+  headless session it shows up in `kc session status <name>` (and its `--output=json` snapshot) as
+  soon as the first turn starts producing output — a session that has never been sent a prompt has no
+  id yet. (An *interactive* session's `status` shows no id; this is a headless-only field.)
 
-So capture the id **while the session is alive**. Once the pod has restarted, the session is gone
-and nothing in the environment can tell you what its id was.
+**If the pod restarted before you wrote the id down, it is not lost.** Claude's transcripts live on
+the environment's durable home, one directory per project folder and one file per conversation, each
+**named for its session id**:
+
+```sh
+ls ~/.claude/projects/*/          # 4f1c8e02-....jsonl, ...
+```
+
+That store survives pod restarts — which is exactly *why* `--resume` works across one — so the ids
+are recoverable after the fact. What the restart destroyed is the mapping from `claude-2` to the id,
+not the conversation behind it.
 
 A **Reset** is harsher than a restart: it wipes the durable record too, so the environment comes back
 with no sessions at all. See [the lifecycle page](lifecycle.md#reset).

@@ -123,20 +123,29 @@ the pod for you**: it tells you, and waits. Fix what broke, then Retry — the r
 dropped as the Retry starts, and the environment converges to `running` if the build works, or back
 to `error` — carrying *that* attempt's explanation — if it does not.
 
-### Getting an errored environment to Reset
+### An errored environment cannot be Reset from Telegram
 
-If a Retry keeps failing because the *checkout itself* is wrecked, Reset is the way out — but you
-cannot reach it directly, and the reason is visible in the table above: an `error`'d environment
-offers **Retry, Delete, Rename** and no Stop, while **Reset only ever appears on a `stopped`
-environment**. There is no Stop button to press.
+If a Retry keeps failing because the *checkout itself* is wrecked — a malformed
+`.kubecoder/config.yaml` in the repository, say — Reset is the operation that would fix it. **The
+bot cannot get you there**, and the reason is visible in the table above: an `error`'d environment
+offers **Retry, Delete, Rename**, and **Reset only ever appears on a `stopped` environment**. There
+is no Stop button on the error card, and no Kill button either.
 
-The route through is the escape hatch:
+Nor can you catch it in passing. A build that fails on a bad manifest fails in **milliseconds** — the
+environment leaves `error`, and is back in `error` before the screen has finished redrawing. There is
+no `starting` window to reach into.
 
-1. **Retry.** The environment leaves `error` and goes to `starting` — where the transitional
-   keyboard offers **Kill**.
-2. **Kill it** while it is starting. The build is abandoned and the environment lands on `stopped`.
-3. **Reset** it from there, and Start.
+So, for a wrecked checkout, the road from Telegram is **Delete and recreate**. That is a real cost —
+you lose the environment's id, its display name, its address, and its per-environment caches — but the
+working tree was going in the bin either way, and everything on the *shared* home (Claude's login, its
+conversation transcripts) is untouched by a Delete.
 
-If you do not need the environment's identity, its address, or its persistent home, **Delete and
-recreate** is the shorter road — same outcome, fewer steps.
+If you drive the controller's API directly, there is a shorter way: a **kill** is accepted on an
+errored environment and lands it on `stopped`, from where Reset is available. The bot simply does not
+offer that button today.
+
+**Kill's `starting` window is real when the build is slow, not when it is broken.** A bring-up that
+*hangs* — a giant image pull, a pod that never goes ready — sits in `starting` for as long as it takes,
+and Kill is exactly the button for it. That is the case Kill was built for; a fast-failing build is
+not.
 
