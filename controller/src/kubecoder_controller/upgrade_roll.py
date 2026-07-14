@@ -53,6 +53,12 @@ stale worker. Visibility is otherwise **logging plus the lifecycle events the ``
 already emit**: no new notification surface, no new event type, no wire-contract change
 (``qa_log.md`` Q3).
 
+That guarantee is bought with a **recorded** error, so it holds while the metadata store is
+writable — a store that cannot be written records nothing, for this pass or any other. What each
+kind of failed write leaves behind (``starting``, ``stopped``/``stopping``, or, on a triple fault,
+a live stale ``running``) is spelled out on ``_record_failure``, together with the one loud line
+that is the whole of what the roll can still do about it.
+
 **The one env the pass may leave stale — and it is loud too.** Gate 3 skips an env that already has
 an async job in flight (the roll never fights a live job, and never re-drives an env converging
 down). If that env's pod is *stale*, the pass returns with it still running the previous
@@ -434,16 +440,36 @@ class UpgradeRollService:
         submits a bring-up that, against a still-alive stale pod, converges the env back to
         ``running`` with the stale worker.
 
-        **The write never raises out of here.** This is the last step of an env the roll has already
-        half-rolled — its pod is gone (or, if the delete was what failed, still stale) — so a store
-        write that fails *here* leaves the env with **nothing recorded on it**: no ``error`` status,
-        no ``environment.error`` event, a pod-less env deriving a silent ``stopped``. That window is
-        irreducible — a metadata store that cannot be written can hold no posture at all, and
-        ``EnvironmentService._record_error`` guards the same way — but it must never be **quiet**,
-        so it gets the one loud line the operator can act on. (The *reconcile* below is not inside
-        that guard: by then the failure IS recorded and the env already derives ``error``, so a
-        raise from it is a missing event, not a missing record — it lands in ``roll()``'s backstop.)
-        """
+        **The store write never raises out of here — and what a failed one leaves behind is not
+        pretty, so it is stated exactly.** The lock makes the two writes *serialised*, not
+        **atomic**: each is its own read-modify-write on disk, and a non-``KeyError`` store failure
+        (an IO error on the share) leaves the env wherever it hit.
+
+        - **``set_op`` landed, ``set_error`` did not** → ``op=start`` with **no error**. Pod gone
+          (the refused-``start()`` leg): the env derives ``starting`` — *not* ``stopped`` — and goes
+          on counting against admission until the **recovery pass** picks it up: a pod-less bring-up
+          env past ``GRACE`` with no recorded error is flagged there with recovery's own *generic*
+          no-pod error (``recovery.py``), so it does land in ``error`` with the loud event — minutes
+          late, and in recovery's words rather than this module's. Pod still **alive** (the
+          un-deletable-pod leg): the env derives ``running`` — the quiet stale worker this module
+          exists to prevent. It takes a triple fault to get there (graceful delete failed,
+          force-Kill failed, store write failed), nothing else will catch it, and the log below is
+          the only thing that says so.
+        - **``set_op`` did not land** → ``op=stop`` with no error → ``stopped`` (pod gone) or
+          ``stopping`` (pod alive), and neither is ever revisited — recovery deliberately never
+          re-drives a stuck stop.
+
+        Which is why the **op is written first**: a landed ``op=start`` is the only thing that lets
+        the recovery backstop rescue the common (pod-gone) leg at all, where an env left at
+        ``op=stop`` would be inert and unlooked-at forever. What no ordering can buy is a *recorded*
+        error — a metadata store that cannot be written can hold no posture at all
+        (``EnvironmentService._record_error`` guards exactly the same way, and this module does not
+        invent a retry or a rollback for a failing store). So the one thing this leg must never be
+        is **quiet**.
+
+        (The ``reconcile`` below is outside that guard: by then the failure IS recorded and the env
+        already derives ``error``, so a raise from it is a missing *event*, not a missing *record* —
+        it lands in ``roll()``'s backstop.)"""
         try:
             with self._meta.locked(env_id):
                 self._meta.set_op(env_id, EnvOp.start)
@@ -456,11 +482,12 @@ class UpgradeRollService:
         except Exception:  # noqa: BLE001 — a failing store cannot be worked around; it is REPORTED
             logger.exception(
                 "env %s: the upgrade roll failed for this environment AND the failure could not be "
-                "recorded on it — the metadata store write did not land. Its pod is gone (or, if "
-                "the pod delete was what failed, still running the previous deployment's worker), "
-                "and the environment is UNRECORDED: it will not read as `error` and no error "
-                "notification will fire for it. Once the metadata store is healthy, Kill it and "
-                "then Start it",
+                "recorded on it — the metadata store write did not land, so the environment is "
+                "UNRECORDED: it does not read `error` and no error notification fires for it now. "
+                "If its pod is gone it reads `starting` and the recovery pass will flag it "
+                "generically once its grace window elapses; if its pod is still up it reads "
+                "`running` while running the PREVIOUS deployment's worker, and nothing else will "
+                "catch that. Once the metadata store is healthy, Kill it and then Start it",
                 env_id,
             )
             return

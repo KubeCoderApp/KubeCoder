@@ -152,28 +152,48 @@ guard).
 
 **And the recording can itself fail.** `set_op` + `set_error` guard `KeyError` (the folder raced away
 under a delete — there is nothing to record on); any *other* store-write failure — an IO error on the
-ZFS share — arrives **after** `stop()` destroyed the pod, so the env is down with **nothing recorded**:
-no `error`, no notification, a silent `stopped`. That window is **irreducible** — a metadata store that
-cannot be written can hold no posture at all, and `EnvironmentService._record_error` guards exactly the
-same way — so the roll does not invent a retry or a rollback for it. What it does is **refuse to be
-quiet**: the leg logs one loud line naming the env, that its pod is gone, that the failure is
-**unrecorded**, and that Kill + Start is the recovery once the store is healthy.
+share — arrives **after** the roll already took the pod down (or failed to), so the env is left
+half-rolled with **nothing recorded**. The store's per-env lock makes the two writes *serialised*, not
+**atomic**, so where the failure hits decides what is left:
+
+| Where the write failed | What the env is left in | What eventually happens to it |
+| --- | --- | --- |
+| `set_op` landed, `set_error` did not — **pod gone** (the refused-`start()` leg) | `op=start`, no error → derives **`starting`** (never `stopped`), still counting against admission | The **recovery pass** flags it: a pod-less bring-up env past `GRACE` with no recorded error gets recovery's own *generic* no-pod error ([recovery.md](recovery.md)) → `error` + the loud event, minutes late and in recovery's words rather than the roll's |
+| `set_op` landed, `set_error` did not — **pod still alive** (the un-deletable-pod leg) | `op=start`, no error, live stale pod → derives **`running`** | **Nothing.** This is the quiet stale worker the mechanism exists to prevent, reached only by a *triple* fault (graceful delete failed → force-Kill failed → store write failed). The log line is the only thing that says so |
+| `set_op` did not land | `op=stop`, no error → **`stopped`** (pod gone) or **`stopping`** (pod alive) | **Nothing** — recovery deliberately never re-drives a stuck stop; only the operator's Kill clears it |
+
+**The op is written first on purpose:** a landed `op=start` is the one thing that lets the recovery
+backstop rescue the common (pod-gone) leg at all — an env left at `op=stop` is inert and nothing ever
+looks at it again. What no ordering can buy is a *recorded* error: a store that cannot be written can
+hold no posture at all (`EnvironmentService._record_error` guards exactly the same way), so the roll
+invents no retry and no rollback for it. What it does is **refuse to be quiet** — one loud line naming
+the env, that the failure is **unrecorded**, which of the two states it is in, and that Kill + Start is
+the recovery once the store is healthy.
 
 **The invariant the pass leaves behind:** when it returns, **no env is left running a pod stamped with
-an older or absent deployment id — with one bounded, named exception.** Every such env has either been
-driven onto a new pod (`stop` → `start`) or carries a recorded error under a bring-up op — so it derives
-`error` and the operator was told. Worst case is an env that is **down and loudly reported**, never one
-quietly running a stale worker.
+an older or absent deployment id.** Every such env has either been driven onto a new pod (`stop` →
+`start`) or carries a recorded error under a bring-up op — so it derives `error` and the operator was
+told. Worst case is an env that is **down and loudly reported**, never one quietly running a stale
+worker.
 
-> **The exception: an env whose async job was already in flight when the pass ran** (gate 3). The roll
-> never fights a live job, so such an env is skipped — and if its pod was stale it is *still running the
-> previous deployment's worker* when the pass returns. It is **never silent**: a per-env **warning** and
-> its own `LEFT STALE` count in the summary say so, and the operator's action (Stop, then Start) is
-> named. **At boot today it is unreachable on a stale env** — the only job the pre-roll recovery kick
-> can submit is the delete-resume teardown, whose envs are `op=delete` and are already excluded by gate
-> 2 — so the invariant holds absolutely as the pass is wired *now*. The exception exists because gate 3
-> outlives that wiring: the first change that lets a bring-up be in flight for a running env at boot
-> makes it reachable, and it must be loud, not silent.
+It stands on **two bounded conditions**, and both are loud when they fail:
+
+> **1 — no env had an async job in flight when the pass ran** (gate 3). The roll never fights a live
+> job, so such an env is skipped — and if its pod was stale it is *still running the previous
+> deployment's worker* when the pass returns. It is **never silent**: a per-env **warning** and its own
+> `LEFT STALE` count in the summary say so, and the operator's action (Stop, then Start) is named. **At
+> boot today this is unreachable on a stale env** — the only job the pre-roll recovery kick can submit
+> is the delete-resume teardown, whose envs are `op=delete` and are already excluded by gate 2 — so the
+> invariant holds absolutely as the pass is wired *now*. The condition is stated because gate 3 outlives
+> that wiring: the first change that lets a bring-up be in flight for a running env at boot makes it
+> reachable, and it must be loud, not silent.
+>
+> **2 — the metadata store is writable.** The invariant is bought with a *recorded* error, and a store
+> that cannot be written records nothing — for this pass or any other (`EnvironmentService` guards the
+> same way). The failure table above is the whole truth of it: the worst cell is the *triple* fault
+> (graceful delete failed → force-Kill failed → store write failed), which leaves an env reading
+> `running` on the previous deployment's worker. There is no posture that repairs a broken store, so
+> what the roll owes here is **one loud log line**, and it emits it.
 
 ## Where it runs in the lifespan
 

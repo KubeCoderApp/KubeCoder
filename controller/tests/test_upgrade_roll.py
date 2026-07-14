@@ -590,6 +590,14 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
 
     assert _cluster_pod(core, "env-a") is None  # its pod is gone…
     assert metadata_store.read("env-a").last_error is None  # …and nothing could be recorded on it
+    # What that ACTUALLY leaves behind — the claim the docstring makes, asserted rather than
+    # asserted-about. `set_op` landed and `set_error` did not (the lock serialises the pair, it does
+    # not make it atomic), so the env sits at op=start with no error. The watch now delivers the
+    # DELETED for the pod the roll removed; the env derives `starting` — NOT `stopped`, and not
+    # `error` — and keeps counting against admission until the recovery pass flags it past GRACE.
+    assert metadata_store.read("env-a").op is EnvOp.start
+    context.cache.set_pod("env-a", None)
+    assert context.store.get("env-a").status is EnvStatus.starting
     loud = [
         r
         for r in caplog.records
@@ -599,8 +607,8 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     message = loud[0].getMessage()
     assert "env-a" in message
     assert "could not be recorded" in message  # the store write did not land…
-    assert "pod is gone" in message  # …and the env is DOWN, not merely "the roll failed"
-    assert "UNRECORDED" in message
+    assert "UNRECORDED" in message  # …and the env carries no error and fires no notification now
+    assert "`starting`" in message  # …reading `starting`, which is what it will really read
     assert loud[0].exc_info is not None  # the store's own traceback rides along
     # The pass carried on and finished the remaining envs — env-b's start is refused too (the
     # unrecorded env still derives `starting`, so it keeps eating an admission slot), and its
@@ -611,6 +619,52 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     assert metadata_store.read("env-c").last_error is None
     summary = [r for r in caplog.records if r.message.startswith("upgrade roll (deployment")]
     assert "1 rolled, 2 failed" in summary[0].getMessage()
+
+
+def test_an_unrecordable_failure_on_a_live_stale_pod_reads_running_and_only_the_log_says_so(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The worst cell of the failure table, pinned because it is UGLY and the docs now claim it: the
+    # TRIPLE fault — graceful delete fails, the force-Kill escalation fails, and then the store
+    # write that would have flagged the env `error` fails too. `set_op` lands, `set_error` does not,
+    # and the stale pod is genuinely still alive (both deletes failed — the cache is right, not
+    # stale here) → the env derives `running` while running the PREVIOUS worker. That is the
+    # one thing this module exists to prevent, and against a store that cannot be written there is
+    # nothing left to prevent it WITH: no posture records anything, so the loud line is the whole
+    # remedy. If this ever stops being true, the docstring and `upgrade-roll.md` change with it.
+    core = WedgedCore(wedged={"env-wedged"}, force_wedged={"env-wedged"})
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-wedged", deployment_id=OLD)
+    writable = metadata_store.set_error
+
+    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+        if env_id == "env-wedged":
+            raise OSError("the metadata store is unwritable")
+        return writable(env_id, error)
+
+    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    assert _stamp(core, "env-wedged") == OLD  # the pod is STILL THERE, still the old deployment's
+    meta = metadata_store.read("env-wedged")
+    assert meta.op is EnvOp.start  # the op landed…
+    assert meta.last_error is None  # …the error did not
+    assert context.store.get("env-wedged").status is EnvStatus.running  # …so it reads HEALTHY
+    # The only thing in the system that knows: one line — beside the force-Kill failure's own — and
+    # it names the state the env is really in.
+    loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
+    assert len(loud) == 1
+    assert loud[0].levelno >= logging.ERROR
+    message = loud[0].getMessage()
+    assert "`running`" in message
+    assert "PREVIOUS deployment's worker" in message
 
 
 # --- the operator-facing message (CT-24) -----------------------------------------------------
