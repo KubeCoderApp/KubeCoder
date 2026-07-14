@@ -132,6 +132,8 @@ def test_start_and_help_render_equivalent_intro(controller) -> None:  # TS-01-04
         assert start_intro == help_intro
         text, inline, reply_kb = start_intro
         assert "KubeCoder" in text
+        # the manual link rides the outbound /help text as an anchor, not a button (CT-20)
+        assert '<a href="https://kubecoder.home/help/">' in text
         # the intro's inline keyboard is now empty; the reply keyboard rides BOTH fresh sends
         assert inline == []
         assert reply_kb is not None

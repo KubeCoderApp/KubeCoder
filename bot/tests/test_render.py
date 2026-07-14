@@ -165,7 +165,7 @@ def test_view_expired_is_recovery_terminal_with_envs_button() -> None:  # R9 / D
     assert _flat_data(msg) == [cb(render.CB_MENU, "ls")]
 
 
-def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-04
+def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-04 / CT-20
     # The intro no longer carries inline action buttons — it is guidance text carried by the
     # persistent reply-keyboard action bar (the action bar is now the primary navigation).
     msg = render.intro()
@@ -175,6 +175,12 @@ def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-
     # the body states the action bar is primary while the typed slash commands still work
     assert "action bar" in msg.text
     assert "/create" in msg.text and "/ls" in msg.text and "/capacity" in msg.text
+    # The manual is reachable from the intro as an HTML anchor in the TEXT (CT-20). It must stay a
+    # text anchor and never become a url_button(): the assertions above are the point — the reply
+    # keyboard wins over inline buttons in send_or_edit, so a button here would be dropped and the
+    # link would go dead. If someone "upgrades" it to a button, one of these three goes red.
+    assert f'<a href="{render.MANUAL_URL}">' in msg.text
+    assert render.MANUAL_URL == "https://kubecoder.home/help/"
 
 
 def render_action_keyboard_shape(msg: render.RenderedMessage):

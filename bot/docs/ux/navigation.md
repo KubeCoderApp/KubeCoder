@@ -49,6 +49,16 @@ The entry surface is a **persistent reply-keyboard action bar** plus the intro g
 - **The intro** — `intro()` (`render.py`) is now **guidance text only**, no inline action buttons; it
   states the action bar is primary while the typed slash commands still work. It carries the action
   bar's reply keyboard.
+- **The manual link** — the intro's last line points at the operator manual (`MANUAL_URL`,
+  `render.py` — the literal `https://kubecoder.home/help/`, the same address `kc`'s help footer
+  carries). `Settings` (`config.py`) has no key for the manual's origin, so it is a render-layer
+  constant, not config. It is an **HTML anchor in the text**, deliberately **not** a `url_button()`,
+  and must stay one: Telegram permits one `reply_markup` per message, and `messaging.send_or_edit`
+  attaches the `reply_keyboard` when it is set and only *otherwise* builds an inline keyboard from
+  `buttons` — so an inline button added to the intro would be **silently dropped**, and the reply
+  keyboard the intro sets is what would survive. The anchor keeps both: one message, action bar
+  intact, link still tappable. It sprouts no preview card — `send_or_edit` passes
+  `LinkPreviewOptions(is_disabled=True)` on both the send and the edit path.
 
 There is **no native slash-command menu** — `set_my_commands` is not called at startup, and the
 lifespan **clears** any stale `/`-menu a prior build may have left with `delete_my_commands`
