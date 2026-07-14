@@ -111,8 +111,10 @@ ref: main
 cwd: myapp
 
 # The environment profile: the dev container's image and its CPU/memory limits.
-# The name comes from the deployment's catalog; absent = the deployment's default profile.
-profile: python
+# `<...>` names below are PLACEHOLDERS — every one is a name from your own deployment's
+# catalog, and each catalog is separate (see "Names that come from the catalog").
+# Absent = the deployment's default profile.
+profile: <profile-name>
 
 # Extra repositories, cloned into /work/<path> alongside the primary one.
 repos:
@@ -129,17 +131,16 @@ capabilities:
   kubePrdWrite: false       # write access to the prd cluster; absent = the deployment's default
 
 # Catalog services that run alongside your code, as sidecars in the same pod.
-# The names come from the deployment's catalog (see "Names that come from the catalog").
 services:
-  - postgres                # bare name: run it, expose nothing
-  - use: minio              # selector form: run it AND publish these ports on the env's address
+  - <service-name>          # bare name: run it, expose nothing
+  - use: <other-service>    # selector form: run it AND publish these ports on the env's address
     expose: [9000]
 
 # Tool sidecars you can reach with `kc cexec <name> <command>`.
 tools:
-  - use: playwright         # a curated toolchain from the deployment's catalog
+  - use: <toolchain-name>   # a curated toolchain from the deployment's TOOLCHAIN catalog
     expose: [9323]          # optional, like a service
-  - name: pdf-tools         # an inline, repo-private tool sidecar
+  - name: pdf-tools         # an inline, repo-private tool sidecar — your name, not a catalog one
     image: ghcr.io/acme/pdf-tools:1.4
     command: ["cat"]        # the keep-alive command; this IS the default
     args: []
@@ -159,7 +160,7 @@ tools:
 
 # Environment variables projected from the deployment's secret catalog: ENV_VAR: <catalog key>.
 secrets:
-  OPENAI_API_KEY: openai-api-key
+  MY_API_KEY: <secret-catalog-key>
 
 # apt packages installed into the dev container at pod start, before `setup:`.
 packages:
@@ -178,7 +179,7 @@ codeTunnel:
 # the place it is running in.
 preamble:
   instructions: |
-    This environment runs the acme web app. Postgres is on localhost:5432.
+    This environment runs the acme web app. Its database is on localhost:5432.
     Use `kc project build` and `kc project test` rather than invoking pnpm directly.
 
 # Ports your code listens on, published on the environment's own address.
@@ -278,13 +279,13 @@ so rebuild the pod after changing it.
 
 ### `services`
 
-Catalog services (Postgres, object storage, a message broker — whatever the deployment curates) that
-run **as sidecars in your pod**, reachable on `localhost`. Two forms, mixable in one list:
+Catalog services — a database, object storage, a message broker, whatever your deployment curates —
+that run **as sidecars in your pod**, reachable on `localhost`. Two forms, mixable in one list:
 
 ```yaml
 services:
-  - postgres              # bare name
-  - use: minio            # selector form
+  - <service-name>        # bare name
+  - use: <other-service>  # selector form
     expose: [9000]        # publish these of its ports on the environment's own address
 ```
 
@@ -310,11 +311,12 @@ An entry is **either** a catalog selector **or** an inline tool.
 
 ```yaml
 tools:
-  - use: playwright
+  - use: <toolchain-name>
     expose: [9323]     # optional: publish these of its ports on the environment's address
 ```
 
-The container is named after `use`, so that is what you pass to `kc cexec`.
+The container is named after `use`, so that is what you pass to `kc cexec`. Toolchains are their own
+catalog — a name that exists there is **not** thereby a `profile` or a `services:` name.
 
 **The inline form** — a tool this repository defines itself:
 
@@ -364,7 +366,7 @@ Environment variables projected into the dev container from the deployment's **s
 
 ```yaml
 secrets:
-  OPENAI_API_KEY: openai-api-key      # ENV_VAR_NAME: <catalog key name>
+  MY_API_KEY: <secret-catalog-key>    # ENV_VAR_NAME: <catalog key name>
 ```
 
 The key on the left is the variable name your code sees; the value on the right is a key in the
@@ -415,11 +417,15 @@ codeTunnel:
   autoStart: false
 ```
 
-`autoStart` decides whether the [VS Code tunnel](../behavior/tunnel.md) starts with the pod. Default
-`true` — the tunnel is on by default. Setting it to `false` does not remove the tunnel; it can still
-be started on demand.
+`autoStart` decides whether the [VS Code tunnel](../behavior/tunnel.md) starts with the pod.
 
-Whether the environment has a tunnel **at all** is decided by the `profile`, not here.
+- **Block absent** (the normal case) — the **profile** decides. On the standard profile the tunnel
+  starts with the pod, so you get one without asking.
+- **Block present** — your value wins over the profile's, and `autoStart` itself defaults to `true`
+  within the block. So the reason to write this block is `autoStart: false`.
+
+Setting it to `false` does not remove the tunnel; it can still be started on demand. And whether the
+environment has a tunnel **at all** is decided by the `profile`, not here.
 
 **Read when the pod is built.**
 
@@ -496,29 +502,34 @@ merged, not duplicated — but naming one with different dotting (`npm-global` f
 
 ## Names that come from the catalog
 
-Four things in this file are **names, not definitions**:
+Four things in this file are **names, not definitions**, and each is drawn from a **separate**
+catalog:
 
-- `profile`
-- every entry in `services:`
-- every `use:` in `tools:`
-- every **value** in `secrets:`
+| In the file | Resolved against |
+| --- | --- |
+| `profile` | the deployment's **profiles** |
+| an entry in `services:` | the deployment's **services** |
+| a `use:` in `tools:` | the deployment's **toolchains** |
+| a **value** in `secrets:` | the deployment's **secret catalog** |
 
-They are resolved against your KubeCoder deployment's own configuration — the **controller config**,
-delivered at deploy time by the chart — not against anything in your repository. That is what makes
-them useful: the operator curates one Postgres, one Playwright toolchain, one OpenAI key, and every
-repository selects them by name.
+The four namespaces are separate: a name that is a toolchain is not thereby a profile. They are
+resolved against your KubeCoder deployment's own configuration — the **controller config**, delivered
+at deploy time by the chart — not against anything in your repository. That is what makes them
+useful: the operator curates each thing once, and every repository selects it by name.
 
 **This manual cannot list the names**, because they are per-deployment and change without any code
 change. The live list is in the controller's configuration (the chart's controller-config values for
 your deployment) — that is the one place to look, and the operator who deployed KubeCoder owns it.
+The examples on this page use `<placeholder>` names for exactly that reason: substitute your
+deployment's.
 
-A name that is not in the catalog is **not** caught when the file is parsed: the environment fails
-to come up, and the failure is reported on the environment.
+A name that is not in its catalog is **not** caught when the file is parsed — it surfaces later, when
+the environment is composed (see below).
 
 ## Validation, and where the errors show up
 
-The file is rejected in two places — but both reach you the same way (see below), so treat this as
-one list of things that will not fly.
+The file is rejected in two places. Both stop the environment, so read this as one list of things
+that will not fly — but they do not report identically (see the end of this section).
 
 **When the file is parsed:**
 
@@ -546,6 +557,8 @@ collide inside the pod, so a file that parses can still be rejected here:
   `gradle` and a selected toolchain's `.gradle` — cannot coexist.
 - A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
   shared repo's; and two shared repos claiming the same `path`.
+- A `profile`, `services:` entry or `secrets:` value that is **not in its catalog**. (Unlike the
+  rules above, this one is not a tidy validation error — see below.)
 
 Where the failure lands depends on what you were doing:
 
@@ -554,6 +567,12 @@ Where the failure lands depends on what you were doing:
   error as detail.
 - **Syncing** a running environment with a bad `config.yaml` → the sync **fails** with the same
   message and **nothing is applied**. The running environment is untouched.
+
+**The one ragged edge.** An out-of-catalog **service** name (or secret key) is not turned into that
+clean "`.kubecoder/config.yaml` is invalid" message the way an unknown toolchain `use:` is. On
+create/start it still lands the environment in **error**; on a **sync** it can surface as an opaque
+internal error instead. If a sync fails with something unhelpful right after you added a `services:`
+entry or a `secrets:` value, check the name against the catalog first — that is the likely cause.
 
 ## Using both files together
 

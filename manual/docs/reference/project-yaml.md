@@ -6,34 +6,51 @@ answer. An agent asked to build runs [`kc project build`](cli/kc-project-build.m
 build, not a plausible guess at one; a green `kc project build && kc project test` is a signal you
 can trust.
 
-It is read by **`kc`, inside the environment**. Nothing else reads it: no controller, no Kubernetes,
-no network. Editing it takes effect on the next `kc project` run — there is nothing to sync and
-nothing to restart.
+It is read **inside the environment**, not by the pod builder: editing it takes effect on the next
+run — there is nothing to sync and nothing to restart. Unlike `config.yaml`, the environment does not
+have to be rebuilt for a change here to count.
 
 ## Which file do you want?
 
 | | [`.kubecoder/config.yaml`](config-yaml.md) | `.kubecoder/project.yaml` |
 | --- | --- | --- |
 | Owns | the environment's **shape** | the project's **automation** |
-| Read by | the **controller**, when it builds the pod | **`kc`**, inside the pod, when you run it |
+| Read by | the **controller**, when it builds the pod | **`kc`** in the pod — and the remote project surface (below) |
 | Holds | repos, profile, services, tools, secrets, ports | `setup` / `build` / `test` / `lint` per component |
+| A change takes effect | when the pod is rebuilt (mostly) | on the next run |
 
-## Where it lives, and which one `kc` reads
+## The two readers
 
-One file per repository, beside `config.yaml`: `<repo>/.kubecoder/project.yaml`.
+The file has **two** consumers, and they disagree about one thing — which repository they look in:
 
-`kc project` looks for `.kubecoder/project.yaml` **relative to the directory you are standing in**,
-and it does **not** search upwards. That is an operator-visible fact, not an implementation detail:
+**1. `kc project`, in a shell inside the pod.** It reads `.kubecoder/project.yaml` **relative to the
+directory you are standing in**, and it does **not** search upwards:
 
 ```sh
-cd /work/myapp        && kc project list   # reads /work/myapp/.kubecoder/project.yaml
-cd /work/other-repo   && kc project list   # reads /work/other-repo's file — a different project
+cd /work/myapp         && kc project list  # reads /work/myapp/.kubecoder/project.yaml
+cd /work/other-repo    && kc project list  # reads other-repo's file — a different project
 cd /work/myapp/backend && kc project list  # finds nothing: there is no project.yaml here
 ```
 
-So each repository in the environment can carry its own `project.yaml`, and **where you stand
-decides which one runs**. Sub-projects inside a repository are *components* in the repository's one
-file — not files of their own.
+So from a shell, **where you stand decides which file runs**.
+
+**2. The remote project surface** — how an agent *outside* the environment (via KubeCoder's MCP
+tools: `list_projects`, `build_project`, `test_project`, `lint_project`, `setup_project`) lists and
+runs your automation without shelling in. This one is **not** cwd-bound: it walks **every**
+repository in the environment, reads each one's `project.yaml`, and runs the verb in each. That is
+why a component's rows carry the repository they came from — two repositories may both declare a
+`backend`.
+
+Two consequences worth knowing:
+
+- A component you can only reach by `cd`-ing to its repository from a shell is reachable **by name**
+  from the remote surface, across every repository at once.
+- A **malformed** `project.yaml` in *any* repository of the environment fails the whole env-wide
+  listing — not just that repository's. A broken file in a repo you are not working in will still
+  break the remote list.
+
+Either way: one file per repository, beside `config.yaml`, at `<repo>/.kubecoder/project.yaml`.
+Sub-projects inside a repository are *components* in that one file — never files of their own.
 
 ## An annotated example
 
@@ -129,8 +146,9 @@ which is the directory the verbs will actually run in — so if you are unsure, 
 ### `description`
 
 A one-line human summary of the component. It is not decoration: it is what
-[`kc project list`](cli/kc-project-list.md) shows, and what an agent picking a project to work in
-reads. On `root`, it is the repository's own description.
+[`kc project list`](cli/kc-project-list.md) shows **and** what the remote project listing hands an
+agent that is choosing which project to work in — often the only thing it knows about your
+components. On `root`, it is the repository's own description.
 
 ### `jenkins`
 

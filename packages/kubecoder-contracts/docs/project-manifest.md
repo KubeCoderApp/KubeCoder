@@ -12,8 +12,11 @@ The two files own crisply different concerns:
 - **`config.yaml`** (`Manifest`) owns the environment's **shape** — extra repos, apt packages,
   secrets, toolchain sidecars. It is **controller-parsed** at (re)constitution.
 - **`project.yaml`** (`ProjectManifest`) owns **project automation** — how to set up, build, test,
-  and lint the repo's build units. It is **`kc`-parsed** (the worker Go binary), pure-local, with
-  no controller or k8s contact.
+  and lint the repo's build units. It is **`kc`-parsed** (the worker Go binary): the CLI seat is
+  pure-local, cwd-bound, with no controller or k8s contact. Since slice 076 the same parser is also
+  reached **remotely** — the worker's env-wide fan-out (`internal/projects`) behind the controller's
+  `GET/POST /environments/{envId}/projects[/{verb}]` proxy (D152) reads every repo's manifest, so the
+  file has a second, cwd-independent reader. It is still never controller-*parsed*.
 
 A single `project.yaml` per repo (not one per sub-project) is chosen for discoverability and
 because these are holistic, cross-component entry points run in a defined order — inherently a
