@@ -9,6 +9,9 @@ __pycache__/
 dist/
 build/
 
+# The operator manual's local mkdocs build output (the image builds its own)
+manual/site/
+
 # Local env / editor scratch
 .env
 *.local

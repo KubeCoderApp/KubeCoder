@@ -23,7 +23,18 @@ codegen and its drift gate are documented in the
 
 ## Build & deploy
 
-CI builds **one image per deployable** (controller, worker, bot) with kaniko, mirroring the
-per-deployable Jenkinsfile layout of the operator's other projects (D053). Chart deployment is a
-separate, deliberate step — building an image does not by itself roll the release. The deploy paths
-are described in the root `CLAUDE.md`.
+CI builds **one image per deployable** with kaniko, mirroring the per-deployable Jenkinsfile layout
+of the operator's other projects (D053). Two of the images it builds are **not** apps and have no
+uv-workspace member behind them:
+
+- `kubecoder-manual` — nginx over the [operator manual](operator-manual.md)'s MkDocs build
+  (`manual/`). Its toolchain is the `manual` **dependency group** in the root `pyproject.toml`, not
+  a workspace member: the manual is not a Python package, and a member would drag mkdocs into
+  `uv sync --all-packages` and into pytest's `testpaths` for no benefit.
+- `kubecoder-ingress` — the controller pod's pure-routing nginx front door
+  (`controller/Dockerfile.ingress`; see [controller-ingress.md](../platform/controller-ingress.md)).
+  It carries config files only, no application code.
+
+Both ride in the controller's pod as sidecars, so both must exist in the registry before the chart
+is rolled. Chart deployment is a separate, deliberate step — building an image does not by itself
+roll the release. The deploy paths are described in the root `CLAUDE.md`.

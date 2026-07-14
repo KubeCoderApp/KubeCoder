@@ -8,3 +8,6 @@
 .llmbox/
 .vscode/
 .claude/
+# A local `mkdocs build` leaves manual/site/ in the working tree; the kaniko context is the
+# working tree, so keep a stale local build out of the manual image (which builds its own).
+manual/site/

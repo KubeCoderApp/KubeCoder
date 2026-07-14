@@ -28,6 +28,10 @@ doc. Read the entry for the area you're working in.
   single `KUBECODER_` prefix; required upstream names (`GH_TOKEN`, `TZ`, `HOME`, …) are exempt.
 - [conventions/no-database.md](conventions/no-database.md) — no database: env state lives in k8s
   objects labelled `env-id`; the controller reconciles from the cluster, the bot from the controller.
+- [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
+  (`manual/`, an MkDocs site at `/help/`): why it is a second scope outside `docs/` and restates
+  freely, the `mkdocs build --strict` gate, the `llms-full.txt` contract, and the maintenance rule
+  binding a user-visible change to its manual page.
 - [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake
   only what we don't control: tests use real implementations (tmux, git, our own services) with
   scripted setup/teardown; the availability rule (make it available, don't work around it) and the
@@ -42,6 +46,10 @@ doc. Read the entry for the area you're working in.
 
 ## Platform & deployment (`platform/`)
 
+- [platform/controller-ingress.md](platform/controller-ingress.md) — the controller pod's three
+  containers (ingress 8090 / controller 8080 / manual 8081): one door for every caller, the
+  preserved `/help` prefix, the 660s timeout ladder that keeps long `kc project` commands alive, and
+  why the manual sidecar has no readiness probe.
 - [platform/node-placement.md](platform/node-placement.md) — the srvk8s4 dedicated-node taint +
   tolerations and storage-anchored placement; the bot is unpinned.
 - [platform/shared-home.md](platform/shared-home.md) — one shared durable ZFS home for every env pod,

@@ -41,6 +41,12 @@ scope's `index.md`. Rules and upkeep: [`docs/documentation-model.md`](docs/docum
 `DNNN` ids are stable anchors; `../KubeCoderSpecs/decisions.md` is only the thin index pointing at
 the doc that holds each decision.
 
+The **user-facing manual** is a second scope: `manual/` (an MkDocs site served at
+`https://kubecoder.home/help/`). **A slice that changes user-visible behavior — `config.yaml` /
+`project.yaml` keys, bot controls, `kc` commands, sync/lifecycle semantics — updates the manual page
+that covers it, in that slice.** Rules, the `mkdocs build --strict` gate and the full rule:
+[`docs/conventions/operator-manual.md`](docs/conventions/operator-manual.md).
+
 ## Design philosophy
 
 - **Clean breaking changes** on internal interfaces. Everything here deploys together and has no

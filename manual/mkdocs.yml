@@ -1,0 +1,71 @@
+# The operator manual — KubeCoder's user-facing documentation. Deliberately NOT under `docs/`:
+# `docs/` is design documentation that states every fact exactly once, while the manual is
+# task-oriented and restates freely. Rules: ../docs/conventions/operator-manual.md.
+#
+# Built to a static site by `manual/Dockerfile` and served by the controller pod's `manual`
+# sidecar at https://kubecoder.home/help/ (../docs/platform/controller-ingress.md).
+#
+# The build IS the gate — `--strict` turns MkDocs' warnings into errors:
+#
+#     uv run --all-packages --group manual mkdocs build --strict -f manual/mkdocs.yml
+#
+site_name: KubeCoder manual
+site_description: Running, configuring and driving KubeCoder environments — the operator's manual.
+
+# Required: mkdocs-llmstxt refuses to load without it ("'site_url' must be set in the MkDocs
+# configuration to be used with the 'llmstxt' plugin"). It does NOT bake the origin into the
+# pages — internal links and asset refs stay relative in the built HTML; only <link rel="canonical">
+# and the llms.txt entries go absolute, which is exactly what a machine-readable index wants.
+site_url: https://kubecoder.home/help/
+
+theme:
+  name: material
+  features:
+    - navigation.top
+    - navigation.sections
+    - content.code.copy
+  # `navigation.instant` is deliberately absent: it is the Material feature that would bake the
+  # origin into runtime behavior, and this site is served under a /help/ prefix by a sidecar.
+
+plugins:
+  - search
+  - llmstxt:
+      markdown_description: >-
+        KubeCoder runs a dev environment per project in Kubernetes. This manual covers configuring
+        an environment (.kubecoder/config.yaml, .kubecoder/project.yaml), the in-pod `kc` command
+        line, and driving environments from Telegram.
+      # llms-full.txt inlines EVERY page's markdown into one file. Claude running inside an
+      # environment fetches exactly that one file over the in-cluster Service and never follows a
+      # link — it cannot: the absolute https://kubecoder.home links inside llms.txt are unusable
+      # from an env pod, whose trust store lacks the homelab step-ca root CA. Removing
+      # `full_output` silently breaks the env CLAUDE.md's pointer at the manual.
+      full_output: llms-full.txt
+      sections:
+        KubeCoder manual:
+          # fnmatch, not pathlib globbing — `*` crosses `/`, so this single pattern matches every
+          # page at any depth. Keep it that way: a page NOT matched by a `sections` pattern is
+          # absent from llms.txt and llms-full.txt, i.e. invisible to in-env Claude, silently and
+          # with no build error.
+          - "*.md"
+
+validation:
+  nav:
+    # Default is INFO, which --strict ignores. As a warning it becomes a build failure, so a page
+    # that exists but was never added to the nav cannot ship orphaned.
+    omitted_files: warn
+    not_found: warn
+  links:
+    # A link written as /help/... (or any root-absolute path) is not validated by MkDocs and breaks
+    # the moment the site moves; write relative links between pages instead.
+    absolute_links: warn
+
+# The nav is the contract with the pages later slices add. Intended section order — slot new pages
+# in consistently:
+#
+#     Home → Reference (config.yaml, project.yaml, the kc CLI) → Behavior → Using KubeCoder
+#     (Telegram, automation)
+#
+# Add a page and its nav row in the SAME change: --strict fails on a nav entry pointing at a
+# missing file, and (see `validation.nav.omitted_files` above) on a page missing from the nav.
+nav:
+  - Home: index.md

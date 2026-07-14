@@ -30,6 +30,17 @@ dev = [
     "radon>=6",
     "complexipy>=3",
 ]
+# The operator manual's MkDocs toolchain (manual/, served at /help/). A dependency
+# GROUP, not a workspace member: the manual is not a Python package, and a member
+# would drag it into `uv sync --all-packages` and pytest's testpaths for no benefit.
+# Not in default-groups either, so it stays out of every app's venv and out of CI's
+# validate stage; the manual image's builder installs it alone with
+# `uv sync --frozen --only-group manual`. It is still locked in uv.lock, so the image
+# build and a local `mkdocs build` install the same versions.
+manual = [
+    "mkdocs-material>=9.5",
+    "mkdocs-llmstxt>=0.2",
+]
 
 [tool.pytest.ini_options]
 # importlib mode lets identically-named test modules (test_health.py) coexist across

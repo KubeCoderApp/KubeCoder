@@ -44,6 +44,16 @@ Scope rule: design belongs to the subproject it describes. Design that spans sub
 describes the system as a whole (the components, the wire surfaces, shared conventions), lives in the
 **root** `docs/`.
 
+## The manual is the other scope
+
+`docs/` is not the whole documentation set. The **operator manual** (`manual/`, an MkDocs site
+served at `/help/`) is user-facing documentation, and it runs under the opposite rule: where a
+design doc states every fact exactly once and links rather than restates, a manual page **restates
+freely** so its reader is never sent on a link hunt. The two scopes are kept apart precisely so
+neither rule has to lose — see [conventions/operator-manual.md](conventions/operator-manual.md),
+which also carries its build gate and its maintenance rule: **a slice that changes user-visible
+behavior updates the manual page that covers it.**
+
 ## Decisions
 
 `DNNN` ids stay — they are stable anchors referenced from slices, the API contracts, and code, and

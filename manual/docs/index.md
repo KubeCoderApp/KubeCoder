@@ -1,0 +1,52 @@
+# KubeCoder
+
+KubeCoder gives a project its own development environment inside the homelab Kubernetes cluster.
+One environment is one pod: your repositories checked out on a durable shared home, Claude Code
+sessions running against them, the services and toolchains the project needs alongside, and — when
+you want to look over its shoulder — a VS Code tunnel you attach to from your laptop.
+
+Nothing about an environment is hand-built. You describe it in a file, KubeCoder creates it, and you
+drive it from wherever you happen to be.
+
+## The three seats you drive it from
+
+**Telegram.** The bot is the remote control. Create an environment, start and stop it, watch its
+lifecycle notifications arrive, talk to a Claude session, and see what the cluster has room for —
+from your phone, without a terminal.
+
+**`kc`, inside the environment.** The in-pod command line is what an agent (and you, in a shell)
+uses to get work done: `kc session` to open and drive Claude sessions, `kc project` to run the
+project's own setup/build/test/lint commands, `kc env sync` to pull the environment back in line
+with its configuration, `kc cexec` to reach into a sidecar container.
+
+**Your editor.** The VS Code tunnel attaches your local editor to the running pod, so the code you
+are looking at is the code the agent is changing.
+
+## The two files you write
+
+An environment is configured from files in the repository, not from a control panel:
+
+- **`.kubecoder/config.yaml`** describes the *environment* — which repositories to check out, which
+  catalog services and toolchains to run alongside them, which ports to expose, what the agent is
+  allowed to do, and what it should be told about the place it is running in.
+- **`.kubecoder/project.yaml`** describes the *project* — the curated entry points for setting up,
+  building, testing and linting each component, so that `kc project build` means something specific
+  and repeatable rather than "whatever the agent guessed".
+
+## What this manual covers
+
+The navigation on the left is the complete list of what exists today. As the manual fills in, it is
+organised as:
+
+- **Reference** — one page per file you author (`.kubecoder/config.yaml`, `.kubecoder/project.yaml`)
+  and one for the `kc` command line: every key, every command, what it does and what it defaults to.
+- **Behavior** — how an environment behaves once it is running: sync modes, the difference between
+  resetting and deleting, how sessions live and die, how the tunnel comes and goes.
+- **Using KubeCoder** — driving environments from Telegram, and from automation.
+
+## For agents
+
+The whole manual is also published as machine-readable markdown: an index at `llms.txt`, and every
+page inlined into a single file at `llms-full.txt` — both at the site root, so
+`https://kubecoder.home/help/llms-full.txt`. Claude running inside a KubeCoder environment is
+pointed at the latter (over the in-cluster address), so it can read the manual in one fetch.

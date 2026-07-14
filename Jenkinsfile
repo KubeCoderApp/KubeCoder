@@ -128,6 +128,36 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
             }
         }
 
+        // The operator manual (slice 084, D158) — a sidecar of the controller pod, not an app.
+        // This stage is also the manual's ONLY structural gate: the builder runs
+        // `mkdocs build --strict`, so a broken internal link, a nav entry pointing at a missing
+        // page, or a page missing from the nav fails the build here. There is no separate lint or
+        // pytest gate for the manual (its toolchain is the `manual` dependency group, deliberately
+        // outside `uv sync --all-packages`).
+        stage('Build kubecoder-manual') {
+            container('kaniko') {
+                helmCharts.kaniko("manual/Dockerfile", ".", [
+                    "registry:5000/kubecoder-manual:${currentBuild.number}",
+                    "registry:5000/kubecoder-manual:latest",
+                ])
+            }
+        }
+
+        // The controller pod's front door (slice 084, D159): a pure-routing nginx sidecar that is
+        // the Service's targetPort — /help/ to the manual container, everything else to the
+        // controller. The image build runs `nginx -t`, which is the only automated check either
+        // nginx config gets; it is a SYNTAX check only, and cannot see the config's load-bearing
+        // 660s proxy_read_timeout (without which every long `kc project` command 504s). That one
+        // is verified against prd on the deployment tail.
+        stage('Build kubecoder-ingress') {
+            container('kaniko') {
+                helmCharts.kaniko("controller/Dockerfile.ingress", ".", [
+                    "registry:5000/kubecoder-ingress:${currentBuild.number}",
+                    "registry:5000/kubecoder-ingress:latest",
+                ])
+            }
+        }
+
         // Push-to-deploy: trigger the HelmCharts target-state pipeline so the freshly
         // built images roll out (cicd.helmDeploy() mirrors DockerImages/Jenkinsfile). The
         // kubecoder chart only manages the controller/worker/bot Deployments — the per-env
