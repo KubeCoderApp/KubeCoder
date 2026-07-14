@@ -29,9 +29,12 @@ LABEL_FRONT_SERVICE = "kubecoder.local/front-service"
 # NOT a restart-fingerprint member: after a deploy every running pod carries the previous id, and
 # treating that as a manifest-shaped delta would 409 every safe-sync until the env is rolled.
 #
-# It lives here, not next to the composer's two other controller-internal annotations, because
-# ``live.py`` — the leaf that imports nothing from the package — reads it, and this is the one
-# stamped-marker module both it and ``podcomposer`` can import.
+# It lives here, not next to the composer's two other controller-internal annotations, because both
+# the writer (``podcomposer``) and the reader (``live``) need it, and ``live`` must not import
+# ``podcomposer``: ``k8s.py`` imports ``live``, so pulling the composer (and with it ``config``,
+# ``gitclient``, ``manifest_reader``) into it would grow an import cycle. This module imports
+# nothing at all, which is what makes it safe for ``live`` to depend on — the same reason the labels
+# below are here rather than in the composer that stamps them.
 DEPLOYMENT_ID_ANNOTATION = "kubecoder.local/deployment-id"
 
 # Selector for "all objects this controller manages".

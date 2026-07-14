@@ -4,7 +4,11 @@ The running side is a hand-built pod/Service dict (the shapes ``PodComposer`` ap
 test can write the running resource strings verbatim, which is what makes the D2
 canonicalisation-equivalence trap expressible). The candidate side is a real
 ``PodComposer.compose`` against a constructed ``Manifest``. The extractor reduces both to the
-same six-member fingerprint and ``compute_restart_deltas`` reports the differing members.
+same eight-member fingerprint (the original six, plus ``tools`` — slice 023, D6 — and
+``shared_repos`` — slice 058, D122) and ``compute_restart_deltas`` reports the differing members.
+The count is load-bearing, not incidental: a controller-internal pod annotation the composer adds
+(the slice-083 deployment stamp) is inert only because the fingerprint reads exactly these eight
+and nothing else, so ``test_fingerprint_has_exactly_eight_members`` pins it.
 """
 
 from __future__ import annotations

@@ -8,13 +8,19 @@ a stale watch is exercised without monkeypatching ``WatchLoop.is_alive``.
 from __future__ import annotations
 
 import threading
+from dataclasses import replace
 from typing import Any
 
+from kubecoder_contracts import Manifest
 from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.metadata import MetadataStore
+from kubecoder_controller.podcomposer import PodComposer
 from kubecoder_controller.watch import STALENESS_DEADLINE_SECONDS
 
-from .conftest import FakeCoreV1, FakeRbacV1, make_context
+from .conftest import SAMPLE_MANIFEST, FakeCoreV1, FakeRbacV1, make_context
+
+ENV_ID = "pvginkel-da-abc"
 
 
 class _Clock:
@@ -168,6 +174,44 @@ def test_build_context_wires_slice_058_services(
     assert isinstance(context.store._detector, DeadWeightDetector)
     assert isinstance(context.repo_cleanup_service, RepoCleanupService)
     assert isinstance(context.shared_repo_gc_loop, SharedRepoGCLoop)
+
+
+def test_both_composition_roots_bind_the_settings_deployment_id(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Slice 083 (CT-04/D156): the composer takes four same-typed strings POSITIONALLY, and the
+    # required-parameter choice only closes *omission* — nothing else rejects a mis-BIND. Bound to
+    # (say) the catalog Secret name, every env pod would carry a stamp that is identical on every
+    # deploy, so task 04's boot pass would see a "fresh" stamp everywhere and roll NOTHING, for ever
+    # — silently, with the whole suite green. So drive the REAL production root (``build_context`` —
+    # the only one that composes a pod in the cluster) with a deployment id distinct from every
+    # other Settings string, and read the stamp back off a composed pod. The test (``make_context``)
+    # must stay equivalent, or every composer test in the suite exercises a differently-wired
+    # composer than production.
+    from kubecoder_controller.context import build_context
+    from kubecoder_controller.k8s import K8sClient
+
+    settings = replace(settings, deployment_id="deployment-id-and-no-other-settings-field")
+
+    def _stamp(composer: PodComposer) -> str:
+        composed = composer.compose(
+            ENV_ID,
+            "pvginkel/DesignAssistant",
+            Manifest.model_validate(SAMPLE_MANIFEST),
+            "tok",
+            f"{ENV_ID}.self-tok",
+            None,
+        )
+        return composed.pod["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION]
+
+    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1())
+    production = build_context(settings, config, k8s)
+    assert _stamp(production.env_service._composer) == settings.deployment_id
+    # ONE composer serves both the create and the sync path, so a /sync candidate carries it too.
+    assert production.sync_service._composer is production.env_service._composer
+
+    test_root = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    assert _stamp(test_root.env_service._composer) == settings.deployment_id
 
 
 def test_lifespan_starts_and_stops_shared_repo_gc(

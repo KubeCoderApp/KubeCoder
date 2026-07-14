@@ -245,8 +245,9 @@ def pod_liveness_from_obj(obj: Any) -> PodLiveness:
     re-derives "is this pod dead" from a raw object of their own — a hand-rolled dict walk would
     pass every test against the fake and misbehave in production against a model object.
 
-    It lives in this module — the leaf that imports nothing from the package — precisely so
-    ``k8s.py`` can reach it without an import cycle (``pod_alive`` imports ``K8sClient``)."""
+    It lives in this module — a leaf that imports nothing from the package but ``constants`` (itself
+    import-free) — precisely so ``k8s.py`` can reach it without an import cycle (``pod_alive``
+    imports ``K8sClient``)."""
     if obj is None:
         return PodLiveness.absent
     return pod_liveness(live_pod_from_obj(obj))
