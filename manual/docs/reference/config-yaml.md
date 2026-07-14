@@ -16,8 +16,9 @@ Two files, two concerns. Getting this wrong is the most common first mistake:
 | | `.kubecoder/config.yaml` | [`.kubecoder/project.yaml`](project-yaml.md) |
 | --- | --- | --- |
 | Owns | the environment's **shape** | the project's **automation** |
-| Read by | the **controller**, when it builds the pod | **`kc`**, inside the pod, when you run it |
+| Read by | the **controller**, when it builds the pod | **`kc`** in the pod — and the [remote project surface](project-yaml.md#the-two-readers) |
 | Holds | repos, profile, services, tools, secrets, ports | `setup` / `build` / `test` / `lint` per component |
+| A change takes effect | when the pod is rebuilt (mostly) | on the next run |
 
 Build and test commands do **not** belong in `config.yaml`. The one bridge between the two is
 `setup:` — see [Using both files together](#using-both-files-together).
@@ -419,8 +420,9 @@ codeTunnel:
 
 `autoStart` decides whether the [VS Code tunnel](../behavior/tunnel.md) starts with the pod.
 
-- **Block absent** (the normal case) — the **profile** decides. On the standard profile the tunnel
-  starts with the pod, so you get one without asking.
+- **Block absent** (the normal case) — the **profile** decides, so the answer is your deployment's,
+  not this page's. (Profiles commonly start the tunnel with the pod; see
+  [the tunnel](../behavior/tunnel.md).)
 - **Block present** — your value wins over the profile's, and `autoStart` itself defaults to `true`
   within the block. So the reason to write this block is `autoStart: false`.
 
@@ -523,13 +525,14 @@ your deployment) — that is the one place to look, and the operator who deploye
 The examples on this page use `<placeholder>` names for exactly that reason: substitute your
 deployment's.
 
-A name that is not in its catalog is **not** caught when the file is parsed — it surfaces later, when
-the environment is composed (see below).
+A name that is not in its catalog is **not** caught when the file is parsed. What happens instead
+depends on which catalog you got wrong, and one of the three is nastier than the others — see [a
+mistyped catalog name](#a-mistyped-catalog-name).
 
 ## Validation, and where the errors show up
 
-The file is rejected in two places. Both stop the environment, so read this as one list of things
-that will not fly — but they do not report identically (see the end of this section).
+The file is rejected in two places, and a **mistyped catalog name** is a third story of its own (it
+is not "rejected" at all — see below). Start here:
 
 **When the file is parsed:**
 
@@ -557,10 +560,8 @@ collide inside the pod, so a file that parses can still be rejected here:
   `gradle` and a selected toolchain's `.gradle` — cannot coexist.
 - A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
   shared repo's; and two shared repos claiming the same `path`.
-- A `profile`, `services:` entry or `secrets:` value that is **not in its catalog**. (Unlike the
-  rules above, this one is not a tidy validation error — see below.)
 
-Where the failure lands depends on what you were doing:
+Either way, where the failure lands depends on what you were doing:
 
 - **Creating, starting or resetting** an environment with a bad `config.yaml` → the environment goes
   to **error**, and the reported problem says `.kubecoder/config.yaml is invalid` with the parse
@@ -568,17 +569,32 @@ Where the failure lands depends on what you were doing:
 - **Syncing** a running environment with a bad `config.yaml` → the sync **fails** with the same
   message and **nothing is applied**. The running environment is untouched.
 
-**The one ragged edge.** An out-of-catalog **service** name (or secret key) is not turned into that
-clean "`.kubecoder/config.yaml` is invalid" message the way an unknown toolchain `use:` is. On
-create/start it still lands the environment in **error**; on a **sync** it can surface as an opaque
-internal error instead. If a sync fails with something unhelpful right after you added a `services:`
-entry or a `secrets:` value, check the name against the catalog first — that is the likely cause.
+### A mistyped catalog name
+
+The four [catalog names](#names-that-come-from-the-catalog) are the exception to all of the above:
+they are **not** checked against the catalog when the file is parsed, and the three behave
+differently. Know which one you are looking at, because one of them fails *silently*:
+
+| You mistyped | What happens |
+| --- | --- |
+| a toolchain `use:` | a clean rejection, exactly like the rules above: the environment reports `.kubecoder/config.yaml is invalid`, naming the unknown toolchain |
+| `profile:` or a `services:` name | the environment **fails to come up**: creating or starting lands it in **error**. On a *sync* it can surface as an opaque internal error rather than a helpful message |
+| a `secrets:` **value** | **nothing is checked, and nothing complains.** The environment is created, the pod is applied, and then the dev container cannot start — because it is asking Kubernetes for a secret key that does not exist |
+
+**That last row is the one to remember.** A typo'd secret key does not produce an error state and does
+not fail a sync. The environment simply **never finishes starting**: it sits in `starting` /
+`provisioning`, with no problem reported anywhere, because as far as KubeCoder is concerned it did
+everything right — the pod exists, and the pod is waiting.
+
+So: **an environment stuck starting, with no error message, and a `secrets:` block you just edited —
+check the key names against the catalog.** That is the single most likely cause, and nothing in the
+product will tell you so.
 
 ## Using both files together
 
 `config.yaml` is read once when the pod is built, by the controller.
-[`project.yaml`](project-yaml.md) is read every time you run `kc project`, inside the pod. The clean
-arrangement is:
+[`project.yaml`](project-yaml.md) is read every time its automation runs — by `kc project` inside the
+pod, and by the remote project surface an agent drives from outside. The clean arrangement is:
 
 ```yaml
 # .kubecoder/config.yaml

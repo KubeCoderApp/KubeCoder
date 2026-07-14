@@ -37,9 +37,10 @@ So from a shell, **where you stand decides which file runs**.
 **2. The remote project surface** — how an agent *outside* the environment (via KubeCoder's MCP
 tools: `list_projects`, `build_project`, `test_project`, `lint_project`, `setup_project`) lists and
 runs your automation without shelling in. This one is **not** cwd-bound: it walks **every**
-repository in the environment, reads each one's `project.yaml`, and runs the verb in each. That is
-why a component's rows carry the repository they came from — two repositories may both declare a
-`backend`.
+repository in the environment, reads each one's `project.yaml`, and runs the verb in each. Components
+are addressed by name across the whole environment — and when two repositories declare the same name
+(a `root` each, say), the listing names the repository each one came from, so they stay tellable
+apart.
 
 Two consequences worth knowing:
 
