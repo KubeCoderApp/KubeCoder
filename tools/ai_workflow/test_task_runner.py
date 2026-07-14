@@ -1,8 +1,9 @@
 """Tests for task_runner.Runner — the bounded task loop as a state machine.
 
-Sessions and git are faked: each test scripts the sequence of (role, outcome)
-verdicts it expects the runner to request, and asserts on transitions, caps,
-state.json, and bail-outs. No claude process is spawned.
+Sessions, git, and the deterministic test gate are faked: each test scripts
+the sequence of (role, outcome) verdicts it expects the runner to request —
+plus the gate's green/red sequence — and asserts on transitions, caps,
+state.json, and bail-outs. No claude process is spawned and no real suite runs.
 
 Run: `python3 tools/ai_workflow/test_task_runner.py` or via pytest.
 """
@@ -53,18 +54,36 @@ class FakeGit:
 
 
 class ScriptedRunner(Runner):
-    """Runner with _spawn replaced by a script of (role, verdict) steps."""
+    """Runner with _spawn replaced by a script of (role, verdict) steps and
+    the test gate replaced by a scripted green/red sequence (default green
+    once the sequence is exhausted)."""
 
-    def __init__(self, slice_dir, script, resume=False):
+    def __init__(self, slice_dir, script, resume=False, gates=None):
         super().__init__(Path(slice_dir), resume=resume)
         self.script = list(script)
         self.spawned = []
         self.prompts = []
+        self.gates = list(gates or [])
+        self.gate_calls = []
         self.fake_git = FakeGit()
         self.git = self.fake_git
 
+    def _run_gate(self, task_id, ts, task_dir, project_dir):
+        ts["gate_runs"] += 1
+        green = self.gates.pop(0) if self.gates else True
+        self.gate_calls.append((task_id, green))
+        if green:
+            ts["gate_green_commit"] = self.git("rev-parse", "HEAD")
+        self._record(task_id, "gate", ts["gate_runs"],
+                     "green" if green else "red", "", None, 0)
+        return green, task_dir / f"gate_r{ts['gate_runs']}.log"
+
     def _spawn(self, role, prompt, cwd, verdict_path, task_id, round_,
                agent=None, resume_session=None):
+        # Mirror the real _spawn's reattach consumption so resume tests
+        # exercise the same record lifecycle.
+        prompt, resume_session = self._resolve_reattach(
+            role, task_id, prompt, Path(verdict_path), resume_session, "[t]")
         assert self.script, f"unexpected extra spawn: {role} (task {task_id})"
         want_role, verdict = self.script.pop(0)
         self.prompts.append((role, prompt))
@@ -105,8 +124,8 @@ def run_to_exit(runner):
 
 V = {
     "writer_done": ("code-writer", {"outcome": "done", "summary": "built"}),
-    "tester_clean": ("code-tester", {"outcome": "clean", "summary": "green"}),
-    "tester_issues": ("code-tester", {"outcome": "issues", "summary": "3 fails"}),
+    "fixer_clean": ("test-fixer", {"outcome": "clean", "summary": "fixed"}),
+    "fixer_issues": ("test-fixer", {"outcome": "issues", "summary": "3 fails"}),
     "review_signoff": ("code-reviewer", {"outcome": "signoff", "summary": "ok"}),
     "review_issues": ("code-reviewer", {"outcome": "issues", "summary": "gaps"}),
     "verify_clean": ("test-agent", {"outcome": "clean", "summary": "all green"}),
@@ -117,10 +136,9 @@ V = {
 def test_happy_path_two_tasks():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp, tasks=("01_first", "02_second"))
-        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"],
-                  V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"], V["verify_clean"]]
+        script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
+                  V["writer_done"], V["review_signoff"], V["checkpoint"],
+                  V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script)
         assert run_to_exit(r) == 0
         assert not r.script, "not every scripted verdict was consumed"
@@ -128,51 +146,110 @@ def test_happy_path_two_tasks():
         assert state["phase"] == "done"
         assert state["tasks"]["01_first"]["status"] == "merged"
         assert state["tasks"]["02_second"]["status"] == "merged"
+        # a green gate spawns NO session and the merge trusts the verified
+        # commit: exactly one gate run per task, no test-fixer anywhere
+        assert r.gate_calls == [("01_first", True), ("02_second", True)]
+        assert not any(role == "test-fixer" for role, *_ in r.spawned)
         merges = r.fake_git.mutations("merge")
         assert len(merges) == 2 and all("--ff-only" in m for m in merges)
         assert not (slice_dir / "bailout.json").exists()
 
 
-def test_tester_issues_routes_fix_to_same_writer():
+def test_red_gate_spawns_fixer_then_confirms_green():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        script = [V["writer_done"], V["tester_issues"], V["writer_done"],
-                  V["tester_clean"], V["review_signoff"], V["checkpoint"],
-                  V["verify_clean"]]
-        r = ScriptedRunner(slice_dir, script)
+        script = [V["writer_done"], V["fixer_clean"], V["review_signoff"],
+                  V["checkpoint"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script, gates=[False, True])
         assert run_to_exit(r) == 0
-        # the fix round resumed the original writer session
+        assert not r.script
+        # the fixer's `clean` was confirmed by a gate re-run, not trusted
+        assert r.gate_calls == [("01_first", False), ("01_first", True)]
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["tasks"]["01_first"]["test_rounds"] == 1
+
+
+def test_fixer_escalation_routes_fix_to_same_writer():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"], V["fixer_issues"], V["writer_done"],
+                  V["review_signoff"], V["checkpoint"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script, gates=[False, True])
+        assert run_to_exit(r) == 0
+        # the escalation fix round resumed the original writer session
         fix_spawn = r.spawned[2]
         assert fix_spawn[0] == "code-writer" and fix_spawn[4] == "sess-test"
         state = json.loads((slice_dir / "state.json").read_text())
-        assert state["tasks"]["01_first"]["test_rounds"] == 2
+        assert state["tasks"]["01_first"]["test_rounds"] == 1
 
 
-def test_tester_limit_consult_proceed_to_review():
+def test_fix_limit_consult_proceed_to_review():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
         script = [
             V["writer_done"],
-            V["tester_issues"], V["writer_done"],   # round 1 + fix
-            V["tester_issues"], V["writer_done"],   # round 2 + fix
-            V["tester_issues"],                     # round 3 → limit
+            V["fixer_issues"], V["writer_done"],    # round 1 + fix
+            V["fixer_issues"], V["writer_done"],    # round 2 + fix
+            V["fixer_issues"],                      # round 3 → the cap
             ("consult", {"outcome": "proceed_to_review", "summary": "close"}),
             V["review_signoff"], V["checkpoint"], V["verify_clean"],
         ]
-        r = ScriptedRunner(slice_dir, script)
+        # four red gates (initial + one per fix); the merge gate re-runs
+        # because HEAD was never verified green, and lands green
+        r = ScriptedRunner(slice_dir, script, gates=[False] * 4)
         assert run_to_exit(r) == 0
+        assert not r.script
         state = json.loads((slice_dir / "state.json").read_text())
         assert state["tasks"]["01_first"]["test_rounds"] == 3
+        assert r.gate_calls[-1] == ("01_first", True)  # the merge re-check
 
 
-REVIEW_ISSUE_ROUND = [V["review_issues"], V["writer_done"], V["tester_clean"]]
+def test_merge_gate_blocks_red():
+    """A red gate can stall a task but never ship: signoff or not, the merge
+    re-runs the gate when HEAD is unverified and bails on red."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [
+            V["writer_done"],
+            V["fixer_issues"], V["writer_done"],
+            V["fixer_issues"], V["writer_done"],
+            V["fixer_issues"],
+            ("consult", {"outcome": "proceed_to_review", "summary": "go"}),
+            V["review_signoff"],
+        ]
+        r = ScriptedRunner(slice_dir, script, gates=[False] * 5)
+        assert run_to_exit(r) == 3
+        assert not r.script
+        bail = json.loads((slice_dir / "bailout.json").read_text())
+        assert bail["reason"] == "gate_red"
+        assert bail["task"] == "01_first"
+
+
+REVIEW_ISSUE_ROUND = [V["review_issues"], V["writer_done"]]
+
+
+def test_post_review_fix_red_gate_gets_one_fixer_round():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"],
+                  V["review_issues"], V["writer_done"],   # review round 1 + fix
+                  V["fixer_clean"],                       # post-fix gate was red
+                  V["review_signoff"], V["checkpoint"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script, gates=[True, False, True])
+        assert run_to_exit(r) == 0
+        assert not r.script
+        state = json.loads((slice_dir / "state.json").read_text())
+        ts = state["tasks"]["01_first"]
+        assert ts["test_rounds"] == 1 and ts["review_rounds"] == 2
+        # last gate green verified HEAD, so the merge did not re-run it
+        assert len(r.gate_calls) == 3
 
 
 def test_review_limit_merge_flagged():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
         script = [
-            V["writer_done"], V["tester_clean"],
+            V["writer_done"],
             *REVIEW_ISSUE_ROUND * 3,                # rounds 1-3 → the cap
             ("consult", {"outcome": "merge_flagged", "summary": "cosmetic"}),
             V["checkpoint"], V["verify_clean"],
@@ -192,7 +269,7 @@ def test_review_cap_consult_can_buy_a_confirming_round():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
         script = [
-            V["writer_done"], V["tester_clean"],
+            V["writer_done"],
             *REVIEW_ISSUE_ROUND * 3,                # rounds 1-3 → the cap
             ("consult", {"outcome": "another_round", "summary": "fix looks in"}),
             V["review_signoff"],                    # round 4 confirms the fix
@@ -217,7 +294,7 @@ def test_review_grants_run_out_and_the_task_merges_flagged():
         slice_dir = make_slice(tmp)
         grant = ("consult", {"outcome": "another_round", "summary": "one more"})
         script = [
-            V["writer_done"], V["tester_clean"],
+            V["writer_done"],
             *REVIEW_ISSUE_ROUND * 3,                # rounds 1-3 → the cap
             grant, *REVIEW_ISSUE_ROUND,             # grant 1 → round 4, still bad
             grant, *REVIEW_ISSUE_ROUND,             # grant 2 → round 5, still bad
@@ -262,8 +339,7 @@ def test_missing_task_bails():
 def test_findings_bail_then_resume_runs_new_task():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"],
+        script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
                   ("test-agent", {"outcome": "findings", "summary": "2 fails"}),
                   ("consult", {"outcome": "fix_tasks",
                                "summary": "real regressions"})]
@@ -279,22 +355,21 @@ def test_findings_bail_then_resume_runs_new_task():
         (fix / "task.json").write_text(json.dumps(
             {"id": "02", "slug": "fix_findings", "project": "controller",
              "title": "fix findings", "summary": "fix"}))
-        script2 = [V["writer_done"], V["tester_clean"], V["review_signoff"],
-                   V["checkpoint"], V["verify_clean"]]
+        script2 = [V["writer_done"], V["review_signoff"], V["checkpoint"],
+                   V["verify_clean"]]
         r2 = ScriptedRunner(slice_dir, script2, resume=True)
         assert run_to_exit(r2) == 0
         state = json.loads((slice_dir / "state.json").read_text())
         assert state["verification_rounds"] == 2
         assert state["tasks"]["01_first"]["status"] == "merged"
-        # task 01 was NOT re-run: writer/tester/review/checkpoint/verify
-        assert len(r2.spawned) == 5
+        # task 01 was NOT re-run: writer/review/checkpoint/verify
+        assert len(r2.spawned) == 4
 
 
 def test_verification_findings_proceed_flagged_completes():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"],
+        script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
                   ("test-agent", {"outcome": "findings",
                                   "summary": "one dormant residual"}),
                   ("consult", {"outcome": "proceed_flagged",
@@ -313,8 +388,7 @@ def test_verification_findings_proceed_flagged_completes():
 def test_verification_round_cap_bails():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"],
+        script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
                   ("test-agent", {"outcome": "findings", "summary": "fails"}),
                   ("consult", {"outcome": "fix_tasks", "summary": "blocks"})]
         r = ScriptedRunner(slice_dir, script)
@@ -348,9 +422,9 @@ def test_checkpoint_amend_picks_up_inserted_task():
                 return super()._spawn(role, *a, **kw)
 
         script = [
-            V["writer_done"], V["tester_clean"], V["review_signoff"],
+            V["writer_done"], V["review_signoff"],
             ("consult", {"outcome": "amend", "summary": "added a task"}),
-            V["writer_done"], V["tester_clean"], V["review_signoff"],
+            V["writer_done"], V["review_signoff"],
             ("consult", {"outcome": "proceed", "summary": "holds"}),
             V["verify_clean"],
         ]
@@ -364,12 +438,10 @@ def test_letter_suffix_inserts_between_tasks():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp, tasks=("01_first", "01a_inserted",
                                            "02_second"))
-        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"],
-                  V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"],
-                  V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"], V["verify_clean"]]
+        script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
+                  V["writer_done"], V["review_signoff"], V["checkpoint"],
+                  V["writer_done"], V["review_signoff"], V["checkpoint"],
+                  V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script)
         assert run_to_exit(r) == 0
         order = [s[1] for s in r.spawned if s[0] == "code-writer"]
@@ -395,6 +467,41 @@ def test_writer_leftovers_nudge_then_bail():
         bail = json.loads((slice_dir / "bailout.json").read_text())
         assert bail["reason"] == "protocol_failure"
         assert "uncommitted" in bail["details"]
+
+
+def test_run_gate_runs_the_script_and_logs():
+    """The real _run_gate: exit code decides green/red, output lands in
+    gate_r<N>.log, and only a green run stamps gate_green_commit."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        r = ScriptedRunner(slice_dir, [])
+        r.state = {"tasks": {}, "history": [], "in_flight": None}
+        ts = r._task_state("01_first")
+        task_dir = slice_dir / "tasks" / "01_first"
+        proj = Path(tmp) / "proj"
+        (proj / "tools").mkdir(parents=True)
+        gate = proj / "tools" / "run_tests.py"
+
+        gate.write_text("print('GATE GREEN')\n")
+        green, log = Runner._run_gate(r, "01_first", ts, task_dir, proj)
+        assert green and "GATE GREEN" in log.read_text()
+        assert log.name == "gate_r1.log"
+        assert ts["gate_green_commit"] == "abc123"
+
+        gate.write_text("import sys\nprint('GATE RED: x')\nsys.exit(1)\n")
+        green, log = Runner._run_gate(r, "01_first", ts, task_dir, proj)
+        assert not green and ts["gate_runs"] == 2
+        assert ts["gate_green_commit"] == "abc123", "red must not re-stamp"
+        assert [h["outcome"] for h in r.state["history"]
+                if h["role"] == "gate"] == ["green", "red"]
+
+        # a missing gate script is a protocol failure, not a red gate
+        try:
+            Runner._run_gate(r, "01_first", ts, task_dir, Path(tmp) / "nope")
+        except Bailout as bail:
+            assert bail.reason == "protocol_failure"
+        else:
+            raise AssertionError("missing gate script must bail")
 
 
 def test_reattach_resolution():
@@ -423,7 +530,7 @@ def test_reattach_resolution():
             == ("orig", "sess-fix")
 
         # a different task/role does not match
-        r._reattach = {"task": "02_other", "role": "code-tester",
+        r._reattach = {"task": "02_other", "role": "test-fixer",
                        "session": "s4"}
         assert r._resolve_reattach(
             "code-writer", "01_first", "orig", vp, None, "[x]") \
@@ -448,8 +555,8 @@ def test_resume_preserves_worktree_for_reattach():
             "history": [],
         }
         (slice_dir / "state.json").write_text(json.dumps(state))
-        script = [V["writer_done"], V["tester_clean"], V["review_signoff"],
-                  V["checkpoint"], V["verify_clean"]]
+        script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
+                  V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script, resume=True)
         r.fake_git.branches.add("task/074-01")
         assert run_to_exit(r) == 0
@@ -459,6 +566,43 @@ def test_resume_preserves_worktree_for_reattach():
         final = json.loads((slice_dir / "state.json").read_text())
         assert final["in_flight"] is None
         assert final["tasks"]["01_first"]["status"] == "merged"
+
+
+def test_reviewer_reattach_at_cap_resumes_without_consult():
+    """A run killed mid-reviewer leaves that round already counted. On resume
+    the cap check must not fire a limit consult in the reattach's place, and
+    the round counter must not advance again — the interrupted reviewer
+    session resumes its own round (the slice 084 task 04 crash shape)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        state = {
+            "slice": slice_dir.name, "created_at": "t", "phase": "tasks",
+            "base_branch": "main", "verification_rounds": 0, "consult_seq": 5,
+            "in_flight": {"task": "01_first", "role": "code-reviewer",
+                          "round": 4, "session": "sess-crashed",
+                          "verdict_path": "x", "started_at": "t"},
+            "flagged_findings": [],
+            "tasks": {"01_first": {
+                "status": "in_progress", "stage": "review",
+                "branch": "task/074-01", "writer_session": "sess-w",
+                "writer_rounds": 6, "test_rounds": 6, "review_rounds": 4,
+                "review_grants": 1, "last_writer_commit": "abc123"}},
+            "history": [],
+        }
+        (slice_dir / "state.json").write_text(json.dumps(state))
+        script = [V["review_signoff"], V["checkpoint"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script, resume=True)
+        r.fake_git.branches.add("task/074-01")
+        assert run_to_exit(r) == 0
+        assert not r.script
+        role, task, round_, outcome, resume = r.spawned[0]
+        assert role == "code-reviewer" and round_ == 4
+        assert resume == "sess-crashed", "the interrupted session must resume"
+        assert not any("did not sign off" in p for prole, p in r.prompts
+                       if prole == "consult"), "no cap consult may fire"
+        final = json.loads((slice_dir / "state.json").read_text())
+        ts = final["tasks"]["01_first"]
+        assert ts["review_rounds"] == 4 and ts["status"] == "merged"
 
 
 def test_dirty_worktree_fails_preflight():
