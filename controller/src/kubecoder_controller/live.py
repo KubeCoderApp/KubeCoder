@@ -219,6 +219,24 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     )
 
 
+def pod_liveness_from_obj(obj: Any) -> PodLiveness:
+    """Classify a **raw k8s pod object** — a ``V1Pod`` model object in production, a plain dict in
+    ``FakeCoreV1`` — or its absence (``None``: a 404, i.e. no pod at all).
+
+    THE seam between a raw object and the one liveness question, and the only one in the tree: the
+    marker's confirming read (``pod_alive.pod_now``), the departure detector and the imperative
+    ``create_pod``'s already-exists branch all classify through it. Nobody re-derives "is this pod
+    dead" from a raw object of their own — a hand-rolled dict walk would pass every test against the
+    fake and misbehave in production against a model object, so the composition
+    (:func:`live_pod_from_obj` → :func:`pod_liveness`) lives here, once.
+
+    It lives in this module — the leaf that imports nothing from the package — precisely so
+    ``k8s.py`` can reach it without an import cycle (``pod_alive`` imports ``K8sClient``)."""
+    if obj is None:
+        return PodLiveness.absent
+    return pod_liveness(live_pod_from_obj(obj))
+
+
 def live_service_from_obj(obj: Any) -> LiveService:
     ingress = _get(obj, "status", "load_balancer", "ingress") or []
     ip = _get(ingress[0], "ip") if ingress else None

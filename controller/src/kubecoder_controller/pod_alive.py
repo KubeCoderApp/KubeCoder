@@ -72,7 +72,7 @@ from datetime import UTC, datetime
 
 from . import naming
 from .k8s import K8sClient
-from .live import LiveCache, PodLiveness, live_pod_from_obj, pod_liveness
+from .live import LiveCache, PodLiveness, pod_liveness, pod_liveness_from_obj
 from .metadata import BRINGUP_OPS, EnvMetadata, MetadataStore
 
 logger = logging.getLogger(__name__)
@@ -91,14 +91,12 @@ def pod_now(k8s: K8sClient, env_id: str) -> PodLiveness:
     can never disagree about what the cluster says.
 
     The pod name is deterministic (it *is* the env-id, ``naming.pod_name``), so a single read
-    settles the question. The raw object is a ``V1Pod`` model in production and a plain dict in
-    ``FakeCoreV1``, so it is normalised through the watch's own ``live_pod_from_obj`` extraction —
-    never a hand-rolled walk, which would pass every test in the suite and misbehave in production.
-    An absent pod (``get_pod`` → 404 → None) classifies as :attr:`PodLiveness.absent`."""
-    obj = k8s.get_pod(naming.pod_name(env_id))
-    if obj is None:
-        return PodLiveness.absent
-    return pod_liveness(live_pod_from_obj(obj))
+    settles the question. Classifying the raw object it reads back is not this function's business:
+    that is ``live.pod_liveness_from_obj`` — the one raw-object → :class:`PodLiveness` seam, which
+    the imperative ``create_pod`` (holding a pod *name*, not an env-id) asks directly. This is the
+    read-by-env-id wrapper over it, and an absent pod (404 → ``None``) classifies as
+    :attr:`PodLiveness.absent`."""
+    return pod_liveness_from_obj(k8s.get_pod(naming.pod_name(env_id)))
 
 
 class PodAliveObserver:

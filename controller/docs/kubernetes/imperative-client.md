@@ -28,11 +28,45 @@ env in `error` on a benign conflict):
   `spec.ports`, **preserving the allocated `clusterIP` and the LoadBalancer ingress** (the LB IP + DNS
   are held for the env's lifetime). No delete-and-recreate, so a `/start` or full-sync applies
   port/expose deltas without dropping the IP.
-- **`create_pod`** — handles two distinct 409 shapes: an *object-being-deleted* 409 (the full-sync
-  restart racing the old pod's termination) is retried by polling until the same-named pod is gone,
-  capped at a deadline; a plain *AlreadyExists* 409 (an operator Retry whose pod is already up) is a
-  success no-op that leaves the existing pod in place. Any other 409 re-raises.
+- **`create_pod`** — handles two distinct 409 shapes, and the *AlreadyExists* one splits by whether
+  the pod that holds the name is alive or dead (below). Any other 409 re-raises.
 - deletes are **404-tolerant** (already gone is success).
 
-The terminating-pod wait and the already-exists no-op are what make bring-up idempotent for
+The terminating-pod wait and the already-exists handling are what make bring-up idempotent for
 [recovery](../lifecycle/recovery.md) Retry and the [sync](../lifecycle/sync.md) restart.
+
+### `create_pod`: a live pod is kept, a dead one is replaced
+
+A same-named pod is not automatically a *healthy* pod. A node-pressure eviction leaves the pod
+object behind (a failed phase, `status.reason=Evicted`), env pods are `restartPolicy: Always` and
+nothing recreates them — so an evicted env pod is **terminally dead**, and it still holds the pod
+name. Treating every AlreadyExists 409 as "fine, it exists" therefore made the operator's Retry a
+guaranteed no-op on exactly the envs that most needed it: only a Kill (which force-deletes the
+corpse) followed by a Start recovered them.
+
+So the branch takes **one** read of the existing pod and classifies it through the single
+`live.pod_liveness_from_obj` predicate — the same seam the [pod-alive
+marker](../lifecycle/recovery.md) and the departure detector use; the pod's state is never guessed
+from the 409 body, and there is no second phase check anywhere. Four outcomes, the whole vocabulary
+of the function:
+
+| Outcome | What happens |
+| --- | --- |
+| `created` | the happy path — first-time create, or a `/start` whose old pod is already gone |
+| `already-exists-live` | a success **no-op**: the existing pod is left in place (an operator Retry re-driving a bring-up whose pod is already up) |
+| `already-exists-terminating` | the *object-being-deleted* 409: **wait** for the pod to go, then create |
+| `already-exists-dead` | the corpse is **deleted, then** the new pod is created (two API operations) |
+
+An object with no status yet classifies as *not dead* — the safe direction: a pod the controller
+cannot judge is left alone.
+
+**Why this delete is safe.** It is the only controller-initiated pod delete **not** preceded by an
+op change of its own, so it needs its own argument (slice 082's pod-delete rule; see
+[recovery](../lifecycle/recovery.md)). It is *not* "a dead pod cannot be carrying the pod-alive
+marker" — the marker lives on the env record, not on the pod, and the very corpse being deleted may
+have stamped it while it was alive. The reason is the **window**: the only dangerous interval is
+`[corpse deleted → new pod created]`, during which the env has the marker but no pod — precisely
+what the departure detector's absent branch fires on. That interval lies entirely inside
+`create_pod`, which is only ever called from inside `_bring_up`'s `gate.job` slot, so the job slot
+is provably held for its whole length and the detector's epoch/in-flight gate suppresses it. Hence
+`create_pod` deletes **and** recreates inside the one call, with no early return between them.

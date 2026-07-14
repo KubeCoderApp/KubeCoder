@@ -1,4 +1,4 @@
-"""K8sClient.create_pod retry behaviour (slice 006 LV-01, #67).
+"""K8sClient.create_pod retry behaviour (slice 006 LV-01, #67; slice 082).
 
 The full-sync restart deletes the pod then immediately recreates it; the old pod is still
 Terminating, so the create raises a 409 whose body says the object "is being deleted". These
@@ -6,6 +6,13 @@ tests drive that seam directly: the happy path takes no extra read, the "being d
 polls until the pod clears then recreates, a plain 409 / other status re-raises, and a
 genuinely stuck delete re-raises the original 409 after the 60s cap (with the clock + sleep
 seams making it instant + deterministic).
+
+The plain-AlreadyExists 409 splits (slice 082): **one** read classifies the same-named pod through
+the single ``live.pod_liveness_from_obj`` predicate — a **live** pod is left in place (the D7 no-op)
+and a **dead** one (an evicted corpse holding the name) is deleted and replaced, so the operator's
+Retry actually recovers the env. Both the raw-dict shape the fake serves and the model-object shape
+production serves are exercised, because a dict-only classification would pass every test here and
+misbehave against a ``V1Pod``.
 """
 
 from __future__ import annotations
@@ -15,16 +22,21 @@ from typing import Any
 
 import pytest
 
+from kubecoder_contracts import EnvStatus, ErrorInfo
+from kubecoder_controller import k8s as k8s_module
 from kubecoder_controller import naming
+from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import front_service_labels
 from kubecoder_controller.k8s import (
     IMPERATIVE_REQUEST_TIMEOUT_SECONDS,
     POD_DELETE_WAIT_SECONDS,
     K8sClient,
 )
+from kubecoder_controller.live import PodLiveness
+from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.watch import WATCH_TIMEOUT_SECONDS
 
-from .conftest import FakeCoreV1, FakeRbacV1
+from .conftest import FakeCoreV1, FakeRbacV1, make_context, now, write_env
 
 POD = {"metadata": {"name": "env-pod"}}
 
@@ -82,11 +94,13 @@ def test_create_pod_retries_when_old_pod_is_terminating() -> None:
     assert "env-pod" in pods  # the fake actually holds the recreated pod
 
 
-def test_create_pod_plain_already_exists_is_a_no_op() -> None:
-    # TS-04-01 (slice 023, D7): a plain AlreadyExists 409 (the pod genuinely exists and is not
-    # terminating) is a success no-op — no poll, no replace, no exception. The existing pod is
-    # left in place (the create is never re-attempted, so the body is not written).
-    state = {"creates": 0}
+def test_create_pod_plain_already_exists_leaves_a_live_pod_in_place() -> None:
+    # CT-28 (TS-04-01; slice 023 D7, refined by slice 082): a plain AlreadyExists 409 whose pod is
+    # ALIVE is still a success no-op — not deleted, not replaced, one create attempt, no exception.
+    # What changed is the *reason*, not the behaviour: the branch now takes exactly ONE read to
+    # decide alive-vs-dead (it may no longer assume "exists" means "healthy"), and that read is all
+    # it may take — no polling.
+    state = {"creates": 0, "reads": 0, "deletes": 0}
 
     class Core:
         def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
@@ -94,10 +108,16 @@ def test_create_pod_plain_already_exists_is_a_no_op() -> None:
             raise _api_exception(409, body='pods "env-pod" already exists')  # not being deleted
 
         def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
-            raise AssertionError("a plain AlreadyExists 409 must not poll")
+            state["reads"] += 1
+            return {"metadata": {"name": name}, "status": {"phase": "Running"}}
+
+        def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            state["deletes"] += 1
 
     K8sClient("ns", Core(), None, sleep=lambda _s: None).create_pod(POD)  # does not raise
     assert state["creates"] == 1  # one attempt; the no-op never re-creates
+    assert state["reads"] == 1  # exactly one liveness read — the decision, not a poll loop
+    assert state["deletes"] == 0  # a live pod is never deleted out from under a Retry
 
 
 def test_create_pod_reraises_non_409() -> None:
@@ -195,6 +215,176 @@ def test_create_pod_happy_path_via_fake() -> None:
     client = K8sClient("ns", core, None, sleep=lambda _s: None)
     client.create_pod({"metadata": {"name": "env-pod"}})
     assert "env-pod" in core.pods_named
+
+
+# --- create_pod replaces a DEAD same-named pod (slice 082, CT-27/CT-28/CT-29) ----------
+#
+# A node-pressure eviction leaves the pod object behind (phase Failed / reason Evicted). Env pods
+# are restartPolicy: Always and nothing recreates them, so that corpse is terminally dead — and it
+# holds the pod NAME, which is what made the operator's Retry a guaranteed no-op before this slice
+# (only Kill + Start recovered the env). A re-driven bring-up must replace it.
+
+CORPSE = {
+    "metadata": {"name": "env-pod"},
+    "status": {"phase": "Failed", "reason": "Evicted"},
+    "marker": "corpse",
+}
+
+
+def test_create_pod_replaces_a_dead_pod_via_fake() -> None:
+    # CT-27: a same-named pod in a failed phase → the corpse is DELETED and the new pod CREATED
+    # (two API operations, both landing in the fake: the delete is recorded and the new body is the
+    # one the cluster now holds).
+    core = FakeCoreV1()
+    core.pods_named["env-pod"] = dict(CORPSE)
+    client = K8sClient("ns", core, None, sleep=lambda _s: None)
+
+    client.create_pod({"metadata": {"name": "env-pod"}, "marker": "new"})
+
+    assert ("pod", "env-pod") in core.deleted  # the corpse was deleted...
+    assert core.pods_named["env-pod"]["marker"] == "new"  # ...and the new pod took its name
+
+
+class _ExistingPodCore:
+    """A CoreV1 stand-in that holds ONE same-named pod: the create raises a plain AlreadyExists 409
+    while it is present, the read serves it back, and the delete removes it (so a replace can then
+    create). ``existing`` is served verbatim — a plain dict (what ``FakeCoreV1`` and the apiserver's
+    JSON round-trip look like) **or** an attribute-style model object (what the real ``kubernetes``
+    client returns: a ``V1Pod``) — which is what makes the dual-shape parametrisation below real."""
+
+    def __init__(self, existing: Any) -> None:
+        self.existing = existing
+        self.creates: list[Any] = []
+        self.deletes: list[str] = []
+        self.reads = 0
+
+    def create_namespaced_pod(self, _ns: str, body: Any, **_kw: Any) -> Any:
+        self.creates.append(body)
+        if self.existing is not None:
+            raise _api_exception(409, body='pods "env-pod" already exists')
+        self.existing = body
+        return body
+
+    def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.reads += 1
+        if self.existing is None:
+            raise _api_exception(404)
+        return self.existing
+
+    def delete_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+        self.deletes.append(name)
+        self.existing = None
+
+
+def _model_pod(phase: str) -> Any:
+    """A pod as the real client hands it back: attributes, not keys (a ``V1Pod`` stand-in)."""
+    return SimpleNamespace(
+        metadata=SimpleNamespace(name="env-pod", deletion_timestamp=None),
+        status=SimpleNamespace(phase=phase, reason="Evicted" if phase == "Failed" else None),
+        spec=SimpleNamespace(node_name="srvk8s4"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("shape", "existing", "replaced"),
+    [
+        # The trap: a pod object with NO status at all (what the fake's write path stores, and what
+        # a just-created pod looks like before the kubelet reports). It must default to NOT-dead —
+        # the safe direction: leave it in place.
+        ("dict-without-status", {"metadata": {"name": "env-pod"}}, False),
+        ("dict-alive", {"metadata": {"name": "env-pod"}, "status": {"phase": "Running"}}, False),
+        ("dict-failed", CORPSE, True),
+        # The same two questions asked of a MODEL object: a dict-only walk would answer both wrong
+        # in production (every `.get(...)` would miss), which no fake-served test could catch.
+        ("model-alive", _model_pod("Running"), False),
+        ("model-failed", _model_pod("Failed"), True),
+    ],
+)
+def test_create_pod_classifies_both_object_shapes(
+    shape: str, existing: Any, replaced: bool
+) -> None:
+    # CT-29: the alive/dead decision runs over the raw object through the ONE extraction
+    # (live_pod_from_obj → pod_liveness), so it behaves identically on the dict the fake serves and
+    # on the model object production serves.
+    core = _ExistingPodCore(existing)
+    new_body = {"metadata": {"name": "env-pod"}, "marker": "new"}
+
+    K8sClient("ns", core, None, sleep=lambda _s: None).create_pod(new_body)
+
+    if replaced:
+        assert core.deletes == ["env-pod"]  # dead → deleted...
+        assert core.creates[-1] is new_body  # ...and the new pod created in its place
+        assert len(core.creates) == 2  # the 409'd attempt, then the real one
+        # ONE read decides alive-vs-dead; the second is wait_for_pod_gone confirming the name is
+        # free (the same wait the terminating-409 branch runs — no second wait was invented).
+        assert core.reads == 2
+    else:
+        assert core.deletes == []  # alive (or unknowable) → left alone
+        assert len(core.creates) == 1  # the create is never re-attempted
+        assert core.existing is existing  # the existing pod is untouched
+        assert core.reads == 1  # exactly one read: the decision, then nothing
+
+
+def test_the_dead_or_alive_decision_delegates_to_the_one_predicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # CT-10: create_pod does not classify the pod itself — it hands the raw object to the single
+    # predicate (live.pod_liveness_from_obj), the same one the pod-alive marker's stamp and the
+    # departure detector's confirming read ask. Forcing that predicate to `alive` against a pod the
+    # seam can plainly see is Failed proves there is no second phase check hiding in k8s.py: a
+    # private one would replace the corpse regardless of the verdict.
+    seen: list[Any] = []
+
+    def spy(obj: Any) -> PodLiveness:
+        seen.append(obj)
+        return PodLiveness.alive
+
+    monkeypatch.setattr(k8s_module, "pod_liveness_from_obj", spy)
+    core = _ExistingPodCore(CORPSE)
+
+    K8sClient("ns", core, None, sleep=lambda _s: None).create_pod(POD)
+
+    assert seen == [CORPSE]  # the raw object went to the predicate...
+    assert core.deletes == []  # ...and the seam obeyed its verdict, not a phase of its own
+
+
+# --- the operator's Retry, end to end (slice 082, CT-27) --------------------------------
+
+RETRY_ENV = "pvginkel-da-abc123"
+RETRY_REPO = "pvginkel/DesignAssistant"
+RETRY_MANIFEST = {"cwd": "DesignAssistant"}  # port-less: no Service, so this stays a pod story
+
+
+def test_a_start_against_an_evicted_corpse_recovers_the_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-27, end to end: an env in `error` whose evicted pod is still lying there. The operator's
+    # Retry (/start, run inline by make_context's InlineExecutor) re-drives the bring-up, whose
+    # create_pod now finds the corpse, deletes it and creates the replacement — so the env leaves
+    # `error` under a Start ALONE. Before slice 082 this needed a Kill first, and Start alone was a
+    # guaranteed no-op (the corpse held the pod name and was treated as "already exists → fine").
+    core = FakeCoreV1()
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, RETRY_ENV, RETRY_REPO, op=EnvOp.start, manifest=RETRY_MANIFEST)
+    metadata_store.set_error(
+        RETRY_ENV, ErrorInfo(type="internal", title="pod evicted", time=now())
+    )
+    name = naming.pod_name(RETRY_ENV)
+    # The corpse, as the apiserver holds it: it owns the pod NAME (so the bring-up's create hits the
+    # plain AlreadyExists 409) and reads back Failed.
+    core.pods_named[name] = {
+        "metadata": {"name": name},
+        "status": {"phase": "Failed", "reason": "Evicted"},
+        "marker": "corpse",
+    }
+    assert context.store.get(RETRY_ENV).status is EnvStatus.error
+
+    context.env_service.start(RETRY_ENV)
+
+    assert ("pod", name) in core.deleted  # the corpse was deleted...
+    assert "marker" not in core.pods_named[name]  # ...and a freshly composed pod replaced it
+    assert "spec" in core.pods_named[name]
+    assert metadata_store.read(RETRY_ENV).last_error is None  # the env left `error`
 
 
 # --- create_service reconcile-in-place (slice 023, D8) ---------------------------------

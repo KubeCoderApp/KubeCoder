@@ -18,6 +18,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .constants import MANAGED_SELECTOR, front_service_selector
+from .live import PodLiveness, pod_liveness_from_obj
 
 logger = logging.getLogger(__name__)
 
@@ -293,9 +294,26 @@ class K8sClient:
           grace period: poll until the same-named pod is gone and retry, capped at
           ``POD_DELETE_WAIT_SECONDS``. On timeout the original 409 re-raises (slice 006 LV-01,
           #67) and propagates up through _bring_up's except → status ``error``.
-        - **plain AlreadyExists** — the pod genuinely already exists (e.g. an operator Retry
-          re-driving a bring-up whose pod is already up): treat it as a success no-op and leave
-          the existing pod in place; do not replace it (slice 023, D7).
+        - **plain AlreadyExists** — a same-named pod genuinely holds the name. **One** read
+          (``get_pod``, classified by the single :func:`~kubecoder_controller.live.
+          pod_liveness_from_obj` predicate — never a state guessed from the 409 body) splits it:
+
+          - **alive** — an operator Retry re-driving a bring-up whose pod is already up: a success
+            no-op that leaves the existing pod in place; not deleted, not replaced, the create not
+            re-attempted (slice 023, D7).
+          - **dead** — an evicted corpse: the pod object outlives a node-pressure eviction, and env
+            pods are ``restartPolicy: Always``, so nothing will ever revive it. It holds the name,
+            so leaving it in place made the operator's Retry a guaranteed no-op — only Kill + Start
+            recovered the env. Delete it, then create the new pod (slice 082).
+
+        Outcomes: ``created`` | ``already-exists-live`` → no-op | ``already-exists-terminating`` →
+        waited, then created | ``already-exists-dead`` → deleted + created.
+
+        The ``[delete → recreate]`` window is the one interval in which the env carries the
+        pod-alive marker with no pod, and it is safe **only** because it lies entirely inside
+        ``_bring_up``'s ``gate.job`` slot, which the departure detector's epoch/in-flight gate
+        suppresses on (slice 082 INVARIANT, "The pod deletes"). So there is deliberately **no**
+        early return between the delete and the create.
 
         Any other 409 or status re-raises unchanged."""
         from kubernetes.client.rest import ApiException
@@ -306,12 +324,23 @@ class K8sClient:
             return
         except ApiException as exc:
             if _is_already_exists_conflict(exc):
-                logger.info("pod %s already exists; leaving it in place", name)
-                return
-            if not _is_being_deleted_conflict(exc):
+                liveness = pod_liveness_from_obj(self.get_pod(name))
+                if liveness is PodLiveness.alive:
+                    logger.info("pod %s already exists and is alive; leaving it in place", name)
+                    return
+                if liveness is PodLiveness.failed:
+                    logger.warning("pod %s is dead (%s); replacing it", name, liveness)
+                    self.delete_pod(name)
+                # The corpse just deleted, a pod that started terminating between the create and
+                # the read, or one that raced away entirely: the name is on its way out. Wait for
+                # it (an already-gone pod returns at once), then create.
+                if not self.wait_for_pod_gone(name):
+                    raise exc
+            elif _is_being_deleted_conflict(exc):
+                if not self.wait_for_pod_gone(name):
+                    raise exc  # still terminating at the cap → propagate → _bring_up → error
+            else:
                 raise
-            if not self.wait_for_pod_gone(name):
-                raise exc  # still terminating at the cap → propagate → _bring_up → error
         self.core_v1.create_namespaced_pod(self.namespace, body=body, **self._timeout())
 
     def wait_for_pod_gone(self, name: str) -> bool:

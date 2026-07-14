@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -20,6 +22,7 @@ from kubecoder_controller.live import (
     WorkerStatusCache,
     live_pod_from_obj,
     pod_liveness,
+    pod_liveness_from_obj,
 )
 
 
@@ -436,6 +439,56 @@ def test_the_predicate_runs_over_the_watch_extraction() -> None:
     assert pod_liveness(live_pod_from_obj(obj)) is PodLiveness.terminating
     assert pod_liveness(live_pod_from_obj({"status": {"phase": "Failed"}})) is PodLiveness.failed
     assert pod_liveness(live_pod_from_obj({"status": {"phase": "Running"}})) is PodLiveness.alive
+
+
+# --- the raw-object → PodLiveness seam (slice 082, CT-29): ONE classifier, both shapes ---
+
+
+def _obj_pod(phase: str = "Running", *, deleting: bool = False) -> SimpleNamespace:
+    """A pod as the real ``kubernetes`` client hands it back — attributes, not keys (a ``V1Pod``
+    stand-in). The fake serves dicts, so this is the shape no fake-served test can cover."""
+    return SimpleNamespace(
+        metadata=SimpleNamespace(
+            name="env-pod", deletion_timestamp="2026-07-01T12:00:00Z" if deleting else None
+        ),
+        status=SimpleNamespace(phase=phase, reason="Evicted" if phase == "Failed" else None),
+        spec=SimpleNamespace(node_name="srvk8s4"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("shape", "obj", "expected"),
+    [
+        ("absent", None, PodLiveness.absent),
+        ("dict-running", {"status": {"phase": "Running"}}, PodLiveness.alive),
+        ("dict-failed", {"status": {"phase": "Failed"}}, PodLiveness.failed),
+        (
+            "dict-terminating",
+            {"metadata": {"deletion_timestamp": "2026-07-01T12:00:00Z"}},
+            PodLiveness.terminating,
+        ),
+        # No status at all (a pod object the apiserver has not filled in yet, and what the fake's
+        # write path stores): phase defaults to Unknown → NOT failed → alive. The safe direction —
+        # create_pod leaves such a pod in place rather than deleting a pod it cannot judge.
+        ("dict-without-status", {"metadata": {"name": "env-pod"}}, PodLiveness.alive),
+        ("model-running", _obj_pod("Running"), PodLiveness.alive),
+        ("model-failed", _obj_pod("Failed"), PodLiveness.failed),
+        ("model-terminating", _obj_pod("Running", deleting=True), PodLiveness.terminating),
+    ],
+)
+def test_pod_liveness_from_obj_classifies_dicts_and_model_objects_alike(
+    shape: str, obj: Any, expected: PodLiveness
+) -> None:
+    # CT-29: the one raw-object seam — every consumer (the marker's confirming read, the departure
+    # detector, create_pod's already-exists branch) classifies through it, so a dict (FakeCoreV1,
+    # fixtures) and a model object (production) can never be judged differently.
+    assert pod_liveness_from_obj(obj) is expected
+
+
+def test_pod_liveness_from_obj_is_the_extraction_composed_with_the_predicate() -> None:
+    # It is exactly live_pod_from_obj → pod_liveness — no private walk, no second predicate.
+    obj = {"status": {"phase": "Failed", "reason": "Evicted"}}
+    assert pod_liveness_from_obj(obj) is pod_liveness(live_pod_from_obj(obj))
 
 
 def test_failed_phases_has_exactly_one_home() -> None:
