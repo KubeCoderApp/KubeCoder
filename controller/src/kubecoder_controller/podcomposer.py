@@ -451,6 +451,57 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
         seen_path.add(extra.path)
 
 
+def validate_catalog_names(manifest: Manifest, config: ControllerConfig) -> None:
+    """Reject a manifest that names a catalog entry which does not exist — the three catalog-backed
+    manifest names the composer would otherwise dereference blind: ``profile`` (against
+    ``config.profiles``), every ``services`` entry (``config.services``), and every ``secrets``
+    **value** (``config.secret_catalog``). The fourth catalog-backed name, a ``tools`` selector's
+    ``use``, is rejected by :func:`_selected_toolchains` instead — that one resolves the catalog
+    entry, so its check lives inside the dereference.
+
+    A pure, free-standing validator like :func:`validate_home_overlays` /
+    :func:`validate_shared_repos`, run at BOTH seams: at the head of :meth:`PodComposer.compose` (so
+    the sync path, which composes a candidate but never provisions, gets a clean ``422``) AND from
+    ``_bring_up`` before ``storage.ensure_env`` provisions the overlay dirs + service subfolders
+    (the create path). Calling it twice on the create path is harmless.
+
+    It sits at the head of ``compose`` — NOT at the top of ``_pod`` where the other two guards sit —
+    because ``compose`` dereferences two of these catalogs before ``_pod`` is ever entered:
+    ``self._config.profile(manifest.profile)`` on its first line, and ``config.services[...]``
+    inside the ConfigMap (``_instruction_sections``) and Service (``_service``) builders, whose
+    kwargs evaluate before ``_pod``'s. A guard at ``_pod``'s top would leave a mistyped ``profile``
+    / service raising a raw ``KeyError`` on the sync path — an unhandled 500, not a
+    ``validation_error``.
+
+    Raises :class:`ManifestInvalid`, so all three land as the same clean ``validation_error`` the
+    unknown-``use`` rejection already does: sync ``422`` / create ``environment.error``. EVERY
+    unknown name is reported in one message, so a manifest with three typos is fixed in one round
+    trip. An unknown ``secrets`` value is the one that must not reach composition at all: the
+    composed ``secretKeyRef`` is emitted blind (``_catalog_ref``), the kubelet then cannot start the
+    dev container, and the pod sits Pending — no ``error`` status, forever.
+
+    An absent ``profile`` is valid (it resolves to ``config.default_profile``, whose catalog
+    membership ``config.py`` already checks at config load), as are an empty ``services`` /
+    ``secrets`` block.
+
+    NOT covered: the composer's FIXED catalog keys — ``GITHUB_CATALOG_KEY`` and the three
+    ``KUBECONFIG_*_KEY`` files — are controller-authored, not manifest-authored, and are not
+    cross-checked against ``config.secret_catalog`` anywhere. A deployment whose catalog omits one
+    of them still composes a pod referencing it (and wedges the same way)."""
+    problems: list[str] = []
+    if manifest.profile is not None and manifest.profile not in config.profiles:
+        problems.append(f"profile={manifest.profile!r} names a profile absent from the catalog")
+    for name, _expose in _normalized_services(manifest):
+        if name not in config.services:
+            problems.append(f"service {name!r} names a service absent from the catalog")
+    catalog = frozenset(config.secret_catalog)
+    for env_var, key in manifest.secrets.items():
+        if key not in catalog:
+            problems.append(f"secret {env_var}={key!r} names a secret absent from the catalog")
+    if problems:
+        raise ManifestInvalid("; ".join(problems))
+
+
 def _zero_memory_request(container: dict[str, Any]) -> None:
     """Book **no** memory request for a composed container that declares a memory limit (D124).
 
@@ -530,6 +581,15 @@ class PodComposer:
         # ``name`` is the env's optional display name (slice 052), threaded down to the dev
         # container's ``KUBECODER_ENVIRONMENT_NAME`` env var (omitted when None — never on the
         # manifest/WorkerEnvConfig, so it stays off the worker Go-codegen closure — A2a/CN-01).
+        #
+        # Reject an unknown profile / service / secrets value HERE, ahead of the profile lookup on
+        # the next line and of the ``config.services[...]`` reads in the ConfigMap + Service
+        # builders below (their kwargs evaluate before ``_pod``'s, where the other two guards sit).
+        # This is the only placement that reaches the SYNC seam: without it, a mistyped profile or
+        # service is a raw KeyError → an unhandled 500, and a mistyped secrets value is not caught
+        # at all (the pod applies and wedges Pending). Pure, so the create path calling it again in
+        # ``_bring_up`` is harmless.
+        validate_catalog_names(manifest, self._config)
         profile = self._config.profile(manifest.profile)
         return ComposedEnv(
             config_map=self._env_config_map(env_id, repo, manifest, profile),

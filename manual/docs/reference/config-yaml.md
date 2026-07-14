@@ -525,14 +525,13 @@ your deployment) — that is the one place to look, and the operator who deploye
 The examples on this page use `<placeholder>` names for exactly that reason: substitute your
 deployment's.
 
-A name that is not in its catalog is **not** caught when the file is parsed. What happens instead
-depends on which catalog you got wrong, and one of the three is nastier than the others — see [a
-mistyped catalog name](#a-mistyped-catalog-name).
+A name that is not in its catalog is **not** caught when the file is parsed — it is caught when the
+environment is composed, and it is a clean rejection: see [a mistyped catalog
+name](#a-mistyped-catalog-name).
 
 ## Validation, and where the errors show up
 
-The file is rejected in two places, and a **mistyped catalog name** is a third story of its own (it
-is not "rejected" at all — see below). Start here:
+The file is rejected in two places. Start here:
 
 **When the file is parsed:**
 
@@ -550,7 +549,8 @@ is not "rejected" at all — see below). Start here:
 **When the environment is composed** — these depend on the deployment's catalog and on how names
 collide inside the pod, so a file that parses can still be rejected here:
 
-- An unknown toolchain `use:`.
+- A [catalog name](#names-that-come-from-the-catalog) that is not in its catalog: `profile:`, a
+  `services:` entry, a toolchain `use:`, or a **value** in `secrets:`.
 - A tool `name` that collides with a **reserved container name** — the profile's dev container, or
   KubeCoder's own `home-seed` init container.
 - A `homeOverlays` entry whose **derived volume name** (the directory minus its leading dot:
@@ -571,24 +571,30 @@ Either way, where the failure lands depends on what you were doing:
 
 ### A mistyped catalog name
 
-The four [catalog names](#names-that-come-from-the-catalog) are the exception to all of the above:
-they are **not** checked against the catalog when the file is parsed, and the three behave
-differently. Know which one you are looking at, because one of them fails *silently*:
+The four [catalog names](#names-that-come-from-the-catalog) — `profile:`, a `services:` entry, a
+toolchain `use:`, and a **value** in `secrets:` — are not checked when the file is *parsed* (the
+catalogs belong to the deployment, not to your file), but they are all checked before the environment
+is built, and all four fail the same clean way:
 
-| You mistyped | What happens |
-| --- | --- |
-| a toolchain `use:` | a clean rejection, exactly like the rules above: the environment reports `.kubecoder/config.yaml is invalid`, naming the unknown toolchain |
-| `profile:` or a `services:` name | the environment **fails to come up**: creating or starting lands it in **error**. On a *sync* it can surface as an opaque internal error rather than a helpful message |
-| a `secrets:` **value** | **nothing is checked, and nothing complains.** The environment is created, the pod is applied, and then the dev container cannot start — because it is asking Kubernetes for a secret key that does not exist |
+- **Creating, starting or resetting** → the environment lands in **error**, reporting
+  `.kubecoder/config.yaml is invalid` and naming the value it could not find.
+- **Syncing** → the sync **fails** with the same message, and nothing is applied. The running
+  environment is untouched.
 
-**That last row is the one to remember.** A typo'd secret key does not produce an error state and does
-not fail a sync. The environment simply **never finishes starting**: it sits in `starting` /
-`provisioning`, with no problem reported anywhere, because as far as KubeCoder is concerned it did
-everything right — the pod exists, and the pod is waiting.
+If you mistyped several names at once, they are reported **together**, in one message — fix them in
+one pass rather than one create per typo.
 
-So: **an environment stuck starting, with no error message, and a `secrets:` block you just edited —
-check the key names against the catalog.** That is the single most likely cause, and nothing in the
-product will tell you so.
+Remember that the four namespaces are separate: a name that exists as a *toolchain* is still an
+unknown *profile*. And note what is checked in `secrets:` — the **values** (the catalog key names), not
+your env var names, which are yours to choose:
+
+```yaml
+secrets:
+  OPENAI_API_KEY: <catalog-key>   # ^ your env var name    ^ this is the name that must be in the catalog
+```
+
+The catalog names your deployment offers are in the controller's configuration — ask whoever deployed
+KubeCoder, or read the chart's controller-config values.
 
 ## Using both files together
 

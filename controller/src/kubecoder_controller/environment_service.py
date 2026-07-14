@@ -67,6 +67,7 @@ from .metadata import EnvOp, MetadataStore, new_metadata
 from .podcomposer import (
     PodComposer,
     persistent_overlay_dirs,
+    validate_catalog_names,
     validate_home_overlays,
     validate_shared_repos,
 )
@@ -305,6 +306,12 @@ class EnvironmentService:
                 # without ever mkdir'ing a stray dir or cloning anything (D096/D115/D122).
                 validate_home_overlays(manifest, self._config)
                 validate_shared_repos(manifest, self._config)
+                # Same seam for the three catalog-backed names (profile / services[].use / secrets
+                # values): rejected before ensure_env mkdirs the overlay dirs + service subfolders,
+                # and — for a mistyped secrets value — before any pod is applied (an unknown
+                # secretKeyRef leaves the pod Pending forever, never `error`). compose() runs the
+                # same pure guard for the sync seam.
+                validate_catalog_names(manifest, self._config)
                 self._storage.ensure_env(
                     env_id,
                     persistent_overlay_dirs(manifest, self._config),

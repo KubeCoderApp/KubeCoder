@@ -48,3 +48,64 @@ limits — but that figure is **informational only** and gates nothing (the coun
 limit alone (`config.profile_memory_limit`), so the service/tool/toolchain/samba sidecars the env also
 runs are invisible to it. Read the view as operator visibility, not as a budget; honest capacity
 accounting rides with the deferred honest-requests work above.
+
+## The other half of admission: the manifest guards
+
+Capacity decides whether an env *may* run. The **manifest** decides whether the controller can build
+one at all: `.kubecoder/config.yaml` is authored in the repo, outside the controller, so everything it
+names is checked before a pod is composed out of it. Two seams read a manifest, and both must refuse
+the same things:
+
+- **create / start / reset** — `environment_service._bring_up` reads the manifest off the clone, then
+  composes and applies. A `ManifestInvalid` here is *recorded*, not raised (the bring-up is async and
+  has no pod to read a phase from): `_record_error(validation_error, ".kubecoder/config.yaml is
+  invalid")` → status `error` → an `environment.error` event.
+- **sync** — `sync_service.sync` composes a *candidate* and provisions nothing. It maps
+  `ManifestInvalid` to `422 problem+json` `validation-error` — and maps **nothing else**, so anything
+  the composer raises that is not a `ManifestInvalid` escapes to Starlette as a plain 500.
+
+Hence the shape every manifest check shares: a **pure, free-standing** validator in `podcomposer.py`
+(deliberately not a composer method) raising `ManifestInvalid`, callable from both seams.
+
+| guard | refuses |
+| --- | --- |
+| `validate_catalog_names` | a `profile`, a `services` entry, or a `secrets` **value** naming an entry absent from `profiles` / `services` / `secretCatalog` — every unknown name in the manifest in one message |
+| `validate_home_overlays` | a `homeOverlays` / selected-toolchain overlay entry whose derived volume name is invalid or collides ([pod-composition.md](../kubernetes/pod-composition.md)) |
+| `validate_shared_repos` | a `shared: true` repo whose url won't parse, or whose derived clone folder / mount path collides |
+| `_selected_toolchains` | a `tools[].use` naming a toolchain absent from the catalog — this one checks *inside* the catalog lookup, so it is correct wherever the lookup is first reached |
+
+`_reject_reserved_tool_names` and `_reject_colliding_service_ports` reject inside composition on the
+same terms.
+
+### A guard sits ahead of the dereference it guards
+
+The rule not to "tidy" away: **a guard runs before anything dereferences the catalog it guards.**
+`validate_home_overlays` / `validate_shared_repos` sit at the top of `_pod()` because nothing upstream
+of `_pod` touches overlays or shared repos. `validate_catalog_names` **cannot** sit there:
+`compose()` resolves the profile on its first line, and the ConfigMap and Service it builds both read
+`config.services[…]` — as kwargs that evaluate before the `_pod` kwarg. It therefore sits at the
+**head of `compose()`**, the composer's single public entry point and `_pod`'s only caller, so both
+seams reach it. Moved down beside the other two it would still look fine on create, while a mistyped
+`profile` or service would again raise a bare `KeyError` out of `compose` — an unhandled **500** on
+sync, `internal` rather than `validation_error` on create.
+
+On the create path the guards run **after the clone** (the manifest comes from the clone) and
+**before** the post-manifest `storage.ensure_env`, so a rejected manifest mkdirs no overlay/service
+dir and applies no pod. `compose()` then re-runs them; they are pure, so the second call is free.
+
+### Why an unknown `secrets` value has to be refused here
+
+It is the one name whose absence the cluster never reports. The composed env var is a `secretKeyRef`
+into the catalog Secret, emitted blind: the pod is applied, and only the **kubelet** discovers the key
+is missing (`CreateContainerConfigError`), leaving the pod **Pending**. A Pending pod derives no
+`error` (`derive_status` fails only on `phase ∈ FAILED_PHASES = {"Failed"}`), and `store.py` curates
+every waiting reason except the image-pull ones into the generic `Starting pod` phrase — so the env
+reports "Starting pod" indefinitely, with no error anywhere. Refusing the name is what stops that pod
+from being applied.
+
+The guard closes only the **config-authored** subset of that hole. The same silent wedge stays
+reachable by other routes — an unsatisfiable affinity, a missing ConfigMap behind a volume, an
+image-pull failure — and via the composer's **fixed** catalog keys (`GITHUB_CATALOG_KEY`, the three
+`KUBECONFIG_*_KEY`s), which are controller-authored and are cross-checked against `secretCatalog`
+nowhere. The status model's blindness to a wedged Pending pod is a separate, larger bug, tracked in
+Triage (#211).

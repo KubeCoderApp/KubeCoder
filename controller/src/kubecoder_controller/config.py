@@ -458,8 +458,12 @@ class ControllerConfig(ConfigModel):
         )
 
     def profile(self, name: str | None) -> ProfileConfig:
-        """Resolve a profile by name, falling back to the default. Raises KeyError for an
-        unknown explicit name (the manifest validator turns this into validation-error)."""
+        """Resolve a profile by name, falling back to the default. Raises KeyError for an unknown
+        explicit name — which no manifest reaches: ``podcomposer.validate_catalog_names`` rejects an
+        unknown ``profile`` as :class:`~.manifest_reader.ManifestInvalid` at both seams (the head of
+        ``compose``, and ``_bring_up`` before it provisions), so a mistyped profile surfaces as a
+        clean validation-error. The default name itself is checked against ``profiles`` at config
+        load."""
         key = name or self.default_profile
         return self.profiles[key]
 

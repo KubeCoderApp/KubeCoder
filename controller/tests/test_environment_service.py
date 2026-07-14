@@ -344,6 +344,40 @@ def test_create_unknown_toolchain_use_records_error_no_stray_dir(tmp_path: Path)
     assert env.env_id not in h.core.pods_named  # no pod applied
 
 
+@pytest.mark.parametrize(
+    ("key", "value", "needle"),
+    [
+        ("profile", "ghost-profile", "ghost-profile"),
+        ("services", ["ghost-service"], "ghost-service"),
+        ("secrets", {"OPENAI_API_KEY": "ghost-key"}, "ghost-key"),
+    ],
+)
+def test_create_unknown_catalog_name_records_validation_error(
+    tmp_path: Path, key: str, value: Any, needle: str
+) -> None:
+    # TS-ENV-05 (slice 095): a create whose manifest mistypes a catalog-backed name — the profile, a
+    # services entry, or a secrets VALUE — lands in `error` with a clean validation_error (NOT the
+    # `internal` a raw KeyError used to produce), whose message names the offending value, and
+    # applies NO pod. The secrets case is the load-bearing one: an unknown catalog key used to
+    # compose a blind secretKeyRef, and the applied pod then sat Pending — reporting "Starting pod"
+    # forever, never `error`.
+    manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}, key: value}
+    h = _harness(tmp_path, git=WritingGit(manifest))
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None
+    assert refreshed.status == EnvStatus.error
+    assert refreshed.last_error is not None
+    assert refreshed.last_error.type == ProblemType.validation_error
+    assert refreshed.last_error.detail is not None
+    assert needle in refreshed.last_error.detail
+    assert refreshed.status_reason is not None and needle in refreshed.status_reason
+    assert EventType.error in h.types()
+    assert env.env_id not in h.core.pods_named  # no pod applied — nothing to wedge Pending
+
+
 # 'npm-global' is the alternate-dotting bypass (derived home-npm-global collides on the DERIVED
 # name even though the authored string differs from .npm-global — M1); '.local' is the ImageVolume
 # tier. '.npm-global' is NO LONGER here — now a legitimate verbatim-system dedup (F3/slice 054).

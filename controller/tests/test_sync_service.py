@@ -569,6 +569,54 @@ def test_sync_manifest_vs_toolchain_overlay_collision_is_422(
     assert exc.value.problem.type == "validation-error"
 
 
+# --- the catalog-name guard at the sync seam (slice 095) -------------------------------------
+# The three cases the guard exists for. These are the REGRESSION tests for its placement: the guard
+# must run at the head of compose(), ahead of the profile + services dereferences the ConfigMap and
+# Service builders do — a guard at _pod's top would let a mistyped profile/service escape as a raw
+# KeyError (an unhandled 500, not even problem+json), and would let a mistyped secrets value through
+# entirely.
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "needle"),
+    [
+        ("profile", "ghost-profile", "ghost-profile"),
+        ("services", ["ghost-service"], "ghost-service"),
+        ("secrets", {"OPENAI_API_KEY": "ghost-key"}, "ghost-key"),
+    ],
+)
+def test_sync_unknown_catalog_name_is_422(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    key: str,
+    value: Any,
+    needle: str,
+) -> None:
+    # TS-SYN-05 (slice 095): the running side composes from a clean manifest; the on-disk manifest
+    # now mistypes a catalog-backed name (profile / a services entry / a secrets VALUE). compose()
+    # raises ManifestInvalid at its head, which the sync wrapper maps to a clean 422
+    # validation_error whose detail names the offending value — NOT a 500, NOT a raw KeyError, and
+    # (for secrets) not a silent success.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk[key] = value
+    context, _ = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=SAMPLE_MANIFEST,  # clean, so the running pod composes at fixture setup
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 422
+    assert exc.value.problem.type == "validation-error"
+    assert exc.value.problem.detail is not None
+    assert needle in exc.value.problem.detail
+
+
 # --- HTTPS edge-offload front-Service convergence on non-restarting sync (slice 026; TS-06)
 
 

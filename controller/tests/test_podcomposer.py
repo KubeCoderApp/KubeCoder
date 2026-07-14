@@ -28,6 +28,7 @@ from kubecoder_controller.podcomposer import (
     PodComposer,
     persistent_overlay_dirs,
     short_tunnel_name,
+    validate_catalog_names,
     validate_home_overlays,
     validate_shared_repos,
 )
@@ -3082,3 +3083,102 @@ def test_compose_never_mutates_the_config() -> None:
     assert _requests(second.pod["spec"]["containers"][0]) == {"memory": "0"}  # profile (dev)
     for name in ("postgres", "esp-idf", "esp-idf-tool", "samba"):
         assert _requests(_sidecar(second, name)) == {"memory": "0"}, name
+
+
+# --- the catalog-name admission guard (slice 095: profile / services / secrets values) ---------
+
+
+def test_unknown_profile_is_manifest_invalid() -> None:
+    # TS-CAT-01: a manifest naming a profile absent from config.profiles is a CLEAN ManifestInvalid
+    # (never the raw KeyError config.profile() would raise), in the same register as the
+    # unknown-toolchain rejection — the guard runs at the HEAD of compose, ahead of the profile
+    # dereference on compose's first line.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "profile": "ghost"})
+    assert "ghost" in str(exc.value)
+    assert "absent from the catalog" in str(exc.value)
+
+
+@pytest.mark.parametrize("entry", ["ghost", {"use": "ghost", "expose": [9000]}])
+def test_unknown_service_is_manifest_invalid(entry) -> None:
+    # TS-CAT-02: a services entry naming a service absent from config.services — in EITHER authoring
+    # form (a bare name or a {use, expose} selector) — is a clean ManifestInvalid, not the KeyError
+    # the ConfigMap/Service builders would raise (they run before _pod, so a _pod-top guard would
+    # miss this).
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "services": [entry]})
+    assert "ghost" in str(exc.value)
+    assert "absent from the catalog" in str(exc.value)
+
+
+def test_service_named_against_empty_catalog_is_manifest_invalid() -> None:
+    # TS-CAT-03: `services` defaults to {} in the config — naming any service against an EMPTY
+    # catalog is a clean rejection, not a crash.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"] = {}
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "services": ["postgres"]}, config_dict=config_dict
+        )
+    assert "postgres" in str(exc.value)
+
+
+def test_unknown_secret_value_is_manifest_invalid() -> None:
+    # TS-CAT-04: it is the secrets VALUES (the catalog keys) that are validated, not the env var
+    # names. An unknown value is a clean ManifestInvalid — so the pod carrying a blind secretKeyRef
+    # (which the kubelet cannot resolve, wedging it Pending forever) is never composed at all.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "ghost-key"}})
+    assert "ghost-key" in str(exc.value)
+    assert "OPENAI_API_KEY" in str(exc.value)  # the offending env var is named too
+    assert "absent from the catalog" in str(exc.value)
+
+
+def test_catalog_guard_reports_every_unknown_name_at_once() -> None:
+    # TS-CAT-05: a manifest with a typo in all three catalog-backed names reports all three in ONE
+    # message — one round trip to fix, not three.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {
+                **SAMPLE_MANIFEST,
+                "profile": "ghost-profile",
+                "services": ["ghost-service"],
+                "secrets": {"OPENAI_API_KEY": "ghost-key"},
+            }
+        )
+    msg = str(exc.value)
+    assert "ghost-profile" in msg
+    assert "ghost-service" in msg
+    assert "ghost-key" in msg
+
+
+def test_manifest_without_profile_composes_on_the_default() -> None:
+    # TS-CAT-06: `profile` is OPTIONAL — an absent one resolves to config.default_profile (whose
+    # own catalog membership is checked at config load). The guard must not narrow this.
+    manifest_dict = {k: v for k, v in SAMPLE_MANIFEST.items() if k != "profile"}
+    composed = _compose_manifest(manifest_dict)
+    assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
+
+
+def test_empty_services_and_secrets_compose() -> None:
+    # TS-CAT-06: empty `services` / `secrets` blocks are valid — no service sidecar, no catalog env
+    # ref, no rejection.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "services": [], "secrets": {}})
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "postgres" not in init_names and "minio" not in init_names
+    dev_env = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert "OPENAI_API_KEY" not in dev_env
+
+
+def test_validate_catalog_names_pure() -> None:
+    # TS-CAT-07 (the create path calls it, then compose calls it again): the guard is a pure
+    # function of (manifest, config) — callable directly, repeatable, no side effects.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    clean = Manifest.model_validate(SAMPLE_MANIFEST)
+    bad = Manifest.model_validate({**SAMPLE_MANIFEST, "profile": "ghost"})
+    assert validate_catalog_names(clean, config) is None
+    assert validate_catalog_names(clean, config) is None  # twice — as the create path does
+    with pytest.raises(ManifestInvalid):
+        validate_catalog_names(bad, config)
+    with pytest.raises(ManifestInvalid):
+        validate_catalog_names(bad, config)
