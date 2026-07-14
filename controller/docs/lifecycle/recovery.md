@@ -295,9 +295,12 @@ pod went away" about a pod KubeCoder had just recreated. That is why the gate is
 epoch** and re-checked under the store lock (above): it converts "no bring-up is running" into "no
 bring-up has run since I looked", which is the fact option (b) actually depends on.
 
-**This binds [slice 083](../../../KubeCoderSpecs/decisions.md) (restart envs on deploy, D156):** its
-restart deletes a **live** pod, so it must pick (a) or (b) — a restart that deletes outside both
-conditions would flag every healthy env it rolled as `error`.
+**The [boot upgrade roll](upgrade-roll.md) (D156) takes (a)** — and it is the reason the rule is
+written down. It deletes a **live** pod on every env it rolls, and it does so by driving the ordinary
+`stop()` → `start()` ops, which record `op=stop` before touching the pod: the marker is therefore
+already clear for the whole no-pod window. **A rolled pod is a commanded departure and is invisible to
+the detector above** — including the roll's force-Kill escalation, which records its op first too. A
+restart that deleted pods outside both conditions would flag every healthy env it rolled `error`.
 
 ## No pod, past grace: detect and record — never auto-re-drive (D2)
 

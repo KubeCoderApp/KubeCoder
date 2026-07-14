@@ -15,9 +15,11 @@ below). Rollback = redeploy the prior digest. Push mechanics: `gh` is not instal
 `git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' push origin main`.
 Track the build with `tools/ai_workflow/track_build.py` (never hand-poll Jenkins).
 
-**Chart changes (`/work/HelmCharts`).** Edit the chart under `charts/kubecoder/` (per-stage values
-under `configs/prd/kubecoder/`); then, in **one** shell (the env doesn't persist across Bash
-calls):
+**Chart changes (`/work/HelmCharts`).** **Not a harmless config push: it rolls the controller pod and,
+with it, every running env** — every in-flight Claude session dies (see "A deploy restarts every
+running env" below). A one-line value tweak costs exactly as much as an app deploy. Edit the chart
+under `charts/kubecoder/` (per-stage values under `configs/prd/kubecoder/`); then, in **one** shell
+(the env doesn't persist across Bash calls):
 
 ```bash
 export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass BAO_CACERT=/work/HelmCharts/homelab-root.crt
@@ -40,10 +42,15 @@ prepare, propose the exact command, wait.
 
 ## A deploy restarts every running env
 
-**Every deploy of a new KubeCoder version restarts every *running* environment.** That is a hard
-rule, not a side effect. The controller↔worker surface carries no backwards compatibility by policy
-([change discipline](../conventions/change-discipline.md)), so an env left on the old worker while
-the controller moves on is **broken**, not merely stale — rolling it is the only correct outcome.
+**Every deploy restarts every *running* environment — app deploy or chart-only deploy alike.** That
+is a hard rule, not a side effect. The controller↔worker surface carries no backwards compatibility by
+policy ([change discipline](../conventions/change-discipline.md)), so an env left on the old worker
+while the controller moves on is **broken**, not merely stale — rolling it is the only correct outcome.
+
+**The trigger is any helm render, not a new image.** The controller's deploy stamp is re-rendered on
+*every* render (below), so it moves whether or not an app image changed. Both deploy paths above roll
+it: pushing app code, **and** a chart-only / values-only `poetry run deploy prd/kubecoder`. There is no
+such thing as a config-only push that leaves the envs alone.
 
 What a deploy does:
 
@@ -62,6 +69,13 @@ What a deploy does:
 
 **A roll kills whatever is running inside the env** — in-flight Claude sessions die; `work/` on ZFS
 survives. That cost is accepted; it buys the guarantee that no env ever runs a stale worker.
+
+**A roll that cannot complete leaves the env down and loud, never up and stale.** A pod that refuses to
+delete is force-killed; an env the roll cannot bring back (e.g. a lowered `maxEnvironments` refusing
+the restart) is driven to `error` and fires the usual `environment.error` notification. Worst case is
+an env that is down and reported — never one quietly running the old worker. The mechanism (the stamp,
+the compare, the predicate, the failure paths) lives in
+[`controller/docs/lifecycle/upgrade-roll.md`](../../controller/docs/lifecycle/upgrade-roll.md).
 
 **This chart↔controller coupling is fail-soft** — deliberately unlike the strict config-field
 coupling below. The id comes from a *pod annotation*, so a dropped or renamed annotation resolves to

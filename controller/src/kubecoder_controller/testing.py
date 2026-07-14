@@ -37,7 +37,12 @@ from kubecoder_contracts import (
 from . import naming
 from .app import create_app
 from .config import ControllerConfig, Settings
-from .constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
+from .constants import (
+    DEPLOYMENT_ID_ANNOTATION,
+    LABEL_ENV_ID,
+    LABEL_MANAGED_BY,
+    MANAGED_BY,
+)
 from .context import PROJECT_COMMAND_TIMEOUT, ControllerContext
 from .dead_weight import DeadWeightDetector
 from .k8s import K8sClient
@@ -208,6 +213,7 @@ def seed_pod(
     ready: bool = True,
     deleting: bool = False,
     reason: str | None = None,
+    deployment_id: str | None = None,
 ) -> dict[str, Any]:
     """Seed ``env_id``'s pod into the fake cluster's pod collection, as the apiserver would hold it:
     env-id labelled, named after the env (``naming.pod_name``), and therefore visible to BOTH the
@@ -219,8 +225,11 @@ def seed_pod(
     enough to stamp. ``deleting=True`` gives it a deletion timestamp (Terminating); ``phase`` /
     ``ready`` drive the liveness classification; ``reason`` sets the **pod-level**
     ``status.reason`` — ``Evicted`` on a node-pressure eviction, which ``live_pod_from_obj`` lifts
-    into ``LivePod.restart_reason`` and the failed-pod recorder turns into its message. Returns the
-    seeded object."""
+    into ``LivePod.restart_reason`` and the failed-pod recorder turns into its message.
+    ``deployment_id`` stamps the composer's deployment annotation (slice 083) — that is what makes a
+    seeded pod look like one composed by a *previous* deployment (any other value) or by *this* one
+    (``SAMPLE_DEPLOYMENT_ID``); omit it for a pre-slice, **unstamped** pod, which the boot roll
+    reads as stale. Returns the seeded object."""
     obj: dict[str, Any] = {
         "metadata": {
             "name": naming.pod_name(env_id),
@@ -236,6 +245,8 @@ def seed_pod(
         obj["metadata"]["deletion_timestamp"] = "2026-07-01T12:00:00Z"
     if reason is not None:
         obj["status"]["reason"] = reason
+    if deployment_id is not None:
+        obj["metadata"]["annotations"] = {DEPLOYMENT_ID_ANNOTATION: deployment_id}
     core.pods = [p for p in core.pods if pod_key(p) != naming.pod_name(env_id)] + [obj]
     return obj
 
@@ -728,6 +739,7 @@ def make_context(
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.sync_service import SyncService
     from kubecoder_controller.tunnel import TunnelService
+    from kubecoder_controller.upgrade_roll import UpgradeRollService
     from kubecoder_controller.worker_client import WorkerClient
 
     config = storage_aligned_config(config, metadata_store.root)
@@ -856,6 +868,16 @@ def make_context(
     )
     recovery_loop = RecoveryLoop(recovery)
 
+    # 083 — the boot upgrade roll (D156), IDENTICAL to the production root (context.py): it reads
+    # the controller's own deployment id off the settings and drives the normal stop→start ops.
+    upgrade_roll = UpgradeRollService(
+        metadata_store,
+        cache,
+        reconciler,
+        env_service,
+        deployment_id=settings.deployment_id,
+    )
+
     # 058 — the dead-weight cleanup action (EP-01) + the weekly shared-repo GC.
     repo_cleanup_service = RepoCleanupService(
         metadata_store=metadata_store,
@@ -881,6 +903,7 @@ def make_context(
         departure=departure,
         recovery=recovery,
         recovery_loop=recovery_loop,
+        upgrade_roll=upgrade_roll,
         repo_cleanup_service=repo_cleanup_service,
         shared_repo_gc=shared_repo_gc,
         shared_repo_gc_loop=shared_repo_gc_loop,

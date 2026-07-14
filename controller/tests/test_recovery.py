@@ -21,7 +21,12 @@ from typing import Any
 
 from kubecoder_contracts import EnvStatus, EventType
 from kubecoder_controller.config import ControllerConfig, Settings
-from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
+from kubecoder_controller.constants import (
+    DEPLOYMENT_ID_ANNOTATION,
+    LABEL_ENV_ID,
+    LABEL_MANAGED_BY,
+    MANAGED_BY,
+)
 from kubecoder_controller.departure import departure_error
 from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.events import EventReconciler
@@ -34,6 +39,7 @@ from kubecoder_controller.storage import StorageManager
 from kubecoder_controller.store import EnvironmentStore
 
 from .conftest import (
+    SAMPLE_DEPLOYMENT_ID,
     CaptureEmitter,
     DeferredExecutor,
     FakeCoreV1,
@@ -116,9 +122,16 @@ def _ready_pod() -> LivePod:
 
 def _cluster_pod(env_id: str) -> dict:
     """A healthy running pod as the cluster hands it to the watch resync (env-id labelled), so
-    ``watch.start()`` warms it into the cache."""
+    ``watch.start()`` warms it into the cache.
+
+    It carries THIS deployment's stamp (slice 083): the boot upgrade roll shares the lifespan with
+    the recovery kick, and an unstamped pod reads as stale to it — so a pod-less stamp would have
+    these recovery tests silently exercising a mass roll instead of recovery."""
     return {
-        "metadata": {"labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id}},
+        "metadata": {
+            "labels": {LABEL_MANAGED_BY: MANAGED_BY, LABEL_ENV_ID: env_id},
+            "annotations": {DEPLOYMENT_ID_ANNOTATION: SAMPLE_DEPLOYMENT_ID},
+        },
         "status": {
             "phase": "Running",
             "conditions": [{"type": "Ready", "status": "True"}],
@@ -486,7 +499,11 @@ def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
     before = metadata_store.read("env-running")
     assert before.pod_alive_at is None
     core = FakeCoreV1()
-    seed_pod(core, "env-running")  # a healthy pod the cluster has been running all along
+    # A healthy pod the cluster has been running all along, carrying THIS deployment's stamp — so
+    # the boot roll (which shares this lifespan) leaves it alone and the backfill is what is under
+    # test (an unstamped pod would read as stale and be rolled, clearing the very marker asserted
+    # below; slice 083).
+    seed_pod(core, "env-running", deployment_id=SAMPLE_DEPLOYMENT_ID)
     pods_before = dict(core.pods_named)
     context = make_context(
         config, settings, metadata_store, core_v1=core, recovery_clock=FakeClock()

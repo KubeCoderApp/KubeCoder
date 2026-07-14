@@ -163,6 +163,15 @@ class CaptureEmitter:
     def emit(self, envelope: Any) -> None:
         self.events.append(envelope)
 
+    # The lifespan starts/stops the emitter (app.py), so the stub carries the real
+    # ``EventEmitter``'s daemon-thread surface as no-ops — that is what lets a
+    # TestClient(create_app(context)) test capture what the WIRED startup emits (083's boot roll).
+    def start(self) -> None:
+        return
+
+    def stop(self) -> None:
+        return
+
 
 class CountingCoreV1(FakeCoreV1):
     """A fake apiserver that counts imperative pod reads. ONE copy, shared by the two features whose

@@ -54,6 +54,11 @@ linked files. Plan-writers survey this index to build the required-reading list 
   an env loses its pod: an **uncommanded departure** (evicted/deleted → `error` in seconds, notify,
   never auto-re-drive — D154, incl. the rule a future pod delete must obey) and a **stuck bring-up**
   (interrupted past grace → record an error for the operator to Retry — D2/D131).
+- **[lifecycle/upgrade-roll.md](lifecycle/upgrade-roll.md)** — a new KubeCoder version restarts every
+  running env (D156): the deployment-id stamp on each env pod, the boot compare (missing = stale), the
+  four-gate predicate, why the roll goes through `stop`→`start` (D154's pod-delete rule), and the
+  invariant-first failure posture (force-Kill escalation; a failed roll lands in `error`, never a
+  silent `stopped`).
 - **[lifecycle/admission.md](lifecycle/admission.md)** — the per-node environment count cap (D066) and
   the informational `/capacity` memory view.
 

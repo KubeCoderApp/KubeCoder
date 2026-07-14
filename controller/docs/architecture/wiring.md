@@ -43,8 +43,10 @@ The long-lived subsystems run on their own threads or tasks, not the request pat
 
 The lifespan (`create_app`) starts them in a deliberate order — emitter, then the watch (which warms
 the cache), then the one-shot recovery kick (after the cache is warm, so it can't mass-error healthy
-envs) and the recovery loop, then the notification subscribers (the running set is now derivable) —
-and tears them down in reverse, closing the shared `httpx` clients last.
+envs) and the recovery loop, then the one-shot [upgrade roll](../lifecycle/upgrade-roll.md) (after the
+warm too, or it would see every env pod-less and roll nothing; and before the subscribers, so they dial
+the pods that will still be there), then the notification subscribers (the running set is now
+derivable) — and tears them down in reverse, closing the shared `httpx` clients last.
 
 `/readyz` reports the truth of this wiring: config loaded, k8s reachable, the env cache rebuilt by the
 watch's initial sync, and the watch threads alive (`ControllerContext.readiness`).

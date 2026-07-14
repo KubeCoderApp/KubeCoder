@@ -81,6 +81,22 @@ def create_app(context: ControllerContext) -> FastAPI:
         # pre-warm pass can't mass-error healthy running envs.
         await anyio.to_thread.run_sync(context.recovery.recover_stuck)
         context.recovery_loop.start()
+        # 083 — the boot upgrade roll (D156): restart every env whose live pod was composed by an
+        # older deployment, so no env pod runs a stale worker against a newer controller. Its place
+        # in this sequence is load-bearing in three ways (blocking k8s + disk, so off-thread like
+        # its neighbours):
+        #   - AFTER watch.start() — mandatory. The pass reads pod state from the live cache; run
+        #     before the warm and every env reads pod-less, so it would silently roll NOTHING — a
+        #     missed roll, the exact hole the slice closes. (Same guard as the recovery kick above.)
+        #   - AFTER the recovery kick — so recovery judges "stuck" against the PRE-roll world (the
+        #     roll refreshes op_set_at via set_op) and any teardown it resumes is already in flight
+        #     and visible to the roll's job-in-flight gate. The two act on disjoint sets, so this is
+        #     legibility, not a race.
+        #   - BEFORE notifications.start() — that call actively dials every already-running env's
+        #     worker SSE, so rolling first makes the subscriber set converge once, on the pods that
+        #     will still be there. The set self-heals through on_env_changed, so this is efficiency
+        #     and log hygiene, not correctness.
+        await anyio.to_thread.run_sync(context.upgrade_roll.roll)
         # 058 — the weekly shared-repo GC: a one-shot startup due-check kick (after the watch warms,
         # so the share is mounted) then the periodic daemon, mirroring recovery. The due-based
         # marker makes the kick a no-op for any clone GC'd within the week (Q6).

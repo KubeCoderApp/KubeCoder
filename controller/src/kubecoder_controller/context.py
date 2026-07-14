@@ -35,6 +35,7 @@ from .storage import StorageManager
 from .store import EnvironmentStore
 from .sync_service import SyncService
 from .tunnel import TunnelService
+from .upgrade_roll import UpgradeRollService
 from .watch import WatchLoop
 from .worker_client import WorkerClient
 
@@ -68,6 +69,7 @@ class ControllerContext:
     departure: DepartureDetector
     recovery: RecoveryService
     recovery_loop: RecoveryLoop
+    upgrade_roll: UpgradeRollService
     repo_cleanup_service: RepoCleanupService
     shared_repo_gc: SharedRepoGCService
     shared_repo_gc_loop: SharedRepoGCLoop
@@ -241,6 +243,18 @@ def build_context(
     )
     recovery_loop = RecoveryLoop(recovery)
 
+    # 083 — the boot upgrade roll (D156): restart every env whose live pod was composed by an older
+    # deployment, so no env pod ever runs a stale worker against a newer controller. A one-shot pass
+    # in the app lifespan (after the watch warms the cache + after the recovery kick, before the
+    # notification subscribers dial); it drives the normal stop→start ops, never a raw pod delete.
+    upgrade_roll = UpgradeRollService(
+        metadata_store,
+        cache,
+        reconciler,
+        env_service,
+        deployment_id=settings.deployment_id,
+    )
+
     # 058 — the operator-driven dead-weight cleanup action (EP-01) + the weekly shared-repo GC
     # (due-based, wired as a startup kick + periodic daemon in the app lifespan, like recovery).
     repo_cleanup_service = RepoCleanupService(
@@ -267,6 +281,7 @@ def build_context(
         departure=departure,
         recovery=recovery,
         recovery_loop=recovery_loop,
+        upgrade_roll=upgrade_roll,
         repo_cleanup_service=repo_cleanup_service,
         shared_repo_gc=shared_repo_gc,
         shared_repo_gc_loop=shared_repo_gc_loop,

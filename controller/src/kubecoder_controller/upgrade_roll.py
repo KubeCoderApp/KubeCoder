@@ -1,0 +1,365 @@
+"""The boot upgrade roll — restart every env left behind by the previous deployment (slice 083,
+D156).
+
+Deploying a new KubeCoder version **restarts all running environments**. That is a hard rule, not a
+best effort: the controller↔worker surface has **no backwards compatibility** by policy (clean
+breaking changes on internal interfaces), so an env pod running a stale worker against a newer
+controller is a **broken** env, not a working one. Everything the worker ships — including the
+embedded env ``CLAUDE.md`` template — propagates by the same pod recreate, which is why template
+propagation needs no mechanism of its own.
+
+The whole feature is: **at boot, compare and roll.** The chart stamps the controller's pod template
+with a ``deployment`` annotation that changes on every helm render; the Downward API hands it to the
+controller as its own id (``Settings.deployment_id``, ``config._resolve_deployment_id``); the
+composer stamps that id on every env pod it composes (``DEPLOYMENT_ID_ANNOTATION``); and this pass —
+run once at boot, after the watch has warmed the cache — restarts every env whose **live pod**
+carries a different id. A **missing** stamp counts as stale (a pod composed before the slice, or by
+a controller that had no id), so the first deploy after the slice rolls everything once.
+
+**The roll goes through the normal ``stop`` → ``start`` op path** — the same pod-recreate the
+full-sync restart already uses (``sync_service.py``), never a raw pod delete. That is not a
+convenience, it is D154's pod-delete rule (``lifecycle/recovery.md``, "The pod deletes"), which
+names this slice: ``stop()`` records ``op=stop`` **before** it deletes the pod, and ``set_op`` is
+the pod-alive marker's one clearer — so by the time the pod goes away the env holds no evidence, and
+the departure detector reads a rolled pod as a **commanded** departure rather than an eviction.
+Every pod removal this module performs (including the force-Kill escalation below) preserves that
+property, because every one of them goes through ``EnvironmentService``, and every op there records
+itself first.
+
+**Invariant-first when a roll cannot complete** (the operator's decision, ``qa_log.md`` Q5). The
+roll is tear-down-first — ``stop()`` has destroyed the pod by the time ``start()`` runs — so a
+failure between the two steps must leave the env neither *quietly running a stale worker* nor
+*quietly down*:
+
+- a **failed graceful delete escalates to the force-Kill path** (``EnvironmentService.kill`` —
+  D111's zero-grace escape hatch, which exists for exactly this wedge) rather than wedging the env
+  in ``stopping`` with the stale worker alive, a state the automatic recovery pass deliberately
+  never re-drives (``recovery.py``);
+- **any env the roll leaves not-running is left under a bring-up op with a recorded error**, so it
+  derives ``error`` and fires the existing loud ``environment.error`` event.
+
+The bring-up op there is load-bearing, and it is the one trap in this module: ``derive_status``
+consults the recorded error **only** under a bring-up op — with ``op=stop`` it answers
+``stopping``/``stopped`` *before* the error is ever read (``status.py``), so an error recorded under
+``op=stop`` would be **invisible** and the env would read as a plain, silent ``stopped``. And the
+failure path must **not** reach for ``start()`` to get to a bring-up op: it clears the error,
+re-checks admission and submits a bring-up which — against a still-alive stale pod — hits
+``create_pod``'s live-pod no-op and converges the env back to ``running`` **with the stale worker**,
+which is exactly the lie Q5 forbids. So the failure is recorded straight on the store (``set_op`` +
+``set_error`` + reconcile — the shape ``EnvironmentService._record_error`` already uses).
+
+Worst case is therefore an env that is **down and loudly reported**, never one quietly running a
+stale worker. Visibility is otherwise **logging plus the lifecycle events the ``stop``/``start`` ops
+already emit**: no new notification surface, no new event type, no wire-contract change
+(``qa_log.md`` Q3).
+
+**Idempotent by construction.** After a roll the env's new pod carries the current id, so a second
+boot on the same deployment rolls nothing; a controller OOM / crash-loop / in-place container
+restart keeps the **same** pod and therefore the **same** id, so it too rolls nothing — which is the
+whole reason the trigger is an id compare and not an unconditional roll on every controller start
+(Q1).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import TYPE_CHECKING
+
+from kubecoder_contracts import ErrorInfo, ProblemType
+
+from .events import EventReconciler
+from .live import LiveCache, PodLiveness, pod_liveness
+from .metadata import BRINGUP_OPS, EnvOp, MetadataStore
+
+if TYPE_CHECKING:
+    from .environment_service import EnvironmentService
+
+logger = logging.getLogger(__name__)
+
+# What a pod with no stamp is called in the log — a pre-slice pod, or one composed by a controller
+# that had no id. It is *stale* like any other mismatch, but there is no old id to print, and an
+# empty string in the log line would read as a bug rather than as a fact.
+UNSTAMPED = "unstamped"
+
+
+class _Outcome(StrEnum):
+    """What the pass did with one env — the summary line's reason classes (CT-14/CT-15).
+
+    Every skip names **which gate** declined it, because "the pass rolled nothing" is the one
+    outcome an operator must be able to tell apart from "the pass did not run": a missed roll is
+    precisely the correctness hole this slice closes.
+    """
+
+    rolled = "rolled"
+    failed = "failed"
+    not_running = "not-running"  # gate 1: no pod, a terminating pod, or a failed corpse
+    converging_down = "converging-down"  # gate 2: op=stop / op=delete — never re-driven
+    job_in_flight = "job-in-flight"  # gate 3: an async bring-up/teardown is already running
+    current = "already-current"  # gate 4: the pod already carries this deployment's id
+
+
+def _cause(exc: BaseException) -> str:
+    """The failure, collapsed to a single line for an operator-facing message. A k8s
+    ``ApiException`` stringifies to a multi-line block (status, reason, headers); a
+    ``ProblemException`` to its title (e.g. *"node srvk8s4 is at its environment limit"*). The
+    recorded detail becomes the env's ``status_reason`` and the body of the bot's error card, so it
+    has to be one readable sentence's worth of text."""
+    return " ".join(str(exc).split())
+
+
+def _start_refused_error(cause: str, time: datetime) -> ErrorInfo:
+    """The env's pod is **gone** and it could not be started again — most plausibly the admission
+    409, since the deploy that lowers ``maxEnvironments`` is exactly the deploy that fires the roll.
+
+    Without this record the env would sit at ``op=stop`` with no pod and derive a silent
+    ``stopped``: a running env taken down and left down, indistinguishable from an operator
+    ``/stop`` and carrying no notification at all. That is the end-state Q5 forbids."""
+    return ErrorInfo(
+        type=str(ProblemType.internal),
+        title="the environment could not be restarted for the new KubeCoder version",
+        detail=(
+            "a new version of KubeCoder was deployed, so this environment was being restarted onto "
+            "the new worker: its pod was removed, but it could not be started again — "
+            f"{cause}. The environment is down and will not come back on its own; Start it once "
+            "the cause is cleared."
+        ),
+        time=time,
+    )
+
+
+def _undeletable_pod_error(cause: str, time: datetime) -> ErrorInfo:
+    """The pod could not be deleted — not gracefully, and not by the force-Kill escalation either —
+    so it **may still be running the old worker** against the new controller.
+
+    The action is the one thing the operator cannot guess: a plain Retry/Start is a **no-op**
+    against a live same-named pod (``create_pod`` leaves it in place, ``k8s.py``), so only **Kill +
+    Start** replaces it. The message says so."""
+    return ErrorInfo(
+        type=str(ProblemType.internal),
+        title="the environment could not be restarted for the new KubeCoder version",
+        detail=(
+            "a new version of KubeCoder was deployed, so this environment was being restarted onto "
+            "the new worker — but its pod could not be deleted, not even by a force delete "
+            f"({cause}), so it may still be running the old worker against the new controller. "
+            "Kill the environment and then Start it: a plain Start cannot replace a pod that is "
+            "still there."
+        ),
+        time=time,
+    )
+
+
+class UpgradeRollService:
+    """The one-shot boot pass: restart every env whose live pod carries an older (or absent)
+    deployment stamp.
+
+    Wired into the app lifespan **after the watch has warmed the cache** (mandatory — the pass reads
+    pod state from the live cache, and an unwarmed cache shows every env pod-less, so the pass would
+    silently roll **nothing**), **after the one-shot recovery kick** (so recovery judges "stuck"
+    against the pre-roll world and any teardown it resumes is already in flight and visible to gate
+    3) and **before the notification subscribers dial** (so the subscriber set converges once, on
+    the pods that will still be there). See ``architecture/wiring.md``.
+
+    It returns as soon as the ops are issued: ``start()`` submits the bring-up on the existing
+    executor, and that bring-up rides the pod's termination grace exactly as the full-sync restart
+    does (``create_pod``'s being-deleted 409 → ``wait_for_pod_gone`` → recreate). The pass does not
+    wait for the envs to come back."""
+
+    def __init__(
+        self,
+        metadata_store: MetadataStore,
+        cache: LiveCache,
+        events: EventReconciler,
+        env_service: EnvironmentService,
+        *,
+        deployment_id: str,
+    ) -> None:
+        self._meta = metadata_store
+        self._cache = cache
+        self._events = events
+        # The roll drives the NORMAL ops (stop / kill / start) — it never touches a pod directly,
+        # and there is no second restart primitive (CT-08). It also reads the gate's in-flight
+        # query (gate 3).
+        self._env_service = env_service
+        # This controller's own identity (``Settings.deployment_id``): opaque, compared never
+        # parsed, and never empty (a missing/blank env var degrades to a fresh per-process id, i.e.
+        # to "roll every env on every start" — wasteful, but never stale).
+        self._deployment_id = deployment_id
+
+    def roll(self) -> None:
+        """Walk every env folder on the share; restart each one running a pod this deployment did
+        not compose.
+
+        **Per-env containment, and containment means *contained and recorded*** (CT-14): one env's
+        failure is logged and the pass moves on to the next — a pass-level failure must never take
+        the controller's startup down — but the two failures that can leave an env *half-rolled* are
+        recorded on the env (``_tear_down`` / ``_restart``), never merely swallowed. An exception
+        reaching the catch-all here is one thrown *before* any mutation (an unreadable record, a
+        vanished folder), so it leaves the env exactly as it was."""
+        outcomes: Counter[_Outcome] = Counter()
+        for env_id in self._meta.list_env_ids():
+            try:
+                outcomes[self._roll_one(env_id)] += 1
+            except Exception:  # noqa: BLE001 — one env's failure must never abort the pass
+                logger.exception("upgrade roll failed for env %s", env_id)
+                outcomes[_Outcome.failed] += 1
+        skipped = (
+            outcomes[_Outcome.not_running]
+            + outcomes[_Outcome.converging_down]
+            + outcomes[_Outcome.job_in_flight]
+            + outcomes[_Outcome.current]
+        )
+        # The summary is emitted even when nothing rolled — a pass that rolls nothing must still be
+        # visibly a pass that RAN (CT-14).
+        logger.info(
+            "upgrade roll (deployment %s): %d environment(s) considered, %d rolled, %d failed, "
+            "%d skipped (%d not running, %d converging down, %d with a job in flight, "
+            "%d already current)",
+            self._deployment_id,
+            sum(outcomes.values()),
+            outcomes[_Outcome.rolled],
+            outcomes[_Outcome.failed],
+            skipped,
+            outcomes[_Outcome.not_running],
+            outcomes[_Outcome.converging_down],
+            outcomes[_Outcome.job_in_flight],
+            outcomes[_Outcome.current],
+        )
+
+    def _roll_one(self, env_id: str) -> _Outcome:
+        """**The predicate** (CT-09) — an env is rolled iff **all four** gates hold. They are stated
+        here, once, and each one is an acceptance criterion rather than an implementation detail."""
+        # Gate 1 — its pod is ALIVE: present, not terminating, not a failed corpse. Read off the
+        # warmed live cache through 082's single alive/terminating/failed predicate (``live.py``),
+        # never a second hand-rolled one. So: a **stopped** env has no pod and is not rolled; an env
+        # whose bring-up died with the previous controller process has no pod either (there is
+        # nothing stale to roll — the next pod created for it carries the current id, and it belongs
+        # to recovery); a **terminating** pod is already going; and a **failed** corpse runs no
+        # worker at all (082's Retry / recovery paths replace it, composed under the current id).
+        pod = self._cache.get_pod(env_id)
+        if pod is None or pod_liveness(pod) is not PodLiveness.alive:
+            return _Outcome.not_running
+        meta = self._meta.read(env_id)
+        if meta is None:
+            return _Outcome.not_running  # the folder raced away under a delete
+        # Gate 2 — its recorded op is a BRING-UP op (create | start). This is what excludes every
+        # env **converging down** — ``op=stop`` (stopping) and ``op=delete`` (being torn down) — and
+        # an env converging down is NEVER re-driven: a roll that "restarted" it would fight the very
+        # teardown it is under. Same set as the recovery pass's (``BRINGUP_OPS``), one definition.
+        #
+        # Note what this gate does NOT exclude: an env in **error** whose pod is still ALIVE. Its
+        # status is ``error`` (a recorded error wins over the pod) but a live pod means a live,
+        # STALE worker — the exact skew this slice closes — and nothing else would ever replace that
+        # pod, because a ``/start`` against a live same-named pod leaves the pod in place. It is
+        # rolled; ``start()`` clears the recorded error and re-drives, and if the bring-up fails
+        # again the error is re-recorded (CT-10).
+        if meta.op not in BRINGUP_OPS:
+            return _Outcome.converging_down
+        # Gate 3 — no async job is in flight for it. At boot this is normally ``None``; the gate
+        # exists because the recovery kick that runs immediately before this pass CAN submit a
+        # teardown (delete-resume), and because a later reordering must not silently start fighting
+        # a live job.
+        if self._env_service.job_in_flight(env_id) is not None:
+            return _Outcome.job_in_flight
+        # Gate 4 — its pod's stamped deployment id differs from this controller's own. A MISSING
+        # stamp counts as stale (a pre-slice pod, or one composed by a controller that had no id):
+        # it is rolled, and the log says "unstamped" rather than printing an empty old id. The stamp
+        # is read off the cache (``LivePod.deployment_id``) — the pass needs no k8s read and parses
+        # no annotation of its own.
+        if pod.deployment_id == self._deployment_id:
+            return _Outcome.current
+        return self._restart(env_id, pod.deployment_id)
+
+    def _restart(self, env_id: str, stamp: str | None) -> _Outcome:
+        """``stop()`` → ``start()``: the same pod-recreate path the full-sync restart already uses.
+        NOT a raw pod delete, and not a second restart primitive (CT-08)."""
+        logger.info(
+            "env %s: rolling for a new deployment — its pod was composed by %s, this controller is "
+            "%s",
+            env_id,
+            stamp if stamp else UNSTAMPED,
+            self._deployment_id,
+        )
+        if not self._tear_down(env_id):
+            return _Outcome.failed
+        try:
+            # The bring-up is submitted, not awaited: it runs on the existing executor and rides the
+            # old pod's termination grace (``create_pod``'s being-deleted 409 →
+            # ``wait_for_pod_gone`` → recreate). A pod wedged Terminating past that cap re-raises
+            # the 409 there, and ``_bring_up`` records an error under ``op=start`` — the same
+            # end-state as below, through the existing path.
+            self._env_service.start(env_id)
+        except Exception as exc:  # noqa: BLE001 — a refused restart is RECORDED, never swallowed
+            cause = _cause(exc)
+            logger.warning(
+                "env %s: the upgrade roll removed the pod but the restart was refused (%s); "
+                "recording the error — the env must read `error`, never a silent `stopped`",
+                env_id,
+                cause,
+            )
+            self._record_failure(env_id, _start_refused_error(cause, datetime.now(UTC)))
+            return _Outcome.failed
+        return _Outcome.rolled
+
+    def _tear_down(self, env_id: str) -> bool:
+        """Take the stale pod down: ``stop()``, escalating to the force-Kill path if its graceful
+        delete fails. Returns whether the roll may continue to ``start()``.
+
+        Both ops record ``op=stop`` **before** they touch the pod, so both are **commanded**
+        departures — the escalation preserves D154's rule exactly as the plain stop does. Without
+        the escalation a failed delete would leave the env wedged in ``stopping`` **with the stale
+        worker still running** (recovery deliberately never re-drives a stuck stop; only the
+        operator's Kill clears it) — the precise state this slice exists to eliminate."""
+        try:
+            self._env_service.stop(env_id)
+            return True
+        except Exception as exc:  # noqa: BLE001 — a wedged delete escalates; it never wedges the env
+            logger.warning(
+                "env %s: the upgrade roll's graceful pod delete failed (%s); escalating to the "
+                "force-Kill path",
+                env_id,
+                _cause(exc),
+            )
+        try:
+            self._env_service.kill(env_id)
+        except Exception as exc:  # noqa: BLE001 — the pod may still be alive and stale → RECORD it
+            cause = _cause(exc)
+            logger.exception(
+                "env %s: the upgrade roll's force-Kill escalation also failed; the pod may still "
+                "be running the old worker — recording the error",
+                env_id,
+            )
+            self._record_failure(env_id, _undeletable_pod_error(cause, datetime.now(UTC)))
+            return False
+        logger.info(
+            "env %s: the force-Kill escalation cleared the stale pod; continuing the roll", env_id
+        )
+        return True
+
+    def _record_failure(self, env_id: str, error: ErrorInfo) -> None:
+        """Leave the env under a **bring-up op** with the error recorded, then reconcile — so status
+        derives ``error`` and the reconciler emits the existing loud ``environment.error``.
+
+        ``op=start`` is the honest marker: the env's *desired* state is running, and only a bring-up
+        op makes ``derive_status`` consult the recorded error at all (``status.py`` — with
+        ``op=stop`` it answers ``stopping``/``stopped`` before the error is ever read, so the error
+        would be invisible and the env would read as a silent ``stopped``).
+
+        The pair is written under the store's per-env lock (``MetadataStore.locked``), so a
+        concurrent mutator cannot land between the op and the error and leave the env under a
+        bring-up op with no error — the one interleaving that would re-open the silent-``stopped``
+        hole. It does **not** go through ``start()``: that clears the error, re-checks admission and
+        submits a bring-up that, against a still-alive stale pod, converges the env back to
+        ``running`` with the stale worker."""
+        try:
+            with self._meta.locked(env_id):
+                self._meta.set_op(env_id, EnvOp.start)
+                self._meta.set_error(env_id, error)
+        except KeyError:  # the folder raced away under a delete — there is nothing to record on
+            logger.warning(
+                "env %s: the env folder is gone; the failed roll has nothing to record on", env_id
+            )
+            return
+        self._events.reconcile(env_id)
