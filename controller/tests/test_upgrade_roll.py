@@ -621,6 +621,59 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     assert "1 rolled, 2 failed" in summary[0].getMessage()
 
 
+def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The other half of the same claim: the docstring and `upgrade-roll.md` say the pod-less,
+    # UNRECORDED env does not stay `starting` forever — the recovery pass picks it up past GRACE (a
+    # bring-up op, no recorded error, no live pod, no bring-up in flight) and flags it with its OWN
+    # generic no-pod error. That is a promise about another module, so it is driven, not asserted in
+    # prose: roll with a failing store, deliver the pod's DELETED, run the real recovery pass on a
+    # past-grace clock. The env ends `error` + the loud event — minutes late, and in recovery's
+    # words rather than the roll's.
+    capped = _capped_config(1)  # env-a's start is refused, its pod already gone
+    core = FakeCoreV1()
+    emitter = CaptureEmitter()
+    past_grace = datetime.now(UTC) + timedelta(seconds=GRACE + 10)
+    context = make_context(
+        capped,
+        settings,
+        metadata_store,
+        core_v1=core,
+        emitter=emitter,
+        recovery_clock=lambda: past_grace,
+    )
+    for env_id in ("env-a", "env-b"):
+        write_env(metadata_store, env_id, REPO, op=EnvOp.start)
+        _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    writable = metadata_store.set_error
+
+    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+        if env_id == "env-a" and "KubeCoder was deployed" in (error.detail or ""):
+            raise OSError("the metadata store is unwritable")  # the ROLL's write, and only it
+        return writable(env_id, error)
+
+    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+    context.cache.set_pod("env-a", None)  # the watch delivers the DELETED for the pod the roll took
+
+    assert metadata_store.read("env-a").last_error is None  # the roll recorded nothing…
+    assert context.store.get("env-a").status is EnvStatus.starting  # …and it reads `starting`
+
+    context.recovery.recover_stuck()  # …until the backstop runs (the store is healthy again)
+
+    error = metadata_store.read("env-a").last_error
+    assert error is not None
+    assert error.title == "the environment has no pod"  # recovery's generic text, not the roll's
+    assert context.store.get("env-a").status is EnvStatus.error  # loud at last…
+    assert EventType.error in _types(emitter)  # …and the operator is finally told
+
+
 def test_an_unrecordable_failure_on_a_live_stale_pod_reads_running_and_only_the_log_says_so(
     config: ControllerConfig,
     settings: Settings,
