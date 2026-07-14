@@ -621,6 +621,98 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     assert "1 rolled, 2 failed" in summary[0].getMessage()
 
 
+def test_an_unrecordable_failure_whose_op_write_fails_says_stopped_and_promises_no_rescue(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The OTHER write. `_record_failure` writes op-then-error and the broad guard catches a failure
+    # of EITHER — and which one failed decides what the env is left reading. When `set_op` is the
+    # one that raises, NEITHER write landed: the env keeps the `op=stop` that stop() recorded before
+    # it deleted the pod, so it reads `stopped` (never `starting`), and `recovery._is_stuck` — which
+    # requires a BRING-UP op — will never look at it again. The loud line must say THAT, not the
+    # `starting`-plus-rescue story that is true only of the other write.
+    capped = _capped_config(1)  # one slot, two running envs → env-a's start is refused
+    core = FakeCoreV1()
+    context = make_context(capped, settings, metadata_store, core_v1=core)
+    for env_id in ("env-a", "env-b"):
+        write_env(metadata_store, env_id, REPO, op=EnvOp.start)
+        _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    writable = metadata_store.set_op
+
+    def unwritable(env_id: str, op: EnvOp) -> Any:
+        # Only the roll's failure-record write: stop()'s own set_op(stop) must still land (start()
+        # re-checks admission BEFORE its set_op, so it never reaches this on the refused leg).
+        if env_id == "env-a" and op is EnvOp.start:
+            raise OSError("the metadata store is unwritable")
+        return writable(env_id, op)
+
+    monkeypatch.setattr(metadata_store, "set_op", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+    context.cache.set_pod("env-a", None)  # the watch delivers the DELETED for the pod the roll took
+
+    meta = metadata_store.read("env-a")
+    assert meta.op is EnvOp.stop  # neither write landed — the op is the one stop() recorded
+    assert meta.last_error is None
+    assert context.store.get("env-a").status is EnvStatus.stopped  # NOT `starting`
+
+    # Nothing in the system will ever revisit it — recovery skips a stuck stop, by design.
+    context.recovery.recover_stuck()
+    assert metadata_store.read("env-a").last_error is None
+    assert context.store.get("env-a").status is EnvStatus.stopped
+
+    loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
+    assert len(loud) == 1
+    message = loud[0].getMessage()
+    assert "`stopped`" in message  # the state it is REALLY in…
+    assert "No pass ever revisits a stopped env" in message  # …and the truth about its rescue
+    assert "`starting`" not in message  # …never the other write's story
+    assert "recovery pass will flag it" not in message
+    assert "Kill it and then Start it" in message  # the operator is the only way out
+
+
+def test_an_unrecordable_failure_under_a_stuck_stop_says_stopping_not_running(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The fourth cell: the op write fails on the UN-DELETABLE-pod leg, so the env keeps `op=stop`
+    # with the stale pod still alive → `stopping`, not `running`. Same live stale worker, different
+    # status, and the same "nothing re-drives a stuck stop" — the line must not conflate it with the
+    # `running` cell either.
+    core = WedgedCore(wedged={"env-wedged"}, force_wedged={"env-wedged"})
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-wedged", deployment_id=OLD)
+    writable = metadata_store.set_op
+
+    def unwritable(env_id: str, op: EnvOp) -> Any:
+        if env_id == "env-wedged" and op is EnvOp.start:
+            raise OSError("the metadata store is unwritable")
+        return writable(env_id, op)
+
+    monkeypatch.setattr(metadata_store, "set_op", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    assert _stamp(core, "env-wedged") == OLD  # the stale pod is still there, still the old one's
+    assert metadata_store.read("env-wedged").op is EnvOp.stop
+    assert context.store.get("env-wedged").status is EnvStatus.stopping  # not `running`
+
+    loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
+    assert len(loud) == 1
+    message = loud[0].getMessage()
+    assert "`stopping`" in message
+    assert "PREVIOUS deployment's worker" in message  # it IS still serving the old worker…
+    assert "no pass ever re-drives a stuck stop" in message  # …and only a Kill clears it
+
+
 def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
     settings: Settings,
     metadata_store: MetadataStore,

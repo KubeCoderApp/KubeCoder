@@ -199,6 +199,42 @@ def _undeletable_pod_error(cause: str, time: datetime) -> ErrorInfo:
     )
 
 
+def _unrecorded_state(*, recorded_op: bool, pod_gone: bool) -> str:
+    """What an env whose failure could **not** be recorded is actually left reading — the half of
+    the loud line the operator acts on, so it is derived from the two facts that decide it rather
+    than hedged over both.
+
+    ``recorded_op`` — whether ``set_op(start)`` landed before the store failed (the pair is
+    serialised, not atomic). ``pod_gone`` — whether the roll got the pod down at all.
+
+    The four cells, and note that **only one of them self-heals**: a bring-up op with no pod is what
+    the recovery pass looks for, so a landed ``op=start`` is the difference between an env something
+    else will eventually flag and an env nothing in the system will ever look at again
+    (``recovery._is_stuck`` requires ``op in BRINGUP_OPS`` — a stuck **stop** is deliberately never
+    re-driven, only the operator's Kill clears it)."""
+    if recorded_op and pod_gone:
+        return (
+            "Its `op=start` landed and its pod is gone, so it reads `starting`: the recovery pass "
+            "will flag it with its own generic no-pod error once the grace window elapses."
+        )
+    if recorded_op:
+        return (
+            "Its `op=start` landed but neither pod delete did, so it reads `running` while running "
+            "the PREVIOUS deployment's worker — and nothing else in the system will catch that."
+        )
+    if pod_gone:
+        return (
+            "NEITHER write landed, so it is still under `op=stop` with its pod gone: it reads "
+            "`stopped` — down, and indistinguishable from an operator Stop. No pass ever revisits "
+            "a stopped env, so nothing but you will bring it back."
+        )
+    return (
+        "NEITHER write landed and neither pod delete did, so it is still under `op=stop` with a "
+        "live pod: it reads `stopping` while running the PREVIOUS deployment's worker, and no pass "
+        "ever re-drives a stuck stop."
+    )
+
+
 class UpgradeRollService:
     """The one-shot boot pass: restart every env whose live pod carries an older (or absent)
     deployment stamp.
@@ -269,13 +305,23 @@ class UpgradeRollService:
             + outcomes[_Outcome.job_in_flight]
             + outcomes[_Outcome.current]
         )
+        # The stale term is appended only when there IS one. On the 100%-of-the-time path it would
+        # otherwise read "0 LEFT STALE … see the warnings above" and send the operator hunting for
+        # warnings that were never emitted — the exact species of dishonest record this task exists
+        # to remove.
+        left_stale = outcomes[_Outcome.stale_job_in_flight]
+        stale_term = (
+            f", {left_stale} LEFT STALE (a job was already in flight for them — see the warnings "
+            "above)"
+            if left_stale
+            else ""
+        )
         # The summary is emitted even when nothing rolled — a pass that rolls nothing must still be
         # visibly a pass that RAN (CT-14).
         logger.info(
             "upgrade roll (deployment %s): %d environment(s) considered, %d rolled, %d failed, "
             "%d skipped (%d not running, %d converging down, %d with a job in flight, "
-            "%d already current), %d LEFT STALE (a job was already in flight for them — see the "
-            "warnings above)",
+            "%d already current)%s",
             self._deployment_id,
             sum(outcomes.values()),
             outcomes[_Outcome.rolled],
@@ -285,7 +331,7 @@ class UpgradeRollService:
             outcomes[_Outcome.converging_down],
             outcomes[_Outcome.job_in_flight],
             outcomes[_Outcome.current],
-            outcomes[_Outcome.stale_job_in_flight],
+            stale_term,
         )
 
     def _roll_one(self, env_id: str) -> _Outcome:
@@ -385,7 +431,11 @@ class UpgradeRollService:
                 env_id,
                 cause,
             )
-            self._record_failure(env_id, _start_refused_error(cause, datetime.now(UTC)))
+            # pod_gone: stop() succeeded, so the pod is already down — this is the leg where an
+            # unrecorded failure derives `starting` (and is eventually rescued by recovery).
+            self._record_failure(
+                env_id, _start_refused_error(cause, datetime.now(UTC)), pod_gone=True
+            )
             return _Outcome.failed
         return _Outcome.rolled
 
@@ -417,16 +467,25 @@ class UpgradeRollService:
                 "be running the old worker — recording the error",
                 env_id,
             )
-            self._record_failure(env_id, _undeletable_pod_error(cause, datetime.now(UTC)))
+            # pod_gone=False: BOTH deletes failed, so the pod may well still be up — the leg where
+            # an unrecorded failure leaves a live stale worker behind a quiet status.
+            self._record_failure(
+                env_id, _undeletable_pod_error(cause, datetime.now(UTC)), pod_gone=False
+            )
             return False
         logger.info(
             "env %s: the force-Kill escalation cleared the stale pod; continuing the roll", env_id
         )
         return True
 
-    def _record_failure(self, env_id: str, error: ErrorInfo) -> None:
+    def _record_failure(self, env_id: str, error: ErrorInfo, *, pod_gone: bool) -> None:
         """Leave the env under a **bring-up op** with the error recorded, then reconcile — so status
         derives ``error`` and the reconciler emits the existing loud ``environment.error``.
+
+        ``pod_gone`` is what the *caller* knows and this method cannot see: ``_restart`` gets here
+        with the pod already deleted, ``_tear_down`` with a pod that both deletes failed to remove
+        and may well still be up. It is used only to say what the env is left reading if the record
+        itself fails — a claim the loud line must not have to guess at.
 
         ``op=start`` is the honest marker: the env's *desired* state is running, and only a bring-up
         op makes ``derive_status`` consult the recorded error at all (``status.py`` — with
@@ -465,14 +524,21 @@ class UpgradeRollService:
         error — a metadata store that cannot be written can hold no posture at all
         (``EnvironmentService._record_error`` guards exactly the same way, and this module does not
         invent a retry or a rollback for a failing store). So the one thing this leg must never be
-        is **quiet**.
+        is **quiet** — and the loud line names the **exact** cell above (:func:`_unrecorded_state`),
+        because "it reads ``starting``, recovery will flag it" told to an env that is really
+        ``stopped`` and that nothing will ever revisit is worse than saying nothing at all.
 
         (The ``reconcile`` below is outside that guard: by then the failure IS recorded and the env
         already derives ``error``, so a raise from it is a missing *event*, not a missing *record* —
         it lands in ``roll()``'s backstop.)"""
+        recorded_op = False
         try:
             with self._meta.locked(env_id):
                 self._meta.set_op(env_id, EnvOp.start)
+                # WHICH write landed decides what the env is left reading, so it is tracked rather
+                # than guessed at: the log line below is the operator's only signal on this leg, and
+                # a line that names the wrong state sends them looking for the wrong thing.
+                recorded_op = True
                 self._meta.set_error(env_id, error)
         except KeyError:  # the folder raced away under a delete — there is nothing to record on
             logger.warning(
@@ -483,12 +549,10 @@ class UpgradeRollService:
             logger.exception(
                 "env %s: the upgrade roll failed for this environment AND the failure could not be "
                 "recorded on it — the metadata store write did not land, so the environment is "
-                "UNRECORDED: it does not read `error` and no error notification fires for it now. "
-                "If its pod is gone it reads `starting` and the recovery pass will flag it "
-                "generically once its grace window elapses; if its pod is still up it reads "
-                "`running` while running the PREVIOUS deployment's worker, and nothing else will "
-                "catch that. Once the metadata store is healthy, Kill it and then Start it",
+                "UNRECORDED: it does not read `error` and no error notification fires for it. %s "
+                "Once the metadata store is healthy, Kill it and then Start it",
                 env_id,
+                _unrecorded_state(recorded_op=recorded_op, pod_gone=pod_gone),
             )
             return
         self._events.reconcile(env_id)

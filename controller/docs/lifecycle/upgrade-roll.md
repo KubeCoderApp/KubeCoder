@@ -167,8 +167,11 @@ backstop rescue the common (pod-gone) leg at all — an env left at `op=stop` is
 looks at it again. What no ordering can buy is a *recorded* error: a store that cannot be written can
 hold no posture at all (`EnvironmentService._record_error` guards exactly the same way), so the roll
 invents no retry and no rollback for it. What it does is **refuse to be quiet** — one loud line naming
-the env, that the failure is **unrecorded**, which of the two states it is in, and that Kill + Start is
-the recovery once the store is healthy.
+the env, that the failure is **unrecorded**, **which row of that table it actually landed in**, and that
+Kill + Start is the recovery once the store is healthy. The line is built from the two facts that decide
+the row (did `set_op` land; did the pod go), never hedged across them: telling an operator "it reads
+`starting` and recovery will flag it" about an env that really reads `stopped` — and that **no pass will
+ever revisit** — is worse than saying nothing.
 
 **The invariant the pass leaves behind:** when it returns, **no env is left running a pod stamped with
 an older or absent deployment id.** Every such env has either been driven onto a new pod (`stop` →
