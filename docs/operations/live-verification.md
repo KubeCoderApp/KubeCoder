@@ -49,13 +49,15 @@ and the `…/tunnel` and `…/sessions` sub-surfaces. Prefer a **throwaway** env
 `pvginkel/KubeCoderTestRepo`) so a destructive check never disturbs a real env — all env pods
 share one ZFS home (D061), so treat them as shared state.
 
-**Cycle an env to load a new worker image.** A controller or chart deploy leaves *running* env
-pods untouched — the env pod's worker comes from `registry:5000/kubecoder-worker:latest`
-delivered as a read-only ImageVolume (see technique 6 for the binary path), and a floating
-`:latest` only takes effect on a **fresh pod**. So after a worker build lands, cycle the env —
-`POST …/stop` then `POST …/start` — and confirm the new digest landed by comparing the pod's
-worker ImageVolume / container image digest before and after. This is the standard way to put a
-just-built worker in front of a live check.
+**Cycle an env to load a new worker image.** A *deploy* restarts every running env by itself
+([deploy-operations](deploy-operations.md), "A deploy restarts every running env"), so a worker
+image that arrives through the normal deploy path reaches live envs without your help. A worker
+image pushed **without** a deploy does not: the env pod's worker comes from
+`registry:5000/kubecoder-worker:latest` delivered as a read-only ImageVolume (see technique 6 for
+the binary path), and a floating `:latest` only takes effect on a **fresh pod**. So after such a
+build, cycle the env — `POST …/stop` then `POST …/start` — and confirm the new digest landed by
+comparing the pod's worker ImageVolume / container image digest before and after. This is the
+standard way to put a just-built worker in front of a live check.
 
 ## Technique 2 — image-only change via a throwaway pod
 

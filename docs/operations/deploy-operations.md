@@ -9,8 +9,8 @@ rule); everything below happens only after it.
 **App changes (controller / bot / worker) — push to deploy.** Commit and push `origin/main`; CI
 (`Jenkinsfile`) runs validate (`uv sync` + ruff + pytest) → the contracts drift gate → builds the
 three app images → triggers the HelmCharts **target-state** pipeline, which rolls `kubecoder-prd`
-to the new digest. Running env pods are untouched (a new worker image takes effect on the next env
-create); rollback = redeploy the prior digest. Push mechanics: `gh` is not installed, so supply
+to the new digest — and with it **every running env** (see "A deploy restarts every running env"
+below). Rollback = redeploy the prior digest. Push mechanics: `gh` is not installed, so supply
 `$GIT_TOKEN` via a one-shot inline helper —
 `git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' push origin main`.
 Track the build with `tools/ai_workflow/track_build.py` (never hand-poll Jenkins).
@@ -37,6 +37,38 @@ inspect pods/logs/events) are free to take while debugging. The SSH key at
 `/work/Obsidian/Attachments/id_ed25519_ansible` reads prd cluster state read-only. Still
 operator-driven: OpenBao/ESO secret changes and standalone terraform / ansible-playbook runs —
 prepare, propose the exact command, wait.
+
+## A deploy restarts every running env
+
+**Every deploy of a new KubeCoder version restarts every *running* environment.** That is a hard
+rule, not a side effect. The controller↔worker surface carries no backwards compatibility by policy
+([change discipline](../conventions/change-discipline.md)), so an env left on the old worker while
+the controller moves on is **broken**, not merely stale — rolling it is the only correct outcome.
+
+What a deploy does:
+
+- The chart stamps the controller's **pod template** with a `deployment` annotation that is
+  re-rendered on every helm render (`charts/kubecoder/templates/controller-deployment.yaml` in
+  `/work/HelmCharts`), so every deploy rolls the controller pod and hands it a fresh id. The
+  controller reads that annotation back off its own pod through the Downward API env var
+  `KUBECODER_DEPLOYMENT_ID`, and stamps the same id onto every env pod it creates.
+- At boot it compares its own id against the id stamped on each **running** env pod, and restarts
+  every env whose id differs or is missing — the pod-recreate path, driven through the normal
+  `stop`→`start` ops. That comparison is the whole trigger.
+- **Stopped envs stay stopped**, and pick the new version up on their next start.
+- A controller **crash-restart or OOM-kill keeps the same pod**, hence the same id, so it rolls
+  **nothing** — a crash-looping controller never amplifies into repeated mass env restarts. A second
+  boot on the same deploy is likewise a no-op: the stamps already match.
+
+**A roll kills whatever is running inside the env** — in-flight Claude sessions die; `work/` on ZFS
+survives. That cost is accepted; it buys the guarantee that no env ever runs a stale worker.
+
+**This chart↔controller coupling is fail-soft** — deliberately unlike the strict config-field
+coupling below. The id comes from a *pod annotation*, so a dropped or renamed annotation resolves to
+the **empty string** rather than failing pod admission. A controller that finds the id absent or
+blank falls back to a **per-process id**, which makes every controller start look like a new
+deployment: it rolls **every** env on **every** start. Wasteful, and loudly logged — but never
+stale. The coupling can degrade into over-rolling; it cannot silently degrade into a missed roll.
 
 ## The hazards
 
