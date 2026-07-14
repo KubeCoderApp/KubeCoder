@@ -73,6 +73,10 @@ TEST_ROUND_CAP = 3
 # has no "one more round" option (slice 082: 4 of 11 tasks, every one a real
 # defect whose fix a consult then had to hand-verify in the reviewer's place).
 REVIEW_ROUND_CAP = 3
+# The cap is a budget the consult may extend, not a wall: at the cap it can spend
+# a round to CONFIRM a fix it judges close (mirroring the tester cap's valve).
+# Bounds the extension so a writer/reviewer that never converges still terminates.
+REVIEW_GRANT_CAP = 2
 VERIFICATION_ROUND_CAP = 3
 NUDGE_TIMEOUT = 900
 
@@ -294,7 +298,7 @@ class Runner:
         return self.state["tasks"].setdefault(task_id, {
             "status": "pending", "stage": None, "branch": None,
             "writer_session": None, "writer_rounds": 0, "test_rounds": 0,
-            "review_rounds": 0, "last_writer_commit": None,
+            "review_rounds": 0, "review_grants": 0, "last_writer_commit": None,
         })
 
     def _record(self, task: str | None, role: str, round_: int,
@@ -687,23 +691,41 @@ class Runner:
         # ---- review loop ----
         if ts["stage"] == "review":
             while True:
-                if ts["review_rounds"] >= REVIEW_ROUND_CAP:
+                grants = ts.get("review_grants", 0)
+                if ts["review_rounds"] >= REVIEW_ROUND_CAP + grants:
+                    last_r = ts["review_rounds"]
+                    actions = {
+                        "merge_flagged": "merge the task; the findings are "
+                                         "surfaced to the operator at slice "
+                                         "end for Trello cards / rework",
+                        "bail": "stop the slice for the orchestrator",
+                    }
+                    # A finding raised in the final round has had its fix written
+                    # but never re-reviewed. Let the consult buy the confirming
+                    # round rather than merge on its own say-so — verifying a
+                    # writer's fix is the reviewer's job, not the consult's.
+                    if grants < REVIEW_GRANT_CAP:
+                        actions = {
+                            "another_round": f"the round-{last_r} findings look "
+                                             "FIXED but no reviewer has seen the "
+                                             "fix; spend one more review round to "
+                                             "confirm it",
+                            **actions,
+                        }
                     choice = self._consult(
-                        f"Review round {REVIEW_ROUND_CAP} did not sign off "
+                        f"Review round {last_r} did not sign off "
                         f"(see the latest code_review_r*.md).",
-                        {
-                            "merge_flagged": "merge the task; the findings are "
-                                             "surfaced to the operator at slice "
-                                             "end for Trello cards / rework",
-                            "bail": "stop the slice for the orchestrator",
-                        },
-                        [task_dir / f"code_review_r{ts['review_rounds']}.md"],
+                        actions,
+                        [task_dir / f"code_review_r{last_r}.md"],
                         task_id,
                     )
+                    if choice["outcome"] == "another_round":
+                        ts["review_grants"] = grants + 1
+                        self._save_state()
+                        continue
                     self.state["flagged_findings"].append({
                         "task": task_id,
-                        "review": str(
-                            task_dir / f"code_review_r{ts['review_rounds']}.md"),
+                        "review": str(task_dir / f"code_review_r{last_r}.md"),
                         "consult_summary": choice.get("summary", ""),
                     })
                     self._save_state()

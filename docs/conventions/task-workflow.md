@@ -131,16 +131,23 @@ For each task, in order:
    count); non-trivial issues go in `test_results_r<N>.md` with outcome `issues`, and the **same**
    writer session is resumed to fix them. `clean` exits the loop. A 3rd `issues` round triggers a
    consult.
-4. **Review loop — hard cap 2 rounds.** Fresh `code-reviewer` over the branch diff
+4. **Review loop — 3 rounds, extendable to 5.** Fresh `code-reviewer` over the branch diff
    (`merge-base..HEAD`), given the full requirements chain — `slice.md` (the authoritative ask),
    `task.json`, `plan.md` (requirement decomposition, pinned cross-task interfaces), acceptance
    criteria. It judges **outcomes, not approach**: deviating from the plan while meeting the
    requirements is not a finding; a missed planned edge behavior, a broken pinned interface, or a
    silent substitution against `slice.md` is. Both tester and reviewer are told the slice spans
    multiple tasks — only this task's scope is under test/review. `signoff` → merge.
-   `issues` → the writer session fixes, one fresh tester round re-tests, then review round 2.
-   Round 2 without signoff triggers a consult (typically: merge with the findings flagged for the
-   operator at slice end, or bail).
+   `issues` → the writer session fixes, one fresh tester round re-tests, then the next review round.
+   The final round without signoff triggers a consult, which chooses: `another_round` (the findings
+   look fixed but **no reviewer has seen the fix** — spend a round to confirm it), `merge_flagged`
+   (merge; the findings reach the operator at slice end), or `bail`.
+   **The cap is a budget the consult may extend, not a wall.** It exists because a finding raised in
+   the *last* round has its fix written but never re-reviewed: without `another_round` the only paths
+   are merging it unseen or killing the slice, and the consult ends up hand-verifying the writer's fix
+   in the reviewer's place (slice 082 — 4 of 11 tasks, every one a real defect). The grant is bounded
+   (2, so 5 rounds worst case) so a pair that never converges still terminates; once spent, the option
+   is withheld from the consult.
 5. **Merge.** Fast-forward the task branch into the clone's `main`; delete the branch.
 6. **Checkpoint.** Fresh consult reads the slice state and the merged result: `proceed`, `amend`
    (it edits upcoming task folders directly — inserting or adjusting tasks), or `bail`.
