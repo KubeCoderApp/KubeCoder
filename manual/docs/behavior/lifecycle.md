@@ -123,5 +123,20 @@ the pod for you**: it tells you, and waits. Fix what broke, then Retry — the r
 dropped as the Retry starts, and the environment converges to `running` if the build works, or back
 to `error` — carrying *that* attempt's explanation — if it does not.
 
-If a Retry keeps failing on a wrecked checkout, the way out is Stop → **Reset** — which is where
-this page began.
+### Getting an errored environment to Reset
+
+If a Retry keeps failing because the *checkout itself* is wrecked, Reset is the way out — but you
+cannot reach it directly, and the reason is visible in the table above: an `error`'d environment
+offers **Retry, Delete, Rename** and no Stop, while **Reset only ever appears on a `stopped`
+environment**. There is no Stop button to press.
+
+The route through is the escape hatch:
+
+1. **Retry.** The environment leaves `error` and goes to `starting` — where the transitional
+   keyboard offers **Kill**.
+2. **Kill it** while it is starting. The build is abandoned and the environment lands on `stopped`.
+3. **Reset** it from there, and Start.
+
+If you do not need the environment's identity, its address, or its persistent home, **Delete and
+recreate** is the shorter road — same outcome, fewer steps.
+

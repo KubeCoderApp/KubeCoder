@@ -29,10 +29,32 @@ session that is already gone is fine.
 
 ```sh
 kc session                    # the smart default: create, open, or offer a picker
-kc session create             # a fresh session in the current directory, attached
-kc session reconnect          # the picker for this directory's live sessions
-kc session attach claude-2    # attach a named live session (never creates one)
+kc session create             # always a fresh session
+kc session reconnect          # always the picker for this directory's sessions
+kc session attach claude-2    # attach a named live session in this terminal (never creates one)
 ```
+
+`kc session` on its own decides by what is **running in the directory you are standing in**: nothing
+→ start a fresh session; exactly one → open that one; more than one → show the picker. (A *stopped*
+session in the directory counts as nothing — the automatic path never opens a dead session, though
+the `reconnect` picker does list it.)
+
+**Where the session opens may not be the terminal you typed in.** By default these commands
+**signal your editor** rather than taking over the terminal: if a VS Code window is attached to the
+environment, the session opens as a panel *there* and the command prints `Opening session "claude-2"
+in VS Code…` and exits. With no editor listening — a bare pod shell — it falls back to attaching in
+the terminal you ran it from, so the command always does something useful.
+
+That fallback is the default, not the rule. Two flags override it, on `kc session`, `kc session
+create` and `kc session reconnect`:
+
+| Flag | Effect |
+| --- | --- |
+| `--attach` | Attach **here**, in this terminal, whatever the editor is doing. No panel is opened. |
+| `--no-attach` | Signal the editor, and **never** attach here — if nothing is listening it says so rather than grabbing your terminal. |
+
+`kc session attach <name>` is the exception: it always attaches in the calling terminal (it is what
+the editor's own panels run), and it never creates a session.
 
 From Telegram, the **Sessions** view on a running environment lists them and gives you **Start new**
 (with a folder picker when there is more than one candidate), plus **Stop** and **Clear** per
@@ -65,9 +87,24 @@ Every pod restart — a Stop and Start, a `full-sync`, a node moving the pod —
 | --- | --- | --- |
 | Survives a restart | **Yes.** The environment keeps a durable record of them and relaunches every one on the way back up, resuming where it left off. If a session cannot be resumed, its slot is kept and a fresh session takes its place under the same name. | **No.** They live in the worker's memory, and the restart takes them — the session, and its log with it. |
 
-A headless session's continuity is not lost with it, though: keep the session id you got when you
-created it (or from the result of a turn), and create a new headless session with
-`--resume <sessionId>` to pick the conversation back up.
+The **conversation** behind a headless session outlives the session, though — Claude keeps it under
+a *session id*, and a new headless session can pick it back up:
+
+```sh
+kc session status claude-2          # ... Session ID: 4f1c8e02-...
+kc session create-headless --resume 4f1c8e02-...
+```
+
+Mind the difference between the two identifiers, because only one of them resumes anything:
+
+- the **name** (`claude-2`) is what `kc session create-headless` prints and what every other
+  `kc session` verb takes. It is reused as soon as the session is gone.
+- the **session id** is Claude's own — it appears **only** in `kc session status <name>` (and in its
+  `--output=json` snapshot), and only **after the session's first turn**: a freshly created session
+  has no id yet.
+
+So capture the id **while the session is alive**. Once the pod has restarted, the session is gone
+and nothing in the environment can tell you what its id was.
 
 A **Reset** is harsher than a restart: it wipes the durable record too, so the environment comes back
 with no sessions at all. See [the lifecycle page](lifecycle.md#reset).
@@ -85,15 +122,18 @@ editor connects to the pod, it opens **one terminal panel per live session**, fr
 - **It reopens panels. It does not create sessions.** If the pod restarted, the sessions it attaches
   are the ones the environment itself brought back. If there are none, you get no panels; nothing
   here revives a headless session or invents an interactive one.
-- **Panels are scoped to your open folders.** A session is opened when its working directory sits
-  inside one of the workspace folders you have open. With **no** folder open, every live session gets
-  a panel. Panels are ordered by name (`claude`, `claude-2`, … `claude-10` — in that order, not
-  alphabetically), and the first one takes focus.
+- **The panels it opens at startup are scoped to your open folders.** A session gets a panel when its
+  working directory sits inside one of the workspace folders you have open. With **no** folder open,
+  every live session gets one. They are ordered by name (`claude`, `claude-2`, … `claude-10` — in
+  that order, not alphabetically), and the first one takes focus.
 
 A session that already has a panel open is never opened twice, and the panels are *transient* — VS
 Code will not resurrect them as dead shells after a window reload; the extension reopens the live
 ones instead.
 
-**A session created later gets a panel too.** Start one from Telegram, or with `kc session` in some
-other terminal, and a panel for it appears in the connected editor on its own — without stealing
-your focus.
+**A session created later gets a panel too — and by a different rule.** Start one from Telegram, or
+with `kc session` in some other terminal, and a panel for it appears in the connected editor on its
+own. That path deliberately drops both of the startup rules: it **never steals your focus**, and it
+is **not** folder-scoped — a session whose directory lies outside every folder you have open still
+opens, in its own directory. The scoping above is about which sessions are worth reopening when a
+window comes up; a session you *just started* is one you are obviously waiting for.

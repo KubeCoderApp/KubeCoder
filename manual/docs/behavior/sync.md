@@ -31,6 +31,19 @@ This is the part operators most often assume wrongly. Sync is a **light touch**:
 Your uncommitted work is therefore safe across any sync, in any mode, including the one that
 restarts the pod. The operation that *is not* safe for it is [Reset](lifecycle.md#reset).
 
+### One wrinkle: a `shared` repo is cloned, but not yet *there*
+
+A repository marked `shared: true` is not a checkout of its own — it is one clone, shared by every
+environment of the project, **mounted** into the pod at the path you gave it. Sync will clone it (it
+lives outside `/work`, in a pool the environments share), and it will report it as `cloned` under
+that path — but the **mount** only appears when the pod is recreated. That is exactly why
+`shared-repos` is one of the [eight restart-forcing changes](#the-eight-changes-that-force-a-restart).
+
+So a `partial-sync` that adds a shared repo tells you two true things at once: `<path> — cloned`,
+*and* a **left unapplied** line naming `shared-repos`. Look in the pod and `/work/<path>` is still
+empty. The clone is done and waiting; the restart is what puts it in front of you. A `full-sync`
+does both in one go.
+
 ## The three modes
 
 Some configuration edits can only take effect by **recreating the pod** — a bigger image, a new
