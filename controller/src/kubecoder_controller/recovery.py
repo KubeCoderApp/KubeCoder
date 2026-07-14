@@ -1,5 +1,5 @@
-"""Stuck-environment recovery — a runtime backstop for a bring-up interrupted by a
-controller process death (slice 023, #60).
+"""Stuck-environment recovery — the periodic backstop for an env that has **no pod** and no
+bring-up running (slice 023, #60; slice 082).
 
 A bring-up runs fire-and-forget on a worker thread (``EnvironmentService._bring_up``): it
 applies the ConfigMap/Secret/RBAC/Service then creates the pod. If the process dies between
@@ -14,6 +14,21 @@ auto-re-drive; the operator's Retry re-runs the existing ``_bring_up``, which th
 idempotency fixes make safe). :class:`RecoveryLoop` is the periodic daemon that runs the pass
 (plus a one-shot startup kick wired in the app lifespan), mirroring the slice-007 watch
 watchdog's daemon-thread + injected-clock + ``_stop`` Event shape.
+
+**It is also the backstop for an uncommanded departure the live detector could not see**
+(``departure.py``, D154) — and there are two such shapes, both structural rather than unlucky: a
+pod that vanished **while the controller was down** (after a restart the relist simply never sees
+it, so no ``DELETED`` is ever delivered), and a **port-less env** (no Service ⇒ it drops out of
+``LiveCache.env_ids()`` once its pod is gone, so the resync replay never revisits it). Both land
+here as *"no pod, past the grace window"* — the same shape as an interrupted bring-up.
+
+So the pass reads the **pod-alive marker** (``metadata.py``, ``recovery.md``) to know **which
+incident it is looking at**, and records the error that is true of it: marker **present** ⇒ the
+controller observed this env's pod alive under this very op and it is now gone ⇒ the **departure**
+error, from ``departure.departure_error`` — one definition, never forked. Marker **absent** ⇒
+nothing ever observed a pod under this op, and the pass **cannot tell** an interrupted bring-up from
+a pod that departed before this controller ever saw it — so it asserts neither
+(:func:`_no_pod_error`).
 """
 
 from __future__ import annotations
@@ -27,6 +42,7 @@ from typing import TYPE_CHECKING
 from kubecoder_contracts import ErrorInfo, ProblemType
 
 from . import layout
+from .departure import departure_error
 from .env_gate import JobKind
 from .events import EventReconciler
 from .live import LiveCache
@@ -46,6 +62,40 @@ GRACE = 300.0
 # How often the periodic loop runs the pass (D4). Module-level constants in the style of
 # ``POD_DELETE_WAIT_SECONDS`` — deliberately not controller-config fields.
 TICK = 60.0
+
+
+def _no_pod_error(time: datetime) -> ErrorInfo:
+    """The text for a pod-less env carrying **no** pod-alive marker — the branch that must be honest
+    about what it cannot know (slice 082).
+
+    Two different histories produce *"no pod, and no pod was ever observed alive under this op"*,
+    and **the pass cannot tell them apart**:
+
+    1. the bring-up genuinely never got a pod — a process death between the object-apply and the
+       pod-create (slice 023; and every deploy restarts the controller);
+    2. the pod departed (or was already terminating/failed) **before this controller ever observed
+       it alive**, so nothing could stamp the marker — the one-off first-start window the invariant
+       deliberately costs (``recovery.md``, "the one thing the invariant costs").
+
+    So the text asserts **neither cause as fact** — not *"the controller restarted"*, not *"the pod
+    was never created"*: the old wording claimed both, and told an env that had been running for
+    weeks before it was evicted that its pod had never existed. What it states instead is what is
+    actually known — no pod, no bring-up running, past the grace window — plus both possibilities
+    and the action. It is what the operator reads: the detail becomes the env's ``status_reason``
+    (store.py) and the body of the bot's error card."""
+    return ErrorInfo(
+        # No more specific slug fits a controller-side stuck bring-up (D2).
+        type=str(ProblemType.internal),
+        title="the environment has no pod",
+        detail=(
+            "the environment's objects are in place but it has no pod, no bring-up is running "
+            "for it, and it has been that way past the recovery grace window. Its bring-up may "
+            "have been interrupted before the pod was created, or the pod may have gone away "
+            "while KubeCoder was not watching — this cannot be told apart after the fact. Retry "
+            "to bring the environment back up."
+        ),
+        time=time,
+    )
 
 
 class RecoveryService:
@@ -115,28 +165,34 @@ class RecoveryService:
             return
         if not self._is_stuck(meta, now):
             return
-        elapsed = (now - meta.op_set_at).total_seconds()
+        # THE MARKER SPLITS THE INCIDENT (``INVARIANT.md``). Two histories reach this line with the
+        # same shape — pod-less, error-free, past grace — and only the marker distinguishes them:
+        #
+        #   present → the controller observed this env's pod ALIVE under this very op, and it is
+        #     gone now. That is an uncommanded DEPARTURE, exactly the one ``departure.py`` records —
+        #     it only reaches the pass because the live detector could not see it: the pod vanished
+        #     while the controller was down (after a restart the relist never sees it, so no DELETED
+        #     is ever delivered), or the env is port-less (no Service ⇒ no resync replay for it).
+        #     Same incident ⇒ the SAME error, taken from ``departure.departure_error`` — the one
+        #     definition of that text. Do not fork it.
+        #   absent → nothing ever saw a pod for this op, and the pass cannot know why (see
+        #     :func:`_no_pod_error`), so it claims no cause.
+        #
+        # The marker is read as it stood BEFORE this pass for any env with no live pod: the backfill
+        # at the top of ``recover_stuck`` only ever stamps an env whose pod the warmed cache shows
+        # alive — and such an env is not stuck (``_is_stuck`` requires no live pod), so it never
+        # reaches here. No second observation point, and no reorder.
+        departed = meta.pod_alive_at is not None
         logger.warning(
-            "env %s stuck in bring-up (op=%s, no pod, %.0fs past grace); recording error",
+            "env %s has no pod under op=%s (%.0fs past grace, pod observed alive at %s); "
+            "recording the %s error",
             env_id,
             meta.op,
-            elapsed - GRACE,
+            (now - meta.op_set_at).total_seconds() - GRACE,
+            meta.pod_alive_at,
+            "departure" if departed else "no-pod",
         )
-        self._meta.set_error(
-            env_id,
-            ErrorInfo(
-                # No more specific slug fits a controller-side interrupted bring-up; the title
-                # and detail name the cause precisely (D2).
-                type=str(ProblemType.internal),
-                title="environment bring-up was interrupted",
-                detail=(
-                    "the controller restarted mid-bring-up: the environment's objects were "
-                    "applied but its pod was never created, and the env sat past the recovery "
-                    "grace window with no pod and no recorded error. Retry to re-drive it."
-                ),
-                time=now,
-            ),
-        )
+        self._meta.set_error(env_id, departure_error(now) if departed else _no_pod_error(now))
         self._events.reconcile(env_id)
 
     def _is_stuck(self, meta: EnvMetadata, now: datetime) -> bool:

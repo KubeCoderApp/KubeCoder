@@ -1,4 +1,7 @@
-"""Stuck-environment recovery pass + loop (slice 023, #60; CT-01/02/04/05/06).
+"""Stuck-environment recovery pass + loop (slice 023, #60; CT-01/02/04/05/06) — and, since slice
+082, the pod-alive backfill (CT-08) plus the pass's marker-aware error split (CT-25/CT-26): the same
+"no pod, past grace" shape is a departure when the marker is present and an unknowable cause when it
+is absent.
 
 All fake-only: env folders seeded via ``write_env`` with a crafted ``op_set_at``, pod presence
 driven directly on the ``LiveCache``, and a DATETIME-returning fake clock for the grace seam.
@@ -19,6 +22,7 @@ from typing import Any
 from kubecoder_contracts import EnvStatus, EventType
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
+from kubecoder_controller.departure import departure_error
 from kubecoder_controller.env_gate import JobKind
 from kubecoder_controller.events import EventReconciler
 from kubecoder_controller.k8s import K8sClient
@@ -169,11 +173,15 @@ def test_at_grace_boundary_is_stuck(
     assert store.get("env-boundary").status == EnvStatus.error  # after the pass
 
 
-def test_create_past_grace_records_clear_error(
+def test_create_past_grace_records_an_honest_no_pod_error(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-01-03: op=create, no pod, no error, past grace → error recorded with a clear cause +
-    # the env derives error + status_reason carries the detail + an environment.error emits.
+    # TS-01-03 / CT-26 (slice 082): op=create, no pod, no error, NO pod-alive marker, past grace →
+    # an error is recorded, the env derives error, status_reason carries the detail and an
+    # environment.error emits. The text must be HONEST about what the pass cannot know: this shape
+    # is produced BOTH by a bring-up that died before the pod-create AND by a pod that departed
+    # before this controller ever observed it alive — so it asserts NEITHER "the controller
+    # restarted" NOR "the pod was never created" as fact, and it is not the departure text either.
     recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
@@ -182,15 +190,62 @@ def test_create_past_grace_records_clear_error(
         op=EnvOp.create,
         op_set_at=BASE - timedelta(seconds=GRACE + 120),
     )
+    assert metadata_store.read("env-create").pod_alive_at is None  # never observed alive
 
     recovery.recover_stuck()
 
     meta = metadata_store.read("env-create")
     assert meta.last_error is not None
     assert meta.last_error.type == "internal"
-    assert "interrupted" in meta.last_error.title.lower()
-    assert meta.last_error.detail and "pod" in meta.last_error.detail.lower()
+    assert meta.last_error != departure_error(meta.last_error.time)  # not the departure incident
+    text = f"{meta.last_error.title} {meta.last_error.detail}".lower()
+    assert "controller restarted" not in text  # the claim the old text made as fact
+    assert "never created" not in text and "was never" not in text  # ditto
+    assert "may have" in text  # the possibilities are named as possibilities
+    assert "retry" in text  # and it points at the action the operator has
     env = store.get("env-create")
+    assert env.status == EnvStatus.error
+    assert env.status_reason == meta.last_error.detail
+    assert EventType.error in _error_types(emitter)
+
+
+def test_marked_env_whose_pod_vanished_while_down_gets_the_departure_error(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-25 (slice 082): the post-restart departure — the shape the live detector CANNOT see (after
+    # a restart the relist never sees the departed pod, so no DELETED is ever delivered; a port-less
+    # env is never revisited by the resync replay either). The pass is the backstop, and the marker
+    # is what tells it WHICH incident it is looking at.
+    #
+    # The marker is set the real way — through the pass's own pod-alive observer, off a pod the fake
+    # cluster really has (NOT by hand-writing metadata.json). Then the pod goes away unseen; the
+    # backfill cannot clear or re-stamp it (there is no live pod in the cache for this env), so the
+    # judgement branch reads the marker exactly as the restart left it on disk.
+    core = FakeCoreV1()
+    recovery, cache, store, emitter, _clock, _env = _build(config, settings, metadata_store, core)
+    write_env(metadata_store, "env-gone", REPO, op=EnvOp.start,
+              op_set_at=BASE - timedelta(seconds=GRACE + 600))  # up for a while: past grace already
+    seed_pod(core, "env-gone")  # the pod the controller saw alive under this very op
+    cache.set_pod("env-gone", _ready_pod())
+
+    recovery.recover_stuck()  # observed alive → marker stamped; a running env is not stuck
+    assert metadata_store.read("env-gone").pod_alive_at is not None
+    assert metadata_store.read("env-gone").last_error is None
+
+    # …the pod is then evicted while the controller is down. It is simply not there any more: no
+    # event was ever delivered for it, and the restarted controller's relist never sees it.
+    core.pods = []
+    cache.set_pod("env-gone", None)
+    emitter.events.clear()
+
+    recovery.recover_stuck()
+
+    meta = metadata_store.read("env-gone")
+    assert meta.last_error is not None
+    # THE departure error — the one definition (departure.py), not a second copy of the text.
+    assert meta.last_error == departure_error(BASE)
+    assert "interrupted" not in meta.last_error.title.lower()  # not the ambiguous bring-up text
+    env = store.get("env-gone")
     assert env.status == EnvStatus.error
     assert env.status_reason == meta.last_error.detail
     assert EventType.error in _error_types(emitter)

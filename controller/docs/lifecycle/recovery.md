@@ -9,8 +9,10 @@ Two failure shapes need that, and they are not the same shape:
   (`departure.py`, D154).
 - **a stuck bring-up** — the controller **process died** between the object-apply and the pod-create,
   so the env has objects, **no pod**, and no recorded error. It never had a pod. Caught by the periodic
-  **recovery pass** (`recovery.py`, D2/D131), which is also the backstop for a departure whose events
-  were lost.
+  **recovery pass** (`recovery.py`, D2/D131), which is also the backstop for a **departure the detector
+  could not see** — a pod that went away while the controller was down (no `DELETED` is ever delivered
+  for it), or a port-less env (never revisited by the resync replay). The pass reads the marker to tell
+  the two apart, and says so when it cannot.
 
 Both end the same way — **record an error, notify, and wait for the operator**. Neither ever
 auto-re-drives.
@@ -211,7 +213,7 @@ bring-up has run since I looked", which is the fact option (b) actually depends 
 restart deletes a **live** pod, so it must pick (a) or (b) — a restart that deletes outside both
 conditions would flag every healthy env it rolled as `error`.
 
-## Stuck bring-up: detect and record — never auto-re-drive (D2)
+## No pod, past grace: detect and record — never auto-re-drive (D2)
 
 `RecoveryService.recover_stuck` scans **every env folder on the share** (not only cached envs — a
 create interrupted before its Service ever existed is on disk but unseen by the watch). An env is
@@ -220,10 +222,46 @@ window — measured from `opSetAt` (see [storage-and-metadata.md](../state/stora
 has elapsed. The grace is well past a normal in-flight bring-up, so a legitimately-slow start is never
 judged stuck.
 
-For a stuck env it **records an error** so status derives `error` and the env is retained for the
+For such an env it **records an error** so status derives `error` and the env is retained for the
 operator to **Retry** — it deliberately does **not** auto-re-drive the bring-up. The operator's Retry
 re-runs the existing bring-up, which the idempotent-apply fixes make safe to repeat (see
 [imperative-client.md](../kubernetes/imperative-client.md)). One env's failure never aborts the pass.
+
+**Why the pass keeps a grace the live detector does not have.** They are different questions. The
+detector is handed an *event* about a pod it can still confirm with a read, so it decides in seconds
+and needs no waiting period. The pass only ever sees an *absence* — "this env has no pod right now" —
+and an absence is exactly what a bring-up in progress looks like, so the 300 s grace (measured from
+`opSetAt`) is what separates "not yet" from "never". It costs a departure nothing: an env that has
+been up a while carries an *old* `opSetAt`, so it is past grace the instant its pod goes, and the
+startup kick fires for it immediately. The pass is the **backstop**, not the fast path.
+
+### The marker says which incident it is — and where it doesn't, the text says so
+
+Two histories reach the pass with the *same* shape (no pod, no error, past grace), and only the
+**pod-alive marker** distinguishes them:
+
+| the marker is… | what is known | the error recorded |
+| --- | --- | --- |
+| **present** | the controller observed this env's pod **alive** under this very op, and it is gone now | the **departure** error — literally `departure.departure_error`, the *one* definition of that text (`departure.py`). Same incident, same words. |
+| **absent** | nothing ever observed a pod for this op | an error that **claims no cause**: it says what is known (no pod, no bring-up running, past the grace window), names *both* possible histories, and points at Retry. |
+
+The marker-present branch exists because a departure can be **invisible to the live detector**, and
+for two structural reasons rather than bad luck: a pod that vanished **while the controller was
+down** produces no `DELETED` at all (the restarted controller's relist simply never sees it), and a
+**port-less env** has no Service, so once its pod is gone it drops out of `LiveCache.env_ids()` and
+the resync replay never revisits it — for that env the pass is the **only** backstop.
+
+The marker-absent branch is where the honesty is load-bearing. Two things produce it and **the pass
+cannot tell them apart**: a bring-up that died between the object-apply and the pod-create (D2's
+original case — every deploy restarts the controller), or a pod that departed *before this controller
+ever observed it alive*, so nothing could stamp the marker (the one-off window below). So it asserts
+neither. The old text asserted both — *"the controller restarted mid-bring-up: … its pod was never
+created"* — and handed that verdict to an env that had been running for weeks before it was evicted.
+
+The pass **stamps before it judges**: the marker backfill runs at the top of the per-env loop, so an
+env whose pod the warmed cache shows alive is stamped on the way past — and such an env is not stuck
+anyway (no live pod is a precondition of stuck). The judging branch therefore reads the marker exactly
+as it stood before the pass, which is the question it needs answered.
 
 The pass is also the **pod-alive backfill**: it already walks every env folder and reads the live cache,
 and its startup kick runs *after* the watch has warmed that cache — so every env whose pod is running
