@@ -77,9 +77,14 @@ path is exactly what is failing. Kill removes the pod anyway and the environment
 `stopped`, from where you can Start it, Reset it, or Delete it.
 
 Kill destroys nothing on disk: the working tree, the Service, the IP, the secrets and the identity
-are all left alone. It is Stop with the grace period set to nothing. It also does not clear a
-recorded error — an environment that is in `error` stays in `error` until a successful Start clears
-it.
+are all left alone. It is Stop with the grace period set to nothing.
+
+It also **records the same intent as a Stop**, and that intent wins over whatever the environment
+was doing: once the pod is gone, a killed environment reads **`stopped`** — including one that was
+in `error` when you killed it. You get the stopped controls (Start, Reset, Delete), not Retry. What
+Kill does *not* do is throw the failure away: the environment keeps the error text it last recorded,
+so you may still see that explanation on its card while it sits there stopped. The next successful
+Start clears it.
 
 Because the pod gets no shutdown, the things the environment does *on the way out* do not happen —
 notably the tunnel's clean deregistration. That is the price of the escape hatch; it is not a reason
