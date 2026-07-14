@@ -156,18 +156,35 @@ def _running(
 
 
 def _corpse(
-    core: FakeCoreV1, context: ControllerContext, *, reason: str | None = "Evicted"
+    core: FakeCoreV1,
+    context: ControllerContext,
+    *,
+    reason: str | None = "Evicted",
+    terminated: str | None = None,
 ) -> dict[str, Any]:
     """The node-pressure eviction that leaves the pod OBJECT behind: phase ``Failed`` with the
     pod-level ``reason: Evicted``, in BOTH worlds — the cluster (what the confirming read asks) and
     the cache (what triggers the hook).
 
     Two things it deliberately does not fake. The cached snapshot is built by ``live_pod_from_obj``
-    — the watch's own extraction — so the pod-level reason is *lifted* exactly as production lifts
-    it (live.py) rather than hand-stubbed. And the corpse is seeded into the write-path store too,
-    so it OWNS the pod name: a Retry's ``create_pod`` then hits the plain AlreadyExists 409 and
-    takes the replace path, as it does on the cluster."""
+    — the watch's own extraction — so the reason the recorder sees is *lifted* exactly as production
+    lifts it (live.py) rather than hand-stubbed. And the corpse is seeded into the write-path store
+    too, so it OWNS the pod name: a Retry's ``create_pod`` then hits the plain AlreadyExists 409 and
+    takes the replace path, as it does on the cluster.
+
+    ``terminated`` gives the (single) container a ``last_state.terminated`` reason — the **other**
+    way a token reaches the recorder, and the one a node reboot actually takes: ``live.py`` lifts a
+    *pod-level* reason only when it is ``Evicted``, so a graceful-shutdown corpse (pod-level
+    ``Shutdown``) is recognised through its container's ``ContainerStatusUnknown`` instead. That is
+    an uncurated, *reported* token — the shape the failed-pod message must not call silence."""
     obj = seed_pod(core, ENV, phase="Failed", ready=False, reason=reason)
+    if terminated is not None:
+        obj["status"]["container_statuses"] = [
+            {
+                "restart_count": 0,
+                "last_state": {"terminated": {"reason": terminated, "exit_code": 137}},
+            }
+        ]
     core.pods_named[naming.pod_name(ENV)] = obj
     context.cache.set_pod(ENV, live_pod_from_obj(obj))
     return obj
@@ -490,6 +507,100 @@ def test_a_failed_pod_with_no_reason_still_gets_an_honest_message(
     assert "Start it" in detail
     assert context.store.get(ENV).status_reason == detail
     assert context.store.get(ENV).status_reason != "Starting pod"
+
+
+def test_a_failed_pod_with_an_uncurated_reason_never_claims_the_cluster_was_silent(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-30d: a corpse can carry a reason this controller does not CURATE — and "I have no cause I
+    # can name for you" is a different claim from "the cluster did not say". Only the first is true
+    # here, and the message may make only the true one.
+    #
+    # The shape is the node reboot (routine on this single-node homelab): the pod goes `Failed` with
+    # pod-level `Shutdown`, and its container reports `ContainerStatusUnknown`. `live.py` lifts a
+    # pod-level reason only when it is `Evicted`, so what reaches the recorder is the CONTAINER's
+    # token — reported, uncurated, non-None.
+    #
+    # It matters because of where the detail lands: the bot renders that very token on its own
+    # `Last restart:` line and this text DIRECTLY BENEATH it (render.py). "the cluster did not say
+    # which", printed under `Last restart: ContainerStatusUnknown`, contradicts itself one line
+    # apart, in the operator's face.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _corpse(core, context, reason="Shutdown", terminated="ContainerStatusUnknown")
+    assert context.cache.get_pod(ENV).restart_reason == "ContainerStatusUnknown"  # what it holds
+    on_change(ENV)
+
+    error = metadata_store.read(ENV).last_error
+    assert error == failed_pod_error("ContainerStatusUnknown", error.time)
+    detail = error.detail
+    assert "did not say" not in detail  # THE claim under test — the cluster spoke
+    assert "ContainerStatusUnknown" not in detail  # …and the curation contract holds: no raw token
+    assert "Shutdown" not in detail
+    assert "will not restart it" in detail  # still says the pod is dead for good…
+    assert "Start it" in detail  # …and how to get it back
+    assert context.store.get(ENV).status is EnvStatus.error
+    assert context.store.get(ENV).status_reason == detail
+
+
+def test_only_the_pod_that_reported_nothing_is_told_the_cluster_said_nothing() -> None:
+    # CT-30e: the fix is a three-way split on what the cluster actually reported, NOT a blanket
+    # deletion of the silence clause. The eviction sentence is unchanged, the no-reason pod keeps
+    # the "did not say" sentence (there it is TRUE), and only the uncurated token loses it.
+    stamp = now()
+    evicted = failed_pod_error("Evicted", stamp)
+    uncurated = failed_pod_error("Shutdown", stamp)
+    silent = failed_pod_error(None, stamp)
+
+    assert "pressure" in evicted.detail  # the eviction sentence, signed off and unchanged
+    assert "did not say" not in evicted.detail
+    assert "did not say" in silent.detail  # kept: the cluster really did say nothing
+    assert "did not say" not in uncurated.detail  # retired: it said, we cannot translate it
+    assert "reported a reason" in uncurated.detail  # and the message is honest about which it is
+    assert len({evicted.detail, uncurated.detail, silent.detail}) == 3
+
+
+def test_the_eviction_message_never_overwrites_an_error_already_recorded(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-30f: the no-error gate (`_suspect`) is a GATE, never an overwrite — and it is load-bearing
+    # twice over (INVARIANT.md, "The pod deletes"). Besides idempotence, it is what makes the
+    # create_pod give-up safe: 05a's `PodNameStillTaken` leaves the [delete → recreate] window
+    # marked and pod-less, and `_bring_up` records its error while it still HOLDS the job slot,
+    # handing off to this gate the instant the slot's gate lets go. Letting the more specific
+    # eviction text overwrite that recorded error — tempting, since it reads better — silently
+    # re-opens the window. It must not, and nothing tested it.
+    core = CountingCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    # The give-up: create_pod found a corpse, deleted it, the name was still taken at the cap, and
+    # the bring-up recorded THAT — the operator-facing sentence 05a wrote (k8s.py).
+    recorded = ErrorInfo(
+        type="internal",
+        title="the environment's pod could not be created",
+        detail=(
+            f"pod {naming.pod_name(ENV)} was dead (failed) and the controller deleted it, but it "
+            "was still present 30s after the delete; the replacement pod was never created"
+        ),
+        time=now(),
+    )
+    metadata_store.set_error(ENV, recorded)
+    corpse = _corpse(core, context)  # …and the corpse is (still) lying there, Failed + Evicted
+    latched_reads = core.pod_reads
+
+    on_change(ENV)
+    context.watch.on_event("pods", {"type": "MODIFIED", "object": corpse})
+    context.watch._resync_and_replay("pods")
+
+    kept = metadata_store.read(ENV).last_error
+    assert kept == recorded  # the env's ORIGINAL error, not the more specific eviction one
+    assert kept != failed_pod_error("Evicted", kept.time)
+    assert context.store.get(ENV).status_reason == recorded.detail
+    # …and the latch declines AHEAD of the read (gate 2 precedes gate 4): the corpse costs nothing
+    assert core.pod_reads == latched_reads
 
 
 # --- CT-31: the quiet Retry — the case that actually happens -----------------------------
@@ -1369,8 +1480,9 @@ def test_the_failed_pod_error_never_dumps_a_raw_kubernetes_token(reason: str | N
     # The curation contract (store.py): the recorded detail is what the operator READS — the env's
     # status_reason and the body of the bot's error card — so it is prose, never a raw k8s reason
     # token pasted into a sentence. (The bot already shows the token itself on its own
-    # `Last restart:` line; the detail's job is to say what it MEANS.) An unrecognised token is
-    # therefore handled exactly like no token at all: an honest message that claims no cause.
+    # `Last restart:` line; the detail's job is to say what it MEANS.) An unrecognised token gets a
+    # message that names no cause — but NOT one that denies the cluster gave a reason (CT-30d): it
+    # is the never-dump rule that makes both messages prose, not a claim that nothing was reported.
     stamp = now()
     error = failed_pod_error(reason, stamp)
 

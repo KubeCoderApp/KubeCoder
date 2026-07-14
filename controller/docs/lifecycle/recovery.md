@@ -189,11 +189,28 @@ path for it would have to re-derive every suppression the first one already has,
 them wrong.
 
 **The message is curated, never dumped.** The recorded detail is what the operator reads (it becomes
-the `status_reason` and the body of the error card), so it says what happened in words: an `Evicted`
-pod gets the eviction sentence — the node came under memory/disk pressure, the pod is dead, Start it —
-and a failed pod carrying **no** reason (or one this controller does not recognise) gets an honest
-message that claims **no** cause rather than inventing one. The raw Kubernetes token is never pasted
-into the sentence; the bot already shows it on its own line.
+the `status_reason` and the body of the error card), so it says what happened in words, never a raw
+Kubernetes token pasted into a sentence. The token is not lost by that: the bot renders it on its own
+`Last restart:` line, immediately **above** this text, and (slice 082, task 07) the controller logs it
+verbatim — the log is where dumping is exactly right, because it is read by an operator *diagnosing*,
+not one reading a card.
+
+That leaves **three** messages, on a distinction the text must not blur — *"I have no cause I can name
+for you"* and *"the cluster did not say"* are different claims, and only the first is true of a token
+this controller does not curate:
+
+| the corpse's reason (`LivePod.restart_reason`) | what the detail says |
+| --- | --- |
+| `Evicted` | the eviction sentence: the node came under memory/disk pressure, the pod is dead, Start it. |
+| **reported, but not one this controller curates** — e.g. a node reboot's `ContainerStatusUnknown` | the pod is dead and must be Started; the cluster **did** report a reason, but not one KubeCoder can translate, so it names no cause. It must **not** claim the cluster was silent — the token is on the card one line up, and a detail denying it would contradict the line above it. |
+| **none** | the cluster really did say nothing, and the message says so. |
+
+The reason the recorder sees is the one `live.py` **lifts** — pod-level `status.reason` only when it
+is `Evicted`, otherwise the container's own involuntary `CrashLoopBackOff` / `last_state.terminated`
+reason. So a graceful node shutdown (pod-level `Shutdown`) is recognised through its container's
+`ContainerStatusUnknown`, and a pod-level token with no container-level counterpart reaches the
+recorder as *no reason* — which is why the middle row is keyed on what the controller **holds**, not
+on what the pod object happens to carry.
 
 **One incident, one message — and it falls out of the invariant, not out of a guard:**
 

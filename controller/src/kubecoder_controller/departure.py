@@ -167,8 +167,10 @@ _DEPARTED = frozenset({PodLiveness.terminating, PodLiveness.absent})
 
 # The pod-level ``status.reason`` k8s writes on a node-pressure eviction — lifted by
 # ``live_pod_from_obj`` into ``LivePod.restart_reason`` (live.py) and curated into operator language
-# below. It is the ONLY reason token this module recognises, and the raw token is never surfaced:
-# the message says what happened, in words (store.py's curation contract).
+# below. It is the ONLY reason token this module curates, and no raw token is ever dumped into the
+# message: the message says what happened, in words (store.py's curation contract). A token this
+# module does not curate is still *reported* by the cluster, and :func:`failed_pod_error` says so
+# rather than claiming it was never given.
 _EVICTED = "Evicted"
 
 
@@ -203,10 +205,25 @@ def failed_pod_error(reason: str | None, time: datetime) -> ErrorInfo:
     operator reads — the detail becomes the env's ``status_reason`` (store.py) and the body of the
     bot's error card.
 
-    ``reason`` is the pod's own ``LivePod.restart_reason``. It is **curated, never dumped**: the
-    eviction gets the sentence it deserves, and anything else — an unrecognised reason token, or no
-    reason at all — gets a message that is honest about **not knowing why**, rather than claiming an
-    eviction that may not have happened. Both are non-empty and both name a *dead* pod: env pods are
+    ``reason`` is the pod's own ``LivePod.restart_reason``, and it is **curated, never dumped**: the
+    detail is prose, never a raw Kubernetes token pasted into a sentence. The token already has a
+    home — the bot renders it on its own ``Last restart:`` line, immediately **above** this text
+    (render.py) — and the detail's job is to say what it *means*.
+
+    Three outcomes, and the split between the last two is the one that matters. *"I have no cause I
+    can name for you"* and *"the cluster did not say"* are **different claims**, and only the first
+    is true of a reason this controller does not curate:
+
+    - ``Evicted`` — the node-pressure eviction, the reason this detector exists for. It gets the
+      sentence it deserves.
+    - **a reported reason this controller does not curate** — ``Shutdown`` on a graceful node reboot
+      (routine on a single-node homelab), ``NodeAffinity``, ``UnexpectedAdmissionError``. The
+      controller cannot name the cause and will not guess; it must **not** claim the cluster was
+      silent, because it was not. The token is on the card one line up, and a detail that denies it
+      would contradict the line above it, in the operator's face.
+    - **no reason at all** — here the cluster really did say nothing, and the message says so.
+
+    All three are non-empty, all three are prose, and all three name a *dead* pod: env pods are
     ``restartPolicy: Always`` and nothing recreates one, so a failed pod is terminally dead and the
     env stays ``error`` until the operator Starts it."""
     if reason == _EVICTED:
@@ -217,6 +234,19 @@ def failed_pod_error(reason: str | None, time: datetime) -> ErrorInfo:
                 "Kubernetes evicted the environment's pod — the node it was running on came under "
                 "pressure (it ran out of memory or disk). The pod is dead and nothing will restart "
                 "it; Start the environment to bring it back up."
+            ),
+            time=time,
+        )
+    if reason is not None:
+        return ErrorInfo(
+            type=str(ProblemType.internal),
+            title="the environment's pod died",
+            detail=(
+                "the environment's pod stopped and Kubernetes will not restart it. The cluster "
+                "reported a reason for the failure — it is on the pod's own restart line — but it "
+                "is not one KubeCoder can translate, so there is no cause it can name for you; an "
+                "eviction, a node reboot or a node failure are the usual ones. The environment is "
+                "down and will not come back on its own; Start it to bring it back up."
             ),
             time=time,
         )
