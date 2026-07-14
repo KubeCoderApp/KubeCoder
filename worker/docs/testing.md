@@ -86,6 +86,10 @@ external effect is faked through an injectable seam:
   template, then refresh the golden — never hand-edit a golden. Refresh the `render_test.go`
   goldens with `go test ./internal/claudemd -run TestGoldenByteEqual -update`, which rewrites
   `testdata/*.golden` from the current render.
+- **the generated `kc` CLI reference** — the same `-update` shape, but the golden is the *manual*:
+  `cmd/worker/clidocs_test.go` asserts the committed pages under `manual/docs/reference/cli/` are this
+  tree's own help output, and `-update` regenerates them (that command IS the generator the CI drift
+  gate runs). See [binary-modes.md](binary-modes.md#the-generated-cli-reference).
 
 When a step reads/writes config (`settings.json`, `.claude.json`, session record), point `Home` at
 `t.TempDir()` and assert on the file the step produced. The per-env `CLAUDE.md` now renders to

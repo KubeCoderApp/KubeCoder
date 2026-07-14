@@ -60,6 +60,35 @@ argv[0]), so help always reads `kc` regardless of how the CLI was invoked.
   `kc session --help` (which lists `create`/`reconnect`/`attach`) and the bare-category `kc env`.
 - The `worker` invocation name has **no help**: it does not parse subcommands, so a bare `worker` (or
   `worker anything`) serves rather than printing help.
+- Every help render ends with the **manual footer** — `Full manual: https://kubecoder.home/help/`.
+  It is appended to cobra's **default usage template** (extended, not forked) on the **root**, in
+  `newRootCmd`: cobra resolves an unset help/usage template by walking up to the parent, and every
+  help render ends with the usage string, so that one line puts the footer on every command's help
+  **and** on the usage block cobra prints on a usage error (exit 2). The one surface it does not
+  reach is `kc cexec -h`, whose `-h` never reaches cobra (`DisableFlagParsing`) and which prints
+  `cexec.Usage()` itself; `kc help cexec` renders through cobra and does carry it. There is **no `kc
+  man` subcommand** — the footer is the whole pointer.
+
+## The generated CLI reference
+
+The operator manual's `kc` section (`manual/docs/reference/cli/`) is **generated from this tree**:
+`internal/clidocs` walks the cobra commands and captures each one's rendered `--help` **verbatim**
+into a fenced block — one committed page per command, plus the section index. It is deliberately not
+`cobra/doc`'s markdown generator (which reflows help into prose): a page is the text the operator
+sees in their own shell, footer included. Cobra's built-in `help` / `completion` are materialised
+before capture — so the root page lists them, exactly as the CLI does — but get no page of their own.
+
+Regenerate (from `worker/`) and commit the result:
+
+```bash
+go test ./cmd/worker -run TestCLIReference -update
+```
+
+Two gates keep it honest, and a `kc` change that skips the regen trips both: the `TestCLIReference*`
+tests fail in `go test ./...` (naming the stale page), and the `Jenkinsfile`'s **CLI reference drift
+gate** regenerates, stages, and diffs the directory before the manual image bakes it. A **new**
+command additionally needs its nav row in `manual/mkdocs.yml` — an un-navved page fails the manual's
+`--strict` build ([operator-manual.md](../../docs/conventions/operator-manual.md)).
 
 ## No rejection is ever silent
 

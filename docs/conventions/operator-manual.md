@@ -40,6 +40,15 @@ uv run --all-packages --group manual mkdocs build --strict -f manual/mkdocs.yml
 Add a page **and its nav row** in one change, or the build fails either way. Details and the preview
 command: [`manual/README.md`](../../manual/README.md).
 
+## One section is generated, not written
+
+`manual/docs/reference/cli/` — the `kc` command reference — is **generated from the worker's cobra
+tree**: one page per command, each the command's own `--help` output captured verbatim. Never
+hand-edit a page there; a `kc` change regenerates them and CI's *CLI reference drift gate* fails on
+any difference. The generator, its one-line regeneration command, and the two gates:
+[worker/docs/binary-modes.md](../../worker/docs/binary-modes.md#the-generated-cli-reference). A new
+`kc` command still needs its **nav row** here, in the same commit, like any other page.
+
 ## The machine-readable copies are a contract
 
 The [mkdocs-llmstxt](https://pypi.org/project/mkdocs-llmstxt/) plugin emits two files at the site

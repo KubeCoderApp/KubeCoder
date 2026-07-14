@@ -63,6 +63,13 @@ func isCexecSymlink(argv0 string) bool {
 	return filepath.Base(argv0) == "cexec"
 }
 
+// manualURL is the operator manual's address (slice 084, D158) — the one pointer the CLI carries
+// into its help, and the site whose generated `kc` reference the help output itself becomes.
+const manualURL = "https://kubecoder.home/help/"
+
+// usageFooter is appended to cobra's DEFAULT usage template (see newRootCmd), never a fork of it.
+const usageFooter = "\nFull manual: " + manualURL + "\n"
+
 // newRootCmd builds the `kc` connect/exec command tree (the user-facing CLI; the daemon is reached
 // only via the `worker` invocation name, not this tree). It is a PURE constructor — it wires RunE to
 // the package-level seams and touches no real bind/tmux/k8s, so the registration, resolution, help
@@ -92,6 +99,18 @@ func newRootCmd() *cobra.Command {
 		// Bare `kc` prints help and exits 0 — it must NEVER start the service (the footgun-guard, D125).
 		// Leaving RunE nil makes cobra render help for the bare invocation and return nil.
 	}
+
+	// The manual pointer rides cobra's DEFAULT usage template, extended — not a forked copy of it, so a
+	// cobra upgrade's help layout still reaches us. One template on the ROOT covers the whole tree:
+	// cobra resolves a command's usage (and help) template by walking up to its parent when unset, and
+	// every help render ends with the usage string — so bare `kc`, `kc help`, `kc --help`, `kc <cmd>
+	// --help`, a bare category, AND the usage block cobra prints on a usage error (exit 2) all carry
+	// the footer, from this one line.
+	//
+	// The one help surface it does NOT reach is `kc cexec -h`: `cexec` sets DisableFlagParsing, so its
+	// `-h` never reaches cobra and the grammar prints cexec.Usage() itself (WK-08). `kc help cexec`
+	// renders through cobra and does carry the footer.
+	root.SetUsageTemplate((&cobra.Command{}).UsageTemplate() + usageFooter)
 
 	root.AddCommand(
 		newSessionCmd(),

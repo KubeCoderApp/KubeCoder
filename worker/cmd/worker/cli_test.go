@@ -1272,6 +1272,85 @@ func TestCexecLeadingHelpThroughCobra(t *testing.T) {
 	}
 }
 
+// --- slice 084: the manual footer on every help surface ---
+
+// The footer rides the root's usage template, so it must land on EVERY help surface the CLI exposes:
+// bare `kc`, `kc help`, `kc --help`, `kc -h`, a leaf's `--help`, a bare category, and `kc help
+// <cmd>` — for a command at any depth, and for the DisableFlagParsing `cexec` (whose cobra help is
+// its Long). It must appear exactly once: a duplicate would mean the footer got baked into a
+// command's own text as well as the template.
+func TestManualFooterOnEveryHelpSurface(t *testing.T) {
+	for _, argv := range [][]string{
+		{},                                   // bare kc
+		{"help"},                             // the built-in help command
+		{"--help"},                           // the root's help flag
+		{"-h"},                               // its shorthand
+		{"session"},                          // a category with a RunE… (see below)
+		{"session", "--help"},                // …and its explicit help
+		{"session", "create", "--help"},      // a leaf, one level down
+		{"session", "create-headless", "-h"}, // a leaf's shorthand
+		{"env"},                              // a bare (plain-parent) category
+		{"env", "sync", "--help"},            // a leaf under it
+		{"project", "--help"},                // the project category
+		{"project", "build", "--help"},       // a factory-built verb
+		{"help", "cexec"},                    // cexec's cobra help (its Long)
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			// Bare `kc session` runs the smart default rather than rendering help — stub the seam so the
+			// test never reaches tmux, and assert on the help it prints for the OTHER surfaces.
+			origSmart := smartSession
+			t.Cleanup(func() { smartSession = origSmart })
+			smartSession = func(sessioncli.Deps) int { return 0 }
+
+			code, stdout, _ := runCLI(t, argv)
+			if code != 0 {
+				t.Fatalf("%v exit = %d, want 0", argv, code)
+			}
+			if len(argv) == 1 && argv[0] == "session" {
+				return // the smart default, not a help render — it has no footer to carry.
+			}
+			if n := strings.Count(stdout, "Full manual: "+manualURL); n != 1 {
+				t.Errorf("%v printed the manual footer %d times, want exactly 1; got:\n%s", argv, n, stdout)
+			}
+		})
+	}
+}
+
+// The footer also rides the usage block cobra prints on a usage error (exit 2), so an operator who
+// mistypes a flag is pointed at the manual too. NOTE the writer: cobra sends the usage block through
+// the ROOT's OUT writer, which this harness binds to the stdout buffer (production binds none, so it
+// falls back to os.Stderr — see the newRootCmd doc comment); the error line goes to stderr either way.
+func TestManualFooterOnUsageErrorBlock(t *testing.T) {
+	code, stdout, stderr := runCLI(t, []string{"session", "create", "--nope"})
+	if code != 2 {
+		t.Fatalf("session create --nope exit = %d, want 2 (usage error)", code)
+	}
+	if !strings.Contains(stderr, "unknown flag") {
+		t.Errorf("the usage error must print its diagnostic to stderr; got:\n%s", stderr)
+	}
+	if !strings.Contains(stdout, "Full manual: "+manualURL) {
+		t.Errorf("the usage block printed on a usage error must carry the manual footer; got:\n%s", stdout)
+	}
+}
+
+// The `worker` invocation name has NO help and must not grow one: the footer is a `kc`-CLI concern.
+// dispatch's `worker` arm serves without ever building the cobra tree, so a bare `worker` prints
+// nothing at all — asserted here via the runServe seam (it serves; it does not render help).
+func TestWorkerNameStillHasNoHelp(t *testing.T) {
+	origRun := runServe
+	t.Cleanup(func() { runServe = origRun })
+	served := 0
+	runServe = func() error { served++; return nil }
+
+	code, exited, _ := runDispatch(t, []string{"worker"})
+	if !exited || code != 0 {
+		t.Fatalf("dispatch(worker) exit = %d (exited=%v), want 0", code, exited)
+	}
+	if served != 1 {
+		t.Errorf("dispatch(worker) served %d times, want 1 (it must serve, never render help)", served)
+	}
+}
+
 // --- helpers ---
 
 var errTest = errStr("scripted run() failure")
