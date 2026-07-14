@@ -62,14 +62,19 @@ these as *left unapplied*; `full-sync` applies them and restarts the pod. Your w
 the restart. The full rules: [the eight changes that force a
 restart](../behavior/sync.md#the-eight-changes-that-force-a-restart).
 
-`tools` is the one entry here that is not wholesale: adding or removing a tool always forces a
-restart, but **some of a tool's own keys fall into class 3 below** — see [`tools`](#tools).
+Two of those entries are **not wholesale** — the restart check looks at less of them than you might
+expect, and the keys it does not look at fall into class 3 below:
+
+- **`tools`** — adding or removing a tool always forces a restart, but four of a tool's own keys do
+  not. See [`tools`](#tools).
+- **`ports`** — a port added, removed, renamed or renumbered forces a restart, but only a port's
+  *name and number* are compared. See [`ports`](#ports).
 
 ### 3. It is read when the pod is **built** — and no sync will tell you
 
 `setup`, `packages`, `preamble`, `cwd`, `homeOverlays`, `codeTunnel.autoStart`,
-`capabilities.kubeDevWrite`, `capabilities.kubePrdWrite` — and, on an existing tool, `shmSize`,
-`activationWrapper`, `instructions` and a selector's `expose`.
+`capabilities.kubeDevWrite`, `capabilities.kubePrdWrite` — plus, on an **existing** tool, `shmSize`,
+`activationWrapper`, `instructions` and a selector's `expose`; and, on an **existing** port, `type`.
 
 These are not part of the comparison that decides whether a restart is needed, so **a `safe-sync`
 after editing one of them reports a clean, successful sync and changes nothing.** It is not lying —
@@ -443,9 +448,20 @@ How the port is reached:
   terminates TLS for that hostname and forwards plain HTTP to your app, which needs no certificate
 - `tcp` / `udp` / `tcp/udp` → reachable on `<env-id>.home:<port>`, but not a URL
 
-**Adding, removing, renaming or renumbering a port forces a restart.** Toggling `sslOffload` on an
-existing port does **not** — any sync that gets past the restart gate applies it. Changing an
-existing port's `type` reaches the environment's Service only when the pod is rebuilt.
+#### When a `ports:` edit takes effect
+
+Like [`tools`](#tools), `ports` is split across classes — the restart check compares only a port's
+**name and number**:
+
+**Forces a restart** (class 2): a port **added, removed, renamed or renumbered**.
+
+**Applied by any sync** (class 1): toggling **`sslOffload`** on a port that already exists — the
+HTTPS front door is an edge change, not a pod change.
+
+**Read when the pod is built** (class 3): an existing port's **`type`**. It is not part of the
+restart comparison, so a `type`-only edit produces no restart warning — a `safe-sync` reports a
+clean, successful sync and the environment's Service is left exactly as it was. Rebuild the pod:
+`full-sync`, or Stop then Start.
 
 ### `homeOverlays`
 

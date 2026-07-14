@@ -145,11 +145,15 @@ autopatch:
 ```
 
 The auto-patch opt-in, carried **with the repository** so it travels with it. `cycle` is a cadence: a
-positive integer plus a unit — `h`, `d`, `w`, `m`, `y` (`2w` = every two weeks). A malformed cadence
-fails the file at parse.
+positive integer plus a unit — `h`, `d`, `w`, `m`, `y` (`2w` = every two weeks).
 
-Nothing reads it today. It is validated and reserved for the scheduled-patching machinery, so
-declaring it now is safe and means no rename later.
+**Nothing reads it today.** The block is reserved for the scheduled-patching machinery, so declaring
+it now is safe and means no rename later — but nothing acts on it, and `kc` does **not** check the
+cadence's format: a nonsense `cycle:` value is accepted in silence. Write it in the documented form
+anyway; whatever eventually consumes it will expect that form.
+
+The block is still parsed strictly, like the rest of the file — an unknown key *inside* `autopatch:`
+is an error.
 
 ## Validation and failure modes
 
