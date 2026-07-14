@@ -1292,15 +1292,30 @@ def test_a_terminating_same_named_pod_logs_the_wait_then_the_create(
 
 
 @pytest.mark.parametrize(
-    ("first_read", "expected"),
-    [(TERMINATING_POD, PodLiveness.terminating), (None, PodLiveness.absent)],
+    ("first_read", "expected", "outcome"),
+    [
+        (
+            TERMINATING_POD,
+            PodLiveness.terminating,
+            "already-exists-terminating → waited, then created",
+        ),
+        # `absent`: the 409'd pod raced away between the create and the read. Nothing was deleted
+        # and nothing was waited for — the name was already free — so the outcome may NOT borrow
+        # the terminating one's sentence. "Each line reports what actually happened" (CT-34) cuts
+        # both ways: a wait that never ran is as false a claim as a delete that never happened.
+        (None, PodLiveness.absent, "already-exists-absent → the name was already free; created"),
+    ],
 )
 def test_the_two_silent_outcomes_of_the_existing_pod_read_now_log(
-    first_read: Any, expected: PodLiveness, caplog: pytest.LogCaptureFixture
+    first_read: Any,
+    expected: PodLiveness,
+    outcome: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # CT-35, the genuine gap: task 05 logged the read's `alive` and `failed` outcomes and said
     # nothing at all when it read `terminating` or `absent` — the code fell straight through to the
-    # wait. All four outcomes of the read that decides whether a pod is destroyed are logged now.
+    # wait. All four outcomes of the read that decides whether a pod is destroyed are logged now,
+    # and each ends in the outcome that actually occurred.
     core = _ClearingCore(first_read)
     client = K8sClient("ns", core, None, sleep=lambda _s: None)
 
@@ -1308,9 +1323,27 @@ def test_the_two_silent_outcomes_of_the_existing_pod_read_now_log(
         client.create_pod(POD)
 
     assert _livenesses(caplog) == [expected]  # the read's outcome, named
+    assert _ops(caplog) == [("pod", "env-pod", outcome)]
+
+
+def test_a_kill_is_not_logged_as_an_ordinary_delete(caplog: pytest.LogCaptureFixture) -> None:
+    # The seam's question is "did the controller delete that pod?" — and a Kill (the zero-grace
+    # escape hatch, slice 051) and a Stop are very different answers to it: one destroys the pod
+    # where it stands, truncating whatever the worker was writing. They may not read the same.
+    core = FakeCoreV1()
+    core.pods_named["env-pod"] = {"metadata": {"name": "env-pod"}}
+    core.pods_named["other-pod"] = {"metadata": {"name": "other-pod"}}
+    client = K8sClient("ns", core, None)
+
+    with caplog.at_level(logging.INFO, logger=K8S_LOGGER):
+        client.force_delete_pod("env-pod")
+        client.delete_pod("other-pod")
+
     assert _ops(caplog) == [
-        ("pod", "env-pod", "already-exists-terminating → waited, then created")
+        ("pod", "env-pod", "force-deleted (zero grace)"),
+        ("pod", "other-pod", "deleted"),
     ]
+    assert core.pod_delete_kwargs["env-pod"]["grace_period_seconds"] == 0  # …and it really was one
 
 
 def test_the_dead_not_gone_failure_names_the_delete_the_controller_made(

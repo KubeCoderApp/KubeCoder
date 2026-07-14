@@ -1583,43 +1583,79 @@ def _logged(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [r for r in caplog.records if r.name == DEPARTURE_LOGGER]
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "token"),
-    [
-        ({"reason": "Evicted"}, "Evicted"),  # the node-pressure eviction: the pod-level token
-        ({"reason": None, "restarted_with": "OOMKilled"}, "OOMKilled"),  # the only container token
-    ],
-)
-def test_the_corpse_line_logs_the_raw_reason_token_the_controller_holds(
+def test_the_evicted_corpse_line_names_the_eviction_and_dumps_its_token(
     config: ControllerConfig,
     settings: Settings,
     metadata_store: MetadataStore,
-    kwargs: dict[str, Any],
-    token: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # CT-35: the corpse incident, with the raw token in the record's ARGS. The error card never
     # dumps it (a tested curation contract) — the LOG is where an operator diagnosing an incident
     # wants it verbatim, and `failed_pod_error`'s docstring promises this line. The token is already
     # in hand (task 06 kept the snapshot precisely so it would be); no pod is re-read for it.
+    #
+    # `Evicted` is the ONE token the extraction holds that is genuinely about this death (it is
+    # pod-level, and an eviction always carries it), so this is the one line that may name a cause.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)
 
-    _corpse(core, context, **kwargs)
-    assert context.cache.get_pod(ENV).restart_reason == token  # the LIFTED token, as prd lifts it
+    _corpse(core, context, reason="Evicted")
+    assert context.cache.get_pod(ENV).restart_reason == "Evicted"  # lifted, as prd lifts it
 
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is not None  # it recorded — this is that incident
+    error = metadata_store.read(ENV).last_error
+    assert error == failed_pod_error("Evicted", error.time)  # the card this line sits beside
     lines = _logged(caplog)
     assert len(lines) == 1  # ONE line: folded, not appended
-    assert token in (lines[0].args or ())  # the raw token, deferred to the logger
+    assert "Evicted" in (lines[0].args or ())  # the raw token, deferred to the logger
     message = lines[0].getMessage()
     assert "died in place" in message  # the corpse incident…
     assert "went away" not in message  # …and NOT the departure one
-    assert token in message
+    assert "evicted it" in message  # the cause, named — as the card names it
+    assert "Evicted" in message
+
+
+def test_a_surviving_restart_token_is_logged_as_what_it_is_not_as_the_cause_of_death(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35, review round 1 Major 1 — and the trap `failed_pod_error` is a THREE-way split for.
+    # `live._restart_reason` lifts a container reason only from `last_state.terminated`: a restart
+    # the pod **survived** (here an OOM kill at 11:00) and not the death that followed (a node
+    # reboot at 03:00, whose own token the extraction drops). Dumping the token is right; captioning
+    # it as *the reason Kubernetes gives for this death* is not — it would send the operator chasing
+    # a memory limit, and it would contradict the error card printed beside it, which says in so
+    # many words that this token "says nothing about the death itself".
+    #
+    # So the line must hold both truths at once, exactly as the card does: the token IS in hand (it
+    # is what the bot is showing on `Last restart:`), and it names NO cause for the death.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _corpse(core, context, reason=None, restarted_with="OOMKilled", died_with="Error")
+    assert context.cache.get_pod(ENV).restart_reason == "OOMKilled"  # the only container token
+
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        on_change(ENV)
+
+    error = metadata_store.read(ENV).last_error
+    assert error == failed_pod_error("OOMKilled", error.time)  # the card, for this very pod
+    lines = _logged(caplog)
+    assert len(lines) == 1
+    message = lines[0].getMessage()
+    assert "OOMKilled" in (lines[0].args or ())  # still dumped — the log is where that belongs
+    assert "OOMKilled" in message
+    assert "died in place" in message  # the corpse incident
+    assert "no cause for the death" in message  # …and the card's own claim, not its opposite
+    assert "earlier restart the pod survived" in message  # what the token actually is
+    assert "the only reason Kubernetes gives for it is OOMKilled" not in message  # the false one
+    assert "evict" not in message.lower()  # and no guess at an eviction (it would carry `Evicted`)
 
 
 def test_the_node_reboot_corpse_logs_that_the_controller_holds_no_reason(

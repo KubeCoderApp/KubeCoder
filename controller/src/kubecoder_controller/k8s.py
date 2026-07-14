@@ -48,6 +48,16 @@ POD_DELETE_POLL_SECONDS = 0.5
 # while staying generous enough to absorb a slow-but-live, loaded API server.
 IMPERATIVE_REQUEST_TIMEOUT_SECONDS = 30.0
 
+# The create outcome each already-exists classification ends in (slice 082) — ONE per liveness, so
+# the line reports what actually happened: a pod that read ``absent`` raced away by itself, and
+# saying the controller "waited, then created" would credit it with a wait that never ran. ``alive``
+# is the success no-op and never reaches this map.
+_CREATE_OUTCOMES = {
+    PodLiveness.failed: "already-exists-dead → deleted + created",
+    PodLiveness.terminating: "already-exists-terminating → waited, then created",
+    PodLiveness.absent: "already-exists-absent → the name was already free; created",
+}
+
 
 class PodNameStillTaken(Exception):
     """The env pod's name was **still held** when :meth:`K8sClient.wait_for_pod_gone` hit
@@ -97,8 +107,10 @@ def _log_mutation(kind: str, name: str, outcome: str) -> None:
     that pod?"* on prd. The outcome vocabulary is settled and shared with ``create_pod``'s
     docstring (and with ``_name_still_taken``'s two sentences): ``created`` | ``replaced`` |
     ``already-exists-live → no-op`` | ``already-exists-terminating → waited, then created`` |
+    ``already-exists-absent → the name was already free; created`` |
     ``already-exists-dead → deleted + created`` | ``already-exists-dead-not-gone`` |
-    ``already-exists-terminating-not-gone`` | ``deleted`` | ``not-found (already gone)``.
+    ``already-exists-terminating-not-gone`` | ``deleted`` | ``force-deleted (zero grace)`` |
+    ``not-found (already gone)``.
 
     The two *-not-gone* failures are louder than INFO and carry their own sentences
     (:func:`_log_name_still_taken`); so is the corpse delete ``create_pod`` is about to make. Secret
@@ -455,10 +467,20 @@ class K8sClient:
                         liveness,
                     )
                     self.delete_pod(name)
-                else:
+                elif liveness is PodLiveness.terminating:
                     logger.info(
                         "k8s pod %s: the existing pod read %s — the name is on its way out; "
                         "waiting for it to free up",
+                        name,
+                        liveness,
+                    )
+                else:
+                    # ``absent``: the 409'd pod raced away between the create and the read, so the
+                    # name is already free. Nothing is waited for and nothing is deleted — and the
+                    # outcome below says so rather than borrowing the terminating one's sentence.
+                    logger.info(
+                        "k8s pod %s: the existing pod read %s — the pod raced away; the name is "
+                        "already free",
                         name,
                         liveness,
                     )
@@ -471,11 +493,7 @@ class K8sClient:
                     _log_name_still_taken(name, liveness, deleted=deleted)
                     message = _name_still_taken(name, liveness, deleted=deleted)
                     raise PodNameStillTaken(message) from exc
-                outcome = (
-                    "already-exists-dead → deleted + created"
-                    if deleted
-                    else "already-exists-terminating → waited, then created"
-                )
+                outcome = _CREATE_OUTCOMES[liveness]
             elif _is_being_deleted_conflict(exc):
                 if not self.wait_for_pod_gone(name):
                     # A pod the controller never touched, still Terminating at the cap: the same
@@ -483,7 +501,7 @@ class K8sClient:
                     # The raw 409 re-raises unchanged — its own text is honest (slice 006 LV-01).
                     _log_name_still_taken(name, PodLiveness.terminating, deleted=False)
                     raise exc  # still terminating at the cap → propagate → _bring_up → error
-                outcome = "already-exists-terminating → waited, then created"
+                outcome = _CREATE_OUTCOMES[PodLiveness.terminating]
             else:
                 raise
         self.core_v1.create_namespaced_pod(self.namespace, body=body, **self._timeout())
@@ -537,8 +555,18 @@ class K8sClient:
         """Force-delete the pod: an immediate, zero-grace deletion (slice 051, CT-01) for the Kill
         escape hatch — a pod ignoring graceful termination is removed at once. Routes through the
         same 404-tolerant, timed delete seam as ``delete_pod`` (graceful deletion is unchanged for
-        stop/teardown); the only difference is the zero ``grace_period_seconds``."""
-        self._delete("pod", self.core_v1.delete_namespaced_pod, name, grace_period_seconds=0)
+        stop/teardown); the only difference is the zero ``grace_period_seconds``.
+
+        That difference reaches the **log**: a Kill destroys the pod where it stands (a truncated
+        ``state/`` write is a normal consequence) and a Stop lets it shut down, so the one line the
+        seam leaves must not read the same for both."""
+        self._delete(
+            "pod",
+            self.core_v1.delete_namespaced_pod,
+            name,
+            outcome="force-deleted (zero grace)",
+            grace_period_seconds=0,
+        )
 
     def delete_service(self, name: str) -> None:
         self._delete("service", self.core_v1.delete_namespaced_service, name)
@@ -592,7 +620,11 @@ class K8sClient:
         else:
             _log_mutation(kind, name, "created")
 
-    def _delete(self, kind: str, delete_fn: Any, name: str, **opts: Any) -> None:
+    def _delete(
+        self, kind: str, delete_fn: Any, name: str, *, outcome: str = "deleted", **opts: Any
+    ) -> None:
+        # ``outcome`` is the line the successful delete leaves: "deleted" for every graceful one,
+        # overridden by ``force_delete_pod`` so a Kill is not indistinguishable from a Stop.
         from kubernetes.client.rest import ApiException
 
         try:
@@ -604,4 +636,4 @@ class K8sClient:
             # controller never removed.
             _log_mutation(kind, name, "not-found (already gone)")
         else:
-            _log_mutation(kind, name, "deleted")
+            _log_mutation(kind, name, outcome)

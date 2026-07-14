@@ -292,6 +292,60 @@ def failed_pod_error(reason: str | None, time: datetime) -> ErrorInfo:
     )
 
 
+def _log_corpse(
+    env_id: str, liveness: PodLiveness, alive_at: datetime | None, reason: str | None
+) -> None:
+    """The corpse's line in the log — **the same three-way split as :func:`failed_pod_error`**, and
+    that is the whole point of it: the operator reads the log and the error card side by side, and
+    the two may not disagree about what killed the pod (slice 082, task 07).
+
+    The raw token belongs *here* and nowhere else — the card is deliberately curated and never dumps
+    a Kubernetes token, while the log is the surface an operator diagnoses from. But **dumping the
+    token is not the same as captioning it as the cause of death**, and only one of the three
+    branches may do the latter:
+
+    - ``Evicted`` — the pod-level token, lifted unconditionally, and the one reason the extraction
+      holds that *is* about this death. It names the cause.
+    - **a token held, but about a different event** — ``live._restart_reason`` only ever lifts a
+      container reason from ``last_state.terminated``, i.e. a restart the pod **survived**
+      (``OOMKilled``, ``Error``). It is logged verbatim, *as what it is*: the pod's last restart
+      reason, which says nothing about the death. Presenting it as "the reason Kubernetes gives for
+      this death" would send the operator chasing a memory limit for a pod a node reboot killed —
+      and would contradict the card, which says in so many words that this token names no cause.
+    - **nothing held** — the common real-world corpse (a node reboot, an admission reject): both of
+      its tokens are dropped by the extraction (the gap is Triage #211). Say exactly that. Do not
+      allege the cluster reported nothing (this module never read the fields that would say), and do
+      not guess an eviction — an eviction always carries ``Evicted`` and takes the first branch."""
+    if reason == _EVICTED:
+        logger.warning(
+            "env %s: the pod died in place, uncommanded — Kubernetes evicted it and the corpse is "
+            "still there (%s, alive at %s); pod reason: %s; recording the failed-pod error",
+            env_id,
+            liveness,
+            alive_at,
+            reason,
+        )
+    elif reason is not None:
+        logger.warning(
+            "env %s: the pod died in place, uncommanded — the corpse is still there (%s, alive at "
+            "%s) and the controller holds no cause for the death; the only reason it holds for "
+            "this pod is %s, and that is for an earlier restart the pod survived; recording the "
+            "failed-pod error",
+            env_id,
+            liveness,
+            alive_at,
+            reason,
+        )
+    else:
+        logger.warning(
+            "env %s: the pod died in place, uncommanded — the corpse is still there (%s, alive at "
+            "%s) and the controller holds no reason for it; recording the failed-pod error",
+            env_id,
+            liveness,
+            alive_at,
+        )
+
+
 def _suspect(meta: EnvMetadata) -> bool:
     """The record permits a verdict — either of them: it is under a bring-up op, carries no error
     yet (the latch), and **holds the marker** — the controller observed this env's pod alive under
@@ -487,32 +541,9 @@ class DepartureDetector:
         # (``failed_pod_error`` vs ``departure_error``). One line carrying a liveness field for both
         # would leave the log contradicting the error card the operator is reading beside it: a
         # corpse is *still there* and a departed pod is *gone*, and only one of them ever names a
-        # cause. The raw ``restart_reason`` token belongs HERE and nowhere else: the error card is
-        # deliberately curated (it never dumps a k8s token), and the log is the surface an operator
-        # diagnoses from.
-        if liveness is PodLiveness.failed and pod.restart_reason is not None:
-            logger.warning(
-                "env %s: the pod died in place, uncommanded — the corpse is still there (%s, alive "
-                "at %s), and the only reason Kubernetes gives for it is %s; recording the "
-                "failed-pod error",
-                env_id,
-                liveness,
-                alive_at,
-                pod.restart_reason,
-            )
-        elif liveness is PodLiveness.failed:
-            # The common real-world corpse (a node reboot, an admission reject): the extraction
-            # lifts only ``Evicted`` and a surviving-restart token, so the controller is holding
-            # nothing. Say exactly that — do not allege the cluster reported nothing (this module
-            # never read the fields that would say) and do not guess an eviction (an eviction always
-            # carries ``Evicted`` and takes the branch above). The extraction gap is Triage #211.
-            logger.warning(
-                "env %s: the pod died in place, uncommanded — the corpse is still there (%s, alive "
-                "at %s) and the controller holds no reason for it; recording the failed-pod error",
-                env_id,
-                liveness,
-                alive_at,
-            )
+        # cause.
+        if liveness is PodLiveness.failed:
+            _log_corpse(env_id, liveness, alive_at, pod.restart_reason)
         else:
             logger.warning(
                 "env %s: the pod went away, uncommanded (%s, alive at %s); recording the departure "

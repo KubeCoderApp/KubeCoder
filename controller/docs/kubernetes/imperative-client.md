@@ -117,11 +117,16 @@ One settled vocabulary, shared with `create_pod`'s outcomes above:
 | `replaced` | INFO | it existed (a 409, or a `create_service` reconcile) and was replaced in place |
 | `already-exists-live → no-op` | INFO | the existing pod is alive and was left alone (D7) |
 | `already-exists-terminating → waited, then created` | INFO | the name was on its way out; the wait cleared it |
+| `already-exists-absent → the name was already free; created` | INFO | the 409'd pod raced away before the read: nothing deleted, nothing waited for |
 | `already-exists-dead → deleted + created` | INFO | the corpse was deleted and the new pod created |
 | `already-exists-dead-not-gone` | **ERROR** | *the controller deleted a pod and put nothing back* |
 | `already-exists-terminating-not-gone` | **ERROR** | the controller deleted nothing; the name never freed |
-| `deleted` | INFO | the delete removed the object |
+| `deleted` | INFO | the graceful delete removed the object |
+| `force-deleted (zero grace)` | INFO | the Kill escape hatch destroyed the pod where it stood (slice 051) |
 | `not-found (already gone)` | INFO | the 404-tolerant delete found nothing (never "deleted") |
+
+Each line says what *actually happened*: a 404-tolerant delete never claims a `deleted`, a pod that
+raced away is never reported as one the controller "waited" for, and a Kill never reads like a Stop.
 
 The two failures are the incident this seam exists to make diagnosable, so they are the loudest lines
 in the module and they are **two**, not one — the same split, for the same reason, as the two
@@ -152,9 +157,20 @@ would fire identically for every caller:
    two curated error texts; the `alive` outcome logs too ("I checked, the pod is fine"). The corpse's
    line carries the raw `restart_reason` token **verbatim** — the error card is deliberately curated
    and never dumps a Kubernetes token, and the log is the surface where dumping it is exactly right.
-   When the controller holds no token (the common node-reboot corpse: the extraction lifts only
-   `Evicted` and a surviving-restart token) the line says *that*, and neither alleges the cluster was
-   silent nor guesses an eviction.
+   But **dumping the token and captioning it as the cause of death are different things**, and the
+   corpse's line makes the *same three-way split* as `failed_pod_error` for the same reason (the
+   operator reads them side by side, so they may not contradict each other):
+   - `Evicted` — pod-level, lifted unconditionally, and the one held token that really is about this
+     death. It names the cause.
+   - a token held **about a different event** — the extraction only ever lifts a container reason
+     from `last_state.terminated`, i.e. a restart the pod *survived* (`OOMKilled`, `Error`). It is
+     logged verbatim, *as the last restart reason*, together with the fact that it names no cause for
+     the death. Presenting it as the reason for the death would send the operator chasing a memory
+     limit for a pod a node reboot killed.
+   - **nothing held** — the common node-reboot corpse, whose tokens the extraction drops entirely.
+     The line says the controller holds no reason; it neither alleges the cluster was silent (this
+     module never read the fields that would say) nor guesses an eviction (which always carries
+     `Evicted`).
 3. **`create_pod`'s read of an existing same-named pod** — the read that decides whether a pod is
    **destroyed**; all four outcomes log, and the `failed` one is a WARNING (a pod is about to be
    deleted). Its result is also what selects between the two failure outcomes above.
