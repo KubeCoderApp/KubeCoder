@@ -15,11 +15,13 @@ asserted on the **cluster** (the recreated pod and its stamp) rather than on a c
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from kubecoder_contracts import EnvStatus, ErrorInfo, EventType, ProblemType
@@ -27,10 +29,12 @@ from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.env_gate import JobKind
+from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.recovery import GRACE
 from kubecoder_controller.testing import pod_key
+from kubecoder_controller.upgrade_roll import CAUSE_CAP, _cause, _undeletable_pod_error
 
 from .conftest import (
     SAMPLE_CONFIG,
@@ -146,6 +150,42 @@ class WedgedCore(FakeCoreV1):
             # A non-404 ApiException — the tolerant delete re-raises it (a 404 would be success).
             raise _api_exception(500)
         return super().delete_namespaced_pod(name, _ns, **kwargs)
+
+
+AUDIT_ID = "1f0c9d24-an-audit-id-the-operator-must-never-be-shown"
+
+
+def _dumping_api_exception() -> Exception:
+    """A **real**, fully populated ``ApiException`` — status, reason, HTTP headers and a response
+    body, the shape the k8s client raises off a live 500 and the one whose ``__str__`` is a
+    transport dump. The fakes' bare ``_api_exception`` carries none of that, which is exactly why
+    nothing caught the dump landing in the operator's error card (CT-24)."""
+    from kubernetes.client.rest import ApiException
+
+    exc = ApiException(status=500, reason="Internal Server Error")
+    exc.headers = {
+        "Audit-Id": AUDIT_ID,
+        "Content-Type": "application/json",
+        "X-Kubernetes-Pf-Flowschema-Uid": "0f0d5f6e-4a2c-4bd0-9a3e-6c0f9a1b2c3d",
+    }
+    exc.body = json.dumps(
+        {
+            "kind": "Status",
+            "apiVersion": "v1",
+            "status": "Failure",
+            "message": "etcd is unavailable: " + "context deadline exceeded, " * 12,
+            "code": 500,
+        }
+    )
+    return exc
+
+
+class DumpingCore(FakeCoreV1):
+    """A cluster whose pod deletes — graceful and force alike — fail with that real
+    ``ApiException``, so the recorded message is built from what the k8s client actually raises."""
+
+    def delete_namespaced_pod(self, name: str, _ns: str, **kwargs: Any) -> Any:
+        raise _dumping_api_exception()
 
 
 class RecordingNotifications:
@@ -351,6 +391,54 @@ def test_an_env_with_a_job_in_flight_is_not_rolled(
     assert metadata_store.read("env-busy").last_error is None
 
 
+def test_a_stale_env_skipped_for_a_job_in_flight_is_loud_and_counted_apart(
+    settings: Settings, metadata_store: MetadataStore, caplog: Any
+) -> None:
+    # CT-23: gate 3 declines an env with a LIVE pod, and the pass never got as far as comparing that
+    # pod's stamp. If the pod is STALE the pass returns leaving the env on the previous deployment's
+    # worker — the invariant's one exception — so it must be warned about per env and counted apart
+    # from the benign skips; an env whose pod is already CURRENT loses nothing by being skipped and
+    # stays quiet. Neither is rolled: gate 3's behaviour is unchanged by the split.
+    core = FakeCoreV1()
+    context = make_context(ROOMY, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-busy-stale", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-busy-stale", deployment_id=OLD)
+    write_env(metadata_store, "env-busy-current", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-busy-current", deployment_id=SAMPLE_DEPLOYMENT_ID)
+    gate = context.env_service.gate
+
+    with (
+        caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"),
+        gate.job("env-busy-stale", JobKind.teardown),
+        gate.job("env-busy-current", JobKind.bringup),
+    ):
+        context.upgrade_roll.roll()
+
+    # The gate still declines both — the roll never fights a live job, whatever the stamp says.
+    assert _pod_deletes(core) == []
+    for env_id in ("env-busy-stale", "env-busy-current"):
+        meta = metadata_store.read(env_id)
+        assert meta.op is EnvOp.start
+        assert meta.last_error is None  # the pass records nothing on the envs it skips
+
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == "kubecoder_controller.upgrade_roll" and r.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == 1  # the benign skip is SILENT; only the stale one is loud
+    loud = warnings[0].getMessage()
+    assert "env-busy-stale" in loud
+    assert OLD in loud and SAMPLE_DEPLOYMENT_ID in loud  # the stale stamp, and this deployment's
+    assert "still running a worker from the previous KubeCoder deployment" in loud  # …the fallout
+
+    summary = [r for r in caplog.records if r.message.startswith("upgrade roll (deployment")]
+    text = summary[0].getMessage()
+    assert "1 with a job in flight" in text  # the benign skip…
+    assert "1 LEFT STALE" in text  # …and the stale one, never absorbed into it
+    assert "0 already current" in text  # nor into the already-current count
+
+
 # --- the failure posture (CT-19/CT-20/CT-21) ------------------------------------------------
 
 
@@ -468,6 +556,109 @@ def test_no_env_is_left_running_a_stale_pod(
     assert _stamp(core, "env-third") == SAMPLE_DEPLOYMENT_ID  # rolled
     assert _stamp(core, "env-wedge") == OLD  # un-deletable: still alive, still stale — and errored
     assert _cluster_pod(core, "env-good") is None  # admission-refused: down — and errored
+
+
+def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # CT-23: the failure-RECORDING itself fails. env-a's pod is already gone (the roll's stop()
+    # destroyed it) when admission refuses its start, and the store write that would have flagged it
+    # `error` raises a non-KeyError — so the env is left down with NOTHING recorded on it: no error,
+    # no notification, a silent `stopped`. That window is irreducible (a store that cannot be
+    # written can hold no posture at all); being QUIET about it is not. The env counts `failed`, the
+    # pass says exactly what is wrong with it, and it still finishes the remaining envs.
+    capped = _capped_config(2)  # two slots, three running envs → env-a's start is the one refused
+    core = FakeCoreV1()
+    context = make_context(capped, settings, metadata_store, core_v1=core)
+    for env_id in ("env-a", "env-b", "env-c"):
+        write_env(metadata_store, env_id, REPO, op=EnvOp.start)
+        _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    writable = metadata_store.set_error
+
+    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+        if env_id == "env-a":
+            raise OSError("the metadata store is unwritable")  # an IO error on the ZFS share
+        return writable(env_id, error)
+
+    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    assert _cluster_pod(core, "env-a") is None  # its pod is gone…
+    assert metadata_store.read("env-a").last_error is None  # …and nothing could be recorded on it
+    loud = [
+        r
+        for r in caplog.records
+        if r.name == "kubecoder_controller.upgrade_roll" and r.levelno >= logging.ERROR
+    ]
+    assert len(loud) == 1  # ONE line, and it is the one the operator can act on
+    message = loud[0].getMessage()
+    assert "env-a" in message
+    assert "could not be recorded" in message  # the store write did not land…
+    assert "pod is gone" in message  # …and the env is DOWN, not merely "the roll failed"
+    assert "UNRECORDED" in message
+    assert loud[0].exc_info is not None  # the store's own traceback rides along
+    # The pass carried on and finished the remaining envs — env-b's start is refused too (the
+    # unrecorded env still derives `starting`, so it keeps eating an admission slot), and its
+    # failure IS recorded, the store being writable for it; env-c then rolls normally.
+    assert metadata_store.read("env-b").last_error is not None
+    assert context.store.get("env-b").status is EnvStatus.error
+    assert _stamp(core, "env-c") == SAMPLE_DEPLOYMENT_ID
+    assert metadata_store.read("env-c").last_error is None
+    summary = [r for r in caplog.records if r.message.startswith("upgrade roll (deployment")]
+    assert "1 rolled, 2 failed" in summary[0].getMessage()
+
+
+# --- the operator-facing message (CT-24) -----------------------------------------------------
+
+
+def test_a_k8s_error_dump_never_reaches_the_operators_error_card(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-24: the un-deletable-pod message embeds the k8s failure, and a REAL ApiException
+    # stringifies to a transport dump — status, reason, HTTP response headers, response body. One
+    # line of that in front of "Kill the environment and then Start it" buries the only half of the
+    # card the operator can act on. A substring check is exactly what missed this, so assert the
+    # SHAPE: no dump, no newline, and the whole detail bounded whatever the exception carried.
+    core = DumpingCore()
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
+    _seed_running(core, context.cache, "env-wedged", deployment_id=OLD)
+
+    context.upgrade_roll.roll()
+
+    detail = metadata_store.read("env-wedged").last_error.detail
+    assert "Kill the environment and then Start it" in detail  # the actionable half survives…
+    assert "500" in detail and "Internal Server Error" in detail  # …beside what identifies the k8s
+    assert AUDIT_ID not in detail  # …and nothing of the transport: no headers…
+    assert "HTTP response" not in detail
+    assert "etcd is unavailable" not in detail  # …no response body…
+    assert "\n" not in detail  # …one line…
+    # …and bounded: the message's own text plus at most one capped cause, never a wall of HTTP.
+    assert len(detail) <= len(_undeletable_pod_error("", datetime.now(UTC)).detail) + CAUSE_CAP
+
+
+def test_cause_names_a_k8s_failure_caps_every_type_and_leaves_a_problem_alone() -> None:
+    # CT-24, the pure function. The k8s dump is reduced to the two parts that identify the failure;
+    # anything else is collapsed to one line and capped, so no exception can push the instruction
+    # that follows it out of view; and the admission 409 still yields its title — today's behaviour,
+    # which the recorded start-refused message relies on.
+    exc = _dumping_api_exception()
+    assert "HTTP response headers" in str(exc)  # what the k8s client really raises…
+    assert _cause(exc) == "the Kubernetes API answered 500 Internal Server Error"  # …and what shows
+
+    capped = _cause(RuntimeError("boom. " * 200))
+    assert len(capped) <= CAUSE_CAP + 1  # the cap, plus the ellipsis that says it was cut
+    assert capped.endswith("…")
+
+    problem = ProblemException(
+        409, ProblemType.admission_blocked, "node srvk8s4 is at its environment limit"
+    )
+    assert _cause(problem) == "node srvk8s4 is at its environment limit"
 
 
 # --- lifespan ordering (CT-13) ---------------------------------------------------------------

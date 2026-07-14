@@ -58,9 +58,18 @@ What falls out of the gates, and why each one is deliberate:
   (`create_pod`'s live-pod no-op, [imperative-client.md](../kubernetes/imperative-client.md)). The
   roll's `stop()` removes it and `start()` clears the recorded error and re-drives; if the bring-up
   fails again the error is simply re-recorded.
-- **The gate-3 job check is not decoration.** At boot it is normally `None`, but the recovery kick that
-  runs *immediately before* the pass can submit a teardown (delete-resume), and a later reordering must
-  not silently start fighting a live job.
+- **The gate-3 job check is not decoration — and it is the invariant's one exception.** At boot it is
+  normally `None`, but the recovery kick that runs *immediately before* the pass can submit a teardown
+  (delete-resume), and a later reordering must not silently start fighting a live job. The gate sits
+  *before* the stamp compare and **stays** there: an env with a live job is never rolled, whatever its
+  stamp says. But the stamp decides **which** skip it is. A skipped env whose pod is already **current**
+  loses nothing and is skipped **quietly**. A skipped env whose pod is **stale** is left running the
+  previous deployment's worker when the pass returns — so it is logged at **warning**, per env (its
+  stamp, this deployment's id, and that the operator must Stop and then Start it once the job
+  finishes), and counted in its own `LEFT STALE` bucket, never folded into the benign skips. *At boot
+  today this cannot happen on a stale env at all:* the only job the recovery kick can submit is the
+  delete-resume teardown, whose envs are `op=delete` and are excluded by gate 2 already. The warning
+  exists for the reordering that would make it reachable.
 - **A second boot rolls nothing** (gate 4): after a roll the pods carry the current id. A controller
   **crash-restart, OOM-kill or in-place container restart keeps the same pod**, hence the same id — so
   it too rolls nothing.
@@ -114,7 +123,12 @@ forbids. The failure is recorded straight on the store (`set_op` + `set_error` +
 
 The recorded message is **honest and actionable**: it names the upgrade roll and the cause, and for the
 un-deletable pod it tells the operator that **Kill + Start** is the escape hatch — a bare Retry cannot
-replace a live same-named pod.
+replace a live same-named pod. **The cause is a summary, never a dump** (`_cause`): the instruction is
+the half the operator must read and it sits *behind* the cause, so a k8s `ApiException` — whose
+`__str__` is `(500)` / `Reason:` / `HTTP response headers: …` / `HTTP response body: …` — is reduced to
+the two parts that identify it (**status and reason**), everything else is collapsed to one line, and
+whatever the type the result is **capped** (`CAUSE_CAP`). No exception can push the instruction out of
+view.
 
 Three consequences worth stating:
 
@@ -130,13 +144,36 @@ Three consequences worth stating:
 
 **Per-env containment means *contained **and** recorded*.** One env's failure is logged and the pass
 moves on to the next (a pass-level failure must never take the controller's startup down) — but the two
-failures that can leave an env half-rolled are always recorded on the env, never merely swallowed.
+failures that can leave an env half-rolled are always recorded on the env, never merely swallowed. The
+pass's catch-all is a **backstop**, not a proof of innocence: most exceptions that reach it were thrown
+*before* any mutation (an unreadable record, a vanished folder) and leave the env exactly as it was, but
+an env can reach it with its **pod already gone** (the failure-recording reconciles outside its own
+guard).
+
+**And the recording can itself fail.** `set_op` + `set_error` guard `KeyError` (the folder raced away
+under a delete — there is nothing to record on); any *other* store-write failure — an IO error on the
+ZFS share — arrives **after** `stop()` destroyed the pod, so the env is down with **nothing recorded**:
+no `error`, no notification, a silent `stopped`. That window is **irreducible** — a metadata store that
+cannot be written can hold no posture at all, and `EnvironmentService._record_error` guards exactly the
+same way — so the roll does not invent a retry or a rollback for it. What it does is **refuse to be
+quiet**: the leg logs one loud line naming the env, that its pod is gone, that the failure is
+**unrecorded**, and that Kill + Start is the recovery once the store is healthy.
 
 **The invariant the pass leaves behind:** when it returns, **no env is left running a pod stamped with
-an older or absent deployment id.** Every such env has either been driven onto a new pod (`stop` →
-`start`) or carries a recorded error under a bring-up op — so it derives `error` and the operator was
-told. There is no third outcome. Worst case is an env that is **down and loudly reported**, never one
+an older or absent deployment id — with one bounded, named exception.** Every such env has either been
+driven onto a new pod (`stop` → `start`) or carries a recorded error under a bring-up op — so it derives
+`error` and the operator was told. Worst case is an env that is **down and loudly reported**, never one
 quietly running a stale worker.
+
+> **The exception: an env whose async job was already in flight when the pass ran** (gate 3). The roll
+> never fights a live job, so such an env is skipped — and if its pod was stale it is *still running the
+> previous deployment's worker* when the pass returns. It is **never silent**: a per-env **warning** and
+> its own `LEFT STALE` count in the summary say so, and the operator's action (Stop, then Start) is
+> named. **At boot today it is unreachable on a stale env** — the only job the pre-roll recovery kick
+> can submit is the delete-resume teardown, whose envs are `op=delete` and are already excluded by gate
+> 2 — so the invariant holds absolutely as the pass is wired *now*. The exception exists because gate 3
+> outlives that wiring: the first change that lets a bring-up be in flight for a running env at boot
+> makes it reachable, and it must be loud, not silent.
 
 ## Where it runs in the lifespan
 
@@ -169,9 +206,15 @@ The log is the whole rest of the surface:
   that the reason is a new deployment;
 - one line per **failed** env — what failed (delete → escalated to force-Kill → still failed; or the
   start refused, with the reason) and that an error was recorded;
+- a **warning** per env **left stale** — skipped by gate 3 with a stale pod: its stamp, this
+  deployment's id, that it is *still running a worker from the previous deployment*, and that Stop +
+  Start is the operator's action once the job finishes;
+- one **loud** line for the leg that could record **nothing** — the store write failed after the pod
+  was taken down: the env is down, unrecorded, and will read as neither `error` nor a notification;
 - one **summary** line — the controller's deployment id and how many envs were considered, rolled,
-  failed and skipped (by reason class). **A pass that rolls nothing still leaves that line**: "the pass
-  rolled nothing" must be distinguishable from "the pass never ran".
+  failed and skipped (by reason class), plus the `LEFT STALE` count **kept out of the skipped total**
+  so a stale skip can never be absorbed into `already current`. **A pass that rolls nothing still leaves
+  that line**: "the pass rolled nothing" must be distinguishable from "the pass never ran".
 
 ## Fail-soft: the missing-id fallback
 

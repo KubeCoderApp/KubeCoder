@@ -53,6 +53,15 @@ stale worker. Visibility is otherwise **logging plus the lifecycle events the ``
 already emit**: no new notification surface, no new event type, no wire-contract change
 (``qa_log.md`` Q3).
 
+**The one env the pass may leave stale — and it is loud too.** Gate 3 skips an env that already has
+an async job in flight (the roll never fights a live job, and never re-drives an env converging
+down). If that env's pod is *stale*, the pass returns with it still running the previous
+deployment's worker: the invariant's single, named exception. It is not silent — the skip logs at
+**warning**, per env, and is counted apart from the benign skips. At boot today it cannot happen to
+a stale env at all (the only job the recovery kick that runs just before this pass can submit is the
+delete-resume teardown, whose envs are ``op=delete`` and are already excluded by gate 2); the gate,
+and this warning, exist for the reordering that would make it reachable.
+
 **Idempotent by construction.** After a roll the env's new pod carries the current id, so a second
 boot on the same deployment rolls nothing; a controller OOM / crash-loop / in-place container
 restart keeps the **same** pod and therefore the **same** id, so it too rolls nothing — which is the
@@ -97,17 +106,50 @@ class _Outcome(StrEnum):
     failed = "failed"
     not_running = "not-running"  # gate 1: no pod, a terminating pod, or a failed corpse
     converging_down = "converging-down"  # gate 2: op=stop / op=delete — never re-driven
-    job_in_flight = "job-in-flight"  # gate 3: an async bring-up/teardown is already running
+    # Gate 3 splits in two, because the env behind it has a LIVE pod and the pass never got as far
+    # as comparing its stamp: a skipped env whose pod is already current loses nothing, while a
+    # skipped env whose pod is STALE is the invariant's one exception — the pass returns leaving it
+    # on the previous deployment's worker. The two must never share a bucket.
+    job_in_flight = "job-in-flight"  # gate 3, pod already current: a benign skip
+    stale_job_in_flight = "left-stale"  # gate 3, pod STALE: skipped, still stale — and warned about
     current = "already-current"  # gate 4: the pod already carries this deployment's id
 
 
+# How much of the failure's own text an operator-facing message carries. The cause is embedded
+# *ahead of* the instruction that follows it ("Kill the environment and then Start it"), so no
+# exception may push that instruction out of view: long enough for a sentence, short enough to stay
+# one.
+CAUSE_CAP = 160
+
+
 def _cause(exc: BaseException) -> str:
-    """The failure, collapsed to a single line for an operator-facing message. A k8s
-    ``ApiException`` stringifies to a multi-line block (status, reason, headers); a
-    ``ProblemException`` to its title (e.g. *"node srvk8s4 is at its environment limit"*). The
-    recorded detail becomes the env's ``status_reason`` and the body of the bot's error card, so it
-    has to be one readable sentence's worth of text."""
-    return " ".join(str(exc).split())
+    """The failure as **one short, readable line** for an operator-facing message.
+
+    The recorded detail becomes the env's ``status_reason`` and the body of the bot's error card,
+    and the instruction the operator must act on sits *behind* this text — so it has to stay one
+    readable sentence's worth, whatever was raised.
+
+    A ``ProblemException`` already is one: it stringifies to its title (*"node srvk8s4 is at its
+    environment limit"*). A ``kubernetes`` ``ApiException`` — what ``stop()`` / ``kill()`` raise out
+    of a failed pod delete, i.e. the case this function exists to serve — is **not**: its
+    ``__str__`` is a transport dump (``(500)`` / ``Reason: …`` / ``HTTP response headers:
+    HTTPHeaderDict({…})`` / ``HTTP response body: {…}`` — ``kubernetes/client/rest.py``), and merely
+    collapsing its newlines would put a wall of HTTP headers in front of the actionable half of the
+    error card. It is therefore reduced to the two parts that identify the failure — **status and
+    reason** — and everything else is collapsed to one line. Both are then capped at
+    :data:`CAUSE_CAP`."""
+    # The kubernetes client is otherwise confined to ``k8s.py``, which imports this exception type
+    # at its use sites the same way.
+    from kubernetes.client.rest import ApiException
+
+    if isinstance(exc, ApiException):
+        reason = " ".join(str(exc.reason).split()) if exc.reason else ""
+        text = f"the Kubernetes API answered {exc.status} {reason}".strip()
+    else:
+        text = " ".join(str(exc).split())
+    if len(text) > CAUSE_CAP:
+        text = text[:CAUSE_CAP].rstrip() + "…"
+    return text
 
 
 def _start_refused_error(cause: str, time: datetime) -> ErrorInfo:
@@ -195,16 +237,26 @@ class UpgradeRollService:
         **Per-env containment, and containment means *contained and recorded*** (CT-14): one env's
         failure is logged and the pass moves on to the next — a pass-level failure must never take
         the controller's startup down — but the two failures that can leave an env *half-rolled* are
-        recorded on the env (``_tear_down`` / ``_restart``), never merely swallowed. An exception
-        reaching the catch-all here is one thrown *before* any mutation (an unreadable record, a
-        vanished folder), so it leaves the env exactly as it was."""
+        recorded on the env (``_tear_down`` / ``_restart``), never merely swallowed.
+
+        The catch-all below is the pass-level **backstop**, and reaching it is *not* proof that the
+        env is untouched. Most exceptions that land here were thrown *before* any mutation (an
+        unreadable record, a vanished folder) and do leave the env exactly as it was — but an env
+        can also reach it with its **pod already gone**: ``_record_failure`` reconciles outside its
+        own guard, so a raise from that reconcile arrives here *after* the failure was written. The
+        one leg that leaves an env half-rolled with **nothing recorded on it** — a metadata-store
+        write that fails after ``stop()`` destroyed the pod — is caught where it happens and says so
+        in its own loud line (``_record_failure``); it never reaches this generic one."""
         outcomes: Counter[_Outcome] = Counter()
         for env_id in self._meta.list_env_ids():
             try:
                 outcomes[self._roll_one(env_id)] += 1
             except Exception:  # noqa: BLE001 — one env's failure must never abort the pass
-                logger.exception("upgrade roll failed for env %s", env_id)
+                logger.exception("upgrade roll failed for env %s; the pass moves on", env_id)
                 outcomes[_Outcome.failed] += 1
+        # The stale-and-skipped envs (gate 3 on a stale pod) are deliberately NOT in this total: a
+        # skip that leaves a stale worker running is the invariant's exception and gets its own term
+        # on the line, so it can never be absorbed into the benign `already-current` count.
         skipped = (
             outcomes[_Outcome.not_running]
             + outcomes[_Outcome.converging_down]
@@ -216,7 +268,8 @@ class UpgradeRollService:
         logger.info(
             "upgrade roll (deployment %s): %d environment(s) considered, %d rolled, %d failed, "
             "%d skipped (%d not running, %d converging down, %d with a job in flight, "
-            "%d already current)",
+            "%d already current), %d LEFT STALE (a job was already in flight for them — see the "
+            "warnings above)",
             self._deployment_id,
             sum(outcomes.values()),
             outcomes[_Outcome.rolled],
@@ -226,6 +279,7 @@ class UpgradeRollService:
             outcomes[_Outcome.converging_down],
             outcomes[_Outcome.job_in_flight],
             outcomes[_Outcome.current],
+            outcomes[_Outcome.stale_job_in_flight],
         )
 
     def _roll_one(self, env_id: str) -> _Outcome:
@@ -260,9 +314,11 @@ class UpgradeRollService:
         # Gate 3 — no async job is in flight for it. At boot this is normally ``None``; the gate
         # exists because the recovery kick that runs immediately before this pass CAN submit a
         # teardown (delete-resume), and because a later reordering must not silently start fighting
-        # a live job.
+        # a live job. It sits BEFORE the stamp compare on purpose and stays there: whatever the
+        # stamp says, an env with a live job is not rolled. The stamp only decides which of the two
+        # skips this is — benign, or the invariant's loud exception.
         if self._env_service.job_in_flight(env_id) is not None:
-            return _Outcome.job_in_flight
+            return self._skip_in_flight(env_id, pod.deployment_id)
         # Gate 4 — its pod's stamped deployment id differs from this controller's own. A MISSING
         # stamp counts as stale (a pre-slice pod, or one composed by a controller that had no id):
         # it is rolled, and the log says "unstamped" rather than printing an empty old id. The stamp
@@ -271,6 +327,30 @@ class UpgradeRollService:
         if pod.deployment_id == self._deployment_id:
             return _Outcome.current
         return self._restart(env_id, pod.deployment_id)
+
+    def _skip_in_flight(self, env_id: str, stamp: str | None) -> _Outcome:
+        """Gate 3 declined the env — and *which* skip that is depends on the stamp the gate never
+        got to compare.
+
+        A pod that already carries this deployment's id would not have been rolled anyway: nothing
+        is lost, and the skip stays **quiet**. A **stale** pod is the roll's one exception to its
+        own invariant: the pass returns and that env is still running the previous deployment's
+        worker, against a controller that has no backwards compatibility with it. Nothing else will
+        replace that pod on its own, so the operator has to be told — at **warning**, naming the
+        env, its stamp and the consequence."""
+        if stamp == self._deployment_id:
+            return _Outcome.job_in_flight
+        logger.warning(
+            "env %s: NOT rolled — an async job was already in flight for it and the upgrade roll "
+            "never fights a live job. Its pod was composed by %s and this controller is %s: this "
+            "environment is still running a worker from the previous KubeCoder deployment and the "
+            "roll did not replace it. Stop it and then Start it once the job has finished (a bare "
+            "Start cannot replace a pod that is still there)",
+            env_id,
+            stamp if stamp else UNSTAMPED,
+            self._deployment_id,
+        )
+        return _Outcome.stale_job_in_flight
 
     def _restart(self, env_id: str, stamp: str | None) -> _Outcome:
         """``stop()`` → ``start()``: the same pod-recreate path the full-sync restart already uses.
@@ -352,7 +432,18 @@ class UpgradeRollService:
         bring-up op with no error — the one interleaving that would re-open the silent-``stopped``
         hole. It does **not** go through ``start()``: that clears the error, re-checks admission and
         submits a bring-up that, against a still-alive stale pod, converges the env back to
-        ``running`` with the stale worker."""
+        ``running`` with the stale worker.
+
+        **The write never raises out of here.** This is the last step of an env the roll has already
+        half-rolled — its pod is gone (or, if the delete was what failed, still stale) — so a store
+        write that fails *here* leaves the env with **nothing recorded on it**: no ``error`` status,
+        no ``environment.error`` event, a pod-less env deriving a silent ``stopped``. That window is
+        irreducible — a metadata store that cannot be written can hold no posture at all, and
+        ``EnvironmentService._record_error`` guards the same way — but it must never be **quiet**,
+        so it gets the one loud line the operator can act on. (The *reconcile* below is not inside
+        that guard: by then the failure IS recorded and the env already derives ``error``, so a
+        raise from it is a missing event, not a missing record — it lands in ``roll()``'s backstop.)
+        """
         try:
             with self._meta.locked(env_id):
                 self._meta.set_op(env_id, EnvOp.start)
@@ -360,6 +451,17 @@ class UpgradeRollService:
         except KeyError:  # the folder raced away under a delete — there is nothing to record on
             logger.warning(
                 "env %s: the env folder is gone; the failed roll has nothing to record on", env_id
+            )
+            return
+        except Exception:  # noqa: BLE001 — a failing store cannot be worked around; it is REPORTED
+            logger.exception(
+                "env %s: the upgrade roll failed for this environment AND the failure could not be "
+                "recorded on it — the metadata store write did not land. Its pod is gone (or, if "
+                "the pod delete was what failed, still running the previous deployment's worker), "
+                "and the environment is UNRECORDED: it will not read as `error` and no error "
+                "notification will fire for it. Once the metadata store is healthy, Kill it and "
+                "then Start it",
+                env_id,
             )
             return
         self._events.reconcile(env_id)
