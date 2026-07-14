@@ -11,7 +11,7 @@ CACHE CAVEAT: no watch events fire in these tests, so the ``LiveCache`` keeps th
 snapshot of a rolled env's pod. Status assertions are therefore made where they are unambiguous (a
 recorded error wins over the pod, so an ``error`` verdict is exact); "the roll completed" is
 asserted on the **cluster** (the recreated pod and its stamp) rather than on a cache-derived
-``running``. """
+``running``."""
 
 from __future__ import annotations
 
@@ -668,7 +668,7 @@ def test_an_unrecordable_failure_whose_op_write_fails_says_stopped_and_promises_
     assert len(loud) == 1
     message = loud[0].getMessage()
     assert "`stopped`" in message  # the state it is REALLY in…
-    assert "No pass ever revisits a stopped env" in message  # …and the truth about its rescue
+    assert "NOTHING in the system will revisit it" in message  # …and the truth about its rescue
     assert "`starting`" not in message  # …never the other write's story
     assert "recovery pass will flag it" not in message
     assert "Kill it and then Start it" in message  # the operator is the only way out
@@ -710,7 +710,118 @@ def test_an_unrecordable_failure_under_a_stuck_stop_says_stopping_not_running(
     message = loud[0].getMessage()
     assert "`stopping`" in message
     assert "PREVIOUS deployment's worker" in message  # it IS still serving the old worker…
-    assert "only ever looks at pod-LESS environments" in message  # …and nothing will rescue it
+    assert "NOTHING in the system will revisit it" in message  # …and nothing will rescue it
+
+
+def test_an_env_that_arrives_already_in_error_is_named_error_and_promised_no_rescue(
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # CT-10 is an INPUT to this pass: an env in `error` with a live stale pod is rolled (and it is
+    # exactly what a previous roll's un-deletable-pod failure leaves behind, so the next deploy
+    # hands the roll this shape). Nothing on the roll's path clears that error — `stop` does not
+    # touch it, `kill` never clears it, `start` raises admission BEFORE `clear_error` — so when the
+    # roll's own record-write fails, the env is left carrying the OLD error and really derives
+    # `error`. The line must say `error`, must say the card is showing an older incident, and must
+    # NOT promise the recovery rescue: `_is_stuck` requires `last_error is None`, so nothing will
+    # ever touch it.
+    capped = _capped_config(1)  # one slot, two running envs → env-a's start is refused
+    core = FakeCoreV1()
+    context = make_context(capped, settings, metadata_store, core_v1=core)
+    for env_id in ("env-a", "env-b"):
+        write_env(metadata_store, env_id, REPO, op=EnvOp.start)
+        _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    metadata_store.set_error(
+        "env-a",
+        ErrorInfo(
+            type=str(ProblemType.internal),
+            title="the environment has no pod",  # an OLDER, unrelated incident
+            detail="an earlier failure, still recorded",
+            time=datetime.now(UTC),
+        ),
+    )
+    assert context.store.get("env-a").status is EnvStatus.error  # it ARRIVES in error…
+    writable = metadata_store.set_error
+
+    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+        if env_id == "env-a":
+            raise OSError("the metadata store is unwritable")
+        return writable(env_id, error)
+
+    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+    context.cache.set_pod("env-a", None)  # the watch delivers the DELETED for the pod the roll took
+
+    # …and it is left carrying that old error, so it really reads `error` — not `starting`.
+    assert metadata_store.read("env-a").last_error.title == "the environment has no pod"
+    assert context.store.get("env-a").status is EnvStatus.error
+
+    loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
+    assert len(loud) == 1
+    message = loud[0].getMessage()
+    assert "`error`" in message  # the status it REALLY derives…
+    assert "OLDER one, from an earlier incident" in message  # …whose card is about something else
+    assert "`starting`" not in message
+    assert "recovery pass will flag it" not in message  # the promise that would never be kept
+    assert "NOTHING in the system will revisit it" in message
+
+    # …and that is not rhetoric: the real recovery pass refuses it (it requires no recorded error).
+    context.recovery.recover_stuck()
+    assert metadata_store.read("env-a").last_error.title == "the environment has no pod"
+    assert context.store.get("env-a").status is EnvStatus.error
+
+
+def test_a_pod_the_delete_marked_but_could_not_confirm_is_not_reported_as_still_serving(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The delete REACHED the API server — the pod has its deletionTimestamp — and then the call
+    # failed (a 500 on the way back; the shape `_cause` exists to render). The pod in the cache is
+    # therefore TERMINATING, not alive: it is on its way out, and the line must not tell the
+    # operator the pod "was not removed" and is "still serving the PREVIOUS deployment's worker".
+    # The pod clause is classified through `pod_liveness` — the tree's ONE liveness predicate.
+    core = WedgedCore(wedged={"env-wedged"}, force_wedged={"env-wedged"})
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
+    obj = _seed_running(core, context.cache, "env-wedged", deployment_id=OLD)
+
+    real_delete = core.delete_namespaced_pod
+
+    def mark_then_fail(name: str, _ns: str, **kwargs: Any) -> Any:
+        # The watch sees the deletion timestamp the API server set, even though the call raised —
+        # lifted through the real ``live_pod_from_obj``, so the cached pod is terminating exactly as
+        # the watch would have made it (``deletion_timestamp`` is the extraction's key).
+        marked = {
+            **obj,
+            "metadata": {**obj["metadata"], "deletion_timestamp": "2026-07-14T00:00:00Z"},
+        }
+        context.cache.set_pod(name, live_pod_from_obj(marked))
+        return real_delete(name, _ns, **kwargs)  # WedgedCore raises for this env
+
+    monkeypatch.setattr(core, "delete_namespaced_pod", mark_then_fail)
+
+    def unwritable(_env_id: str, _error: ErrorInfo) -> Any:
+        raise OSError("the metadata store is unwritable")
+
+    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
+        context.upgrade_roll.roll()
+
+    loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
+    assert len(loud) == 1
+    message = loud[0].getMessage()
+    assert "terminating" in message  # what the pod REALLY is…
+    assert "going away on its own" in message
+    assert "STILL UP" not in message  # …not the live-stale-worker story
+    assert "still serving the PREVIOUS deployment's worker" not in message
 
 
 def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(

@@ -87,7 +87,7 @@ from kubecoder_contracts import ErrorInfo, ProblemType
 
 from .events import EventReconciler
 from .live import LiveCache, LivePod, PodLiveness, pod_liveness
-from .metadata import BRINGUP_OPS, EnvOp, MetadataStore
+from .metadata import BRINGUP_OPS, EnvMetadata, EnvOp, MetadataStore
 from .status import derive_status
 
 if TYPE_CHECKING:
@@ -200,47 +200,71 @@ def _undeletable_pod_error(cause: str, time: datetime) -> ErrorInfo:
     )
 
 
-def _unrecorded_state(*, recorded_op: bool, pod: LivePod | None) -> str:
+def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     """What an env whose failure could **not** be recorded is actually left reading — the half of
     the loud line the operator acts on, so it must name the status they will really see.
 
-    It does **not** re-state that status from a summary of the inputs; it **derives** it, through
-    the one pure function every other reader of an env answers from (:func:`derive_status` — the
-    API, the bot, the events). Three facts decide the answer, not two: the recorded op,
-    whether there is a pod, **and whether that pod is Ready** — a live-but-not-Ready stale pod under
-    ``op=start`` reads ``starting``, not ``running``. Every hand-rolled summary of "the facts that
-    matter" here has been wrong so far; this one cannot drift from the truth-table, because it *is*
-    the truth-table.
+    **Nothing here is inferred from what the roll tried to do.** ``meta`` is the env's record *read
+    back off the share after the failed write*, and the status is then derived from it through the
+    one pure function every other reader of an env answers from — the same three arguments
+    ``store.py`` passes when it projects an ``Environment`` for the API and the bot::
 
-    ``recorded_op`` — whether ``set_op(start)`` landed before the store failed (the pair is
-    serialised, not atomic; the error never landed either way, hence ``errored=False``).
-    ``pod`` — the pod the env is **left with**: ``None`` where the roll's ``stop()`` took it down,
-    and the live one where neither delete could.
+        derive_status(meta.op, pod, errored=meta.last_error is not None)
 
-    Only one shape self-heals: recovery looks for a **bring-up op with no pod**
-    (``recovery._is_stuck``), so a landed ``op=start`` over a pod-less env is the difference between
-    an env something else eventually flags and an env nothing in the system will ever look at again
-    — a stuck **stop** is deliberately never re-driven, and *no* pass touches an env that still has
-    a pod."""
-    op = EnvOp.start if recorded_op else EnvOp.stop
-    status = derive_status(op, pod, errored=False)
-    if pod is not None:
-        return (
-            f"It reads `{status}` and the previous deployment's pod is STILL UP — neither the "
-            "graceful delete nor the force-Kill removed it — so this environment is still serving "
-            "the PREVIOUS deployment's worker. Nothing else will catch that: every pass that could "
-            "rescue it (recovery) only ever looks at pod-LESS environments."
+    Every earlier version of this line reconstructed the state from a subset of those arguments and
+    was wrong about some cell of it: the op it *meant* to write rather than the one on disk, a pod
+    assumed Ready, an ``errored=False`` that ignored an error the env **arrived** with (CT-10 — an
+    env in ``error`` with a live stale pod is an input the roll rolls, and it is exactly what a
+    previous roll's un-deletable-pod failure leaves behind; nothing on the roll's path clears it —
+    ``stop`` does not touch the error, ``kill`` explicitly never clears it, and ``start`` raises
+    admission *before* ``clear_error``). Read the record, do not model it.
+
+    The pod is classified through :func:`pod_liveness`, the tree's one alive/terminating/failed
+    predicate (``live.py``) — a delete that reached the API server and *then* failed the client
+    leaves a **terminating** pod, which is on its way out and must not be reported as a stale worker
+    still serving traffic.
+
+    Who, if anyone, will clean this up is read off the same record: recovery flags an env only when
+    it is **pod-less, under a bring-up op, and carries no error** (``recovery._is_stuck``) — so an
+    env still holding an older error is one *nothing* in the system will ever revisit, and saying
+    "recovery will flag it" of such an env is precisely the false promise this function exists to
+    stop making."""
+    status = derive_status(meta.op, pod, errored=meta.last_error is not None)
+    liveness = pod_liveness(pod)
+    if liveness is PodLiveness.alive:
+        where = (
+            "with the previous deployment's pod STILL UP — neither the graceful delete nor the "
+            "force-Kill removed it — so this environment is still serving the PREVIOUS "
+            "deployment's worker"
         )
-    if recorded_op:
-        return (
-            f"It reads `{status}` with no pod: the recovery pass will flag it with its own generic "
-            "no-pod error once the grace window elapses."
+    elif pod is not None:
+        where = (
+            f"with the pod neither delete could remove now {liveness} — it is going away on its "
+            "own, and the env will settle pod-less under the op above"
         )
-    return (
-        f"It reads `{status}` with no pod, and NEITHER write landed — so it is still under the "
-        "`op=stop` the roll recorded before it deleted the pod: down, and indistinguishable from "
-        "an operator Stop. No pass ever revisits a stopped env; nothing but you will bring it back."
+    else:
+        where = "with no pod"
+    # The error card the operator is looking at is NOT about this failure: this failure is the one
+    # that could not be written. Saying so is the difference between a stale error card that reads
+    # as the diagnosis and one the operator knows to distrust.
+    stale_error = (
+        " The error it shows is an OLDER one, from an earlier incident — this failure was never "
+        "recorded on it."
+        if meta.last_error is not None
+        else ""
     )
+    if pod is None and meta.op in BRINGUP_OPS and meta.last_error is None:
+        rescue = (
+            "The recovery pass will flag it with its own generic no-pod error once the grace "
+            "window elapses."
+        )
+    else:
+        rescue = (
+            "NOTHING in the system will revisit it — recovery only ever touches an env that is "
+            "pod-less, under a bring-up op AND carries no error. Nothing but you will bring it "
+            "back."
+        )
+    return f"It reads `{status}` {where}.{stale_error} {rescue}"
 
 
 class UpgradeRollService:
@@ -531,28 +555,30 @@ class UpgradeRollService:
           ``stopping`` (pod alive), and neither is ever revisited — recovery deliberately never
           re-drives a stuck stop.
 
+        (And an env that arrived **already carrying an error** — CT-10's live-stale-pod-in-
+        ``error``, which the roll rolls — keeps it through all of this: ``stop`` does not touch the
+        error, ``kill`` explicitly never clears it, and ``start`` raises admission *before*
+        ``clear_error``. So "no error" is never a safe assumption about the wreckage either.)
+
         Which is why the **op is written first**: a landed ``op=start`` is the only thing that lets
-        the recovery backstop rescue the common (pod-gone) leg at all, where an env left at
-        ``op=stop`` would be inert and unlooked-at forever. What no ordering can buy is a *recorded*
-        error — a metadata store that cannot be written can hold no posture at all
+        the recovery backstop rescue the common (pod-gone, error-free) leg at all, where an env left
+        at ``op=stop`` would be inert and unlooked-at forever. What no ordering can buy is a
+        *recorded* error — a metadata store that cannot be written can hold no posture at all
         (``EnvironmentService._record_error`` guards exactly the same way, and this module does not
         invent a retry or a rollback for a failing store). So the one thing this leg must never be
-        is **quiet** — and the loud line names the state the env **actually derives**, straight out
-        of ``derive_status`` (:func:`_unrecorded_state`) rather than out of a hand-rolled summary of
-        this table: telling an operator "it reads ``starting``, recovery will flag it" about an env
-        that is really ``stopped`` and that nothing will ever revisit is worse than saying nothing.
+        is **quiet** — and the loud line does not *narrate* the table above, it **reads the record
+        back** and derives the state from it (:meth:`_left_reading` → :func:`_unrecorded_state`).
+        The table says what each failed write leaves; the line says what this env, right now,
+        actually reads. Telling an operator "it reads ``starting``, recovery will flag it" about an
+        env that really reads ``stopped`` — or ``error`` — and that nothing will ever revisit is
+        worse than saying nothing.
 
         (The ``reconcile`` below is outside that guard: by then the failure IS recorded and the env
         already derives ``error``, so a raise from it is a missing *event*, not a missing *record* —
         it lands in ``roll()``'s backstop.)"""
-        recorded_op = False
         try:
             with self._meta.locked(env_id):
                 self._meta.set_op(env_id, EnvOp.start)
-                # WHICH write landed decides what the env is left reading, so it is tracked rather
-                # than guessed at: the log line below is the operator's only signal on this leg, and
-                # a line that names the wrong state sends them looking for the wrong thing.
-                recorded_op = True
                 self._meta.set_error(env_id, error)
         except KeyError:  # the folder raced away under a delete — there is nothing to record on
             logger.warning(
@@ -563,10 +589,31 @@ class UpgradeRollService:
             logger.exception(
                 "env %s: the upgrade roll failed for this environment AND the failure could not be "
                 "recorded on it — the metadata store write did not land, so the environment is "
-                "UNRECORDED: it does not read `error` and no error notification fires for it. %s "
-                "Once the metadata store is healthy, Kill it and then Start it",
+                "UNRECORDED: this failure is on no card and fires no notification. %s Once the "
+                "metadata store is healthy, Kill it and then Start it",
                 env_id,
-                _unrecorded_state(recorded_op=recorded_op, pod=pod),
+                self._left_reading(env_id, pod),
             )
             return
         self._events.reconcile(env_id)
+
+    def _left_reading(self, env_id: str, pod: LivePod | None) -> str:
+        """The state clause of the loud line above: **read back**, never reconstructed.
+
+        The record is fetched from the share *after* the failed write, so which of the two writes
+        landed needs no tracking — whatever is on disk is the answer, and it is handed to
+        :func:`_unrecorded_state` with the pod the env is left with. A store that has just refused a
+        write may refuse the read too; that is not a second failure to swallow but the honest end of
+        what this pass can know, and it says so rather than printing a state it did not read."""
+        try:
+            meta = self._meta.read(env_id)
+        except Exception:  # noqa: BLE001 — the failing store cannot even be read back
+            return (
+                "Its record could not be read back either — the metadata store is refusing reads "
+                "as well as writes — so what this environment now reads cannot be determined from "
+                "here. Assume the worst: a pod that may still be running the PREVIOUS deployment's "
+                "worker."
+            )
+        if meta is None:
+            return "Its record is gone from the share, so nothing is left to read it from."
+        return _unrecorded_state(meta, pod)

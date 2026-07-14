@@ -156,25 +156,32 @@ share — arrives **after** the roll already took the pod down (or failed to), s
 half-rolled with **nothing recorded**. The store's per-env lock makes the two writes *serialised*, not
 **atomic**, so where the failure hits decides what is left:
 
-| Where the write failed | What the env is left in | What eventually happens to it |
+| Where the write failed | What the env is left holding | Who, if anyone, revisits it |
 | --- | --- | --- |
-| `set_op` landed, `set_error` did not — **pod gone** (the refused-`start()` leg) | `op=start`, no error → derives **`starting`** (never `stopped`), still counting against admission | The **recovery pass** flags it: a pod-less bring-up env past `GRACE` with no recorded error gets recovery's own *generic* no-pod error ([recovery.md](recovery.md)) → `error` + the loud event, minutes late and in recovery's words rather than the roll's |
-| `set_op` landed, `set_error` did not — **pod still alive** (the un-deletable-pod leg) | `op=start`, no error, live stale pod → derives **`running`** if that pod is Ready, **`starting`** if it is not | **Nothing.** This is the quiet stale worker the mechanism exists to prevent, reached only by a *triple* fault (graceful delete failed → force-Kill failed → store write failed). The log line is the only thing that says so |
-| `set_op` did not land | `op=stop`, no error → **`stopped`** (pod gone) or **`stopping`** (pod alive) | **Nothing** — recovery deliberately never re-drives a stuck stop; only the operator's Kill clears it |
+| `set_op` landed, `set_error` did not — **pod gone** (the refused-`start()` leg) | `op=start`, no *new* error, no pod → **`starting`**, still counting against admission | The **recovery pass**: a pod-less bring-up env past `GRACE` **with no recorded error** gets recovery's own *generic* no-pod error ([recovery.md](recovery.md)) → `error` + the loud event, minutes late and in recovery's words rather than the roll's |
+| `set_op` landed, `set_error` did not — **pod still there** (the un-deletable-pod leg) | `op=start`, no *new* error, the pod → **`running`** if it is Ready, **`starting`** if not | **Nothing.** The quiet stale worker the mechanism exists to prevent, reached only by a *triple* fault (graceful delete failed → force-Kill failed → store write failed). The log line is the only thing that says so |
+| `set_op` did not land | `op=stop`, no *new* error → **`stopped`** (pod gone) or **`stopping`** (pod there) | **Nothing** — recovery deliberately never re-drives a stuck stop; only the operator's Kill clears it |
+| **any of the above, on an env that arrived already in `error`** (CT-10's live-stale-pod-in-`error` — and what a *previous* roll's un-deletable-pod failure leaves behind) | the **old** error survives all of it: `stop` does not touch it, `kill` never clears it, `start` raises admission *before* `clear_error` → **`error`** | **Nothing.** `recovery._is_stuck` requires `last_error is None`, so a pre-existing error makes the env invisible to the backstop — and the card the operator sees is about the *earlier* incident, not this one |
 
 **The op is written first on purpose:** a landed `op=start` is the one thing that lets the recovery
-backstop rescue the common (pod-gone) leg at all — an env left at `op=stop` is inert and nothing ever
-looks at it again. What no ordering can buy is a *recorded* error: a store that cannot be written can
-hold no posture at all (`EnvironmentService._record_error` guards exactly the same way), so the roll
-invents no retry and no rollback for it. What it does is **refuse to be quiet** — one loud line naming
-the env, that the failure is **unrecorded**, **which row of that table it actually landed in**, and that
-Kill + Start is the recovery once the store is healthy. The status in that line is not summarised by
-hand, it is **derived** — `_unrecorded_state` runs the op that actually landed and the pod the env is
-actually left with through the same `derive_status`
-([status-derivation.md](../state/status-derivation.md)) every other reader answers from, so it cannot
-drift from the truth-table (readiness included). Telling an operator "it reads `starting` and recovery
-will flag it" about an env that really reads `stopped` — and that **no pass will ever revisit** — is
-worse than saying nothing.
+backstop rescue the common (pod-gone, error-free) leg at all — an env left at `op=stop` is inert and
+nothing ever looks at it again. What no ordering can buy is a *recorded* error: a store that cannot be
+written can hold no posture at all (`EnvironmentService._record_error` guards exactly the same way), so
+the roll invents no retry and no rollback for it. What it does is **refuse to be quiet** — one loud line
+naming the env, that the failure is **unrecorded**, the state it is *actually* in, and that Kill + Start
+is the recovery once the store is healthy.
+
+**That line does not narrate this table — it reads the record back.** `_unrecorded_state` takes the
+env's `metadata.json` *as it stands after the failed write* plus the pod the env is left with, and runs
+the same `derive_status(op, pod, errored=last_error is not None)`
+([status-derivation.md](../state/status-derivation.md)) every other reader of an env answers from; the
+pod is classified through the one `pod_liveness` predicate, so a pod the delete *marked* before the call
+failed is reported as **terminating**, not as a worker still serving. Nothing about the state is
+inferred from what the roll was trying to do — every version of this line that reconstructed the state
+from "the facts that matter" got some cell of it wrong (the op it meant to write, a pod assumed Ready,
+an error the env arrived with). Telling an operator "it reads `starting` and recovery will flag it"
+about an env that really reads `error` — and that **no pass will ever revisit** — is worse than saying
+nothing.
 
 **The invariant the pass leaves behind:** when it returns, **no env is left running a pod stamped with
 an older or absent deployment id.** Every such env has either been driven onto a new pod (`stop` →
