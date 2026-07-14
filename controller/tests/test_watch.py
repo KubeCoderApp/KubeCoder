@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from kubecoder_controller.constants import (
+    DEPLOYMENT_ID_ANNOTATION,
     LABEL_ENV_ID,
     LABEL_FRONT_SERVICE,
     LABEL_MANAGED_BY,
@@ -33,6 +34,12 @@ def _pod(env_id: str, *, ready: bool = True, phase: str = "Running") -> dict:
         },
         "spec": {"node_name": "srvk8s4"},
     }
+
+
+def _stamped(pod: dict, deployment_id: str) -> dict:
+    """The pod as the composer applied it under ``deployment_id`` (slice 083)."""
+    pod["metadata"]["annotations"] = {DEPLOYMENT_ID_ANNOTATION: deployment_id}
+    return pod
 
 
 def _service(env_id: str) -> dict:
@@ -377,3 +384,22 @@ def test_front_service_event_does_not_fire_on_change() -> None:
 
     loop.on_event("services", {"type": "ADDED", "object": _service("e2")})
     assert changed == ["e2"]  # a real main Service DOES fire _on_change
+
+
+def test_cache_carries_the_deployment_stamp_through_resync_and_events() -> None:
+    # Slice 083 (CT-05/D156): the stamp rides the cache the watch already fills — a listed pod lands
+    # with it, every pod event re-extracts it (so a rolled pod's new id replaces the old), and an
+    # unstamped (pre-slice) pod lands with no stamp.
+    core = FakeCoreV1(pods=[_stamped(_pod("e1"), "2026-07-13 09:41:07Z")])
+    cache = LiveCache()
+    loop = WatchLoop(K8sClient("ns", core, None), cache)
+
+    loop.resync()
+    assert cache.get_pod("e1").deployment_id == "2026-07-13 09:41:07Z"
+
+    rolled = {"type": "MODIFIED", "object": _stamped(_pod("e1"), "2026-07-14 08:00:00Z")}
+    loop.on_event("pods", rolled)
+    assert cache.get_pod("e1").deployment_id == "2026-07-14 08:00:00Z"
+
+    loop.on_event("pods", {"type": "ADDED", "object": _pod("e2")})  # pre-slice pod: no annotation
+    assert cache.get_pod("e2").deployment_id is None

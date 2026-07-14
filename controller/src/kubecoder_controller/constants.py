@@ -21,6 +21,19 @@ LABEL_ENV_ID = "homelab.local/env-id"
 # (F1), and the marker drives the front-Service set-reconcile enumeration + teardown-by-label.
 LABEL_FRONT_SERVICE = "kubecoder.local/front-service"
 
+# The deployment that composed a pod (D156, slice 083): a controller-internal pod annotation (NOT a
+# wire contract) carrying the composing controller's own deployment id verbatim — opaque, compared
+# never parsed. Stamped on EVERY env pod (the id is never empty — `config._resolve_deployment_id`)
+# and read back off the running pod by the boot roll, which restarts every env whose stamp differs
+# from the controller's own (a missing stamp — every pre-slice pod — reads as stale). Deliberately
+# NOT a restart-fingerprint member: after a deploy every running pod carries the previous id, and
+# treating that as a manifest-shaped delta would 409 every safe-sync until the env is rolled.
+#
+# It lives here, not next to the composer's two other controller-internal annotations, because
+# ``live.py`` — the leaf that imports nothing from the package — reads it, and this is the one
+# stamped-marker module both it and ``podcomposer`` can import.
+DEPLOYMENT_ID_ANNOTATION = "kubecoder.local/deployment-id"
+
 # Selector for "all objects this controller manages".
 MANAGED_SELECTOR = f"{LABEL_MANAGED_BY}={MANAGED_BY}"
 

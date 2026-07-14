@@ -18,6 +18,8 @@ from typing import Any
 
 from kubecoder_contracts import WorkerStatus
 
+from .constants import DEPLOYMENT_ID_ANNOTATION
+
 
 @dataclass(frozen=True)
 class LivePod:
@@ -39,6 +41,11 @@ class LivePod:
     # on a pod with no waiting container (a ready/running pod).
     waiting_reason: str | None = None
     waiting_image: str | None = None
+    # The deployment that composed this pod (D156, slice 083): the DEPLOYMENT_ID_ANNOTATION value,
+    # verbatim. ``None`` when the pod carries no stamp — a pod composed before the slice — which the
+    # boot roll must be able to tell apart from "some *other* deployment's id" (both are stale, but
+    # only one has an id to name), so it is never defaulted to the empty string.
+    deployment_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +211,11 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     restart_count = sum(int(_get(cs, "restart_count") or 0) for cs in container_statuses)
     restart_reason, restart_exit_code = _restart_reason(obj)
     waiting_reason, waiting_image = _waiting(obj)
+    # The composer's deployment stamp (D156), lifted through the same tolerant walk
+    # ``live_service_from_obj`` uses for the Service's dns annotation — so it reads a ``V1Pod``
+    # model object (production) and a plain dict (``FakeCoreV1``) alike, and a pod with no
+    # annotations at all yields None rather than raising.
+    annotations = _get(obj, "metadata", "annotations") or {}
     return LivePod(
         phase=_get(obj, "status", "phase") or "Unknown",
         ready=ready,
@@ -216,6 +228,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         restart_exit_code=restart_exit_code,
         waiting_reason=waiting_reason,
         waiting_image=waiting_image,
+        deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),
     )
 
 

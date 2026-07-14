@@ -764,7 +764,9 @@ def make_context(
     # Synchronous by default (a bring-up completes inside ``submit``, so a test can assert on its
     # result); ``executor=DeferredExecutor()`` models the real queued-but-not-yet-running job.
     executor = executor or InlineExecutor()
-    composer = PodComposer(config, settings.namespace, settings.catalog_secret_name)
+    composer = PodComposer(
+        config, settings.namespace, settings.catalog_secret_name, settings.deployment_id
+    )
     git_client = git or RecordingGit()
     env_service = EnvironmentService(
         config=config,

@@ -19,7 +19,13 @@ from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import MetadataStore
 
-from .conftest import SAMPLE_MANIFEST, FakeCoreV1, make_context, write_env
+from .conftest import (
+    SAMPLE_DEPLOYMENT_ID,
+    SAMPLE_MANIFEST,
+    FakeCoreV1,
+    make_context,
+    write_env,
+)
 
 ENV_ID = "pvginkel-da-abc"
 OTHER_ENV_ID = "netide-thing-def"
@@ -50,7 +56,9 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
     from kubecoder_controller.podcomposer import PodComposer
 
     config = ControllerConfig.model_validate(_sample_config())
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     composed = composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", _manifest(on_disk), "tok", _env_token(ENV_ID), None
     )

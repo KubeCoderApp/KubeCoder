@@ -23,6 +23,7 @@ from kubecoder_contracts import (
 )
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
+from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import MetadataStore
@@ -30,6 +31,7 @@ from kubecoder_controller.podcomposer import PodComposer
 
 from .conftest import (
     SAMPLE_CONFIG,
+    SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     FakeCoreV1,
     RecordingGit,
@@ -57,10 +59,15 @@ def _spy_chown(context) -> list[str]:
     return recorded
 
 
-def _running_pod_for(manifest: dict[str, Any]) -> dict[str, Any]:
-    """Compose the pod the cluster would be running for ``manifest`` (the running side)."""
+def _running_pod_for(
+    manifest: dict[str, Any], deployment_id: str = SAMPLE_DEPLOYMENT_ID
+) -> dict[str, Any]:
+    """Compose the pod the cluster would be running for ``manifest`` (the running side).
+
+    ``deployment_id`` defaults to the one the context's composer stamps; an OLDER id models the
+    post-deploy world — a pod composed by the previous deployment, still running (slice 083)."""
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    composer = PodComposer(config, "kubecoder-prd", CATALOG)
+    composer = PodComposer(config, "kubecoder-prd", CATALOG, deployment_id)
     composed = composer.compose(
         ENV_ID, REPO, Manifest.model_validate(manifest), "tok", f"{ENV_ID}.self-tok", None
     )
@@ -74,6 +81,7 @@ def _make_running(
     *,
     on_disk: dict[str, Any],
     running_manifest: dict[str, Any] | None = None,
+    running_deployment_id: str = SAMPLE_DEPLOYMENT_ID,
     git: RecordingGit | None = None,
     linger_delete_polls: int = 0,
 ):
@@ -84,7 +92,7 @@ def _make_running(
     same-named pod Terminating (recreate hits the "being deleted" 409) until that many polls."""
     write_env(metadata_store, ENV_ID, REPO, manifest=on_disk)
     core = FakeCoreV1(linger_delete_polls=linger_delete_polls)
-    pod, service = _running_pod_for(running_manifest or on_disk)
+    pod, service = _running_pod_for(running_manifest or on_disk, running_deployment_id)
     core.pods_named[ENV_ID] = pod
     if service is not None:
         core.services_named[ENV_ID] = service
@@ -567,7 +575,7 @@ def test_sync_manifest_vs_toolchain_overlay_collision_is_422(
 def _front_services_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     """The front Services PodComposer would compose for ``manifest`` (the running side)."""
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    composer = PodComposer(config, "kubecoder-prd", CATALOG)
+    composer = PodComposer(config, "kubecoder-prd", CATALOG, SAMPLE_DEPLOYMENT_ID)
     composed = composer.compose(
         ENV_ID, REPO, Manifest.model_validate(manifest), "tok", f"{ENV_ID}.self-tok", None
     )
@@ -725,3 +733,32 @@ def test_sync_clones_absent_shared_repo_into_pool(
     assert git.gc_disabled == [shared_dest]  # gc.auto=0 on the fresh shared clone
     # reported keyed by the /work mount path, not the repo-slug
     assert [r.path for r in result.repos if r.outcome == RepoSyncOutcome.cloned] == ["libs/thing"]
+
+
+# --- slice 083: a stale deployment stamp is NOT a restart-needed delta (D156) -----------
+
+
+def test_safe_sync_over_a_pod_from_the_previous_deployment_does_not_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # TS-09-06 (CT-06): between a deploy and the boot roll, every running env's pod carries the
+    # PREVIOUS deployment id while the context's composer stamps the current one. Driven through the
+    # sync service (so the 409 gate is really exercised): safe-sync must return cleanly — no
+    # restart-required, no pod delete. Were the stamp a fingerprint member, EVERY safe-sync after a
+    # deploy would 409.
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=SAMPLE_MANIFEST,
+        running_deployment_id="2026-07-01 00:00:00Z",
+    )
+    running = core.pods_named[ENV_ID]["metadata"]["annotations"]
+    assert running[DEPLOYMENT_ID_ANNOTATION] == "2026-07-01 00:00:00Z"
+    assert settings.deployment_id == SAMPLE_DEPLOYMENT_ID  # the composer stamps a different id
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.restart_needed == []
+    assert result.restart_performed is False
+    assert ("pod", ENV_ID) not in core.deleted

@@ -124,6 +124,31 @@ containers, deliberately, for the tool sidecars that are now composed to look li
 (see [Tool-container parity](#tool-container-parity-d117)). `enableServiceLinks` is untouched by this
 (slice 040 owns it, above).
 
+### The deployment stamp (D156)
+
+Every composed env pod carries a **third** controller-internal pod annotation,
+`kubecoder.local/deployment-id`: the deployment id of the controller that composed it
+(`Settings.deployment_id` — the chart's per-render `deployment` annotation, reaching the controller by
+Downward API; [config-model.md](../config/config-model.md)). Like the other two it is **not** a wire
+contract; unlike them it is **unconditional** — every env pod, always (the id is never empty, so there
+is no "omit when blank" case), and it joins the same single merged `annotations` dict, so no key
+clobbers another. The value is opaque: stamped verbatim, compared, never parsed. The composer takes it
+at **construction** (a per-process constant, like the namespace and the catalog Secret name) — a
+*required* parameter, so no composition root can ship an unstamped pod by omission.
+
+It goes on the **pod** only — not through `_meta`, which every per-env object shares — because the pod
+is the only object anything reads it back off. The read-back is `LivePod.deployment_id`, lifted by
+`live_pod_from_obj` from the running pod's annotations and kept fresh by the watch for free
+([watch.md](../state/watch.md)); a pod composed before this existed carries no stamp and reads back as
+`None` — distinguishable from *another* deployment's id, which the boot roll's log line needs.
+
+The stamp is deliberately **not** a restart-fingerprint member ([sync.md](../lifecycle/sync.md)) and is
+**not** a manifest-shaped property of the env: after a deploy every running env's pod carries the
+*previous* id while the composer emits the current one, so were it a member, every safe-sync would 409
+`restart_required` and every full-sync would restart twice, for every env, until it was rolled. `/sync`
+must never act on it — the only consumer is the controller's boot pass, which restarts every env whose
+running pod's stamp differs from the controller's own.
+
 ## Pod-level hygiene: service links off, requests policy-zeroed
 
 The env Pod sets `enableServiceLinks: false` (D105) so the kubelet does **not** auto-inject

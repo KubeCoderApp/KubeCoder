@@ -82,7 +82,7 @@ from kubecoder_contracts import (
 
 from . import layout, naming
 from .config import ControllerConfig, ProfileConfig, ToolchainConfig
-from .constants import env_labels, front_service_labels
+from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
 from .gitclient import repo_slug
 from .manifest_reader import ManifestInvalid, repo_dir_name
 
@@ -452,10 +452,22 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
 
 
 class PodComposer:
-    def __init__(self, config: ControllerConfig, namespace: str, catalog_secret_name: str) -> None:
+    def __init__(
+        self,
+        config: ControllerConfig,
+        namespace: str,
+        catalog_secret_name: str,
+        deployment_id: str,
+    ) -> None:
+        # ``deployment_id`` is this controller deployment's identity (``Settings.deployment_id``,
+        # D156) — a per-process constant like the namespace and the catalog Secret name, so it is
+        # taken at construction, not per compose(). REQUIRED, deliberately: a defaulted parameter
+        # would let a composition root ship an UNSTAMPED pod (→ an env the boot roll can never see
+        # as fresh, restarted on every controller start) without anything failing.
         self._config = config
         self._namespace = namespace
         self._catalog_secret_name = catalog_secret_name
+        self._deployment_id = deployment_id
 
     def compose(
         self,
@@ -749,12 +761,17 @@ class PodComposer:
             init_containers.append(self._samba_sidecar())
         init_containers.append(self._home_seed_init(profile))
         meta = self._meta(naming.pod_name(env_id), env_id)
-        # M2 (D122): BOTH controller-internal pod annotations go into ONE merged dict, each key
-        # inserted only when its list is non-empty. A second whole-dict re-assign would clobber the
-        # tools key (→ _tool_names ∅ → a tool misclassified as a catalog sidecar → silent
-        # restart-fingerprint corruption), so build a single ``annotations`` dict and set
-        # meta["annotations"] at most once, keeping the empty-annotations case (no key at all).
-        annotations: dict[str, str] = {}
+        # M2 (D122): EVERY controller-internal pod annotation goes into ONE merged dict — the two
+        # conditional ones below inserted only when their list is non-empty. A second whole-dict
+        # re-assign would clobber the tools key (→ _tool_names ∅ → a tool misclassified as a catalog
+        # sidecar → silent restart-fingerprint corruption), so build a single ``annotations`` dict
+        # and set meta["annotations"] exactly once.
+        #
+        # The deployment stamp (D156) is UNCONDITIONAL — every env pod self-identifies the
+        # deployment that composed it, so the boot roll can tell a stale worker from a current one
+        # (the id is never empty, so there is no "omit when blank" case). It goes on the POD only —
+        # _meta() is shared by every per-env object, and nothing reads the stamp off any other one.
+        annotations: dict[str, str] = {DEPLOYMENT_ID_ANNOTATION: self._deployment_id}
         if manifest.tools:
             # Self-identify the tool sidecars so the restart fingerprint can tell them apart
             # from catalog-service sidecars (both are non-fixed init containers — D6). Built from
@@ -769,8 +786,7 @@ class PodComposer:
             annotations[SHARED_REPOS_ANNOTATION] = ",".join(
                 sorted(f"{path}={slug}" for path, slug, _url, _ref in shared_repos)
             )
-        if annotations:
-            meta["annotations"] = annotations
+        meta["annotations"] = annotations
         return {
             "apiVersion": "v1",
             "kind": "Pod",

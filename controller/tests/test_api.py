@@ -29,7 +29,13 @@ from kubecoder_controller.sessions import open_response_stream
 from kubecoder_controller.testing import build_controller_app
 from kubecoder_controller.worker_client import WorkerUnreachable
 
-from .conftest import SAMPLE_MANIFEST, FakeCoreV1, make_context, write_env
+from .conftest import (
+    SAMPLE_DEPLOYMENT_ID,
+    SAMPLE_MANIFEST,
+    FakeCoreV1,
+    make_context,
+    write_env,
+)
 
 AUTH = {"Authorization": "Bearer test-token"}
 
@@ -765,7 +771,9 @@ def test_project_routes_require_auth(
 def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
     from kubecoder_controller.podcomposer import PodComposer
 
-    composer = PodComposer(config_for_sync(), "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config_for_sync(), "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     composed = composer.compose(
         "pvginkel-da-abc",
         "pvginkel/DesignAssistant",

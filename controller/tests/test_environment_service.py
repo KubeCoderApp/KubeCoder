@@ -28,6 +28,7 @@ from kubecoder_controller.storage import StorageManager
 
 from .conftest import (
     SAMPLE_CONFIG,
+    SAMPLE_DEPLOYMENT_ID,
     FakeCoreV1,
     FakeRbacV1,
     InlineExecutor,
@@ -154,7 +155,9 @@ class Harness:
             k8s=self.k8s,
             metadata_store=self.meta,
             storage=StorageManager(config),
-            composer=PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog"),
+            composer=PodComposer(
+                config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+            ),
             git=git,
             capacity=CapacityService(config, settings, self.store, self.k8s),
             store=self.store,

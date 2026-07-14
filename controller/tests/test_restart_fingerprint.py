@@ -10,20 +10,23 @@ same six-member fingerprint and ``compute_restart_deltas`` reports the differing
 from __future__ import annotations
 
 import copy
+from dataclasses import fields
 from typing import Any
 
 from kubecoder_contracts import Manifest, RestartDeltaField
 from kubecoder_controller.config import ControllerConfig
+from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.podcomposer import ComposedEnv, PodComposer
 from kubecoder_controller.restart_fingerprint import (
     _FIXED_INITS,
+    RestartFingerprint,
     compute_restart_deltas,
     fingerprint,
     fingerprint_from_composed,
 )
 
-from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, FakeCoreV1
+from .conftest import SAMPLE_CONFIG, SAMPLE_DEPLOYMENT_ID, SAMPLE_MANIFEST, FakeCoreV1
 
 CATALOG = "kubecoder-secret-catalog"
 DEV_NAME = "dev"
@@ -34,7 +37,7 @@ def _config() -> ControllerConfig:
 
 
 def _composer(config: ControllerConfig) -> PodComposer:
-    return PodComposer(config, "kubecoder-prd", CATALOG)
+    return PodComposer(config, "kubecoder-prd", CATALOG, SAMPLE_DEPLOYMENT_ID)
 
 
 def _compose(manifest_overrides: dict[str, Any] | None = None) -> ComposedEnv:
@@ -807,3 +810,40 @@ def test_shared_toggle_keeps_tools_classified_and_only_shared_differs() -> None:
     assert len(running_fp.tools) == 1 and running_fp.tools == candidate_fp.tools
     assert running_fp.services == candidate_fp.services  # the tool never leaked into services
     assert compute_restart_deltas(running_fp, candidate_fp) == [RestartDeltaField.shared_repos]
+
+
+# --- slice 083: the deployment stamp is INERT for the fingerprint (D156) ----------------
+
+
+def test_stale_deployment_stamp_yields_no_restart_delta() -> None:
+    # TS-09-04 (CT-06): after a deploy EVERY running env's pod carries the PREVIOUS deployment id
+    # while the composer stamps the CURRENT one. Identical in every other respect, the two sides
+    # must yield NO delta — the stamp is not a fingerprint member. Were it one, every safe-sync
+    # between the deploy and the boot roll would 409 restart-required and every full-sync would
+    # restart twice.
+    running = _compose()
+    running.pod["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION] = "2026-07-01 00:00:00Z"
+    candidate = _compose()
+    assert (
+        candidate.pod["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION] == SAMPLE_DEPLOYMENT_ID
+    )
+    assert _deltas(running, candidate) == []
+
+    # A pre-slice pod (no stamp at all) against a stamped candidate is equally inert.
+    del running.pod["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION]
+    assert _deltas(running, candidate) == []
+
+
+def test_fingerprint_has_exactly_eight_members() -> None:
+    # TS-09-05 (CT-06): the stamp added no member — the fingerprint is still the eight of D6/D122,
+    # so a controller-internal annotation the composer adds stays inert by construction.
+    assert [f.name for f in fields(RestartFingerprint)] == [
+        "profile",
+        "memory",
+        "services",
+        "ports",
+        "secrets",
+        "github",
+        "tools",
+        "shared_repos",
+    ]

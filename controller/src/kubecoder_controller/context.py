@@ -136,7 +136,9 @@ def build_context(
     executor: Executor = ThreadPoolExecutor(
         max_workers=BRINGUP_WORKERS, thread_name_prefix="env-bringup"
     )
-    composer = PodComposer(config, settings.namespace, settings.catalog_secret_name)
+    composer = PodComposer(
+        config, settings.namespace, settings.catalog_secret_name, settings.deployment_id
+    )
     git = GitClient(settings.github_token)
     env_service = EnvironmentService(
         config=config,

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from kubecoder_contracts import ClaudeCodeStatus, TunnelState, TunnelStatus, WorkerStatus
+from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.live import (
     FAILED_PHASES,
     LivePod,
@@ -504,3 +505,34 @@ def test_failed_phases_has_exactly_one_home() -> None:
         path.name for path in src.glob("*.py") if '"Failed"' in path.read_text(encoding="utf-8")
     )
     assert holders == ["live.py"]
+
+
+# --- slice 083: the deployment stamp read back off a running pod (D156) -----------------
+
+
+def test_deployment_stamp_lifted_from_both_pod_shapes() -> None:
+    # CT-05: the stamp is read through the same tolerant walk as the Service's dns annotation, so
+    # it works for BOTH shapes the extractor sees — a plain dict (FakeCoreV1) and an attribute-style
+    # model object (the V1Pod the k8s client hands back in production). A dict-only walk would pass
+    # the whole suite and read nothing in the cluster.
+    as_dict = _pod()
+    as_dict["metadata"] = {"annotations": {DEPLOYMENT_ID_ANNOTATION: "2026-07-13 09:41:07Z"}}
+    assert live_pod_from_obj(as_dict).deployment_id == "2026-07-13 09:41:07Z"
+
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations={DEPLOYMENT_ID_ANNOTATION: "2026-07-14 08:00:00Z"}),
+        status=SimpleNamespace(phase="Running"),
+        spec=SimpleNamespace(node_name="srvk8s4"),
+    )
+    assert live_pod_from_obj(as_model).deployment_id == "2026-07-14 08:00:00Z"
+
+
+def test_pod_without_the_stamp_extracts_as_no_stamp() -> None:
+    # CT-05: absent annotation ⇒ absent value — never "" and never a synthesized default, so the
+    # boot roll can tell "no stamp" (a pre-slice pod) from "another deployment's stamp". A pod with
+    # no metadata.annotations at all must not raise.
+    assert live_pod_from_obj(_pod()).deployment_id is None  # metadata: {}
+    other = _pod()
+    other["metadata"] = {"annotations": {"dns.webathome.org/hostname": "e1.home"}}
+    assert live_pod_from_obj(other).deployment_id is None
+    assert live_pod_from_obj(SimpleNamespace(metadata=None)).deployment_id is None

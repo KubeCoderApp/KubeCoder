@@ -23,6 +23,7 @@ from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore
 from kubecoder_controller.testing import (
     PLACEMENT_NODE_LABELS,
     SAMPLE_CONFIG,
+    SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     ControllerApp,
     DeferredExecutor,
@@ -49,6 +50,7 @@ __all__ = [
     "LEAD",
     "PLACEMENT_NODE_LABELS",
     "SAMPLE_CONFIG",
+    "SAMPLE_DEPLOYMENT_ID",
     "SAMPLE_MANIFEST",
     "SLOW",
     "CaptureEmitter",

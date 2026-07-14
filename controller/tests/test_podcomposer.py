@@ -9,6 +9,7 @@ from kubecoder_contracts import Manifest
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, ToolchainConfig
 from kubecoder_controller.constants import (
+    DEPLOYMENT_ID_ANNOTATION,
     LABEL_ENV_ID,
     LABEL_FRONT_SERVICE,
     LABEL_MANAGED_BY,
@@ -40,6 +41,7 @@ from .conftest import (
     KANIKO_TOOLCHAIN_BLOCK,
     SAMBA_CONFIG_BLOCK,
     SAMPLE_CONFIG,
+    SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
 )
 
@@ -64,7 +66,9 @@ _TOOL_RENAMED = {**_TOOL, "name": "esp-idf-tool"}
 def _compose():
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
     )
@@ -73,7 +77,9 @@ def _compose():
 def _compose_manifest(manifest_dict, *, config_dict=None):
     config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
     manifest = Manifest.model_validate(manifest_dict)
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
     )
@@ -104,7 +110,9 @@ def test_env_config_map_claude_auto_start_from_profile() -> None:
     config_dict["profiles"]["claude-dev"]["claudeCode"] = {"autoStart": True}
     config = ControllerConfig.model_validate(config_dict)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     composed = composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", None
     )
@@ -144,7 +152,9 @@ def test_env_config_map_carries_packages() -> None:
     # so the worker has the names to install (slice 005 LV-01).
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "packages": ["cowsay"]})
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     composed = composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", None
     )
@@ -259,7 +269,9 @@ def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
     config_dict["services"]["postgres"]["instructions"] = "Postgres on :5432."
     config = ControllerConfig.model_validate(config_dict)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
 
     def _postgres_blurb(env_id: str) -> str:
         env = json.loads(
@@ -326,7 +338,9 @@ def test_service_app_port_protocol_mapping() -> None:
             ],
         }
     )
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     svc = composer.compose(
         ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
     ).service
@@ -376,7 +390,9 @@ def test_service_port_protocol_mapping_for_service_ports() -> None:
             ],
         }
     )
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     svc = composer.compose(
         ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
     ).service
@@ -700,7 +716,9 @@ def test_dev_env_has_self_action_token_and_controller_url() -> None:
 def _compose_with_name(name):
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", name
     )
@@ -1108,7 +1126,9 @@ def test_no_ports_yields_no_service() -> None:
     # a LoadBalancer with an empty spec.ports is rejected by the API server.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({"cwd": "Animals", "capabilities": {"github": "rw"}})
-    composed = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog").compose(
+    composed = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    ).compose(
         ENV_ID, "pvginkel/Animals", manifest, "tok", f"{ENV_ID}.self-tok", None
     )
     assert composed.service is None
@@ -1117,7 +1137,9 @@ def test_no_ports_yields_no_service() -> None:
 def test_github_none_omits_gh_token() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": {"github": "none"}})
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     pod = composer.compose(
         ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
     ).pod
@@ -2018,7 +2040,9 @@ def _compose_with_grants(
     if manifest_prd is not None:
         caps["kubePrdWrite"] = manifest_prd
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": caps})
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     return composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None)
 
 
@@ -2301,7 +2325,9 @@ def _compose_samba(manifest_dict=None):
     manifest = Manifest.model_validate(
         manifest_dict if manifest_dict is not None else SAMPLE_MANIFEST
     )
-    composer = PodComposer(config, "kubecoder-prd", "kubecoder-secret-catalog")
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
     )
@@ -2590,7 +2616,7 @@ def _compose_kaniko(manifest_dict=None, *, config_dict=None):
         if manifest_dict is not None
         else {**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}]}
     )
-    composer = PodComposer(config, "kubecoder-prd", CATALOG_SECRET)
+    composer = PodComposer(config, "kubecoder-prd", CATALOG_SECRET, SAMPLE_DEPLOYMENT_ID)
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
     )
@@ -2848,3 +2874,53 @@ def test_bash_toolchain_channel_entry_is_defaults_object() -> None:
     # channel entry resolves to EXACTLY the defaults object.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
     assert _activation_map(composed) == {"esp-idf": {"shell": "bash", "skipParityChecks": False}}
+
+
+# --- slice 083: the deployment stamp on every env pod (D156) ----------------------------
+
+
+def test_every_pod_carries_the_deployment_stamp() -> None:
+    # TS-09-01 (CT-04): an env with NO tools and NO shared repos — the case that used to compose a
+    # pod with no ``annotations`` key at all — carries the composing controller's deployment id,
+    # verbatim (embedded space and all), as the ONLY pod annotation.
+    composed = _compose()  # SAMPLE_MANIFEST declares no tools and no shared repos
+    assert composed.pod["metadata"]["annotations"] == {
+        DEPLOYMENT_ID_ANNOTATION: SAMPLE_DEPLOYMENT_ID
+    }
+
+
+def test_deployment_stamp_coexists_with_both_conditional_annotations() -> None:
+    # TS-09-02 (CT-04, the M2 regression): an env with a tool sidecar AND a shared repo carries all
+    # THREE controller-internal keys in the ONE merged dict — the unconditional stamp neither
+    # clobbers nor is clobbered by the two conditional ones (a lost tools key would silently
+    # misclassify the tool as a catalog sidecar).
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL], "repos": [_SHARED]})
+    annotations = composed.pod["metadata"]["annotations"]
+    assert annotations == {
+        DEPLOYMENT_ID_ANNOTATION: SAMPLE_DEPLOYMENT_ID,
+        TOOL_SIDECARS_ANNOTATION: "esp-idf",
+        SHARED_REPOS_ANNOTATION: "libs/thing=netide-thing",
+    }
+
+
+def test_deployment_stamp_is_on_the_pod_only() -> None:
+    # TS-09-03 (CT-04): the stamp goes on the POD — never through ``_meta`` (shared by every per-env
+    # object), so no ConfigMap/Secret/Service/front Service/RBAC object carries it.
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "ports": [{"name": "web", "port": 5000, "type": "http", "sslOffload": True}],
+        }
+    )
+    others = [
+        composed.config_map,
+        composed.secret,
+        composed.service,
+        *composed.front_services,
+        composed.service_account,
+        composed.role,
+        composed.role_binding,
+    ]
+    assert composed.front_services  # the offloaded port really composed a front Service
+    for obj in others:
+        assert DEPLOYMENT_ID_ANNOTATION not in (obj["metadata"].get("annotations") or {})
