@@ -124,11 +124,13 @@ the ZFS env-storage share (`storage.zfsMountPath = /zfs`, host path
 `storage.zfsHostPath = /zpool5/kubecoder`) read-write at `/zfs`:
 
 ```bash
-kubectl -n kubecoder-prd exec deploy/kubecoder-controller -c kubecoder-controller -- ls -la /zfs/<env-id>
+kubectl -n kubecoder-prd exec deploy/kubecoder-controller -c kubecoder-controller -- ls -la /zfs/<repo-slug>/envs/<hex>
 ```
 
-The per-env tree is `/zfs/<env-id>/{metadata.json, work/, home/<dir>, sidecars/<subfolder>,
-state/}` — `work/` is the checkout (mounted at `/work`), `home/<dir>` is one dir per per-env
+An env-id is `<repo-slug>-<hex>`, and the zfs tree splits those two halves apart: the per-env tree is
+`/zfs/<repo-slug>/envs/<hex>/{metadata.json, work/, home/<dir>, sidecars/<subfolder>,
+state/}` (so env `pvginkel-kubecodertestrepo-fce3cc` lives at
+`/zfs/pvginkel-kubecodertestrepo/envs/fce3cc/`) — `work/` is the checkout (mounted at `/work`), `home/<dir>` is one dir per per-env
 persistent home overlay (D096), `sidecars/<subfolder>` is each catalog service's persistent data,
 and `state/` is the worker's private per-env state (D099, mounted into the dev container at
 `/var/lib/kubecoder-worker`; the controller provisions and chowns it but never reads its
