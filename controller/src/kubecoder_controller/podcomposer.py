@@ -470,8 +470,15 @@ def _zero_memory_request(container: dict[str, Any]) -> None:
     An **explicit** ``requests.memory`` — the author's deliberate choice, including an explicit
     ``"0"`` — always wins and is never overwritten. A container with no memory limit (or no
     ``resources`` at all, like the two run-to-completion inits) is left alone: there is nothing for
-    Kubernetes to mirror. ``resources`` is an unvalidated raw dict on every path, so an odd shape
-    the composer did not compose passes through untouched rather than raising.
+    Kubernetes to mirror.
+
+    An **empty** ``requests`` declares no memory request, so it is zeroed like an absent one: a bare
+    ``requests:`` line in the config/chart YAML parses to ``None``, and treating that as "leave it
+    alone" would hand the container straight back to Kubernetes' mirroring — the #209 booking,
+    restored silently, on a container whose spec looks like it opts out of requests. ``resources``
+    is an unvalidated raw ``dict[str, Any]`` on every path (``config.py``), so a value that is
+    neither a mapping nor empty is a shape the composer cannot extend: it passes through exactly as
+    authored, and the pass never raises on it.
 
     The rewrite is **copy-on-write**, deliberately: every builder *shallow*-copies its container,
     so the nested ``resources`` block is still the object living in :class:`ControllerConfig` (and,
@@ -485,7 +492,9 @@ def _zero_memory_request(container: dict[str, Any]) -> None:
     limits = resources.get("limits")
     if not isinstance(limits, dict) or "memory" not in limits:
         return
-    requests = resources.get("requests", {})
+    requests = resources.get("requests")
+    if requests is None:
+        requests = {}  # absent, or a bare ``requests:`` line — YAML renders that one as ``None``
     if not isinstance(requests, dict) or "memory" in requests:
         return
     container["resources"] = {**resources, "requests": {**requests, "memory": "0"}}

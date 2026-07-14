@@ -3003,6 +3003,35 @@ def test_zeroing_is_memory_only() -> None:
     assert _requests(dev) == {"memory": "0"}  # exactly one key — no cpu request invented
 
 
+def test_empty_requests_block_is_zeroed() -> None:
+    # A `requests:` key with nothing under it declares NO memory request, so it takes the ZEROING
+    # branch exactly as an absent key does. This shape is reachable, not theoretical: a bare
+    # ``requests:`` line in the config YAML (or a Helm ``toYaml`` of an empty sub-key) parses to
+    # None, and nothing validates it — ``mainContainer`` is a raw dict and the startup guard checks
+    # only that a LIMIT is present. Skipping it would hand the container back to Kubernetes'
+    # limits→requests mirroring and silently re-book its full limit (#209).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["resources"] = {
+        "limits": {"memory": "8Gi"},
+        "requests": None,
+    }
+    dev = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict).pod["spec"]["containers"][0]
+    assert dev["resources"] == {"limits": {"memory": "8Gi"}, "requests": {"memory": "0"}}
+
+
+def test_malformed_requests_block_passes_through_untouched() -> None:
+    # ``resources`` is an unvalidated raw dict, so a value that is neither a mapping nor empty is a
+    # shape the composer cannot extend: it passes through exactly as authored (the pass does not
+    # raise, and does not rewrite what it did not compose).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["resources"] = {
+        "limits": {"memory": "8Gi"},
+        "requests": "nonsense",
+    }
+    dev = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict).pod["spec"]["containers"][0]
+    assert dev["resources"] == {"limits": {"memory": "8Gi"}, "requests": "nonsense"}
+
+
 def test_existing_requests_block_gains_memory_only() -> None:
     # A ``requests`` block that exists but carries no ``memory`` key: the memory request is added,
     # its sibling request keys are passed through untouched.
