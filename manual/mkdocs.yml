@@ -100,3 +100,8 @@ nav:
           - kc session reconnect: reference/cli/kc-session-reconnect.md
           - kc session send: reference/cli/kc-session-send.md
           - kc session status: reference/cli/kc-session-status.md
+  - Behavior:
+      - Syncing an environment: behavior/sync.md
+      - Stopping, resetting, deleting: behavior/lifecycle.md
+      - Claude sessions: behavior/sessions.md
+      - The VS Code tunnel: behavior/tunnel.md

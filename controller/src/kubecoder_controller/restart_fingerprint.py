@@ -355,7 +355,7 @@ def fingerprint(
     catalog_secret_name: str,
     dev_container_name: str | None = None,
 ) -> RestartFingerprint:
-    """Reduce a ``(pod, service)`` pair to its seven-member restart fingerprint."""
+    """Reduce a ``(pod, service)`` pair to its eight-member restart fingerprint."""
     pod = _as_dict(pod)
     service = _as_dict(service)
     container = _dev_container(pod, dev_container_name)

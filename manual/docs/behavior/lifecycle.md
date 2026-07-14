@@ -1,0 +1,118 @@
+# Stopping, resetting, deleting
+
+Five verbs move an environment around. Three of them are safe, one destroys the work in the pod, and
+one destroys the environment. They are easy to mix up, so start here:
+
+| Verb | What it destroys | What survives |
+| --- | --- | --- |
+| **Stop** | the pod | everything on disk: your checkouts, your uncommitted work, the environment's address, its identity |
+| **Start** | nothing | everything |
+| **Kill** | the pod — **ungracefully** | everything on disk (Kill is Stop without the manners) |
+| **Reset** | **your working tree** — every checkout under `/work` and every uncommitted change in it | the environment itself: same id, same name, same address; the persistent home; the shared repositories |
+| **Delete** | **the whole environment** — pod, working tree, address, secrets, identity | nothing |
+
+Only **Reset** and **Delete** take work away from you, and neither is reversible. Everything else can
+be undone by doing the opposite.
+
+## Stop
+
+A graceful pod teardown. The pod is asked to shut down, gets its usual grace period, and goes away.
+
+Kept: the working tree (**all** of it — checkouts, uncommitted changes, build output), the
+environment's Service and load-balancer IP, its secrets, its identity and display name. A stopped
+environment costs a slot on the disk but not on the node — it holds no CPU and no memory, and it
+does not count against the environment cap.
+
+Your Claude sessions die with the pod, because they are processes in it — but the *record* of the
+interactive ones is durable, and they come back on the next Start (see [sessions](sessions.md)).
+
+## Start
+
+Rebuilds the pod for a stopped environment. It is the same build path a brand-new environment goes
+through, minus the parts that are already done:
+
+- it re-reads `.kubecoder/config.yaml` **from the checkout on disk** and composes the pod from it,
+  so a configuration edit you made while it was stopped takes effect now;
+- it clones any repository your configuration declares that is not on disk yet — and, as always,
+  never pulls and never deletes one that is;
+- it runs the setup hooks and installs the packages again;
+- it restores the interactive sessions from the registry;
+- it keeps the environment's existing credentials, so anything holding the environment's tokens
+  keeps working.
+
+There has to be room on the node for it: a Start is refused if the environment cap is full, exactly
+as a create is. Starting an environment that is already running does nothing.
+
+## Reset
+
+**Reset wipes your working tree.** It deletes everything under the environment's `/work` — every
+checkout, and with them every uncommitted change, every untracked file, every build artifact — and
+then rebuilds the environment from scratch under the same identity: fresh clones from GitHub, setup
+hooks, the lot.
+
+It also clears the worker's private state, so the environment comes back with **no sessions** (the
+interactive registry is part of what is wiped).
+
+What Reset keeps: the environment's id and display name, its address, its secrets, the persistent
+home directory (so Claude's own configuration and credentials survive), the service data folders,
+and the shared repository clones (they live outside `/work`).
+
+**Reset is only permitted on a stopped environment.** A running one is refused — as is an
+`error`ed one, and one in any transitional state. That is deliberate: the one destructive operation
+in the set requires you to have deliberately stopped the environment first, so it cannot be reached
+in one tap from a pod that is doing work. Stop it, then Reset it.
+
+Reach for Reset when the checkout is beyond saving — a wrecked tree, a corrupted dependency
+directory, a repository you would rather re-clone than repair. **Commit or push anything you care
+about first.** Nothing in KubeCoder does that for you.
+
+## Kill
+
+The force escape hatch. Kill deletes the pod **immediately, with zero grace** — no shutdown, no
+cleanup, no chance for anything in the pod to write anything out.
+
+It exists for one situation: an environment **wedged in a transitional state** — stuck `stopping`,
+stuck `starting`, stuck `provisioning` — that a graceful Stop cannot clear, because the graceful
+path is exactly what is failing. Kill removes the pod anyway and the environment converges to
+`stopped`, from where you can Start it, Reset it, or Delete it.
+
+Kill destroys nothing on disk: the working tree, the Service, the IP, the secrets and the identity
+are all left alone. It is Stop with the grace period set to nothing. It also does not clear a
+recorded error — an environment that is in `error` stays in `error` until a successful Start clears
+it.
+
+Because the pod gets no shutdown, the things the environment does *on the way out* do not happen —
+notably the tunnel's clean deregistration. That is the price of the escape hatch; it is not a reason
+to avoid it when you need it, and it is a reason not to use it as a routine Stop.
+
+## Delete
+
+Full teardown. The pod, the working tree, the Service, the load-balancer IP, the secrets and the
+environment's identity all go. There is nothing left to Start, and nothing to recover: **an
+environment you delete is gone.**
+
+Deleting an environment that is already gone is treated as success, not as an error.
+
+## The statuses, and where the controls live
+
+None of these five verbs is a `kc` command — they act *on* the environment from outside it. You
+drive them from Telegram (or against the controller's API directly). Which buttons the bot offers
+depends on the status:
+
+| Status | What it means | Controls |
+| --- | --- | --- |
+| `running` | pod up and ready | Sessions, tunnel, **Sync**, **Stop**, **Delete**, Rename |
+| `stopped` | no pod, everything on disk | **Start**, **Reset**, **Delete**, Rename |
+| `provisioning` / `starting` | a pod is being built | **Kill**, **Delete**, Rename |
+| `stopping` | the pod is going away | **Kill**, Rename |
+| `deleting` | teardown under way | **Delete** (re-trigger) |
+| `error` | the last build failed, or the pod was lost | **Retry**, **Delete**, Rename |
+
+**Retry is a Start.** An environment lands in `error` when a build fails (a bad
+`.kubecoder/config.yaml`, a clone that would not clone) or when its pod goes away without KubeCoder
+asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder deliberately **never recreates
+the pod for you**: it tells you, and waits. Fix what broke, then Retry — a successful build clears
+the error and the environment converges to `running`.
+
+If a Retry keeps failing on a wrecked checkout, the way out is Stop → **Reset** — which is where
+this page began.

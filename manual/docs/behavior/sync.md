@@ -1,0 +1,126 @@
+# Syncing an environment
+
+A running environment was built from `.kubecoder/config.yaml` as that file looked *when the pod was
+built*. **Sync** is how you bring the running environment back in line with the file as it looks
+**now** — without rebuilding the environment from scratch.
+
+Sync only works on a **running** environment. On anything else it is refused.
+
+## What sync reads
+
+Sync reads `.kubecoder/config.yaml` **from the checkout inside the pod** — the copy under
+`/work/<your-repo>/.kubecoder/config.yaml`, on disk, at the moment you ask. It does not fetch the
+file from GitHub.
+
+So the edit you want applied has to be *in the pod* first: edit the file in the environment, or pull
+your commit into the checkout yourself. Sync never does that for you (see below).
+
+## What sync does to your working tree: almost nothing
+
+This is the part operators most often assume wrongly. Sync is a **light touch**:
+
+- It **clones a repository that your configuration declares but that is not on disk yet.** That is
+  the only change it ever makes to `/work`.
+- It **never pulls.** A repository that is already checked out is left exactly as it was — clean or
+  with hours of uncommitted work in it, sync does not care and does not touch it.
+- It **never deletes.** Remove a repository from `repos:` and its checkout stays on disk; sync will
+  simply stop caring about it.
+- It **never switches branches.** Changing `ref:` does not move an existing checkout — only a
+  *fresh* clone follows it (a brand-new environment, or a [Reset](lifecycle.md#reset)).
+
+Your uncommitted work is therefore safe across any sync, in any mode, including the one that
+restarts the pod. The operation that *is not* safe for it is [Reset](lifecycle.md#reset).
+
+## The three modes
+
+Some configuration edits can only take effect by **recreating the pod** — a bigger image, a new
+port, another service alongside. KubeCoder detects those, and the mode you pick decides what happens
+when it finds them.
+
+| Mode | Restart-forcing change pending | Nothing pending |
+| --- | --- | --- |
+| **`safe-sync`** (the default) | **Refuses.** Nothing is applied, nothing is cloned, the pod is untouched. It tells you which kinds of change are waiting. | Applies what it can (clones missing repos, updates the HTTPS-offload front doors). |
+| **`partial-sync`** | Applies everything that does **not** need a restart, and reports the rest as *left unapplied*. The pod keeps running with the old composition. | Same as safe-sync. |
+| **`full-sync`** | Applies everything, then **restarts the pod** (stop → start) so the new composition takes effect. | Applies, restarts anyway. |
+
+**Only `full-sync` deletes the pod.** Its restart is *initiated*, not waited for: the call returns
+as soon as the restart is under way, and the environment then goes through `stopping` → `starting` →
+`running` on its own.
+
+A restart is not free — see [what a restart costs](#what-a-restart-costs) below.
+
+### Where you run it
+
+**From inside the environment**, the mode is a flag:
+
+```sh
+kc env sync                       # safe-sync (the default)
+kc env sync --mode partial-sync
+kc env sync --mode full-sync
+```
+
+The full flag reference is [`kc env sync`](../reference/cli/kc-env-sync.md).
+
+**From Telegram**, the same three modes are behind the buttons. Tapping **Sync** on a running
+environment fires a `safe-sync`. If that comes back needing a restart, the bot shows you what is
+changing and offers the other two:
+
+| Button | Mode |
+| --- | --- |
+| **Sync** | `safe-sync` |
+| **Sync + restart** | `full-sync` |
+| **Sync only (no restart)** | `partial-sync` |
+
+Either way you get the list of repositories that were cloned (a sync that cloned nothing says so),
+and — after a `partial-sync` — the *left unapplied* line naming what still needs a restart.
+
+## The eight changes that force a restart
+
+KubeCoder compares the running pod against a fresh composition of your current configuration, and
+reduces both to **eight** things. A difference in any of them needs the pod recreated:
+
+| What changed | Meaning |
+| --- | --- |
+| `profile` | the environment profile — the dev container's image, and its CPU/other resource limits |
+| `memory` | the dev container's memory limit |
+| `ports` | the set of ports the environment exposes (a port added, removed, renamed or renumbered) |
+| `services` | the catalog services running alongside you, and which of their ports are exposed |
+| `tools` | the tool sidecars — one added or removed, or an edit to one's image, command, args, env or resources |
+| `secrets` | which catalog secrets are projected into the environment |
+| `github` | the GitHub access level |
+| `shared-repos` | the set of extra repos marked `shared: true` — adding one, removing one, or flipping the flag on an existing one (a shared repo is mounted into the pod, so the pod's mounts change) |
+
+Everything else is **not** compared at all, so it can never force a restart:
+
+- **repository content** — a `git pull` you did yourself, a new commit, a dirty tree;
+- **`cwd`**, **`ref`**, **`setup`**, **`packages`**, **`preamble`**;
+- an **ordinary extra repo** — adding or removing a non-`shared` entry under `repos:` changes no
+  mount, so it is not a restart-forcing change. (Adding one *is* what makes sync clone it.)
+- **`sslOffload`** on a port that already exists — turning the HTTPS front door on or off for an
+  existing port is a change to the front Service, not to the pod. Any sync that gets past the
+  restart gate applies it, with no restart.
+
+### The trap in that list
+
+Four of those — **`setup`**, **`packages`**, **`preamble`**, **`cwd`** — are *not* restart-forcing,
+but they are also **not applied by a sync**. They are read when the pod is **built**: the setup hooks
+run, the packages install, and the instructions render at pod start.
+
+So a `safe-sync` after editing `setup:` reports a clean, successful sync and **changes nothing** —
+it is telling you the truth (no restart is *needed*), but it is not what you wanted. To make those
+edits take effect, rebuild the pod: **`full-sync`** (*Sync + restart*), or a Stop followed by a
+Start.
+
+## What a restart costs
+
+A `full-sync` restart is exactly the Stop + Start pair described in
+[the lifecycle page](lifecycle.md) — the same pod deletion, the same rebuild:
+
+- Your **working tree survives** untouched. Nothing under `/work` is wiped by a restart.
+- Your **interactive Claude sessions are restored** — the pod comes back and relaunches them (see
+  [sessions](sessions.md)).
+- Your **headless sessions do not survive.** They live in the worker's memory, and the restart takes
+  them, along with their logs.
+- Everything the pod builds at start — the setup hooks, package installs — **runs again**.
+- The **tunnel** comes back on the same environment, and the VS Code extension reopens a panel per
+  live session (see [the tunnel](tunnel.md)).

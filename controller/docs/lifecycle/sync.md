@@ -21,14 +21,17 @@ been narrowed to the emittable set.
 ## What needs a restart, and the mode gate
 
 Some manifest edits (a profile/image change, a memory or port change, a service/tool/secret/github
-change) can only take effect by recreating the pod. Sync detects them with a **restart fingerprint**
-(`restart_fingerprint.py`): it reduces both the running pod (+Service) and a freshly-composed candidate
-to seven value-normalised, sorted members — `profile`, `memory`, `services`, `ports`, `secrets`,
-`github`, `tools` — and the deltas are the differing members. Everything else (repo content, `cwd`,
-`ref`, `setup`, `preamble`, the extra-repo list, `packages`) is deliberately **not** in the
-fingerprint, so a non-composition edit yields an empty delta by construction. Resources are
-value-compared (so `4Gi` vs `4096Mi`, `1` vs `1000m` are equal); tool sidecars are told apart from
-catalog-service sidecars by a pod annotation the composer stamps.
+change, a shared-repo mount change) can only take effect by recreating the pod. Sync detects them with
+a **restart fingerprint** (`restart_fingerprint.py`): it reduces both the running pod (+Service) and a
+freshly-composed candidate to eight value-normalised, sorted members — `profile`, `memory`, `services`,
+`ports`, `secrets`, `github`, `tools`, `shared-repos` — and the deltas are the differing members.
+Everything else (repo content, `cwd`, `ref`, `setup`, `preamble`, the *ordinary* (non-`shared`)
+extra-repo list, `packages`) is deliberately **not** in the fingerprint, so a non-composition edit
+yields an empty delta by construction. A **shared** extra repo is the exception: it adds a hostPath
+overmount at `/work/<path>`, so an add/remove/toggle changes the pod's mount set and lands in the
+`shared-repos` member (D122). Resources are value-compared (so `4Gi` vs `4096Mi`, `1` vs `1000m` are
+equal); tool sidecars are told apart from catalog-service sidecars by a pod annotation the composer
+stamps.
 
 The request `mode` gates the outcome:
 
