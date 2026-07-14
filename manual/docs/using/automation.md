@@ -1,0 +1,185 @@
+# Automation — MCP and headless sessions
+
+Everything the [Telegram page](telegram.md) does with buttons, a machine can do too. There are two
+doors:
+
+- **The MCP adapter** — a network service inside the cluster that exposes KubeCoder's environment,
+  project and session operations as MCP tools. This is how an autonomous agent *outside* any
+  environment drives KubeCoder: creating environments, running builds and tests in them, holding
+  Claude conversations with them.
+- **Headless sessions from `kc`** — inside an environment, a script (or an agent) creates a Claude
+  session with no terminal, sends it a prompt, and reads the answer from stdout.
+
+The two compose: an MCP client can itself create and drive headless sessions through the adapter —
+the same headless sessions `kc` drives from within the pod.
+
+## The MCP adapter
+
+### Pointing a client at it
+
+The adapter is **in-cluster only**. It is not reachable at `kubecoder.home` — its Service
+(`kubecoder-mcp`) is a ClusterIP with no external ingress, so the client is expected to be another
+pod in the cluster:
+
+- **URL** — `http://kubecoder-mcp:8080/mcp` from KubeCoder's own namespace (`kubecoder-prd` in
+  this homelab), or `http://kubecoder-mcp.kubecoder-prd.svc.cluster.local:8080/mcp` from another.
+- **Transport** — MCP **Streamable HTTP**. The server is stateless and answers each tool call with
+  a buffered JSON response: no session affinity to arrange, and no server-side notifications to
+  consume — results come from calling tools, never from a push.
+- **Authorization** — every request carries `Authorization: Bearer <token>`. The deployed adapter
+  enforces this on every request (a missing or wrong token is a `401`); the token lives in the
+  `kubecoder-mcp-auth-token` Secret alongside the adapter.
+
+As a client configuration that is, in the common `mcpServers` JSON shape (Claude Code's `.mcp.json`
+among others):
+
+```json
+{
+  "mcpServers": {
+    "kubecoder": {
+      "type": "http",
+      "url": "http://kubecoder-mcp:8080/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+Treat the token with respect: behind it, the adapter wields the same unrestricted operator
+credential the Telegram bot holds. A client of the adapter can create and delete **any**
+environment and, through sessions, push code — the inbound bearer is what bounds who gets to.
+
+### The tools
+
+Twenty-five tools, in three families. Every tool that acts on an environment names it with an
+explicit `env` argument — the environment id — so nothing depends on a "current environment" or
+any other ambient state (`list_environments`, which targets no single environment, is the one
+tool without it). When
+the controller refuses an operation (the node is at capacity, the environment is in the wrong
+state for the verb), the tool call fails with the refusal as its error text — the calling model
+sees it as the tool's own rejection and can react to it.
+
+**Environments** — the same vocabulary as the Telegram card:
+
+| Tool | Does |
+| --- | --- |
+| `list_environments` | list the environments, optionally filtered by status and/or repo |
+| `get_environment` | one environment's full current state |
+| `create_environment` | create an environment for an `owner/name` repo — provisioning is async, so poll `get_environment` until `running` |
+| `delete_environment` | delete an environment; one that is already gone counts as success |
+| `stop_environment` / `start_environment` | graceful stop / start back up |
+| `kill_environment` | force-stop an environment whose graceful stop is stuck |
+| `reset_environment` | wipe and rebuild from the configuration ([what that destroys](../behavior/lifecycle.md#reset)) |
+| `rename_environment` | set, change, or clear the display name (the empty string clears it) |
+| `sync_environment` | sync in a chosen mode — `safe-sync` (the default), `partial-sync`, or `full-sync` ([the modes](../behavior/sync.md)) |
+| `cleanup_repo` | delete one reported dead-weight repository copy |
+
+`sync_environment` in `safe-sync` behaves exactly as the bot's Sync button: a change that needs a
+restart is refused with a `restart-required` error naming the pending change classes — re-run with
+`full-sync` to apply it, or `partial-sync` to apply everything else.
+
+**Projects** — `.kubecoder/project.yaml`'s entry points, run remotely:
+
+| Tool | Does |
+| --- | --- |
+| `list_projects` | the components commands can run in — `{project, description, cwd}` rows |
+| `build_project` / `test_project` / `lint_project` / `setup_project` | run the matching `kc project` verb, in one component or (with no `project`) all of them |
+
+The four run verbs **block until the command finishes** — minutes, for a slow build — and then
+return the result. A command that ran and **failed** is a normal result with `ok: false`, not a
+tool error; only infrastructure problems (environment not running, an unknown component) surface
+as errors.
+
+**Sessions** — the lifecycle both kinds share, plus the headless drive:
+
+| Tool | Does |
+| --- | --- |
+| `start_session` | start an **interactive** session — the kind Telegram and `kc session` show |
+| `start_headless_session` | start a **headless** session — the drivable kind |
+| `list_sessions` | both kinds: `{session_id, cwd, status, mode}` per session |
+| `get_session` | one session's state, with an optional wake-on-idle wait |
+| `end_session` | end either kind; idempotent |
+| `send_session_message` | send a prompt to an idle headless session |
+| `get_session_response` | fetch the turn's answer (a long-poll — see below) |
+| `get_session_log` | the condensed activity log, whole or the first/last N lines |
+| `interrupt_session` | stop the in-flight turn; the session stays alive |
+
+Conventions worth knowing before writing a session client:
+
+- **The `session_id` is the session's name** — `claude`, `claude-2` — the same stable handle every
+  `kc session` verb takes. It is *not* Claude's own conversation id.
+- **Pick a launch directory with `project` or `cwd`, not both.** `project` takes a `list_projects`
+  name and resolves it to that component's folder; a name shared by several components (`root`, in
+  a multi-repo environment) is refused with a request for an explicit `cwd`. Passing neither
+  launches in the environment's root.
+- **The drive tools are headless-only.** `send_session_message`, `get_session_response`,
+  `get_session_log` and `interrupt_session` refuse an interactive session outright.
+- **One message in flight, no queue.** `send_session_message` returns immediately, flips the
+  session busy, and **errors** if it is already busy.
+- **The answer comes by polling — but one poll is usually enough.** `get_session_response` holds
+  the connection open until the turn completes, with a default budget of ten minutes, so the
+  ordinary pattern is send → one `get_session_response` call → the whole answer. It returns
+  `{turn, state, text}` with `state` one of `done`, `error` or `interrupted` — or `running`,
+  meaning the budget expired before the turn finished: call it again.
+
+## Headless sessions from a script
+
+Inside an environment, the same headless sessions are a `kc` one-liner away. The full grammar of
+every command lives in the [CLI reference](../reference/cli/kc-session.md); this is the shape of a
+script:
+
+```sh
+name=$(kc session create-headless --cwd MyRepo)
+
+echo "Summarise the failing test" | kc session send "$name"    # answer → stdout
+
+kc session send "$name" --prompt-file prompt.txt --response-file answer.md
+
+kc session end "$name"
+```
+
+[`create-headless`](../reference/cli/kc-session-create-headless.md) prints the new session's
+**name** — capture it; every later verb takes it. Its flags pick the launch folder (`--cwd`),
+resume an earlier conversation (`--resume <session id>`), select an agent or a model, and pass
+environment variables through to the spawned Claude (`-e NAME=VALUE`, repeatable).
+
+[`send`](../reference/cli/kc-session-send.md) is **synchronous**: it posts the prompt, waits
+through the whole turn, and prints the answer to stdout (or to `--response-file`). The prompt
+comes from `--prompt-file` or from stdin — piped or redirected; running it empty-handed on a
+terminal is an immediate error, not a hang. Progress stays out of your pipeline: the condensed
+activity log goes to stderr, and only under `-v`. A turn that ends in an error (or interrupted)
+reports on stderr, exits nonzero, and leaves the `--response-file` unwritten. And killing a `send`
+(Ctrl-C, a job timeout) fires an interrupt at the session on the way out, so an abandoned script
+never leaves a turn running behind it.
+
+[`status`](../reference/cli/kc-session-status.md) works on both kinds of session; for a headless
+one it shows the status, the turn counter, the agent and model — and the **Session ID**, Claude's
+own conversation id, which appears once the first turn starts producing output. That id is what
+`create-headless --resume` takes, and the thing to write down if the conversation should outlive
+the pod (see [what survives a restart](../behavior/sessions.md#what-survives-a-pod-restart)).
+`--output=json` emits the raw snapshot for parsing.
+
+[`interrupt`](../reference/cli/kc-session-interrupt.md) stops the in-flight turn (headless only);
+[`end`](../reference/cli/kc-session-end.md) tears the session down and is idempotent — ending a
+name that is already gone succeeds.
+
+### Exit codes are the contract
+
+A script's branches hang off these, so they are pinned:
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | success |
+| `1` | a runtime failure — daemon unreachable, a transport error, a prompt-read failure, a persistent response-stream failure, or a `send` whose turn resolved as error/interrupted |
+| `2` | a usage error — a wrong argument count or a bad flag, including a malformed `-e NAME=VALUE` |
+| `3` | (`send` only) the session is **busy** with an in-flight turn — retry later |
+| `4` | the named session cannot serve this operation: unknown (for `send` / `interrupt` / `status`), or interactive where headless is required (`send` / `interrupt`) |
+| `130` | (`send` only) killed by SIGINT/SIGTERM — the interrupt was fired before exiting |
+
+`end` is the deliberate exception to `4`: it is idempotent, so an unknown name exits `0`.
+
+Two lifetime rules to design around, both covered in depth on
+[the sessions page](../behavior/sessions.md): an **idle headless session is reaped after an hour**
+(its name freed, its log deleted — activity resets the clock, and a session that is mid-turn is
+never reaped), and **headless sessions do not survive a pod restart** — the conversation does,
+under its session id, which `--resume` picks back up.

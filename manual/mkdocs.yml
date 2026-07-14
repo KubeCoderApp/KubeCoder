@@ -107,3 +107,6 @@ nav:
       - Stopping, resetting, deleting: behavior/lifecycle.md
       - Claude sessions: behavior/sessions.md
       - The VS Code tunnel: behavior/tunnel.md
+  - Using KubeCoder:
+      - Driving environments from Telegram: using/telegram.md
+      - Automation — MCP and headless sessions: using/automation.md

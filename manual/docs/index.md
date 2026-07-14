@@ -11,7 +11,7 @@ drive it from wherever you happen to be.
 ## The three seats you drive it from
 
 **Telegram.** The bot is the remote control. Create an environment, start and stop it, watch its
-lifecycle notifications arrive, talk to a Claude session, and see what the cluster has room for —
+lifecycle notifications arrive, manage its Claude sessions, and see what the cluster has room for —
 from your phone, without a terminal.
 
 **`kc`, inside the environment.** The in-pod command line is what an agent (and you, in a shell)
