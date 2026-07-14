@@ -68,7 +68,11 @@ TIMEOUTS = {
 }
 
 TEST_ROUND_CAP = 3
-REVIEW_ROUND_CAP = 2
+# 3, not 2: at 2, a Major found in the final review round can only ever ship
+# unreviewed — the writer's fix has no round left to land in, and the cap consult
+# has no "one more round" option (slice 082: 4 of 11 tasks, every one a real
+# defect whose fix a consult then had to hand-verify in the reviewer's place).
+REVIEW_ROUND_CAP = 3
 VERIFICATION_ROUND_CAP = 3
 NUDGE_TIMEOUT = 900
 
