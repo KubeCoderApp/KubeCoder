@@ -584,20 +584,28 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
             [_BACK],
         ]
     if env.status == EnvStatus.error:
-        # Rename pairs with the back control on the bottom row — no lone row (the two destructive
-        # controls above come in an even count).
+        # An errored env is the case Reset exists for (a wrecked checkout), but Reset is refused
+        # unless the env is `stopped`, so the error keyboard offers Kill as the route there: the
+        # controller's kill refuses only while op==delete, and a pod-less env with op=stop derives
+        # `stopped` even with the error flag still set — so a Kill on an errored (hence pod-less)
+        # env lands it on `stopped`, from where Reset is offered and clears the error. Kill routes
+        # through its own confirm flow (CB_KILL), never an immediate kill. The two recovery controls
+        # share the top row and the two housekeeping controls the second, so the back control takes
+        # its own bottom row (one lone row — the four non-back controls come in an even count).
         return [
-            [button("Retry", cb(CB_START, eid)), button("Delete", cb(CB_DELETE, eid))],
-            [rename, _BACK],
+            [button("Retry", cb(CB_START, eid)), button("Kill", cb(CB_KILL, eid))],
+            [button("Delete", cb(CB_DELETE, eid)), rename],
+            [_BACK],
         ]
     # transient escape hatch (BT-02): a stuck env must be recoverable from the bot. The transitional
     # states (stopping/starting/provisioning) where a graceful stop is what's failing offer Kill
-    # (force-remove the pod, slice-023 escape hatch) instead of Stop — Kill routes through its own
-    # confirm flow (CB_KILL), never an immediate kill. Kill is offered only where the controller
-    # accepts it — it 409s a Kill while op==delete, so a `deleting` env gets Delete (re-trigger
-    # teardown) but no Kill. Delete always routes through the existing confirm flow (CB_DELETE),
-    # never an immediate delete. The two controls share one row so no keyboard holds more than one
-    # single-button row (BT-05). A `deleting` env offers NO Rename (BT-01).
+    # (force-remove the pod, slice-023 escape hatch) instead of Stop — as does `error` above, where
+    # Kill is the way back to a stopped env. Kill routes through its own confirm flow (CB_KILL),
+    # never an immediate kill. Kill is offered only where the controller accepts it — it 409s a Kill
+    # while op==delete, so a `deleting` env gets Delete (re-trigger teardown) but no Kill. Delete
+    # always routes through the existing confirm flow (CB_DELETE), never an immediate delete. The
+    # two controls share one row so no keyboard holds more than one single-button row (BT-05). A
+    # `deleting` env offers NO Rename (BT-01).
     if env.status == EnvStatus.deleting:
         return [
             [button("Delete", cb(CB_DELETE, eid)), _BACK],

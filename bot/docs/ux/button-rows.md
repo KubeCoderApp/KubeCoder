@@ -18,16 +18,21 @@ stopped — slice 052, BT-01); the others trade buttons for the env's recoverabi
 | ----------------------- | ------------------------------------------------------------ |
 | running                 | `[tunnel, Sessions]` / `[Stop, Delete]` / `[Sync, Rename]` / `[« Back]` |
 | stopped                 | `[Start, Delete]` / `[Reset, Rename]` / `[« Back]`           |
-| error                   | `[Retry, Delete]` / `[Rename, « Back]`                       |
+| error                   | `[Retry, Kill]` / `[Delete, Rename]` / `[« Back]`            |
 | stopping                | `[Kill, Rename]` / `[« Back]` (no Delete)                    |
 | deleting                | `[Delete, « Back]` (no Rename)                               |
 | provisioning / starting | `[Kill, Delete]` / `[Rename, « Back]`                        |
 
-The tunnel control is dynamic — see [tunnel.md](tunnel.md). The transient states all keep an escape
-hatch so a stuck env stays recoverable from the bot (acceptance BT-01, slice 023): a `stopping` env
-offers **Kill** (force-remove the pod) but not Delete (deleting mid-stop is a needless race, BT-05); a
-`deleting` env offers Delete (re-trigger teardown) but no Kill (the controller 409s a Kill while a
-delete is in flight) and **no Rename** (a deleting env is on its way out). Delete and Kill always route
+The tunnel control is dynamic — see [tunnel.md](tunnel.md). **Kill** (force-remove the pod) is the
+recovery control, and it is offered on two kinds of env. A *stuck* one: the transient states all keep
+an escape hatch so a stuck env stays recoverable from the bot (acceptance BT-01, slice 023) — a
+`stopping` env offers Kill but not Delete (deleting mid-stop is a needless race, BT-05); a `deleting`
+env offers Delete (re-trigger teardown) but no Kill (the controller 409s a Kill while a delete is in
+flight) and **no Rename** (a deleting env is on its way out). And an *errored* one (slice 095): Reset —
+the repair for the wrecked checkout that typically caused the error — is refused unless the env is
+`stopped`, so an `error` env offers Kill as its route there. The controller takes a Kill from any env
+that is not being deleted, and an errored env has no pod, so the Kill converges it to `stopped` at
+once; Reset is then offered on the stopped keyboard and clears the error. Delete and Kill always route
 through their confirm dialogs, never an immediate action. Rename opens a free-text capture prompt — see
 [confirmations.md](confirmations.md).
 
@@ -42,10 +47,14 @@ through their confirm dialogs, never an immediate action. Rename opens a free-te
 
 2. **Back pairs with the bottom row where it can.** The back control rides the bottom row beside
    another control whenever the keyboard's non-back controls come in an **odd** count, and otherwise
-   takes a lone bottom row. Adding the Rename control (slice 052) flipped which states land which way:
-   `error` and `provisioning` / `starting` now pair Rename with the back control (`[Rename, « Back]`),
-   while `running`, `stopped`, and `stopping` — whose other controls now come in an even count — leave
-   the back control on a lone bottom row (the single allowed single-button row per rule 1).
+   takes a lone bottom row. So `provisioning` / `starting` (three controls: Kill, Delete, Rename) pair
+   Rename with the back control (`[Rename, « Back]`), while `running`, `stopped`, `stopping` and —
+   since it gained Kill, making four (slice 095) — `error` leave the back control on a lone bottom row
+   (the single allowed single-button row per rule 1).
+
+   The rules fix the row *shape*, not which buttons pair up: `error` is `[Retry, Kill]` /
+   `[Delete, Rename]` because that groups the two recovery controls above the two housekeeping ones —
+   a choice, not a derivation.
 
 This single-row-limit invariant is asserted **only for env-detail keyboards**. The needs-restart sync
 dialog (`sync_restart_dialog`, [confirmations.md](confirmations.md)) is three single-button rows by

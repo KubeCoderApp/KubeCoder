@@ -651,11 +651,17 @@ def test_running_detail_keeps_stop_not_kill() -> None:  # BT-02
     assert not any(d.startswith(render.CB_KILL) for d in data)
 
 
-def test_kill_offered_only_on_transitional_states() -> None:  # BT-02
-    # Kill appears on exactly stopping/starting/provisioning and NO other status (running,
-    # stopped, error, deleting all omit it — so the bot never offers Kill where the controller
-    # would refuse it, mirroring how Stop is kept off `deleting`).
-    transitional = {EnvStatus.stopping, EnvStatus.starting, EnvStatus.provisioning}
+def test_kill_offered_on_transitional_states_and_error() -> None:  # BT-02 / TS-03 (slice 095)
+    # Kill appears on exactly stopping/starting/provisioning (the stuck-env escape hatch) AND error
+    # (the route back to a stopped env, from where Reset is offered), and NO other status: running
+    # keeps Stop, a stopped env has nothing to kill, and a deleting env would only be refused (the
+    # controller 409s a Kill while op==delete).
+    offered = {
+        EnvStatus.stopping,
+        EnvStatus.starting,
+        EnvStatus.provisioning,
+        EnvStatus.error,
+    }
     for status in EnvStatus:
         env = make_env("e-1", status=status)
         if status == EnvStatus.error:
@@ -668,7 +674,7 @@ def test_kill_offered_only_on_transitional_states() -> None:  # BT-02
             )
         data = _flat_data(render.env_detail(env))
         has_kill = any(d.startswith(render.CB_KILL + ":") for d in data)
-        assert has_kill == (status in transitional), status
+        assert has_kill == (status in offered), status
 
 
 def test_deleting_detail_offers_delete_back_no_kill() -> None:  # BT-02 / RE-01
@@ -710,15 +716,32 @@ def test_no_detail_keyboard_has_more_than_one_single_button_row() -> None:  # BT
 # --- slice 052: the Rename control + display label -------------------------------------
 
 
-def test_error_detail_pairs_rename_with_back() -> None:  # TS-03-01 (slice 052)
-    # The error keyboard gains Rename paired with the back control on the bottom row — no lone
-    # row (the destructive controls above come in an even count): [Retry, Delete] / [Rename, Back].
+def test_error_detail_rows_are_recovery_then_housekeeping() -> None:  # TS-03 (slice 095)
+    # The error keyboard offers Kill (slice 095): the two recovery controls (Retry, Kill) take the
+    # top row, the two housekeeping controls (Delete, Rename) the second, and the back control its
+    # own bottom row — one lone row, allowed (the four non-back controls come in an even count).
     env = make_env("e-1", status=EnvStatus.error)
-    rows = [[b.callback_data for b in row] for row in render.env_detail(env).buttons]
+    msg = render.env_detail(env)
+    rows = [[b.callback_data for b in row] for row in msg.buttons]
     assert rows == [
-        [cb(render.CB_START, "e-1"), cb(render.CB_DELETE, "e-1")],
-        [cb(render.CB_RENAME, "e-1"), cb(render.CB_MENU, "ls")],
+        [cb(render.CB_START, "e-1"), cb(render.CB_KILL, "e-1")],
+        [cb(render.CB_DELETE, "e-1"), cb(render.CB_RENAME, "e-1")],
+        [cb(render.CB_MENU, "ls")],
     ]
+    assert [[b.text for b in row] for row in msg.buttons] == [
+        ["Retry", "Kill"],
+        ["Delete", "Rename"],
+        ["« Back"],
+    ]
+
+
+def test_error_kill_routes_to_confirm_flow() -> None:  # TS-03 (slice 095)
+    # The Kill control on the error keyboard carries CB_KILL (which raises the kill confirmation),
+    # NOT CB_KILL_OK — so tapping Kill on an errored env never kills it outright; it inherits the
+    # existing confirm dialog, exactly as Kill does on the transitional states.
+    data = _flat_data(render.env_detail(make_env("e-1", status=EnvStatus.error)))
+    assert cb(render.CB_KILL, "e-1") in data
+    assert not any(d.startswith(render.CB_KILL_OK) for d in data)
 
 
 @pytest.mark.parametrize("status", [EnvStatus.provisioning, EnvStatus.starting])
