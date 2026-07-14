@@ -575,10 +575,12 @@ def test_a_restart_landing_under_the_confirming_read_logs_the_declined_stamp(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # CT-35: the decline the read itself cannot see — the op instance moved under it (a /stop →
-    # /start racing the read; the threading test above proves it happens, this pins what it SAYS).
-    # It is the signature an operator staring at a marker-less running env is looking for, and it
-    # was completely silent.
+    # CT-35 / CT-35b: the decline the read itself cannot see — the op instance moved under it (a
+    # /stop → /start racing the read; the threading test above proves it happens, this pins what it
+    # SAYS). It is the signature an operator staring at a marker-less running env is looking for,
+    # and it was completely silent. This sentence is for THIS cause only: the record really did move
+    # and the marker really is clear — which is what makes the concurrent-stamp decline below (same
+    # branch, benign, marker set) a different line rather than a reworded one.
     store = MovingStore(tmp_path / "zfs")
     core = FakeCoreV1()
     context, _on_change = _hook(config, settings, store, core_v1=core)
@@ -594,6 +596,58 @@ def test_a_restart_landing_under_the_confirming_read_logs_the_declined_stamp(
     assert len(lines) == 1
     assert "moved under the read" in lines[0].getMessage()
     assert "marker set" not in lines[0].getMessage()  # it did not stamp, and does not say it did
+
+
+def test_a_concurrent_observation_that_stamped_first_declines_with_its_own_line(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35a: the SECOND cause of the same decline, and it is not a race the record lost — nothing
+    # moved. Both of `observe()`'s production callers are live at controller start (the watch hook
+    # fires as the cache warms; the recovery pass backfills every already-running env — CT-08), so
+    # two observations of one unstamped, alive env routinely clear gate 2 together, both take the
+    # confirming read, and the loser's in-lock re-check finds the winner's stamp — under the SAME op
+    # instance. The marker IS set, the evidence is the same evidence, and the decline costs nothing.
+    # Reporting it as "marker not set — the record moved under the read" (while printing
+    # marker=<timestamp> in its own args) sends the operator who greps this line after a restart —
+    # the exact operator it was written for — hunting a /stop → /start that never happened.
+    in_read, release = threading.Event(), threading.Event()
+
+    class BlockingCore(FakeCoreV1):
+        def read_namespaced_pod(self, name: str, _ns: str, **_kw: Any) -> Any:
+            served = super().read_namespaced_pod(name, _ns, **_kw)  # served: the pod IS alive
+            if threading.current_thread().name == "watch":  # only the loser's read is held open
+                in_read.set()
+                release.wait(5)
+            return served
+
+    core, store, cache = BlockingCore(), MetadataStore(tmp_path), LiveCache()
+    store.write(new_metadata(ENV, REPO, EnvOp.start))
+    _live(core, cache)
+    observer = _observer(store, cache, core)
+    instance = store.read(ENV).op_instance
+
+    with caplog.at_level(logging.INFO, logger=POD_ALIVE_LOGGER):
+        watch = threading.Thread(target=lambda: observer.observe(ENV), name="watch")
+        watch.start()
+        assert in_read.wait(5), "the confirming read never started"
+
+        observer.observe(ENV)  # the recovery backfill — same env, same instance: it stamps first
+
+        release.set()
+        watch.join(timeout=5)
+        assert not watch.is_alive()
+
+    meta = store.read(ENV)
+    assert meta.pod_alive_at is not None  # the marker IS set: the decline is benign
+    assert meta.op_instance == instance  # …and the record never moved under anyone
+
+    declines = [r for r in _stamp_lines(caplog) if "marker set" not in r.getMessage()]
+    assert len(declines) == 1  # the winner's stamp line, plus this one — and no more
+    message = declines[0].getMessage()
+    assert "marker not set" not in message  # the marker is set; the line may not deny its own args
+    assert "moved under the read" not in message  # and no /stop → /start is blamed for it
+    assert meta.pod_alive_at in declines[0].args  # it names the stamp it found, in lazy args
 
 
 def test_a_stamped_env_says_nothing_further(

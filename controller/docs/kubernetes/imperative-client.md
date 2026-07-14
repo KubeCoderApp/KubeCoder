@@ -134,6 +134,14 @@ sentences in the section above (`_log_name_still_taken` mirrors `_name_still_tak
 them: the log and the error card the operator is reading beside it may not disagree about who deleted
 the pod. Neither ever logs `created` — on those paths the create did not happen.
 
+The *terminating* failure is reached on **two** paths, and they differ in what the controller
+actually saw: the plain-AlreadyExists branch **classified** the existing pod (one `get_pod`, and the
+line reports what it found), while the *object-being-deleted* branch takes **no read at all** — only
+the 409's own body said the object is going away. So a line may attribute a read only to the former;
+the latter names the 409 instead. The *"the controller deleted nothing"* half is identical on both,
+because it is the half that answers the operator's question — and that half is the one that may
+never drift from the error card.
+
 Counting the lines on a corpse replace: it is **two mutating operations** (a delete and a create),
 but the path also runs the classify read and a wait that really does poll, so the trace an operator
 sees is *classified dead → deleted → waited → created*. "One line per mutating operation" is a rule
@@ -149,8 +157,20 @@ would fire identically for every caller:
 1. **The pod-alive stamp's confirming read** (`pod_alive.py`) — it decides whether the durable
    `podAliveAt` marker is written, and that marker is the precondition for every branch in
    [recovery](../lifecycle/recovery.md)'s departure detection. It logs what the read found (alive /
-   terminating / failed / absent) and whether it stamped — including the decline the read cannot see,
-   where the op instance moved under it (a `/stop` → `/start` racing the read).
+   terminating / failed / absent) and whether it stamped — including the declines the read itself
+   cannot see, which the in-lock re-check makes and which are **two different events**, so they are
+   two different lines:
+   - **the record moved under the read** — a `set_op` landed (a `/stop` → `/start` racing the read),
+     so the op *instance* changed and the evidence is about the old pod. The stamp declines and the
+     **marker stays clear**: this is the line an operator staring at a marker-less running env is
+     looking for.
+   - **a concurrent observer stamped it first** — same op instance, marker already set. `observe()`
+     has two production callers and both are live at controller start (the watch hook fires as the
+     cache warms; the recovery pass backfills every already-running env), so two observations of one
+     unstamped, alive env clear the record gate together as a matter of routine. The loser's evidence
+     is redundant — it is the same evidence — and it declines. Nothing moved, the **marker is set**,
+     and the line says exactly that rather than reporting an unset marker or a race that did not
+     happen.
 2. **The departure detector's confirming read** (`departure.py`) — it decides whether a durable,
    *loud* error is latched on an env: the single most valuable line in an eviction incident. Two
    incidents, **two lines** (the corpse that stayed behind vs the pod that went away), mirroring the

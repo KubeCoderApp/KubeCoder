@@ -24,6 +24,7 @@ just deleted) never reaches the operator.
 from __future__ import annotations
 
 import logging
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -1407,6 +1408,10 @@ def test_the_terminating_not_gone_failure_claims_no_delete_it_never_made(
     assert "already-exists-terminating-not-gone" in message  # the OTHER outcome, told apart
     assert "the controller deleted nothing" in message
     assert "the controller deleted it" not in message  # never credit a delete that never happened
+    # CT-34b: this path DID classify the pod, so its line may say so — the read really happened, and
+    # that is what tells it apart from the being-deleted 409's give-up (which takes no read at all).
+    assert re.search(r"\bread\b", message)
+    assert PodLiveness.terminating in failures[0].args  # …and what the read found, in the args
     assert not _ops(caplog)  # nothing was deleted and nothing created — no mutation line at all
 
 
@@ -1416,6 +1421,12 @@ def test_the_being_deleted_409_give_up_logs_the_terminating_not_gone_outcome(
     # CT-34: the object-being-deleted 409 that never clears. The controller touched nothing here
     # either, so it is the same failure outcome — and the raw 409 still re-raises unchanged (slice
     # 006 LV-01, #67): this task logs the outcome and changes no behaviour.
+    #
+    # CT-34a: and this branch takes NO classify — only the 409's body spoke. The load-bearing half
+    # ("the controller deleted nothing") is the same as its read-it-terminating sibling's, but the
+    # line may not attribute a read that never happened: in the one module whose currency is that
+    # its lines say exactly what the controller did, a `PodLiveness` handed in as a message selector
+    # is not something that was read.
     clock = iter([0.0, POD_DELETE_WAIT_SECONDS + 1.0])
 
     class Core:
@@ -1433,10 +1444,14 @@ def test_the_being_deleted_409_give_up_logs_the_terminating_not_gone_outcome(
         client.create_pod(POD)
 
     assert caught.value.status == 409  # the raw 409 still propagates, untouched
-    failures = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    failures = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(failures) == 1
-    assert "already-exists-terminating-not-gone" in failures[0]
-    assert "the controller deleted nothing" in failures[0]
+    message = failures[0].getMessage()
+    assert "already-exists-terminating-not-gone" in message  # the settled outcome name — unchanged
+    assert "the controller deleted nothing" in message  # …and the half that answers the question
+    assert not re.search(r"\bread\b", message)  # nothing was read here, so nothing is claimed read
+    assert "classif" not in message.lower()
+    assert not any(isinstance(arg, PodLiveness) for arg in failures[0].args)  # no verdict, either
     assert not _ops(caplog)
 
 

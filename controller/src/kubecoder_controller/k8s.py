@@ -118,13 +118,21 @@ def _log_mutation(kind: str, name: str, outcome: str) -> None:
     logger.info("k8s %s %s: %s", kind, name, outcome)
 
 
-def _log_name_still_taken(name: str, liveness: PodLiveness, *, deleted: bool) -> None:
+def _log_name_still_taken(name: str, liveness: PodLiveness | None, *, deleted: bool) -> None:
     """The log's half of :func:`_name_still_taken` — **two failures, two lines**, for the same
     reason the error text has two sentences: the operator reads the error card and the log side by
     side, and they may not disagree about the one question this slice exists to answer.
 
     - ``already-exists-dead-not-gone`` — **the controller deleted a pod** and put nothing back.
     - ``already-exists-terminating-not-gone`` — the controller **deleted nothing** and only waited.
+
+    The *terminating* failure is reached on **two** paths, and only one of them read a pod: the
+    plain-AlreadyExists branch classified the existing pod (``liveness`` is what it *found*), while
+    the object-being-deleted branch takes no ``get_pod`` at all — it has only the 409's own body.
+    ``liveness=None`` is that path, and its line attributes no read: this module's whole currency is
+    that its lines say what actually happened. The *"the controller deleted nothing"* clause is the
+    same on both — it is the half that answers the operator's question, and it may never drift from
+    the error card.
 
     Both are ``error``: a bring-up that destroyed a pod and then failed is the incident this slice
     was written for. Neither ever logs ``created`` — the create did not happen."""
@@ -134,6 +142,15 @@ def _log_name_still_taken(name: str, liveness: PodLiveness, *, deleted: bool) ->
             "deleted it, but it was still present %.0fs later; no pod was created",
             name,
             liveness,
+            POD_DELETE_WAIT_SECONDS,
+        )
+        return
+    if liveness is None:
+        logger.error(
+            "k8s pod %s: already-exists-terminating-not-gone — the create 409'd with the pod "
+            "already being deleted and the controller deleted nothing, but the name was still "
+            "taken %.0fs later; no pod was created",
+            name,
             POD_DELETE_WAIT_SECONDS,
         )
         return
@@ -419,7 +436,10 @@ class K8sClient:
 
         - ``already-exists-dead-not-gone`` — the corpse was **deleted** and it did not go.
         - ``already-exists-terminating-not-gone`` — the controller **deleted nothing** (the pod read
-          ``terminating``/``absent``) and the name never freed.
+          ``terminating``/``absent``) and the name never freed. The *object-being-deleted* branch
+          above logs this same outcome when its wait times out — it deleted nothing either — but it
+          classified no pod, so its line claims no read (``_log_name_still_taken``); it raises the
+          raw 409 rather than :class:`PodNameStillTaken`.
 
         The original 409 is chained (``raise … from exc``) as diagnostic context; it is never the
         message, because it says the pod "already exists" — which, on the replace path, the
@@ -498,8 +518,10 @@ class K8sClient:
                 if not self.wait_for_pod_gone(name):
                     # A pod the controller never touched, still Terminating at the cap: the same
                     # failure outcome as the read-it-terminating branch above (it deleted nothing).
+                    # No classify is taken on this path — only the 409's body spoke — so the line
+                    # attributes no read (``liveness=None``); the outcome name is unchanged.
                     # The raw 409 re-raises unchanged — its own text is honest (slice 006 LV-01).
-                    _log_name_still_taken(name, PodLiveness.terminating, deleted=False)
+                    _log_name_still_taken(name, None, deleted=False)
                     raise exc  # still terminating at the cap → propagate → _bring_up → error
                 outcome = _CREATE_OUTCOMES[PodLiveness.terminating]
             else:

@@ -49,7 +49,11 @@ same instance across the same window, for the same reason.
 (``MetadataStore.locked``): re-read, re-check (instance unchanged, still unstamped), write. A
 ``set_op`` racing it either lands first (this stamp then sees a new instance and declines) or waits
 (and then clears the marker this stamp just wrote) — the record can never end up carrying another
-op's evidence. The k8s read is deliberately taken **outside** the lock (the lock is held across the
+op's evidence. The re-check's *other* decline is a different event and says so: a **concurrent
+observation** of the same op instance (the watch hook and the recovery backfill are both live at
+controller start, on the same unstamped envs) may have stamped first, in which case the marker *is*
+set, this attempt's evidence is redundant — it is the same evidence — and it simply declines. The
+k8s read is deliberately taken **outside** the lock (the lock is held across the
 store's own file IO and nothing else — the §6.6 lock-ordering rule), which is exactly why the
 instance check has to exist.
 
@@ -179,13 +183,32 @@ class PodAliveObserver:
             meta = self._meta.read(env_id)
             if meta is None:
                 return
-            if not _stampable(meta) or meta.op_instance != observed_under:
+            if meta.op_instance != observed_under:
                 # The decline the read itself cannot see: the op instance moved under it (a /stop →
-                # /start racing the read). Worth a line — it is what an operator staring at a
-                # marker-less running env is looking for.
+                # /start racing the read). The marker stays CLEAR — the evidence is about the old
+                # pod. Worth a line: it is what an operator staring at a marker-less running env is
+                # looking for.
                 logger.info(
                     "env %s: pod-alive marker not set — the pod read alive but the record moved "
                     "under the read (op=%s, marker=%s)",
+                    env_id,
+                    meta.op,
+                    meta.pod_alive_at,
+                )
+                return
+            if not _stampable(meta):
+                # The OTHER decline, and a different event entirely: the instance is unchanged (so
+                # the op is still the bring-up gate 2 saw), which leaves exactly one way for the
+                # record to have become unstampable — a CONCURRENT observer stamped it. Both of
+                # observe()'s production callers run at controller start (the watch hook warms the
+                # cache and fires; the recovery pass backfills every already-running env), so two
+                # observations of one unstamped, alive env routinely clear gate 2 together and both
+                # confirm. The loser's evidence is redundant — it is the same evidence — so it
+                # declines, and the marker IS set. Saying "not set", or blaming a /stop → /start
+                # that never happened, would be a line contradicting its own args.
+                logger.info(
+                    "env %s: pod-alive marker already set by a concurrent observation of the same "
+                    "op — this stamp is redundant and declined (op=%s, marker=%s)",
                     env_id,
                     meta.op,
                     meta.pod_alive_at,
