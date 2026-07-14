@@ -95,6 +95,27 @@ it is still guarded for `resources.limits.memory` + an explicit `command`.
 
 `Settings` is read from the pod **environment** (not the file): the surface-① API token, the
 controller's read-only GitHub token, the ESO catalog Secret name, the event callback fan-out URLs +
-secret, the namespace, and the node name (downward-API `spec.nodeName`, used by
-[admission](../lifecycle/admission.md)). The split is deliberate — versioned controller-owned
-definitions in the file, per-deployment secret-backed bits in env vars.
+secret, the namespace, the node name (downward-API `spec.nodeName`, used by
+[admission](../lifecycle/admission.md)), and this controller's **deployment id**. The split is
+deliberate — versioned controller-owned definitions in the file, per-deployment secret-backed bits in
+env vars.
+
+### `KUBECODER_DEPLOYMENT_ID` — the controller's deployment identity
+
+`deployment_id` is *this* controller deployment's identity, resolved **once at settings load** and
+carried as a per-process constant (nothing re-reads it). The chart stamps the controller pod template
+with a `deployment` annotation that is re-rendered — and so changes — on **every** helm deploy, and
+hands it back to the container by downward API (`fieldRef: metadata.annotations['deployment']`). It is
+therefore a pod-environment value like `KUBECODER_NAMESPACE`/`KUBECODER_NODE_NAME`, **not** a
+`controller.yaml` key. The value is **opaque: compared, never parsed** — it happens to be a UTC helm-
+render timestamp today (`2026-07-13 09:41:07Z`, embedded space and all) and the mechanism must not
+care. Two processes of the same pod (a crash-restarted container) keep the same id.
+
+**Missing or blank ⇒ a fresh per-process id, logged at `warning`.** A `fieldRef` to an annotation key
+that isn't there resolves to the *empty string* and the pod still starts, so a dropped or renamed chart
+annotation reaches the controller as a blank value — which, taken at face value, would compare equal to
+every other deployment's blank id. Instead the controller mints a per-process id and says so loudly
+(naming the env var and the consequence); a sourced id logs at `info` and never warns. Startup is never
+refused over it — unlike the config-file guards, this value has a safe degradation: the deploy-time env
+roll falls back to rolling *every* env on *every* controller start. Over-rolling is wasteful;
+under-rolling would leave envs on a stale worker, which is the hole the roll exists to close.

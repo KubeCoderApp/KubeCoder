@@ -140,6 +140,10 @@ SAMPLE_CONFIG: dict[str, Any] = {
 # A node carrying the placement labels env pods select on (zpool topology).
 PLACEMENT_NODE_LABELS = {"homelab.local/storage": "zpool5", "homelab.local/performance": "high"}
 
+# The deployment id a sample :class:`Settings` carries — shaped like the real one (the chart's UTC
+# helm-render stamp, embedded space and all), since the id is opaque and compared verbatim.
+SAMPLE_DEPLOYMENT_ID = "2026-07-13 09:41:07Z"
+
 SAMPLE_MANIFEST = {
     "profile": "claude-dev",
     "ref": "develop",
@@ -161,6 +165,7 @@ def sample_settings(root: Path) -> Settings:
         api_token="test-token",
         github_token="gh-token",
         catalog_secret_name="kubecoder-secret-catalog",
+        deployment_id=SAMPLE_DEPLOYMENT_ID,
     )
 
 

@@ -11,8 +11,10 @@ Two layers (slices/controller.md "Config model"):
   ``codeTunnel``, ``secretCatalog`` …).
 - **Operational settings** (env vars) — the per-deployment, secret-backed bits: the
   surface ① API token, the controller's read-only GitHub token (R5), the ESO catalog
-  Secret name, the event callback fan-out, and the node the controller (and every env pod)
-  runs on (downward API ``spec.nodeName``).
+  Secret name, the event callback fan-out, the node the controller (and every env pod)
+  runs on (downward API ``spec.nodeName``), and this controller's own deployment identity
+  (downward API ``metadata.annotations['deployment']`` → ``KUBECODER_DEPLOYMENT_ID``; see
+  :func:`_resolve_deployment_id`).
 
 **Startup guard (acceptance #3):** :func:`load_config` refuses to return a config whose
 profile/service container YAML omits ``resources.limits.memory`` — the admission-gate
@@ -22,8 +24,10 @@ error, not a silent default.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -43,7 +47,13 @@ from pydantic.alias_generators import to_camel
 
 from kubecoder_contracts import GithubLevel, PortType
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_CONFIG_PATH = "/etc/kubecoder/controller.yaml"
+
+# The controller's own deployment identity, handed in by the chart's Downward API from the
+# controller pod's per-render `deployment` annotation (slice 083).
+DEPLOYMENT_ID_ENV = "KUBECODER_DEPLOYMENT_ID"
 
 # Pool layout (D061/D122): the pool root holds one per-project `<slug>/` dir (each nesting
 # env-unique `envs/<hash>/` + env-shared `repos/<repo-slug>/`) plus `system/` (the shared home
@@ -555,12 +565,46 @@ class Settings:
     api_token: str | None  # surface ① bearer (the bot's token)
     github_token: str | None  # the controller's read-only GitHub token (R5)
     catalog_secret_name: str  # the ESO-materialised catalog Secret to secretKeyRef from
+    # This controller's deployment identity: a per-process constant, resolved once at settings load
+    # (:func:`_resolve_deployment_id`) and never re-read. Deliberately has **no** default — there is
+    # no safe static one: a shared literal would make two different deployments compare equal, so
+    # the boot roll would find every env's stamp fresh and roll nothing, forever. Every construction
+    # site states its id; production has one (:func:`load_settings`), which always resolves a value.
+    deployment_id: str
     callback_urls: list[str] = field(default_factory=list)  # event fan-out (3c)
     callback_secret: str | None = None
 
 
 def _split_csv(value: str | None) -> list[str]:
     return [item.strip() for item in (value or "").split(",") if item.strip()]
+
+
+def _resolve_deployment_id(environ: Mapping[str, str]) -> str:
+    """This controller's deployment identity (slice 083): the chart stamps the controller pod with
+    a ``deployment`` annotation that changes on every helm render, and the Downward API hands it
+    back as ``KUBECODER_DEPLOYMENT_ID``. The value is opaque — compared, never parsed (it happens
+    to be a UTC timestamp today, embedded space and all), so it is carried verbatim.
+
+    Absent **or blank** → a fresh per-process id. Blank is not a defensive case: a ``fieldRef`` to
+    a missing annotation key resolves to the empty string and the pod still starts, so a dropped or
+    renamed chart annotation arrives here as ``""`` — and a blank id would equal every other
+    deployment's blank id, i.e. roll nothing, forever. Falling back instead degrades the guarantee
+    to "roll every env on every controller start": wasteful, but never stale. It degrades loudly
+    (the warning below) and never fatally — startup goes on.
+    """
+    raw = environ.get(DEPLOYMENT_ID_ENV)
+    if raw and raw.strip():
+        logger.info("controller deployment id %r (from %s)", raw, DEPLOYMENT_ID_ENV)
+        return raw
+    fallback = f"process-{uuid.uuid4()}"
+    logger.warning(
+        "%s is unset or blank (check the controller pod's 'deployment' annotation); falling back "
+        "to the per-process deployment id %r — every env will be restarted on every controller "
+        "start",
+        DEPLOYMENT_ID_ENV,
+        fallback,
+    )
+    return fallback
 
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
@@ -572,6 +616,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         api_token=environ.get("KUBECODER_API_TOKEN"),
         github_token=environ.get("KUBECODER_GITHUB_TOKEN"),
         catalog_secret_name=environ.get("KUBECODER_CATALOG_SECRET", "kubecoder-secret-catalog"),
+        deployment_id=_resolve_deployment_id(environ),
         callback_urls=_split_csv(environ.get("KUBECODER_CALLBACK_URLS")),
         callback_secret=environ.get("KUBECODER_CALLBACK_SECRET"),
     )

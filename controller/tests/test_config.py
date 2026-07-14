@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 from pathlib import Path
 
 import pytest
@@ -9,12 +10,14 @@ from pydantic import ValidationError
 
 from kubecoder_contracts import PortType
 from kubecoder_controller.config import (
+    DEPLOYMENT_ID_ENV,
     ConfigError,
     ControllerConfig,
     SambaConfig,
     ServicePort,
     ToolchainConfig,
     load_config,
+    load_settings,
     profile_memory_limit,
 )
 
@@ -544,3 +547,61 @@ def test_hostless_internal_base_url_rejected(tmp_path: Path) -> None:
     data["internalBaseUrl"] = "kubecoder-controller"
     with pytest.raises(ConfigError):
         load_config(_write(tmp_path, data))
+
+
+# --- slice 083: the controller's own deployment identity (CT-02, CT-03) ---------------------
+
+
+def test_deployment_id_is_read_verbatim() -> None:
+    # CT-02: the id is resolved once at settings load and carried on Settings exactly as the pod
+    # environment gave it — opaque, compared never parsed (the real value is a UTC stamp with a
+    # space in it).
+    settings = load_settings({DEPLOYMENT_ID_ENV: "2026-07-13 09:41:07Z"})
+    assert settings.deployment_id == "2026-07-13 09:41:07Z"
+
+
+def test_sourced_deployment_id_logs_at_info_and_does_not_warn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-02: a wired chart says so at info — and, crucially, does NOT warn (the warning is the one
+    # signal that distinguishes "the chart is wired" from "the chart line was dropped").
+    with caplog.at_level(logging.INFO, logger="kubecoder_controller.config"):
+        load_settings({DEPLOYMENT_ID_ENV: "2026-07-13 09:41:07Z"})
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("2026-07-13 09:41:07Z" in r.getMessage() for r in caplog.records)
+
+
+def test_missing_deployment_id_falls_back_to_a_fresh_per_process_id() -> None:
+    # CT-03: absent → a non-empty fallback id, and it differs across independent resolutions (the
+    # per-process property: two controller processes must never share a fallback id, or the boot
+    # pass would consider a stale env's stamp fresh).
+    first = load_settings({})
+    second = load_settings({})
+    assert first.deployment_id
+    assert first.deployment_id != second.deployment_id
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t "])
+def test_blank_deployment_id_is_treated_as_absent(blank: str) -> None:
+    # CT-03: a fieldRef to a missing annotation key resolves to the empty string (the pod still
+    # starts), so blank MUST fall back exactly as absent does — otherwise every deployment's blank
+    # id compares equal and nothing is ever rolled.
+    settings = load_settings({DEPLOYMENT_ID_ENV: blank})
+    assert settings.deployment_id.strip()
+    assert settings.deployment_id != blank
+    assert settings.deployment_id != load_settings({DEPLOYMENT_ID_ENV: blank}).deployment_id
+
+
+@pytest.mark.parametrize("environ", [{}, {DEPLOYMENT_ID_ENV: "  "}])
+def test_deployment_id_fallback_warns_with_the_env_var_and_the_consequence(
+    caplog: pytest.LogCaptureFixture, environ: dict[str, str]
+) -> None:
+    # CT-03: the degradation is never silent — it names the env var and the consequence, and startup
+    # goes on (no ConfigError).
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.config"):
+        settings = load_settings(environ)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert DEPLOYMENT_ID_ENV in warnings[0]
+    assert "every env will be restarted on every controller start" in warnings[0]
+    assert settings.deployment_id in warnings[0]

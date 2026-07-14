@@ -129,6 +129,7 @@ class Harness:
             api_token="t",
             github_token="gh",
             catalog_secret_name="kubecoder-secret-catalog",
+            deployment_id="2026-07-13 09:41:07Z",
         )
         self.config = config
         self.core = core

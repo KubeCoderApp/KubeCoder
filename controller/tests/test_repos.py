@@ -23,6 +23,7 @@ def _settings() -> Settings:
         api_token="t",
         github_token="gh",
         catalog_secret_name="cat",
+        deployment_id="2026-07-13 09:41:07Z",
     )
 
 
