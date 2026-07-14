@@ -20,6 +20,30 @@ pod (`gitclient.py`): the primary repo into `<work>/<RepoName>`, each manifest-d
   (D045/D090). The ZFS folder may hold in-flight work, so the controller only ever clones what is
   **missing**. (The sync path's clone-if-absent is [sync.md](sync.md).)
 
+### `repos[].path` is optional — the git-clone default (D160)
+
+An extra repo's `path` **may be omitted**, and then defaults to the folder `git clone <url>` would
+create: the url's **last path segment**, trailing `/` ignored and a `.git` suffix stripped, **case
+preserved** (`https://github.com/pvginkel/Lib.git` → `Lib`, never `lib`). A url whose last segment is
+not a usable folder name — empty, `.`, or `..` — is **underivable**: with `path` omitted that is a
+parse-time manifest `validation_error` naming the url, never a clone that escapes the env tree.
+
+The default is materialized **at parse, inside the contracts model** (`ExtraRepo`), before any
+validation runs. Two consequences worth knowing:
+
+- **The controller never sees an absent path.** `path` on the *parsed* `Manifest` is always a
+  resolved, non-optional `str`, so every consumer of it — the clone destination above, `repoDirs`,
+  the shared-repo mounts and annotation, sync results, the restart fingerprint, dead-weight
+  bookkeeping — is written against a plain string and needs no default-handling of its own. The
+  sentence above ("each manifest-declared extra into `<work>/<path>`") stays exactly true.
+- **Derive, then validate.** Because the fill happens before validation, any rule later added to
+  `path` sees the **effective** (derived-or-explicit) value, not an absent one.
+
+The derivation is **its own rule**, deliberately not either neighbouring parser: `gitclient.repo_slug`
+lowercases and DNS-slugifies to `owner-name` for the shared clone-pool dedup (D122), and
+`gitclient.parse_github_repo` is GitHub-HTTPS-only by design — founding the default on it would narrow
+which urls an ordinary (non-shared) extra repo may declare.
+
 ## Manifest, redirect, default
 
 The manifest (`.kubecoder/config.yaml`, D038) is read fresh from the checkout (`manifest_reader.py`).

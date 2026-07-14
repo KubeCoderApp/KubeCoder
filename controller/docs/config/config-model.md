@@ -28,6 +28,37 @@ Two authoring choices matter:
   than minting a broken tunnel link — D089). `timezone` is a deliberate exception: a verbatim
   pass-through, never validated.
 
+## A profile does not list capabilities (D161)
+
+A profile carries `mainContainer`, `codeTunnel` and `claudeCode` — and **no `capabilities` list**.
+Claude Code and the code tunnel are **primary features of the system**: every env has them, so a
+per-profile listing of which ones exist carried no information. It is deleted, not deprecated.
+
+What that removed, end to end:
+
+- **`ProfileConfig.capabilities`** and the chart values line that fed it. `ConfigModel` is
+  `extra="forbid"`, so a profile that still authors `capabilities:` now **refuses to start** — chart
+  and controller are one coupled pair
+  ([deploy-operations.md](../../../docs/operations/deploy-operations.md)).
+- **The code-tunnel composition gate.** The worker's env config now always carries its tunnel block;
+  it used to be emitted only when the profile listed `code-tunnel`, which also made it asymmetric with
+  `claudeCode.autoStart`, which was never gated. A `409 capability-unavailable` from the worker remains
+  the correct answer to an env config carrying no tunnel block — that shape is still legal, it is just
+  no longer produced from this cause.
+- **The two value-free `enabled` booleans on the wire.** `capabilities.claudeCode.enabled` and
+  `capabilities.codeTunnel.enabled` were derived from the profile list and so were constant `true`;
+  nothing read them (the bot's tunnel button is gated on tunnel *state*, D089). They are gone from the
+  env API and from the event payloads that serialize the same `Environment`, and `ProfileItem` no
+  longer returns a `capabilities` array on `GET /profiles`.
+
+**Everything value-bearing in the env `capabilities` object stays** — `claudeCode.sessionState`,
+`codeTunnel.autoStart` / `state` / `url`, `github.level`, and the `samba` member. That object is not a
+listing of what exists; it is the env's live capability **state**.
+
+Two unrelated things share the word and are untouched: the **manifest's** `capabilities` (github level
++ kube write grants, D085) and the **worker's** capability handlers and `/capabilities/code-tunnel*`
+routes.
+
 ## The toolchain catalog
 
 The **toolchains** catalog (`toolchains: dict[str, ToolchainConfig]`, D115) is an operator-curated set
