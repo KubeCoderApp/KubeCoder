@@ -20,18 +20,44 @@ and returns the markdown.
 
 The `Context` carries exactly the variables the template needs: `EnvId`, `Cwd`, `GithubLevel`
 (`none`/`rw`), `CodeTunnelAutoStart`, the definition-authored `Instructions` + `InstructionSections`
-(the instructions region below), and the two opt-in kube write grants `KubeDevWrite` / `KubePrdWrite`
-(D085) — so the preamble truthfully lists the cluster write access the env actually has. The worker
-only renders the flags it is given; it computes none of them (D003).
+(the instructions region below), the two opt-in kube write grants `KubeDevWrite` / `KubePrdWrite`
+(D085) — so the preamble truthfully lists the cluster write access the env actually has — and
+`ControllerURL` (the manual pointer below). The worker only renders the flags it is given; it
+computes none of them (D003).
 
-The template also renders a fixed **`## Issue log & notifications`** section — static,
-capability-independent text present in every env pod regardless of the `Context`. It teaches the
-in-pod agent the two shared Trello boards' issue-log model (Triage + Kanban) as a *convention
-honoured when the agent has board access* — the section never assumes a Trello tool is wired into
-the env — and how/when to reach the operator: the worker-hosted **`notification` MCP tool** (served
-by the auto-registered `kubecoder-worker` MCP server), never the host-only `send_message` script.
-The section references no `Context` variable, so it is byte-identical across the whole capability
-matrix.
+## The manual pointer (`## The KubeCoder manual`)
+
+The preamble points the in-pod agent at the [operator manual](../../../docs/conventions/operator-manual.md)
+so it can *read* the docs, not merely know they exist. It carries two addresses, and which is which
+matters:
+
+- the human one, **`https://kubecoder.home/help/`** — a literal, the same address `kc`'s help footer
+  carries (`internal/manual`);
+- the one the agent fetches, **`{ControllerURL}/help/llms-full.txt`** — rendered by
+  `Context.ManualLLMsURL()`.
+
+`llms-full.txt` is the manual's mkdocs-llmstxt `full_output`: every page's markdown inlined into one
+document, so the agent reads the manual in a **single fetch and follows no link**. It cannot follow
+one — `site_url` is set, so the entries inside the site's `llms.txt` index are absolute
+`https://kubecoder.home/…` URLs, and an env pod's trust store has no homelab CA to verify that host
+with. The origin is therefore the **in-cluster** controller base URL the deployment already hands the
+pod (`Config.ControllerURL` ← `KUBECODER_CONTROLLER_URL`, chart-owned), never a baked host: a copy
+would rot silently on any chart-side change. When that value is unset, `ManualLLMsURL()` returns `""`
+and the template omits the machine-readable line entirely — a half-built URL that 404s is worse than
+an absent one, and the render never invents an origin the deployment did not give it.
+
+## The fixed `## Issue log, commits & notifications` section
+
+Static, capability-independent text present in every env pod regardless of the `Context`. It is a
+sync of the operator's own global `CLAUDE.md` — the two shared Trello boards (Triage + Kanban) with
+their **board/list/label MCP ids**, the commit strategy, the card conventions, and when to notify —
+adapted at exactly one point: the notification goes through the worker-hosted **`notification` MCP
+tool** (served by the auto-registered `kubecoder-worker` MCP server), never the host-only
+`send_message` script, which does not exist in a pod. The boards are stated as reachable, not hedged:
+the Trello MCP server is wired into the env's `~/.claude.json` on the shared home the same as on the
+host, and the worker's own merge preserves it (see
+[claude-json-write-discipline.md](claude-json-write-discipline.md)). The section references no
+`Context` variable, so it is byte-identical across the whole capability matrix.
 
 ## The "what this environment can do" region (D147)
 

@@ -8,12 +8,53 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/claudemd"
 	"github.com/pvginkel/KubeCoder/worker/internal/config"
 	wexec "github.com/pvginkel/KubeCoder/worker/internal/exec"
 	"github.com/pvginkel/KubeCoder/worker/internal/internaltest"
 	"github.com/pvginkel/KubeCoder/worker/internal/mcp"
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
+
+// The preamble points the in-pod agent at the manual over the controller origin the DEPLOYMENT gave
+// this pod, so claudeMdContext must copy cfg.ControllerURL (← KUBECODER_CONTROLLER_URL) into the
+// render context. The two halves live in different packages — the claudemd goldens build their
+// Context literally — so only a test HERE catches a wiring that renders an empty origin into every
+// real env while the render suite stays green.
+func TestClaudeMdContextCarriesControllerURL(t *testing.T) {
+	const url = "http://kubecoder-controller.kubecoder-prd.svc:8080"
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	cfg.ControllerURL = url
+
+	ctx := claudeMdContext(cfg)
+	if ctx.ControllerURL != url {
+		t.Fatalf("Context.ControllerURL = %q, want the configured %q", ctx.ControllerURL, url)
+	}
+	out, err := claudemd.Render(ctx)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if !strings.Contains(out, url+"/help/llms-full.txt") {
+		t.Errorf("preamble does not point at the configured controller's manual:\n%s", out)
+	}
+}
+
+// An unset KUBECODER_CONTROLLER_URL is a reachable state (config.Load defaults it to ""). The
+// builder must NOT invent an origin the deployment withheld: the preamble then carries no fetch URL
+// at all, rather than a half-built one the agent would 404 on.
+func TestClaudeMdContextWithoutControllerURLRendersNoFetchURL(t *testing.T) {
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{})
+	if cfg.ControllerURL != "" {
+		t.Fatalf("fixture precondition: ControllerURL = %q, want unset", cfg.ControllerURL)
+	}
+	out, err := claudemd.Render(claudeMdContext(cfg))
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(out, "llms-full.txt") {
+		t.Errorf("half-built manual URL rendered with no controller origin:\n%s", out)
+	}
+}
 
 // TS-01: the per-env CLAUDE.md renders to the injected Managed-memory dir (D137), NOT into the shared
 // home — the defensive MkdirAll creates a not-yet-existing managed dir, and nothing lands at

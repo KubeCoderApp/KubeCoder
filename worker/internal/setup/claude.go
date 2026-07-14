@@ -92,6 +92,10 @@ func claudeMdContext(cfg *config.Config) claudemd.Context {
 		Cwd:                 cfg.Env.Cwd,
 		GithubLevel:         string(cfg.Env.Github.Level),
 		CodeTunnelAutoStart: autoStart,
+		// The preamble's machine-readable manual link is built on the controller origin the
+		// deployment gave this pod — never a baked host (the chart owns the value; a copy here would
+		// silently rot). Empty is a legal input: the render omits the link.
+		ControllerURL:       cfg.ControllerURL,
 		Instructions:        instructions,
 		InstructionSections: sections,
 		KubeDevWrite:        cfg.Env.KubeDevWrite,

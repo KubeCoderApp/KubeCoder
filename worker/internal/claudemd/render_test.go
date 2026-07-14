@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 )
 
 // update, when set via `go test -update`, rewrites the golden files from the current
@@ -23,11 +25,17 @@ func render(t *testing.T, ctx Context) string {
 
 func baseCtx() Context {
 	return Context{
-		EnvId:       "pvginkel-designassistant-a3efb1",
-		Cwd:         "DesignAssistant",
-		GithubLevel: "rw",
+		EnvId:         "pvginkel-designassistant-a3efb1",
+		Cwd:           "DesignAssistant",
+		GithubLevel:   "rw",
+		ControllerURL: prdControllerURL,
 	}
 }
+
+// prdControllerURL is the in-cluster controller base URL as the chart injects it into an env pod
+// (KUBECODER_CONTROLLER_URL). Tests that assert the manual link is *rendered from config* use a
+// different value deliberately — see TestManualPointerBuiltFromControllerURL.
+const prdControllerURL = "http://kubecoder-controller:8080"
 
 func TestRendersEnvIdAndCwd(t *testing.T) {
 	out := render(t, baseCtx())
@@ -181,24 +189,33 @@ func TestProjectAutomationBlock(t *testing.T) {
 	}
 }
 
-// TestIssueLogAndNotificationsSection asserts the fixed Trello issue-log + notification-convention
-// section renders unconditionally — present regardless of GithubLevel, CodeTunnelAutoStart, the kube
-// write-flags, and the instructions region. It carries both parts (the two-board Trello model and the
-// worker-hosted `notification` MCP tool) and never advertises the host-only `send_message` path,
-// which does not exist inside an env pod (no KubeCoder checkout).
-func TestIssueLogAndNotificationsSection(t *testing.T) {
-	cases := []Context{
+// matrixCases is the capability matrix the unconditional sections must survive: every GithubLevel,
+// both tunnel modes, both kube write-flags, with and without the instructions region.
+func matrixCases() []Context {
+	return []Context{
 		baseCtx(),
-		{EnvId: "e", Cwd: "c", GithubLevel: "none"},
+		{EnvId: "e", Cwd: "c", GithubLevel: "none", ControllerURL: prdControllerURL},
 		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true,
+			ControllerURL:       prdControllerURL,
 			Instructions:        "x",
 			InstructionSections: []InstructionSection{{Name: "svc", Instructions: "y"}}},
-		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true},
+		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true,
+			ControllerURL: prdControllerURL},
 	}
-	for _, ctx := range cases {
+}
+
+// TestIssueLogAndNotificationsSection asserts the fixed Trello issue-log + commit + notification
+// section renders unconditionally — present regardless of GithubLevel, CodeTunnelAutoStart, the kube
+// write-flags, and the instructions region. It is the sync of the operator's canonical global
+// CLAUDE.md: the two boards WITH their MCP board/list/label ids (they are live wiring in an env —
+// the Trello MCP server is registered in the shared home), the commit strategy, the card
+// conventions, and the notification rule — whose one env adaptation is the worker-hosted
+// `notification` MCP tool, never the host-only `send_message` path (no KubeCoder checkout in a pod).
+func TestIssueLogAndNotificationsSection(t *testing.T) {
+	for _, ctx := range matrixCases() {
 		out := render(t, ctx)
-		if !strings.Contains(out, "## Issue log & notifications") {
-			t.Errorf("issue-log/notifications header missing (ctx %+v)", ctx)
+		if !strings.Contains(out, "## Issue log, commits & notifications") {
+			t.Errorf("issue-log/commits/notifications header missing (ctx %+v)", ctx)
 		}
 		// Part 1 — the two-board Trello model: both board URLs plus the tag-per-repo rule.
 		if !strings.Contains(out, "https://trello.com/b/ETTRJ8iW/triage") {
@@ -210,7 +227,25 @@ func TestIssueLogAndNotificationsSection(t *testing.T) {
 		if !strings.Contains(out, "bare GitHub repo name") {
 			t.Errorf("tag-per-repo rule missing (ctx %+v)", ctx)
 		}
-		// Part 2 — the notification path is the worker-hosted MCP tool, not a host script.
+		// Part 2 — the board/list/label MCP ids the boards are actually driven by (a board id, a
+		// list id from each board, and both project-label ids).
+		for _, id := range []string{
+			"6a3d835931a74096c886fdc7", // Triage board
+			"6a3d8360cc19c8b9736ae580", // Triage / Inbox list
+			"6a3d83955c77073033aeceb5", // Kanban board
+			"6a50a059aa1654aa56ba8399", // Kanban / Ready list
+			"6a3d994eff4dfbda3a8310a3", // green KubeCoder label (Triage)
+			"6a3d994f49cec2c4b9b10a38", // green KubeCoder label (Kanban)
+		} {
+			if !strings.Contains(out, id) {
+				t.Errorf("MCP id %s missing (ctx %+v)", id, ctx)
+			}
+		}
+		// Part 3 — the commit strategy carried over from the canonical text.
+		if !strings.Contains(out, "Do not create topic branches unless requested") {
+			t.Errorf("commit strategy missing (ctx %+v)", ctx)
+		}
+		// Part 4 — the notification path is the worker-hosted MCP tool, not a host script.
 		if !strings.Contains(out, "`notification` MCP tool") {
 			t.Errorf("notification MCP tool guidance missing (ctx %+v)", ctx)
 		}
@@ -218,6 +253,86 @@ func TestIssueLogAndNotificationsSection(t *testing.T) {
 		if strings.Contains(out, "send_message") {
 			t.Errorf("send_message advertised (does not exist in an env pod) (ctx %+v)", ctx)
 		}
+		// The regression this section's sync is about: the old hedge claimed Trello might not be
+		// wired into the env. It is (the MCP server is registered in the shared home), so the hedge
+		// must be gone — asserting the block merely *exists* would not catch its return.
+		for _, hedge := range []string{
+			"convention honoured when you have board access",
+			"not a promise that a Trello tool is wired",
+		} {
+			if strings.Contains(out, hedge) {
+				t.Errorf("stale hedge %q still rendered (ctx %+v)", hedge, ctx)
+			}
+		}
+	}
+}
+
+// TestManualPointerRendersInEveryContext asserts the manual section is unconditional and carries the
+// human-facing address — the same literal `kc`'s help footer uses (internal/manual.URL, the drift
+// guard: the two must never disagree).
+func TestManualPointerRendersInEveryContext(t *testing.T) {
+	for _, ctx := range matrixCases() {
+		out := render(t, ctx)
+		if !strings.Contains(out, "## The KubeCoder manual") {
+			t.Errorf("manual section missing (ctx %+v)", ctx)
+		}
+		if !strings.Contains(out, manual.URL) {
+			t.Errorf("human-facing manual URL %q missing (ctx %+v)", manual.URL, ctx)
+		}
+		if !strings.Contains(out, prdControllerURL+"/help/llms-full.txt") {
+			t.Errorf("machine-readable manual URL missing (ctx %+v)", ctx)
+		}
+	}
+}
+
+// TestManualPointerBuiltFromControllerURL is the M-3 guard: the in-cluster URL is rendered from the
+// deployment-supplied controller origin, not baked into the template. A template that hardcoded the
+// prd origin would pass a test asserting only the prd literal — so this renders a DIFFERENT origin
+// and demands it comes back out. It also covers the trailing-slash join (no `//help/`) and the
+// llms-full.txt-not-llms.txt choice (the index's absolute links are unfetchable from an env pod).
+func TestManualPointerBuiltFromControllerURL(t *testing.T) {
+	ctx := baseCtx()
+	ctx.ControllerURL = "http://kubecoder-controller.other-ns.svc:9090"
+	out := render(t, ctx)
+	if !strings.Contains(out, "http://kubecoder-controller.other-ns.svc:9090/help/llms-full.txt") {
+		t.Errorf("manual URL not built from the context's ControllerURL:\n%s", out)
+	}
+	if strings.Contains(out, prdControllerURL) {
+		t.Errorf("a controller origin is baked into the template (prd literal rendered for another env)")
+	}
+	// The agent is pointed at the inlined single file, never the link index it cannot follow.
+	if strings.Contains(out, "/help/llms.txt") {
+		t.Errorf("preamble points at the llms.txt index, whose absolute links an env pod cannot fetch")
+	}
+
+	// A trailing slash on the configured base must not yield a `//help/` path.
+	slashed := baseCtx()
+	slashed.ControllerURL = "http://kubecoder-controller:8080/"
+	out = render(t, slashed)
+	if strings.Contains(out, "//help/") {
+		t.Errorf("trailing slash on the base produced a doubled separator:\n%s", out)
+	}
+	if !strings.Contains(out, prdControllerURL+"/help/llms-full.txt") {
+		t.Errorf("trailing-slash base did not normalize to a single separator:\n%s", out)
+	}
+}
+
+// TestManualPointerOmittedWithoutControllerURL: an unset KUBECODER_CONTROLLER_URL is a reachable
+// state (config.Load defaults it to ""). The machine-readable line is then omitted ENTIRELY — never
+// a half-built `/help/llms-full.txt` or `http:///help/…`, which the agent would try to fetch and get
+// a 404 from. The human-facing address still renders, so the section never goes empty.
+func TestManualPointerOmittedWithoutControllerURL(t *testing.T) {
+	ctx := baseCtx()
+	ctx.ControllerURL = ""
+	out := render(t, ctx)
+	if !strings.Contains(out, "## The KubeCoder manual") {
+		t.Errorf("manual section must still render without a controller URL:\n%s", out)
+	}
+	if !strings.Contains(out, manual.URL) {
+		t.Errorf("human-facing manual URL missing without a controller URL:\n%s", out)
+	}
+	if strings.Contains(out, "llms-full.txt") {
+		t.Errorf("half-built machine-readable URL rendered with no controller origin:\n%s", out)
 	}
 }
 
@@ -243,6 +358,7 @@ func TestGoldenByteEqual(t *testing.T) {
 					Cwd:                 "DesignAssistant",
 					GithubLevel:         gh,
 					CodeTunnelAutoStart: auto,
+					ControllerURL:       prdControllerURL,
 				}
 				if hasInstr {
 					ctx.Instructions = instructions
