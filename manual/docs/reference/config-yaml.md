@@ -62,10 +62,14 @@ these as *left unapplied*; `full-sync` applies them and restarts the pod. Your w
 the restart. The full rules: [the eight changes that force a
 restart](../behavior/sync.md#the-eight-changes-that-force-a-restart).
 
+`tools` is the one entry here that is not wholesale: adding or removing a tool always forces a
+restart, but **some of a tool's own keys fall into class 3 below** — see [`tools`](#tools).
+
 ### 3. It is read when the pod is **built** — and no sync will tell you
 
 `setup`, `packages`, `preamble`, `cwd`, `homeOverlays`, `codeTunnel.autoStart`,
-`capabilities.kubeDevWrite`, `capabilities.kubePrdWrite`.
+`capabilities.kubeDevWrite`, `capabilities.kubePrdWrite` — and, on an existing tool, `shmSize`,
+`activationWrapper`, `instructions` and a selector's `expose`.
 
 These are not part of the comparison that decides whether a restart is needed, so **a `safe-sync`
 after editing one of them reports a clean, successful sync and changes nothing.** It is not lying —
@@ -293,7 +297,7 @@ An entry is **either** a catalog selector **or** an inline tool.
 ```yaml
 tools:
   - use: playwright
-    expose: [9323]     # optional, exactly like a service
+    expose: [9323]     # optional: publish these of its ports on the environment's address
 ```
 
 The container is named after `use`, so that is what you pass to `kc cexec`.
@@ -317,8 +321,28 @@ The container is named after `use`, so that is what you pass to `kc cexec`.
 A tool name must be unique among tools **and** must not collide with a service name — they are
 containers in one pod.
 
-**Forces a restart** — adding or removing a tool, and any edit to a tool's image, command, args,
-env, or resources.
+#### When a `tools:` edit takes effect
+
+`tools` is split across two of the classes above, and the split is not obvious — so it is worth
+being exact:
+
+**Forces a restart** (class 2 — a sync detects it and tells you): adding or removing a tool, and any
+edit to an existing tool's `image`, `command`, `args`, `tty`, `workingDir`, `env` or `resources`.
+These are the parts of a tool that *are* the pod's container spec, and they are what the restart
+check compares.
+
+**Read when the pod is built** (class 3 — no sync applies it, and no sync warns): on a tool that
+already exists, `shmSize`, `activationWrapper`, `instructions`, and a selector's `expose`. None of
+these live on the container spec the restart check compares — `shmSize` is a pod volume,
+`activationWrapper` and `instructions` are delivered to the environment separately, and `expose` is a
+port on the environment's Service.
+
+So editing **only** one of those four on an existing tool and running a `safe-sync` gives you a
+clean, successful sync **that changed nothing** — the same silent no-op as `setup:`. Rebuild the pod
+instead: `full-sync` (*Sync + restart*), or Stop then Start.
+
+(Adding a *new* tool that declares them is fine: the tool itself forces the restart, and the rebuild
+brings all of its keys with it.)
 
 ### `secrets`
 
