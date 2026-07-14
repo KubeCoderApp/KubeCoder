@@ -79,10 +79,17 @@ create` and `kc session reconnect`:
 `kc session attach <name>` is the exception: it always attaches in the calling terminal (it is what
 the editor's own panels run), and it never creates a session.
 
-From Telegram, the **Sessions** view on a running environment lists them and gives you **Start new**
-(with a folder picker when there is more than one candidate), plus **Stop** and **Clear** per
-session. *Clear* relaunches the session under the same name in the same directory with a clean
-context — one fresh session in the same slot.
+From Telegram, the **Sessions** view on a running environment lists them and gives you **Start new**,
+plus **Stop** and **Clear** per session. *Clear* relaunches the session under the same name in the
+same directory with a clean context — one fresh session in the same slot.
+
+**Start new** asks the same *where* question `kc` does, and it asks it almost always: tapping it
+opens a **Launch folder** screen listing the environment's project folders — **one row is enough**, so
+the ordinary single-repo environment gets a one-row picker rather than an immediate session. Only an
+environment with *no* candidate folder skips it and starts straight away.
+
+And it holds the same trap: the picker's only other control is **« Back**, which returns you to the
+Sessions list having created **nothing**. Backing out of the screen is not "start it anyway".
 
 ### Driving a headless session
 

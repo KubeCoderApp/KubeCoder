@@ -40,9 +40,10 @@ that path — but the **mount** only appears when the pod is recreated. That is 
 `shared-repos` is one of the [eight restart-forcing changes](#the-eight-changes-that-force-a-restart).
 
 So a `partial-sync` that adds a shared repo tells you two true things at once: `<path> — cloned`,
-*and* a **left unapplied** line naming `shared-repos`. Look in the pod and `/work/<path>` is still
-empty. The clone is done and waiting; the restart is what puts it in front of you. A `full-sync`
-does both in one go.
+*and* a **left unapplied** line naming `shared-repos`. Look in the pod and there is nothing at
+`/work/<path>` — not an empty directory, nothing at all: that path *is* the mount, and the mount
+arrives with the new pod. The clone is done and waiting on the restart to be put in front of you. A
+`full-sync` does both in one go.
 
 ## The three modes
 

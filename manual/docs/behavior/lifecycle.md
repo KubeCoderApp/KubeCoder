@@ -137,9 +137,10 @@ bot cannot get you there**, and the reason is visible in the table above: an `er
 offers **Retry, Delete, Rename**, and **Reset only ever appears on a `stopped` environment**. There
 is no Stop button on the error card, and no Kill button either.
 
-Nor can you catch it in passing. A build that fails on a bad manifest fails in **milliseconds** — the
-environment leaves `error`, and is back in `error` before the screen has finished redrawing. There is
-no `starting` window to reach into.
+And you cannot reliably catch it in passing, either. Retry moves the environment to `starting`, whose
+keyboard *does* carry **Kill** — but a build that fails on a bad manifest fails in **milliseconds**,
+so in the ordinary case the environment is back in `error` before the screen has finished redrawing.
+There is nothing to tap.
 
 So, for a wrecked checkout, the road from Telegram is **Delete and recreate**. That is a real cost —
 you lose the environment's id, its display name, its address, and its per-environment caches — but the
@@ -150,8 +151,15 @@ If you drive the controller's API directly, there is a shorter way: a **kill** i
 errored environment and lands it on `stopped`, from where Reset is available. The bot simply does not
 offer that button today.
 
-**Kill's `starting` window is real when the build is slow, not when it is broken.** A bring-up that
-*hangs* — a giant image pull, a pod that never goes ready — sits in `starting` for as long as it takes,
-and Kill is exactly the button for it. That is the case Kill was built for; a fast-failing build is
-not.
+**When the `starting` window *is* long enough to use.** Kill is reachable whenever a bring-up actually
+takes time, and two ordinary things make it do so:
+
+- **A slow or hung build** — a large image pull, a pod that never goes ready. It sits in `starting`
+  indefinitely, and Kill is exactly the button for it. This is what Kill was built for.
+- **A queued build.** Builds run on a small pool, so a Retry can wait behind other environments'
+  bring-ups — a cold clone runs for minutes — while yours shows `starting` and offers Kill the whole
+  time.
+
+If you do catch it, Kill lands you on `stopped` and Reset opens up. Just do not *plan* on it: whether
+that window exists is a property of how busy the controller is, not of your environment.
 
