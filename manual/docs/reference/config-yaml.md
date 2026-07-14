@@ -1,0 +1,508 @@
+# `.kubecoder/config.yaml`
+
+`.kubecoder/config.yaml` describes **the environment**: which branch is checked out, which extra
+repositories come along, which catalog services and tool sidecars run alongside your code, which
+ports are exposed, what the agent is allowed to reach, and what it is told about the place it is
+running in.
+
+It lives in the repository the environment was created from, at
+`<repo>/.kubecoder/config.yaml`. KubeCoder's **controller** reads it — from the checkout on disk,
+every time it builds or rebuilds the pod.
+
+## Which file do you want?
+
+Two files, two concerns. Getting this wrong is the most common first mistake:
+
+| | `.kubecoder/config.yaml` | [`.kubecoder/project.yaml`](project-yaml.md) |
+| --- | --- | --- |
+| Owns | the environment's **shape** | the project's **automation** |
+| Read by | the **controller**, when it builds the pod | **`kc`**, inside the pod, when you run it |
+| Holds | repos, profile, services, tools, secrets, ports | `setup` / `build` / `test` / `lint` per component |
+
+Build and test commands do **not** belong in `config.yaml`. The one bridge between the two is
+`setup:` — see [Using both files together](#using-both-files-together).
+
+## You do not have to write one
+
+If the repository has no `.kubecoder/config.yaml`, the controller **writes a default one into the
+checkout** the first time it brings the environment up: launch in the repository's own directory,
+the deployment's default profile, the deployment's default GitHub level, nothing else. A missing
+file is never an error — the environment just comes up plain.
+
+That file is in your checkout, so commit it and edit from there.
+
+## When an edit takes effect
+
+This is the half of the file that is not visible in the keys, and the half that surprises people.
+An edit to `config.yaml` does **not** reach a running environment by itself — something has to
+apply it, and *what* applies it depends on the key.
+
+Four classes. Every key below says which one it is in.
+
+### 1. A sync applies it, no restart
+
+[`kc env sync`](cli/kc-env-sync.md) (or **Sync** in Telegram) applies these to a
+running environment straight away:
+
+- a **new entry under `repos:`** whose checkout is not on disk yet — sync clones it;
+- **`sslOffload`** on a port that already exists — the HTTPS front door is a change to the edge, not
+  to the pod.
+
+Sync never pulls, never deletes, never switches branches. See [Syncing an
+environment](../behavior/sync.md).
+
+### 2. It forces a pod restart, and sync tells you so
+
+`profile`, `services`, `ports`, `secrets`, `capabilities.github`, `tools`, and any change to the set
+of `repos:` entries marked `shared: true`. These change the *composition* of the pod, so the pod has
+to be recreated.
+
+A `safe-sync` **refuses** and names what is waiting; `partial-sync` applies the rest and reports
+these as *left unapplied*; `full-sync` applies them and restarts the pod. Your working tree survives
+the restart. The full rules: [the eight changes that force a
+restart](../behavior/sync.md#the-eight-changes-that-force-a-restart).
+
+### 3. It is read when the pod is **built** — and no sync will tell you
+
+`setup`, `packages`, `preamble`, `cwd`, `homeOverlays`, `codeTunnel.autoStart`,
+`capabilities.kubeDevWrite`, `capabilities.kubePrdWrite`.
+
+These are not part of the comparison that decides whether a restart is needed, so **a `safe-sync`
+after editing one of them reports a clean, successful sync and changes nothing.** It is not lying —
+no restart is *needed* — but it is not what you wanted either.
+
+To apply them, rebuild the pod: **`full-sync`** (*Sync + restart* in Telegram), or a
+[Stop](../behavior/lifecycle.md#stop) followed by a [Start](../behavior/lifecycle.md#start).
+
+### 4. Only a fresh clone follows it
+
+`ref` (and a `repos:` entry's own `ref`). An existing checkout is **never** moved onto another
+branch — not by a sync, not by a restart. Only a *fresh* clone follows `ref`: a brand-new
+environment, or a [Reset](../behavior/lifecycle.md#reset). In a running environment, switch the
+branch yourself with `git`.
+
+## An annotated example
+
+Every key the file has, in one valid file. Nothing here is required — an empty file is a valid
+`config.yaml`.
+
+```yaml
+# The branch the environment checks out on a FRESH clone. The repo decides its own branch;
+# an existing checkout is never moved onto it. Absent = the repo's default branch.
+ref: main
+
+# Where a Claude session starts, and where `setup:` runs. Relative to /work.
+# Absent = the repository's own directory name, which is usually what you want.
+cwd: myapp
+
+# The environment profile: the dev container's image and its CPU/memory limits.
+# The name comes from the deployment's catalog; absent = the deployment's default profile.
+profile: python
+
+# Extra repositories, cloned into /work/<path> alongside the primary one.
+repos:
+  - url: https://github.com/acme/shared-lib
+    path: shared-lib
+    ref: develop            # optional; only a fresh clone follows it
+  - url: https://github.com/acme/reference-docs
+    path: reference-docs
+    shared: true            # one clone, shared by every environment of this project, mounted in
+
+capabilities:
+  github: rw                # none | rw — `rw` projects a GitHub token into the environment
+  kubeDevWrite: true        # write access to the dev cluster; absent = the deployment's default
+  kubePrdWrite: false       # write access to the prd cluster; absent = the deployment's default
+
+# Catalog services that run alongside your code, as sidecars in the same pod.
+# The names come from the deployment's catalog (see "Names that come from the catalog").
+services:
+  - postgres                # bare name: run it, expose nothing
+  - use: minio              # selector form: run it AND publish these ports on the env's address
+    expose: [9000]
+
+# Tool sidecars you can reach with `kc cexec <name> <command>`.
+tools:
+  - use: playwright         # a curated toolchain from the deployment's catalog
+    expose: [9323]          # optional, like a service
+  - name: pdf-tools         # an inline, repo-private tool sidecar
+    image: ghcr.io/acme/pdf-tools:1.4
+    command: ["cat"]        # the keep-alive command; this IS the default
+    args: []
+    tty: true               # the default; keeps the idle container alive
+    workingDir: /work
+    env:
+      - name: PDF_CACHE
+        value: /tmp/pdf
+    resources:              # REQUIRED on an inline tool, and must carry limits.memory
+      limits:
+        memory: 512Mi
+        cpu: "1"
+    activationWrapper: ["/opt/pdf/activate"]   # optional argv prefix for every `kc cexec` command
+    shmSize: 1Gi                               # optional; bigger /dev/shm (Chromium, Playwright)
+    instructions: |
+      Renders and inspects PDFs. Run pdftoppm/pdftotext here via `kc cexec pdf-tools …`.
+
+# Environment variables projected from the deployment's secret catalog: ENV_VAR: <catalog key>.
+secrets:
+  OPENAI_API_KEY: openai-api-key
+
+# apt packages installed into the dev container at pod start, before `setup:`.
+packages:
+  - libpq-dev
+
+# Shell commands run once at pod start, in `cwd`, after the repositories are checked out.
+setup:
+  - kc project setup
+
+# The VS Code tunnel. Present only to turn the automatic start OFF; the tunnel itself is
+# granted by the profile, not by this block.
+codeTunnel:
+  autoStart: true
+
+# Free text rendered into the environment's CLAUDE.md — what the agent should know about
+# the place it is running in.
+preamble:
+  instructions: |
+    This environment runs the acme web app. Postgres is on localhost:5432.
+    Use `kc project build` and `kc project test` rather than invoking pnpm directly.
+
+# Ports your code listens on, published on the environment's own address.
+ports:
+  - name: web
+    port: 3000
+    type: http
+    sslOffload: true        # https://web.<env-id>.home, TLS terminated at the edge
+  - name: api
+    port: 8080
+    type: http              # http://<env-id>.home:8080
+
+# Extra directories in the environment's home that survive a pod restart, on top of the
+# built-in list. One direct child of the home directory per entry.
+homeOverlays:
+  - .gradle
+  - .m2
+```
+
+## Key reference
+
+### `profile`
+
+The **environment profile** — the dev container's image and its CPU/memory limits. A name from the
+deployment's [catalog](#names-that-come-from-the-catalog).
+
+- Default: the deployment's default profile.
+- The profile also decides which *capabilities* the environment has at all — whether a VS Code
+  tunnel is available, whether Claude auto-starts.
+- **Forces a restart.**
+
+### `ref`
+
+The branch the environment's primary repository is checked out at. The repository declares its own
+branch here, rather than the person creating the environment picking one.
+
+- Default: the repository's default branch.
+- **Only a fresh clone follows it.** A running environment's checkout is never moved.
+- A *redirection* file is legitimate: a default branch whose `.kubecoder/config.yaml` contains
+  nothing but `ref: some-branch`. On a fresh clone the controller checks that branch out and re-reads
+  the real `config.yaml` **from it** — so the branch you develop on owns the environment's shape.
+
+### `cwd`
+
+Where a Claude session starts by default, and the directory `setup:` runs in. Relative to `/work`.
+
+- Default: the primary repository's own directory name (`/work/<repo>`).
+- **Read when the pod is built** — a sync will not apply it and will not warn.
+- A session can always be launched somewhere else; see [which directory a new session starts
+  in](../behavior/sessions.md#which-directory-a-new-session-starts-in).
+
+### `repos`
+
+Extra repositories checked out alongside the primary one. A list of entries:
+
+| Key | Meaning |
+| --- | --- |
+| `url` | the clone URL (required) |
+| `path` | where it lands: `/work/<path>` (required) |
+| `ref` | the branch to check out — **on a fresh clone only** |
+| `shared` | `true` = one clone shared by every environment of this project, *mounted* into the pod (default `false`) |
+
+- An **ordinary** entry (`shared` absent or `false`): adding one is picked up by **any sync** — the
+  missing checkout is cloned. Removing one changes nothing; the checkout stays on disk.
+- A **shared** entry: the clone is made outside `/work` and mounted in, so the *mount set* changes
+  and the pod must be recreated. **Adding, removing, or flipping `shared` forces a restart.** A sync
+  will clone it and then tell you the mount is still waiting on the restart — see [the shared-repo
+  wrinkle](../behavior/sync.md#one-wrinkle-a-shared-repo-is-cloned-but-not-yet-there).
+- Sync **never pulls** an existing checkout and **never deletes** one.
+
+Use `shared: true` for big read-only reference repositories that every environment of the project
+wants and none of them writes.
+
+### `capabilities`
+
+#### `capabilities.github`
+
+`none` | `rw`. `rw` projects a GitHub token into the environment, so `gh` and `git push` work.
+
+- Default: `none` (but the *auto-written* default manifest uses the deployment's configured level).
+- **Forces a restart.**
+
+#### `capabilities.kubeDevWrite` / `capabilities.kubePrdWrite`
+
+Write access to the dev / prd Kubernetes cluster, as a **three-state** switch:
+
+- **absent** — inherit the deployment's default (this is the normal case);
+- `true` — force the write grant on;
+- `false` — force it off, even if the deployment defaults it on.
+
+An environment always gets a **read** kubeconfig; a granted cluster additionally gets a
+write-capable one. **Read when the pod is built** — a sync neither applies this nor warns about it,
+so rebuild the pod after changing it.
+
+### `services`
+
+Catalog services (Postgres, object storage, a message broker — whatever the deployment curates) that
+run **as sidecars in your pod**, reachable on `localhost`. Two forms, mixable in one list:
+
+```yaml
+services:
+  - postgres              # bare name
+  - use: minio            # selector form
+    expose: [9000]        # publish these of its ports on the environment's own address
+```
+
+`expose` is what makes a service port reachable from **outside** the pod, on the environment's
+address. Inside the pod, a service is on `localhost` whether it is exposed or not.
+
+The names come from the deployment's [catalog](#names-that-come-from-the-catalog). Where the catalog
+gives a service a data folder, that data lives in the environment's own storage and survives a
+restart (a service the catalog declares no data folder for is ephemeral — its writes go with the
+pod). **Forces a restart** — both adding/removing a service and changing its `expose` list.
+
+### `tools`
+
+Tool sidecars: extra containers in the same pod, sharing `/work` and the home directory, idling and
+ready for [`kc cexec <name> <command>`](cli/kc-cexec.md). This is how a repository gets
+a heavyweight toolchain (a browser stack, a compiler, a document renderer) without bloating the dev
+image.
+
+An entry is **either** a catalog selector **or** an inline tool.
+
+**The selector form** — a curated toolchain from the deployment's
+[catalog](#names-that-come-from-the-catalog):
+
+```yaml
+tools:
+  - use: playwright
+    expose: [9323]     # optional, exactly like a service
+```
+
+The container is named after `use`, so that is what you pass to `kc cexec`.
+
+**The inline form** — a tool this repository defines itself:
+
+| Key | Meaning |
+| --- | --- |
+| `name` | the container name and the `kc cexec` selector. **Required**; must be a DNS label (lowercase letters, digits and `-`, starting and ending alphanumeric, ≤63 chars) |
+| `image` | the container image. **Required** |
+| `command` | the keep-alive command. Default `["cat"]` — it must be something that idles |
+| `args` | arguments to `command`. Default empty |
+| `tty` | keep a TTY attached so the idle container stays up. Default `true` |
+| `workingDir` | the container's working directory. Default: the image's own |
+| `env` | plain `name`/`value` environment variables. No secret references — a tool sidecar gets none |
+| `resources` | the raw Kubernetes resources block. **Required**, and it **must** carry `limits.memory` |
+| `activationWrapper` | an argv prefix prepended to every command `kc cexec` runs in this tool (e.g. an activation script inside the image). Absent = none |
+| `shmSize` | the size of the tool's `/dev/shm` (e.g. `1Gi`) — Chromium and Playwright outgrow the 64 MB default. Absent = the platform default |
+| `instructions` | free text rendered into the environment's CLAUDE.md, telling the agent what this tool is for |
+
+A tool name must be unique among tools **and** must not collide with a service name — they are
+containers in one pod.
+
+**Forces a restart** — adding or removing a tool, and any edit to a tool's image, command, args,
+env, or resources.
+
+### `secrets`
+
+Environment variables projected into the dev container from the deployment's **secret catalog**:
+
+```yaml
+secrets:
+  OPENAI_API_KEY: openai-api-key      # ENV_VAR_NAME: <catalog key name>
+```
+
+The key on the left is the variable name your code sees; the value on the right is a key in the
+deployment's [catalog](#names-that-come-from-the-catalog). The secret value itself never appears in
+your repository.
+
+**Forces a restart.**
+
+### `packages`
+
+apt packages installed into the dev container at pod start (`apt-get update`, then
+`apt-get install -y <packages>`), **before** `setup:` runs.
+
+- Default: none — no install runs at all.
+- The install is *advisory*: if it fails, the environment still comes up and the failure is reported
+  in the environment's setup status.
+- **Read when the pod is built** — no sync applies it. Rebuild the pod.
+
+Packages are reinstalled on every pod start, so keep the list short; anything heavy belongs in a
+profile image or a tool sidecar.
+
+### `setup`
+
+Shell commands run once at pod start, in `cwd`, as the environment's user, after the repositories
+are checked out and `packages:` are installed. They run in order.
+
+- Default: none.
+- *Advisory*: a failing command does not fail the environment. The result shows up in the
+  environment's setup status, and Claude sessions start regardless.
+- **Read when the pod is built** — no sync applies it. This is the trap people hit most: editing
+  `setup:` and running a `safe-sync` gives you a clean, successful sync that did nothing. Rebuild the
+  pod.
+
+The recommended value is a single line:
+
+```yaml
+setup:
+  - kc project setup
+```
+
+so that setup has exactly one definition — the one in
+[`.kubecoder/project.yaml`](project-yaml.md#setup-build-test-lint).
+
+### `codeTunnel`
+
+```yaml
+codeTunnel:
+  autoStart: false
+```
+
+`autoStart` decides whether the [VS Code tunnel](../behavior/tunnel.md) starts with the pod. Default
+`true` — the tunnel is on by default. Setting it to `false` does not remove the tunnel; it can still
+be started on demand.
+
+Whether the environment has a tunnel **at all** is decided by the `profile`, not here.
+
+**Read when the pod is built.**
+
+### `preamble`
+
+```yaml
+preamble:
+  instructions: |
+    Free text.
+```
+
+Rendered into the environment's `CLAUDE.md`, so it is the first thing the agent reads about where it
+is. Use it for the things a newcomer would need to be told: which service is on which port, which
+commands to prefer, what not to touch. Static text — no templating, no substitution.
+
+Default: empty (nothing is rendered). **Read when the pod is built.**
+
+### `ports`
+
+The ports **your own code** listens on (as opposed to a catalog service's ports, which are exposed
+via `services[].expose`). Each entry:
+
+| Key | Meaning |
+| --- | --- |
+| `name` | the port's name. **Required**; a DNS label (lowercase letters, digits and `-`, ≤63 chars), unique among ports. It becomes the hostname when offloaded |
+| `port` | the port number your code listens on. **Required** |
+| `type` | `http` (default) \| `https` \| `tcp` \| `udp` \| `tcp/udp` |
+| `sslOffload` | `true` = terminate TLS at the edge. Only valid on a `http` port. Default `false` |
+
+How the port is reached:
+
+- plain `http` → `http://<env-id>.home:<port>`
+- `https` (your app serves its own TLS) → `https://<env-id>.home:<port>`
+- `http` + `sslOffload: true` → **`https://<name>.<env-id>.home`**, no port number: the platform
+  terminates TLS for that hostname and forwards plain HTTP to your app, which needs no certificate
+- `tcp` / `udp` / `tcp/udp` → reachable on `<env-id>.home:<port>`, but not a URL
+
+**Adding, removing, renaming or renumbering a port forces a restart.** Toggling `sslOffload` on an
+existing port does **not** — any sync that gets past the restart gate applies it. Changing an
+existing port's `type` reaches the environment's Service only when the pod is rebuilt.
+
+### `homeOverlays`
+
+Extra directories in the environment's home that are **persisted per environment**, on top of the
+built-in list — which already covers `.cache`, `.npm`, `.npm-global` and the VS Code server
+directories. Use it for a package manager's cache or toolchain store that would otherwise be
+re-downloaded on every pod start:
+
+```yaml
+homeOverlays:
+  - .gradle
+  - .m2
+```
+
+Each entry is a **single direct child** of the home directory: not absolute, no `/`, not `.` or
+`..`. Anything else is rejected. Naming a directory that is already built in is harmless — the lists
+are merged, not duplicated.
+
+**Read when the pod is built** — no sync applies it, and no sync warns about it. Rebuild the pod.
+
+## Names that come from the catalog
+
+Four things in this file are **names, not definitions**:
+
+- `profile`
+- every entry in `services:`
+- every `use:` in `tools:`
+- every **value** in `secrets:`
+
+They are resolved against your KubeCoder deployment's own configuration — the **controller config**,
+delivered at deploy time by the chart — not against anything in your repository. That is what makes
+them useful: the operator curates one Postgres, one Playwright toolchain, one OpenAI key, and every
+repository selects them by name.
+
+**This manual cannot list the names**, because they are per-deployment and change without any code
+change. The live list is in the controller's configuration (the chart's controller-config values for
+your deployment) — that is the one place to look, and the operator who deployed KubeCoder owns it.
+
+A name that is not in the catalog is **not** caught when the file is parsed: the environment fails
+to come up, and the failure is reported on the environment.
+
+## Validation, and where the errors show up
+
+The file is parsed **strictly**:
+
+- **An unknown key is an error, not a warning.** A typo (`porst:`, `sslOfload:`) fails the whole
+  file. There is no key that is silently ignored.
+- A tool `name` and a port `name` must be DNS labels; port names must be unique among ports; tool
+  names must be unique among tools and must not collide with a service name.
+- An inline tool **must** declare `resources`, carrying `limits.memory`.
+- `shmSize`, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
+- `sslOffload: true` is only valid on a `type: http` port.
+- `activationWrapper`, when present, must be a non-empty argv whose first element is not blank.
+- A `homeOverlays` entry must be a single home-relative directory name.
+
+Where the failure lands depends on what you were doing:
+
+- **Creating, starting or resetting** an environment with a bad `config.yaml` → the environment goes
+  to **error**, and the reported problem says `.kubecoder/config.yaml is invalid` with the parse
+  error as detail.
+- **Syncing** a running environment with a bad `config.yaml` → the sync **fails** with the same
+  message and **nothing is applied**. The running environment is untouched.
+
+## Using both files together
+
+`config.yaml` is read once when the pod is built, by the controller.
+[`project.yaml`](project-yaml.md) is read every time you run `kc project`, inside the pod. The clean
+arrangement is:
+
+```yaml
+# .kubecoder/config.yaml
+setup:
+  - kc project setup
+```
+
+```yaml
+# .kubecoder/project.yaml
+projects:
+  root:
+    setup: uv sync --all-packages
+```
+
+so the environment's setup and the project's setup are the same thing, defined once, and an agent
+that runs `kc project setup` after pulling a change does exactly what pod start does.

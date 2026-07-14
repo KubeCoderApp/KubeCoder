@@ -1,0 +1,195 @@
+# `.kubecoder/project.yaml`
+
+`.kubecoder/project.yaml` names a repository's **curated entry points**: how to set it up, build it,
+test it, lint it — one set per build unit. It exists so that "build the project" has a definite
+answer. An agent asked to build runs [`kc project build`](cli/kc-project-build.md) and gets *your*
+build, not a plausible guess at one; a green `kc project build && kc project test` is a signal you
+can trust.
+
+It is read by **`kc`, inside the environment**. Nothing else reads it: no controller, no Kubernetes,
+no network. Editing it takes effect on the next `kc project` run — there is nothing to sync and
+nothing to restart.
+
+## Which file do you want?
+
+| | [`.kubecoder/config.yaml`](config-yaml.md) | `.kubecoder/project.yaml` |
+| --- | --- | --- |
+| Owns | the environment's **shape** | the project's **automation** |
+| Read by | the **controller**, when it builds the pod | **`kc`**, inside the pod, when you run it |
+| Holds | repos, profile, services, tools, secrets, ports | `setup` / `build` / `test` / `lint` per component |
+
+## Where it lives, and which one `kc` reads
+
+One file per repository, beside `config.yaml`: `<repo>/.kubecoder/project.yaml`.
+
+`kc project` looks for `.kubecoder/project.yaml` **relative to the directory you are standing in**,
+and it does **not** search upwards. That is an operator-visible fact, not an implementation detail:
+
+```sh
+cd /work/myapp        && kc project list   # reads /work/myapp/.kubecoder/project.yaml
+cd /work/other-repo   && kc project list   # reads /work/other-repo's file — a different project
+cd /work/myapp/backend && kc project list  # finds nothing: there is no project.yaml here
+```
+
+So each repository in the environment can carry its own `project.yaml`, and **where you stand
+decides which one runs**. Sub-projects inside a repository are *components* in the repository's one
+file — not files of their own.
+
+## An annotated example
+
+```yaml
+projects:                    # the build units, keyed by component name
+  root:                      # `root` is the reserved key: the repository itself
+    description: The acme web app — a pnpm frontend and a poetry backend.
+    jenkins: acme-web        # the repo's Jenkins pipeline name
+    setup: pnpm install --frozen-lockfile     # a single statement: a bare string
+
+  frontend:                  # any other key is a folder name — and its default working directory
+    description: React UI
+    build: pnpm build
+    test: pnpm exec playwright test
+    lint: pnpm lint
+
+  backend:
+    description: FastAPI service
+    cwd: services/api        # override the default working directory (default would be ./backend)
+    setup:                   # several statements: a list, run in this order, fail-fast
+      - poetry install --no-interaction
+      - poetry run cli prepare
+    build: poetry run cli build
+    test: poetry run pytest .
+    lint: poetry run ruff check .
+
+autopatch:                   # reserved; validated, but nothing reads it today
+  cycle: 2w
+```
+
+Everything is optional. An empty file is a valid (component-less) manifest.
+
+## `projects:` — the components
+
+A map, keyed by **component name**:
+
+- **`root`** is reserved: it means the repository itself, and its working directory is the
+  repository root. Repo-level `description` and `jenkins` belong here.
+- **Every other key is a folder name** — `frontend`, `backend`, `docs` — and that folder is the
+  component's working directory unless `cwd` says otherwise.
+
+The **order of the keys in the file is load-bearing**: components run, and are listed, in file
+order. A repository does not have to declare `root` — a repo that is only sub-projects can declare
+only those.
+
+The component names are what you pass elsewhere as `--project`: to
+[`kc project build`](cli/kc-project-build.md) and its siblings, to `kc session`, and to the bot's
+project commands.
+
+### `setup` / `build` / `test` / `lint`
+
+The four verbs. Each is either **a single string** or **a list of strings**:
+
+```yaml
+setup: poetry install --no-interaction     # one statement
+
+setup:                                     # several, in order
+  - poetry install --no-interaction
+  - poetry run cli prepare
+```
+
+- Each statement is a **shell command line**, run in the component's working directory.
+- Statements run **in file order, one at a time, fail-fast**: the first non-zero exit stops the whole
+  run — no later statement, and no later component, runs.
+- A verb a component does not declare is a **skip**, not a failure: `root` with no `build` is
+  perfectly normal, and `kc project build` just notes it and moves on.
+
+Running them:
+
+```sh
+kc project build                              # every component, in file order
+kc project test --project backend             # one component
+kc project lint --project frontend,backend    # several
+```
+
+The output is deliberately terse — one status line per statement, `[  OK  ]` or `[FAILED]`, and on
+failure the failing command's output. Full flag reference:
+[`kc project`](cli/kc-project.md).
+
+### `cwd`
+
+Overrides the component's working directory.
+
+- Absent (the normal case) → the **component key**: `root` is the repository root, `frontend` is
+  `<repo>/frontend`.
+- A relative path → joined onto the repository root.
+- An absolute path → used verbatim.
+
+`cwd` is the only spelling; there is no `path` synonym, and writing one is an error.
+[`kc project list`](cli/kc-project-list.md) prints each component's **effective** working directory,
+which is the directory the verbs will actually run in — so if you are unsure, ask it.
+
+### `description`
+
+A one-line human summary of the component. It is not decoration: it is what
+[`kc project list`](cli/kc-project-list.md) shows, and what an agent picking a project to work in
+reads. On `root`, it is the repository's own description.
+
+### `jenkins`
+
+The name of the component's Jenkins pipeline. A repository has one Jenkinsfile, so this normally
+lives on `root`; a per-component override is allowed but rare.
+
+## `autopatch:`
+
+```yaml
+autopatch:
+  cycle: 2w
+```
+
+The auto-patch opt-in, carried **with the repository** so it travels with it. `cycle` is a cadence: a
+positive integer plus a unit — `h`, `d`, `w`, `m`, `y` (`2w` = every two weeks). A malformed cadence
+fails the file at parse.
+
+Nothing reads it today. It is validated and reserved for the scheduled-patching machinery, so
+declaring it now is safe and means no rename later.
+
+## Validation and failure modes
+
+The file is parsed **strictly**:
+
+- **An unknown key is an error, at every level.** `path:` instead of `cwd:`, a misspelled verb, a
+  stray top-level key — all fail the file loudly. Nothing is silently ignored.
+- A verb must be a **string or a list of strings**. A mapping, or a list with a non-string in it, is
+  an error.
+- An **empty file is valid** — a manifest with no components.
+
+What the commands do about it:
+
+| Situation | `kc project info` | `kc project list` | `setup` / `build` / `test` / `lint` |
+| --- | --- | --- | --- |
+| **No `project.yaml`** | prints *"not set up"*, exits **0** | fails loudly, exit **1** | fail loudly, exit **1** |
+| **Malformed `project.yaml`** | fails, exit **1** | fails, exit **1** | fail, exit **1** |
+| Unknown `--project NAME` | — | — | usage error, exit **2**, before anything runs |
+
+[`kc project info`](cli/kc-project-info.md) is the deliberate exception: an absent manifest is a
+normal answer ("this repository has no curated automation"), not an error — so it is the safe thing
+for an agent to run first.
+
+## Using both files together
+
+`config.yaml`'s `setup:` runs at pod start; `project.yaml`'s `setup` runs when you ask for it. Point
+the first at the second and setup has exactly one definition:
+
+```yaml
+# .kubecoder/config.yaml
+setup:
+  - kc project setup
+```
+
+```yaml
+# .kubecoder/project.yaml
+projects:
+  root:
+    setup: uv sync --all-packages
+```
+
+Now a fresh pod and an agent re-running setup after a pull do the same thing, and there is one place
+to change it.

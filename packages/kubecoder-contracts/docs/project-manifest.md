@@ -31,7 +31,7 @@ worker task (slice 074, WK-07); no `Manifest` change accompanies it.
     strings**, normalized to an ordered `list[str]` (empty when absent or YAML-null). Statements
     run in file order; a component with no statements for a verb is the worker's skip case, not an
     error.
-  - `description` — human summary (the future MCP `list_projects` tool consumes it). On `root` it
+  - `description` — human summary (the MCP `list_projects` tool consumes it). On `root` it
     is the repo's own description.
   - `cwd` — optional working-directory override. **`cwd` is the single canonical key** (matching
     `Manifest.cwd`); there is deliberately no `path` synonym. Absent means the reader defaults it

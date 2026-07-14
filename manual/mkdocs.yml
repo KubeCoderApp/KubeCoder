@@ -77,6 +77,8 @@ validation:
 nav:
   - Home: index.md
   - Reference:
+      - .kubecoder/config.yaml: reference/config-yaml.md
+      - .kubecoder/project.yaml: reference/project-yaml.md
       - The kc CLI:
           - Overview: reference/cli/index.md
           - kc: reference/cli/kc.md
