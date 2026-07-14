@@ -70,8 +70,12 @@ The gate exposes two read-only queries (both via `EnvironmentService`, which own
 outside it touches `EnvGate` directly):
 
 - **`job_in_flight`** — "is a job (and which kind) in flight for env X?" `RecoveryService` uses it to
-  skip an env whose bring-up is genuinely in flight (so a legitimately slow bring-up is never flagged
-  `error`) and to make delete-resume idempotent across its 60s loop. See [recovery.md](recovery.md).
+  skip an env whose bring-up is **actually running** — a slow clone that a pool thread has picked up
+  holds the slot for its whole run, so it is not flagged `error` — and to make delete-resume idempotent
+  across its 60s loop. Note what it does **not** answer: the slot is taken on the **worker** thread, so
+  a bring-up that has been *submitted* but is still queued reports nothing in flight, for an unbounded
+  time. It is defence-in-depth for recovery, never a suppression argument on its own. See
+  [recovery.md](recovery.md).
 - **`job_epoch`** — "how many jobs have **started** for env X?" (slice 082). The same question asked so
   that it survives *time passing*, which is what a caller deciding across slow work actually needs.
   `in_flight` is a **point-in-time** fact: a job can take the slot, mutate the env's pod, and release

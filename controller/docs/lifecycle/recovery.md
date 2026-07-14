@@ -293,15 +293,27 @@ pass's scope — it acts only on bring-up ops (`create`/`start`). The operator c
 the force-**kill** action (a zero-grace pod deletion; see [operations.md](operations.md)) rather than
 any automatic re-drive (slice 051, D111).
 
-## Never false-positive a slow bring-up; never leave a sticky error (D131)
+## Don't fight a slow bring-up; never leave a sticky error (D131)
 
-Two guards keep recovery from fighting a bring-up that is merely slow. First, `_is_stuck` also consults
-the [lifecycle gate](gate.md)'s in-flight query (via `EnvironmentService.job_in_flight`) and **skips an
-env whose bring-up is genuinely in flight** — *additional* to the 300s grace, not a replacement, so a
-legitimately slow (>300s pre-pod) bring-up still holds the job slot and is never flagged `error`.
-Second, a successful `_bring_up` **clears any recorded error** on completion, so an error a recovery
-pass recorded can never outlive a now-Ready pod (a recovered env that finishes converges `running`, not
-`error`). The clear is gated on there being an error to clear, so the happy path adds no metadata write.
+Two guards keep recovery from fighting a bring-up that is merely slow — and **only the second one is
+absolute**.
+
+First, `_is_stuck` also consults the [lifecycle gate](gate.md)'s in-flight query (via
+`EnvironmentService.job_in_flight`) and **skips an env whose bring-up is actually running** —
+*additional* to the 300s grace, not a replacement. It is **defence-in-depth, not a guarantee**, and the
+boundary is worth being exact about: the job slot is acquired on the **worker** thread, so the guard
+covers a bring-up a pool thread has already picked up (a legitimately slow — >300s pre-pod — clone
+holds the slot for its whole run and is never flagged `error`), and it covers **nothing** for one that
+is still *queued* behind the four bring-up workers, which reports nothing in flight for an unbounded
+time. Such an env **can** be flagged `error` past the grace window. That is why no suppression argument
+here may rest on the slot (`INVARIANT.md` §"The job slot is defence-in-depth"), and why the text the
+pass records claims nothing about a running bring-up (see the marker-absent branch above).
+
+Second — and this is the guard that actually closes that shape — a successful `_bring_up` **clears any
+recorded error** on completion, so an error a recovery pass recorded can never outlive a now-Ready pod:
+the queued bring-up that was flagged runs, succeeds, drops the error, and the env converges `running`,
+not `error`. The clear is gated on there being an error to clear, so the happy path adds no metadata
+write.
 
 ## Interrupted delete is resumed (D131)
 

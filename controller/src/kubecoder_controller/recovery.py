@@ -1,5 +1,5 @@
-"""Stuck-environment recovery — the periodic backstop for an env that has **no pod** and no
-bring-up running (slice 023, #60; slice 082).
+"""Stuck-environment recovery — the periodic backstop for an env left with **no pod**, long past
+the ``create``/``start`` it is under (slice 023, #60; slice 082).
 
 A bring-up runs fire-and-forget on a worker thread (``EnvironmentService._bring_up``): it
 applies the ConfigMap/Secret/RBAC/Service then creates the pod. If the process dies between
@@ -223,9 +223,16 @@ class RecoveryService:
         ``stopping``), but that is cleared by the operator-triggered Kill escape hatch (slice 051) —
         auto-recovery of a stuck stop is deliberately out of this pass's scope.
 
-        The in-flight guard (RD-2) is *additional* to the 300s grace: a legitimately slow (>300s
-        pre-pod) bring-up still holds the job slot, so the gate reports it in-flight and it is never
-        flagged ``error`` at the source (R-005)."""
+        The in-flight guard (RD-2) is *additional* to the 300s grace — and it is **defence-in-depth,
+        not a guarantee**. The job slot is acquired on the **worker** thread (``env_gate.job``), so
+        it covers a bring-up a pool thread has already picked up: a legitimately slow (>300s
+        pre-pod) clone holds the slot for its whole run, the gate reports it in-flight, and it is
+        never flagged ``error`` at the source (R-005). It covers **nothing** for a bring-up that is
+        still *queued* behind the four bring-up workers — ``job_in_flight`` reports nothing in
+        flight for an unbounded time — so such an env CAN be flagged past the grace window. That
+        shape is bounded by ``_clear_error_on_success`` (the bring-up drops the error when it lands,
+        and the env converges ``running``), and :func:`_no_pod_error`'s text is careful to claim no
+        bring-up state the pass cannot know."""
         return (
             meta.op in BRINGUP_OPS
             and meta.last_error is None
