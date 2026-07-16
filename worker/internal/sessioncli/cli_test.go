@@ -794,9 +794,11 @@ func TestSmartDefaultEmptyPwdFailsLoud(t *testing.T) {
 // --- slice 087 / #139 (CT-13): the smart default EXCLUDES already-attached sessions ---
 //
 // Slice 067 hid attached sessions from the reconnect picker only; the smart default still counted
-// them and auto-opened a lone one, mirroring it into a second tmux client (tmux then sizes the
-// window to the SMALLEST attached client). runningInCwd now applies the picker's attached filter,
-// full stop: 0 unattached -> create fresh; exactly 1 -> open it; >=2 -> the picker.
+// them and auto-opened a lone one, mirroring it into a second tmux client rather than giving it an
+// independent view: both clients share ONE window, which tmux resizes to fit the newly-attached
+// client under its default `window-size latest`, reflowing the terminal already in the session.
+// runningInCwd now applies the picker's attached filter, full stop: 0 unattached -> create fresh;
+// exactly 1 -> open it; >=2 -> the picker.
 
 // countingAttached returns an AttachedNames seam reporting `names` as attached and counting its
 // calls, so a test can assert the seam is queried exactly ONCE per invocation (the smart default
