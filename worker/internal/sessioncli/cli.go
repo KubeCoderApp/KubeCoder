@@ -12,9 +12,11 @@
 // injectable seam (Deps): the localhost client, the tea.Program runner, the stdout/stderr writers,
 // the tmux-attach exec, and a TTY detector — so the ordering/keymap/empty-list/Esc/no-TTY logic and
 // the direct create mode are fully covered with fakes (no real terminal, no real tmux, no network).
-// The program itself holds no effects: it returns an outcome that the caller performs once the
-// terminal is restored (applyOutcome). The model is preferentially driven via Update/View directly
-// in tests.
+// The program decides but never acts: it returns an outcome, and the caller performs every effect
+// that outcome implies once the terminal is restored (applyOutcome) — it starts, opens and attaches
+// nothing itself, and writes nothing to the terminal. Its one call of its own is the read-only
+// launch-folder candidate fetch on the view transition (sessionApp, app.go). The model is
+// preferentially driven via Update/View directly in tests.
 package sessioncli
 
 import (

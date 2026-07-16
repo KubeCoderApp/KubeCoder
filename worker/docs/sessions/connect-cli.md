@@ -133,8 +133,9 @@ The exception is a frame rendered before the program knows its size, which has n
 so renders unbounded. Bubble Tea reports the size only after the first frame, and only when its
 **output** is a terminal — while the picker gates on **stdin** being one, so `kc session > file`
 never learns a size at all. Rendering nothing until sized would blank that case permanently, so
-unbounded is the honest answer; wherever a size is coming, the sized re-render replaces the frame
-before it is flushed.
+unbounded is the honest answer. Where a size *is* coming, the sized re-render normally replaces the
+frame before the renderer's next flush — normally, not always: it is a race with the flush tick, so
+the worst case is a brief flicker rather than lost content.
 
 **Why one program in the alternate screen (D163, amending D072).** D072's choice of a Go TUI library
 stands — same library, different screen model. Two things drove the change. The pickers used to
