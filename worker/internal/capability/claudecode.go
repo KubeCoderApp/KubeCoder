@@ -30,6 +30,13 @@ func NewClaudeCode(cfg *config.Config, holder *session.ReportHolder) *ClaudeCode
 // present), so a fresh boot session emits no 0001-01-01 instant and no empty-string id.
 // ResumedFrom is read from the report holder (SessionEntry has no resumedFrom), present only when
 // the boot session's hook reported a resume.
+//
+// lastActivityAt is DERIVED from the boot session's transcript mtime through the same
+// session.DeriveLastActivity every other surface uses, with the entry's stored timestamp as the
+// fallback — this capability reads the registry directly rather than through the manager, so it
+// must share the derivation, not re-implement it. It takes no manager lock, so it has no WK-08
+// hazard. The guarded set is applied to the DERIVED value: a boot session with neither a transcript
+// nor a stored timestamp still emits no 0001-01-01.
 func (c *ClaudeCode) Status() contracts.ClaudeCodeStatus {
 	status := contracts.ClaudeCodeStatus{
 		Enabled:      true,
@@ -50,8 +57,7 @@ func (c *ClaudeCode) Status() contracts.ClaudeCodeStatus {
 		id := entry.SessionId
 		status.SessionId = &id
 	}
-	if !entry.LastActivityAt.IsZero() {
-		ts := entry.LastActivityAt
+	if ts := session.DeriveLastActivity(c.cfg.Home, entry.SessionId, entry.Cwd, entry.LastActivityAt); !ts.IsZero() {
 		status.LastActivityAt = &ts
 	}
 	if from := c.holder.ResumedFrom(session.TmuxSession); from != "" {

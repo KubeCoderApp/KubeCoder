@@ -83,6 +83,49 @@ func TestListMergesBothKinds(t *testing.T) {
 	}
 }
 
+// TestHeadlessKeepsEngineLastActivity guards the boundary of the transcript-mtime derivation: it is
+// the INTERACTIVE kind's answer only. A headless session is not in the registry and has no
+// transcript to stat — it keeps its own per-message engine clock (headless.Engine's lastRequest),
+// and that value must reach the unified list and the unified status snapshot exactly as the engine
+// produced it. The engine's own ListViews is the reference, so this compares the surface against the
+// producer rather than restating a constant.
+func TestHeadlessKeepsEngineLastActivity(t *testing.T) {
+	fi := &fakeInteractive{}
+	c, engine, _ := newCoordinator(t, fi)
+	hName := mustCreate(t, engine)
+
+	views := engine.ListViews()
+	if len(views) != 1 {
+		t.Fatalf("engine.ListViews = %d, want 1", len(views))
+	}
+	want := views[0].LastActivityAt
+	if want.IsZero() {
+		t.Fatal("engine produced a zero lastActivityAt; the reference must be a real instant")
+	}
+
+	list := c.List()
+	if len(list.Sessions) != 1 {
+		t.Fatalf("List = %d sessions, want 1 (the headless one)", len(list.Sessions))
+	}
+	if !list.Sessions[0].LastActivityAt.Equal(want) {
+		t.Errorf("unified list %s lastActivityAt = %v, want the engine's clock %v (headless gets no transcript derivation)",
+			hName, list.Sessions[0].LastActivityAt, want)
+	}
+
+	// The status snapshot likewise carries the engine's clock. The reference is re-read AFTER the
+	// call because GetSession advances lastRequest itself (engine.go: a status read is a "request",
+	// which also defers the engine's idle-TTL reaper) — so the engine's value moves, and the point is
+	// that the snapshot reports whatever the ENGINE says, never a stat of a transcript.
+	snap, err := c.Status(context.Background(), hName, nil)
+	if err != nil {
+		t.Fatalf("Status(%s): %v", hName, err)
+	}
+	after := engine.ListViews()[0].LastActivityAt
+	if !snap.LastActivityAt.Equal(after) {
+		t.Errorf("status snapshot %s lastActivityAt = %v, want the engine's clock %v", hName, snap.LastActivityAt, after)
+	}
+}
+
 // TestStatusDispatch proves a headless name routes to the engine snapshot (mode headless) and any
 // other name routes to the interactive Status (mode interactive, attached).
 func TestStatusDispatch(t *testing.T) {

@@ -56,12 +56,14 @@ func newTranscriptSummarizer(cfg *config.Config) *transcriptSummarizer {
 }
 
 // transcriptPath returns the absolute transcript path for the given sessionId + absolute cwd under
-// the configured home, following Claude's ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl
+// the given home, following Claude's ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl
 // convention (D041). The recorded cwd is already the absolute launch cwd, so it is encoded
 // VERBATIM (no WorkRoot join — that would double-root e.g. /work + /work/proj -> /work/work/proj).
-// It is the SINGLE place the cwd encoding lives so it stays consistent.
-func (s *transcriptSummarizer) transcriptPath(sessionId, cwd string) string {
-	return filepath.Join(s.home, ".claude", "projects", encodeCwd(cwd), sessionId+".jsonl")
+// It is the SINGLE place the transcript location is resolved, shared by BOTH transcript readers —
+// the summarizer (which reads the file's tail) and the last-activity derivation (which stats its
+// mtime, see lastactivity.go) — so the two can never disagree about where a transcript lives.
+func transcriptPath(home, sessionId, cwd string) string {
+	return filepath.Join(home, ".claude", "projects", encodeCwd(cwd), sessionId+".jsonl")
 }
 
 // encodeCwd mirrors Claude's project-dir encoding of an absolute cwd: every character that is
@@ -86,7 +88,7 @@ func (s *transcriptSummarizer) Summarize(name, sessionId, cwd string) *string {
 	if sessionId == "" {
 		return nil
 	}
-	f, err := os.Open(s.transcriptPath(sessionId, cwd))
+	f, err := os.Open(transcriptPath(s.home, sessionId, cwd))
 	if err != nil {
 		return nil
 	}

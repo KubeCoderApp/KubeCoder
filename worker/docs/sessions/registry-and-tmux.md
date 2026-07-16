@@ -16,6 +16,17 @@ endpoints (`GET /status`), never by an off-disk read.
   status). The **worker is the sole reader/writer**, persisting it atomically (temp + rename) so a
   reader or the monitor never sees a partial file; a missing/malformed file reads as "no sessions yet."
 
+The row's stored **`lastActivityAt` is the fallback, not the answer.** It is seeded at create/restore
+and overwritten by the `SessionStart` hook's report, which carries the hook script's wall-clock at
+hook-fire; the hook is registered on `SessionStart` alone, so the stored value tracks a session's
+starts/resumes rather than the messages in between. The **live surfaces derive** the field instead, from
+the mtime of the session's transcript (`session.DeriveLastActivity`, keyed by the row's session id +
+absolute cwd per D041), and fall back to this stored value only when no transcript is resolvable: an
+id the hook has not reported yet (the normal state on the optimistic create path, D157) or an
+absent/unreadable file. The stored value is still written by every path that wrote it before — it is
+the fallback that makes the derivation total, and it is what a fresh row shows until its first turn
+lands. See [the last-activity derivation](#the-last-activity-derivation) below.
+
 There are **no marker files**. Instead, Claude's `SessionStart` hook POSTs a started-session **report**
 to the worker's localhost endpoint (see [../setup/claude-launch.md](../setup/claude-launch.md) and
 [../api/localhost-subpath.md](../api/localhost-subpath.md)). The daemon holds the report in memory (a
@@ -78,6 +89,42 @@ step's record, not a second log of the write, and it stays.
   `claude` **only when `claudeCode.autoStart`** is set; otherwise it seeds nothing and the step still
   completes (the env stays Ready with no sessions). Restoring an existing registry is unaffected by
   the gate.
+
+## The last-activity derivation
+
+`lastActivityAt` means **when the session's last message landed** — the semantics
+[`api/worker-api.md`](../../../../KubeCoderSpecs/api/worker-api.md) documents for the field. For an
+interactive session the worker derives it from the **mtime of that session's transcript**
+(`session.DeriveLastActivity`, `internal/session/lastactivity.go`): Claude appends to that file on
+every turn, so its mtime is the one cheap on-disk signal that tracks the conversation. The transcript
+is located from the row's recorded session id + absolute cwd through the **same** `transcriptPath`
+the summarizer uses (`internal/session/summary.go`, the single D041 resolution + cwd-encoding site).
+
+- **It is a plain on-demand `os.Stat`** — nothing is watched, polled, retried, or cached. There is no
+  fsnotify in the worker.
+- **It never errors and never panics** (the summarizer's forgiving contract): no resolvable
+  transcript → the registry row's stored timestamp.
+- **An older mtime is not clamped.** A resumed session whose hook just fired but whose last message
+  predates the resume reports that message's instant — the field means the last message, and a
+  `max()` against the row would silently substitute the resume time for it.
+- **Every interactive surface runs the same derivation**, so the field cannot mean one thing on the
+  bot's list and another in `kc session status`: the surface-③ list, the localhost list, and the
+  status snapshot all enrich through `Manager.withLastActivity` / `Manager.Status`, and
+  `/status.claudeCode` — which reads the registry directly, without the manager — calls the shared
+  `session.DeriveLastActivity` (see [../capabilities/claude-code.md](../capabilities/claude-code.md)).
+- **Headless sessions are not part of this.** They are not in the registry and have no transcript;
+  the engine keeps its own per-message clock (see [headless-engine.md](headless-engine.md)), and the
+  cross-kind merge leaves a headless view's `lastActivityAt` exactly as the engine produced it.
+
+**The stat runs OFF the manager mutex, on every surface.** `List`, `ListLocal` and `Status` are all
+**snapshot-then-enrich**: the registry read plus the tmux liveness/attach sample happen under `m.mu`,
+the lock is released, and only then is the transcript stat'ed (WK-08 — the property
+[../api/localhost-subpath.md](../api/localhost-subpath.md) asserts for the summary, now held for the
+last-activity stat too). `liveView` already forks a tmux call per session under the lock, which makes
+"just stat it in `liveView`" look cheap by comparison — but it would put transcript I/O back under
+`m.mu` on both list paths and on `Status`, so the enrich stays outside. `ListLocal`'s
+most-recently-active-first **sort runs off the lock as well and keys on the derived value**: a list
+must be ordered by what it displays, not by the stored timestamp some of its rows fell back to.
 
 ## Exact-match tmux targeting
 

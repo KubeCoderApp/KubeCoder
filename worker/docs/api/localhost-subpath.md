@@ -18,10 +18,13 @@ no second registry/tmux implementation.
 - `GET /local/sessions` — the **summary-enriched** session list. Identical to the surface-③ list
   except each view may carry a best-effort `/resume`-style summary read from a **bounded tail window**
   of the session's transcript (only the last ~128 KB, so the cost is bounded regardless of transcript
-  size); the summarize runs **off** the manager mutex (from a snapshot taken under the lock). Ordered
-  most-recently-active first so the picker renders in order from one call. The surface-③
-  `GET /sessions` deliberately omits the summary (it never calls the summarizer), so the pod-IP list
-  stays summary-absent.
+  size). Ordered most-recently-active first — on the **derived** `lastActivityAt` (the transcript
+  mtime; see [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md#the-last-activity-derivation))
+  — so the picker renders in order from one call. **Both** transcript reads — the summarize and the
+  last-activity stat — plus the sort run **off** the manager mutex, from a snapshot taken under the
+  lock. The surface-③ `GET /sessions` deliberately omits the summary (it never calls the summarizer),
+  so the pod-IP list stays summary-absent; it does **not** omit the derived `lastActivityAt`, which
+  every surface carrying the field derives identically.
 - `POST /local/sessions` — start a fresh session in the request body's **cwd** (the TUI's pwd) and
   return its identity **plus `deliverable`**. The body is decoded **forgivingly**: an
   empty/absent/malformed body yields cwd `""` (default to the env cwd), never a 4xx — the localhost

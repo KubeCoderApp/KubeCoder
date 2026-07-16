@@ -2,6 +2,8 @@ package capability
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +86,49 @@ func TestStatusRunningFromBootEntry(t *testing.T) { // TS-07-01
 	}
 	if st.LastActivityAt == nil || !st.LastActivityAt.Equal(ts) {
 		t.Errorf("lastActivityAt = %v, want %v", st.LastActivityAt, ts)
+	}
+}
+
+// bootTranscriptCwd is the boot session's absolute recorded cwd; bootProjectDir is Claude's encoded
+// project dir for it (D041), spelled out here INDEPENDENTLY of session.encodeCwd — deriving the
+// fixture path from the code under test would make the assertion tautological.
+const (
+	bootTranscriptCwd = "/work/proj"
+	bootProjectDir    = "-work-proj"
+)
+
+// Surface 4/4 — /status.claudeCode.lastActivityAt is the boot session's transcript mtime (the last
+// MESSAGE), not the registry's stored hook-fire timestamp it falls back to.
+func TestStatusLastActivityFromTranscriptMtime(t *testing.T) {
+	withTmuxAlive(t, true)
+	registryTs := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
+	transcriptTs := time.Date(2026, 6, 19, 14, 30, 0, 0, time.UTC)
+	internaltest.SeedRegistry(t, t.TempDir(), contracts.RuntimeState{Sessions: []contracts.SessionEntry{
+		{Name: session.TmuxSession, SessionId: "sess-1", Cwd: bootTranscriptCwd, LastActivityAt: registryTs,
+			Status: contracts.SessionRegistryStatusRunning},
+	}})
+	home := t.TempDir()
+	// A real transcript at the D041 path with a real mtime (the filesystem is a controlled component).
+	p := filepath.Join(home, ".claude", "projects", bootProjectDir, "sess-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(`{"type":"summary","summary":"a turn"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, transcriptTs, transcriptTs); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Home: home})
+	st := NewClaudeCode(cfg, session.NewReportHolder()).Status()
+
+	if st.LastActivityAt == nil {
+		t.Fatal("lastActivityAt = nil, want the transcript mtime")
+	}
+	if !st.LastActivityAt.Equal(transcriptTs) {
+		t.Errorf("lastActivityAt = %v, want the transcript mtime %v (not the registry timestamp %v)",
+			*st.LastActivityAt, transcriptTs, registryTs)
 	}
 }
 

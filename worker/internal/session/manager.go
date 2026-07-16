@@ -78,6 +78,12 @@ type Manager struct {
 	// view paths (ListLocal/Get) ONLY; the surface-③ List never calls it (so the pod-IP list
 	// stays summary-absent). Overridable in tests so they never read a real transcript.
 	summarizer summarizer
+	// activity derives lastActivityAt — the instant of the session's last MESSAGE — from the
+	// transcript's mtime, falling back to the row's stored timestamp when no transcript is
+	// resolvable. Unlike the summarizer this feeds EVERY view path (List, ListLocal, Status): the
+	// field means the same thing on all of them. Like the summarizer it is called strictly OFF m.mu
+	// (WK-08) and is overridable in tests so they never stat a real transcript.
+	activity lastActivityDeriver
 	// openSignaler is the open-session hub the manager Forwards a signal to on a genuine create
 	// (Start) and on an open-existing request (OpenExisting), and reads SubscriberCount from for
 	// deliverability (D103). It is field-injected (the kill/now/summarizer idiom): NewManager
@@ -139,6 +145,7 @@ func NewManager(cfg *config.Config, l launcher, holder *ReportHolder) *Manager {
 		kill:          killTmuxSession,
 		now:           time.Now,
 		summarizer:    newTranscriptSummarizer(cfg),
+		activity:      newTranscriptActivity(cfg),
 		openSignaler:  noopSignaler{},
 		statusSignal:  func() {},
 		holder:        holder,
@@ -627,23 +634,28 @@ func (m *Manager) upsert(state *contracts.RuntimeState, entry contracts.SessionE
 // List returns the registry reconciled against live tmux: each SessionView's state is derived
 // purely from tmux liveness (alive => running, dead => stopped); the persisted was-running is
 // NEVER surfaced. summary is left absent (split-2 localhost-only) — List never calls the
-// summarizer, so the surface-③ pod-IP list stays summary-absent (no regression). An empty
-// registry yields an empty (non-nil) slice so the JSON is { "sessions": [] }.
+// summarizer, so the surface-③ pod-IP list stays summary-absent (no regression). lastActivityAt IS
+// derived here (unlike summary, it is not a localhost-only enrichment: the field means the same
+// thing on every surface). An empty registry yields an empty (non-nil) slice so the JSON is
+// { "sessions": [] }.
+//
+// The registry read + tmux-liveness snapshot happen under m.mu (listTargets); the per-entry
+// transcript stat happens after it is RELEASED, so this path never holds the mutex across file I/O
+// (WK-08) — the same snapshot-then-enrich shape as ListLocal. Views keep registry order (the
+// surface-③ list is unordered; the cross-kind coordinator sorts the merged list by name).
 func (m *Manager) List() contracts.SessionListResponse {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	state := m.read()
-	views := make([]contracts.SessionView, 0, len(state.Sessions))
-	for _, s := range state.Sessions {
-		views = append(views, m.liveView(s))
+	targets := m.listTargets()
+	views := make([]contracts.SessionView, 0, len(targets))
+	for _, tg := range targets {
+		views = append(views, m.withLastActivity(tg))
 	}
 	return contracts.SessionListResponse{Sessions: views}
 }
 
 // liveView derives the live SessionView for an entry exactly as List does: state from tmux
-// liveness (alive => running, dead => stopped), was-running never surfaced, summary absent.
-// Caller must hold the mutex.
+// liveness (alive => running, dead => stopped), was-running never surfaced, summary absent. Its
+// LastActivityAt carries the row's STORED timestamp — the fallback, not the answer; the enrich step
+// (withLastActivity) replaces it with the derived value off the lock. Caller must hold the mutex.
 func (m *Manager) liveView(s contracts.SessionEntry) contracts.SessionView {
 	state := contracts.SessionStateStopped
 	if m.launcher.TmuxAlive(s.Name) {
@@ -658,47 +670,63 @@ func (m *Manager) liveView(s contracts.SessionEntry) contracts.SessionView {
 	}
 }
 
-// summarizeTarget pairs a base live view (snapshotted under m.mu) with the entry's sessionId (the
-// only transcript key not carried on the view; name + cwd ride on the view), so ListLocal/Get can
-// compute each Summary OFF the manager mutex from a consistent snapshot (WK-08).
-type summarizeTarget struct {
+// enrichTarget pairs a base live view (snapshotted under m.mu) with the entry's sessionId (the only
+// transcript key not carried on the view; name + cwd ride on the view), so both list paths can do
+// their transcript reads — the lastActivityAt stat and ListLocal's Summary — OFF the manager mutex
+// from a consistent snapshot (WK-08).
+type enrichTarget struct {
 	view      contracts.SessionView
 	sessionId string
 }
 
-// ListLocal is the summary-enriched list for the localhost sub-path: the same tmux-liveness
-// derivation as List, plus the best-effort summarizer hint per entry, ordered MOST-RECENTLY-
-// ACTIVE FIRST (so the picker renders its hints in picker order from one call). Ties are broken
-// stably by name. The base views (incl. TmuxAlive) + per-entry transcript keys are snapshotted
-// under the mutex (listLocalTargets), the mutex is then RELEASED, and each summary is computed off
-// it, so the transcript file I/O never holds m.mu (WK-08). The surface-③ List is unchanged.
+// withLastActivity replaces the snapshot's stored timestamp with the derived one: the transcript's
+// mtime, or the stored timestamp itself as the fallback (the base view already carries it, so the
+// fallback needs no separate field). It is the SINGLE enrich step every interactive view path runs,
+// which is what makes lastActivityAt mean the same thing on all of them. Caller must NOT hold m.mu
+// — this is the transcript stat.
+func (m *Manager) withLastActivity(tg enrichTarget) contracts.SessionView {
+	v := tg.view
+	v.LastActivityAt = m.activity.LastActivity(tg.sessionId, v.Cwd, v.LastActivityAt)
+	return v
+}
+
+// ListLocal is the summary-enriched list for the localhost sub-path: the same tmux-liveness +
+// lastActivityAt derivation as List, plus the best-effort summarizer hint per entry, ordered
+// MOST-RECENTLY-ACTIVE FIRST (so the picker renders its hints in picker order from one call). Ties
+// keep the snapshot's registry order (the sort is stable).
+//
+// The base views (incl. TmuxAlive) + per-entry transcript keys are snapshotted under the mutex
+// (listTargets), the mutex is then RELEASED, and both transcript reads — the lastActivityAt stat
+// and the summary — are computed off it, so the transcript file I/O never holds m.mu (WK-08). The
+// sort runs off the lock too, and keys on the DERIVED lastActivityAt: the list must be ordered by
+// what it displays, not by the stored timestamp it fell back from.
 func (m *Manager) ListLocal() contracts.SessionListResponse {
-	targets := m.listLocalTargets()
+	targets := m.listTargets()
 	views := make([]contracts.SessionView, 0, len(targets))
 	for _, tg := range targets {
-		v := tg.view
+		v := m.withLastActivity(tg)
 		v.Summary = m.summarizer.Summarize(v.Name, tg.sessionId, v.Cwd)
 		views = append(views, v)
 	}
+	sort.SliceStable(views, func(i, j int) bool {
+		return views[i].LastActivityAt.After(views[j].LastActivityAt)
+	})
 	return contracts.SessionListResponse{Sessions: views}
 }
 
-// listLocalTargets snapshots the base live views (incl. TmuxAlive) + per-entry transcript keys under
-// the mutex, most-recently-active first (ties stable by name). The lock is released by defer so a
-// panic in read()/liveView() never leaks m.mu; the caller computes each Summary OFF the lock.
-func (m *Manager) listLocalTargets() []summarizeTarget {
+// listTargets snapshots the base live views (incl. TmuxAlive) + per-entry transcript keys under the
+// mutex, in registry order — it does NOT sort, because the sort key (the derived lastActivityAt) is
+// not known until the caller has enriched off the lock. The lock is released by defer so a panic in
+// read()/liveView() never leaks m.mu. Shared by both list paths (List and ListLocal), so the
+// snapshot rule is one rule.
+func (m *Manager) listTargets() []enrichTarget {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state := m.read()
-	entries := make([]contracts.SessionEntry, len(state.Sessions))
-	copy(entries, state.Sessions)
-	sort.SliceStable(entries, func(i, j int) bool {
-		return entries[i].LastActivityAt.After(entries[j].LastActivityAt)
-	})
-	targets := make([]summarizeTarget, 0, len(entries))
-	for _, s := range entries {
-		targets = append(targets, summarizeTarget{view: m.liveView(s), sessionId: s.SessionId})
+	targets := make([]enrichTarget, 0, len(state.Sessions))
+	for _, s := range state.Sessions {
+		targets = append(targets, enrichTarget{view: m.liveView(s), sessionId: s.SessionId})
 	}
 	return targets
 }
@@ -709,14 +737,33 @@ func (m *Manager) listLocalTargets() []summarizeTarget {
 // client is attached, from the daemon-side attach detection (the injected TmuxAttached seam). An
 // unknown name returns ErrUnknownSession (the server maps it to 404). No summary and no headless
 // fields are set.
+//
+// Like both list paths it is snapshot-then-enrich: the registry read + attach detection run under
+// m.mu (statusTarget), then the mutex is RELEASED and lastActivityAt is derived from the transcript
+// off it (WK-08) — through the SAME derivation the lists use, so `kc session status` and the list
+// can never disagree about when a session was last active.
 func (m *Manager) Status(name string) (contracts.StatusSnapshot, error) {
+	snap, sessionId, err := m.statusTarget(name)
+	if err != nil {
+		return contracts.StatusSnapshot{}, err
+	}
+	snap.LastActivityAt = m.activity.LastActivity(sessionId, snap.Cwd, snap.LastActivityAt)
+	return snap, nil
+}
+
+// statusTarget snapshots the interactive status fields under the mutex and returns them alongside
+// the entry's sessionId (the transcript key the snapshot does not carry), so Status derives
+// lastActivityAt off the lock. The returned snapshot's LastActivityAt is the row's STORED
+// timestamp — the fallback the derivation is handed. Returns ErrUnknownSession for an untracked
+// name.
+func (m *Manager) statusTarget(name string) (contracts.StatusSnapshot, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state := m.read()
 	idx := findIndex(state, name)
 	if idx < 0 {
-		return contracts.StatusSnapshot{}, ErrUnknownSession
+		return contracts.StatusSnapshot{}, "", ErrUnknownSession
 	}
 	entry := state.Sessions[idx]
 	attached := m.launcher.TmuxAttached(name)
@@ -726,7 +773,7 @@ func (m *Manager) Status(name string) (contracts.StatusSnapshot, error) {
 		Cwd:            entry.Cwd,
 		LastActivityAt: entry.LastActivityAt,
 		Attached:       &attached,
-	}, nil
+	}, entry.SessionId, nil
 }
 
 // --- status machine: SIGTERM flip + monitor ---
