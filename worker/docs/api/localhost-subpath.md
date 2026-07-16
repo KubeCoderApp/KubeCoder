@@ -15,16 +15,35 @@ no second registry/tmux implementation.
 
 ## The routes
 
-- `GET /local/sessions` — the **summary-enriched** session list. Identical to the surface-③ list
-  except each view may carry a best-effort `/resume`-style summary read from a **bounded tail window**
-  of the session's transcript (only the last ~128 KB, so the cost is bounded regardless of transcript
-  size). Ordered most-recently-active first — on the **derived** `lastActivityAt` (the transcript
-  mtime; see [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md#the-last-activity-derivation))
-  — so the picker renders in order from one call. **Both** transcript reads — the summarize and the
-  last-activity stat — plus the sort run **off** the manager mutex, from a snapshot taken under the
-  lock. The surface-③ `GET /sessions` deliberately omits the summary (it never calls the summarizer),
-  so the pod-IP list stays summary-absent; it does **not** omit the derived `lastActivityAt`, which
-  every surface carrying the field derives identically.
+- `GET /local/sessions` — the **unified, summary-enriched** session list. It is **cross-kind**: both
+  the interactive (tmux-backed) and the headless (driven-engine) sessions, each view carrying its
+  **required `mode`** discriminator, merged by the **same** cross-kind Drive coordinator surface ③'s
+  `GET /sessions` uses ([surface-3.md](surface-3.md)) — one merge, two front doors, no second
+  implementation. It differs from the ③ list in exactly two ways:
+  - **The summary.** Each **interactive** view may carry a best-effort `/resume`-style summary read
+    from a **bounded tail window** of the session's transcript (only the last ~128 KB, so the cost is
+    bounded regardless of transcript size). Headless views carry **none** — the engine has no
+    transcript to summarize. The coordinator takes this half from the manager's summary-enriched read
+    path, while ③'s list takes the summary-absent one, so the pod-IP list stays summary-absent (it
+    does **not** omit the derived `lastActivityAt`, which every surface carrying the field derives
+    identically).
+  - **The order.** Most-recently-active first (③ sorts by name), so the picker renders in order from
+    one call. Interactive views sort on the **derived** `lastActivityAt` (the transcript mtime; see
+    [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md#the-last-activity-derivation));
+    a headless view keeps the engine's own per-message clock — the transcript derivation is the
+    interactive kind's answer only. The sort spans **both** kinds, so a recently-driven headless
+    session outranks every interactive one.
+
+  **Both** interactive transcript reads — the summarize and the last-activity stat — run **off** the
+  manager mutex, from a snapshot taken under the lock. The two halves are each computed under their
+  **own** lock (the manager mutex; the engine lock), which is released before either returns; the
+  merge + sort then run over the two results **outside both**, so the path never holds one lock while
+  taking the other. No headless session and an empty registry still yield `{"sessions": []}`, never
+  `null`.
+
+  The picker and the smart default are **interactive-only**, which they keep via a **client-side**
+  filter on `mode` — see [../sessions/connect-cli.md](../sessions/connect-cli.md). The in-pod VS Code
+  session-restore extension filters the same way for its own restore plan.
 - `POST /local/sessions` — start a fresh session in the request body's **cwd** (the TUI's pwd) and
   return its identity **plus `deliverable`**. The body is decoded **forgivingly**: an
   empty/absent/malformed body yields cwd `""` (default to the env cwd), never a 4xx — the localhost

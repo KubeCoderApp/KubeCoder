@@ -73,6 +73,64 @@ func TestLocalListEmpty(t *testing.T) {
 	}
 }
 
+// TS-03-01 (slice 087): GET /local/sessions is the UNIFIED cross-kind list — both kinds reach the
+// wire, each carrying its own `mode`, the interactive one keeping the summary that distinguishes this
+// list from ③'s and the headless one carrying none. The MERGE is unit-tested against a real
+// drive.Coordinator (internal/drive); this drives the ROUTE through the built handler, and the
+// deliberately-different ListResp proves it reads the localhost cross-kind list (Drive.ListLocal),
+// never the surface-③ one.
+func TestLocalListUnifiedBothKinds(t *testing.T) {
+	now := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	rt := internaltest.MakeRuntimeWith(internaltest.SettingsOpts{}, &internaltest.FakeSessions{})
+	rt.Drive = &internaltest.FakeDrive{
+		ListLocalResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+			{Name: "claude-2", State: contracts.SessionStateRunning, Mode: contracts.SessionModeHeadless, Cwd: "proj", LastActivityAt: now},
+			{Name: "claude", State: contracts.SessionStateRunning, Mode: contracts.SessionModeInteractive, Cwd: "proj", LastActivityAt: now.Add(-time.Hour), Summary: strptr("recent work")},
+		}},
+		ListResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+			{Name: "surface3-only", State: contracts.SessionStateRunning, Mode: contracts.SessionModeInteractive, Cwd: "proj"},
+		}},
+	}
+	rec := do(t, server.NewLocal(rt), "GET", "/local/sessions", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp contracts.SessionListResponse
+	decode(t, rec, &resp)
+	if len(resp.Sessions) != 2 {
+		t.Fatalf("len = %d, want 2 (one headless + one interactive)", len(resp.Sessions))
+	}
+
+	byName := map[string]contracts.SessionView{}
+	for _, v := range resp.Sessions {
+		byName[v.Name] = v
+	}
+	// Both kinds reach the wire, each carrying its own mode — the discriminator every reader branches
+	// on (the picker's exclusion, the extension's restore filter).
+	if got := byName["claude-2"].Mode; got != contracts.SessionModeHeadless {
+		t.Errorf("claude-2 mode = %q, want headless", got)
+	}
+	if got := byName["claude"].Mode; got != contracts.SessionModeInteractive {
+		t.Errorf("claude mode = %q, want interactive", got)
+	}
+	// Summary-enrichment survives the unification on the interactive view; the headless view has none.
+	if got := byName["claude"].Summary; got == nil || *got != "recent work" {
+		t.Errorf("claude summary = %v, want \"recent work\"", got)
+	}
+	if got := byName["claude-2"].Summary; got != nil {
+		t.Errorf("claude-2 summary = %q, want absent", *got)
+	}
+	// The route reads the localhost list, not the surface-③ one.
+	if _, ok := byName["surface3-only"]; ok {
+		t.Errorf("body carries the surface-③ list's session; GET /local/sessions must read Drive.ListLocal")
+	}
+	// `mode` is a required, always-projected value — never dropped by omitempty on either kind.
+	body := rec.Body.String()
+	if !strings.Contains(body, `"mode":"headless"`) || !strings.Contains(body, `"mode":"interactive"`) {
+		t.Errorf("body %s must project both modes as values", body)
+	}
+}
+
 // TS-04-01 (WK-05): GET /local/sessions/cwds returns the SAME candidate list as surface-③,
 // unauthenticated (no token).
 func TestLocalSessionsCwds_Unauthenticated_SameList(t *testing.T) {

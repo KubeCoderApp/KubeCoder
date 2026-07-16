@@ -263,6 +263,10 @@ type FakeDrive struct {
 	EndCalls []string
 
 	ListResp contracts.SessionListResponse
+	// ListLocalResp is the localhost cross-kind list (the summary-enriched, most-recently-active-first
+	// one) GET /local/sessions returns; ListResp is the surface-③ one. They are separate fields so a
+	// test can prove the two routes read different lists.
+	ListLocalResp contracts.SessionListResponse
 }
 
 func (f *FakeDrive) Create(req contracts.HeadlessCreateRequest) (contracts.StatusSnapshot, error) {
@@ -332,7 +336,8 @@ func (f *FakeDrive) End(name string) error {
 	return f.EndErr
 }
 
-func (f *FakeDrive) List() contracts.SessionListResponse { return f.ListResp }
+func (f *FakeDrive) List() contracts.SessionListResponse      { return f.ListResp }
+func (f *FakeDrive) ListLocal() contracts.SessionListResponse { return f.ListLocalResp }
 
 // FakeNotifier is a scripted runtime.Notifier for server/MCP/SSE tests. It records every
 // forwarded value (Forwards) and maintains an in-memory subscriber registry like the real hub:

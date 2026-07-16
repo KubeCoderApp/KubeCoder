@@ -568,3 +568,55 @@ func TestHeadlessExcludedFromPicker(t *testing.T) {
 		}
 	}
 }
+
+// TestHeadlessExcludedFromNoTTYPrintList covers the fourth in-worker view of the list (slice 087):
+// the no-TTY print fallback, which the operator reads to `tmux attach` a name by hand. A headless
+// session has no tmux to attach, so printing one would hand out a name that cannot be attached. The
+// two names are deliberately non-prefixing so a Contains assertion cannot pass on the wrong row.
+func TestHeadlessExcludedFromNoTTYPrintList(t *testing.T) {
+	at := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	client := &fakeClient{listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "tmux-one", Mode: contracts.SessionModeInteractive, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
+		{Name: "driven-one", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
+	}}}
+	var attached []string
+	d, out, _ := baseDeps(client, &attached, false)
+	if code := Reconnect(d); code == 0 {
+		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
+	}
+	printed := out.String()
+	if strings.Contains(printed, "driven-one") {
+		t.Errorf("no-TTY print list %q must exclude the headless session (it has no tmux to attach)", printed)
+	}
+	if !strings.Contains(printed, "tmux-one") {
+		t.Errorf("no-TTY print list %q must keep the interactive session", printed)
+	}
+}
+
+// TestHeadlessOnlyPickerDoesNotDeadEnd is the case unifying the localhost list newly makes reachable
+// (slice 087): a cwd whose ONLY sessions are headless. Filtering them all out must fall through to
+// the ["Exit","Start new session"] fallback — the same no-dead-end rule the attached-set filter
+// follows — never an empty picker.
+func TestHeadlessOnlyPickerDoesNotDeadEnd(t *testing.T) {
+	at := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "driven-one", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
+		{Name: "driven-two", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
+	}}
+	entries := buildEntries(resp, testPwd, nil)
+	if len(entries) != 2 || entries[0].action != actionExit || entries[1].action != actionStartnew {
+		t.Fatalf("entries = %+v, want exactly [Exit, Start new session]", entries)
+	}
+
+	// Driving the picker end-to-end: Enter on the pre-selected Exit closes doing nothing — no attach
+	// of a tmux-less headless session, no accidental create.
+	client := &fakeClient{listResp: resp}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true, "enter")
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(attached) != 0 || client.startCalls != 0 {
+		t.Fatalf("attached = %v, startCalls = %d, want none (Exit fallback, no dead-end)", attached, client.startCalls)
+	}
+}

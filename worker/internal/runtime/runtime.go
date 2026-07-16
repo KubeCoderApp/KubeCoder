@@ -127,10 +127,13 @@ type SessionReport struct {
 // unknown name returns the unknown-session sentinel (session.IsUnknownSession) which the server
 // maps to 404; a non-surviving launch returns a plain error the server maps to 500.
 //
-// ListLocal is the summary-enriched read path the localhost sub-path (server.NewLocal) reaches; the
-// surface-③ server.New simply never calls it, so the "summary-absent" boundary is preserved by the
-// caller, not by interface segregation. Status is the interactive half of the unified status snapshot
-// the cross-kind Drive coordinator dispatches to (a headless name goes to the engine instead).
+// List and ListLocal are the two INTERACTIVE halves the cross-kind Drive coordinator merges the
+// headless engine's views into — no HTTP surface reaches either directly (both lists are served
+// through Drive). ListLocal is the summary-enriched one, taken only by Drive.ListLocal (the localhost
+// list); Drive.List takes the summary-absent List, so the "summary-absent" boundary on the surface-③
+// list is preserved by which method the coordinator calls, not by interface segregation. Status is
+// the interactive half of the unified status snapshot the coordinator dispatches to (a headless name
+// goes to the engine instead).
 type Sessions interface {
 	List() contracts.SessionListResponse
 	ListLocal() contracts.SessionListResponse
@@ -213,8 +216,14 @@ type Drive interface {
 	// End tears down a session, kind-aware (headless teardown or tmux stop). Idempotent for an unknown
 	// name either way (204).
 	End(name string) error
-	// List returns the unified cross-kind list, every entry carrying its `mode`.
+	// List returns the unified cross-kind list, every entry carrying its `mode`, sorted by name.
 	List() contracts.SessionListResponse
+	// ListLocal returns the same unified cross-kind list for the localhost sub-path, differing in the
+	// two ways the localhost list has always differed from surface ③'s: the interactive views are
+	// SUMMARY-ENRICHED (the best-effort hint List omits), and the order is most-recently-active first
+	// (the picker renders in list order from this one call). Headless views carry no summary and keep
+	// the engine's own clock.
+	ListLocal() contracts.SessionListResponse
 }
 
 // Runtime holds the resolved config and the capability handlers, plus the setup state

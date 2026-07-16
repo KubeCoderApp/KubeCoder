@@ -13,11 +13,17 @@ same `kc session` category but drive the programmatic engine, not tmux — see
 [headless-cli.md](headless-cli.md). This doc covers only the tmux/attach connect verbs.
 
 **Headless sessions are excluded from the reconnect/attach picker.** A headless session has no tmux
-to attach, so it is never a reconnect/open target: the smart default's running-in-cwd routing and
-both picker views (cwd-scoped + Ctrl+A all-folders) filter out any list entry whose `mode` is
-`headless` (`isHeadless`, a client-side filter — the entry still appears on the unified wire list with
-its mode, and no wire contract changes). Today the localhost list the picker reads (`ListLocal`) is
-tmux-only, so the filter is belt-and-suspenders against a future unified local list.
+to attach, so it is never a reconnect/open target: every entry whose `mode` is `headless` is filtered
+out of **all four** in-worker views of the list — the smart default's running-in-cwd routing, the
+cwd-scoped picker list, the Ctrl+A all-folders list, and the no-TTY print list (`isHeadless`, a
+client-side filter — the entry still appears on the unified wire list with its mode, and no wire
+contract changes).
+
+The localhost list the picker reads is **itself unified across both kinds**
+([../api/localhost-subpath.md](../api/localhost-subpath.md)), so this filter is what keeps the picker
+interactive-only — it does real work on every view, not belt-and-suspenders. When it empties a view
+(a cwd whose only sessions are headless), the view falls through to the `["Exit","Start new session"]`
+fallback, exactly as the attached-set filter does — never a dead end.
 
 ## Smart default, selection, and transport (D103)
 
