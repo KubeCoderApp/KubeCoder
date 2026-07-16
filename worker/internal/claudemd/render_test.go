@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 )
 
 // update, when set via `go test -update`, rewrites the golden files from the current
@@ -25,17 +23,11 @@ func render(t *testing.T, ctx Context) string {
 
 func baseCtx() Context {
 	return Context{
-		EnvId:         "pvginkel-designassistant-a3efb1",
-		Cwd:           "DesignAssistant",
-		GithubLevel:   "rw",
-		ControllerURL: prdControllerURL,
+		EnvId:       "pvginkel-designassistant-a3efb1",
+		Cwd:         "DesignAssistant",
+		GithubLevel: "rw",
 	}
 }
-
-// prdControllerURL is the in-cluster controller base URL as the chart injects it into an env pod
-// (KUBECODER_CONTROLLER_URL). Tests that assert the manual link is *rendered from config* use a
-// different value deliberately — see TestManualPointerBuiltFromControllerURL.
-const prdControllerURL = "http://kubecoder-controller:8080"
 
 func TestRendersEnvIdAndCwd(t *testing.T) {
 	out := render(t, baseCtx())
@@ -65,19 +57,6 @@ func TestGithubLevelConditionals(t *testing.T) {
 	}
 	if strings.Contains(out, "**read-write** GitHub access") {
 		t.Errorf("none should not contain rw-block prose")
-	}
-}
-
-func TestTunnelAutostartConditional(t *testing.T) {
-	on := baseCtx()
-	on.CodeTunnelAutoStart = true
-	if !strings.Contains(render(t, on), "started automatically") {
-		t.Errorf("autostart text missing")
-	}
-	off := baseCtx()
-	off.CodeTunnelAutoStart = false
-	if !strings.Contains(render(t, off), "on demand") {
-		t.Errorf("on-demand text missing")
 	}
 }
 
@@ -157,12 +136,68 @@ func TestInstructionsRegion(t *testing.T) {
 	}
 }
 
-// TestProjectAutomationBlock asserts the static `kc project` build/test block is rendered
-// unconditionally — present regardless of GithubLevel, CodeTunnelAutoStart, and the instructions
-// region — and keeps the `kc project info` pointer prominent. The block advertises no exit-2 form:
-// the `--project` scoping example always carries an execution verb.
-func TestProjectAutomationBlock(t *testing.T) {
-	cases := []Context{
+// TestTrimmedReferenceMaterialAbsent states the intent of slice 096's trim: the preamble is EAGER —
+// every line costs tokens in every session on every pod, read or not — so reference material an
+// agent needs rarely lives in a lazily-loaded operator skill instead, and must not creep back here.
+// The goldens cannot say this: `-update` would silently bless a return.
+//
+// This is also the sole guard on the tunnel prose once the golden matrix drops the autostart axis
+// (all four goldens then carry CodeTunnelAutoStart's false zero value, so a block restored behind
+// `{{ if .CodeTunnelAutoStart }}` renders nothing in every golden and the golden test stays green).
+// It only bites because matrixCases() includes an autostart-TRUE context — that case must survive.
+func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
+	// Each entry: what moved out of the eager preamble, and the literals that would mark its return.
+	banned := []struct {
+		what     string
+		literals []string
+	}{
+		// The tunnel: how the OPERATOR attaches steers the agent not at all. Gated on the retained
+		// CodeTunnelAutoStart field, so both branches' prose is banned, not just the false one.
+		{"tunnel narration (## Connectivity)", []string{
+			"## Connectivity", "started automatically", "on demand", "VS Code tunnel",
+		}},
+		// `kc project` guidance -> the /kubecoder-env skill.
+		{"`kc project` guidance", []string{
+			"## Project build & test automation", "kc project info", "kc project test --project=",
+		}},
+		// The manual section, pointer and all: the eager line aimed the agent at the 124 KB
+		// llms-full.txt dump, while a lazily-loaded skill can aim it at the cheap index.
+		{"the manual section", []string{
+			"## The KubeCoder manual", "llms-full.txt", "llms.txt", "https://kubecoder.home/help/",
+		}},
+		// The two boards, their ids and card conventions -> the /trello-usage skill.
+		{"Trello reference material", []string{
+			"https://trello.com/b/ETTRJ8iW/triage", "https://trello.com/b/QNGUAXri/kanban",
+			"6a3d835931a74096c886fdc7", // Triage board id
+			"6a3d8360cc19c8b9736ae580", // Triage / Inbox list id
+			"6a3d83955c77073033aeceb5", // Kanban board id
+			"6a50a059aa1654aa56ba8399", // Kanban / Ready list id
+			"6a3d994eff4dfbda3a8310a3", // green KubeCoder label (Triage)
+			"6a3d994f49cec2c4b9b10a38", // green KubeCoder label (Kanban)
+			"bare GitHub repo name", "Kanban ≤ 60 words", "Triage ≤ 200 words",
+		}},
+	}
+	for _, ctx := range matrixCases() {
+		out := render(t, ctx)
+		for _, b := range banned {
+			for _, lit := range b.literals {
+				if strings.Contains(out, lit) {
+					t.Errorf("%s is back in the eager preamble (%q rendered) (ctx %+v)", b.what, lit, ctx)
+				}
+			}
+		}
+	}
+}
+
+// matrixCases is the capability matrix the unconditional sections must survive: every GithubLevel,
+// both tunnel modes, both kube write-flags, with and without the instructions region.
+//
+// The CodeTunnelAutoStart: true case below is load-bearing beyond its own name: it is the ONLY
+// autostart-true context left in the package once the goldens drop that axis, and thus the only
+// thing that would catch tunnel prose restored behind `{{ if .CodeTunnelAutoStart }}` (see
+// TestTrimmedReferenceMaterialAbsent). Do not drop it.
+func matrixCases() []Context {
+	return []Context{
 		baseCtx(),
 		{EnvId: "e", Cwd: "c", GithubLevel: "none"},
 		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true,
@@ -170,180 +205,56 @@ func TestProjectAutomationBlock(t *testing.T) {
 			InstructionSections: []InstructionSection{{Name: "svc", Instructions: "y"}}},
 		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true},
 	}
-	for _, ctx := range cases {
-		out := render(t, ctx)
-		if !strings.Contains(out, "## Project build & test automation") {
-			t.Errorf("project automation header missing (ctx %+v)", ctx)
-		}
-		if !strings.Contains(out, "`kc project info`") {
-			t.Errorf("`kc project info` pointer missing (ctx %+v)", ctx)
-		}
-		if !strings.Contains(out, "kc project test --project=worker") {
-			t.Errorf("verb-carrying --project example missing (ctx %+v)", ctx)
-		}
-		// The operator's verb-less `kc project --project=<project>` form is an exit-2
-		// cobra error and must never be advertised.
-		if strings.Contains(out, "kc project --project=") {
-			t.Errorf("verb-less --project form (exit-2) advertised (ctx %+v)", ctx)
-		}
-	}
 }
 
-// matrixCases is the capability matrix the unconditional sections must survive: every GithubLevel,
-// both tunnel modes, both kube write-flags, with and without the instructions region.
-func matrixCases() []Context {
-	return []Context{
-		baseCtx(),
-		{EnvId: "e", Cwd: "c", GithubLevel: "none", ControllerURL: prdControllerURL},
-		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true,
-			ControllerURL:       prdControllerURL,
-			Instructions:        "x",
-			InstructionSections: []InstructionSection{{Name: "svc", Instructions: "y"}}},
-		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true,
-			ControllerURL: prdControllerURL},
-	}
-}
-
-// TestIssueLogAndNotificationsSection asserts the fixed Trello issue-log + commit + notification
-// section renders unconditionally — present regardless of GithubLevel, CodeTunnelAutoStart, the kube
-// write-flags, and the instructions region. It is the sync of the operator's canonical global
-// CLAUDE.md: the two boards WITH their MCP board/list/label ids (they are live wiring in an env —
-// the Trello MCP server is registered in the shared home), the commit strategy, the card
-// conventions, and the notification rule — whose one env adaptation is the worker-hosted
-// `notification` MCP tool, never the host-only `send_message` path (no KubeCoder checkout in a pod).
-func TestIssueLogAndNotificationsSection(t *testing.T) {
+// TestCommitAndNotificationNote asserts what survives slice 096's trim of the Trello section: the
+// commit strategy and the notification note, unconditionally. Both are UNPROMPTED behaviour — an
+// agent must commit correctly and notify at the right moment without being asked — and a skill only
+// loads when its description triggers, so these ~2 eager lines must not follow the board reference
+// material into one. The notification note carries BOTH halves: the mechanism (the worker-hosted
+// `notification` MCP tool) and the trigger rule; the mechanism alone is useless eagerly, since an
+// agent that knows how but not when either never notifies or spams.
+func TestCommitAndNotificationNote(t *testing.T) {
 	for _, ctx := range matrixCases() {
 		out := render(t, ctx)
-		if !strings.Contains(out, "## Issue log, commits & notifications") {
-			t.Errorf("issue-log/commits/notifications header missing (ctx %+v)", ctx)
+		if !strings.Contains(out, "## Commits & notifications") {
+			t.Errorf("commits/notifications header missing (ctx %+v)", ctx)
 		}
-		// Part 1 — the two-board Trello model: both board URLs plus the tag-per-repo rule.
-		if !strings.Contains(out, "https://trello.com/b/ETTRJ8iW/triage") {
-			t.Errorf("Triage board URL missing (ctx %+v)", ctx)
-		}
-		if !strings.Contains(out, "https://trello.com/b/QNGUAXri/kanban") {
-			t.Errorf("Kanban board URL missing (ctx %+v)", ctx)
-		}
-		if !strings.Contains(out, "bare GitHub repo name") {
-			t.Errorf("tag-per-repo rule missing (ctx %+v)", ctx)
-		}
-		// Part 2 — the board/list/label MCP ids the boards are actually driven by (a board id, a
-		// list id from each board, and both project-label ids).
-		for _, id := range []string{
-			"6a3d835931a74096c886fdc7", // Triage board
-			"6a3d8360cc19c8b9736ae580", // Triage / Inbox list
-			"6a3d83955c77073033aeceb5", // Kanban board
-			"6a50a059aa1654aa56ba8399", // Kanban / Ready list
-			"6a3d994eff4dfbda3a8310a3", // green KubeCoder label (Triage)
-			"6a3d994f49cec2c4b9b10a38", // green KubeCoder label (Kanban)
-		} {
-			if !strings.Contains(out, id) {
-				t.Errorf("MCP id %s missing (ctx %+v)", id, ctx)
-			}
-		}
-		// Part 3 — the commit strategy carried over from the canonical text.
 		if !strings.Contains(out, "Do not create topic branches unless requested") {
 			t.Errorf("commit strategy missing (ctx %+v)", ctx)
 		}
-		// Part 4 — the notification path is the worker-hosted MCP tool, not a host script.
+		// The mechanism: the worker-hosted MCP tool.
 		if !strings.Contains(out, "`notification` MCP tool") {
 			t.Errorf("notification MCP tool guidance missing (ctx %+v)", ctx)
 		}
-		// HARD constraint: the host-only send_message path never appears in an env-pod preamble.
+		// The trigger rule — dropping it drops it on the floor: it is not Trello content, so the
+		// board skill will not carry it, and no other skill is in scope.
+		for _, trigger := range []string{"over 10", "on completion or when", "let me know", "routine progress"} {
+			if !strings.Contains(out, trigger) {
+				t.Errorf("notification trigger rule %q missing (ctx %+v)", trigger, ctx)
+			}
+		}
+		// HARD constraint: the host-only send_message script does not exist in an env pod and must
+		// never be advertised in one.
 		if strings.Contains(out, "send_message") {
 			t.Errorf("send_message advertised (does not exist in an env pod) (ctx %+v)", ctx)
 		}
-		// The regression this section's sync is about: the old hedge claimed Trello might not be
-		// wired into the env. It is (the MCP server is registered in the shared home), so the hedge
-		// must be gone — asserting the block merely *exists* would not catch its return.
-		for _, hedge := range []string{
-			"convention honoured when you have board access",
-			"not a promise that a Trello tool is wired",
-		} {
-			if strings.Contains(out, hedge) {
-				t.Errorf("stale hedge %q still rendered (ctx %+v)", hedge, ctx)
-			}
-		}
 	}
 }
 
-// TestManualPointerRendersInEveryContext asserts the manual section is unconditional and carries the
-// human-facing address — the same literal `kc`'s help footer uses (internal/manual.URL, the drift
-// guard: the two must never disagree).
-func TestManualPointerRendersInEveryContext(t *testing.T) {
-	for _, ctx := range matrixCases() {
-		out := render(t, ctx)
-		if !strings.Contains(out, "## The KubeCoder manual") {
-			t.Errorf("manual section missing (ctx %+v)", ctx)
-		}
-		if !strings.Contains(out, manual.URL) {
-			t.Errorf("human-facing manual URL %q missing (ctx %+v)", manual.URL, ctx)
-		}
-		if !strings.Contains(out, prdControllerURL+"/help/llms-full.txt") {
-			t.Errorf("machine-readable manual URL missing (ctx %+v)", ctx)
-		}
-	}
-}
-
-// TestManualPointerBuiltFromControllerURL is the M-3 guard: the in-cluster URL is rendered from the
-// deployment-supplied controller origin, not baked into the template. A template that hardcoded the
-// prd origin would pass a test asserting only the prd literal — so this renders a DIFFERENT origin
-// and demands it comes back out. It also covers the trailing-slash join (no `//help/`) and the
-// llms-full.txt-not-llms.txt choice (the index's absolute links are unfetchable from an env pod).
-func TestManualPointerBuiltFromControllerURL(t *testing.T) {
-	ctx := baseCtx()
-	ctx.ControllerURL = "http://kubecoder-controller.other-ns.svc:9090"
-	out := render(t, ctx)
-	if !strings.Contains(out, "http://kubecoder-controller.other-ns.svc:9090/help/llms-full.txt") {
-		t.Errorf("manual URL not built from the context's ControllerURL:\n%s", out)
-	}
-	if strings.Contains(out, prdControllerURL) {
-		t.Errorf("a controller origin is baked into the template (prd literal rendered for another env)")
-	}
-	// The agent is pointed at the inlined single file, never the link index it cannot follow.
-	if strings.Contains(out, "/help/llms.txt") {
-		t.Errorf("preamble points at the llms.txt index, whose absolute links an env pod cannot fetch")
-	}
-
-	// A trailing slash on the configured base must not yield a `//help/` path.
-	slashed := baseCtx()
-	slashed.ControllerURL = "http://kubecoder-controller:8080/"
-	out = render(t, slashed)
-	if strings.Contains(out, "//help/") {
-		t.Errorf("trailing slash on the base produced a doubled separator:\n%s", out)
-	}
-	if !strings.Contains(out, prdControllerURL+"/help/llms-full.txt") {
-		t.Errorf("trailing-slash base did not normalize to a single separator:\n%s", out)
-	}
-}
-
-// TestManualPointerOmittedWithoutControllerURL: an unset KUBECODER_CONTROLLER_URL is a reachable
-// state (config.Load defaults it to ""). The machine-readable line is then omitted ENTIRELY — never
-// a half-built `/help/llms-full.txt` or `http:///help/…`, which the agent would try to fetch and get
-// a 404 from. The human-facing address still renders, so the section never goes empty.
-func TestManualPointerOmittedWithoutControllerURL(t *testing.T) {
-	ctx := baseCtx()
-	ctx.ControllerURL = ""
-	out := render(t, ctx)
-	if !strings.Contains(out, "## The KubeCoder manual") {
-		t.Errorf("manual section must still render without a controller URL:\n%s", out)
-	}
-	if !strings.Contains(out, manual.URL) {
-		t.Errorf("human-facing manual URL missing without a controller URL:\n%s", out)
-	}
-	if strings.Contains(out, "llms-full.txt") {
-		t.Errorf("half-built machine-readable URL rendered with no controller origin:\n%s", out)
-	}
-}
-
-// TestGoldenByteEqual asserts the Go render is byte-stable across every
-// (github x autostart x instructions) permutation. The Go worker owns the render; the goldens are
-// regenerated from the template with both kube write-flags false (base kubeconfig only).
-// The write-flag dimension is independent and covered by Contains-style assertions
-// (TestKubeconfigWriteFlags / TestEnvIdEnvVarDocumented) rather than exploding this matrix. The
-// `instr` variant exercises env-level instructions AND per-service/tool sections together; the
-// finer-grained region cases (env-only, sections-only, empty-body omission) live in
-// TestInstructionsRegion.
+// TestGoldenByteEqual asserts the Go render is byte-stable across every (github x instructions)
+// permutation. The Go worker owns the render; the goldens are regenerated from the template with
+// both kube write-flags false (base kubeconfig only). The write-flag dimension is independent and
+// covered by Contains-style assertions (TestKubeconfigWriteFlags / TestEnvIdEnvVarDocumented)
+// rather than exploding this matrix. The `instr` variant exercises env-level instructions AND
+// per-service/tool sections together; the finer-grained region cases (env-only, sections-only,
+// empty-body omission) live in TestInstructionsRegion.
+//
+// CodeTunnelAutoStart is deliberately NOT an axis here: no template reads it since slice 096 cut the
+// tunnel prose, so enumerating it would only produce byte-identical golden PAIRS whose names assert
+// a distinction the render does not make — a reader could not tell intended identity from a bug.
+// The coverage that axis did carry moves to TestTrimmedReferenceMaterialAbsent, which asserts the
+// prose stays gone over contexts that include an autostart-true one.
 func TestGoldenByteEqual(t *testing.T) {
 	instructions := "This env runs the DesignAssistant web app plus its Postgres database."
 	sections := []InstructionSection{
@@ -351,42 +262,34 @@ func TestGoldenByteEqual(t *testing.T) {
 		{Name: "postgres", Instructions: "Postgres listens on :5432; connect as the `app` user."},
 	}
 	for _, gh := range []string{"rw", "none"} {
-		for _, auto := range []bool{true, false} {
-			for _, hasInstr := range []bool{true, false} {
-				ctx := Context{
-					EnvId:               "pvginkel-designassistant-a3efb1",
-					Cwd:                 "DesignAssistant",
-					GithubLevel:         gh,
-					CodeTunnelAutoStart: auto,
-					ControllerURL:       prdControllerURL,
+		for _, hasInstr := range []bool{true, false} {
+			ctx := Context{
+				EnvId:       "pvginkel-designassistant-a3efb1",
+				Cwd:         "DesignAssistant",
+				GithubLevel: gh,
+			}
+			if hasInstr {
+				ctx.Instructions = instructions
+				ctx.InstructionSections = sections
+			}
+			instrS := "noinstr"
+			if hasInstr {
+				instrS = "instr"
+			}
+			name := "claude_md_" + gh + "_" + instrS + ".golden"
+			got := render(t, ctx)
+			if *update {
+				if err := os.WriteFile(filepath.Join("testdata", name), []byte(got), 0o644); err != nil {
+					t.Fatalf("write golden %s: %v", name, err)
 				}
-				if hasInstr {
-					ctx.Instructions = instructions
-					ctx.InstructionSections = sections
-				}
-				autoS := "ondemand"
-				if auto {
-					autoS = "autostart"
-				}
-				instrS := "noinstr"
-				if hasInstr {
-					instrS = "instr"
-				}
-				name := "claude_md_" + gh + "_" + autoS + "_" + instrS + ".golden"
-				got := render(t, ctx)
-				if *update {
-					if err := os.WriteFile(filepath.Join("testdata", name), []byte(got), 0o644); err != nil {
-						t.Fatalf("write golden %s: %v", name, err)
-					}
-					continue
-				}
-				want, err := os.ReadFile(filepath.Join("testdata", name))
-				if err != nil {
-					t.Fatalf("read golden %s: %v", name, err)
-				}
-				if got != string(want) {
-					t.Errorf("%s not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", name, got, string(want))
-				}
+				continue
+			}
+			want, err := os.ReadFile(filepath.Join("testdata", name))
+			if err != nil {
+				t.Fatalf("read golden %s: %v", name, err)
+			}
+			if got != string(want) {
+				t.Errorf("%s not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", name, got, string(want))
 			}
 		}
 	}

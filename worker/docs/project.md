@@ -160,8 +160,7 @@ They reuse the shared reader (`Load`), the parsed `Manifest`, and `ResolveCwd` �
   `lint`) naming the components that implement it — a component "implements" a verb when it declares
   at least one statement for it. A verb no component implements is **omitted**. It is deliberately
   spare — no usage prose, no flag docs — so an in-pod agent learns what automation a repo exposes in
-  one glance, without a manual, without `--help`, and without opening `project.yaml`. This is what
-  the per-env CLAUDE.md preamble points the agent at.
+  one glance, without a manual, without `--help`, and without opening `project.yaml`.
 
   ```
   KubeCoder project build and test automation:

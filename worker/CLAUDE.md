@@ -2,8 +2,9 @@
 
 The worker is an in-pod agent — one instance per environment pod — that exposes a small
 per-env-token REST surface (surface ③) to the controller and sets the environment up: it
-wires GitHub auth, runs the manifest's setup hooks, renders `~/.claude/CLAUDE.md`,
-launches/resumes Claude in tmux, and runs the VS Code code-tunnel on request. It is a
+wires GitHub auth, runs the manifest's setup hooks, renders the per-env Claude preamble to
+`/etc/claude-code/CLAUDE.md` (D137), launches/resumes Claude in tmux, and runs the VS Code
+code-tunnel on request. It is a
 consumer of the controller, never the leader — there is **no** worker→controller surface;
 all env config arrives declaratively via a mounted `env.json` plus pod env vars.
 
