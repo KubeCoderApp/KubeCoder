@@ -49,20 +49,18 @@ any difference. The generator, its one-line regeneration command, and the two ga
 [worker/docs/binary-modes.md](../../worker/docs/binary-modes.md#the-generated-cli-reference). A new
 `kc` command still needs its **nav row** here, in the same commit, like any other page.
 
-## The machine-readable copies are a contract
+## The machine-readable copies
 
 The [mkdocs-llmstxt](https://pypi.org/project/mkdocs-llmstxt/) plugin emits two files at the site
 root:
 
 - **`llms.txt`** — an index of absolute page URLs, for external human/LLM consumers.
-- **`llms-full.txt`** — every page's markdown inlined into one file. This is the one the env-pod
-  CLAUDE.md points at, over the in-cluster Service. It has to be the full one: an env pod's trust
-  store lacks the homelab step-ca root CA, so TLS to `kubecoder.home` fails and in-env Claude
-  **cannot follow** the absolute links inside `llms.txt`. One fetch, whole manual, no links.
+- **`llms-full.txt`** — every page's markdown inlined into one file. Nothing in this repo consumes
+  it.
 
-Both come from the plugin's `sections` globs in `mkdocs.yml`. A page not matched by one is missing
-from both files — invisible to in-env Claude, with no build error. The config matches every page at
-any depth; keep it that way.
+Both come from the plugin's `sections` globs in `mkdocs.yml`. A page not matched by one is absent
+from both files, silently — the globs feed only this plugin, so the page's HTML still builds and
+ships and no check fires. The config matches every page at any depth; keep it that way.
 
 ## The maintenance rule
 

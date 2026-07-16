@@ -48,5 +48,4 @@ organised as:
 
 The whole manual is also published as machine-readable markdown: an index at `llms.txt`, and every
 page inlined into a single file at `llms-full.txt` — both at the site root, so
-`https://kubecoder.home/help/llms-full.txt`. Claude running inside a KubeCoder environment is
-pointed at the latter (over the in-cluster address), so it can read the manual in one fetch.
+`https://kubecoder.home/help/llms.txt` and `https://kubecoder.home/help/llms-full.txt`.

@@ -21,8 +21,7 @@ or a page missing from the nav **fails the build** — and the same command runs
 `manual/Dockerfile`, so it fails the image build in CI too. Run it before you commit a page.
 
 The output lands in `manual/site/` (gitignored). Two of its files are contracts, not artifacts:
-`llms.txt` (the index) and `llms-full.txt` (every page's markdown inlined — what Claude inside an
-environment fetches).
+`llms.txt` (the index) and `llms-full.txt` (every page's markdown inlined).
 
 ## Preview it
 

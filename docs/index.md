@@ -30,8 +30,8 @@ doc. Read the entry for the area you're working in.
   objects labelled `env-id`; the controller reconciles from the cluster, the bot from the controller.
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
   (`manual/`, an MkDocs site at `/help/`): why it is a second scope outside `docs/` and restates
-  freely, the `mkdocs build --strict` gate, the `llms-full.txt` contract, and the maintenance rule
-  binding a user-visible change to its manual page.
+  freely, the `mkdocs build --strict` gate, the generated `llms.txt`/`llms-full.txt` copies, and the
+  maintenance rule binding a user-visible change to its manual page.
 - [conventions/real-implementation-testing.md](conventions/real-implementation-testing.md) — fake
   only what we don't control: tests use real implementations (tmux, git, our own services) with
   scripted setup/teardown; the availability rule (make it available, don't work around it) and the

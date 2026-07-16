@@ -34,18 +34,15 @@ plugins:
         KubeCoder runs a dev environment per project in Kubernetes. This manual covers configuring
         an environment (.kubecoder/config.yaml, .kubecoder/project.yaml), the in-pod `kc` command
         line, and driving environments from Telegram.
-      # llms-full.txt inlines EVERY page's markdown into one file. Claude running inside an
-      # environment fetches exactly that one file over the in-cluster Service and never follows a
-      # link — it cannot: the absolute https://kubecoder.home links inside llms.txt are unusable
-      # from an env pod, whose trust store lacks the homelab step-ca root CA. Removing
-      # `full_output` silently breaks the env CLAUDE.md's pointer at the manual.
+      # llms-full.txt inlines EVERY page's markdown into one file, emitted at the site root next to
+      # llms.txt. Nothing in this repo consumes it; it is published for external readers.
       full_output: llms-full.txt
       sections:
         KubeCoder manual:
           # fnmatch, not pathlib globbing — `*` crosses `/`, so this single pattern matches every
           # page at any depth. Keep it that way: a page NOT matched by a `sections` pattern is
-          # absent from llms.txt and llms-full.txt, i.e. invisible to in-env Claude, silently and
-          # with no build error.
+          # absent from llms.txt and llms-full.txt. Nothing catches it — these globs feed only this
+          # plugin, so the page's HTML still builds and --strict stays green.
           - "*.md"
 
 validation:
