@@ -69,13 +69,25 @@ provides the writable location the worker renders into: a per-pod ephemeral `emp
 
 ### Operator skills belong in the shared home (D162)
 
-Operator Agent Skills live at `~/.claude/skills/<name>/SKILL.md` in the shared tier, seeded by the
-operator exactly as `~/.claude.json` and the claude.ai credential are. **KubeCoder ships no delivery
-seam for them** — no controller config field, no chart value, no mount. None is needed: the shared
-home already reaches every env pod, no overlay covers `~/.claude` (the controller's image-seeded
-overlay list is empty and `.claude` is not a per-env persistent overlay), and the worker writes only
-`settings.json`, the SessionStart hook and `~/.claude/kubecoder/` beside them. That nothing exists
-here is the design, not an omission to close.
+Operator Agent Skills reach an env as **operator content in the shared `~/.claude` tier**, seeded
+exactly as `~/.claude.json` and the claude.ai credential are: either hand-written at
+`~/.claude/skills/<name>/SKILL.md`, or installed from a Claude Code **plugin marketplace** the
+operator keeps in a repo of their own. Claude Code's plugin state — `~/.claude/plugins/`, holding the
+known marketplaces, the installed set and the cloned repos — is itself shared-home content, so a
+marketplace installed once is there for every env pod, through the same tier and with the same
+posture as the credential beside it. **KubeCoder ships no delivery seam for skills either way** — no
+controller config field, no chart value, no mount. None is needed: the shared home already reaches
+every env pod, no overlay covers `~/.claude` (the controller's image-seeded overlay list is empty and
+`.claude` is not a per-env persistent overlay), and the worker writes only `settings.json`, the
+SessionStart hook and `~/.claude/kubecoder/` beside them. That nothing exists here is the design, not
+an omission to close.
+
+The skills are **not KubeCoder's, and no repo in this project holds them**: they are what a *user* of
+KubeCoder writes for their own deployment, about their own environments. This deployment's happen to
+live in a marketplace repo checked out next to this one — that repo is the operator's config, not a
+KubeCoder component, and a future reader should not absorb it into the product on the strength of its
+proximity. If it were in scope, the marketplace would be in this repo, which is exactly what it must
+not be.
 
 This is D137's argument rather than an exception to it. The preamble had to leave the shared home
 because it is **per-env** — it renders `.GithubLevel` and `.HasInstructions`, and a shared file
@@ -94,10 +106,11 @@ What the ConfigMap would genuinely have bought is knowingly forfeited: declarati
 delivery, and read-only protection against an in-pod Claude editing its own skills. Both lose for the
 same reason they already lose for `~/.claude.json` and the claude.ai credential — this is those
 files' posture too, by deliberate operator choice, and a future reader should not "fix" it.
-Declarative delivery, if it is ever wanted, is operator-side: a repo synced into the home, outside
-the product. In exchange a skill is live-editable: edit a description and the next session sees it,
-with no helm upgrade and no pod restart. That matters because a skill's description is what decides
-whether it is invoked at all.
+Version-controlled delivery, where it is wanted, is operator-side and outside the product — a
+marketplace repo is exactly that, and it buys the review trail the ConfigMap promised without asking
+KubeCoder for a seam to do it through. A hand-seeded skill keeps the other half of the trade: edit a
+description and the next session sees it, with no helm upgrade and no pod restart. That matters
+because a skill's description is what decides whether it is invoked at all.
 
 ## No archival
 
