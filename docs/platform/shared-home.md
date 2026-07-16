@@ -67,6 +67,30 @@ provides the writable location the worker renders into: a per-pod ephemeral `emp
 `/etc/claude-code`, mounted only on the dev container (the mount mechanism is in the controller
 [pod composition](../../controller/docs/kubernetes/pod-composition.md) doc).
 
+### Operator skills belong in the shared home (D162)
+
+Operator Agent Skills live at `~/.claude/skills/<name>/SKILL.md` in the shared tier, seeded by the
+operator exactly as `~/.claude.json` and the claude.ai credential are. **KubeCoder ships no delivery
+seam for them** — no controller config field, no chart value, no mount. None is needed: the shared
+home already reaches every env pod, no overlay covers `~/.claude` (the controller's image-seeded
+overlay list is empty and `.claude` is not a per-env persistent overlay), and the worker writes only
+`settings.json`, the SessionStart hook and `~/.claude/kubecoder/` beside them. That nothing exists
+here is the design, not an omission to close.
+
+This is D137's argument rather than an exception to it. The preamble had to leave the shared home
+because it is **per-env** — it renders `.GithubLevel` and `.HasInstructions`, and a shared file
+cannot be per-env. Skills are **deployment-wide** operator content that should be byte-identical in
+every env, so the same reasoning puts them in it. In particular **not** a controller-composed
+ConfigMap mounted into every env pod: that would buy per-env variation nothing wants, and a flat
+ConfigMap projection cannot produce the `skills/<name>/SKILL.md` directory the loader requires.
+
+The costs are accepted, not overlooked: no declarative Argo/Helm delivery, and no read-only
+protection against an in-pod Claude editing its own skills — the posture `~/.claude.json` and the
+claude.ai credential already carry, by the same deliberate operator choice. A future reader should
+not "fix" it. In exchange a skill is live-editable: edit a description and the next session sees it,
+with no helm upgrade and no pod restart. That matters because a skill's description is what decides
+whether it is invoked at all.
+
 ## No archival
 
 There is **no history archival** of an env's home or work. A deleted env's storage is removed (see

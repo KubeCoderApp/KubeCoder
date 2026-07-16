@@ -53,7 +53,7 @@ doc. Read the entry for the area you're working in.
 - [platform/node-placement.md](platform/node-placement.md) — the srvk8s4 dedicated-node taint +
   tolerations and storage-anchored placement; the bot is unpinned.
 - [platform/shared-home.md](platform/shared-home.md) — one shared durable ZFS home for every env pod,
-  per-pod overlays, no CephFS and no history archival.
+  per-pod overlays, where operator skills live, no CephFS and no history archival.
 - [platform/cluster-quirks.md](platform/cluster-quirks.md) — two prd-cluster gotchas that constrain
   pod/image authoring: ImageVolume `subPath` is silently ignored, and `registry:5000` holds only the
   operator's own images (a `cexec` sidecar target must carry its toolchain's declared shell — `bash`
