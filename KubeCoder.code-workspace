@@ -1,24 +1,35 @@
 {
   "folders": [
     {
+      "name": "KubeCoder",
       "path": "."
     },
     {
+      "name": "KubeCoderSpecs",
       "path": "../KubeCoderSpecs"
     },
     {
+      "name": "KubeCoderConfig",
+      "path": "../KubeCoderConfig"
+    },
+    {
+      "name": "Ansible",
       "path": "../Ansible"
     },
     {
+      "name": "HelmCharts",
       "path": "../HelmCharts"
     },
     {
+      "name": "DockerImages",
       "path": "../DockerImages"
     },
     {
+      "name": "DesignAssistant",
       "path": "../DesignAssistant"
     },
     {
+      "name": "AIWorkflow",
       "path": "../AIWorkflow"
     }
   ],

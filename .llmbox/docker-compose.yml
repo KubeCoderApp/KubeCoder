@@ -28,6 +28,7 @@ services:
       - ${HOME}/claude-kubeconfig.yaml:/home/ubuntu/claude-kubeconfig.yaml:ro
       - .:/work/KubeCoder:rw
       - ../KubeCoderSpecs:/work/KubeCoderSpecs:rw
+      - ../KubeCoderConfig:/work/KubeCoderConfig:rw
       - ../Ansible:/work/Ansible:rw
       - ../AnsibleSpecs:/work/AnsibleSpecs:rw
       - ../HelmCharts:/work/HelmCharts:rw
