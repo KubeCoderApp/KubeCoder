@@ -35,7 +35,7 @@ plugins:
         an environment (.kubecoder/config.yaml, .kubecoder/project.yaml), the in-pod `kc` command
         line, and driving environments from Telegram.
       # llms-full.txt inlines EVERY page's markdown into one file, emitted at the site root next to
-      # llms.txt. Nothing in this repo consumes it; it is published for external readers.
+      # llms.txt. Nothing in this repo consumes it.
       full_output: llms-full.txt
       sections:
         KubeCoder manual:
