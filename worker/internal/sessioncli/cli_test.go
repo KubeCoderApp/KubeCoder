@@ -558,29 +558,6 @@ func TestPickerAllAttachedDoesNotDeadEnd(t *testing.T) {
 	}
 }
 
-// TS-01-06: SmartSession's runningInCwd routing is UNFILTERED by the attached-set — a lone running
-// in-cwd session that is ALSO attached still routes to the case-1 auto-open (WK-01 did not broaden
-// into the smart default).
-func TestSmartDefaultAttachedDoesNotChangeRouting(t *testing.T) {
-	at := time.Now()
-	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
-		openDeliverable: true,
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
-	d.AttachedNames = func() map[string]bool { return map[string]bool{"claude": true} }
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
-		t.Errorf("OpenExisting = %v, want [claude] (case-1 auto-open is unfiltered by attachment)", client.openCalls)
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0 (routing unchanged)", client.startCalls)
-	}
-}
-
 // TS-07-07 (V-TUI): an empty pwd (os.Getwd failed) fails loudly in Reconnect — exit 1, a stderr
 // message, and NO localhost start posted.
 func TestReconnectEmptyPwdFailsLoudly(t *testing.T) {
@@ -812,6 +789,264 @@ func TestSmartDefaultEmptyPwdFailsLoud(t *testing.T) {
 	if client.startCalls != 0 || len(client.openCalls) != 0 {
 		t.Errorf("startCalls=%d openCalls=%v, want zero (never list/start/open with an empty pwd)", client.startCalls, client.openCalls)
 	}
+}
+
+// --- slice 087 / #139 (CT-13): the smart default EXCLUDES already-attached sessions ---
+//
+// Slice 067 hid attached sessions from the reconnect picker only; the smart default still counted
+// them and auto-opened a lone one, mirroring it into a second tmux client (tmux then sizes the
+// window to the SMALLEST attached client). runningInCwd now applies the picker's attached filter,
+// full stop: 0 unattached -> create fresh; exactly 1 -> open it; >=2 -> the picker.
+
+// countingAttached returns an AttachedNames seam reporting `names` as attached and counting its
+// calls, so a test can assert the seam is queried exactly ONCE per invocation (the smart default
+// must not fire a second tmux query on the arm that then enters the picker).
+func countingAttached(calls *int, names ...string) func() map[string]bool {
+	return func() map[string]bool {
+		*calls++
+		set := map[string]bool{}
+		for _, n := range names {
+			set[n] = true
+		}
+		return set
+	}
+}
+
+// noPicker is a RunPicker seam that fails the test if the picker is ever constructed — used by the
+// arms that must auto-open or create WITHOUT a picker (a bare scriptedRunner() with no keys would
+// silently return an unchosen model and pass).
+func noPicker(t *testing.T, why string) func(tea.Model) (tea.Model, error) {
+	return func(tea.Model) (tea.Model, error) {
+		t.Helper()
+		t.Fatalf("RunPicker must NOT be called: %s", why)
+		return nil, nil
+	}
+}
+
+// CT-13: a lone RUNNING in-cwd session that is NOT attached still auto-opens — the #139 filter must
+// leave today's routing alone. Covers all three "hides nothing" shapes of the seam: a nil map (the
+// documented Deps.AttachedNames contract), an EMPTY set (what the production seam degrades to on ANY
+// tmux-query error — attachedTmuxSessions, seams.go, the deliberate fail-open direction), and a
+// non-empty set naming an unrelated session.
+func TestSmartDefaultLoneUnattachedStillOpens(t *testing.T) {
+	cases := []struct {
+		name     string
+		attached map[string]bool
+	}{
+		{"nil map hides nothing", nil},
+		{"empty set (the tmux-query-error degradation)", map[string]bool{}},
+		{"only an unrelated session attached", map[string]bool{"elsewhere": true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{
+				listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, time.Now())}},
+				openDeliverable: true,
+			}
+			var attached []string
+			d, _, _ := smartDeps(client, &attached, TransportAuto)
+			d.AttachedNames = func() map[string]bool { return tc.attached }
+			d.RunPicker = noPicker(t, "exactly one unattached running in-cwd session auto-opens")
+
+			if code := SmartSession(d); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
+				t.Errorf("OpenExisting = %v, want [claude] (an unattached lone session still auto-opens)", client.openCalls)
+			}
+			if client.startCalls != 0 {
+				t.Errorf("Start called %d times, want 0 (nothing is hidden -> no create)", client.startCalls)
+			}
+		})
+	}
+}
+
+// CT-13, the #139 fix itself: a lone RUNNING in-cwd session that ALREADY has a tmux client attached
+// is excluded from the count -> 0 unattached -> create fresh. It must NOT open/attach the existing
+// session (that is the second-client mirror the card reports).
+func TestSmartDefaultLoneAttachedCreatesFresh(t *testing.T) {
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, time.Now())}},
+		startResp:       contracts.SessionOpResult{Name: "claude-2"},
+		openDeliverable: true,
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	d.AttachedNames = func() map[string]bool { return map[string]bool{"claude": true} }
+	d.RunPicker = noPicker(t, "0 unattached in-cwd sessions creates fresh, it does not pick")
+
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if client.startCalls != 1 {
+		t.Errorf("Start called %d times, want 1 (the lone in-cwd session is attached -> create fresh)", client.startCalls)
+	}
+	if len(client.openCalls) != 0 {
+		t.Errorf("OpenExisting = %v, want none (#139: never mirror an attached session into a second client)", client.openCalls)
+	}
+	if len(attached) != 0 && attached[0] == "claude" {
+		t.Errorf("attached = %v, want no in-place attach of the already-attached claude", attached)
+	}
+}
+
+// CT-13: 2 running in-cwd with 1 attached leaves EXACTLY ONE unattached -> auto-open THAT one, not
+// the picker. This is the arm a partial fix (special-casing only the 1-session count) gets wrong.
+func TestSmartDefaultOneOfTwoAttachedOpensTheUnattached(t *testing.T) {
+	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("a", testPwd, older), runningView("b", testPwd, newer)}},
+		openDeliverable: true,
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	d.AttachedNames = func() map[string]bool { return map[string]bool{"b": true} }
+	d.RunPicker = noPicker(t, "filtering the attached b leaves exactly one unattached session to auto-open")
+
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "a" {
+		t.Errorf("OpenExisting = %v, want [a] (b is attached -> a is the lone unattached session)", client.openCalls)
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (one unattached session -> open, never create)", client.startCalls)
+	}
+}
+
+// CT-13, the qa_log A3 full-mirror case: when EVERY running in-cwd session is attached the filtered
+// count is 0 and the smart default creates fresh — no picker. Intended, and exactly what the picker
+// would have offered anyway (an all-attached picker holds only Exit / Start new session).
+func TestSmartDefaultAllAttachedCreatesFresh(t *testing.T) {
+	client := &fakeClient{
+		listResp:  twoSessions(), // a + b, both RUNNING in testPwd
+		startResp: contracts.SessionOpResult{Name: "claude-3"},
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	d.AttachedNames = func() map[string]bool { return map[string]bool{"a": true, "b": true} }
+	d.RunPicker = noPicker(t, "every running in-cwd session is attached -> 0 unattached -> create fresh")
+
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if client.startCalls != 1 {
+		t.Errorf("Start called %d times, want 1 (all attached -> filtered count 0 -> create fresh)", client.startCalls)
+	}
+	if len(client.openCalls) != 0 {
+		t.Errorf("OpenExisting = %v, want none", client.openCalls)
+	}
+}
+
+// CT-13: 3 running in-cwd with 1 attached leaves >=2 unattached -> the reconnect picker. The picker
+// receives the SAME attached set, so the hidden session is absent from its list too: the entries are
+// [mid, old, Start new] (most-recent-first among the survivors) and Enter picks mid, never the
+// newer-but-attached one.
+func TestSmartDefaultTwoUnattachedRunsPicker(t *testing.T) {
+	old := time.Date(2026, 6, 19, 8, 0, 0, 0, time.UTC)
+	mid := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
+	recent := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	client := &fakeClient{
+		listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+			runningView("old", testPwd, old),
+			runningView("mid", testPwd, mid),
+			runningView("recent", testPwd, recent),
+		}},
+		openDeliverable: true,
+	}
+	var attached []string
+	d, _, _ := smartDeps(client, &attached, TransportAuto, "enter")
+	d.AttachedNames = func() map[string]bool { return map[string]bool{"recent": true} }
+
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "mid" {
+		t.Errorf("OpenExisting = %v, want [mid] (>=2 unattached -> picker; the attached `recent` is hidden from it too)", client.openCalls)
+	}
+}
+
+// CT-13 / requirement 3: the attached-set is queried EXACTLY ONCE per invocation on every arm —
+// including the >=2 arm that then enters the picker, which reads the caller's set rather than
+// re-querying tmux itself.
+func TestSmartDefaultQueriesAttachedNamesOnce(t *testing.T) {
+	at := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		arm  string
+		resp contracts.SessionListResponse
+		keys []string
+	}{
+		{"0 unattached -> create", contracts.SessionListResponse{Sessions: []contracts.SessionView{stoppedView("claude", testPwd, at)}}, nil},
+		{"exactly 1 -> open", contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}}, nil},
+		{">=2 -> picker", contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("a", testPwd, older), runningView("b", testPwd, at)}}, []string{"enter"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.arm, func(t *testing.T) {
+			client := &fakeClient{listResp: tc.resp, startResp: contracts.SessionOpResult{Name: "claude-2"}, openDeliverable: true}
+			var attached []string
+			var calls int
+			d, _, _ := smartDeps(client, &attached, TransportAuto, tc.keys...)
+			d.AttachedNames = countingAttached(&calls)
+
+			if code := SmartSession(d); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if calls != 1 {
+				t.Errorf("AttachedNames called %d times, want exactly 1 (one tmux query per invocation)", calls)
+			}
+		})
+	}
+}
+
+// CT-13 / requirement 4: the attached filter is ADDITIONAL to the pre-existing filters, never a
+// replacement. A STOPPED in-cwd session still counts as 0 whether or not it is attached (Q1/D082 —
+// never auto-open a dead session), and a headless in-cwd session stays excluded (isHeadless), so the
+// lone RUNNING unattached interactive session is what the routing sees.
+func TestSmartDefaultAttachedFilterIsAdditive(t *testing.T) {
+	at := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+
+	t.Run("a stopped attached session + a headless one are ignored; the lone running one opens", func(t *testing.T) {
+		client := &fakeClient{
+			listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+				stoppedView("dead", testPwd, at),
+				{Name: "driven", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
+				runningView("claude", testPwd, at),
+			}},
+			openDeliverable: true,
+		}
+		var attached []string
+		d, _, _ := smartDeps(client, &attached, TransportAuto)
+		// Both the dead and the headless row are reported attached: neither may re-enter the count,
+		// and neither may displace the lone running unattached session's auto-open.
+		d.AttachedNames = func() map[string]bool { return map[string]bool{"dead": true, "driven": true} }
+		d.RunPicker = noPicker(t, "stopped + headless rows never count -> exactly one running unattached session")
+
+		if code := SmartSession(d); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
+			t.Errorf("OpenExisting = %v, want [claude] (only the running interactive unattached session counts)", client.openCalls)
+		}
+	})
+
+	t.Run("a stopped attached session alone still counts as 0 -> create fresh", func(t *testing.T) {
+		client := &fakeClient{
+			listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{stoppedView("dead", testPwd, at)}},
+			startResp: contracts.SessionOpResult{Name: "claude-2"},
+		}
+		var attached []string
+		d, _, _ := smartDeps(client, &attached, TransportAuto)
+		d.AttachedNames = func() map[string]bool { return map[string]bool{"dead": true} }
+		d.RunPicker = noPicker(t, "a lone stopped session counts as 0 -> create fresh")
+
+		if code := SmartSession(d); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if client.startCalls != 1 || len(client.openCalls) != 0 {
+			t.Errorf("startCalls=%d openCalls=%v, want 1 start / 0 open (never auto-open a dead session)", client.startCalls, client.openCalls)
+		}
+	})
 }
 
 // --- TS-09: transport branching (signal vs fallback) ---

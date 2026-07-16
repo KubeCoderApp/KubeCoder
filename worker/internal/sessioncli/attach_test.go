@@ -61,6 +61,32 @@ func TestAttachImmediateWhenAlive(t *testing.T) {
 	}
 }
 
+// CT-14 (#139): `kc session attach <name>` is the deliberate escape hatch for a SECOND tmux client
+// on an already-attached session, and stays so now that the smart default refuses to make one by
+// accident. Attach gates on LIVENESS ALONE — AttachDeps carries no AttachedNames seam at all, so
+// attachment is structurally incapable of reaching this decision — hence a session with a client
+// already attached elsewhere is attached anyway, exit 0, with the name passed through verbatim.
+// This test is the regression lock on that: it fails the moment anyone threads an attached-filter
+// into the escape hatch, which would close the only deliberate route to a second client.
+func TestAttachEscapeHatchAttachesAlreadyAttachedSession(t *testing.T) {
+	var aliveCalls int
+	var attached []string
+	var errb bytes.Buffer
+	// The session is live AND (in the #139 scenario) already has a client attached in another
+	// terminal. Attach sees only liveness, so it attaches regardless.
+	d := attachDeps(scriptedAlive(1, &aliveCalls), recordAttachErr(&attached, nil), &errb)
+
+	if code := Attach(d, []string{"claude"}); code != 0 {
+		t.Fatalf("exit = %d, want 0 (attach never consults attachment — a second client is the point)", code)
+	}
+	if len(attached) != 1 || attached[0] != "claude" {
+		t.Fatalf("attached = %v, want [claude] (the escape hatch attaches an already-attached session)", attached)
+	}
+	if errb.Len() != 0 {
+		t.Errorf("stderr = %q, want empty (attaching an already-attached session is not an error)", errb.String())
+	}
+}
+
 // TS-01-02: the session is absent for the first few polls then becomes live mid-window → attach
 // the instant it appears (records the name), with a fakeClock so no real sleep occurs, exit 0.
 func TestAttachWaitsThenAttaches(t *testing.T) {

@@ -70,10 +70,13 @@ type Deps struct {
 	// when there is no TTY (and never constructs the tea.Program without a terminal).
 	IsTTY func() bool
 	// AttachedNames returns the set of tmux session names that currently have a client attached
-	// (WK-01). The reconnect picker reads it once per call and hides an already-attached session
-	// from every view (cwd-scoped, Ctrl+A all-folders, no-TTY print list) — reconnecting to a
-	// session already open in another terminal is not useful. Production queries the local tmux
-	// server; a query error degrades to an empty set (show all). A nil map hides nothing.
+	// (WK-01). Every entrypoint that could OPEN a session reads it ONCE per invocation and threads it
+	// down: the reconnect picker hides an already-attached session from every view (cwd-scoped,
+	// Ctrl+A all-folders, no-TTY print list), and the smart default excludes it from the
+	// running-in-cwd routing (#139) — reconnecting to, or auto-opening, a session already open in
+	// another terminal is not useful. `kc session attach <name>` is the deliberate escape hatch for a
+	// second client and carries no such seam at all (AttachDeps, attach.go). Production queries the
+	// local tmux server; a query error degrades to an empty set (show all). A nil map hides nothing.
 	AttachedNames func() map[string]bool
 	// LaunchCwd / LaunchCwdSet carry the `--cwd <path>` override (slice 050, WK-05). When
 	// LaunchCwdSet is true the create funnel forces LaunchCwd as the launch cwd VERBATIM (no CLI
@@ -114,12 +117,19 @@ const (
 	actionExit                   // close doing nothing
 )
 
-// SmartSession is the bare `kc session` smart default (WK-13): it counts the RUNNING sessions
-// in the calling cwd and routes — 0 -> create a fresh session; exactly 1 -> open that one (no
-// one-item picker); >=2 -> the reconnect picker. A lone STOPPED in-cwd session counts as 0 (never
-// auto-open a dead session, Q1). It fails loudly on an empty pwd (a new entrypoint must carry the
-// same precondition as StartSession/Reconnect, so it never mis-scopes the count). The chosen branch
-// applies d.Transport.
+// SmartSession is the bare `kc session` smart default (WK-13): it counts the RUNNING, NOT
+// already-attached sessions in the calling cwd and routes — 0 -> create a fresh session; exactly
+// 1 -> open that one (no one-item picker); >=2 -> the reconnect picker. A lone STOPPED in-cwd
+// session counts as 0 (never auto-open a dead session, Q1), and so does a lone RUNNING one that is
+// already attached in another terminal (#139: auto-opening it would mirror it into a second tmux
+// client rather than give it an independent view — both clients share ONE window, which tmux resizes
+// to fit the newly-attached client under its default `window-size latest`, reflowing the terminal
+// already in the session. `kc session attach <name>` is the escape hatch when a second client IS
+// what the operator wants). It fails loudly on an empty
+// pwd (a new entrypoint must carry the same precondition as StartSession/Reconnect, so it never
+// mis-scopes the count). The attached-set is read ONCE here and threaded into both the routing
+// predicate and the >=2 picker, so no invocation queries tmux twice. The chosen branch applies
+// d.Transport.
 func SmartSession(d Deps) int {
 	if d.Pwd == "" {
 		fmt.Fprintln(d.Err, "cannot determine working directory")
@@ -132,14 +142,15 @@ func SmartSession(d Deps) int {
 		return 1
 	}
 
-	running := runningInCwd(resp, d.Pwd)
+	attached := d.AttachedNames()
+	running := runningInCwd(resp, d.Pwd, attached)
 	switch len(running) {
 	case 0:
 		return createSession(d)
 	case 1:
 		return openExisting(d, running[0].Name)
 	default:
-		return reconnectPicker(d, resp)
+		return reconnectPicker(d, resp, attached)
 	}
 }
 
@@ -169,16 +180,23 @@ func Reconnect(d Deps) int {
 		fmt.Fprintln(d.Err, "failed to list sessions:", err)
 		return 1
 	}
-	return reconnectPicker(d, resp)
+	return reconnectPicker(d, resp, d.AttachedNames())
 }
 
-// runningInCwd returns the RUNNING sessions recorded in pwd (a verbatim absolute-string compare on
-// cwd + a state==running filter). It drives the smart-default 0/1/>=2 decision ONLY — the picker's
-// buildEntries lists ALL states (D082); only the automatic decision keys on running (Q1/WK-13).
-func runningInCwd(resp contracts.SessionListResponse, pwd string) []contracts.SessionView {
+// runningInCwd returns the RUNNING sessions recorded in pwd that are NOT already client-attached: a
+// verbatim absolute-string compare on cwd, a state==running filter, the attached-set filter, and the
+// headless exclusion. `attached` is the tmux-local attached-session set; a nil map hides nothing. It
+// drives the smart-default 0/1/>=2 decision ONLY — the picker's buildEntries lists ALL states
+// (D082); only the automatic decision keys on running (Q1/WK-13).
+//
+// The attached filter mirrors the picker's (WK-01) onto the smart default with NO special case
+// (#139): when EVERY running in-cwd session is attached the count is 0 and the smart default creates
+// fresh. That is what the picker would have offered anyway — an all-attached picker holds only
+// Exit / Start new session — so the one predicate covers the 0/1/>=2 arms alike.
+func runningInCwd(resp contracts.SessionListResponse, pwd string, attached map[string]bool) []contracts.SessionView {
 	var out []contracts.SessionView
 	for _, v := range resp.Sessions {
-		if v.Cwd == pwd && v.State == contracts.SessionStateRunning && !isHeadless(v) {
+		if v.Cwd == pwd && v.State == contracts.SessionStateRunning && !attached[v.Name] && !isHeadless(v) {
 			out = append(out, v)
 		}
 	}
@@ -196,11 +214,14 @@ func isHeadless(v contracts.SessionView) bool {
 // reconnectPicker runs the cwd-scoped picker over an already-fetched list and routes the chosen
 // entry through the transport. Ctrl+A in the picker toggles to the all-folders view (WK-14). With no
 // TTY it keeps today's print-list-exit-1 fallback (the ≥2/picker branch, Q5).
-func reconnectPicker(d Deps, resp contracts.SessionListResponse) int {
-	// The attached-set is computed ONCE at entry and threaded into every view (the no-TTY print
-	// list AND the pickerModel, whose Ctrl+A rebuild re-applies it) so a session hidden in the
-	// cwd view never reappears in the all-folders view (WK-01).
-	attached := d.AttachedNames()
+//
+// `attached` is the CALLER's attached-set: each entrypoint reads the Deps.AttachedNames seam ONCE
+// per invocation and passes it down (Reconnect at entry; SmartSession before its routing predicate),
+// so the smart default's >=2 arm reaches the picker without a second tmux query.
+func reconnectPicker(d Deps, resp contracts.SessionListResponse, attached map[string]bool) int {
+	// The attached-set is threaded into every view (the no-TTY print list AND the pickerModel, whose
+	// Ctrl+A rebuild re-applies it) so a session hidden in the cwd view never reappears in the
+	// all-folders view (WK-01).
 	entries := buildEntries(resp, d.Pwd, attached)
 
 	// No TTY: print the cwd-scoped list (name + hint) without attaching and exit non-zero so the

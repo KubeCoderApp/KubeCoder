@@ -62,10 +62,19 @@ kc session reconnect          # always the picker (which can also start a new se
 kc session attach claude-2    # attach a named live session in this terminal (never creates one)
 ```
 
-`kc session` on its own decides by what is **running in the directory you are standing in**: nothing
-→ start a fresh session; exactly one → open that one; more than one → show the picker. (A *stopped*
-session in the directory counts as nothing — the automatic path never opens a dead session, though
-the `reconnect` picker does list it.)
+`kc session` on its own decides by what is **running in the directory you are standing in** and not
+already open in another terminal: nothing → start a fresh session; exactly one → open that one; more
+than one → show the picker. (A *stopped* session in the directory counts as nothing — the automatic
+path never opens a dead session, though the `reconnect` picker does list it.)
+
+A session you **already have a terminal attached to** counts as nothing as well, so `kc session`
+starts a fresh one rather than opening that session a second time. This is deliberate: a second
+terminal on one session is a *mirror*, not a second independent view — both terminals share one
+window, and tmux resizes it to fit whichever attached most recently, so the terminal already sitting
+in the session gets reflowed under you. The same goes if *every* running session in the directory is
+already attached: you get a fresh session, which is what the picker would have offered anyway. When a
+second terminal on a session **is** what you want, ask for it by name — `kc session attach <name>`
+attaches whether or not the session is already open elsewhere.
 
 `kc session reconnect` is a picker, not the read-only list above: alongside the sessions it offers
 **Start new session**, and in a directory with no sessions at all that — with *Exit* — is all it

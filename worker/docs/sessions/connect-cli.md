@@ -62,13 +62,14 @@ so the CLI does not re-sort.
 
 Two **orthogonal** axes — the flags override a smart default:
 
-- **Selection — which session.** Bare `kc session` resolves by the **running** sessions in the
-  calling cwd: **0** → create a fresh session; **exactly 1** → open that one (no one-item picker);
-  **≥2** → the reconnect picker. A lone **stopped** in-cwd session counts as **0** → create fresh
-  (the automatic decision never auto-opens a dead session). `session create` always creates;
-  `session reconnect` always shows the picker (cwd-scoped, possibly empty). The picker's
-  `buildEntries` still lists **all** cwd sessions regardless of state; only the bare-`session`
-  automatic decision keys on *running*.
+- **Selection — which session.** Bare `kc session` resolves by the **running, not-already-attached**
+  sessions in the calling cwd: **0** → create a fresh session; **exactly 1** → open that one (no
+  one-item picker); **≥2** → the reconnect picker. A lone **stopped** in-cwd session counts as **0** →
+  create fresh (the automatic decision never auto-opens a dead session), and so does a lone **running**
+  one that already has a client attached (see [hiding already-attached sessions](#the-interactive-picker)
+  below). `session create` always creates; `session reconnect` always shows the picker (cwd-scoped,
+  possibly empty). The picker's `buildEntries` still lists **all** cwd sessions regardless of state;
+  only the bare-`session` automatic decision keys on *running*.
 - **Transport — where it opens.** By default the CLI **signals** the extension rather than attaching
   in the calling terminal: on create it emits the open-session signal (via the localhost create
   route), on picking an existing session it hits `POST /local/sessions/{name}/open` (see
@@ -112,8 +113,30 @@ sessions — read through a `Deps` seam (production runs `tmux list-clients -F '
 the no-TTY print list. A session hidden in the cwd view never reappears when Ctrl+A expands to all
 folders. A tmux-query error degrades to an **empty set** (show all) — the goal is to hide attached
 sessions, so on doubt they are shown, never hidden — and when filtering empties a view it falls through
-to the `["Exit","Start new session"]` fallback (no dead-end). The smart default's running-in-cwd
-routing is **unaffected**: it keys on state + cwd only, never on attachment.
+to the `["Exit","Start new session"]` fallback (no dead-end).
+
+**The smart default applies the same filter (#139).** Its running-in-cwd routing keys on state + cwd
+**+ attachment**, so a lone running in-cwd session that is already open in another terminal routes to
+**create-fresh** instead of being auto-opened. Attaching a second client does not give that session a
+second independent view: both clients share **one** window, and tmux resizes it to fit the
+newly-attached client (its default `window-size latest` — the dev image bakes no tmux config), so the
+terminal already sitting in the session gets reflowed under the operator. This is **one predicate with
+no special case** — 0 unattached → create fresh; exactly 1 → open it; ≥2 → the picker — so when
+*every* running in-cwd session is attached the filtered count is **0** and the smart default creates
+fresh. That is what the picker would have offered anyway (with no unattached sessions it holds only
+`Exit` / `Start new session`), which is why the arm needs no special-casing. The filter is
+**additional to** the state filter, never a replacement: a stopped in-cwd session still counts as 0
+whether or not it is attached.
+
+Each entrypoint reads the attached-set seam **once per invocation** and threads it down — `Reconnect`
+at entry, the smart default before its routing predicate — so the smart default's ≥2 arm reaches the
+picker without a second tmux query.
+
+**`kc session attach <name>` is the deliberate escape hatch** for a second client on an
+already-attached session (see [attach.md](attach.md)), and is what makes removing the *accidental*
+second attach from the smart default safe. It is non-interactive, runs no Bubble Tea, and gates on
+**liveness alone**: its `AttachDeps` carries no attached-set seam at all, so attachment cannot reach
+that decision and an already-attached session is attached regardless.
 
 ## The launch-folder picker on the create paths (D104)
 

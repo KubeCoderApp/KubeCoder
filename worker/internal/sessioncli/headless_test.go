@@ -552,7 +552,7 @@ func TestHeadlessExcludedFromPicker(t *testing.T) {
 		{Name: "claude-2", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: pwd},
 	}}
 
-	running := runningInCwd(resp, pwd)
+	running := runningInCwd(resp, pwd, nil)
 	if len(running) != 1 || running[0].Name != "claude" {
 		t.Errorf("runningInCwd = %v, want only the interactive claude (headless excluded)", running)
 	}
