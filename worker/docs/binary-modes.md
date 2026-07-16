@@ -33,6 +33,7 @@ a CLI command — it is reached only via the `worker` invocation name. The tree:
 | `kc session reconnect` | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session create` | start a fresh session ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
+| `kc session list [--output=json]` | list every session, both kinds, one `mode`-carrying row each; read-only ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e\|--env NAME=VALUE]…` | create a headless (programmatic) session and print its name; `-e/--env` passes env vars through to the spawned `claude` ([sessions/headless-cli.md](sessions/headless-cli.md)) |
 | `kc session send <name> [--prompt-file F] [--response-file F] [-v]` | synchronous send: POST the prompt, stream the response to stdout, condensed logs to stderr under -v (headless-only; [sessions/headless-cli.md](sessions/headless-cli.md)) |
 | `kc session interrupt <name>` | interrupt a headless session's in-flight turn (headless-only; [sessions/headless-cli.md](sessions/headless-cli.md)) |
@@ -199,6 +200,11 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
   absent/malformed `.kubecoder/project.yaml`) / 2 (a bad flag or a stray arg — **cobra's** error line +
   usage block — or an unknown component named in `--project`, the runner's **own** message; all raised
   before any statement runs) ([project.md](project.md)).
+- `kc session list` → 0 (the list rendered — an empty list is a normal exit-0 outcome, `no sessions`
+  on stdout / `[]` under `--output=json`) / 1 (the list call failed: daemon unreachable or a transport
+  error) / 2 (a stray positional or a bad flag — **cobra's** error line + usage block, raised before
+  RunE by its `Args: cobra.NoArgs`). It adds no code beyond the shared three
+  ([sessions/connect-cli.md](sessions/connect-cli.md)).
 - The `kc session` headless-drive verbs (`create-headless`/`send`/`interrupt`/`status`/`end`) share
   one map ([sessions/headless-cli.md](sessions/headless-cli.md)): **0** success / **1** a generic
   runtime failure (daemon unreachable, transport error, a `send` prompt-read failure, a persistent

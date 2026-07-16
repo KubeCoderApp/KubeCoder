@@ -56,6 +56,19 @@ func NewDepsWithCwd(transport Transport, cwd string, cwdSet bool) Deps {
 	return d
 }
 
+// NewListDeps wires the production seams for `kc session list` (slice 087): the real localhost
+// client, stdio, and time.Now for the relative last-activity render. It carries NOTHING else — list
+// is a read-only render verb, so unlike NewDeps it wires no TTY detector, no tmux attach, and no
+// picker runner; there is nothing for it to open.
+func NewListDeps() ListDeps {
+	return ListDeps{
+		Client: localclient.New(),
+		Out:    os.Stdout,
+		Err:    os.Stderr,
+		Now:    time.Now,
+	}
+}
+
 // NewDriveDeps wires the production seams for the headless-drive subcommands (create-headless /
 // interrupt / status / end): the real localhost client, stdio, the real filesystem prompt/response
 // I/O, the stdin-TTY detector, and time.Now/time.Sleep. It carries NO signal channel — only `send`

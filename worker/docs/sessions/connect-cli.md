@@ -8,6 +8,8 @@ HTTP clients of the localhost sub-path; they add no worker→controller surface 
 non-interactive entrypoint the VS Code extension's terminals run — see
 [attach.md](attach.md) — and is unchanged.)
 
+`kc session list` prints the sessions rather than opening one (below).
+
 The **headless-drive** verbs (`create-headless`/`send`/`interrupt`/`status`/`end`) live under the
 same `kc session` category but drive the programmatic engine, not tmux — see
 [headless-cli.md](headless-cli.md). This doc covers only the tmux/attach connect verbs.
@@ -24,6 +26,37 @@ The localhost list the picker reads is **itself unified across both kinds**
 interactive-only — it does real work on every view, not belt-and-suspenders. When it empties a view
 (a cwd whose only sessions are headless), the view falls through to the `["Exit","Start new session"]`
 fallback, exactly as the attached-set filter does — never a dead end.
+
+## `kc session list` — the one cross-kind connect-side verb
+
+`kc session list` is **read-only**: it lists, and never creates, attaches, or opens anything. It is
+the one `kc session` connect-side verb that deliberately **shows** headless sessions. The picker and
+the smart default filter them out (above) because a headless session has no tmux to attach — but a
+*list* that hid them would hide exactly the sessions `create-headless`/`send`/`status`/`end` operate
+on. Every row therefore carries its **`mode`** (`interactive` | `headless`) as a column, beside the
+name, state (`running` | `stopped`), directory, relative last activity, and the best-effort summary
+where one exists. A row's state column is the list view's own `state`: a `SessionView` carries no
+`attached` field, so the list never renders `kc session status`'s `Connected` / `Not connected` line.
+
+Its output follows the [`kc project list`](../project.md) conventions: hand-rolled aligned columns by
+default, `--output=json` for a bare indented JSON array. The two formats' failure paths are identical
+— a failed list call is a `failed to list sessions:` line on stderr and a non-zero exit in both. An
+empty list is the plain `no sessions` line on stdout (exit 0), or `[]` under `--output=json` — never
+`null`, and never the human line.
+
+The JSON rows are `SessionView` — the wire type the localhost list already serves — emitted
+**verbatim**, mirroring `kc session status --output=json` (which emits its `StatusSnapshot` shape
+verbatim). This is the deliberate counterpart to `kc project list`, whose JSON is a *local* struct:
+that command is pure-local, so its JSON is a machine-readable format of its own invention, whereas a
+session row originates as a wire type. The command adds no wire surface — it is a client of the
+existing route.
+
+The column vocabulary (Session / Mode / State / Directory / Last activity) matches `kc session
+status`'s field labels, and the directory and last-activity cells render through the same shared
+helpers the picker uses (`displayCwd`'s relative-under-`/work` form, D087; the relative-age
+humanizer). Rows are rendered in the order the daemon returned them — the localhost list is already
+merged across both kinds and sorted **most-recently-active first** (`drive.Coordinator.ListLocal`),
+so the CLI does not re-sort.
 
 ## Smart default, selection, and transport (D103)
 

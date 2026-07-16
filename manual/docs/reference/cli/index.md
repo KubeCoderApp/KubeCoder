@@ -33,6 +33,7 @@ rather than from KubeCoder — they behave as they do in any such tool, and have
 | [`kc session create-headless`](kc-session-create-headless.md) | Create a headless (programmatic) Claude session and print its assigned name |
 | [`kc session end`](kc-session-end.md) | End a session (both kinds); idempotent |
 | [`kc session interrupt`](kc-session-interrupt.md) | Interrupt a headless session's in-flight turn |
+| [`kc session list`](kc-session-list.md) | List every session, both kinds (name, mode, state, directory, last activity); --output=json emits a JSON array |
 | [`kc session reconnect`](kc-session-reconnect.md) | Open the interactive session picker for the current directory |
 | [`kc session send`](kc-session-send.md) | Send a prompt to a headless session and stream its response synchronously |
 | [`kc session status`](kc-session-status.md) | Show a session's status (both kinds); --output=json emits the raw snapshot |

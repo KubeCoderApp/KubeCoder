@@ -96,6 +96,7 @@ nav:
           - kc session create-headless: reference/cli/kc-session-create-headless.md
           - kc session end: reference/cli/kc-session-end.md
           - kc session interrupt: reference/cli/kc-session-interrupt.md
+          - kc session list: reference/cli/kc-session-list.md
           - kc session reconnect: reference/cli/kc-session-reconnect.md
           - kc session send: reference/cli/kc-session-send.md
           - kc session status: reference/cli/kc-session-status.md

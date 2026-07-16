@@ -42,6 +42,7 @@ func stubAllSeams(t *testing.T) *int {
 	origRun, origList, origInfo := projectRun, projectList, projectInfo
 	origHeadless, origSend := createHeadlessSession, sendSession
 	origInterrupt, origStatus, origEnd := interruptSession, statusSession, endSession
+	origSessionList := listSessions
 	t.Cleanup(func() {
 		smartSession, startSession, reconnect, attachSession = origSmart, origStart, origReconnect, origAttach
 		cexecRun = origCexec
@@ -49,6 +50,7 @@ func stubAllSeams(t *testing.T) *int {
 		projectRun, projectList, projectInfo = origRun, origList, origInfo
 		createHeadlessSession, sendSession = origHeadless, origSend
 		interruptSession, statusSession, endSession = origInterrupt, origStatus, origEnd
+		listSessions = origSessionList
 	})
 
 	var calls int
@@ -68,6 +70,7 @@ func stubAllSeams(t *testing.T) *int {
 	interruptSession = func(sessioncli.DriveDeps, string) int { return bump() }
 	statusSession = func(sessioncli.DriveDeps, string, bool) int { return bump() }
 	endSession = func(sessioncli.DriveDeps, string) int { return bump() }
+	listSessions = func(sessioncli.ListDeps, bool) int { return bump() }
 	return &calls
 }
 

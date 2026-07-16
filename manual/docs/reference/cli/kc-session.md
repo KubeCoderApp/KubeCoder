@@ -16,6 +16,7 @@ Available Commands:
   create-headless Create a headless (programmatic) Claude session and print its assigned name
   end             End a session (both kinds); idempotent
   interrupt       Interrupt a headless session's in-flight turn
+  list            List every session, both kinds (name, mode, state, directory, last activity); --output=json emits a JSON array
   reconnect       Open the interactive session picker for the current directory
   send            Send a prompt to a headless session and stream its response synchronously
   status          Show a session's status (both kinds); --output=json emits the raw snapshot

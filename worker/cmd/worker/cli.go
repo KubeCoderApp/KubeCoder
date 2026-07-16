@@ -47,6 +47,12 @@ var (
 	// The headless-drive subcommand seams (slice 075): each maps a `kc session` verb to its
 	// sessioncli decision function so the registration/flag-plumbing is unit-testable with a fake.
 	// `send` uses driveSendDeps (a signal channel installed); the rest use driveDeps (none).
+	// The `kc session list` seam (slice 087). It is NOT a drive verb: it reads the localhost session
+	// list (localclient.Client) rather than the drive surface, so it carries its own read-only seam
+	// set (listDeps -> ListDeps: Client/Out/Err/Now) instead of driveDeps.
+	listSessions = sessioncli.List
+	listDeps     = sessioncli.NewListDeps
+
 	createHeadlessSession = sessioncli.CreateHeadless
 	sendSession           = sessioncli.Send
 	interruptSession      = sessioncli.Interrupt
@@ -217,6 +223,7 @@ func newSessionCmd() *cobra.Command {
 				return nil
 			},
 		},
+		newSessionListCmd(),
 		newCreateHeadlessCmd(),
 		newSendCmd(),
 		newInterruptCmd(),
@@ -224,6 +231,28 @@ func newSessionCmd() *cobra.Command {
 		newEndCmd(),
 	)
 	return session
+}
+
+// newSessionListCmd builds `kc session list`: the plain, read-only, CROSS-KIND session list
+// (CT-10/11/12) — human columns by default, a bare JSON array under --output=json (mirroring
+// `kc project list` and `kc session status`). It lists BOTH kinds with a `mode` column; the
+// headless-filtering the connect verbs apply is deliberately absent here (CT-11). It is whole-env
+// introspection, so it takes NO positional: `Args: cobra.NoArgs` makes a stray arg AND an unknown
+// flag a cobra usage error that PRINTS its error line plus the usage block (exit 2). It owns its
+// exit code via the `exit` seam (0 success / 1 a list failure), like the other session verbs.
+func newSessionListCmd() *cobra.Command {
+	var output string
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List every session, both kinds (name, mode, state, directory, last activity); --output=json emits a JSON array",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(listSessions(listDeps(), output == "json"))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	return cmd
 }
 
 // newCreateHeadlessCmd builds `kc session create-headless`: create a headless (programmatic) session
