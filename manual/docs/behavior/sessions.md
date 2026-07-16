@@ -21,9 +21,37 @@ turn runs, you get the response back — which is what makes them the shape auto
 one with [`kc session create-headless`](../reference/cli/kc-session-create-headless.md), drive it
 with [`kc session send`](../reference/cli/kc-session-send.md).
 
-Both kinds answer to [`kc session status <name>`](../reference/cli/kc-session-status.md) and
+Both kinds answer to [`kc session list`](../reference/cli/kc-session-list.md),
+[`kc session status <name>`](../reference/cli/kc-session-status.md) and
 [`kc session end <name>`](../reference/cli/kc-session-end.md) — `end` is idempotent, so ending a
 session that is already gone is fine.
+
+### Seeing what is there
+
+```sh
+kc session list                 # every session, both kinds
+kc session list --output=json   # the same list, machine-readable
+```
+
+`kc session list` is the **read-only** view: it lists sessions and opens nothing. One row each, most
+recently active first:
+
+| Column | What it says |
+| --- | --- |
+| Session | the name — what every other `kc session` verb takes |
+| Mode | `interactive` or `headless` |
+| State | `running` or `stopped` |
+| Directory | where the session is working |
+| Last activity | how long ago it was last active (`5 minutes ago`) |
+| Summary | a short hint at what the conversation is about, where one can be derived — interactive sessions only |
+
+Unlike the picker, it **hides nothing**: headless sessions are listed beside interactive ones, which
+makes it the one place you see everything `status`, `send` and `end` can act on. That is what the
+`Mode` column is for — it is on every row precisely so the two kinds are never confused.
+
+With no sessions at all it prints `no sessions` — and `--output=json` prints `[]` — exiting **0**
+either way, because an empty environment is not an error. In a script, prefer `--output=json`: it
+emits the list as a JSON array, so nothing has to parse the columns.
 
 ### Driving an interactive session
 
@@ -39,10 +67,11 @@ kc session attach claude-2    # attach a named live session in this terminal (ne
 session in the directory counts as nothing — the automatic path never opens a dead session, though
 the `reconnect` picker does list it.)
 
-`kc session reconnect` is a picker, not a read-only list: alongside the sessions it offers **Start
-new session**, and in a directory with no sessions at all that — with *Exit* — is all it offers. Run
-it without a terminal (from a script, say) and it prints the list and exits **1** rather than opening
-anything; `kc session attach <name>` is the scriptable one.
+`kc session reconnect` is a picker, not the read-only list above: alongside the sessions it offers
+**Start new session**, and in a directory with no sessions at all that — with *Exit* — is all it
+offers. Run it without a terminal (from a script, say) and it prints the list and exits **1** rather
+than opening anything. From a script, reach for the verbs that each do one thing: `kc session list`
+to see what is there, `kc session attach <name>` to attach a named one.
 
 ### Which directory a new session starts in
 

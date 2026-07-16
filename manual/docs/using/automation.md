@@ -163,6 +163,10 @@ own conversation id, which appears once the first turn starts producing output. 
 the pod (see [what survives a restart](../behavior/sessions.md#what-survives-a-pod-restart)).
 `--output=json` emits the raw snapshot for parsing.
 
+[`list`](../reference/cli/kc-session-list.md) enumerates the environment's sessions — both kinds,
+every row carrying its mode — and changes nothing. `--output=json` emits a JSON array (`[]` when
+there are none, never `null`), which is what a script should branch on rather than the columns.
+
 [`interrupt`](../reference/cli/kc-session-interrupt.md) stops the in-flight turn (headless only);
 [`end`](../reference/cli/kc-session-end.md) tears the session down and is idempotent — ending a
 name that is already gone succeeds.
