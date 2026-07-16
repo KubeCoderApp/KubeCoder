@@ -170,16 +170,19 @@ with no sessions and waits for you to open one.
 ## What VS Code restores
 
 The environment ships a small VS Code extension, installed into the tunnel automatically. When your
-editor connects to the pod, it opens **one terminal panel per live session**, freshly attached with
-`kc session attach`. That is the whole job — and the two halves of it are worth being precise about:
+editor connects to the pod, it opens **one terminal panel per live interactive session**, freshly
+attached with `kc session attach`. That is the whole job — and the halves of it are worth being
+precise about:
 
 - **It reopens panels. It does not create sessions.** If the pod restarted, the sessions it attaches
   are the ones the environment itself brought back. If there are none, you get no panels; nothing
   here revives a headless session or invents an interactive one.
+- **Interactive sessions only.** A headless session never gets a panel: it has no terminal to attach
+  to, so there is nothing to reopen. Only the sessions you could have attached yourself come back.
 - **The panels it opens at startup are scoped to your open folders.** A session gets a panel when its
   working directory sits inside one of the workspace folders you have open. With **no** folder open,
-  every live session gets one. They are ordered by name (`claude`, `claude-2`, … `claude-10` — in
-  that order, not alphabetically), and the first one takes focus.
+  every live interactive session gets one. They are ordered by name (`claude`, `claude-2`, …
+  `claude-10` — in that order, not alphabetically), and the first one takes focus.
 
 A session that already has a panel open is never opened twice, and the panels are *transient* — VS
 Code will not resurrect them as dead shells after a window reload; the extension reopens the live

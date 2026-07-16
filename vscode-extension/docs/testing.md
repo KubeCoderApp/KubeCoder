@@ -27,6 +27,12 @@ already-open terminal names — and returns the ordered panel descriptors. Tests
 object literals and assert on the returned list: no `vscode`, no `http`, no I/O. Coverage:
 
 - running-only filter; malformed-skip (missing/empty name or cwd);
+- the interactive-only `mode` filter: a headless session yields no panel; an all-headless list
+  yields `[]`; a mixed list yields the interactive panels only, with `takeFocus` on the first
+  **interactive** session even when a headless name sorts ahead of it (the focus-steal
+  regression); an interactive-only list is byte-identical to the pre-filter output (inertness);
+  and an absent/unrecognised `mode` is kept (fail-open). Fixtures carry `mode` so they model the
+  required-on-the-wire shape rather than leaning on the fail-open fallback;
 - cwd-scoping: equal-match, nested-match, longest-match among overlapping folders, the
   prefix-but-not-path-boundary negative (`/work/a` must not own `/work/ab`), and
   no-folders-opens-all (empty array and `undefined` behave identically);

@@ -33,8 +33,10 @@ Two guards do it:
 `planRestore(sessions, workspaceFolders, openTerminalNames)` is a pure transform from plain
 data to an ordered list of panel descriptors:
 
-1. **Running + well-formed filter.** Keep only sessions with `state === "running"` and a
-   non-empty `name` + `cwd`; malformed entries are dropped one by one, never fatal.
+1. **Running + well-formed + interactive filter.** Keep only sessions with `state === "running"`
+   and a non-empty `name` + `cwd`; malformed entries are dropped one by one, never fatal.
+   Sessions whose `mode` is `headless` are dropped here too — see
+   [Interactive-only](#interactive-only-the-mode-filter) below.
 2. **Workspace-folder scoping.** With no folders open, every running session is kept
    (no-folders-opens-all, REQ-07). Otherwise a session is kept only if some folder *owns* its
    cwd, where a folder `F` owns `cwd` when `cwd === F` or `cwd` is under `F` — the boundary
@@ -48,6 +50,40 @@ data to an ordered list of panel descriptors:
    into one pass.
 5. **Map to descriptors.** Each becomes `{ name, cwd, command, takeFocus }`; only index 0 takes
    focus.
+
+### Interactive-only: the `mode` filter
+
+**The restore plan is interactive-only: a `headless` session is never a restore target.** A
+headless session is driven programmatically and has no tmux, ever — so there is nothing to
+attach. A panel running `kc session attach <headless-name>` would poll for a session that cannot
+appear and exit non-zero when the window elapses, leaving a dead panel; because index 0 takes
+focus, a headless name sorting first would also steal focus. This mirrors the worker-side rule
+the connect CLI already applies to its reconnect/attach picker (`isHeadless`) — same reasoning,
+same exclusion, on the other consumer of the same list.
+
+The session views the extension consumes carry a **required** `mode` discriminator —
+`interactive` | `headless` — set explicitly by both the tmux and headless projections. A headless
+view is running, named and cwd-carrying, so `mode` is the *only* field that distinguishes it from
+a restore target.
+
+**The filter is deliberately ahead of the list it defends against.** The localhost list the
+extension reads (`ListLocal`) is tmux-only today, so the filter currently drops nothing and the
+restore output is unchanged — it is inert by construction, and its unit tests pin that. It exists
+because the list is being unified across both kinds (slice 087): once headless views appear on it,
+an unfiltered restore would open a dead panel per live headless session on every window reconnect.
+Landing the consumer-side filter first keeps every intermediate state shippable. This mirrors the
+worker's own belt-and-suspenders ordering for the connect CLI's picker filter.
+
+The filter is an **exclusion** (drop `headless`), not an interactive-allowlist: an absent or
+unrecognised `mode` is **kept** (fail-open). `mode` is required on the wire, so neither is a real
+case — but the readings fail asymmetrically. Fail-open's worst case on an unexpected value is the
+pre-filter behaviour; fail-closed's worst case is opening **zero** panels against a worker that
+does not send `mode`, silently disabling session restore wholesale.
+
+The **SSE open-on-event path deliberately carries no such filter** (`planOpen`). Its signal is
+emitted only by the interactive session manager's start/open path — the headless engine emits no
+open-session signal at all — so a headless session can never arrive there, and the signal carries
+no `mode` field by design.
 
 ## One create path — `openPanel()`
 

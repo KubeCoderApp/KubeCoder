@@ -28,6 +28,29 @@ function isWellFormed(session) {
   );
 }
 
+// A headless (programmatic) session has no tmux to attach, ever, so it is never a
+// restore target: attaching its name would poll for a session that cannot appear
+// and exit non-zero, leaving a dead panel — and, sorting first, it could take
+// index 0 and steal focus. A headless view is running + named + cwd-carrying, so
+// it passes every check above; `mode` is the only thing that tells the kinds apart.
+//
+// The localhost list is tmux-only TODAY, so this drops nothing yet — it lands
+// ahead of the worker unifying the list across both kinds (slice 087) so that
+// intermediate state is never broken. Its inertness is pinned by unit tests.
+//
+// This is an EXCLUSION predicate (drop `headless`), not an interactive-allowlist,
+// and that asymmetry is deliberate: an absent or unrecognised `mode` is KEPT
+// (fail-open). `mode` is required on the wire, so absence is not a real case; but
+// the two readings fail very differently. Fail-open's worst case on an unexpected
+// value is the pre-filter behaviour (a panel that would have opened anyway);
+// fail-closed's worst case is opening ZERO panels against a worker that does not
+// send `mode` — a silent, total regression of session restore. Mirrors the
+// worker-side client filter `isHeadless` (`internal/sessioncli/cli.go`), which
+// excludes the same way for the reconnect/attach picker.
+function isHeadless(session) {
+  return session.mode === 'headless';
+}
+
 // A folder F owns cwd when cwd === F or cwd is nested under F. The boundary
 // compare uses F + "/" so a string prefix that is not a path boundary does NOT
 // match (folder "/work/a" must NOT own cwd "/work/ab"). Verbatim string compare,
@@ -64,9 +87,12 @@ function planRestore(sessions, workspaceFolders, openTerminalNames) {
   const openNames = Array.isArray(openTerminalNames) ? openTerminalNames : [];
   const list = Array.isArray(sessions) ? sessions : [];
 
-  // 1. Keep only well-formed running sessions.
+  // 1. Keep only well-formed running INTERACTIVE sessions. Dropping headless
+  //    views here — before scoping, sorting, dedupe and descriptor construction —
+  //    is what guarantees one can never produce a panel nor land on index 0 and
+  //    steal focus.
   let candidates = list.filter(
-    (session) => isRunning(session) && isWellFormed(session)
+    (session) => isRunning(session) && isWellFormed(session) && !isHeadless(session)
   );
 
   // 2. Scope by workspace folders. No folders -> open every running session
@@ -145,6 +171,7 @@ module.exports = {
   planOpen,
   isRunning,
   isWellFormed,
+  isHeadless,
   folderOwns,
   longestOwningFolder,
   compareNames,

@@ -2,13 +2,21 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { planRestore, planOpen, folderOwns } = require('../lib/plan');
+const { planRestore, planOpen, folderOwns, isHeadless } = require('../lib/plan');
 
+// The fixture carries `mode: 'interactive'` because the worker's list is cross-kind
+// and `mode` is REQUIRED on every view — a fixture without it does not model the
+// wire shape. The mode-absent fallback is asserted deliberately in its own test
+// below, not leant on to keep these green.
 function session(overrides) {
   return Object.assign(
-    { name: 'claude', state: 'running', cwd: '/work/proj' },
+    { name: 'claude', state: 'running', mode: 'interactive', cwd: '/work/proj' },
     overrides
   );
+}
+
+function headless(overrides) {
+  return session(Object.assign({ mode: 'headless' }, overrides));
 }
 
 // TS-01-01 — running-only filter.
@@ -160,6 +168,92 @@ test('collapses two running sessions with the same name into one panel', () => {
   assert.deepStrictEqual(panels.map((p) => p.name), ['claude', 'other']);
   // The first occurrence in numeric-sorted order is kept (cwd '/work/a').
   assert.strictEqual(panels[0].cwd, '/work/a');
+});
+
+// CT-27 — a headless session is never a restore target: it has no tmux to attach,
+// so it must produce no panel even though it is running + named + cwd-carrying.
+test('drops a headless session, producing no panel', () => {
+  const panels = planRestore([headless({ name: 'agent', cwd: '/work/a' })], [], []);
+  assert.deepStrictEqual(panels, []);
+
+  // The predicate itself, directly.
+  assert.strictEqual(isHeadless({ mode: 'headless' }), true);
+  assert.strictEqual(isHeadless({ mode: 'interactive' }), false);
+});
+
+// CT-28 — the focus-steal regression. The headless session sorts FIRST by name, so
+// without the filter it would take index 0 and grab focus. Assert both that it
+// yields no panel and that takeFocus lands on the first INTERACTIVE session.
+test('keeps interactive only in a mixed list; focus lands on the first interactive', () => {
+  const sessions = [
+    headless({ name: 'aaa-headless', cwd: '/work/proj' }),
+    session({ name: 'claude', cwd: '/work/proj' }),
+    headless({ name: 'bbb-headless', cwd: '/work/proj' }),
+    session({ name: 'claude-2', cwd: '/work/proj' }),
+  ];
+  const panels = planRestore(sessions, [], []);
+  assert.deepStrictEqual(panels.map((p) => p.name), ['claude', 'claude-2']);
+  // Focus is on the first interactive session, NOT on a dropped headless one.
+  assert.strictEqual(panels[0].name, 'claude');
+  assert.strictEqual(panels[0].takeFocus, true);
+  assert.strictEqual(panels[1].takeFocus, false);
+});
+
+// An all-headless list yields zero panels: no error, no focus grab.
+test('returns an empty array for an all-headless list', () => {
+  const sessions = [
+    headless({ name: 'a', cwd: '/work/a' }),
+    headless({ name: 'b', cwd: '/work/b' }),
+  ];
+  assert.deepStrictEqual(planRestore(sessions, [], []), []);
+  assert.deepStrictEqual(planRestore(sessions, ['/work/a'], []), []);
+});
+
+// Inertness — the ordering-safety claim. Against an interactive-only list (the
+// state of the world until the worker's list goes cross-kind) the filter changes
+// nothing: the output is exactly what it was before the filter existed. Proven two
+// ways — against the explicitly expected panels, and against the same list with
+// `mode` stripped entirely (the pre-mode shape).
+test('is inert on an interactive-only list: output is unchanged', () => {
+  const sessions = [
+    session({ name: 'claude', cwd: '/work/proj' }),
+    session({ name: 'claude-2', cwd: '/work/proj/sub' }),
+  ];
+  const panels = planRestore(sessions, ['/work/proj'], []);
+  assert.deepStrictEqual(panels, [
+    {
+      name: 'claude',
+      cwd: '/work/proj',
+      command: 'exec kc session attach claude',
+      takeFocus: true,
+    },
+    {
+      name: 'claude-2',
+      cwd: '/work/proj/sub',
+      command: 'exec kc session attach claude-2',
+      takeFocus: false,
+    },
+  ]);
+
+  // Identical to the pre-mode shape: adding the filter regressed nothing.
+  const withoutMode = sessions.map(({ name, state, cwd }) => ({ name, state, cwd }));
+  assert.deepStrictEqual(planRestore(withoutMode, ['/work/proj'], []), panels);
+});
+
+// Fail-open: an absent or unrecognised `mode` is KEPT. `mode` is required on the
+// wire so neither is a real case, but the fallback must never be "open zero
+// panels" — that would silently disable restore wholesale. No throw either.
+test('keeps a session whose mode is absent or unrecognised (fail-open)', () => {
+  const absent = [{ name: 'no-mode', state: 'running', cwd: '/work/a' }];
+  assert.deepStrictEqual(planRestore(absent, [], []).map((p) => p.name), ['no-mode']);
+
+  const unknown = [session({ name: 'weird', cwd: '/work/b', mode: 'future-kind' })];
+  assert.deepStrictEqual(planRestore(unknown, [], []).map((p) => p.name), ['weird']);
+
+  // The predicate does not crash on a missing/odd mode.
+  assert.strictEqual(isHeadless({}), false);
+  assert.strictEqual(isHeadless({ mode: undefined }), false);
+  assert.strictEqual(isHeadless({ mode: null }), false);
 });
 
 // planOpen — the live SSE open-on-event decision (slice 047).
