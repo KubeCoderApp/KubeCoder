@@ -88,14 +88,53 @@ Two **orthogonal** axes — the flags override a smart default:
 
 ## The interactive picker
 
-The picker is built on **Bubble Tea + Lipgloss** (D072): the library owns raw mode, key decoding,
-in-place repaint, resize, and terminal cleanup, rather than hand-rolling them (which produced bugs).
+The picker is an **alternate-screen TUI application** built on **Bubble Tea + Lipgloss** (D072,
+amended by D163): the library owns raw mode, key decoding, in-place repaint, resize, and terminal
+cleanup, rather than hand-rolling them (which produced bugs). It enters the alternate screen before
+the first frame and restores the main screen buffer on quit, so the interaction takes the whole
+screen for its lifetime and gives it back — the operator's scrollback is left as it was, with no
+picker frames behind it. Entries render two lines (the best-effort summary or name, plus cwd and
+relative last-activity), most-recently-active first, with synthetic `Start new session` / `Exit` rows.
+
+**One program owns the whole interaction and routes between two views** — this session view and the
+[launch-folder view](#the-launch-folder-view-on-the-create-paths-d104) below. Selecting `Start new
+session` **replaces** the session view in place; it does not quit and run a second program, whose
+frame would stack below the first. The program also **starts** on either view: the reconnect arm
+starts on the session view, while the create paths that have no session list start directly on the
+folder view.
+
 Every external effect is an injectable seam — the localhost client, the program runner, the writers,
 the tmux-attach exec, a TTY detector, and an attached-session query — so the ordering/keymap/
-empty-list/Esc/no-TTY logic is fully unit-tested without a real terminal, tmux, or network. Entries
-render two lines (the best-effort summary or name, plus cwd and relative last-activity),
-most-recently-active first, with synthetic `Start new session` / `Exit` rows. Each rendered frame is
-padded with a blank line at the top and bottom for breathing room.
+empty-list/Esc/no-TTY logic is fully unit-tested without a real terminal, tmux, or network.
+Alt-screen entry itself is a program option rather than model state, so it is signed off on a real
+terminal (LV-01), never asserted in the sandbox.
+
+**The program holds no effects; the caller performs them.** It returns an *outcome* — open this
+session, create in this cwd, exit, cancel — and every effect runs after the program has quit and
+restored the terminal: the localhost calls, the `tmux attach` exec (which replaces the process image,
+so it must land on a clean tty outside the alternate screen), and every stderr write. A warning
+raised while the program is running travels out in the outcome and is printed afterwards; writing to
+stderr into a live frame would corrupt it.
+
+**Every frame fits the terminal.** A frame is exactly the windowed rows between the two scroll
+indicators, closed by a single footer line — nothing pads it above or below. Each view's scroll
+budget is derived from the frame it actually renders (a session row costs three display rows — title,
+metadata, and the blank separator between rows; a folder row costs one), so on any terminal height
+the frame fits the viewport and the footer stays visible, down to a viewport too short for even one
+row. That matters more here than it would inline: an alternate screen has no scrollback, so a row
+past the bottom edge is **lost**, not scrolled.
+
+**Why one program in the alternate screen (D163, amending D072).** D072's choice of a Go TUI library
+stands — same library, different screen model. Two things drove the change. The pickers used to
+render **inline**, so each frame landed in the scrollback, and the launch-folder picker was a
+**second** `tea.Program` run after the first had already quit — which is precisely what appended a
+second frame below the session list on `Start new session`. And two independent models each carried
+their own frame, footer and scroll-budget logic, which is how their budgets drifted apart. One
+program in one alternate screen removes both at the source: one frame on one screen, and one place
+that assembles it. What this reverses was a **code comment**, not a decision — it guarded against a
+degraded PTY in a VS Code task terminal, but the extension's terminals run
+`exec kc session attach <name>` (non-interactive, no Bubble Tea — see [attach.md](attach.md)), so the
+pickers only ever run in a human shell.
 
 **TTY detection is a real-terminal check.** The picker's `isTTY` seam uses `term.IsTerminal`, not the
 `os.ModeCharDevice` idiom, so a character device that is not a terminal — notably `/dev/null` — reports
@@ -138,17 +177,24 @@ second attach from the smart default safe. It is non-interactive, runs no Bubble
 **liveness alone**: its `AttachDeps` carries no attached-set seam at all, so attachment cannot reach
 that decision and an already-attached session is attached regardless.
 
-## The launch-folder picker on the create paths (D104)
+## The launch-folder view on the create paths (D104)
 
 Every path that **creates** a new session — the bare-`session` `0 → create` branch, `session create`,
-and the reconnect picker's "Start new session" — funnels through one place (`createSession`), so they
-all front the create with a **launch-folder picker** before the localhost create. It is a separate,
-single-line Bubble Tea model (no Ctrl+A, no two-line metadata) reusing the picker's `styleSet`/chevron
-render; its footer surfaces the cancel key (`esc · cancel`). The candidates are the env's tracked
-`CLAUDE.md` folders, fetched `/work`-relative in discovery order from the localhost
-`GET /local/sessions/cwds` endpoint (the same list slice 049 serves; see
-[launch-cwd-discovery.md](launch-cwd-discovery.md)) through `localclient.Cwds()`. The chosen folder's
-launch cwd reaches the create **instead of** the verbatim pwd.
+and the session view's "Start new session" row — fronts the create with a **launch-folder view**
+before the localhost create. It is a single-line view (no Ctrl+A, no two-line metadata) reusing the
+session view's `styleSet`/chevron render and its keymap; its footer surfaces the cancel key
+(`esc · cancel`). The candidates are the env's tracked `CLAUDE.md` folders, fetched `/work`-relative
+in discovery order from the localhost `GET /local/sessions/cwds` endpoint (the same list slice 049
+serves; see [launch-cwd-discovery.md](launch-cwd-discovery.md)) through `localclient.Cwds()`. The
+chosen folder's launch cwd reaches the create **instead of** the verbatim pwd.
+
+**How the view is reached decides where the candidates are fetched — not what the rules are.** On the
+create paths the funnel (`createSession`) resolves them **before** the program starts, so a create
+that needs no view never enters the alternate screen and never flashes an empty one. From the session
+view's "Start new session" row the program is already running, so the fetch is a command and the view
+shows a `Loading folders…` frame until the candidates land (a localhost round-trip is a real frame,
+not an instant). The fallbacks below hold identically either way; only the place they are evaluated
+differs.
 
 - **Pre-highlight the current folder.** When `workpath.Display(pwd)` equals a candidate string, that
   candidate is pre-selected, so a single Enter launches in the folder the operator is standing in. The
@@ -157,14 +203,18 @@ launch cwd reaches the create **instead of** the verbatim pwd.
   `Current folder (<cwd>)` row is appended (label `/work`-relative via `workpath.Display`, launch
   target the **absolute** pwd), with the cursor on the first discovered candidate, not this row. There
   is no synthetic `/work`/`default` entry.
-- **Fallbacks, never a dead end.** No candidates → create in the pwd directly (no picker). A
+- **Fallbacks, never a dead end.** No candidates → create in the pwd directly (no view). A
   candidate-fetch error → create in the pwd with a **visible stderr warning** (never hard-fail). No TTY
-  → skip the picker and create in the pwd (a non-interactive create still works — distinct from the
+  → skip the view and create in the pwd (a non-interactive create still works — distinct from the
   reconnect picker's print-and-exit-1). A clean Esc/Ctrl+C **cancels** the create: exit 0, no session
-  started. A picker **construction/runtime failure** (a `RunPicker` *error*, not a clean Esc) is not a
-  cancel — it **degrades to a pwd-create with a visible stderr warning** in both pickers (WK-04): the
-  launch-folder picker returns the pwd, and the reconnect picker degrades through the create funnel
-  (`createSession`). This keeps a broken TTY/cancelreader from dead-ending the operator.
+  started — a **different** outcome from the session view's Esc, which exits 0 without attaching, and
+  it holds on the folder view reached via "Start new session" too (Esc there abandons the create
+  rather than stepping back to the session list). A cancel outcome carries no launch cwd, so it cannot
+  reach a create. A program **construction/runtime failure** (a `RunPicker` *error*, not a clean Esc)
+  is not a cancel — it **degrades to a pwd-create with a visible stderr warning** (WK-04) whichever
+  view the program was on: a folder-view program returns the pwd, and a session-view program degrades
+  through the create funnel (`createSession`). This keeps a broken TTY/cancelreader from dead-ending
+  the operator.
 
 ## The `--cwd <path>` flag (WK-05)
 

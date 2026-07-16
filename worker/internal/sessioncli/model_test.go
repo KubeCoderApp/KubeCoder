@@ -14,32 +14,38 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 )
 
-// fixedNow is the reference instant the model-view tests humanize against.
+// fixedNow is the reference instant the view tests humanize against.
 var fixedNow = time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
 
-// modelWith builds a pickerModel directly from the given entries with a fixed humanizer now (the
-// render/keymap tests set their entries explicitly; the Ctrl+A toggle tests build via
-// newPickerModel(resp, pwd) so resp/pwd are populated for the rebuild).
-func modelWith(entries []entry) pickerModel {
-	return pickerModel{
-		entries: entries,
-		cursor:  0,
-		styles:  newStyleSet(),
-		now:     fixedNow,
+// appWith builds the program on the session view from the given rows with a fixed humanizer now (the
+// render/keymap tests set their rows explicitly; the Ctrl+A toggle tests build via newSessionView so
+// resp/pwd are populated for the rebuild).
+func appWith(entries []entry) sessionApp {
+	return sessionApp{
+		view:     viewSessions,
+		sessions: sessionView{entries: entries, cursor: 0, now: fixedNow},
+		styles:   newStyleSet(),
 	}
 }
 
-// drive feeds the scripted key strings into the model via Update, stopping at the first quit.
-func drive(m pickerModel, keys ...string) pickerModel {
-	var cur tea.Model = m
-	for _, k := range keys {
-		next, cmd := cur.Update(keyMsg(k))
-		cur = next
-		if isQuit(cmd) {
-			break
-		}
+// appOn builds the program on the session view over the full list scoped to pwd (so Ctrl+A can
+// rebuild from the held response).
+func appOn(resp contracts.SessionListResponse, pwd string, attached map[string]bool) sessionApp {
+	return sessionApp{
+		view:     viewSessions,
+		sessions: newSessionView(resp, pwd, attached, fixedNow),
+		styles:   newStyleSet(),
 	}
-	return cur.(pickerModel)
+}
+
+// drive feeds the scripted keys into the program, executing any command it returns (so a view
+// transition's candidate fetch lands) and stopping at the first quit.
+func drive(m sessionApp, keys ...string) sessionApp {
+	final, err := scriptedRunner(keys...)(m)
+	if err != nil {
+		panic(err)
+	}
+	return final.(sessionApp)
 }
 
 // TS-04-01: buildEntries orders [b(newer), a(older), Start new], cursor pre-selected at 0.
@@ -54,12 +60,12 @@ func TestBuildEntriesOrderingAndPreselect(t *testing.T) {
 	if entries[2].label != startNewLabel || !entries[2].isSynthetic {
 		t.Errorf("last entry = %+v, want synthetic %q", entries[2], startNewLabel)
 	}
-	m := newPickerModel(twoSessions(), testPwd, nil)
-	if m.cursor != 0 {
-		t.Errorf("cursor = %d, want 0 (first pre-selected)", m.cursor)
+	v := newSessionView(twoSessions(), testPwd, nil, fixedNow)
+	if v.cursor != 0 {
+		t.Errorf("cursor = %d, want 0 (first pre-selected)", v.cursor)
 	}
-	if len(m.entries) != 3 {
-		t.Errorf("model entries = %d, want 3 (cwd-scoped: b, a, Start new)", len(m.entries))
+	if len(v.entries) != 3 {
+		t.Errorf("view entries = %d, want 3 (cwd-scoped: b, a, Start new)", len(v.entries))
 	}
 }
 
@@ -77,84 +83,86 @@ func TestBuildEntriesEmptyExitFirst(t *testing.T) {
 	}
 }
 
-// TS-04-03: Update up clamps at 0; down then enter chooses entry a (index 1).
-func TestUpdateKeymapClampAndChoose(t *testing.T) {
+// TS-04-03: up clamps at 0; down then enter chooses entry a (index 1) and quits with an open outcome.
+func TestSessionViewKeymapClampAndChoose(t *testing.T) {
 	entries := buildEntries(twoSessions(), testPwd, nil)
 
 	// up at the top clamps to 0.
-	up := drive(modelWith(entries), "up")
-	if up.cursor != 0 {
-		t.Errorf("cursor after up = %d, want 0 (clamped)", up.cursor)
+	up := drive(appWith(entries), "up")
+	if up.sessions.cursor != 0 {
+		t.Errorf("cursor after up = %d, want 0 (clamped)", up.sessions.cursor)
 	}
 
-	// down then enter: cursor moves to 1 and chosen is entry a.
-	chosen := drive(modelWith(entries), "down", "enter")
-	if chosen.cursor != 1 {
-		t.Errorf("cursor = %d, want 1", chosen.cursor)
+	// down then enter: cursor moves to 1 and the outcome opens entry a.
+	chosen := drive(appWith(entries), "down", "enter")
+	if chosen.sessions.cursor != 1 {
+		t.Errorf("cursor = %d, want 1", chosen.sessions.cursor)
 	}
-	if chosen.chosen == nil || chosen.chosen.target != "a" {
-		t.Errorf("chosen = %+v, want entry a", chosen.chosen)
-	}
-	if chosen.quit {
-		t.Errorf("quit should be false on Enter")
+	if chosen.outcome.kind != outcomeOpen || chosen.outcome.name != "a" {
+		t.Errorf("outcome = %+v, want an open of session a", chosen.outcome)
 	}
 }
 
-// down past the last clamps at len-1 (k/j aliases move too).
-func TestUpdateDownClampAndVimKeys(t *testing.T) {
+// down past the last clamps at len-1 (the k/j vim aliases move too — a rewrite that kept only the
+// arrows would break no other test, so pin the whole keymap here).
+func TestSessionViewDownClampAndVimKeys(t *testing.T) {
 	entries := buildEntries(twoSessions(), testPwd, nil) // 3 entries
-	m := drive(modelWith(entries), "down", "down", "down", "down")
-	if m.cursor != 2 {
-		t.Errorf("cursor = %d, want 2 (clamped at len-1)", m.cursor)
+	m := drive(appWith(entries), "down", "down", "down", "down")
+	if m.sessions.cursor != 2 {
+		t.Errorf("cursor = %d, want 2 (clamped at len-1)", m.sessions.cursor)
 	}
 	// j moves down, k moves up.
-	jk := drive(modelWith(entries), "j", "j", "k")
-	if jk.cursor != 1 {
-		t.Errorf("cursor after j,j,k = %d, want 1", jk.cursor)
+	jk := drive(appWith(entries), "j", "j", "k")
+	if jk.sessions.cursor != 1 {
+		t.Errorf("cursor after j,j,k = %d, want 1", jk.sessions.cursor)
 	}
 }
 
-// TS-04-07: Esc sets quit, no chosen.
-func TestUpdateEscSetsQuit(t *testing.T) {
-	m := drive(modelWith(buildEntries(twoSessions(), testPwd, nil)), "esc")
-	if !m.quit {
-		t.Errorf("quit = false, want true on Esc")
-	}
-	if m.chosen != nil {
-		t.Errorf("chosen = %+v, want nil on Esc", m.chosen)
+// TS-04-07 / CT-22: Esc and Ctrl+C on the SESSION view close doing nothing — outcomeExit, no open.
+func TestSessionViewEscExits(t *testing.T) {
+	for _, key := range []string{"esc", "ctrl+c"} {
+		m := drive(appWith(buildEntries(twoSessions(), testPwd, nil)), key)
+		if m.outcome.kind != outcomeExit {
+			t.Errorf("%s: outcome = %+v, want outcomeExit (declined to pick)", key, m.outcome)
+		}
+		if m.outcome.name != "" {
+			t.Errorf("%s: outcome names %q, want no session to open", key, m.outcome.name)
+		}
 	}
 }
 
-// TS-04-08: the selected session row carries the chevron + bold + accent; the metadata line is
-// the ` · `-joined humanized-time + cwd; an unselected row indents (no chevron).
-func TestViewSelectedRowStyleAndMetadata(t *testing.T) {
+// The synthetic Exit row closes doing nothing (the empty-list fallback's reflexive Enter).
+func TestSessionViewExitRowChoosesNothing(t *testing.T) {
+	m := drive(appWith(buildEntries(contracts.SessionListResponse{}, "", nil)), "enter")
+	if m.outcome.kind != outcomeExit {
+		t.Errorf("outcome = %+v, want outcomeExit from the pre-selected Exit row", m.outcome)
+	}
+}
+
+// TS-04-08: the selected session row carries the chevron + bold + accent; the metadata line is the
+// ` · `-joined humanized-time + cwd; an unselected row indents (no chevron). The frame's FIRST line
+// is a rendered row — there is no leading pad (finding (a)).
+func TestSessionFrameSelectedRowStyleAndMetadata(t *testing.T) {
 	// Force a known color profile so the accent ANSI sequence is deterministic.
 	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
 	lipgloss.SetColorProfile(termenv.TrueColor)
 
 	entries := buildEntries(twoSessions(), testPwd, nil) // [b(newer), a(older), Start new]
-	m := modelWith(entries)                              // cursor 0 -> b selected
-	out := m.View()
+	m := appWith(entries)                                // cursor 0 -> b selected
+	lines := strings.Split(m.View(), "\n")
 
-	// TrimRight drops the trailing bottom-pad blank line; the leading top-pad blank line (WK-05)
-	// stays, so lines[0] is blank and the rendered rows start at lines[1].
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if lines[0] != "" {
-		t.Errorf("line 0 = %q, want the top-pad blank line", lines[0])
+	// lines[0] is b's title (selected): chevron + accent + bold, with no pad line above it.
+	if !strings.Contains(lines[0], chevron) {
+		t.Errorf("selected title line %q must carry the chevron %q as the frame's FIRST line", lines[0], chevron)
 	}
-	// lines[1] is b's title (selected): chevron + accent + bold.
-	if !strings.Contains(lines[1], chevron) {
-		t.Errorf("selected title line %q must carry the chevron %q", lines[1], chevron)
+	if !strings.Contains(lines[0], "\x1b[") {
+		t.Errorf("selected title line %q must carry styling (bold/accent ANSI)", lines[0])
 	}
-	if !strings.Contains(lines[1], "\x1b[") {
-		t.Errorf("selected title line %q must carry styling (bold/accent ANSI)", lines[1])
+	if !strings.Contains(lines[0], "b") {
+		t.Errorf("selected title line %q must show the session title b", lines[0])
 	}
-	if !strings.Contains(lines[1], "b") {
-		t.Errorf("selected title line %q must show the session title b", lines[1])
-	}
-	// lines[2] is b's metadata: humanized last-activity (b is newer = 0h ago at fixedNow ->
-	// "just now"? b's LastActivity is 2026-06-19T12:00, fixedNow 2026-06-20T12:00 = 1 day ago) and cwd.
-	meta := lines[2]
+	// lines[1] is b's metadata: b's LastActivity is 2026-06-19T12:00, fixedNow 2026-06-20T12:00.
+	meta := lines[1]
 	if !strings.Contains(meta, " · ") {
 		t.Errorf("metadata line %q must be ` · `-joined", meta)
 	}
@@ -162,8 +170,8 @@ func TestViewSelectedRowStyleAndMetadata(t *testing.T) {
 		t.Errorf("metadata line %q must carry humanized last-activity + cwd", meta)
 	}
 	// TS-08-02 (WK-12 render-vs-stored): the stored cwd is /work/proj; the rendered metadata shows
-	// the displayCwd transform ("proj", the literal "/work/" prefix stripped) and does NOT carry
-	// the absolute /work/proj — proving the transform ran, not a relative stored value. The entry's
+	// the displayCwd transform ("proj", the literal "/work/" prefix stripped) and does NOT carry the
+	// absolute /work/proj — proving the transform ran, not a relative stored value. The entry's
 	// STORED cwd field stays absolute (display-only; the filter/launch keep the canonical form).
 	if strings.Contains(meta, "/work/proj") {
 		t.Errorf("metadata line %q must NOT carry the absolute /work/proj (displayCwd must strip /work/)", meta)
@@ -172,9 +180,9 @@ func TestViewSelectedRowStyleAndMetadata(t *testing.T) {
 		t.Errorf("stored cwd = %q, want the absolute %q (display is non-destructive)", entries[0].cwd, testPwd)
 	}
 
-	// An unselected row (a, lines[4] after the top pad) indents under the chevron and carries no
-	// chevron rune.
-	unselected := lines[4]
+	// An unselected row (a, lines[3] after b's two lines + the blank separator) indents under the
+	// chevron and carries no chevron rune.
+	unselected := lines[3]
 	if strings.Contains(unselected, strings.TrimSpace(chevron)) {
 		t.Errorf("unselected title line %q must NOT carry the chevron rune", unselected)
 	}
@@ -184,35 +192,28 @@ func TestViewSelectedRowStyleAndMetadata(t *testing.T) {
 }
 
 // TS-04-09: a synthetic row renders as a single bold line with no metadata line.
-func TestViewSyntheticSingleLine(t *testing.T) {
+func TestSessionFrameSyntheticSingleLine(t *testing.T) {
 	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
 	lipgloss.SetColorProfile(termenv.TrueColor)
 
-	entries := buildEntries(contracts.SessionListResponse{}, "", nil) // [Exit, Start new]
-	m := modelWith(entries)
-	out := m.View()
+	m := appWith(buildEntries(contracts.SessionListResponse{}, "", nil)) // [Exit, Start new]
+	lines := strings.Split(m.View(), "\n")
 
-	// TrimRight drops the trailing bottom-pad blank line; the leading top-pad blank line (WK-05)
-	// stays. So: top-pad blank, the Exit row, a blank separator, the Start row, the Ctrl+A footer
-	// => 5 lines.
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("synthetic view lines = %d (%q), want 5 (top pad + two single-line rows + a blank separator + the footer)", len(lines), lines)
+	// The Exit row, a blank separator, the Start row, the Ctrl+A footer => 4 lines. No pads.
+	if len(lines) != 4 {
+		t.Fatalf("synthetic frame lines = %d (%q), want 4 (two single-line rows + a blank separator + the footer)", len(lines), lines)
 	}
-	if lines[0] != "" {
-		t.Errorf("line 0 = %q, want the top-pad blank line", lines[0])
+	if !strings.Contains(lines[0], exitLabel) {
+		t.Errorf("line 0 = %q, want the Exit row as the frame's first line", lines[0])
 	}
-	if !strings.Contains(lines[1], exitLabel) {
-		t.Errorf("line 1 = %q, want the Exit row", lines[1])
+	if lines[1] != "" {
+		t.Errorf("line 1 = %q, want a blank separator", lines[1])
 	}
-	if lines[2] != "" {
-		t.Errorf("line 2 = %q, want a blank separator", lines[2])
+	if !strings.Contains(lines[2], startNewLabel) {
+		t.Errorf("line 2 = %q, want the Start row", lines[2])
 	}
-	if !strings.Contains(lines[3], startNewLabel) {
-		t.Errorf("line 3 = %q, want the Start row", lines[3])
-	}
-	if !strings.Contains(lines[4], "ctrl+a") {
-		t.Errorf("line 4 = %q, want the Ctrl+A toggle footer", lines[4])
+	if !strings.Contains(lines[3], "ctrl+a") {
+		t.Errorf("line 3 = %q, want the Ctrl+A toggle footer", lines[3])
 	}
 }
 
@@ -232,9 +233,9 @@ func TestEntryTitleSummaryOrName(t *testing.T) {
 	}
 }
 
-// TS-04-10: when entries exceed the viewport height, scroll indicators appear and the windowed
+// TS-04-10: when the rows exceed the viewport height, scroll indicators appear and the windowed
 // slice keeps the selected row visible.
-func TestViewScrollIndicatorsOnOverflow(t *testing.T) {
+func TestSessionFrameScrollIndicatorsOnOverflow(t *testing.T) {
 	var views []contracts.SessionView
 	for i := 0; i < 8; i++ {
 		views = append(views, contracts.SessionView{
@@ -243,19 +244,19 @@ func TestViewScrollIndicatorsOnOverflow(t *testing.T) {
 		})
 	}
 	entries := buildEntries(contracts.SessionListResponse{Sessions: views}, testPwd, nil)
-	m := modelWith(entries)
+	m := appWith(entries)
 	m.height = 8 // small viewport -> overflow
 
 	// Cursor near the bottom: drive down several times.
 	m = drive(m, "down", "down", "down", "down", "down", "down")
 	out := m.View()
 	if !strings.Contains(out, "↓") && !strings.Contains(out, "↑") {
-		t.Errorf("view %q must carry a scroll indicator on overflow", out)
+		t.Errorf("frame %q must carry a scroll indicator on overflow", out)
 	}
 	// The selected row's title must be within the rendered window.
-	sel := entries[m.cursor].title()
+	sel := entries[m.sessions.cursor].title()
 	if !strings.Contains(out, sel) {
-		t.Errorf("view must show the selected row %q; got %q", sel, out)
+		t.Errorf("frame must show the selected row %q; got %q", sel, out)
 	}
 }
 
@@ -270,29 +271,28 @@ func labelsOf(entries []entry) []string {
 	return out
 }
 
-// TS-11-01: the picker default is cwd-scoped (lists only the calling cwd's session).
-func TestPickerDefaultCwdScoped(t *testing.T) {
-	m := newPickerModel(twoDirSessions(), "/work/a", nil)
+// TS-11-01: the session view's default is cwd-scoped (lists only the calling cwd's session).
+func TestSessionViewDefaultCwdScoped(t *testing.T) {
+	m := appOn(twoDirSessions(), "/work/a", nil)
 	// entries: [in-a, Start new] — the /work/b session is NOT listed by default.
-	got := labelsOf(m.entries)
+	got := labelsOf(m.sessions.entries)
 	for _, l := range got {
 		if l == "in-b" {
-			t.Errorf("default picker listed the cross-folder session %q; want cwd-scoped only %v", l, got)
+			t.Errorf("default view listed the cross-folder session %q; want cwd-scoped only %v", l, got)
 		}
 	}
-	if len(m.entries) != 2 || m.entries[0].label != "in-a" {
+	if len(m.sessions.entries) != 2 || m.sessions.entries[0].label != "in-a" {
 		t.Errorf("entries = %v, want [in-a, Start new] (cwd-scoped, D082)", got)
 	}
 }
 
-// TS-11-02: Ctrl+A expands the entry list to BOTH folders' running sessions.
-func TestPickerCtrlAExpandsAllFolders(t *testing.T) {
-	m := newPickerModel(twoDirSessions(), "/work/a", nil)
-	expanded := drive(m, "ctrl+a")
-	if !expanded.allFolders {
+// TS-11-02: Ctrl+A expands the row list to BOTH folders' running sessions.
+func TestSessionViewCtrlAExpandsAllFolders(t *testing.T) {
+	expanded := drive(appOn(twoDirSessions(), "/work/a", nil), "ctrl+a")
+	if !expanded.sessions.allFolders {
 		t.Error("allFolders = false after Ctrl+A, want true")
 	}
-	got := labelsOf(expanded.entries)
+	got := labelsOf(expanded.sessions.entries)
 	hasA, hasB := false, false
 	for _, l := range got {
 		if l == "in-a" {
@@ -307,9 +307,9 @@ func TestPickerCtrlAExpandsAllFolders(t *testing.T) {
 	}
 }
 
-// TS-11-03: after Ctrl+A, selecting a cross-folder (/work/b) session routes activate to
-// OpenExisting(name) (opening in that session's OWN cwd from the registry, not Pwd).
-func TestPickerCrossFolderOpensOwnCwd(t *testing.T) {
+// TS-11-03: after Ctrl+A, selecting a cross-folder (/work/b) session routes to OpenExisting(name)
+// (opening in that session's OWN cwd from the registry, not Pwd).
+func TestSessionViewCrossFolderOpensOwnCwd(t *testing.T) {
 	at := time.Now()
 	// in-b is newer, so after the all-folders sort it is first (cursor 0). Pwd is /work/a.
 	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
@@ -332,10 +332,10 @@ func TestPickerCrossFolderOpensOwnCwd(t *testing.T) {
 	}
 }
 
-// The View footer surfaces the Ctrl+A toggle and reflects its current state (cwd-scoped advertises
-// "all folders"; expanded advertises "this folder only").
-func TestPickerFooterReflectsToggleState(t *testing.T) {
-	m := newPickerModel(twoDirSessions(), "/work/a", nil)
+// The footer surfaces the Ctrl+A toggle and reflects its current state (cwd-scoped advertises "all
+// folders"; expanded advertises "this folder only").
+func TestSessionViewFooterReflectsToggleState(t *testing.T) {
+	m := appOn(twoDirSessions(), "/work/a", nil)
 	if !strings.Contains(m.View(), "ctrl+a · all folders") {
 		t.Errorf("cwd-scoped footer = %q, want it to advertise `ctrl+a · all folders`", m.View())
 	}
@@ -346,24 +346,61 @@ func TestPickerFooterReflectsToggleState(t *testing.T) {
 }
 
 // TS-11-04: Ctrl+A twice toggles back to the cwd-scoped view.
-func TestPickerCtrlAToggleBack(t *testing.T) {
-	m := newPickerModel(twoDirSessions(), "/work/a", nil)
-	back := drive(m, "ctrl+a", "ctrl+a")
-	if back.allFolders {
+func TestSessionViewCtrlAToggleBack(t *testing.T) {
+	back := drive(appOn(twoDirSessions(), "/work/a", nil), "ctrl+a", "ctrl+a")
+	if back.sessions.allFolders {
 		t.Error("allFolders = true after two Ctrl+A presses, want false (toggled back)")
 	}
-	got := labelsOf(back.entries)
+	got := labelsOf(back.sessions.entries)
 	for _, l := range got {
 		if l == "in-b" {
-			t.Errorf("after toggling back the picker listed the cross-folder session %q; want cwd-scoped %v", l, got)
+			t.Errorf("after toggling back the view listed the cross-folder session %q; want cwd-scoped %v", l, got)
 		}
 	}
 }
 
-// TS-04-12: two View() calls on the same state return independent full frames (the in-place
-// redraw invariant — the model never emits cumulative history).
+// CT-29: the two views' deliberate STATE asymmetry survives the rework. A STOPPED in-cwd session is
+// listed by the cwd-scoped view (D082 — all states) and is NOT listed by the Ctrl+A all-folders view
+// (running-only: a cross-folder reconnect only makes sense for a live session). Collapsing the two
+// builders into one unfiltered view would let this row be picked here and routed into an open
+// against dead tmux.
+func TestSessionViewStateAsymmetryAcrossCtrlA(t *testing.T) {
+	at := time.Now()
+	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		stoppedView("dead-in-a", "/work/a", at),
+		runningView("live-in-b", "/work/b", at.Add(-time.Hour)),
+	}}
+	m := appOn(resp, "/work/a", nil)
+
+	// The cwd-scoped view lists the STOPPED session (D082).
+	if got := labelsOf(m.sessions.entries); !contains(got, "dead-in-a") {
+		t.Errorf("cwd view = %v, want the STOPPED in-cwd session dead-in-a listed (D082: all states)", got)
+	}
+
+	expanded := drive(m, "ctrl+a")
+	got := labelsOf(expanded.sessions.entries)
+	if contains(got, "dead-in-a") {
+		t.Errorf("all-folders view = %v, must NOT list the STOPPED session dead-in-a (running-only: a cross-folder reconnect only makes sense for a live session)", got)
+	}
+	if !contains(got, "live-in-b") {
+		t.Errorf("all-folders view = %v, want the RUNNING cross-folder session live-in-b listed", got)
+	}
+}
+
+// contains reports whether the label list holds name.
+func contains(labels []string, name string) bool {
+	for _, l := range labels {
+		if l == name {
+			return true
+		}
+	}
+	return false
+}
+
+// TS-04-12: two View() calls on the same state return independent full frames (the in-place redraw
+// invariant — the model never emits cumulative history).
 func TestViewIndependentFrames(t *testing.T) {
-	m := modelWith(buildEntries(twoSessions(), testPwd, nil))
+	m := appWith(buildEntries(twoSessions(), testPwd, nil))
 	first := m.View()
 	second := m.View()
 	if first != second {
@@ -371,25 +408,22 @@ func TestViewIndependentFrames(t *testing.T) {
 	}
 }
 
-// TS-04-12: drive the model through the REAL Bubble Tea program (teatest) headlessly — down then
-// enter — and assert the program finishes with the expected choice and that the renderer emitted
-// the entries. The teatest harness uses the standard in-place renderer (no real terminal), so a
-// clean finish proves the model integrates with the program runner (the in-place repaint itself
-// is an LV-01 check on a real terminal).
-func TestPickerProgramTeatest(t *testing.T) {
-	m := modelWith(buildEntries(twoSessions(), testPwd, nil)) // [b, a, Start new]
+// TS-04-12: drive the program through the REAL Bubble Tea event loop (teatest) headlessly — down then
+// enter — and assert it finishes with the expected outcome and that the renderer emitted the rows.
+// The teatest harness builds its own program with the standard in-place renderer, so this proves the
+// model integrates with a real program runner; alt-screen entry and the restored scrollback are a
+// program option and are operator-verified live (LV-01), never asserted here.
+func TestSessionProgramTeatest(t *testing.T) {
+	m := appWith(buildEntries(twoSessions(), testPwd, nil)) // [b, a, Start new]
 	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(80, 24))
 
 	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
 	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
 
 	final := tm.FinalModel(t, teatest.WithFinalTimeout(3*time.Second))
-	pm := final.(pickerModel)
-	if pm.chosen == nil || pm.chosen.target != "a" {
-		t.Fatalf("final chosen = %+v, want entry a (down then enter)", pm.chosen)
-	}
-	if pm.quit {
-		t.Errorf("quit should be false after Enter")
+	app := final.(sessionApp)
+	if app.outcome.kind != outcomeOpen || app.outcome.name != "a" {
+		t.Fatalf("final outcome = %+v, want an open of session a (down then enter)", app.outcome)
 	}
 
 	out, err := io.ReadAll(tm.FinalOutput(t, teatest.WithFinalTimeout(3*time.Second)))
@@ -401,22 +435,8 @@ func TestPickerProgramTeatest(t *testing.T) {
 	}
 }
 
-// TS-05-01 (WK-05): the picker frame is padded with a blank line at the top AND a blank line at the
-// bottom. The assertion inspects the RAW View() string (no TrimRight, which would strip the bottom
-// pad): a leading "\n" and a trailing "\n\n" (the footer's newline + the bottom-pad blank line).
-func TestPickerViewPadsTopAndBottom(t *testing.T) {
-	m := modelWith(buildEntries(twoSessions(), testPwd, nil))
-	out := m.View()
-	if !strings.HasPrefix(out, "\n") {
-		t.Errorf("View() must begin with a blank line (top pad); got %q", out)
-	}
-	if !strings.HasSuffix(out, "\n\n") {
-		t.Errorf("View() must end with a blank line after the footer (bottom pad); got %q", out)
-	}
-}
-
 // TS-01-05 (WK-01): buildEntries / buildAllFolderEntries exclude an already-attached name while the
-// non-attached names survive (the unit-level filter proof, independent of the model).
+// non-attached names survive (the unit-level filter proof, independent of the view).
 func TestBuildersFilterAttachedNames(t *testing.T) {
 	attached := map[string]bool{"b": true}
 	// cwd view: b hidden -> [a, Start new].
@@ -425,56 +445,34 @@ func TestBuildersFilterAttachedNames(t *testing.T) {
 		t.Fatalf("buildEntries = %v, want [a, Start new] (attached b filtered)", got)
 	}
 	// all-folders view: b hidden, a survives.
-	all := buildAllFolderEntries(twoSessions(), attached)
-	got := labelsOf(all)
-	hasA, hasB := false, false
-	for _, l := range got {
-		if l == "a" {
-			hasA = true
-		}
-		if l == "b" {
-			hasB = true
-		}
-	}
-	if hasB {
+	got := labelsOf(buildAllFolderEntries(twoSessions(), attached))
+	if contains(got, "b") {
 		t.Errorf("buildAllFolderEntries = %v, must NOT list the attached session b", got)
 	}
-	if !hasA {
+	if !contains(got, "a") {
 		t.Errorf("buildAllFolderEntries = %v, want the non-attached a present", got)
 	}
 }
 
 // TS-01-03 (WK-01): a session hidden in the cwd view because it is attached stays hidden after Ctrl+A
-// expands to the all-folders view (the toggle rebuild re-applies m.attached).
-func TestPickerCtrlAKeepsAttachedFilter(t *testing.T) {
+// expands to the all-folders view (the toggle rebuild re-applies the held attached set).
+func TestSessionViewCtrlAKeepsAttachedFilter(t *testing.T) {
 	at := time.Now()
 	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
 		{Name: "in-a", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at},
 		{Name: "in-b", State: contracts.SessionStateRunning, Cwd: "/work/b", LastActivityAt: at.Add(-time.Hour)},
 	}}
-	attached := map[string]bool{"in-a": true}
-	m := newPickerModel(resp, "/work/a", attached)
+	m := appOn(resp, "/work/a", map[string]bool{"in-a": true})
 	// cwd view: in-a is attached -> hidden (the cwd list is empty -> Exit/Start new fallback).
-	for _, l := range labelsOf(m.entries) {
-		if l == "in-a" {
-			t.Fatalf("cwd view listed the attached session in-a: %v", labelsOf(m.entries))
-		}
+	if contains(labelsOf(m.sessions.entries), "in-a") {
+		t.Fatalf("cwd view listed the attached session in-a: %v", labelsOf(m.sessions.entries))
 	}
-	expanded := drive(m, "ctrl+a")
-	got := labelsOf(expanded.entries)
-	hasA, hasB := false, false
-	for _, l := range got {
-		if l == "in-a" {
-			hasA = true
-		}
-		if l == "in-b" {
-			hasB = true
-		}
-	}
-	if hasA {
+
+	got := labelsOf(drive(m, "ctrl+a").sessions.entries)
+	if contains(got, "in-a") {
 		t.Errorf("all-folders view reintroduced the attached session in-a: %v", got)
 	}
-	if !hasB {
+	if !contains(got, "in-b") {
 		t.Errorf("all-folders view = %v, want the non-attached cross-folder in-b present", got)
 	}
 }

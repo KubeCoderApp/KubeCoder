@@ -1,16 +1,20 @@
-// Package sessioncli is the testable decision logic for the two worker-binary modes the VS
-// Code tasks invoke (split 2): "Reconnect Claude" (the unified interactive TTY picker) and
-// "Start a new session" (a direct start-and-attach). Both are HTTP clients of the worker's
-// localhost sub-path (localclient) that then exec `tmux attach` — they are short-lived
-// foreground CLI processes, never part of the worker server's lifecycle, and add no
-// worker->controller surface (BND-01/D002).
+// Package sessioncli is the testable decision logic behind the `kc session` connect verbs: the
+// bare-`kc session` smart default, `session create`, `session reconnect` (the interactive TTY
+// views), and the non-interactive `session attach <name>` (attach.go). They are HTTP clients of the
+// worker's localhost sub-path (localclient) that then exec `tmux attach` — short-lived foreground
+// CLI processes, never part of the worker server's lifecycle, and they add no worker->controller
+// surface (BND-01/D002).
 //
-// The interactive picker is built on Bubble Tea + Lipgloss (D072): Bubble Tea owns raw mode, key
-// decoding, in-place repaint, resize, and terminal cleanup. Every external effect is an
-// injectable seam (Deps): the localhost client, the tea.Program runner, the stdout/stderr
-// writers, the tmux-attach exec, and a TTY detector — so the picker ordering/keymap/empty-list/
-// Esc/no-TTY logic and the direct mode are fully covered with fakes (no real terminal, no real
-// tmux, no network). The model is preferentially driven via Update/View directly in tests.
+// The interactive views are ONE alternate-screen Bubble Tea + Lipgloss program (D072, amended by
+// D163; sessionApp in app.go): Bubble Tea owns raw mode, key decoding, in-place repaint, resize,
+// and terminal cleanup, and the single program routes between the session view and the
+// launch-folder view rather than running one program per view. Every external effect is an
+// injectable seam (Deps): the localhost client, the tea.Program runner, the stdout/stderr writers,
+// the tmux-attach exec, and a TTY detector — so the ordering/keymap/empty-list/Esc/no-TTY logic and
+// the direct create mode are fully covered with fakes (no real terminal, no real tmux, no network).
+// The program itself holds no effects: it returns an outcome that the caller performs once the
+// terminal is restored (applyOutcome). The model is preferentially driven via Update/View directly
+// in tests.
 package sessioncli
 
 import (
@@ -56,8 +60,9 @@ type Deps struct {
 	// --attach/--no-attach flags. The zero value is TransportAuto (the default behaviour).
 	Transport Transport
 	// RunPicker runs the Bubble Tea program to completion and returns the final model (so the
-	// caller reads model.chosen/model.quit). Production wires tea.NewProgram(...).Run(); tests
-	// drive the model headlessly (Update/View) and rarely call this.
+	// caller reads the sessionApp's outcome). Production wires an alternate-screen
+	// tea.NewProgram(..., tea.WithAltScreen()).Run() (seams.go); tests drive the model headlessly
+	// (Update/View).
 	RunPicker func(m tea.Model) (tea.Model, error)
 	// Out / Err are the picker UI / error sinks (the modes are a CLI, not the worker server —
 	// they print to stdout/stderr, never slog).
@@ -219,9 +224,9 @@ func isHeadless(v contracts.SessionView) bool {
 // per invocation and passes it down (Reconnect at entry; SmartSession before its routing predicate),
 // so the smart default's >=2 arm reaches the picker without a second tmux query.
 func reconnectPicker(d Deps, resp contracts.SessionListResponse, attached map[string]bool) int {
-	// The attached-set is threaded into every view (the no-TTY print list AND the pickerModel, whose
-	// Ctrl+A rebuild re-applies it) so a session hidden in the cwd view never reappears in the
-	// all-folders view (WK-01).
+	// The attached-set is threaded into every view (the no-TTY print list AND the program's session
+	// view, whose Ctrl+A rebuild re-applies it) so a session hidden in the cwd view never reappears
+	// in the all-folders view (WK-01).
 	entries := buildEntries(resp, d.Pwd, attached)
 
 	// No TTY: print the cwd-scoped list (name + hint) without attaching and exit non-zero so the
@@ -237,19 +242,42 @@ func reconnectPicker(d Deps, resp contracts.SessionListResponse, attached map[st
 		return 1
 	}
 
-	final, err := d.RunPicker(newPickerModel(resp, d.Pwd, attached))
+	final, err := d.RunPicker(newSessionApp(d, resp, attached))
 	if err != nil {
-		// A picker construction/runtime failure (NOT a clean Esc) degrades to a pwd-create with a
-		// visible warning rather than dead-ending (WK-04). createSession re-enters the funnel; with
-		// an empty Cwds() it short-circuits to the pwd (no second picker).
+		// A program construction/runtime failure (NOT a clean Esc) degrades to a pwd-create with a
+		// visible warning rather than dead-ending (WK-04). The write is safe here: RunPicker has
+		// returned, so no alt-screen program is holding the terminal. createSession re-enters the
+		// funnel; with an empty Cwds() it short-circuits to the pwd (no second program).
 		fmt.Fprintln(d.Err, "warning: session picker failed, creating a new session in the current folder:", err)
 		return createSession(d)
 	}
-	pm := final.(pickerModel)
-	if pm.quit || pm.chosen == nil {
-		return 0 // Esc / ctrl+c (or no choice) — exit without attaching
+	return applyOutcome(d, final.(sessionApp).outcome)
+}
+
+// applyOutcome performs the program's decision — and is the ONLY place that does. Every effect runs
+// here, after the program has returned and Bubble Tea has restored the terminal: the localhost
+// Start/Open calls, the tmux attach exec (which replaces the process image, so it must run on a
+// clean tty outside the alternate screen), and every stderr write. A warning the program raised
+// while it was running is deferred into the outcome and printed here, on the restored terminal — a
+// stderr write into a live alt-screen frame would corrupt it.
+//
+// Only outcomeCreate carries a cwd to start in, so neither Esc outcome can reach a Start.
+func applyOutcome(d Deps, o outcome) int {
+	if o.warning != "" {
+		fmt.Fprintln(d.Err, o.warning)
 	}
-	return activate(d, *pm.chosen)
+	switch o.kind {
+	case outcomeExit:
+		return 0 // the Exit row, or Esc on the session view — close doing nothing
+	case outcomeCancel:
+		return 0 // Esc on the folder view — the create is abandoned, nothing is started
+	case outcomeCreate:
+		return startInCwd(d, o.cwd)
+	default: // outcomeOpen
+		// A cross-folder pick opens in the session's OWN cwd: the open-existing route carries the
+		// cwd from the registry (WK-14).
+		return openExisting(d, o.name)
+	}
 }
 
 // noTTYHint builds the one-line hint printed beside a session in the no-TTY fallback: its cwd
@@ -328,74 +356,55 @@ func entriesFromViews(views []contracts.SessionView) []entry {
 	return entries
 }
 
-// activate performs the selected entry's action and returns the process exit code, routing through
-// the transport: Start-new -> createSession; a session row -> openExisting (so a cross-folder pick
-// opens in the session's own cwd via the registry, WK-14).
-func activate(d Deps, e entry) int {
-	switch e.action {
-	case actionExit:
-		return 0 // close doing nothing
-	case actionStartnew:
-		return createSession(d)
-	default: // actionAttach
-		return openExisting(d, e.target)
-	}
-}
-
-// resolveLaunchCwd resolves the cwd a new session launches in, fronting the create funnel with the
-// launch-folder picker (slice 050, D104). It returns the resolved cwd to send to Client.Start and a
-// cancelled flag (Esc/Ctrl+C -> the create is aborted with no Start). The order:
-//   - --cwd given (Q1): force LaunchCwd verbatim and skip the picker for THIS create;
+// createSession creates a fresh session on the paths that reach a create with NO session view to
+// route from: the bare-`session` 0-branch, `session create`, and the degraded picker-error path. It
+// IS the create funnel (slice 050, D104) — every fallback that decides a launch-folder view is not
+// needed at all runs HERE, before any program, so a create that needs no view never enters the
+// alternate screen and never flashes an empty one. The order:
+//   - --cwd given (Q1): force LaunchCwd verbatim and skip the view for THIS create;
 //   - fetch error (Q4): create in pwd with a VISIBLE stderr warning (never hard-fail a create);
-//   - no candidates (WK-06): create in pwd directly (no dead-end picker);
-//   - no TTY (Q2): skip the picker and create in pwd (a non-interactive create still works);
-//   - otherwise: run the folder picker; the chosen row's launchCwd is the create cwd (WK-02).
-//     A clean Esc/Ctrl+C cancels the create; a picker RUNTIME error degrades to a pwd-create with a
-//     visible warning rather than a cancel (WK-04).
-func resolveLaunchCwd(d Deps) (cwd string, cancelled bool) {
+//   - no candidates (WK-06): create in pwd directly (no dead-end view);
+//   - no TTY (Q2): skip the view and create in pwd (a non-interactive create still works — the
+//     deliberate opposite of the reconnect picker's print-and-exit-1);
+//   - otherwise: run the program STARTING on the folder view; the chosen row's launchCwd is the
+//     create cwd (WK-02). A clean Esc/Ctrl+C cancels the create; a program RUNTIME error degrades to
+//     a pwd-create with a visible warning rather than a cancel (WK-04).
+//
+// The same funnel order is mirrored inside the program for the session view's "Start new session"
+// row (sessionApp.startNew), which cannot leave the program to reach this one without stacking a
+// second program's frame below the session list.
+func createSession(d Deps) int {
 	if d.LaunchCwdSet {
-		return d.LaunchCwd, false
+		return startInCwd(d, d.LaunchCwd)
 	}
 
 	cands, err := d.Client.Cwds()
 	if err != nil {
 		fmt.Fprintln(d.Err, "warning: could not fetch launch-folder candidates:", err)
-		return d.Pwd, false
+		return startInCwd(d, d.Pwd)
 	}
 	if len(cands) == 0 {
-		return d.Pwd, false
+		return startInCwd(d, d.Pwd)
 	}
 	if !d.IsTTY() {
-		return d.Pwd, false
+		return startInCwd(d, d.Pwd)
 	}
 
 	entries, cursor := buildFolderEntries(cands, d.Pwd)
-	final, err := d.RunPicker(newFolderModel(entries, cursor))
+	final, err := d.RunPicker(newFolderApp(entries, cursor))
 	if err != nil {
-		// A picker construction/runtime failure (NOT a clean Esc) degrades to a pwd-create with a
-		// visible warning rather than dead-ending the create (WK-04). A clean Esc/Ctrl+C below still
-		// cancels.
 		fmt.Fprintln(d.Err, "warning: launch-folder picker failed, creating a new session in the current folder:", err)
-		return d.Pwd, false
+		return startInCwd(d, d.Pwd)
 	}
-	fm := final.(folderModel)
-	if fm.quit || fm.chosen == nil {
-		return "", true // Esc / ctrl+c (or no choice) -> cancel the create
-	}
-	return fm.chosen.launchCwd, false
+	return applyOutcome(d, final.(sessionApp).outcome)
 }
 
-// createSession creates a fresh session and applies the transport (WK-08/10/16). It first resolves
-// the launch cwd through resolveLaunchCwd (the launch-folder picker / --cwd override, slice 050):
-//   - a cancel (Esc/Ctrl+C) returns 0 with NO Start (no session started);
+// startInCwd creates a fresh session in the resolved launch cwd and applies the transport
+// (WK-08/10/16):
 //   - --attach: create WITHOUT emitting (no double-open) and attach in place, no confirmation;
 //   - auto/--no-attach: create emitting; if deliverable -> confirm + exit; else auto falls back to
 //     an in-place attach, no-attach prints the distinct honest line and exits.
-func createSession(d Deps) int {
-	cwd, cancelled := resolveLaunchCwd(d)
-	if cancelled {
-		return 0 // the operator cancelled the folder picker — exit 0, start nothing
-	}
+func startInCwd(d Deps, cwd string) int {
 	if d.Transport == TransportAttach {
 		op, _, err := d.Client.Start(cwd, true) // suppress emit (no double-open)
 		if err != nil {

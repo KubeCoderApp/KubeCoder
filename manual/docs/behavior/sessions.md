@@ -78,9 +78,11 @@ attaches whether or not the session is already open elsewhere.
 
 `kc session reconnect` is a picker, not the read-only list above: alongside the sessions it offers
 **Start new session**, and in a directory with no sessions at all that — with *Exit* — is all it
-offers. Run it without a terminal (from a script, say) and it prints the list and exits **1** rather
-than opening anything. From a script, reach for the verbs that each do one thing: `kc session list`
-to see what is there, `kc session attach <name>` to attach a named one.
+offers. The picker takes over the terminal while it is open and hands the screen back when it
+closes — whatever was scrolled up behind it is still there afterwards, and the picker leaves nothing
+of its own. Run it without a terminal (from a script, say) and it prints the list and exits **1**
+rather than opening anything. From a script, reach for the verbs that each do one thing:
+`kc session list` to see what is there, `kc session attach <name>` to attach a named one.
 
 ### Which directory a new session starts in
 

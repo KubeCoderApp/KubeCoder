@@ -67,21 +67,40 @@ func recordAttach(attached *[]string, err error) func(string) error {
 	}
 }
 
-// scriptedRunner drives the model headlessly through Update with the scripted key strings (no
-// real terminal): it feeds each key as a tea.KeyMsg, stopping as soon as the model produces the
-// tea.Quit command (Enter/Esc). This is the test analogue of tea.NewProgram(m).Run().
+// scriptedRunner drives the program headlessly through Update with the scripted key strings (no
+// real terminal): it feeds each key as a tea.KeyMsg, EXECUTES any command the model returns and
+// feeds the resulting message back — so a view transition's candidate fetch lands exactly as Bubble
+// Tea's event loop would deliver it — and stops as soon as the model quits. This is the test
+// analogue of tea.NewProgram(m).Run().
+//
+// One program owns the whole interaction, so ONE key script drives both views: the keys after the
+// "Start new session" Enter land on the launch-folder view it routed to.
 func scriptedRunner(keys ...string) func(tea.Model) (tea.Model, error) {
 	return func(m tea.Model) (tea.Model, error) {
 		cur := m
 		for _, k := range keys {
 			next, cmd := cur.Update(keyMsg(k))
-			cur = next
-			if isQuit(cmd) {
+			var quit bool
+			cur, quit = pump(next, cmd)
+			if quit {
 				break
 			}
 		}
 		return cur, nil
 	}
+}
+
+// pump executes cmd — and any command the resulting message produces in turn — feeding each message
+// back into the model the way Bubble Tea's event loop does, and reports whether the model quit.
+func pump(m tea.Model, cmd tea.Cmd) (tea.Model, bool) {
+	for cmd != nil {
+		msg := cmd()
+		if _, quit := msg.(tea.QuitMsg); quit {
+			return m, true
+		}
+		m, cmd = m.Update(msg)
+	}
+	return m, false
 }
 
 // keyMsg builds a tea.KeyMsg for a key string ("up"/"down"/"enter"/"esc"/"k"/"j"/"ctrl+c").
@@ -102,15 +121,6 @@ func keyMsg(s string) tea.KeyMsg {
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
-}
-
-// isQuit reports whether a tea.Cmd is the tea.Quit command (which returns a tea.QuitMsg).
-func isQuit(cmd tea.Cmd) bool {
-	if cmd == nil {
-		return false
-	}
-	_, ok := cmd().(tea.QuitMsg)
-	return ok
 }
 
 // testPwd is the absolute pwd the same-dir twoSessions() fixture is recorded in; baseDeps injects
@@ -1139,35 +1149,16 @@ func TestPickerExitDoesNothing(t *testing.T) {
 
 // --- slice 050: the launch-folder picker funnel (TS-03) ---
 
-// folderKeys drives ONLY a folderModel headlessly with the scripted keys, returning any other model
-// (the reconnect pickerModel) unchanged — so a Deps shared across the reconnect picker AND the folder
-// picker can script the folder picker without the reconnect picker consuming its keys (reviewer
-// Minor A). For the folder model it stops as soon as a tea.Quit is produced (Enter/Esc).
-func folderKeys(keys ...string) func(tea.Model) (tea.Model, error) {
-	return func(m tea.Model) (tea.Model, error) {
-		if _, ok := m.(folderModel); !ok {
-			return m, nil
-		}
-		cur := m
-		for _, k := range keys {
-			next, cmd := cur.Update(keyMsg(k))
-			cur = next
-			if isQuit(cmd) {
-				break
-			}
-		}
-		return cur, nil
-	}
-}
-
-// folderDeps builds Deps for the folder-picker funnel tests: a TTY, the scripted folder runner, and
-// the given pwd (which decides pre-highlight vs the current-folder row).
+// folderDeps builds Deps for the create-funnel tests: a TTY, the scripted runner, and the given pwd
+// (which decides pre-highlight vs the current-folder row). These tests enter through the create
+// paths, so the program starts DIRECTLY on the launch-folder view and the script drives that view
+// from its first key.
 func folderDeps(client *fakeClient, attached *[]string, pwd string, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	d := Deps{
 		Pwd:           pwd,
 		Client:        client,
-		RunPicker:     folderKeys(keys...),
+		RunPicker:     scriptedRunner(keys...),
 		Out:           &out,
 		Err:           &errb,
 		Attach:        recordAttach(attached, nil),
@@ -1448,11 +1439,12 @@ func TestCreateLaunchCwdEmptyForced(t *testing.T) {
 	}
 }
 
-// TS-03-10 (WK-02, reviewer Minor A): the folder picker fronts the reconnect picker's "Start new
-// session" path too (activate -> createSession). With a TTY + non-empty cwds, choosing "Start new"
-// then a candidate in the folder picker starts in that candidate. The model-branching runner drives
-// the reconnect picker to "Start new" and the folder picker to the candidate independently.
-func TestReconnectStartNewRunsFolderPicker(t *testing.T) {
+// TS-03-10 (WK-02) + CT-18: the launch-folder view fronts the session view's "Start new session"
+// path too, and it does so inside the SAME program — RunPicker is called exactly ONCE for the whole
+// interaction. That is finding (b) structurally: two frames cannot stack in the scrollback if only
+// one program ever runs, whereas the pre-rework shape ran a SECOND tea.Program for the folder picker
+// after the first had already quit, which is what appended the second frame below the session list.
+func TestReconnectStartNewRunsOneProgramToTheFolderView(t *testing.T) {
 	client := &fakeClient{
 		listResp:  twoSessions(), // [b, a, Start new]; the synthetic Start-new row is last
 		cwds:      []string{"KubeCoder/worker", "KubeCoder"},
@@ -1460,23 +1452,16 @@ func TestReconnectStartNewRunsFolderPicker(t *testing.T) {
 	}
 	var attached []string
 	var out, errb bytes.Buffer
-	// A runner that branches on model type: the reconnect pickerModel gets Down,Down,Enter (lands on
-	// "Start new"); the folderModel gets Down,Enter (picks the second candidate, KubeCoder).
-	runner := func(m tea.Model) (tea.Model, error) {
-		switch m.(type) {
-		case pickerModel:
-			return scriptedRunner("down", "down", "enter")(m)
-		case folderModel:
-			return scriptedRunner("down", "enter")(m)
-		default:
-			t.Fatalf("unexpected model type %T", m)
-			return nil, nil
-		}
-	}
+	programs := 0
 	d := Deps{
-		Pwd:           testPwd, // a candidate? no — testPwd=/work/proj is not in cwds, so a current-folder row appears too
-		Client:        client,
-		RunPicker:     runner,
+		Pwd:    testPwd, // testPwd=/work/proj is not in cwds, so a current-folder row appears too
+		Client: client,
+		RunPicker: func(m tea.Model) (tea.Model, error) {
+			programs++
+			// ONE key script for both views: Down,Down,Enter lands on "Start new session" and routes
+			// the program to the folder view in place; Down,Enter then picks KubeCoder there.
+			return scriptedRunner("down", "down", "enter", "down", "enter")(m)
+		},
 		Out:           &out,
 		Err:           &errb,
 		Attach:        recordAttach(&attached, nil),
@@ -1486,13 +1471,126 @@ func TestReconnectStartNewRunsFolderPicker(t *testing.T) {
 	if code := Reconnect(d); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	// The reconnect picker chose "Start new" -> createSession -> the folder picker chose KubeCoder.
+	if programs != 1 {
+		t.Errorf("RunPicker ran %d programs, want exactly 1 (one program routes between the views in place; a second program stacks its frame below the first)", programs)
+	}
 	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
-		t.Fatalf("start cwds = %v, want [KubeCoder] (the folder picker ran on the Start-new path)", client.startCwds)
+		t.Fatalf("start cwds = %v, want [KubeCoder] (the folder view ran inside the same program)", client.startCwds)
 	}
 	if len(attached) != 1 || attached[0] != "claude-9" {
 		t.Fatalf("attached = %v, want [claude-9]", attached)
 	}
+}
+
+// CT-23: a warning raised INSIDE the program — here the candidate fetch failing on the "Start new
+// session" path — reaches the Err seam only AFTER the program returned. A stderr write while an
+// alt-screen program holds the terminal corrupts its frame, so the warning must travel out in the
+// outcome. The runner samples stderr as it hands the model back: it must still be empty there, and
+// carry the warning once the call has returned.
+func TestInProgramFetchErrorWarningDeferredUntilAfterTheProgram(t *testing.T) {
+	client := &fakeClient{
+		listResp:  twoSessions(),
+		cwdsErr:   fmt.Errorf("discovery hiccup"),
+		startResp: contracts.SessionOpResult{Name: "claude-9"},
+	}
+	var attached []string
+	var out, errb bytes.Buffer
+	stderrDuringProgram := -1
+	d := Deps{
+		Pwd:    testPwd,
+		Client: client,
+		RunPicker: func(m tea.Model) (tea.Model, error) {
+			final, err := scriptedRunner("down", "down", "enter")(m) // Start new -> fetch -> error
+			stderrDuringProgram = errb.Len()
+			return final, err
+		},
+		Out:           &out,
+		Err:           &errb,
+		Attach:        recordAttach(&attached, nil),
+		IsTTY:         func() bool { return true },
+		AttachedNames: func() map[string]bool { return nil },
+	}
+	if code := Reconnect(d); code != 0 {
+		t.Fatalf("exit = %d, want 0 (a fetch error never hard-fails a create)", code)
+	}
+	if stderrDuringProgram != 0 {
+		t.Errorf("stderr held %d bytes while the program was still running, want 0 (the warning must be carried out in the outcome, not written into a live frame)", stderrDuringProgram)
+	}
+	if !strings.Contains(errb.String(), "discovery hiccup") || !strings.Contains(errb.String(), "warning") {
+		t.Errorf("stderr = %q, want the deferred fetch warning once the program returned", errb.String())
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
+		t.Fatalf("start cwds = %v, want [%q] (a fetch error still creates in the pwd)", client.startCwds, testPwd)
+	}
+}
+
+// CT-24: every external effect happens only AFTER the program has quit and restored the terminal —
+// the attach exec replaces the process image, so it must never run inside the alternate screen. The
+// runner samples the Start and Attach seams as it hands the model back; both must still be untouched
+// there and have run by the time the mode returns.
+func TestEffectsRunOnlyAfterTheProgramReturned(t *testing.T) {
+	t.Run("open an existing session", func(t *testing.T) {
+		client := &fakeClient{listResp: twoSessions()} // [b, a, Start new]; Enter picks b
+		var attached []string
+		var out, errb bytes.Buffer
+		opensDuring, attachesDuring := -1, -1
+		d := Deps{
+			Pwd:    testPwd,
+			Client: client,
+			RunPicker: func(m tea.Model) (tea.Model, error) {
+				final, err := scriptedRunner("enter")(m)
+				opensDuring, attachesDuring = len(client.openCalls), len(attached)
+				return final, err
+			},
+			Out:           &out,
+			Err:           &errb,
+			Attach:        recordAttach(&attached, nil),
+			IsTTY:         func() bool { return true },
+			AttachedNames: func() map[string]bool { return nil },
+		}
+		if code := Reconnect(d); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if opensDuring != 0 || attachesDuring != 0 {
+			t.Errorf("while the program was running: %d opens, %d attaches; want 0 and 0 (the attach exec must run on a restored tty)", opensDuring, attachesDuring)
+		}
+		if len(attached) != 1 || attached[0] != "b" {
+			t.Errorf("attached = %v, want [b] once the program returned", attached)
+		}
+	})
+
+	t.Run("create through the folder view", func(t *testing.T) {
+		client := &fakeClient{
+			cwds:      []string{"KubeCoder"},
+			startResp: contracts.SessionOpResult{Name: "claude-2"},
+		}
+		var attached []string
+		startsDuring, attachesDuring := -1, -1
+		var out, errb bytes.Buffer
+		d := Deps{
+			Pwd:    "/work/Other",
+			Client: client,
+			RunPicker: func(m tea.Model) (tea.Model, error) {
+				final, err := scriptedRunner("enter")(m)
+				startsDuring, attachesDuring = client.startCalls, len(attached)
+				return final, err
+			},
+			Out:           &out,
+			Err:           &errb,
+			Attach:        recordAttach(&attached, nil),
+			IsTTY:         func() bool { return true },
+			AttachedNames: func() map[string]bool { return nil },
+		}
+		if code := StartSession(d); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if startsDuring != 0 || attachesDuring != 0 {
+			t.Errorf("while the program was running: %d starts, %d attaches; want 0 and 0", startsDuring, attachesDuring)
+		}
+		if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
+			t.Errorf("start cwds = %v, want [KubeCoder] once the program returned", client.startCwds)
+		}
+	})
 }
 
 // TS-10-01: --attach with a subscriber present forces an in-place attach AND suppresses the emit

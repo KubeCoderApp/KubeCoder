@@ -7,7 +7,14 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// --- TS-02: the launch-folder picker model (headless) ---
+// --- TS-02: the launch-folder view ---
+
+// folderApp builds the program STARTING on the launch-folder view over the given candidates, the way
+// the create paths do (newFolderApp): the candidates are already resolved, so the view starts loaded.
+func folderApp(cands []string, pwd string) sessionApp {
+	entries, cursor := buildFolderEntries(cands, pwd)
+	return newFolderApp(entries, cursor)
+}
 
 // TS-02-01 (WK-02): candidates render in discovery order, launchCwd == the candidate string,
 // isCurrent=false; when the pwd matches none a current-folder row is appended (cursor 0).
@@ -104,122 +111,97 @@ func TestBuildFolderEntriesWorkRootSelfMatch(t *testing.T) {
 	}
 }
 
-// TS-02-05 (WK-02): Enter on the pre-highlighted candidate chooses that row (launchCwd is the
-// candidate string) and quits.
-func TestFolderModelEnterChoosesPreHighlight(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder/worker", "KubeCoder"}, "/work/KubeCoder/worker")
-	final, err := scriptedRunner("enter")(newFolderModel(entries, cursor))
-	if err != nil {
-		t.Fatalf("runner: %v", err)
+// TS-02-05 (WK-02): Enter on the pre-highlighted candidate quits with a create in that row's
+// launchCwd (the candidate string).
+func TestFolderViewEnterChoosesPreHighlight(t *testing.T) {
+	m := drive(folderApp([]string{"KubeCoder/worker", "KubeCoder"}, "/work/KubeCoder/worker"), "enter")
+	if m.outcome.kind != outcomeCreate {
+		t.Fatalf("outcome = %+v, want a create from the pre-highlighted candidate", m.outcome)
 	}
-	fm := final.(folderModel)
-	if fm.quit {
-		t.Error("quit = true, want false on Enter")
-	}
-	if fm.chosen == nil {
-		t.Fatal("chosen = nil, want the pre-highlighted candidate")
-	}
-	if fm.chosen.launchCwd != "KubeCoder/worker" {
-		t.Errorf("chosen.launchCwd = %q, want the candidate string KubeCoder/worker", fm.chosen.launchCwd)
+	if m.outcome.cwd != "KubeCoder/worker" {
+		t.Errorf("outcome.cwd = %q, want the candidate string KubeCoder/worker", m.outcome.cwd)
 	}
 }
 
-// TS-02-07 (WK-02): Down then Enter advances the cursor and chooses the second row (cursor movement
-// works like pickerModel; it clamps at len-1).
-func TestFolderModelDownThenEnter(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder/worker", "KubeCoder"}, "/work/KubeCoder/worker")
-	final, err := scriptedRunner("down", "enter")(newFolderModel(entries, cursor))
-	if err != nil {
-		t.Fatalf("runner: %v", err)
-	}
-	fm := final.(folderModel)
-	if fm.chosen == nil || fm.chosen.launchCwd != "KubeCoder" {
-		t.Fatalf("chosen = %+v, want the second candidate KubeCoder", fm.chosen)
+// TS-02-07 (WK-02): Down then Enter advances the cursor and chooses the second row; the cursor moves
+// with the vim aliases too and clamps at len-1 (the folder view shares the session view's keymap).
+func TestFolderViewKeymapAndClamp(t *testing.T) {
+	m := drive(folderApp([]string{"KubeCoder/worker", "KubeCoder"}, "/work/KubeCoder/worker"), "down", "enter")
+	if m.outcome.cwd != "KubeCoder" {
+		t.Fatalf("outcome.cwd = %q, want the second candidate KubeCoder", m.outcome.cwd)
 	}
 
-	// Down past the end clamps at the last row.
-	entries2, cursor2 := buildFolderEntries([]string{"a", "b"}, "/work/x")
-	final2, _ := scriptedRunner("down", "down", "down", "enter")(newFolderModel(entries2, cursor2))
-	fm2 := final2.(folderModel)
-	// entries2 = [a, b, Current folder (x)]; cursor starts at 0, three Downs clamp at index 2.
-	if fm2.chosen == nil || !fm2.chosen.isCurrent {
-		t.Fatalf("chosen = %+v, want the last (current-folder) row after clamping", fm2.chosen)
+	// j moves down and k moves up, exactly as on the session view.
+	jk := drive(folderApp([]string{"a", "b", "c"}, "/work/x"), "j", "j", "k", "enter")
+	if jk.outcome.cwd != "b" {
+		t.Errorf("outcome.cwd after j,j,k = %q, want b", jk.outcome.cwd)
+	}
+
+	// entries = [a, b, Current folder (x)]; cursor starts at 0, three Downs clamp at index 2.
+	clamped := drive(folderApp([]string{"a", "b"}, "/work/x"), "down", "down", "down", "enter")
+	if clamped.outcome.cwd != "/work/x" {
+		t.Errorf("outcome.cwd = %q, want the last (current-folder) row's absolute pwd after clamping", clamped.outcome.cwd)
 	}
 }
 
-// TS-02-06 (Q3): Esc and Ctrl+C each cancel — quit=true, chosen=nil, the model quits.
-func TestFolderModelCancel(t *testing.T) {
+// TS-02-06 (Q3) / CT-22: Esc and Ctrl+C on the FOLDER view each CANCEL the create — a different
+// outcome from the session view's Esc, and one that carries no cwd, so it can never reach a Start.
+func TestFolderViewCancel(t *testing.T) {
 	for _, key := range []string{"esc", "ctrl+c"} {
-		entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/x")
-		final, err := scriptedRunner(key)(newFolderModel(entries, cursor))
-		if err != nil {
-			t.Fatalf("%s runner: %v", key, err)
+		m := drive(folderApp([]string{"KubeCoder"}, "/work/x"), key)
+		if m.outcome.kind != outcomeCancel {
+			t.Errorf("%s: outcome = %+v, want outcomeCancel (the create is abandoned)", key, m.outcome)
 		}
-		fm := final.(folderModel)
-		if !fm.quit {
-			t.Errorf("%s: quit = false, want true (cancel)", key)
-		}
-		if fm.chosen != nil {
-			t.Errorf("%s: chosen = %+v, want nil (no choice on cancel)", key, fm.chosen)
+		if m.outcome.cwd != "" {
+			t.Errorf("%s: outcome carries cwd %q; a cancel must carry nothing to start", key, m.outcome.cwd)
 		}
 	}
 }
 
-// reviewer Minor 1: with many candidates and a small viewport (a tea.WindowSizeMsg), View() renders
-// a windowed SUBSET of the rows (not all of them) with a scroll indicator, and the cancel footer
-// stays. Drives the model headlessly through Update so window()'s overflow branch is exercised.
-func TestFolderModelViewScrollWindowOnOverflow(t *testing.T) {
-	cands := []string{"c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"}
-	entries, cursor := buildFolderEntries(cands, "/work/Other") // 8 candidates + a current-folder row
-	m := tea.Model(newFolderModel(entries, cursor))
+// Ctrl+A is inert on the folder view — a folder list has no all-folders view to toggle.
+func TestFolderViewIgnoresCtrlA(t *testing.T) {
+	m := drive(folderApp([]string{"KubeCoder", "Other"}, "/work/x"), "ctrl+a")
+	if m.view != viewFolders || m.folders.cursor != 0 {
+		t.Errorf("Ctrl+A changed the folder view (view=%v cursor=%d); want it ignored", m.view, m.folders.cursor)
+	}
+}
+
+// reviewer Minor 1: with many candidates and a small viewport, the frame renders a windowed SUBSET of
+// the rows (not all of them) with a scroll indicator, and the cancel footer stays.
+func TestFolderFrameScrollWindowOnOverflow(t *testing.T) {
+	m := tea.Model(folderApp([]string{"c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7"}, "/work/Other"))
 
 	// A small viewport forces windowing; then move the cursor down so the window scrolls off the top.
 	m, _ = m.Update(tea.WindowSizeMsg{Height: 7})
 	for i := 0; i < 6; i++ {
 		m, _ = m.Update(keyMsg("down"))
 	}
-
-	view := m.(folderModel).View()
+	view := m.(sessionApp).View()
 
 	// The window is a strict subset: the first candidate has scrolled out of view, the selected row
 	// is in view, and an up-scroll indicator marks the hidden rows above.
 	if strings.Contains(view, "c0") {
-		t.Errorf("View() = %q, want the first candidate windowed OUT once the cursor scrolls down", view)
+		t.Errorf("frame = %q, want the first candidate windowed OUT once the cursor scrolls down", view)
 	}
 	if !strings.Contains(view, "c6") {
-		t.Errorf("View() = %q, want the selected row c6 visible in the window", view)
+		t.Errorf("frame = %q, want the selected row c6 visible in the window", view)
 	}
 	if !strings.Contains(view, "↑") {
-		t.Errorf("View() = %q, want an up-scroll indicator on overflow", view)
+		t.Errorf("frame = %q, want an up-scroll indicator on overflow", view)
 	}
-	if !strings.Contains(view, "esc") || !strings.Contains(view, "cancel") {
-		t.Errorf("View() = %q, want the cancel footer still present under windowing (Q3)", view)
+	if !strings.Contains(view, folderFooter) {
+		t.Errorf("frame = %q, want the cancel footer still present under windowing (Q3)", view)
 	}
 }
 
-// reviewer Minor B: the footer surfaces the cancel key so Q3's hint is falsifiable, and the View
+// reviewer Minor B: the footer surfaces the cancel key so Q3's hint is falsifiable, and the frame
 // renders the candidate labels.
-func TestFolderModelViewFooterAndRows(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder/worker", "KubeCoder"}, "/work/Other")
-	view := newFolderModel(entries, cursor).View()
+func TestFolderFrameFooterAndRows(t *testing.T) {
+	view := folderApp([]string{"KubeCoder/worker", "KubeCoder"}, "/work/Other").View()
 	if !strings.Contains(view, "esc") || !strings.Contains(view, "cancel") {
-		t.Errorf("View() = %q, want a footer surfacing the cancel key (Q3)", view)
+		t.Errorf("frame = %q, want a footer surfacing the cancel key (Q3)", view)
 	}
 	if !strings.Contains(view, "KubeCoder/worker") || !strings.Contains(view, "Current folder (Other)") {
-		t.Errorf("View() = %q, want the candidate rows + the current-folder row rendered", view)
-	}
-}
-
-// TS-05-02 (WK-05): the folder-picker frame is padded with a blank line at the top AND a blank line
-// at the bottom. Inspects the RAW View() string: a leading "\n" and a trailing "\n\n" (the footer's
-// newline + the bottom-pad blank line).
-func TestFolderModelViewPadsTopAndBottom(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Other")
-	out := newFolderModel(entries, cursor).View()
-	if !strings.HasPrefix(out, "\n") {
-		t.Errorf("View() must begin with a blank line (top pad); got %q", out)
-	}
-	if !strings.HasSuffix(out, "\n\n") {
-		t.Errorf("View() must end with a blank line after the footer (bottom pad); got %q", out)
+		t.Errorf("frame = %q, want the candidate rows + the current-folder row rendered", view)
 	}
 }

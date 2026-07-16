@@ -31,10 +31,16 @@ func NewDeps(transport Transport) Deps {
 		Client:    localclient.New(),
 		Transport: transport,
 		RunPicker: func(m tea.Model) (tea.Model, error) {
-			// Inline rendering (no alt-screen): the picker is a list and the `code tunnel` task
-			// terminal may be a degraded PTY. Bubble Tea owns raw mode + restores the terminal on
-			// quit BEFORE Attach execs (which replaces the process image on success).
-			return tea.NewProgram(m, tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
+			// The interactive views are an alternate-screen TUI application (D163): the program
+			// takes the whole screen for its lifetime and leaves the operator's scrollback
+			// untouched. Bubble Tea enters the alternate screen BEFORE the first frame is written
+			// and restores the main screen buffer plus raw mode on quit, so nothing is left behind
+			// and Attach execs on a clean tty (it replaces the process image on success).
+			//
+			// Alt-screen entry is a program option here, so it is exercised live (LV-01) rather
+			// than in the sandbox: a RunPicker fake sees only a tea.Model and learns nothing about
+			// the program's options.
+			return tea.NewProgram(m, tea.WithAltScreen(), tea.WithInput(os.Stdin), tea.WithOutput(os.Stdout)).Run()
 		},
 		Out:           os.Stdout,
 		Err:           os.Stderr,

@@ -4,7 +4,6 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
@@ -17,7 +16,7 @@ const (
 	chevronBlank = "  "
 )
 
-// styleSet holds the Lipgloss styles the picker renders with, built once. Colors are adaptive
+// styleSet holds the Lipgloss styles the views render with, built once. Colors are adaptive
 // (light/dark) per WK-05: accent for the selected title + chevron, muted for the metadata line.
 // Unselected titles use the terminal default fg (no color set), only bold.
 type styleSet struct {
@@ -38,181 +37,85 @@ func newStyleSet() styleSet {
 	}
 }
 
-// pickerModel is the Bubble Tea model behind the interactive picker. It owns the cursor + the
-// chosen/quit decision; the runner returns the final model and Reconnect acts on chosen/quit.
-// The model holds no external effects — every action (attach / start) happens AFTER the program
-// quits and restores the terminal (so the attach exec runs on a clean tty).
+// sessionView is the session-list view of the program: the rows the operator picks a session from,
+// plus the Ctrl+A cwd-scoped <-> all-folders toggle (WK-14). It is a VIEW, not a tea.Model —
+// sessionApp (app.go) owns the keymap, the viewport height and the frame, so the two views cannot
+// drift apart in geometry the way two independent models did.
 //
-// It also holds the full session list (resp) + the calling pwd + the allFolders toggle so Ctrl+A can
-// rebuild the entries between the cwd-scoped (default) and all-folders views (WK-14) without a new
-// localhost call.
-type pickerModel struct {
+// It holds the full session list + the calling pwd + the attached set, so the Ctrl+A rebuild needs
+// NO new localhost call.
+type sessionView struct {
 	resp       contracts.SessionListResponse // the full list, for the Ctrl+A rebuild
 	pwd        string                        // the cwd-scope filter
 	attached   map[string]bool               // already-attached session names to hide (WK-01), re-applied on the Ctrl+A rebuild
 	allFolders bool                          // false: cwd-scoped (default); true: all folders (Ctrl+A)
 	entries    []entry
 	cursor     int
-	chosen     *entry // set on Enter
-	quit       bool   // set on Esc / ctrl+c (exit without attaching)
-	height     int    // viewport rows (from tea.WindowSizeMsg); 0 => unbounded
-	styles     styleSet
-	now        time.Time // reference instant for the humanizer (injected; defaults to time.Now)
+	now        time.Time // reference instant for the humanizer (injected)
 }
 
-// newPickerModel builds the model from the full list scoped to pwd, hiding the already-attached
-// sessions (WK-01), with the first entry pre-selected and the production styles. Ctrl+A later toggles
-// to the all-folders view and re-applies the same attached filter.
-func newPickerModel(resp contracts.SessionListResponse, pwd string, attached map[string]bool) pickerModel {
-	return pickerModel{
+// newSessionView builds the view from the full list scoped to pwd, hiding the already-attached
+// sessions (WK-01), with the first row pre-selected. Ctrl+A later toggles to the all-folders view
+// and re-applies the same attached filter.
+func newSessionView(resp contracts.SessionListResponse, pwd string, attached map[string]bool, now time.Time) sessionView {
+	return sessionView{
 		resp:     resp,
 		pwd:      pwd,
 		attached: attached,
 		entries:  buildEntries(resp, pwd, attached),
 		cursor:   0,
-		styles:   newStyleSet(),
-		now:      time.Now(),
+		now:      now,
 	}
 }
 
-func (m pickerModel) Init() tea.Cmd { return nil }
-
-// Update is the Elm loop: arrow/vim keys move the clamped cursor, Enter chooses the cursor entry
-// and quits, Esc / ctrl+c quits without choosing, WindowSizeMsg records the viewport height.
-func (m pickerModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.height = msg.Height
-		return m, nil
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-			return m, nil
-		case "down", "j":
-			if m.cursor < len(m.entries)-1 {
-				m.cursor++
-			}
-			return m, nil
-		case "ctrl+a":
-			// Toggle the cwd-scoped (default) <-> all-folders view (WK-14) and rebuild the entries,
-			// clamping the cursor into the (possibly shorter/longer) new list. Render is unchanged.
-			m.allFolders = !m.allFolders
-			if m.allFolders {
-				m.entries = buildAllFolderEntries(m.resp, m.attached)
-			} else {
-				m.entries = buildEntries(m.resp, m.pwd, m.attached)
-			}
-			if m.cursor >= len(m.entries) {
-				m.cursor = len(m.entries) - 1
-			}
-			if m.cursor < 0 {
-				m.cursor = 0
-			}
-			return m, nil
-		case "enter":
-			e := m.entries[m.cursor]
-			m.chosen = &e
-			return m, tea.Quit
-		case "esc", "ctrl+c":
-			m.quit = true
-			return m, tea.Quit
-		}
+// toggleAllFolders flips the cwd-scoped (default) <-> all-folders view (WK-14) and rebuilds the rows
+// from the HELD list — no new localhost call — clamping the cursor into the (possibly shorter) new
+// list.
+//
+// The two builders are deliberately different VIEWS, not one list filtered twice: the cwd-scoped
+// view lists sessions in ALL states (D082), while the all-folders view is RUNNING-only, because a
+// cross-folder reconnect only makes sense for a live session — collapsing them would let a stopped
+// session be picked here and routed into an open against dead tmux. Both re-apply the attached
+// filter, so a session hidden in one view never reappears in the other.
+func (v sessionView) toggleAllFolders() sessionView {
+	v.allFolders = !v.allFolders
+	if v.allFolders {
+		v.entries = buildAllFolderEntries(v.resp, v.attached)
+	} else {
+		v.entries = buildEntries(v.resp, v.pwd, v.attached)
 	}
-	return m, nil
+	v.cursor = clampCursor(v.cursor, len(v.entries))
+	return v
 }
 
-// View renders the two-line entries (Claude resume-session style) for the visible window, with
-// scroll indicators on overflow. Each render returns an independent full frame (Bubble Tea's
-// renderer diffs and repaints in place — never appended).
-func (m pickerModel) View() string {
-	var b strings.Builder
-
-	b.WriteString("\n") // top pad: the unconditional first line of the frame (WK-05), above the ↑
-
-	top, bottom := m.window()
-	if top > 0 {
-		b.WriteString(m.styles.scroll.Render("↑"))
-		b.WriteString("\n")
-	}
-	for i := top; i < bottom; i++ {
-		if i > top {
-			b.WriteString("\n") // blank line between entries
-		}
-		b.WriteString(m.renderEntry(i))
-		b.WriteString("\n")
-	}
-	if bottom < len(m.entries) {
-		b.WriteString(m.styles.scroll.Render("↓"))
-		b.WriteString("\n")
-	}
-	// A single dim footer surfaces the Ctrl+A all-folders toggle (otherwise invisible, WK-14) and
-	// its current state. It reuses the muted metadata style and is the only footer line.
-	b.WriteString(m.styles.meta.Render(m.footer()))
-	b.WriteString("\n")
-	b.WriteString("\n") // bottom pad: a trailing blank line after the footer (WK-05)
-	return b.String()
-}
-
-// footer is the one-line Ctrl+A toggle hint: it advertises the key and the action it WOULD take from
-// the current state — "all folders" while cwd-scoped, "this folder only" while expanded.
-func (m pickerModel) footer() string {
-	if m.allFolders {
+// footer is the session view's one-line Ctrl+A toggle hint: it advertises the key and the action it
+// WOULD take from the current state — "all folders" while cwd-scoped, "this folder only" while
+// expanded. It surfaces a toggle that is otherwise invisible (WK-14) and is the frame's closing
+// line, with no blank line above it.
+func (v sessionView) footer() string {
+	if v.allFolders {
 		return "ctrl+a · this folder only"
 	}
 	return "ctrl+a · all folders"
 }
 
-// renderEntry renders a single entry: a session is two lines (bold title + muted ` · `-joined
-// metadata), a synthetic row is a single bold line. The selected row carries the accent chevron;
-// an unselected row indents by the chevron width so titles align.
-func (m pickerModel) renderEntry(i int) string {
-	e := m.entries[i]
-	selected := i == m.cursor
+// renderEntry renders row i as its display LINES: a session is two (bold title + muted ` · `-joined
+// metadata), a synthetic row one bold line. The selected row carries the accent chevron; an
+// unselected row indents by the chevron width so titles align. The line count is what the frame's
+// per-row budget is derived from (sessionRowsPer, app.go).
+func (v sessionView) renderEntry(i int, styles styleSet) []string {
+	e := v.entries[i]
 
-	var b strings.Builder
-	if selected {
-		b.WriteString(m.styles.selectedTitle.Render(chevron + e.title()))
+	var title string
+	if i == v.cursor {
+		title = styles.selectedTitle.Render(chevron + e.title())
 	} else {
-		b.WriteString(chevronBlank + m.styles.unselectedTitle.Render(e.title()))
+		title = chevronBlank + styles.unselectedTitle.Render(e.title())
 	}
-	if !e.isSynthetic {
-		b.WriteString("\n")
-		// cwd is rendered relative-under-/work (WK-12); the stored cwd keeps the absolute form.
-		meta := strings.Join([]string{humanize(e.lastActivityAt, m.now), displayCwd(e.cwd)}, " · ")
-		b.WriteString(chevronBlank + m.styles.meta.Render(meta))
+	if e.isSynthetic {
+		return []string{title}
 	}
-	return b.String()
-}
-
-// window returns the [top, bottom) slice of entries to render given the cursor + viewport height.
-// Each entry consumes two display rows for a session (title + metadata) plus a blank separator,
-// so the window is sized conservatively against m.height; height 0 (no WindowSizeMsg) shows all.
-func (m pickerModel) window() (int, int) {
-	n := len(m.entries)
-	if m.height <= 0 {
-		return 0, n
-	}
-	// Budget ~3 rows per entry (title + metadata + separator), reserving rows for the two scroll
-	// indicators plus the top/bottom frame padding (WK-05: two extra fixed rows). Always show at
-	// least one entry.
-	per := 3
-	visible := (m.height - 4) / per
-	if visible < 1 {
-		visible = 1
-	}
-	if visible >= n {
-		return 0, n
-	}
-	// Keep the cursor inside the window.
-	top := m.cursor - visible/2
-	if top < 0 {
-		top = 0
-	}
-	if top+visible > n {
-		top = n - visible
-	}
-	return top, top + visible
+	// cwd is rendered relative-under-/work (WK-12); the stored cwd keeps the absolute form.
+	meta := strings.Join([]string{humanize(e.lastActivityAt, v.now), displayCwd(e.cwd)}, " · ")
+	return []string{title, chevronBlank + styles.meta.Render(meta)}
 }
