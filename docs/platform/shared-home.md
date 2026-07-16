@@ -80,14 +80,22 @@ here is the design, not an omission to close.
 This is D137's argument rather than an exception to it. The preamble had to leave the shared home
 because it is **per-env** — it renders `.GithubLevel` and `.HasInstructions`, and a shared file
 cannot be per-env. Skills are **deployment-wide** operator content that should be byte-identical in
-every env, so the same reasoning puts them in it. In particular **not** a controller-composed
-ConfigMap mounted into every env pod: that would buy per-env variation nothing wants, and a flat
-ConfigMap projection cannot produce the `skills/<name>/SKILL.md` directory the loader requires.
+every env, so the same reasoning puts them in it.
 
-The costs are accepted, not overlooked: no declarative Argo/Helm delivery, and no read-only
-protection against an in-pod Claude editing its own skills — the posture `~/.claude.json` and the
-claude.ai credential already carry, by the same deliberate operator choice. A future reader should
-not "fix" it. In exchange a skill is live-editable: edit a description and the next session sees it,
+That is also what rejects the alternative — a controller config field naming an operator ConfigMap,
+mounted into every env pod. Not because the mount would do harm: it would project the same
+byte-identical content to every env that the shared home already delivers, which is precisely why it
+is **redundant** rather than wrong — a second delivery path for content the existing one already
+carries. It would not have worked as drawn either, since ConfigMap keys cannot contain `/` and a flat
+projection therefore cannot produce the `skills/<name>/SKILL.md` directory the loader requires; but
+that is a fault in the mechanism, not the reason to reject the idea.
+
+What the ConfigMap would genuinely have bought is knowingly forfeited: declarative Argo/Helm
+delivery, and read-only protection against an in-pod Claude editing its own skills. Both lose for the
+same reason they already lose for `~/.claude.json` and the claude.ai credential — this is those
+files' posture too, by deliberate operator choice, and a future reader should not "fix" it.
+Declarative delivery, if it is ever wanted, is operator-side: a repo synced into the home, outside
+the product. In exchange a skill is live-editable: edit a description and the next session sees it,
 with no helm upgrade and no pod restart. That matters because a skill's description is what decides
 whether it is invoked at all.
 
