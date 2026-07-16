@@ -109,20 +109,32 @@ empty-list/Esc/no-TTY logic is fully unit-tested without a real terminal, tmux, 
 Alt-screen entry itself is a program option rather than model state, so it is signed off on a real
 terminal (LV-01), never asserted in the sandbox.
 
-**The program holds no effects; the caller performs them.** It returns an *outcome* — open this
-session, create in this cwd, exit, cancel — and every effect runs after the program has quit and
-restored the terminal: the localhost calls, the `tmux attach` exec (which replaces the process image,
-so it must land on a clean tty outside the alternate screen), and every stderr write. A warning
-raised while the program is running travels out in the outcome and is printed afterwards; writing to
-stderr into a live frame would corrupt it.
+**The program decides; the caller acts.** It returns an *outcome* — open this session, create in this
+cwd, exit, cancel — and every effect that outcome implies runs after the program has quit and
+restored the terminal: the localhost create / open-existing calls, the `tmux attach` exec (which
+replaces the process image, so it must land on a clean tty outside the alternate screen), and every
+stderr write. A warning raised while the program is running travels out in the outcome and is printed
+afterwards; writing to stderr into a live frame would corrupt it.
 
-**Every frame fits the terminal.** A frame is exactly the windowed rows between the two scroll
-indicators, closed by a single footer line — nothing pads it above or below. Each view's scroll
+The program makes exactly **one** call of its own: the read-only launch-folder candidate fetch
+below, issued as a command on the view transition. It starts nothing, opens nothing and writes
+nothing to the terminal — its result is a frame — so it is not what the deferral protects against,
+and it deliberately runs inside the program where the operator can watch it work.
+
+**Every frame fits the viewport it knows.** A frame is exactly the windowed rows between the two
+scroll indicators, closed by a single footer line — nothing pads it above or below. Each view's scroll
 budget is derived from the frame it actually renders (a session row costs three display rows — title,
 metadata, and the blank separator between rows; a folder row costs one), so on any terminal height
 the frame fits the viewport and the footer stays visible, down to a viewport too short for even one
 row. That matters more here than it would inline: an alternate screen has no scrollback, so a row
 past the bottom edge is **lost**, not scrolled.
+
+The exception is a frame rendered before the program knows its size, which has no viewport to fit and
+so renders unbounded. Bubble Tea reports the size only after the first frame, and only when its
+**output** is a terminal — while the picker gates on **stdin** being one, so `kc session > file`
+never learns a size at all. Rendering nothing until sized would blank that case permanently, so
+unbounded is the honest answer; wherever a size is coming, the sized re-render replaces the frame
+before it is flushed.
 
 **Why one program in the alternate screen (D163, amending D072).** D072's choice of a Go TUI library
 stands — same library, different screen model. Two things drove the change. The pickers used to

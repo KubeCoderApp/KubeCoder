@@ -23,15 +23,22 @@ import (
 //
 // The viewport height lives HERE, not in the views. tea.WindowSizeMsg arrives once at program start
 // (and on SIGWINCH), never on a view transition, so a per-view height would still be 0 — "no size
-// yet", which shows every row — on the folder view reached by the transition, and an unbounded frame
-// in an alternate screen LOSES its overflow rows rather than scrolling them: there is no scrollback
-// to hold them. One height, owned by the program, crosses the transition by construction.
+// known", which shows every row — on the folder view reached by the transition, and an unbounded
+// frame in an alternate screen LOSES its overflow rows rather than scrolling them: there is no
+// scrollback to hold them. One height, owned by the program, crosses the transition by construction.
 //
-// The app holds NO external effects: it records an outcome and quits, and the CALLER performs every
-// effect once the terminal is restored (applyOutcome, cli.go). That is load-bearing here — the tmux
-// attach execs, replacing the process image, so it must run on a clean, non-alt-screen tty — and it
-// is why a warning raised inside the program is carried OUT in the outcome rather than written to
-// stderr, which would corrupt the live frame.
+// The app DECIDES; it never acts. It records an outcome and quits, and the CALLER performs every
+// effect the outcome implies once the terminal is restored (applyOutcome, cli.go): the localhost
+// Start / open-existing calls, the tmux attach exec, and every stderr write. That is load-bearing
+// here — the attach execs, replacing the process image, so it must run on a clean, non-alt-screen
+// tty — and it is why a warning raised inside the program is carried OUT in the outcome rather than
+// written to stderr, which would corrupt the live frame.
+//
+// The app makes exactly ONE external call itself: the read-only launch-folder candidate fetch
+// (fetchCwds, a localhost GET issued as a tea.Cmd on the view transition). Its result is a frame —
+// it starts nothing, opens nothing, and writes nothing to the terminal — so it is not something the
+// deferral protects against and it deliberately runs inside the program, where the operator can see
+// it working.
 type sessionApp struct {
 	view     viewKind
 	sessions sessionView
@@ -46,7 +53,14 @@ type sessionApp struct {
 	launchCwd    string
 	launchCwdSet bool
 
-	height  int // viewport rows (from tea.WindowSizeMsg); 0 => no size yet
+	// height is the viewport row count, from tea.WindowSizeMsg. 0 means the program has no size:
+	// either it has not landed yet (Bubble Tea registers its resize handler AFTER writing the first
+	// frame, so the first View() is always unsized) or it never will, because Bubble Tea only
+	// queries and reports the size when its OUTPUT is a terminal (its checkResize bails on a nil
+	// ttyOutput) while the picker gates on STDIN being one — `kc session > file` is exactly that
+	// case, permanently. With no known viewport there is nothing to fit a frame to, so a height-0
+	// frame renders every row unbounded; see window().
+	height  int
 	outcome outcome
 	styles  styleSet
 }
@@ -281,9 +295,16 @@ func (m sessionApp) finish(o outcome) (tea.Model, tea.Cmd) {
 // is its last.
 
 // frameFixedRows is the frame's non-row cost: the two scroll indicators plus the footer. The budget
-// reserves both indicators unconditionally — whether they appear depends on the very window the
-// budget is computing, so reserving them is what keeps the arithmetic non-circular, at the price of
-// being one row conservative when only one indicator shows.
+// reserves both indicators unconditionally — whether they actually appear depends on the very window
+// the budget is computing, so reserving them is what keeps the arithmetic non-circular.
+//
+// That is a DELIBERATE over-reservation, and its price is stated rather than discovered: the frame is
+// one row conservative whenever only one indicator shows, so the session view shows zero rows at
+// heights 3-4 and the folder view at height 3, even though one row plus the footer would fit with the
+// cursor at the top. Solving it exactly needs a fixed point (assume both indicators, re-expand once
+// the window proves one is unneeded, re-check) to win one row on terminals under five rows tall. Not
+// worth the circularity. The requirement CT-19 asks for — the frame fits and the footer is visible —
+// holds either way, and window()'s tests pin these edges.
 const frameFixedRows = 3
 
 // The per-row cost of each view, matching what its renderEntry actually emits. A session row is two
@@ -301,10 +322,16 @@ const (
 // viewport height. rowsPer is what ONE row costs and gap what only appears BETWEEN rows, so the row
 // block costs rowsPer*v - gap and the budget solves rowsPer*v - gap + frameFixedRows <= height for v.
 //
-// A height of 0 means no tea.WindowSizeMsg has arrived yet — the program's very first frame — and
-// shows every row. A viewport too small for even one row yields an EMPTY window rather than forcing
-// a row on screen: inside an alternate screen there is no scrollback, so a frame taller than the
-// viewport loses its overflow rows — the footer among them — instead of scrolling them.
+// A height of 0 is "no viewport known" (see sessionApp.height) and shows every row: there is no bound
+// to fit, and rendering nothing instead would blank the picker for good on an output Bubble Tea never
+// sizes. Inside an alternate screen that frame can overflow — it is the one frame that may, and the
+// only honest option. It is also transient wherever a size is ever coming: Bubble Tea's renderer
+// buffers a frame at a time and REPLACES the buffer on each write, so the sized re-render normally
+// lands before the first flush tick.
+//
+// A viewport too small for even one row yields an EMPTY window rather than forcing a row on screen:
+// inside an alternate screen there is no scrollback, so a frame taller than the viewport loses its
+// overflow rows — the footer among them — instead of scrolling them.
 func window(n, cursor, height, rowsPer, gap int) (int, int) {
 	if height <= 0 {
 		return 0, n
