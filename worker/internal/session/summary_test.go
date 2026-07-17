@@ -205,7 +205,13 @@ func fullScanHint(t *testing.T, path string) *string {
 		if line == "" {
 			continue
 		}
-		if hint := hintFromRecord(line); hint != nil {
+		// The reference does its OWN parse (the code under test parses inside scanTranscriptTail),
+		// so this stays a distinct implementation rather than a call into the same reader.
+		var rec transcriptRecord
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		if hint := hintFromRecord(rec); hint != nil {
 			best = hint
 		}
 	}

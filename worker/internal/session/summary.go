@@ -59,9 +59,9 @@ func newTranscriptSummarizer(cfg *config.Config) *transcriptSummarizer {
 // the given home, following Claude's ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl
 // convention (D041). The recorded cwd is already the absolute launch cwd, so it is encoded
 // VERBATIM (no WorkRoot join — that would double-root e.g. /work + /work/proj -> /work/work/proj).
-// It is the SINGLE place the transcript location is resolved, shared by BOTH transcript readers —
-// the summarizer (which reads the file's tail) and the last-activity derivation (which stats its
-// mtime, see lastactivity.go) — so the two can never disagree about where a transcript lives.
+// It is the SINGLE place the transcript location is resolved, reached only through
+// scanTranscriptTail — the one reader BOTH consumers (the summarizer's hint and the last-activity
+// derivation) share, so the two can never disagree about where a transcript lives.
 func transcriptPath(home, sessionId, cwd string) string {
 	return filepath.Join(home, ".claude", "projects", encodeCwd(cwd), sessionId+".jsonl")
 }
@@ -76,34 +76,40 @@ func encodeCwd(cwd string) string {
 	return r.Replace(cwd)
 }
 
-// Summarize reads only the last summaryTailBytes of the located transcript and returns the last
-// good /resume-style hint, or nil on any miss. When the file exceeds the window it seeks to
-// size-window and drops the (likely partial) leading line so the parse starts on a record boundary;
-// a file within the window is read from the start. It then parses forward keeping the last good
-// hint. It TOLERATES a partial/truncated final line: the SessionStart hook (or Claude) may be
-// appending to the .jsonl while the worker reads it, so an unparseable trailing line is skipped and
-// the parse falls back to the last good record. Because the read is bounded by summaryTailBytes, the
-// cost is bounded regardless of the transcript's total size. It never errors and never panics.
-func (s *transcriptSummarizer) Summarize(name, sessionId, cwd string) *string {
+// scanTranscriptTail reads only the last summaryTailBytes of the located transcript and hands every
+// successfully-parsed record to visit, in file order. It is the SINGLE transcript reader: both
+// consumers — the summarizer's hint (Summarize) and the last-activity derivation
+// (lastactivity.go) — go through it, so there is one tail read, one parse, and one D041 path
+// resolution rather than two readers that could drift apart.
+//
+// When the file exceeds the window it seeks to size-window and drops the (likely partial) leading
+// line so the parse starts on a record boundary; a file within the window is read from the start.
+// It TOLERATES a partial/truncated final line: the SessionStart hook (or Claude) may be appending
+// to the .jsonl while the worker reads it, so an unparseable line is simply skipped — visit only
+// ever sees records that parsed. Because the read is bounded by summaryTailBytes, the cost is
+// bounded regardless of the transcript's total size. It never errors and never panics: every miss
+// (empty sessionId, no transcript, an unreadable file, a window with no complete record) simply
+// yields no visits, and each consumer renders that as its own documented fallback.
+func scanTranscriptTail(home, sessionId, cwd string, visit func(rec transcriptRecord)) {
 	if sessionId == "" {
-		return nil
+		return
 	}
-	f, err := os.Open(transcriptPath(s.home, sessionId, cwd))
+	f, err := os.Open(transcriptPath(home, sessionId, cwd))
 	if err != nil {
-		return nil
+		return
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil
+		return
 	}
 	// When the file is larger than the window, read only the tail: seek to size-window and drop the
 	// partial leading line (we landed mid-record). A file within the window is read whole from 0.
 	truncatedLeading := false
 	if info.Size() > summaryTailBytes {
 		if _, err := f.Seek(info.Size()-summaryTailBytes, io.SeekStart); err != nil {
-			return nil
+			return
 		}
 		truncatedLeading = true
 	}
@@ -111,50 +117,60 @@ func (s *transcriptSummarizer) Summarize(name, sessionId, cwd string) *string {
 	reader := bufio.NewReader(f)
 	if truncatedLeading {
 		// Drop the partial leading line so parsing starts on a record boundary. If the window holds
-		// no newline at all (one giant line), there is no complete record -> a miss.
+		// no newline at all (one giant line), there is no complete record -> no visits.
 		if _, err := reader.ReadString('\n'); err != nil {
-			return nil
+			return
 		}
 	}
 
-	// Parse forward keeping the last successfully-parsed hint. ReadString returns the final
-	// newline-less line together with io.EOF, so a half-written trailing record (concurrent append)
-	// is still handed to hintFromRecord once — which fails to parse it and we keep the last good hint.
-	var best *string
+	// Parse forward. ReadString returns the final newline-less line together with io.EOF, so a
+	// half-written trailing record (concurrent append) is still handed to the parse once — it fails
+	// to unmarshal and is skipped, leaving the consumer on the last good record.
 	for {
 		raw, err := reader.ReadString('\n')
 		if line := strings.TrimSpace(raw); line != "" {
-			if hint := hintFromRecord(line); hint != nil {
-				best = hint
+			var rec transcriptRecord
+			if json.Unmarshal([]byte(line), &rec) == nil {
+				visit(rec)
 			}
 		}
 		if err != nil {
 			break
 		}
 	}
+}
+
+// Summarize returns the last good /resume-style hint from the transcript's bounded tail window, or
+// nil on any miss (empty sessionId, no transcript, a read or parse error, no usable text). It reads
+// through the shared scanTranscriptTail, so it never errors and never panics.
+func (s *transcriptSummarizer) Summarize(name, sessionId, cwd string) *string {
+	var best *string
+	scanTranscriptTail(s.home, sessionId, cwd, func(rec transcriptRecord) {
+		if hint := hintFromRecord(rec); hint != nil {
+			best = hint
+		}
+	})
 	return best
 }
 
-// transcriptRecord is the minimal projection of a transcript .jsonl record the summarizer
-// reads. A record carries a typed message; user/assistant turns carry text content. Only the
-// fields we use are declared (unknown fields are ignored), so a forward-compatible transcript
+// transcriptRecord is the minimal projection of a transcript .jsonl record. A record carries a
+// typed message; user/assistant turns carry text content; a MESSAGE record also carries a
+// `timestamp` (which is what tells it apart from a bookkeeping record — see lastactivity.go). Only
+// the fields we use are declared (unknown fields are ignored), so a forward-compatible transcript
 // shape never breaks the parse.
 type transcriptRecord struct {
-	Type    string `json:"type"`
-	Summary string `json:"summary"`
-	Message struct {
+	Type      string `json:"type"`
+	Summary   string `json:"summary"`
+	Timestamp string `json:"timestamp"`
+	Message   struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }
 
-// hintFromRecord parses one transcript line and returns a short hint, or nil if the line is
-// unparseable (a truncated trailing record) or carries no usable text. Never panics.
-func hintFromRecord(line string) *string {
-	var rec transcriptRecord
-	if err := json.Unmarshal([]byte(line), &rec); err != nil {
-		return nil
-	}
+// hintFromRecord returns a short hint for one parsed transcript record, or nil when it carries no
+// usable text. Never panics.
+func hintFromRecord(rec transcriptRecord) *string {
 	// A "summary" record (Claude's /resume index) is the best hint when present.
 	if rec.Summary != "" {
 		return clip(rec.Summary)
