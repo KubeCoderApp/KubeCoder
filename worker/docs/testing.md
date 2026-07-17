@@ -106,9 +106,10 @@ not a style note: `lastActivityAt` shipped deriving from the transcript's **mtim
 could not catch it **structurally**. The fixtures wrote one line and `os.Chtimes`'d the file to a
 chosen mtime, then asserted that mtime came back — the *content was irrelevant to every assertion*,
 so no test could put a real `bridge-session` line after a real message. Worse, the record they wrote
-(`{"type":"summary",…}`) occurs **0 times** across the 5,939 live transcripts. A fixture that is a
-prop for the signal under test can only re-assert the implementation; it cannot falsify it. Live
-verification caught it instead, against prd, after a deploy.
+(`{"type":"summary",…}`) occurs **0 times** across the ~5,900 live transcripts under
+`~/.claude/projects`. A fixture that is a prop for the signal under test can only re-assert the
+implementation; it cannot falsify it. Live verification caught it instead, against prd, after a
+deploy.
 
 Two rules follow, and the last-activity suite now embodies both:
 
@@ -118,7 +119,7 @@ Two rules follow, and the last-activity suite now embodies both:
   the code read.
 - **Shape fixtures from captured reality**, per the faking policy below — Claude Code's transcript is
   a real tool's output, so a census of live transcripts (`~/.claude/projects`) beats an imagined
-  record shape. The 13 bookkeeping types and the timestamp-vs-none split are measured facts; the
+  record shape. The bookkeeping types and the timestamp-vs-none split are measured facts; the
   `"type":"summary"` fixture was an imagined one.
 
 ## What "covered" means

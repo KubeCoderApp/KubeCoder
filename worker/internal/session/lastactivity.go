@@ -19,21 +19,26 @@ import (
 // file's mtime tracks those writes as well as real turns. Live against prd, a resume with no new
 // message at all appended a `bridge-session` line and moved lastActivityAt 58s forward, twice
 // (KubeCoderSpecs/handovers/087_live_findings.md §3) — and a deploy resumes every session, so every
-// session reported last-activity ~= deploy time. It is not merely resume-fragile: measured across
-// the 5,939 live transcripts under ~/.claude/projects, 95% of them END on an untimestamped
-// bookkeeping line, and mtime ran up to 22h later than the last real message on an idle session —
-// exactly the session an operator asks "when was this last active?" about.
+// session reported last-activity ~= deploy time. It is not merely resume-fragile: sampling the live
+// session transcripts under ~/.claude/projects, ~92% of them END on an untimestamped bookkeeping
+// line rather than a message, so mtime is structurally the wrong signal — worst on an idle session,
+// which is exactly the session an operator asks "when was this last active?" about.
 //
-// THE DISCRIMINATOR IS THE `timestamp` FIELD, NOT A LIST OF TYPE NAMES. Across all 5,939
-// transcripts (716,201 timestamped records) the split is total and clean: every message-ish record
-// (`assistant`, `user`, `progress`, `attachment`, `queue-operation`, `system`, `pr-link`) carries a
-// `timestamp`, every bookkeeping record (13 types: `last-prompt`, `ai-title`, `mode`,
-// `permission-mode`, `bridge-session`, `agent-setting`, `agent-name`, `custom-title`, `started`,
-// `result`, `agent-color`, `fork-context-ref`, `worktree-state`) carries none, and NO type ever
-// appears both ways. An allow/deny-list of type names would go stale the next time Claude Code adds
-// a type; the presence of a parseable timestamp does not. Every record that carries one is counted,
-// including a sidechain (subagent) turn: a session running a subagent is genuinely active, and
-// reporting it idle mid-Task is the same defect in a smaller costume.
+// THE DISCRIMINATOR IS THE `timestamp` FIELD, NOT A LIST OF TYPE NAMES. Measured over the 2,157
+// live SESSION transcripts (the files transcriptPath resolves to; 355,544 timestamped records) the
+// split is total and clean: every message-ish record (`assistant`, `user`, `attachment`,
+// `queue-operation`, `system`, `progress`, `pr-link`) carries a `timestamp`; all 10 bookkeeping
+// types (`last-prompt`, `ai-title`, `mode`, `permission-mode`, `bridge-session`, `agent-setting`,
+// `agent-name`, `custom-title`, `agent-color`, `worktree-state`) carry none; and NO type ever
+// appears both ways. The same clean split holds across the wider corpus incl. subagent files (13
+// bookkeeping types there). An allow/deny-list of type names would go stale the next time Claude
+// Code adds a type — the findings doc happened to show only 2 of them; the presence of a parseable
+// timestamp does not.
+//
+// SUBAGENT (sidechain) turns do not reach this derivation at all: Claude writes them to SEPARATE
+// files, <encoded-cwd>/<session-uuid>/subagents/agent-*.jsonl, which transcriptPath never resolves
+// to (0 inline `isSidechain` records across 300 sampled session transcripts). The field therefore
+// tracks the session's MAIN-THREAD conversation.
 //
 // It takes the NEWEST timestamp in the window, not the last record's: records are not ordered by
 // timestamp (328/386 sampled transcripts have a non-monotonic sequence, and in 4 of them the final

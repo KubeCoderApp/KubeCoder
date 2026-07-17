@@ -108,21 +108,24 @@ as well as real turns. Live against prd, a resume with *no new message at all* a
 `bridge-session` line and moved the field 58s forward, twice
 ([`handovers/087_live_findings.md`](../../../../KubeCoderSpecs/handovers/087_live_findings.md) §3) —
 and **a deploy resumes every session**, so every session reported last-activity ≈ deploy time, which
-is the very symptom the derivation exists to remove. It is not merely resume-fragile: across the
-5,939 live transcripts, **95% end on an untimestamped bookkeeping line**, and mtime ran **up to 22h**
-later than the last real message on an idle session — exactly the session an operator asks "when was
-this last active?" about.
+is the very symptom the derivation exists to remove. It is not merely resume-fragile: sampling the
+live session transcripts, **~92% end on an untimestamped bookkeeping line** rather than a message —
+mtime is structurally the wrong signal, and worst on an idle session, which is exactly the session an
+operator asks "when was this last active?" about.
 
-- **The discriminator is the `timestamp` field, not a list of type names.** Across all 5,939 live
-  transcripts (716,201 timestamped records) the split is total and clean: every message-ish record
-  (`assistant`, `user`, `progress`, `attachment`, `queue-operation`, `system`, `pr-link`) carries a
-  `timestamp`; all **13** bookkeeping types (`last-prompt`, `ai-title`, `mode`, `permission-mode`,
-  `bridge-session`, `agent-setting`, `agent-name`, `custom-title`, `started`, `result`,
-  `agent-color`, `fork-context-ref`, `worktree-state`) carry none; and **no type ever appears both
-  ways**. An allow/deny-list of type names would go stale the next time Claude Code adds a type — and
-  the findings doc happened to show only 2 of the 13. Every timestamped record counts, **including a
-  sidechain (subagent) turn**: a session running a subagent is genuinely active, and reporting it
-  idle mid-Task is the same defect in a smaller costume.
+- **The discriminator is the `timestamp` field, not a list of type names.** Measured over the
+  **2,157 live session transcripts** (the files `transcriptPath` resolves to; 355,544 timestamped
+  records) the split is total and clean: every message-ish record (`assistant`, `user`, `attachment`,
+  `queue-operation`, `system`, `progress`, `pr-link`) carries a `timestamp`; all **10** bookkeeping
+  types (`last-prompt`, `ai-title`, `mode`, `permission-mode`, `bridge-session`, `agent-setting`,
+  `agent-name`, `custom-title`, `agent-color`, `worktree-state`) carry none; and **no type ever
+  appears both ways**. The same clean split holds across the wider corpus including subagent files
+  (13 bookkeeping types there). An allow/deny-list of type names would go stale the next time Claude
+  Code adds a type — and the findings doc happened to show only 2 of them.
+- **Subagent (sidechain) turns never reach this derivation.** Claude writes them to **separate**
+  files — `<encoded-cwd>/<session-uuid>/subagents/agent-*.jsonl` — which `transcriptPath` never
+  resolves to (0 inline `isSidechain` records across 300 sampled session transcripts). The field
+  tracks the session's **main-thread** conversation.
 - **It takes the newest timestamp in the window, not the last record's.** Records are not ordered by
   timestamp on disk (328/386 sampled transcripts are non-monotonic; in 4 the final timestamped record
   is not the newest). Scanning for the max costs nothing over a scan already being run.
