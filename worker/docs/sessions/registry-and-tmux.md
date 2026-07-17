@@ -130,10 +130,15 @@ operator asks "when was this last active?" about.
   timestamp on disk (328/386 sampled transcripts are non-monotonic; in 4 the final timestamped record
   is not the newest). Scanning for the max costs nothing over a scan already being run.
 - **It is a bounded on-demand read** of the last ~128 KB (`summaryTailBytes`) — nothing is watched,
-  polled, retried, or cached. There is no fsnotify in the worker. This is a deliberate cost: `List`
-  and `Status` previously paid only an `os.Stat` and now pay a bounded tail read per session, which
-  is accepted for a field that is otherwise wrong. `ListLocal` already read that tail for the
-  summarizer.
+  polled, retried, or cached. There is no fsnotify in the worker. **The cost, stated plainly and
+  accepted:** `List` and `Status` previously paid only an `os.Stat` and now pay one bounded tail read
+  per session. **`ListLocal` now reads the same tail TWICE per session** — once for `lastActivityAt`,
+  once for the summarizer's hint — where it previously paid one tail read plus a stat; its transcript
+  I/O doubled. Both reads are bounded and off-lock. They are left separate because the two seams are
+  injected and consumed independently: `List`/`Status` want the derivation without a summary, and
+  `/status.claudeCode` calls `session.DeriveLastActivity` with no manager at all — folding them would
+  build one combined seam for callers that each want half of it. The price of a correct field;
+  measure before folding.
 - **It never errors and never panics** (the summarizer's forgiving contract): no resolvable
   last-message instant → the registry row's stored timestamp. That covers an empty session id, an
   absent/unreadable file, malformed or half-written records (Claude may be appending as the worker

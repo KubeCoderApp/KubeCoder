@@ -28,7 +28,7 @@ const mtimeDecoyOffset = 3 * time.Hour
 
 // messageRecord renders a REAL conversation message record: an assistant turn carrying a
 // `timestamp`, in the exact wire shape Claude writes (RFC3339, milliseconds, always Z — the one
-// layout every one of the 716,201 timestamps across the 5,939 live transcripts uses).
+// layout every timestamp in every live transcript uses; see lastactivity.go for the census).
 func messageRecord(ts time.Time, text string) string {
 	return `{"type":"assistant","timestamp":"` + ts.UTC().Format("2006-01-02T15:04:05.000Z") +
 		`","message":{"role":"assistant","content":[{"type":"text","text":` + mustJSONString(text) + `}]}}` + "\n"
@@ -36,8 +36,9 @@ func messageRecord(ts time.Time, text string) string {
 
 // bookkeepingRecord renders one of Claude's UNTIMESTAMPED bookkeeping records — the writes that
 // bump the transcript's mtime without a message behind them. `bridge-session` is the one the live
-// findings caught (handovers/087_live_findings.md §3); the census found 13 such types, and NONE of
-// them carries a `timestamp`, which is exactly what the derivation keys on.
+// findings caught (handovers/087_live_findings.md §3); the census found 10 such types in the session
+// transcripts the worker reads, and NONE of them carries a `timestamp`, which is exactly what the
+// derivation keys on.
 func bookkeepingRecord(recType string) string {
 	return `{"type":"` + recType + `","sessionId":"740f95d9-c2ef-49bc-8788-5ae73de7dda5"}` + "\n"
 }
@@ -108,8 +109,8 @@ func TestDeriveLastActivityResumeWithNoNewMessageDoesNotMove(t *testing.T) {
 // the discriminator ("does the record carry a timestamp?") rather than a list of type names the
 // thing under test, and what keeps the next Claude Code release from re-opening the bug.
 func TestDeriveLastActivityBookkeepingTypesDoNotMoveIt(t *testing.T) {
-	// The trailing types the census measured across 400 sampled live transcripts, which together
-	// end 382 of them (95%).
+	// The trailing types the census measured across 400 sampled live session transcripts — the
+	// untimestamped line ~92% of them end on.
 	for _, recType := range []string{"last-prompt", "bridge-session", "mode", "ai-title", "permission-mode", "agent-setting"} {
 		t.Run(recType, func(t *testing.T) {
 			home := t.TempDir()
@@ -261,7 +262,7 @@ func TestDeriveLastActivityLargeTranscriptFindsMessageInWindow(t *testing.T) {
 		b.WriteString(filler)
 	}
 	b.WriteString(messageRecord(transcriptTs, "the newest turn"))
-	b.WriteString(bookkeepingRecord("bridge-session")) // the 95% case: the file ends on bookkeeping
+	b.WriteString(bookkeepingRecord("bridge-session")) // the ~92% case: the file ends on bookkeeping
 	writeTranscriptWithMtime(t, home, testAbsCwd, "sess-1", b.String(), transcriptTs.Add(mtimeDecoyOffset))
 
 	got := DeriveLastActivity(home, "sess-1", testAbsCwd, registryTs)

@@ -252,7 +252,7 @@ func TestHeadlessKeepsEngineLastActivity(t *testing.T) {
 	// The status snapshot likewise carries the engine's clock. The reference is re-read AFTER the
 	// call because GetSession advances lastRequest itself (engine.go: a status read is a "request",
 	// which also defers the engine's idle-TTL reaper) — so the engine's value moves, and the point is
-	// that the snapshot reports whatever the ENGINE says, never a stat of a transcript.
+	// that the snapshot reports whatever the ENGINE says, never a read of a transcript.
 	snap, err := c.Status(context.Background(), hName, nil)
 	if err != nil {
 		t.Fatalf("Status(%s): %v", hName, err)

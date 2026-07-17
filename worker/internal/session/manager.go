@@ -78,11 +78,13 @@ type Manager struct {
 	// view paths (ListLocal/Get) ONLY; the surface-③ List never calls it (so the pod-IP list
 	// stays summary-absent). Overridable in tests so they never read a real transcript.
 	summarizer summarizer
-	// activity derives lastActivityAt — the instant of the session's last MESSAGE — from the
-	// transcript's mtime, falling back to the row's stored timestamp when no transcript is
-	// resolvable. Unlike the summarizer this feeds EVERY view path (List, ListLocal, Status): the
-	// field means the same thing on all of them. Like the summarizer it is called strictly OFF m.mu
-	// (WK-08) and is overridable in tests so they never stat a real transcript.
+	// activity derives lastActivityAt — the instant of the session's last MESSAGE — from the message
+	// RECORDS in the transcript (never the file's mtime, which tracks Claude's own untimestamped
+	// bookkeeping writes too; D164, see lastactivity.go). It falls back to the row's stored timestamp
+	// when no last-message instant is resolvable: no transcript, or a read window holding no
+	// timestamped record. Unlike the summarizer this feeds EVERY view path (List, ListLocal, Status):
+	// the field means the same thing on all of them. Like the summarizer it is called strictly OFF
+	// m.mu (WK-08) and is overridable in tests so they never read a real transcript.
 	activity lastActivityDeriver
 	// openSignaler is the open-session hub the manager Forwards a signal to on a genuine create
 	// (Start) and on an open-existing request (OpenExisting), and reads SubscriberCount from for
@@ -640,7 +642,7 @@ func (m *Manager) upsert(state *contracts.RuntimeState, entry contracts.SessionE
 // { "sessions": [] }.
 //
 // The registry read + tmux-liveness snapshot happen under m.mu (listTargets); the per-entry
-// transcript stat happens after it is RELEASED, so this path never holds the mutex across file I/O
+// transcript read happens after it is RELEASED, so this path never holds the mutex across file I/O
 // (WK-08) — the same snapshot-then-enrich shape as ListLocal. Views keep registry order (the
 // surface-③ list is unordered; the cross-kind coordinator sorts the merged list by name).
 func (m *Manager) List() contracts.SessionListResponse {
@@ -672,18 +674,19 @@ func (m *Manager) liveView(s contracts.SessionEntry) contracts.SessionView {
 
 // enrichTarget pairs a base live view (snapshotted under m.mu) with the entry's sessionId (the only
 // transcript key not carried on the view; name + cwd ride on the view), so both list paths can do
-// their transcript reads — the lastActivityAt stat and ListLocal's Summary — OFF the manager mutex
+// their transcript reads — the lastActivityAt derivation and ListLocal's Summary — OFF the manager mutex
 // from a consistent snapshot (WK-08).
 type enrichTarget struct {
 	view      contracts.SessionView
 	sessionId string
 }
 
-// withLastActivity replaces the snapshot's stored timestamp with the derived one: the transcript's
-// mtime, or the stored timestamp itself as the fallback (the base view already carries it, so the
-// fallback needs no separate field). It is the SINGLE enrich step every interactive view path runs,
-// which is what makes lastActivityAt mean the same thing on all of them. Caller must NOT hold m.mu
-// — this is the transcript stat.
+// withLastActivity replaces the snapshot's stored timestamp with the derived one: the instant of the
+// last MESSAGE RECORD in the transcript (never the file's mtime — D164), or the stored timestamp
+// itself as the fallback (the base view already carries it, so the fallback needs no separate
+// field). It is the SINGLE enrich step every interactive view path runs, which is what makes
+// lastActivityAt mean the same thing on all of them. Caller must NOT hold m.mu — this is the
+// transcript read.
 func (m *Manager) withLastActivity(tg enrichTarget) contracts.SessionView {
 	v := tg.view
 	v.LastActivityAt = m.activity.LastActivity(tg.sessionId, v.Cwd, v.LastActivityAt)
@@ -696,10 +699,19 @@ func (m *Manager) withLastActivity(tg enrichTarget) contracts.SessionView {
 // keep the snapshot's registry order (the sort is stable).
 //
 // The base views (incl. TmuxAlive) + per-entry transcript keys are snapshotted under the mutex
-// (listTargets), the mutex is then RELEASED, and both transcript reads — the lastActivityAt stat
-// and the summary — are computed off it, so the transcript file I/O never holds m.mu (WK-08). The
-// sort runs off the lock too, and keys on the DERIVED lastActivityAt: the list must be ordered by
-// what it displays, not by the stored timestamp it fell back from.
+// (listTargets), the mutex is then RELEASED, and both transcript reads — the lastActivityAt
+// derivation and the summary — are computed off it, so the transcript file I/O never holds m.mu
+// (WK-08). The sort runs off the lock too, and keys on the DERIVED lastActivityAt: the list must be
+// ordered by what it displays, not by the stored timestamp it fell back from.
+//
+// COST: this path reads the same transcript tail TWICE per session — once for lastActivityAt, once
+// for the summary — where it previously paid one tail read plus an os.Stat. Both go through
+// scanTranscriptTail, so each is bounded by summaryTailBytes and neither holds the lock; the reads
+// are left separate because the two seams (summarizer, lastActivityDeriver) are injected and
+// consumed independently — List and Status take the derivation WITHOUT a summary, and
+// capability/claudecode.go calls DeriveLastActivity with no manager at all. Folding them would mean
+// one combined seam serving callers that want only half of it. Accepted deliberately; measure before
+// folding.
 func (m *Manager) ListLocal() contracts.SessionListResponse {
 	targets := m.listTargets()
 	views := make([]contracts.SessionView, 0, len(targets))
