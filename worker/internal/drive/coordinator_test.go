@@ -209,9 +209,9 @@ func TestListLocalEmptyIsNonNil(t *testing.T) {
 	}
 }
 
-// TestHeadlessKeepsEngineLastActivity guards the boundary of the transcript-mtime derivation: it is
-// the INTERACTIVE kind's answer only. A headless session is not in the registry and has no
-// transcript to stat — it keeps its own per-message engine clock (headless.Engine's lastRequest),
+// TestHeadlessKeepsEngineLastActivity guards the boundary of the transcript derivation (CT-05): it
+// is the INTERACTIVE kind's answer only. A headless session is not in the registry and has no
+// transcript to read — it keeps its own per-message engine clock (headless.Engine's lastRequest),
 // and that value must reach the unified list and the unified status snapshot exactly as the engine
 // produced it. The engine's own ListViews is the reference, so this compares the surface against the
 // producer rather than restating a constant.

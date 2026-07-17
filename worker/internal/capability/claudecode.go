@@ -31,7 +31,8 @@ func NewClaudeCode(cfg *config.Config, holder *session.ReportHolder) *ClaudeCode
 // ResumedFrom is read from the report holder (SessionEntry has no resumedFrom), present only when
 // the boot session's hook reported a resume.
 //
-// lastActivityAt is DERIVED from the boot session's transcript mtime through the same
+// lastActivityAt is DERIVED from the boot session's transcript message RECORDS (never the file's
+// mtime — see session.DeriveLastActivity) through the same
 // session.DeriveLastActivity every other surface uses, with the entry's stored timestamp as the
 // fallback — this capability reads the registry directly rather than through the manager, so it
 // must share the derivation, not re-implement it. It takes no manager lock, so it has no WK-08

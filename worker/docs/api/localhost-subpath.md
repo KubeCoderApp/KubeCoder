@@ -28,13 +28,14 @@ no second registry/tmux implementation.
     does **not** omit the derived `lastActivityAt`, which every surface carrying the field derives
     identically).
   - **The order.** Most-recently-active first (③ sorts by name), so the picker renders in order from
-    one call. Interactive views sort on the **derived** `lastActivityAt` (the transcript mtime; see
+    one call. Interactive views sort on the **derived** `lastActivityAt` (the last message RECORD in
+    the transcript, not the file's mtime; see
     [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md#the-last-activity-derivation));
     a headless view keeps the engine's own per-message clock — the transcript derivation is the
     interactive kind's answer only. The sort spans **both** kinds, so a recently-driven headless
     session outranks every interactive one.
 
-  **Both** interactive transcript reads — the summarize and the last-activity stat — run **off** the
+  **Both** interactive transcript reads — the summarize and the last-activity read — run **off** the
   manager mutex, from a snapshot taken under the lock. The two halves are each computed under their
   **own** lock (the manager mutex; the engine lock), which is released before either returns; the
   merge + sort then run over the two results **outside both**, so the path never holds one lock while

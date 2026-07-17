@@ -99,6 +99,28 @@ render `MkdirAll`s that dir unconditionally and `MakeConfig` defaults it to the 
 which is not writable under the uid-1000 CI golang stage (an un-overridden render test is red in CI,
 and would silently pollute `/etc/claude-code` if run as root).
 
+## A fixture must carry the real thing, not a prop for it
+
+A transcript fixture carries **real records in the shape Claude actually writes**. This is a scar,
+not a style note: `lastActivityAt` shipped deriving from the transcript's **mtime**, and the suite
+could not catch it **structurally**. The fixtures wrote one line and `os.Chtimes`'d the file to a
+chosen mtime, then asserted that mtime came back — the *content was irrelevant to every assertion*,
+so no test could put a real `bridge-session` line after a real message. Worse, the record they wrote
+(`{"type":"summary",…}`) occurs **0 times** across the 5,939 live transcripts. A fixture that is a
+prop for the signal under test can only re-assert the implementation; it cannot falsify it. Live
+verification caught it instead, against prd, after a deploy.
+
+Two rules follow, and the last-activity suite now embodies both:
+
+- **Assert on the real signal, and let the wrong signal disagree.** Those fixtures now stamp the
+  file's mtime to a deliberately *wrong* instant, so a derivation that ever reads it again fails ~20
+  tests instead of passing them. If a fixture's two signals agree, the test cannot tell you which one
+  the code read.
+- **Shape fixtures from captured reality**, per the faking policy below — Claude Code's transcript is
+  a real tool's output, so a census of live transcripts (`~/.claude/projects`) beats an imagined
+  record shape. The 13 bookkeeping types and the timestamp-vs-none split are measured facts; the
+  `"type":"summary"` fixture was an imagined one.
+
 ## What "covered" means
 
 A change is covered when: each new branch of behaviour has a test (success **and** the failure
