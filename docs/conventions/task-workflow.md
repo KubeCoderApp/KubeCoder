@@ -1,27 +1,31 @@
 # The task workflow — slices, tasks, and the runner
 
-How a change moves from idea to merged code. Three operator-initiated sessions plus one script:
+How a change moves from idea to merged code. Three operator-initiated sessions plus two scripts:
 
 1. **`/triage`** — turns findings/requests into **slice folders** (numbered, under
    `../KubeCoderSpecs/slices/backlog/`), each holding a self-contained `slice.md` change request.
-2. **`/plan-slice`** — interactive planning: breaks one slice into ordered, project-local **tasks**
-   (plan-writer + plan-reviewer), emits acceptance criteria and verification artifacts, and
-   promotes the slice from `slices/backlog/` up into `slices/`.
+2. **`/plan-slice`** — interactive design with the operator, then
+   `tools/ai_workflow/plan_loop.py` drives the plan-writer/plan-reviewer loop to a reviewed task
+   breakdown; the session verifies fidelity, presents, and promotes the slice from
+   `slices/backlog/` up into `slices/`.
 3. **`/run-slice`** — launches `tools/ai_workflow/task_runner.py` as a background shell and handles
-   bail-outs. The **script**, not a session, drives execution.
+   bail-outs.
 
-The design principle: **files are durable, sessions are ephemeral.** No long-lived session drives the
-work. The runner is the only resident process; every agent it spawns is a fresh `claude --agent`
-session that reads its inputs from the slice folder, does one job, writes its outputs (including a
-machine-readable verdict), and exits.
+The design principle: **files are durable, sessions are ephemeral.** No long-lived session drives
+the work — the **scripts**, not sessions, drive it. The runner and the plan loop are the only
+resident processes; every agent they spawn is a fresh `claude --agent` session that reads its
+inputs from the slice folder, does one job, writes its outputs (including a machine-readable
+verdict), and exits. Rulings and findings travel through the slice folder's files, never through
+relayed prompt content.
 
 ## Escalation ladder
 
 Each level handles what the level below cannot; nothing skips a level.
 
-1. **The runner** counts and enforces: round caps, task order, git mechanics, protocol validity,
-   and the deterministic test gate (it runs `<project>/tools/run_tests.py` itself — checking an
-   exit code is counting, not judging). It never judges.
+1. **The scripts** (task runner, plan loop) count and enforce: round caps and budgets, task
+   order, git mechanics, protocol validity, and the deterministic test gate (the runner runs
+   `<project>/tools/run_tests.py` itself — checking an exit code is counting, not judging). They
+   never judge.
 2. **Consult sessions** (fresh Opus, spawned by the runner) judge: is the fix loop stuck, how to
    proceed at a limit, is a flagged problem real. Triggered only when (a) a bound is hit or (b) an
    agent flags a problem — plus the per-task checkpoint.
@@ -41,16 +45,24 @@ adds the planning artifacts below and promotes the folder to `slices/NNN_slug/`.
 ../KubeCoderSpecs/slices/NNN_slug/
   slice.md                   ← /triage: the change request (intent, absorbed sources, Q&A,
                                 operator-provided API/spec definitions at signature fidelity)
-  acceptance_criteria.json   ← /plan-slice (unchanged schema: id, area, description)
-  api_contract.json          ← /plan-slice, when the slice changes wire surfaces
-  verification.json          ← /plan-slice seeds; close-out verification fills verdicts
-  qa_log.md                  ← /plan-slice: planning Q&A with the operator
+  qa_log.md                  ← /plan-slice: the operator's rulings, verbatim (Q:/A: pairs)
+  grounding.md               ← planning's claim→source ledger: one entry per established code
+                               fact (claim, citation, what the source shows); appended by the
+                               session and every plan-loop pass, read instead of re-derived
+  acceptance_criteria.json   ← plan-writer (unchanged schema: id, area, description)
+  api_contract.json          ← plan-writer, when the slice changes wire surfaces
+  verification.json          ← plan loop seeds from the criteria; close-out fills verdicts
+  plan_review_r<N>.md        ← plan-reviewer round-N review (findings labeled by class)
+  plan_questions_r<N>.md     ← plan-writer round-N blocking questions (questions exit)
+  plan_*_result_r<N>.json    ← plan-writer / plan-reviewer verdicts (contract below)
+  plan_state.json            ← plan-loop-owned state (only the plan loop writes it)
+  plan_log.txt               ← plan loop + session output
+  plan_bailout.json          ← plan loop, written when it exits with a bail-out
   tasks/
     01_slug/                 ← ordered by two-digit prefix; strictly sequential execution
                                (a letter suffix inserts a task: 04a runs between 04 and 05)
       task.json              ← metadata (below)
       plan.md                ← plan-writer: the task's implementation plan
-      plan_review.md         ← plan-reviewer verdict on the breakdown/plan
       grounding.md           ← code-writer: claim→source ledger for behavior-describing prose
                                (path + symbol per claim; the code-reviewer verifies citations)
       gate_r<N>.log          ← full output of the runner's Nth test-gate run for this task
@@ -89,8 +101,9 @@ are merged. A task added mid-run at a specific point gets a letter suffix (`04a_
 
 ## The verdict contract
 
-Every runner-spawned agent MUST end its session by writing the JSON verdict file named in its
-dispatch prompt (always inside the task folder). Shape:
+Every script-spawned agent MUST end its session by writing the JSON verdict file named in its
+dispatch prompt (inside the task folder for the runner's agents, the slice folder for the plan
+loop's). Shape:
 
 ```json
 {
@@ -102,22 +115,57 @@ dispatch prompt (always inside the task folder). Shape:
 
 | Role | Outcomes |
 |---|---|
+| plan-writer | `done` \| `questions` \| `blocked` |
+| plan-reviewer | `go` \| `issues` \| `questions` |
 | code-writer | `done` \| `blocked` \| `missing-task` |
 | test-fixer | `clean` \| `issues` \| `blocked` |
 | code-reviewer | `signoff` \| `issues` \| `critical` |
 | test-agent | `clean` \| `findings` \| `blocked` |
 | consult | one of the actions offered in its prompt |
 
+The plan-reviewer's verdict also carries per-class finding counts
+(`material` / `needs_ruling` / `hygiene`).
+
 - `blocked` — an environmental or premise problem the agent must not work around (details required).
 - `missing-task` (writer) — the task needs work outside its own project first (e.g. a backend test
   endpoint for a frontend task). Details name what is missing; the runner bails so the orchestrator
   can author the missing task.
 - A missing or unparseable verdict file after the session ends gets **one resume-nudge** (the
-  runner resumes the session, asking it to write the verdict now); still missing after that is a
-  **protocol failure** — the runner treats it as `blocked`.
+  script resumes the session, asking it to write the verdict now); still missing after that is a
+  **protocol failure** — the runner treats it as `blocked`, the plan loop bails.
 - The same one-nudge rule applies to uncommitted changes: a session that ends with a dirty
-  worktree is resumed once and asked to commit its work; a still-dirty tree is a bail-out. The
-  runner never commits an agent's leftovers itself.
+  worktree (for the plan loop: a dirty slice folder) is resumed once and asked to commit its
+  work; still dirty is a bail-out. The scripts never commit an agent's leftovers themselves.
+
+## The plan loop (plan_loop.py)
+
+`/plan-slice`'s mechanical half. The session settles the design with the operator first —
+`slice.md` requirements, rulings in `qa_log.md`, established code facts in `grounding.md` — then
+launches `plan_loop.py run <slice-dir>`. The loop dispatches **fresh** plan-writer and
+plan-reviewer sessions (never resumed; every pass reads the slice folder from disk) until one of
+three terminal states:
+
+- **Exit 0 — GO.** The reviewer signed off. Hygiene findings are fixed in **one unreviewed
+  pass** (the GO stands; hygiene never buys a re-review), and the loop seeds `verification.json`
+  from `acceptance_criteria.json` — one `source: ac` item per criterion, preserving any
+  `source: qa_correction` items the session appended.
+- **Exit 4 — questions pending.** An agent raised something only the operator can rule on: the
+  writer's blocking questions (`plan_questions_r<N>.md`) or a review with `needs-ruling` findings.
+  The session takes the named file to the operator, logs every ruling to `qa_log.md` (and
+  `slice.md` when a requirement changes), commits, and reruns — the loop resumes at the pass that
+  paused. Questions never spend review budget.
+- **Exit 3 — bailed** (`plan_bailout.json`; reasons `review_budget`, `blocked`, `timeout`,
+  `protocol_failure`). `review_budget` fires when the budget — **2 review rounds** per planning
+  cycle, spanning invocations — is spent without a GO; the session brings the contested points to
+  the operator and reruns with `--grant N` on their say-so. The loop never extends its own budget.
+
+A review round with `material` findings loops internally: fresh writer fix pass → next review
+round, scoped to the changes since the last review (the dispatch names the git range) plus the
+prior findings' resolutions. After exit 0 the session verifies fidelity and presents to the
+operator; a correction at that point is logged as a ruling and re-enters with `--reopen`, which
+adds the one review round the confirming pass needs. `plan_state.json` (loop-owned) carries
+phase, round counts, budget, and history across invocations; a fresh loop on a folder that
+already has a task breakdown (a reset re-plan) enters at review.
 
 ## The task loop (runner-enforced)
 
@@ -235,7 +283,7 @@ a recovery prompt (reassess, finish, commit, write the verdict). Consults are ne
 
 ## Session mechanics
 
-The runner spawns sessions through the `claude_session.py` machinery (stream-json, PID-namespace
+The scripts spawn sessions through the `claude_session.py` machinery (stream-json, PID-namespace
 cleanup, timeout handling), with:
 
 - All runner and session output written to `<slice>/log.txt` (stdout only under `-v/--verbose`) —
@@ -244,12 +292,12 @@ cleanup, timeout handling), with:
   is **committed with the slice artifacts at close-out** — with `state.json` it is the complete
   who-did-what record of the run.
 
-- `--agent <role>` for dev agents; consults run bare.
-- `cwd` = the task's project directory (dev agents) or the repo root (consults, test-agent) — so a
-  dev session loads its project's `CLAUDE.md` and docs.
+- `--agent <role>` for dev and plan agents; consults run bare.
+- `cwd` = the task's project directory (dev agents) or the repo root (consults, test-agent, plan
+  agents) — so a dev session loads its project's `CLAUDE.md` and docs.
 - `FORCE_PROMPT_CACHING_5M=1` in the environment — ephemeral sessions must not pay the 1-hour
   cache-write premium.
 - Models: test-fixer and test-agent run `--model sonnet`; everything else inherits the default.
-- Timeouts: writer/test-agent 7200s, fixer/reviewer 3600s, consults 1800s, nudges 900s; the gate
-  subprocess 3600s. A timeout is a bail (`reason=timeout`), not a retry — a stuck agent is a
-  problem to surface, not to mask.
+- Timeouts: code-writer/test-agent/plan-writer 7200s, fixers/reviewers 3600s, consults 1800s,
+  nudges 900s; the gate subprocess 3600s. A timeout is a bail (`reason=timeout`), not a retry —
+  a stuck agent is a problem to surface, not to mask.

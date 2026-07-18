@@ -1,0 +1,279 @@
+"""Tests for plan_loop.PlanLoop — the bounded plan write/review loop.
+
+Sessions and git are faked: each test scripts the sequence of (role, verdict)
+pairs it expects the loop to request and asserts on transitions, exits, the
+persisted plan_state.json, and verification seeding. No claude process is
+spawned.
+
+Run: `python3 tools/ai_workflow/test_plan_loop.py` or via pytest.
+"""
+
+import importlib.util
+import json
+import tempfile
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location(
+    "plan_loop", Path(__file__).resolve().parent / "plan_loop.py"
+)
+plan_loop = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(plan_loop)
+PlanLoop = plan_loop.PlanLoop
+VERDICTS = plan_loop.VERDICTS
+
+
+class ScriptedLoop(PlanLoop):
+    """PlanLoop with _spawn replaced by a script of (role, verdict) steps."""
+
+    def __init__(self, slice_dir, script):
+        super().__init__(Path(slice_dir))
+        self.script = list(script)
+        self.spawned = []  # (role, round, outcome)
+        self.prompts = []  # (role, prompt)
+
+    def git(self, *args):
+        if args[0] == "status":
+            return ""
+        if args == ("rev-parse", "--show-toplevel"):
+            return "/specs"
+        if args[0] == "rev-parse":
+            return "sha123"
+        return ""
+
+    def _spawn(self, role, prompt, verdict_path, round_):
+        assert self.script, f"unexpected extra spawn: {role} r{round_}"
+        want_role, verdict = self.script.pop(0)
+        assert role == want_role, (
+            f"expected spawn of {want_role}, loop asked for {role} r{round_}"
+        )
+        assert verdict["outcome"] in VERDICTS[role]
+        self.prompts.append((role, prompt))
+        self.spawned.append((role, round_, verdict["outcome"]))
+        self._record(role, round_, verdict["outcome"],
+                     verdict.get("summary", ""), "sess-test", 1)
+        return verdict
+
+
+def make_slice(tmp, tasks=()):
+    slice_dir = Path(tmp) / "099_test_slice"
+    slice_dir.mkdir(parents=True)
+    (slice_dir / "slice.md").write_text("# test slice\n")
+    (slice_dir / "acceptance_criteria.json").write_text(json.dumps({
+        "criteria": [
+            {"id": "CT-01", "area": "controller", "description": "first"},
+            {"id": "CT-02", "area": "bot", "description": "second"},
+        ]}))
+    for name in tasks:
+        tdir = slice_dir / "tasks" / name
+        tdir.mkdir(parents=True)
+        (tdir / "task.json").write_text("{}")
+    return slice_dir
+
+
+def run_to_exit(loop, grant=0, reopen=False):
+    try:
+        loop.run(grant=grant, reopen=reopen)
+    except SystemExit as e:
+        return e.code
+    raise AssertionError("run() must exit")
+
+
+def load_state(slice_dir):
+    return json.loads((slice_dir / "plan_state.json").read_text())
+
+
+W_DONE = ("plan-writer", {"outcome": "done", "summary": "written"})
+W_Q = ("plan-writer", {"outcome": "questions", "summary": "need a ruling"})
+R_GO = ("plan-reviewer", {"outcome": "go", "material": 0, "needs_ruling": 0,
+                          "hygiene": 0, "summary": "clean"})
+R_GO_HYG = ("plan-reviewer", {"outcome": "go", "material": 0,
+                              "needs_ruling": 0, "hygiene": 2,
+                              "summary": "prose only"})
+R_ISSUES = ("plan-reviewer", {"outcome": "issues", "material": 2,
+                              "needs_ruling": 0, "hygiene": 1,
+                              "summary": "two material"})
+R_Q = ("plan-reviewer", {"outcome": "questions", "material": 1,
+                         "needs_ruling": 1, "hygiene": 0,
+                         "summary": "undecided semantics"})
+
+
+def test_fresh_slice_happy_path():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
+        assert run_to_exit(loop) == 0
+        assert not loop.script
+        assert [s[0] for s in loop.spawned] == ["plan-writer", "plan-reviewer"]
+        state = load_state(slice_dir)
+        assert state["phase"] == "done"
+        assert state["review_rounds"] == 1
+        items = json.loads(
+            (slice_dir / "verification.json").read_text())["items"]
+        assert [i["id"] for i in items] == ["V01", "V02"]
+        assert items[0]["description"] == "CT-01: first"
+        assert all(i["source"] == "ac" for i in items)
+
+
+def test_review_issues_then_go():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_ISSUES, W_DONE, R_GO])
+        assert run_to_exit(loop) == 0
+        assert not loop.script
+        assert load_state(slice_dir)["review_rounds"] == 2
+        fix_prompt = loop.prompts[2][1]
+        assert "plan_review_r1.md" in fix_prompt
+
+
+def test_budget_exhausted_then_grant():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(
+            slice_dir, [W_DONE, R_ISSUES, W_DONE, R_ISSUES, W_DONE])
+        assert run_to_exit(loop) == 3
+        bail = json.loads((slice_dir / "plan_bailout.json").read_text())
+        assert bail["reason"] == "review_budget"
+        # The fixed breakdown awaits its confirming round; the operator grants.
+        loop2 = ScriptedLoop(slice_dir, [R_GO])
+        assert run_to_exit(loop2, grant=1) == 0
+        assert not (slice_dir / "plan_bailout.json").exists()
+        state = load_state(slice_dir)
+        assert state["review_budget"] == 3 and state["review_rounds"] == 3
+
+
+def test_reviewer_questions_pause_and_resume():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_Q])
+        assert run_to_exit(loop) == 4
+        state = load_state(slice_dir)
+        assert state["phase"] == "questions" and state["pending_review"] == 1
+        # Rulings logged to qa_log.md; the rerun fixes first, then re-reviews.
+        loop2 = ScriptedLoop(slice_dir, [W_DONE, R_GO])
+        assert run_to_exit(loop2) == 0
+        assert loop2.spawned[0][0] == "plan-writer"
+        assert "plan_review_r1.md" in loop2.prompts[0][1]
+
+
+def test_writer_questions_pause_and_resume():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_Q])
+        assert run_to_exit(loop) == 4
+        state = load_state(slice_dir)
+        assert state["pending_questions"].endswith("plan_questions_r1.md")
+        loop2 = ScriptedLoop(slice_dir, [W_DONE, R_GO])
+        assert run_to_exit(loop2) == 0
+        resumed_prompt = loop2.prompts[0][1]
+        assert "plan_questions_r1.md" in resumed_prompt
+        assert load_state(slice_dir)["pending_questions"] is None
+
+
+def test_hygiene_pass_runs_unreviewed():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO_HYG, W_DONE])
+        assert run_to_exit(loop) == 0
+        assert not loop.script
+        reviews = [s for s in loop.spawned if s[0] == "plan-reviewer"]
+        assert len(reviews) == 1, "hygiene findings must not buy a re-review"
+        hygiene_prompt = loop.prompts[2][1]
+        assert "hygiene" in hygiene_prompt and "plan_review_r1.md" in hygiene_prompt
+
+
+def test_existing_breakdown_enters_at_review():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp, tasks=("01_first",))
+        loop = ScriptedLoop(slice_dir, [R_GO])
+        assert run_to_exit(loop) == 0
+        assert loop.spawned[0][0] == "plan-reviewer"
+
+
+def test_seed_preserves_qa_corrections():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        (slice_dir / "verification.json").write_text(json.dumps({"items": [
+            {"id": "V01", "source": "ac", "area": "controller",
+             "description": "CT-01: stale", "verdict": None,
+             "rationale": "", "evidence": []},
+            {"id": "V02", "source": "qa_correction", "area": "bot",
+             "description": "direction change", "verdict": None,
+             "rationale": "", "evidence": []},
+        ]}))
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
+        assert run_to_exit(loop) == 0
+        items = json.loads(
+            (slice_dir / "verification.json").read_text())["items"]
+        assert [i["source"] for i in items] == ["ac", "ac", "qa_correction"]
+        assert items[0]["description"] == "CT-01: first"
+        assert items[2]["id"] == "V03"
+        assert items[2]["description"] == "direction change"
+
+
+def test_reopen_after_done():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
+        assert run_to_exit(loop) == 0
+        # New rulings logged after the GO re-enter via a fix pass and get a
+        # confirming review round on top of the spent budget.
+        loop2 = ScriptedLoop(slice_dir, [W_DONE, R_GO])
+        assert run_to_exit(loop2, reopen=True) == 0
+        assert loop2.spawned[0][0] == "plan-writer"
+        assert "plan_review_r1.md" in loop2.prompts[0][1]
+        state = load_state(slice_dir)
+        assert state["review_budget"] == 3 and state["review_rounds"] == 2
+        assert state["phase"] == "done"
+
+
+def test_reopen_requires_done():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [W_Q])
+        assert run_to_exit(loop) == 4
+        loop2 = ScriptedLoop(slice_dir, [])
+        assert run_to_exit(loop2, reopen=True) == 2
+
+
+def test_writer_blocked_bails():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(
+            slice_dir,
+            [("plan-writer", {"outcome": "blocked", "summary": "no specs"})])
+        assert run_to_exit(loop) == 3
+        bail = json.loads((slice_dir / "plan_bailout.json").read_text())
+        assert bail["reason"] == "blocked" and "no specs" in bail["details"]
+
+
+def test_missing_slice_md_fails_preflight():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = Path(tmp) / "099_empty"
+        slice_dir.mkdir()
+        loop = ScriptedLoop(slice_dir, [])
+        assert run_to_exit(loop) == 2
+
+
+def test_dirty_slice_folder_fails_preflight():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = ScriptedLoop(slice_dir, [])
+        real_git = loop.git
+
+        def dirty_git(*args):
+            if args[0] == "status":
+                return " M qa_log.md"
+            return real_git(*args)
+
+        loop.git = dirty_git
+        assert run_to_exit(loop) == 2
+        assert not (slice_dir / "plan_state.json").exists()
+
+
+if __name__ == "__main__":
+    _tests = [v for k, v in sorted(globals().items())
+              if k.startswith("test_") and callable(v)]
+    for _fn in _tests:
+        _fn()
+        print(f"ok  {_fn.__name__}")
+    print(f"\n{len(_tests)} passed")
