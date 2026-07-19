@@ -53,7 +53,7 @@ share one ZFS home (D061), so treat them as shared state.
 ([deploy-operations](deploy-operations.md), "A deploy restarts every running env"), so a worker
 image that arrives through the normal deploy path reaches live envs without your help. A worker
 image pushed **without** a deploy does not: the env pod's worker comes from
-`registry:5000/kubecoder-worker:latest` delivered as a read-only ImageVolume (see technique 6 for
+`registry:5000/kubecoder-worker:latest` delivered as a read-only ImageVolume (see technique 5 for
 the binary path), and a floating `:latest` only takes effect on a **fresh pod**. So after such a
 build, cycle the env — `POST …/stop` then `POST …/start` — and confirm the new digest landed by
 comparing the pod's worker ImageVolume / container image digest before and after. This is the
@@ -141,26 +141,41 @@ shared home `/zfs/system/home` (mounted at `/home/ubuntu` on every env pod) and 
 `/zfs/system/recents.json`. This is how you confirm an overlay was created/deduped, a sidecar
 subfolder was made, or a `reset` wiped only `work/` and `state/`.
 
-## Technique 5 — the non-interactive worker session picker
+## Technique 5 — the connect picker is not drivable without a terminal
 
-To exercise the connect picker's filtering + display without a real terminal, drive it with
-**piped stdin** — `echo | kc session reconnect` — or `kc session reconnect </dev/null`; both now trip
-the no-TTY fallback.
+There is **no non-interactive way to observe the `kc session` connect picker** in a live pod. This
+section exists to say so plainly, because the obvious probes look like reads and are not: two of the
+three no-TTY paths **create a session**.
 
-The worker's `isTTY()` check uses `term.IsTerminal`, a **real-terminal** test, not the
-`os.ModeCharDevice` idiom. A pipe (a FIFO) and `/dev/null` (a character device that is not a terminal)
-both report **non-interactive**, so redirecting from either trips the **no-TTY fallback**, which prints
-the same cwd-filtered entry list the interactive picker builds — proving the filter and display logic
-without an eyeball (previously `/dev/null` was mis-detected as a TTY and launched the Bubble Tea TUI,
-which then died creating its cancelreader; the `term.IsTerminal` fix removed that trap). `cd <dir> &&
-echo | kc session reconnect` scopes the list to `<dir>`; a directory with no matching session shows
-only the "start new / exit" choices. Only the interactive repaint is then left to the operator.
+`kc`'s TTY check is a **real-terminal** test — `term.IsTerminal`, not the `os.ModeCharDevice` idiom —
+so a pipe (a FIFO) and `/dev/null` (a character device that is not a terminal) alike report
+**non-interactive**. It gates every path that would construct the Bubble Tea program, so the program
+is never constructed without a terminal. That leaves three outcomes:
+
+| invocation, no TTY | what happens |
+|---|---|
+| `kc session --ui` | one stderr line naming `kc session`, `kc session --new` and `kc session attach <name>`, then **exit 1** — the operator asked for the UI by name, so it refuses rather than falling back |
+| bare `kc session` | **creates** a session in the caller's cwd (or `--cwd`), consulting nothing |
+| `kc session --new` | creates in the same target — indistinguishable from bare without a terminal |
+
+So `echo | kc session` and `kc session </dev/null` are **mutating probes**, not list reads; run in a
+loop they accumulate sessions. `kc session attach <name>` is the non-interactive way to reach one
+specific existing session.
+
+`kc session list` is the read-only verb, and it proves the **wire read**: the localhost list,
+unfiltered, across both session kinds. It applies no state, attachment or mode filter, so it is not a
+stand-in for the picker's Reconnect tab — that tab shows only sessions which are **running**, **not
+already client-attached** and **not headless**. The worker's sandbox suite unit-tests that tab's
+row-building, and its routing / keymap / empty-list / Esc / no-TTY logic, behind injectable seams;
+what a live check would add is the render on a real terminal, and that is the operator's eyeball
+(LV-01) — the same last leg technique 9 describes.
 
 `kc` is the user-facing CLI: the worker is a single Go binary whose mode is selected from its
 `argv[0]` basename (D125) — invoked as `worker` it is the env daemon, as `cexec` the exec
-short-circuit, and under any other name (canonically `kc`) the connect/exec command tree. The
-picker verbs are `kc session reconnect` (or bare `kc session` for the smart default) and
-`kc session create`. All three names are on the dev container PATH via `/opt/kubecoder/bin`.
+short-circuit, and under any other name (canonically `kc`) the connect/exec command tree. All three
+names are on the dev container PATH via `/opt/kubecoder/bin`. The connect surface is one interactive
+verb — `kc session`, with `--new` / `--ui` — beside `kc session attach <name>` and `kc session list`;
+[the connect CLI doc](../../worker/docs/sessions/connect-cli.md) owns the detail.
 
 ## Technique 6 — raw-MCP drive of the worker's MCP tools
 

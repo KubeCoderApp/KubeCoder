@@ -139,8 +139,8 @@ deliberately differs on two points:
   async Telegram-created session must not yank focus from whatever the operator is doing;
   revealing the panel still makes it appear immediately.
 - **No folder scoping (C4).** `planRestore` step 2 drops a session not owned by a window
-  folder; `planOpen` does **not** apply it, so a cross-folder Ctrl+A reconnect (whose cwd may be
-  outside any window folder) opens in the carried cwd.
+  folder; `planOpen` does **not** apply it, so a cross-folder open from the picker's Reconnect tab
+  (whose cwd may be outside any window folder) opens in the carried cwd.
 
 The startup restore and the SSE consumer are complementary, and a session present right at boot
 is **not** double-opened: `planOpen` dedupes by name and `openPanel` re-reads the live terminal
