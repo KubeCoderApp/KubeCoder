@@ -89,8 +89,10 @@ when your directory has something to reconnect to. It holds **two tabs**, both l
 | **New** | the environment's known project folders — Enter starts a session in the highlighted one |
 | **Reconnect** | the environment's live *interactive* sessions that no other terminal has open — Enter opens the highlighted one |
 
-The two entry points differ only in where they drop you: `--ui` always opens on **New**, and bare
-`kc session` opens on **Reconnect**.
+The two entry points differ in where they drop you — and, with it, in which session Reconnect starts
+on. `--ui` always opens on **New**, and arrowing over to Reconnect leaves the cursor on the most
+recently active session in the **whole environment**. Bare `kc session` opens on **Reconnect**, with
+the cursor on the most recently active session in **your** directory.
 
 `←`/`→` switch tabs, `↑`/`↓` move within the selected one, **Enter** chooses, and **Esc cancels**.
 There are no *Start new session* or *Exit* rows to hunt for any more: **New** is how you start one,
@@ -129,14 +131,23 @@ path is used as given:
 
 ```sh
 cd /work/MyRepo
-kc session --cwd sub             # launches in /work/MyRepo/sub
-kc session --cwd /work/Other     # launches in /work/Other
+kc session --new --cwd sub             # launches in /work/MyRepo/sub
+kc session --new --cwd /work/Other     # launches in /work/Other
 ```
 
+**`--new` is what makes those two lines unconditional.** `--cwd` says *where* a session launches, not
+*whether* one does — bare `kc session` still decides that on what is running in the directory you are
+standing in, never on `--cwd`. So on a terminal, in a repository that already holds a running
+session, bare `kc session --cwd sub` opens the Reconnect picker rather than launching anything in
+`sub`; the folder you named survives only as the **New** tab's preselected row. Reach for `--new`
+when you mean "start one, and start it *there*".
+
 The folder list still exists — it is the picker's **New** tab, and that is now the only place it
-appears. The folder you are standing in is always on it: highlighted already when it is one of the
-environment's known project folders (so a single Enter launches where you are), and listed as
-**Current folder** when it is not. Two consequences worth knowing before you hit a key there:
+appears. With no `--cwd`, the folder you are standing in is always on it: highlighted already when it
+is one of the environment's known project folders (so a single Enter launches where you are), and
+listed as **Current folder** when it is not. Name a *different* folder with `--cwd` and the tab aims
+there instead — that folder is preselected, and shown as **Requested folder** when it is not one of
+the known ones. Two consequences worth knowing before you hit a key there:
 
 - **Esc cancels the create.** Not "launch in the current folder" — the picker closes, having started
   **nothing**. If you dismiss it and then go looking for your session, that is why there isn't one.
