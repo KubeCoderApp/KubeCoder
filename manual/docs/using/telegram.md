@@ -48,15 +48,15 @@ And you cannot get trapped: the action bar keeps working even in the middle of a
 
 ## Creating an environment
 
-Tap **Create**. The bot shows your recently used repositories as buttons; tap one and the
-environment is created on the spot.
+Tap **Create**. The bot shows your recently used repositories as buttons. For anything not in that
+list, **type a name** — the bot answers straight away with a *Searching for …* line beneath what
+you typed, which then becomes the ranked matches.
 
-For anything not in that list, **type a name** — the bot answers straight away with a *Searching
-for …* line beneath what you typed, which then becomes the ranked matches. Tapping a match asks
-once — *Create an environment for `owner/Name`?* —
-behind a **Yes, create** button, even when the search found exactly one: a searched-for repository
-is a guess, and a guess is confirmed before a heavyweight build starts on it. A repository tapped
-from the recents list is not a guess, so it creates on one tap.
+Either way, tapping a repository asks once — *Create an environment for `owner/Name`?* — behind a
+**Yes, create** button, and **« Back** returns you to the list you tapped from. Every create is
+confirmed, whether the repository came from recents or from a search, and even when the search
+found exactly one match: a build is heavyweight and a single tap starts it, so naming the exact
+repository is your last chance to catch a wrong pick.
 
 The message then becomes the new environment's card, headed **Creating…**, and updates itself as
 the build proceeds — to **Ready** when it comes up, or **Failed** with the reason when it does not.

@@ -173,7 +173,7 @@ same `« Back` label but point at a different target. Where the back control goe
 | --------------------------------- | ------------------------- |
 | Env detail (the shared `_BACK`)   | the env list              |
 | Repo picker / capacity / help     | the intro (`m:help`)      |
-| Repo-create confirm               | the matches list (`rbk`)  |
+| Repo-create confirm               | the picker it came from (`rbk`) |
 | Delete / reset / stop / kill confirm | that env's detail      |
 | Rename prompt                     | that env's detail         |
 | Retired rename prompt (terminal refusal) | that env's detail  |

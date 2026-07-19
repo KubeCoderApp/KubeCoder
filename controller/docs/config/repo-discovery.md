@@ -22,6 +22,8 @@ the two data tokens, per-token edit budget scaling with token length, accent/cas
 best-match-first. `GET /repos/recent` reads the recents MRU on ZFS
 ([storage-and-metadata.md](../state/storage-and-metadata.md)).
 
-The bot pairs this with a **confirm-on-fuzzy** create (D076): a repo reached through a typed search is
-confirmed before launch, a repo tapped from recents creates on one tap. That UX half lives in
-[bot confirmations](../../../bot/docs/ux/confirmations.md); the controller side is just the matcher.
+The bot pairs this with a **confirm-every-create** gate (D076): whichever list the repo came from —
+the ranked matches or recents — the bot names the exact `owner/Name` and creates only on an explicit
+confirm. D076 originally exempted recents (a tap there created on one tap); slice 085 overruled that
+half. That UX lives in [bot confirmations](../../../bot/docs/ux/confirmations.md); the controller side
+is just the matcher.

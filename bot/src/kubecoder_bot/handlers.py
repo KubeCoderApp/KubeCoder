@@ -51,7 +51,7 @@ from telegram.ext import (
     filters,
 )
 
-from kubecoder_contracts import ProblemType, ScoredRepoItem, SyncMode, TunnelState
+from kubecoder_contracts import ProblemType, SyncMode, TunnelState
 
 from . import render
 from .config import Settings
@@ -84,7 +84,13 @@ _STATE = "state"
 _SETTINGS = "settings"
 
 _CANDIDATES = "candidates"  # chat_data key: the repo list the index-addressed buttons hit
-_QUERY = "query"  # chat_data key: the last fuzzy-search query (reproduces the matches title)
+# chat_data key: the title the candidate list was rendered under. The confirm's ``« Back``
+# re-renders that same picker from the persisted candidates (no controller call), and the title is
+# the ONLY thing distinguishing the two pickers it can back out to — recents vs fuzzy matches — so
+# it is stashed at render rather than re-derived at tap time. Written and dropped in lockstep with
+# _CANDIDATES, so a live candidate list always has one.
+_PICKER_TITLE = "picker_title"
+_RECENTS_TITLE = "<b>Recent repos</b>"
 # chat_data keys for the rename capture: the target env_id (NEVER the name — a name can be 64 chars,
 # so only the bounded env_id is stashed, BT-05) and the message_id of the prompt itself — the
 # tapped path edits the env card into it, the typed path consumes it into a button-less line (D173).
@@ -306,9 +312,9 @@ async def create_entry(
         await _refuse(context, chat_id, exc)
         return ConversationHandler.END
     context.chat_data[_CANDIDATES] = list(recents)
-    context.chat_data.pop(_QUERY, None)
+    context.chat_data[_PICKER_TITLE] = _RECENTS_TITLE
     await send_or_edit(
-        context.bot, chat_id, render.repo_picker(recents, title="<b>Recent repos</b>"), message_id
+        context.bot, chat_id, render.repo_picker(recents, title=_RECENTS_TITLE), message_id
     )
     return AWAITING_REPO
 
@@ -332,16 +338,11 @@ async def search_repos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         await _refuse_into(context, chat_id, exc, placeholder_id)
         return AWAITING_REPO
     context.chat_data[_CANDIDATES] = list(matches)
-    context.chat_data[_QUERY] = text
-    picker = render.repo_picker(matches, title=_matches_title(text))
+    title = f"<b>Matches</b> for “{render.esc(text)}”"
+    context.chat_data[_PICKER_TITLE] = title
+    picker = render.repo_picker(matches, title=title)
     await send_or_edit(context.bot, chat_id, picker, placeholder_id)
     return AWAITING_REPO
-
-
-def _matches_title(query: str) -> str:
-    """The fuzzy-matches picker title for ``query`` — shared by the search render and the
-    confirm's back-to-matches re-render so the title round-trips identically."""
-    return f"<b>Matches</b> for “{render.esc(query)}”"
 
 
 def _candidate(context: ContextTypes.DEFAULT_TYPE, arg: str):
@@ -356,9 +357,11 @@ def _candidate(context: ContextTypes.DEFAULT_TYPE, arg: str):
 
 @with_typing
 async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Tap a repo. A **recents** pick (``RepoItem``) is an explicit selection → create
-    directly (R5). A **fuzzy-search** pick (``ScoredRepoItem``) is a guess → confirm the
-    exact ``owner/Name`` first, creating nothing yet (R4)."""
+    """Tap a repo — from the **recents** list or from a **fuzzy search**, alike: confirm the exact
+    ``owner/Name`` first, creating nothing yet (R4). Every route into a create is a single tap on a
+    heavyweight action, so every create is confirmed; the recents half of D076 (a recents pick is an
+    explicit selection, so it creates on one tap) is overruled — see ``docs/ux/confirmations.md``.
+    The confirm replaces the picker in place, so nothing is stranded."""
     query = update.callback_query
     await _ack(query)
     chat_id = query.message.chat.id
@@ -367,18 +370,17 @@ async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     repo = _candidate(context, arg)
     if repo is None:  # candidate list lost (e.g. bot restart) → restart the workflow
         return await create_entry(update, context, already_answered=True)
-    if isinstance(repo, ScoredRepoItem):
-        confirm = render.repo_create_confirm(repo.repo, int(arg))
-        await send_or_edit(context.bot, chat_id, confirm, message_id)
-        return AWAITING_REPO
-    return await _do_create(context, chat_id, message_id, repo.repo)
+    confirm = render.repo_create_confirm(repo.repo, int(arg))
+    await send_or_edit(context.bot, chat_id, confirm, message_id)
+    return AWAITING_REPO
 
 
 @with_typing
 async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Confirm-create of a fuzzy-search match (the ``rok:`` tap): POST /environments for the
-    confirmed repo, then run the same create → track → "Creating…" → end tail as a direct
-    pick (R4). Runs inside /create so the persisted candidate list still resolves the index."""
+    """Confirm-create of the picked repo (the ``rok:`` tap), whichever picker it came from: POST
+    /environments for the confirmed repo, then track → "Creating…" → end (R4). Runs inside /create
+    so the persisted candidate list still resolves the index — which is why ``pick_repo`` stays in
+    AWAITING_REPO when it raises the confirm."""
     query = update.callback_query
     await _ack(query)
     chat_id = query.message.chat.id
@@ -392,21 +394,20 @@ async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 @with_typing
 async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Back out of the confirm (the ``rbk`` tap): re-render the search matches from the
-    persisted candidate list (no new controller call), reproducing the original
-    `Matches for …` title from the stashed query. Creates nothing (R4)."""
+    """Back out of the confirm (the ``rbk`` tap): re-render the picker the operator came from —
+    recents or fuzzy matches — from the persisted candidate list under its stashed title, with no
+    new controller call. Creates nothing (R4)."""
     query = update.callback_query
     await _ack(query)
     chat_id = query.message.chat.id
     message_id = query.message.message_id
     candidates = context.chat_data.get(_CANDIDATES)
     # A missing/empty candidate list here means the candidate state was lost (e.g. bot
-    # restart) — the confirm is only reachable from a non-empty match list → restart the
+    # restart) — the confirm is only reachable from a non-empty picker → restart the
     # workflow.
     if not candidates:
         return await create_entry(update, context, already_answered=True)
-    title = _matches_title(context.chat_data.get(_QUERY, ""))
-    picker = render.repo_picker(candidates, title=title)
+    picker = render.repo_picker(candidates, title=context.chat_data[_PICKER_TITLE])
     await send_or_edit(context.bot, chat_id, picker, message_id)
     return AWAITING_REPO
 
@@ -434,7 +435,7 @@ async def _do_create(
         message_id,
     )
     context.chat_data.pop(_CANDIDATES, None)
-    context.chat_data.pop(_QUERY, None)
+    context.chat_data.pop(_PICKER_TITLE, None)
     return ConversationHandler.END
 
 
@@ -450,7 +451,7 @@ async def workflow_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _ack(update.callback_query)
         message_id = update.callback_query.message.message_id
     context.chat_data.pop(_CANDIDATES, None)
-    context.chat_data.pop(_QUERY, None)
+    context.chat_data.pop(_PICKER_TITLE, None)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     await send_or_edit(context.bot, chat_id, render.intro(), message_id)
@@ -502,7 +503,7 @@ async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE)
     conversation — no "are you sure". Only the hub labels reach here; a ``Create`` tap mid-workflow
     re-enters ``create_entry`` instead via the entry_point + ``allow_reentry``."""
     context.chat_data.pop(_CANDIDATES, None)
-    context.chat_data.pop(_QUERY, None)
+    context.chat_data.pop(_PICKER_TITLE, None)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     await action_hub(update, context)

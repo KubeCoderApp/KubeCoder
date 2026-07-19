@@ -302,6 +302,7 @@ def test_pick_repo_creates_env_and_ready_event_updates_message(controller) -> No
         await d.message("/create")
         # tap the repo button — the callback carries the message (id 70) that held it
         await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)  # every create confirms (slice 085)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
         assert "Creating" in d.rec.last_text()
 
@@ -526,6 +527,7 @@ def test_create_blocked_renders_refusal_and_creates_nothing(controller) -> None:
     async def body(d) -> None:
         await d.message("/create")
         await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)  # the create is behind the confirm
         # the refusal is a fresh message carrying the capacity numbers + a hint (R6)
         assert "5/5" in d.rec.last_text()
         assert "Stop or delete" in d.rec.last_text()
@@ -602,16 +604,73 @@ def test_fuzzy_confirm_back_returns_to_matches_and_creates_nothing(controller) -
     drive(controller, body)
 
 
-def test_recents_pick_still_creates_on_single_tap(controller) -> None:  # R5
+# --- slice 085 §4 (CT-14): every create confirms — the recents half of D076 is overruled -----
+
+
+def test_recents_pick_confirms_and_creates_nothing_yet(controller) -> None:  # CT-14
+    # The recents pick used to create on one tap (D076's R5 half). It now raises the same confirm a
+    # fuzzy hit does, naming the exact owner/Name and creating nothing until the affirmative.
+    controller.recents = [repo_item("pvginkel/DesignAssistant"), repo_item("pvginkel/Other")]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        assert "pvginkel/DesignAssistant" in d.rec.last_text()
+        assert cb(render.CB_REPO_OK, "0") in d.rec.last_callback_data()
+        assert render.cb(render.CB_REPO_BACK) in d.rec.last_callback_data()
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+        # the confirm replaced the picker in place — nothing stranded
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 70
+
+    drive(controller, body)
+
+
+def test_recents_confirm_yes_creates_named_repo(controller) -> None:  # CT-14
+    # The affirmative still resolves: rok: lives in AWAITING_REPO, which pick_repo stayed in.
+    controller.recents = [repo_item("pvginkel/Other"), repo_item("pvginkel/DesignAssistant")]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.tap(cb(render.CB_REPO, "1"), message_id=70)
+        await d.tap(cb(render.CB_REPO_OK, "1"), message_id=70)
+        assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
+        assert "Creating" in d.rec.last_text()
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 70
+
+    drive(controller, body)
+
+
+def test_recents_confirm_back_returns_to_recents_not_an_empty_matches_title(controller) -> None:
+    # CT-14, the back-nav hole: a recents pick has no search query, so backing out must re-render
+    # the RECENTS picker under its own title — never `Matches for ""` — and make no controller call.
+    controller.recents = [repo_item("pvginkel/DesignAssistant"), repo_item("pvginkel/Other")]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        before = len(controller.calls)
+        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)
+        assert "Recent repos" in d.rec.last_text()
+        assert "Matches" not in d.rec.last_text()
+        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
+        assert cb(render.CB_REPO, "1") in d.rec.last_callback_data()
+        assert len(controller.calls) == before  # re-rendered from the stash, no re-fetch
+
+    drive(controller, body)
+
+
+def test_recents_back_then_pick_again_still_confirms(controller) -> None:  # CT-14
+    # The candidate list survives the round trip, so the re-tapped button confirms + creates.
     controller.recents = [repo_item("pvginkel/DesignAssistant")]
 
     async def body(d) -> None:
         await d.message("/create")
         await d.tap(cb(render.CB_REPO, "0"), message_id=70)
-        # a recents pick is an explicit selection → one-tap direct create, no confirm
+        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)
+        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        assert cb(render.CB_REPO_OK, "0") in d.rec.last_callback_data()
+        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
-        assert "Creating" in d.rec.last_text()
-        assert cb(render.CB_REPO_OK, "0") not in d.rec.last_callback_data()
 
     drive(controller, body)
 
@@ -2057,6 +2116,7 @@ def test_refusal_fresh_send_stays_loud(controller) -> None:  # TS-05-05 (refusal
     async def body(d) -> None:
         await d.message("/create")
         await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)  # the create is behind the confirm
         refusal = d.rec.of("sendMessage")[-1]
         assert "5/5" in refusal["text"]  # the refusal text
         assert not refusal.get("disable_notification")  # _refuse stays loud

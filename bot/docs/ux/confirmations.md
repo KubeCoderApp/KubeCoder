@@ -18,7 +18,7 @@ detail — see [navigation.md](navigation.md)):
 | Kill a stuck env               | `Yes, kill`      | `kill_confirm`          |
 | Stop a session                 | `Yes, stop`      | `session_stop_confirm`  |
 | Clear a session                | `Yes, clear`     | `session_clear_confirm` |
-| Create from a fuzzy match      | `Yes, create`    | `repo_create_confirm`   |
+| Create an env (any repo pick)  | `Yes, create`    | `repo_create_confirm`   |
 | Delete a dead-weight repo copy | `Yes, delete`    | `deadweight_confirm`    |
 
 The **body copy** is part of the language, not boilerplate: it names exactly what the action does so
@@ -38,13 +38,26 @@ slice 095 — on `error`, where Kill is an errored env's route back to `stopped`
 off `deleting` (where the controller would `409`), so the bot never offers it where it would be
 refused.
 
-### Confirm-on-fuzzy create (D076)
+### Confirm every create (D076, recents half overruled in slice 085)
 
-In `/create`, a repo that came from a **typed fuzzy search** raises `repo_create_confirm` naming the
-exact `owner/Name`, and creates only on explicit confirm — **even for a single match**. A repo tapped
-from the **recents** list is an explicit selection, not a guess, so it still creates on one tap. The
-gate is a thin UI guard in front of a heavyweight action that was reached through a guess; it does not
-slow down a deliberate pick. (Acceptance BT-01..03, slice 010.)
+In `/create`, **every** repo pick raises `repo_create_confirm` naming the exact `owner/Name`, and
+creates only on explicit confirm — from the **recents** list and from a **typed fuzzy search** alike,
+and **even for a single match**. `pick_repo` (`handlers.py`) does not branch on where the candidate
+came from: it renders the confirm and stays in `AWAITING_REPO` so the `rok:` affirmative resolves.
+
+D076 originally split this: a fuzzy hit was a guess and was confirmed, while a repo tapped from
+recents was "an explicit selection, not a guess", so it created on one tap. **Slice 085 overruled
+that half deliberately** (§4, card #57) — this is not drift. The surviving rationale is the stronger
+half: the gate is a thin UI guard in front of a **heavyweight** action reached by a **single tap**,
+and that is true of the recents list as much as of a search. A misfire costs a whole environment
+build; naming the exact `owner/Name` is the last chance to notice one. (Acceptance BT-01..03, slice
+010; CT-14, slice 085.)
+
+Backing out of the confirm returns to the picker the operator came from — recents or matches — which
+is why the picker's **title** is stashed in `chat_data` (`_PICKER_TITLE`) alongside the candidate list
+rather than re-derived from the search query: a recents pick has no query, and re-deriving one would
+render an empty `Matches for “”`. `confirm_back` re-renders from the persisted candidates with **no
+new controller call**; see [navigation.md](navigation.md).
 
 ### The launch-folder picker on Start-new
 

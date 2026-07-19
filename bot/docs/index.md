@@ -27,7 +27,7 @@ to the structural mechanics in `conventions.md`).
 - [ux/status-formatting.md](ux/status-formatting.md) — the status icon/word maps, the single
   header line, event-driven word overrides, the status_reason rider, and length budgets.
 - [ux/confirmations.md](ux/confirmations.md) — the `Yes, <verb>` confirm dialogs and their
-  body copy, confirm-on-fuzzy create (D076), the three-choice sync dialog, and inline refusals.
+  body copy, confirm-every-create (D076), the three-choice sync dialog, and inline refusals.
 - [ux/tunnel.md](ux/tunnel.md) — the dynamic Open/Start tunnel control and the one-off
   device-login message (D089).
 
