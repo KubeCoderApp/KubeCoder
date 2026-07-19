@@ -78,7 +78,8 @@ function startOpenSessionConsumer(options) {
     // them with newlines per the SSE spec, though the worker emits one per frame.
     let dataLines = [];
     // The response stream, captured in onResponse so teardown can detach its
-    // data/end/error listeners symmetrically with the request listeners.
+    // data/end listeners. Its 'error' handler stays attached across the destroy,
+    // exactly like the request's.
     let res = null;
 
     req = http.request({ host, port, path, method: 'GET' });
@@ -138,8 +139,34 @@ function startOpenSessionConsumer(options) {
       // bare `data:` frames and `:` comments.
     }
 
+    // Response listeners are named (not inline arrows) so teardown can detach the
+    // data/end pair by reference while leaving onStreamError attached.
+    function onData(chunk) {
+      buffer += chunk;
+      let index;
+      while ((index = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        handleLine(line);
+      }
+    }
+
+    function onStreamEnd() {
+      teardownAndReconnect();
+    }
+
+    function onStreamError() {
+      teardownAndReconnect();
+    }
+
     function onResponse(response) {
       res = response;
+      // Attach the response 'error' handler first, ahead of the non-200 return:
+      // teardown destroys the socket under an in-flight response, and an
+      // IncomingMessage with no 'error' listener throws that as an unhandled
+      // exception. Like the request's, it stays attached through the destroy and
+      // the torndown guard makes the late call a no-op.
+      res.on('error', onStreamError);
       if (res.statusCode !== 200) {
         // Not a usable stream — drain and reconnect with backoff.
         res.resume();
@@ -151,21 +178,8 @@ function startOpenSessionConsumer(options) {
       // the backoff to the floor so the NEXT drop retries fast.
       backoffMs = floorMs;
       res.setEncoding('utf8');
-      res.on('data', (chunk) => {
-        buffer += chunk;
-        let index;
-        while ((index = buffer.indexOf('\n')) !== -1) {
-          const line = buffer.slice(0, index);
-          buffer = buffer.slice(index + 1);
-          handleLine(line);
-        }
-      });
-      res.on('end', () => {
-        teardownAndReconnect();
-      });
-      res.on('error', () => {
-        teardownAndReconnect();
-      });
+      res.on('data', onData);
+      res.on('end', onStreamEnd);
     }
 
     function onError() {
@@ -174,10 +188,17 @@ function startOpenSessionConsumer(options) {
       teardownAndReconnect();
     }
 
-    // Tear down the current request + response and schedule a reconnect — guarded
-    // so the two terminal events (end + a late error from destroy) only reconnect
-    // once. It detaches the response data/end/error listeners as well as the
-    // request response/error listeners before destroying the request socket.
+    // Tear down the current request + response and schedule a reconnect — the
+    // torndown guard is what keeps that single-shot, and it carries real traffic:
+    // destroying the request genuinely re-enters here via the surviving 'error'
+    // listeners, and the early return is what stops a second scheduleReconnect().
+    //
+    // Detached here: the listeners that could keep feeding or resurrect this dead
+    // connection — the response data/end pair, and the request 'response' handler
+    // (a response arriving after the destroy must not restart the stream).
+    // Left attached: BOTH 'error' handlers, so a destroy-time error is absorbed by
+    // design rather than thrown as an unhandled exception (the lib/sessions.js
+    // cleanup pattern).
     let torndown = false;
     function teardownAndReconnect() {
       if (torndown) {
@@ -185,12 +206,12 @@ function startOpenSessionConsumer(options) {
       }
       torndown = true;
       if (res) {
-        res.removeAllListeners();
+        res.removeListener('data', onData);
+        res.removeListener('end', onStreamEnd);
         res = null;
       }
       if (req) {
         req.removeListener('response', onResponse);
-        req.removeListener('error', onError);
         req.destroy();
         req = null;
       }

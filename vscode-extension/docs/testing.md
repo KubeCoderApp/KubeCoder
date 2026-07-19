@@ -73,6 +73,16 @@ throw and a later successful connect still delivers; and `stop()` halts the reco
 tears down cleanly (no reconnect after stop, idempotent, process exits). Backoff overrides keep
 the timings small.
 
+The **teardown** half of that file needs one thing the fixture pattern cannot give it. Whether
+`req.destroy()` actually emits a late `'error'` depends on how far the response got, so a
+server-driven drop cannot reliably produce one — tests that only script the server pass whether or
+not the `'error'` listeners survive the destroy. Those two tests instead spy on `http.request` to
+capture the real `ClientRequest`/`IncomingMessage`, assert the `'error'` listener is still attached
+after teardown, and **emit** the late error on it: an `EventEmitter` with no `'error'` listener
+throws on `emit`, so a regression that detaches it fails loudly instead of passing by luck. Around
+them sit end-to-end tests that each teardown entry point — clean stream `end`, non-200, abrupt
+mid-stream drop — schedules **exactly one** reconnect, plus `stop()` racing a teardown-in-flight.
+
 ## What "covered" means
 
 A change is covered when each new branch of decision logic has a test (success **and** the

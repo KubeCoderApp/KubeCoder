@@ -129,6 +129,12 @@ test('reassembles a data frame split across two chunks', async () => {
   }
 });
 
+// Let timers settle for ms milliseconds — used to prove a counter has STOPPED
+// moving (no second reconnect, no reconnect after stop), which waitFor cannot do.
+function settle(ms) {
+  return new Promise((res) => setTimeout(res, ms));
+}
+
 // TS-04-04 — a malformed / non-JSON data frame is dropped without throwing and the
 // stream keeps working (a following well-formed frame is still delivered). Also
 // covers a well-formed-JSON-but-missing-cwd frame being dropped.
@@ -326,6 +332,283 @@ test('reconnects after a non-200 status and delivers on the next connection', as
     await waitFor(() => connections >= 2 && signals.length >= 1, 2000);
     assert.ok(connections >= 2, 'expected a second connection after the 503');
     assert.deepStrictEqual(signals[0], { name: 'after-503', cwd: '/work/ok' });
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// Spy on http.request so a test can reach the real ClientRequest/IncomingMessage
+// the consumer created and inspect its listeners after teardown. lib/events.js
+// calls http.request at call time on the same module object this file requires,
+// so patching the property is enough. restore() must run in a finally.
+//
+// A destroy-time late 'error' is real but not reliably reproducible from a server
+// fixture (whether req.destroy() emits one depends on how far the response got),
+// so these tests EMIT one on the captured object instead. That is the same event
+// Node would deliver, and it is what makes the assertion deterministic: an
+// EventEmitter with no 'error' listener THROWS on emit, so the detached-listener
+// bug fails these tests rather than passing by luck.
+function spyOnRequests() {
+  const requests = [];
+  const responses = [];
+  const real = http.request;
+  http.request = function (...args) {
+    const req = real.apply(http, args);
+    requests.push(req);
+    // Our own 'response' listener, separate from the consumer's — teardown removes
+    // the consumer's by reference, so this one keeps capturing.
+    req.on('response', (res) => responses.push(res));
+    return req;
+  };
+  return {
+    requests,
+    responses,
+    restore: () => {
+      http.request = real;
+    },
+  };
+}
+
+// TS-04-10 — the crux of the teardown fix. R2: the request 'error' listener must
+// stay attached THROUGH req.destroy(), neutralized by the torndown guard rather
+// than by detachment. Asserts both halves: the listener is still there after the
+// destroy, and firing a late error through it is absorbed (no unhandled throw, no
+// second reconnect).
+test('the request error listener survives destroy and the guard absorbs a late error', async () => {
+  const spy = spyOnRequests();
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    connections += 1;
+    openStream(res);
+    if (connections === 1) {
+      // End the stream so the consumer tears down and destroys this request.
+      res.end();
+    } else {
+      res.write('data: {"name":"after-teardown","cwd":"/work/t"}\n\n');
+    }
+  });
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onSignal: () => {},
+  });
+  try {
+    await waitFor(() => connections >= 2, 2000);
+    const first = spy.requests[0];
+    assert.ok(first.destroyed, 'teardown must have destroyed the first request');
+    assert.ok(
+      first.listenerCount('error') >= 1,
+      "the request 'error' listener must survive req.destroy()"
+    );
+
+    const before = connections;
+    // The late destroy-time error. With the listener detached this line throws.
+    first.emit('error', new Error('late ECONNRESET from destroy'));
+    await settle(150);
+    assert.strictEqual(
+      connections,
+      before,
+      'the torndown guard must absorb the late error, not schedule a second reconnect'
+    );
+  } finally {
+    spy.restore();
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-11 — the response half of R2: teardown detaches the response data/end
+// listeners but leaves its 'error' handler attached, so a late error on the
+// response stream is absorbed by the same guard instead of being swept off
+// wholesale (the old removeAllListeners()).
+test('the response error listener survives teardown and its late error is absorbed', async () => {
+  const spy = spyOnRequests();
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    connections += 1;
+    openStream(res);
+    if (connections === 1) {
+      res.end();
+    } else {
+      res.write('data: {"name":"after-teardown","cwd":"/work/t"}\n\n');
+    }
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => connections >= 2, 2000);
+    const firstRes = spy.responses[0];
+    assert.ok(
+      firstRes.listenerCount('error') >= 1,
+      "the response 'error' listener must survive teardown"
+    );
+    // ...while the parser feed IS detached, so a dead connection cannot keep
+    // pushing frames. (The 'end' listener Node itself leaves attached here is its
+    // internal responseOnEnd, not the consumer's.)
+    assert.strictEqual(firstRes.listenerCount('data'), 0, "the response 'data' listener is detached");
+
+    const before = connections;
+    const signalsBefore = signals.length;
+    firstRes.emit('data', 'data: {"name":"zombie","cwd":"/work/z"}\n\n');
+    firstRes.emit('error', new Error('late response error'));
+    await settle(150);
+    assert.strictEqual(connections, before, 'the late response error must not reconnect again');
+    assert.strictEqual(signals.length, signalsBefore, 'a dead response must not feed the parser');
+  } finally {
+    spy.restore();
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-12 — end-to-end against a real abrupt drop (transport-error entry point):
+// the surviving 'error' listeners must not turn one drop into two reconnects.
+test('an abrupt mid-stream drop reconnects exactly once', async () => {
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    connections += 1;
+    openStream(res);
+    if (connections === 1) {
+      // Deliver a frame, then kill the socket WITHOUT ending the response — the
+      // client sees a transport error mid-stream, not a clean end.
+      res.write('data: {"name":"before-drop","cwd":"/work/d"}\n\n');
+      setTimeout(() => res.socket.destroy(), 20);
+    } else {
+      // Hold the second connection open so any further reconnect would show up as
+      // a third connection rather than being masked by another drop.
+      res.write('data: {"name":"after-drop","cwd":"/work/d"}\n\n');
+    }
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => connections >= 2 && signals.length >= 2, 2000);
+    // Well past several backoff windows (floor 10ms, cap 20ms): the count must
+    // have stopped at 2. A double-reconnect would land a third connection here.
+    await settle(150);
+    assert.strictEqual(connections, 2, 'the drop must schedule exactly one reconnect');
+    assert.deepStrictEqual(signals, [
+      { name: 'before-drop', cwd: '/work/d' },
+      { name: 'after-drop', cwd: '/work/d' },
+    ]);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-13 — teardown from the clean stream-`end` entry point also schedules
+// exactly one reconnect (the surviving 'error' listeners must not add a second).
+test('a clean stream end reconnects exactly once', async () => {
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    connections += 1;
+    openStream(res);
+    if (connections === 1) {
+      res.end();
+    } else {
+      res.write('data: {"name":"after-end","cwd":"/work/e"}\n\n');
+    }
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => connections >= 2 && signals.length >= 1, 2000);
+    await settle(150);
+    assert.strictEqual(connections, 2, 'the stream end must schedule exactly one reconnect');
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-14 — teardown from the non-200 entry point likewise reconnects exactly
+// once. This path tears down with a response in flight and no data/end listeners
+// attached, so it is the one that most needs the response 'error' handler to be
+// attached ahead of the status check.
+test('a non-200 status reconnects exactly once', async () => {
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    connections += 1;
+    if (connections === 1) {
+      res.writeHead(503);
+      res.end('unavailable');
+    } else {
+      openStream(res);
+      res.write('data: {"name":"after-non200","cwd":"/work/n"}\n\n');
+    }
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => connections >= 2 && signals.length >= 1, 2000);
+    await settle(150);
+    assert.strictEqual(connections, 2, 'the non-200 must schedule exactly one reconnect');
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-15 — stop() racing a teardown-in-flight leaves nothing behind: stop() is
+// called from the signal callback while the server is already tearing the socket
+// down, so the destroy-time error lands after stop(). No reconnect, no late
+// callback, and the process still exits cleanly (no dangling handle).
+test('stop() during a teardown-in-flight leaves no reconnect or late callback', async () => {
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    connections += 1;
+    openStream(res);
+    res.write('data: {"name":"pre-stop","cwd":"/work/s"}\n\n');
+    // Kill the socket just after the frame, so the transport error is in flight
+    // around the moment stop() runs.
+    setTimeout(() => res.socket.destroy(), 10);
+  });
+  const signals = [];
+  let consumer = null;
+  consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onSignal: (s) => {
+      signals.push(s);
+      // Dispose while the drop is on its way.
+      consumer.stop();
+    },
+  });
+  try {
+    await waitFor(() => signals.length >= 1, 2000);
+    await settle(150);
+    assert.strictEqual(connections, 1, 'no reconnect after stop()');
+    assert.strictEqual(signals.length, 1, 'no late callback after stop()');
   } finally {
     consumer.stop();
     await srv.close();
