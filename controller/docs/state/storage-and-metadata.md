@@ -163,12 +163,19 @@ lock like every other mutator:
    entries drop the moment the operator acts rather than when the build works. It runs *after*
    `check_admission`, so a **refused** admission leaves the recorded failure intact — the upgrade
    roll depends on that.
-2. **Cleared again at the top of `_bring_up`'s own execution.** Rule 1 fires before the attempt is
-   even queued, and the job slot is acquired on the *worker* thread, so there is an unbounded
-   **queued window** in which an out-of-band recorder can append (the stuck detector explicitly
-   can; the departure detector's epoch guard confines its write to exactly this window). Without
-   this, such an entry outlives the attempt that disproved it and latches a permanent `error` on
-   an env that came up healthy.
+2. **Cleared again at the top of an attempt's own execution** — `_bring_up` *and* `_teardown`
+   alike. Rule 1 fires before the attempt is even queued, and the job slot is acquired on the
+   *worker* thread, so there is an unbounded **queued window** in which an out-of-band recorder can
+   append (the stuck detector explicitly can; the departure detector's epoch guard confines its
+   write to exactly this window). Without this, such an entry outlives the attempt that disproved
+   it and latches a permanent `error` on an env that came up healthy.
+
+   **The teardown half is load-bearing, not symmetry for its own sake.** A teardown that cannot
+   finish (a pod wedged `Terminating`, R-003) is re-submitted by the recovery pass's delete-resume
+   **every tick, indefinitely** — and an `op=delete` env can reach no other clear: `/start` refuses
+   it (409) before its clear, `/reset` refuses anything not `stopped`, and stop/kill only record an
+   op. It is the one production path that retries its own append, so without this clear the record
+   would grow by one identical entry a minute, durably, with no operator action able to prune it.
 3. **On success, only the `error` entries are cleared.** A successful attempt proves no error is
    current — a fatal problem fails the attempt, so an error still standing at success is a stale
    out-of-band one. It closes the window rule 2 cannot: the recovery pass decides and then writes
@@ -183,8 +190,10 @@ standing. A supersede says the operator changed their mind, not that the entry w
 env is heading for `stopped`/`deleting`, where the list is never read.
 
 **No dedup and no cap.** The existing no-error gates already deliver one-incident-one-message, and
-the clear at every attempt bounds growth, so a cap would trade a real behaviour (keeping every
-failure of the current attempt) for a hypothetical one.
+rule 2 bounds growth *because every async attempt — bring-up and teardown — clears first*, so a cap
+would trade a real behaviour (keeping every failure of the current attempt) for a hypothetical one.
+That reasoning is only as good as the clear it rests on: an append on a path with no attempt behind
+it, and so no clear, would have no bound at all, which is exactly why the teardown clear exists.
 
 **Every gate reads `has_error`, never "the list is non-empty."** Nine sites ask *"has this env
 recorded a failure"* — the status projection, the curated `status_reason` rider, the stuck
@@ -313,10 +322,11 @@ Every mutator (`set_op`, `append_issue`, `clear_issues`, `clear_error_issues`, `
 `read()` → `model_copy(update=…)` → atomic write — and `model_copy` carries the writer's *whole*
 snapshot of the record. The atomic write makes each **write** atomic; it does **not** serialise the
 **pair**, so two interleaved mutators lose an update. That matters because several threads mutate
-this store concurrently: the **API thread** (`set_op`/`clear_issues` on
-stop/kill/start/reset/delete, `set_name` on a rename), the **bring-up pool threads**
-(`append_issue` on a failed step, `clear_issues` at the top of an attempt, `clear_error_issues` on
-a successful one), the **recovery thread** (`append_issue`) and the **watch thread**
+this store concurrently: the **API thread** (`set_op` on stop/kill/start/reset/delete, `clear_issues`
+on **start and reset only** — stop, kill and delete record an op and never touch the stored issues,
+which the upgrade roll depends on; `set_name` on a rename), the **bring-up/teardown pool threads**
+(`clear_issues` at the top of an attempt, `append_issue` on a failed step, `clear_error_issues` on
+a successful bring-up), the **recovery thread** (`append_issue`) and the **watch thread**
 (the pod-alive marker, see [recovery.md](../lifecycle/recovery.md)). An `append_issue` that read before
 a concurrent `set_op(stop)` landed would write the old op straight back — the env would never derive
 `stopped`, and a lost `set_op(delete)` would defeat the recovery pass's delete-resume.

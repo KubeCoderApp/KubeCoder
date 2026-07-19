@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from kubecoder_contracts import EnvIssue, IssueSeverity
 from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
@@ -272,6 +273,7 @@ def test_orphan_env_dirs_excludes_system_and_envless_slug(tmp_path: Path) -> Non
 # --- slice 082: the read-modify-writes are serialised per env (CT-01..CT-03) ------------
 
 NOW = datetime(2026, 7, 1, tzinfo=UTC)
+NOW_ISO = "2026-07-01T00:00:00Z"
 
 BRINGUP_ERROR = EnvIssue(
     severity=IssueSeverity.error,
@@ -659,6 +661,69 @@ def test_a_record_already_carrying_issues_is_not_re_converted(tmp_path: Path) ->
 
     reread = store.read("e-1")
     assert reread.issues == [EnvIssue(severity=IssueSeverity.warning, title="only this")]
+
+
+def test_a_record_carrying_BOTH_keys_keeps_its_issues_and_drops_the_legacy_one(
+    tmp_path: Path,
+) -> None:
+    # The `issues` half of the migration guard, on the only record shape that can exercise it. The
+    # test above builds its fixture through the store, so the file carries no `lastError` at all
+    # and the `legacy is None` clause alone short-circuits the conversion — deleting the `issues`
+    # clause leaves it green. A record holding BOTH keys is what tells them apart: the conversion
+    # must not run, so the stored `issues` survives intact and the legacy object is simply dropped
+    # (`extra="ignore"`) rather than prepended as a second, resurrected entry.
+    store = MetadataStore(tmp_path)
+    path = store.metadata_path("e-both")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": "e-both",
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": "2026-07-01T10:00:00Z",
+                "opSetAt": "2026-07-01T10:00:00Z",
+                "lastError": {"type": "internal", "title": "the stale legacy one", "time": NOW_ISO},
+                "issues": [{"severity": "warning", "title": "the current one"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    meta = store.read("e-both")
+
+    assert meta.issues == [EnvIssue(severity=IssueSeverity.warning, title="the current one")]
+    assert not meta.has_error  # the legacy error was NOT resurrected as an entry
+
+
+def test_a_malformed_last_error_names_the_fault_instead_of_crashing(tmp_path: Path) -> None:
+    # `read()` is lock-free and takes no ValidationError guard — the reconciler and every mutator
+    # go through it — so whatever this validator raises reaches the caller unchanged. A `lastError`
+    # that is not an object (a hand-edited or truncated record; this controller is the only writer)
+    # must therefore name the fault, not surface as an AttributeError raised from inside pydantic
+    # while reaching for `.get` on a string.
+    store = MetadataStore(tmp_path)
+    path = store.metadata_path("e-bad")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": "e-bad",
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": "2026-07-01T10:00:00Z",
+                "opSetAt": "2026-07-01T10:00:00Z",
+                "lastError": "not an object",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError) as excinfo:
+        store.read("e-bad")
+
+    assert "lastError" in str(excinfo.value)
+    assert "must be an object" in str(excinfo.value)
 
 
 def test_a_legacy_record_with_no_last_error_migrates_to_an_empty_list(tmp_path: Path) -> None:

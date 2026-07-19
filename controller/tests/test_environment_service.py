@@ -1894,3 +1894,42 @@ def test_the_wire_last_error_field_is_no_longer_populated(tmp_path: Path) -> Non
     # The recorded detail still reaches the operator through the rider, which is re-sourced rather
     # than removed (CT-33).
     assert projected.status_reason == h.meta.read(env.env_id).latest_error.detail
+
+
+def test_a_teardown_that_keeps_failing_records_one_entry_not_one_per_retry(
+    tmp_path: Path,
+) -> None:
+    # RULE 2's TEARDOWN HALF. A teardown that cannot finish (a pod wedged Terminating — the R-003
+    # case the system is designed to survive) is re-submitted by the recovery pass's delete-resume
+    # on EVERY tick, indefinitely. An `op=delete` env reaches no other clear: /start refuses it 409
+    # before its clear, /reset refuses anything not `stopped`, and stop/kill only record an op. So
+    # without the teardown's own clear each retry appended another identical entry to a durable
+    # record no operator action can prune — ~60/hour, forever. The overwrite this task replaced held
+    # exactly one; the attempt-owns-the-list rule is what keeps that true.
+    h = _harness(tmp_path)
+    env_id = h.service.create(REPO).env_id
+    h.k8s.wait_for_pod_gone = lambda _name: False  # type: ignore[method-assign]
+
+    h.service.delete(env_id)
+    for _ in range(4):
+        h.service.resume_delete(env_id)  # four recovery ticks
+
+    issues = h.meta.read(env_id).issues
+    assert [issue.title for issue in issues] == ["environment teardown failed"]
+    assert h.store.get(env_id).status == EnvStatus.deleting  # …and it is still resumable
+
+
+def test_a_failing_teardown_clears_the_bringups_recorded_error(tmp_path: Path) -> None:
+    # The teardown clear's other consequence, asserted rather than left implicit: an env that
+    # arrived in `error` from a failed bring-up and is then Deleted holds ONE entry — the teardown
+    # failure. That matches what the operator saw before this task (the overwrite left exactly the
+    # teardown error, and `status_reason` still resolves to it), so the card does not change.
+    h = _harness(tmp_path, git=WritingGit(fail=True))
+    env_id = h.service.create(REPO).env_id  # the bring-up fails and records
+    assert h.meta.read(env_id).latest_error.title == "environment bring-up failed"
+    h.k8s.wait_for_pod_gone = lambda _name: False  # type: ignore[method-assign]
+
+    h.service.delete(env_id)
+
+    issues = h.meta.read(env_id).issues
+    assert [issue.title for issue in issues] == ["environment teardown failed"]

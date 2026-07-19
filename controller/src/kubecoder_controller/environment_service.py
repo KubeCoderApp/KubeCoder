@@ -524,9 +524,24 @@ class EnvironmentService:
         success path the gate entry is pruned (``discard``).
 
         ``name`` is the display name captured at delete-request time and carried through here
-        (the env folder — and its metadata.json — is gone by ``emit_deleted`` time; slice 052)."""
+        (the env folder — and its metadata.json — is gone by ``emit_deleted`` time; slice 052).
+
+        Like a bring-up, a teardown **owns the stored issue list for its run**: it clears the list
+        as its first act (clear rule 2) and appends its own failure. That is what bounds the list on
+        the one path that retries itself — a teardown that cannot finish (a pod wedged Terminating,
+        R-003) is re-submitted by the recovery pass's delete-resume every tick, forever, and an
+        `op=delete` env can reach **no other clear**: `/start` refuses it, `/reset` refuses anything
+        not `stopped`, and stop/kill only record an op. Without the clear each retry appended
+        another identical entry to a durable record no operator action can prune."""
         with self._gate.job(env_id, JobKind.teardown):
             try:
+                try:
+                    self._meta.clear_issues(env_id)
+                except KeyError:
+                    # `remove_env` unlinks metadata.json LAST, so a re-submitted teardown whose
+                    # predecessor got that far finds no record. There is nothing to clear; the
+                    # object deletes below are idempotent and still worth running.
+                    pass
                 self._teardown_locked(env_id, repo, name)
                 self._gate.discard(env_id)  # success only — prune the now-deleted env's gate entry
             except Exception as exc:  # noqa: BLE001 — a teardown failure is recorded, not raised

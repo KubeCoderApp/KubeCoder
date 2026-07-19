@@ -83,19 +83,25 @@ class EnvMetadata(BaseModel):
     # legitimate ``/start`` resets the grace window. ``created_at`` is set once and never
     # re-stamped, so it is the wrong anchor for a long-lived env that is later ``/start``ed.
     op_set_at: datetime = None  # type: ignore[assignment]  # the validator fills it from created_at
-    # THE STARTUP-ISSUES LIST (slice 103, D165): what the env's LAST BRING-UP ATTEMPT has to say
-    # about itself. Cleared at the start of an attempt and appended to during it — an `error` entry
+    # THE STARTUP-ISSUES LIST (slice 103, D165): what the env's LAST ATTEMPT has to say about
+    # itself. Cleared at the start of an attempt and appended to during it — an `error` entry
     # when a step fails fatally (clone/compose/apply, and the out-of-band runtime verdicts from
     # recovery/departure/upgrade_roll), a `warning` entry for a problem the attempt carried on past.
     # With no live pod to read a Failed phase from, a recorded `error` is what makes status derive
     # `error` and the env be retained for inspection (controller-api.md state machine).
     #
     # It is a LIST, not a single slot: a fatal step can follow an out-of-band verdict with no clear
-    # in between (``_teardown``'s handler, ``upgrade_roll._record_failure``), and slice 099 appends
-    # warnings alongside. **No dedup and no cap** — the existing no-error gates
-    # (``departure._suspect``, ``recovery._is_stuck``) already deliver one-incident-one-message, and
-    # growth is bounded by the clear at every attempt, so a cap would trade a real behaviour
-    # (keeping every failure of the current attempt) for a hypothetical one.
+    # in between (``upgrade_roll._record_failure``, which is explicitly not gated on the absence of
+    # an error), and slice 099 appends warnings alongside. **No dedup and no cap** — the existing
+    # no-error gates (``departure._suspect``, ``recovery._is_stuck``) already deliver
+    # one-incident-one-message, so a cap would trade a real behaviour (keeping every failure of the
+    # current attempt) for a hypothetical one.
+    #
+    # What makes that safe is that **every async attempt clears the list as its first act** — a
+    # bring-up AND a teardown alike (``EnvironmentService``, clear rule 2). The teardown half is
+    # load-bearing rather than symmetric-for-its-own-sake: a teardown that cannot finish is
+    # re-submitted by the recovery pass every tick and an ``op=delete`` env can reach no other
+    # clear, so it is the one path where an un-cleared append would grow without bound.
     #
     # An old record's ``lastError`` object migrates into a one-element `error` list on read
     # (:meth:`_migrate_last_error`).
@@ -197,8 +203,17 @@ class EnvMetadata(BaseModel):
         legacy = data.get("lastError")
         if legacy is None or data.get("issues") is not None:
             # No legacy error, or already migrated/written in the new shape — pass through
-            # untouched. A record carrying `issues` is never re-converted.
+            # untouched. A record carrying `issues` is never re-converted: the `issues` clause is
+            # what decides that for the one record shape that carries BOTH keys.
             return data
+        if not isinstance(legacy, dict):
+            # A malformed record (this controller is the only writer, so: hand-edited or
+            # truncated). Say so, rather than letting ``legacy.get`` raise an AttributeError from
+            # inside pydantic — ``read`` is lock-free and takes no ValidationError guard, so
+            # whatever comes out of here reaches the caller as-is and had better name the fault.
+            raise ValueError(
+                f"metadata.json: 'lastError' must be an object, got {type(legacy).__name__}"
+            )
         migrated = dict(data)
         migrated["issues"] = [
             {
