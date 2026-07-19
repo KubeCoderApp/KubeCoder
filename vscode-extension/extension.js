@@ -13,7 +13,7 @@
 const vscode = require('vscode');
 const { fetchSessions } = require('./lib/sessions');
 const { startOpenSessionConsumer } = require('./lib/events');
-const { planRestore, planOpen, acceptsSignal } = require('./lib/plan');
+const { planRestore, planOpen, acceptsSignal, isWellFormed } = require('./lib/plan');
 const { buildTerminalOptions } = require('./lib/terminal');
 const { mintWindowId, declaredEventsPath } = require('./lib/window');
 
@@ -206,7 +206,14 @@ function activate(context) {
         // planOpen is the single decider; this only explains its null so a panel
         // that deliberately does not appear is diagnosable. The other nulls
         // (malformed, already open) are silent or logged by openPanel as before.
-        if (!acceptsSignal(signal, windowId)) {
+        //
+        // The isWellFormed guard is what keeps that explanation honest without
+        // depending on the order planOpen happens to apply its checks in: a signal
+        // that is BOTH malformed and addressed elsewhere must not be reported as a
+        // routing skip. lib/events.js already rejects such frames before onSignal
+        // fires, so this is about the attribution being correct by construction
+        // rather than by coincidence of a check order in another module.
+        if (isWellFormed(signal) && !acceptsSignal(signal, windowId)) {
           log(
             'not opening ' +
               signal.name +

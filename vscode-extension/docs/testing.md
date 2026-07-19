@@ -119,8 +119,13 @@ tunnel, `sendText` execution, and the serialization/re-read idempotency under a 
 requires the operator's live-cluster validation. Do not claim it as sandbox-verified.
 
 The **window-id routing has its own residual (LV-01)**: the unit tests cover the predicate, the
-frame projection and the declaration, but **not** the premise underneath them — that each window's
-extension host injects `KUBECODER_VSCODE_WINDOW_ID` into *only* its own terminals, across a shared
-remote tunnel. Nothing in this repo can assert that. It needs the operator's live two-window check:
-echo the variable in each window, start a session from one, and reconnect from the other (the
-open-existing emitter is the flow most exercised, so a create-only check would leave it unverified).
+frame projection and the declaration, but **not** the premises underneath them — that each window
+runs its own extension host, and that the `KUBECODER_VSCODE_WINDOW_ID` it injects reaches *only*
+that window's terminals across a shared remote tunnel. Nothing in this repo can assert either. The
+operator's live check has three legs — echo the variable in two windows (different values), create
+**and** reconnect from one window (reconnect goes through a different worker emitter, so a
+create-only check leaves it unverified), and re-run from a terminal that predates a window reload.
+The reload leg is where the behaviour is genuinely open: `EnvironmentVariableCollection` applies to
+newly created terminals, so whether a revived terminal carries the previous activation's id or none
+is runtime behaviour to be observed rather than predicted. Both outcomes are fail-open — see
+[restore-flow.md](restore-flow.md) for what each one looks like.

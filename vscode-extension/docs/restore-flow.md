@@ -148,11 +148,14 @@ set before creating (EX-04).
 
 ### Window-id routing — which window opens the panel
 
-Several VS Code windows can be attached to one env pod at once, each running its own extension
-host and so its own subscriber. The worker's hub **fans every signal out to every connected
-subscriber** (`opensession.Hub.Forward`) — it deliberately does *not* filter by window, because
-the extension is the decider. Without an identity, then, a session started from one window's
-terminal opened a panel in **all** of them. Routing (slice 071, R1) fixes that:
+Several VS Code windows can be attached to one env pod at once. The design assumes each runs its
+own extension host — and so its own subscriber, and its own injected variable reaching only its own
+terminals. **That assumption is a VS Code runtime property this repo cannot assert** (no file here
+states it); it is the premise the whole section rests on, and the LV-01 note at the end is where it
+gets checked. What *is* established here is the fan-out: the worker's hub **sends every signal to
+every connected subscriber** (`opensession.Hub.Forward`) — it deliberately does *not* filter by
+window, because the extension is the decider. So without an identity, a session started from one
+window's terminal opened a panel in **all** of them. Routing (slice 071, R1) fixes that:
 
 1. **The extension mints and injects.** On each activation it mints an opaque token
    (`lib/window.js` `mintWindowId`) and sets it on `context.environmentVariableCollection` as
@@ -193,11 +196,26 @@ does not declare, or declares but does not filter, puts `kc`'s report and realit
 **The restore path is unaffected.** `planRestore` works from the worker's session list, not from
 signals; there is no window id on a restore and none is invented. Restore stays folder-scoped.
 
-> **Live-verification only (LV-01).** That each window's extension host injects into *only* its
-> own terminals — the premise the whole design rests on — is not assertable from this repo and is
-> not covered by the unit tests. It requires the operator's live two-window check (echo
-> `KUBECODER_VSCODE_WINDOW_ID` in each, start a session in one, and reconnect from the other).
-> The minted id is written to the output channel so it can be read back during that test.
+> **Live-verification only (LV-01).** Two premises this design rests on are VS Code runtime
+> behaviour that **cannot** be asserted from this repo and are not covered by the unit tests: that
+> each window runs its own extension host, and that the variable it injects reaches *only* its own
+> terminals. Both need the operator's live check, and the minted id is written to the output
+> channel so it can be read back during it. Three legs:
+>
+> 1. **Two windows, one env.** Echo `KUBECODER_VSCODE_WINDOW_ID` in a terminal in each — two
+>    different values is the whole premise; one shared value, or an empty one, refutes it.
+> 2. **Create and reconnect.** Start a session from one window, and separately reconnect to an
+>    existing one (bare `kc session` → Reconnect → Enter). Both must open a panel in that window
+>    only. Reconnect is the leg most easily missed and the flow most exercised — it goes through a
+>    *different* worker emitter than create, and a create-only check leaves it unverified.
+> 3. **Reload one window**, then re-run `kc session` from a terminal that **predates** the reload.
+>    `EnvironmentVariableCollection` applies to newly created terminals, so what a revived terminal
+>    carries — the previous activation's id, or none at all — is itself runtime behaviour this repo
+>    cannot settle, which is exactly why it belongs here. Either outcome is benign, and which one
+>    occurs is what this leg establishes: a **stale** id no live window declares reports
+>    not-deliverable, so `kc` attaches in place rather than announcing a panel that never appears;
+>    **no** id opens in every window. What must *not* happen is a session that opens nowhere while
+>    `kc` reports success — that is the failure routing-aware deliverability exists to remove.
 
 ### Resilience and teardown
 

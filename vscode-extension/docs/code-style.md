@@ -29,9 +29,9 @@ The module layout and the `vscode`-free testability split are in
 - The wiring uses a `vscode.window.createOutputChannel('KubeCoder Session Restore')` for its
   diagnostics, pushed into `context.subscriptions` so the host disposes it on deactivate.
 - Never echo secrets. The extension dials only `127.0.0.1:44556`, sends no token, and injects
-  exactly one environment variable into its terminals — `KUBECODER_VSCODE_WINDOW_ID`, the
-  non-secret window token it mints at activation and sets on its
-  `EnvironmentVariableCollection` (no `env` block on `createTerminal`).
+  only non-secret values into its terminals — the `KUBECODER_VSCODE_WINDOW_ID` window token it
+  mints at activation and sets on its `EnvironmentVariableCollection` is opaque and authorises
+  nothing (no `env` block on `createTerminal`).
 
 ## Error handling
 
