@@ -1415,24 +1415,24 @@ def _ep01_client(config, settings, metadata_store) -> TestClient:
     return TestClient(create_app(context))
 
 
-def test_ep01_deletes_shadowed_copy_and_returns_updated_env(
+def test_ep01_deletes_every_copy_and_returns_updated_env(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-09-01: POST cleanup {shadowed, path} → 200 with the updated Environment (copy gone).
+    # TS-09-01 (CT-14): a BODYLESS POST → 200 with the updated Environment; every reported copy is
+    # gone (here a shadowed checkout and an orphaned clone, removed by the one call).
     write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_EP01_SHARED]})
     copy = metadata_store.env_dir("proj-a1b2c3") / "work" / "libs" / "thing"
     (copy / ".git").mkdir(parents=True)
+    clone = metadata_store.env_dir("proj-a1b2c3").parent.parent / "repos" / "stale-one"
+    (clone / ".git").mkdir(parents=True)
     client = _ep01_client(config, settings, metadata_store)
 
-    resp = client.post(
-        "/environments/proj-a1b2c3/repos/cleanup",
-        headers=AUTH,
-        json={"kind": "shadowed", "location": "libs/thing"},
-    )
+    resp = client.post("/environments/proj-a1b2c3/repos/cleanup", headers=AUTH)
 
     assert resp.status_code == 200
     assert resp.json()["deadWeightCopies"] == []
     assert not copy.exists()
+    assert not clone.exists()
 
 
 def test_ep01_requires_operator_token(
@@ -1440,10 +1440,7 @@ def test_ep01_requires_operator_token(
 ) -> None:
     write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
     client = _ep01_client(config, settings, metadata_store)
-    resp = client.post(
-        "/environments/proj-a1b2c3/repos/cleanup",
-        json={"kind": "shadowed", "location": "x"},
-    )
+    resp = client.post("/environments/proj-a1b2c3/repos/cleanup")
     assert resp.status_code == 401  # operator_only route
 
 
@@ -1452,38 +1449,37 @@ def test_ep01_unknown_env_is_404(
 ) -> None:
     # TS-09-05: unknown env → 404.
     client = _ep01_client(config, settings, metadata_store)
-    resp = client.post(
-        "/environments/ghost-abc123/repos/cleanup",
-        headers=AUTH,
-        json={"kind": "shadowed", "location": "x"},
-    )
+    resp = client.post("/environments/ghost-abc123/repos/cleanup", headers=AUTH)
     assert resp.status_code == 404
 
 
-def test_ep01_bad_kind_is_422(
+def test_ep01_ignores_a_body_from_an_old_client(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-09-05: a structurally malformed body (bad kind) → 422 (pydantic → problem+json).
-    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    # CT-14: the handler declares no body, so FastAPI never reads one — a client still POSTing the
+    # retired {kind, location} selector is IGNORED, not rejected (no 422), and gets the bulk action.
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_EP01_SHARED]})
+    copy = metadata_store.env_dir("proj-a1b2c3") / "work" / "libs" / "thing"
+    (copy / ".git").mkdir(parents=True)
     client = _ep01_client(config, settings, metadata_store)
+
     resp = client.post(
         "/environments/proj-a1b2c3/repos/cleanup",
         headers=AUTH,
-        json={"kind": "bogus", "location": "x"},
+        json={"kind": "bogus", "location": "ghost-slug"},
     )
-    assert resp.status_code == 422
-    assert resp.json()["type"] == "validation-error"
+
+    assert resp.status_code == 200
+    assert not copy.exists()
 
 
-def test_ep01_stale_target_is_409(
+def test_ep01_no_dead_weight_is_200(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-09-04: a well-formed target that is not a currently-reported copy → 409.
+    # CT-14: nothing to remove is a success with the unchanged env, never a 409 — the per-copy
+    # "not a currently-reported copy" refusal has no bulk equivalent.
     write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
     client = _ep01_client(config, settings, metadata_store)
-    resp = client.post(
-        "/environments/proj-a1b2c3/repos/cleanup",
-        headers=AUTH,
-        json={"kind": "orphaned", "location": "ghost-slug"},
-    )
-    assert resp.status_code == 409
+    resp = client.post("/environments/proj-a1b2c3/repos/cleanup", headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json()["deadWeightCopies"] == []

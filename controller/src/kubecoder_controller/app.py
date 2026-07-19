@@ -39,7 +39,6 @@ from kubecoder_contracts import (
     ProjectCommandResult,
     ProjectListResponse,
     RenameEnvironmentRequest,
-    RepoCleanupRequest,
     RepoSort,
     SessionCwdsResponse,
     SessionListResponse,
@@ -241,12 +240,11 @@ def create_app(context: ControllerContext) -> FastAPI:
         response_model=Environment,
         dependencies=operator_only,
     )
-    async def cleanup_repos(env_id: str, body: RepoCleanupRequest) -> Environment:
-        # EP-01 (slice 058): delete exactly one reported dead-weight repo copy and return the
-        # updated snapshot. Blocking (disk stat + rmtree), so it runs off the event loop.
-        return await anyio.to_thread.run_sync(
-            context.repo_cleanup_service.cleanup, env_id, body
-        )
+    async def cleanup_repos(env_id: str) -> Environment:
+        # EP-01 (slice 058, bulk since slice 103): re-detect the env's dead-weight repo copies,
+        # delete ALL of them and return the updated snapshot. Bodyless — there is nothing to
+        # select. Blocking (disk stat + rmtree), so it runs off the event loop.
+        return await anyio.to_thread.run_sync(context.repo_cleanup_service.cleanup, env_id)
 
     @app.post(
         "/environments/{env_id}/rename", response_model=Environment, dependencies=rename_auth

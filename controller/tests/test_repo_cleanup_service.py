@@ -1,6 +1,6 @@
-"""TS-09 — RepoCleanupService (EP-01): delete exactly one reported dead-weight copy, refuse a
-non-dead-weight / stale / incomplete-union target, never auto-delete (slice 058, D122,
-CT-12/CT-13/Q2/Q4)."""
+"""TS-09 — RepoCleanupService (EP-01): re-detect the env's dead weight and remove ALL of it, never
+touch what is not currently reported, never auto-delete (slice 058/103, D122, CT-12/CT-13/CT-14/
+Q2/Q4)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import DeadWeightKind, RepoCleanupRequest
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.metadata import MetadataStore
@@ -18,6 +17,8 @@ from .conftest import make_context, write_env
 
 _URL = "https://github.com/netide/Thing.git"  # repo_slug -> netide-thing
 _SHARED = {"url": _URL, "path": "libs/thing", "shared": True}
+_URL2 = "https://github.com/netide/Other.git"  # repo_slug -> netide-other
+_SHARED2 = {"url": _URL2, "path": "libs/other", "shared": True}
 
 
 def _svc(config, settings, metadata_store):
@@ -42,68 +43,92 @@ def _seed_orphaned(metadata_store: MetadataStore, env_id: str = "proj-a1b2c3") -
     return clone
 
 
-def test_cleanup_deletes_shadowed_and_clears_report(
+def test_cleanup_deletes_every_reported_copy_of_both_kinds(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-09-01 (CT-12): a reported shadowed copy is deleted; the returned snapshot no longer reports
-    # it.
+    # TS-09-01 (CT-12/CT-14): the bulk action removes ALL currently-reported dead weight in one
+    # call — several shadowed copies AND several orphaned clones — and the returned snapshot
+    # reports none left (so `cleanup_pending` drops with them).
+    svc = _svc(config, settings, metadata_store)
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED, _SHARED2]})
+    work = metadata_store.env_dir("proj-a1b2c3") / "work"
+    shadowed = [work / "libs" / "thing", work / "libs" / "other"]
+    repos_root = _project_root(metadata_store, "proj-a1b2c3") / "repos"
+    orphaned = [repos_root / "stale-one", repos_root / "stale-two"]
+    for path in shadowed + orphaned:
+        (path / ".git").mkdir(parents=True)
+
+    env = svc.cleanup("proj-a1b2c3")
+
+    assert [p for p in shadowed + orphaned if p.exists()] == []
+    assert env.dead_weight_copies == []
+    assert env.cleanup_pending is False
+
+
+def test_cleanup_with_no_dead_weight_is_a_success(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-14: nothing detected means nothing removed and the call SUCCEEDS with the unchanged env —
+    # the retired per-copy 409 has no bulk equivalent, because there is no target to reject.
+    svc = _svc(config, settings, metadata_store)
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+
+    env = svc.cleanup("proj-a1b2c3")
+
+    assert env.env_id == "proj-a1b2c3"
+    assert env.dead_weight_copies == []
+    assert env.cleanup_pending is False
+
+
+def test_cleanup_is_idempotent(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-14: an operator who taps Clean up twice gets a success and an env with no dead weight —
+    # the second call detects nothing and is not an error.
     svc = _svc(config, settings, metadata_store)
     copy = _seed_shadowed(metadata_store)
 
-    env = svc.cleanup(
-        "proj-a1b2c3", RepoCleanupRequest(kind=DeadWeightKind.shadowed, location="libs/thing")
-    )
+    svc.cleanup("proj-a1b2c3")
+    env = svc.cleanup("proj-a1b2c3")
 
     assert not copy.exists()
     assert env.dead_weight_copies == []
 
 
-def test_cleanup_deletes_orphaned_and_clears_report(
+def test_cleanup_leaves_a_still_shared_clone(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-09-02 (CT-12): a reported orphaned clone is deleted; the returned snapshot drops it.
-    svc = _svc(config, settings, metadata_store)
-    clone = _seed_orphaned(metadata_store)
-
-    env = svc.cleanup(
-        "proj-a1b2c3", RepoCleanupRequest(kind=DeadWeightKind.orphaned, location="netide-thing")
-    )
-
-    assert not clone.exists()
-    assert env.dead_weight_copies == []
-
-
-def test_cleanup_refuses_still_shared_clone(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-09-03 (CT-12/Q2): a clone a SIBLING env still marks shared is not a reported orphaned copy
-    # → 409, nothing deleted.
+    # TS-09-03 (CT-12/Q2): a clone a SIBLING env still marks shared is not detected as orphaned, so
+    # the bulk removal never reaches it — the call succeeds and the clone survives.
     svc = _svc(config, settings, metadata_store)
     clone = _seed_orphaned(metadata_store, "proj-a1b2c3")
     write_env(metadata_store, "proj-b4c5d6", "ns/Repo", manifest={"repos": [_SHARED]})  # sibling
 
-    with pytest.raises(ProblemException) as exc:
-        svc.cleanup(
-            "proj-a1b2c3",
-            RepoCleanupRequest(kind=DeadWeightKind.orphaned, location="netide-thing"),
-        )
+    env = svc.cleanup("proj-a1b2c3")
 
-    assert exc.value.problem.status == 409
     assert clone.exists()  # nothing deleted
+    assert env.dead_weight_copies == []
 
 
-def test_cleanup_stale_location_is_409(
+def test_cleanup_incomplete_union_leaves_orphaned_but_still_clears_shadowed(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-09-04 (Q4): a well-formed location that matches no currently-reported copy → 409.
+    # TS-09-07 (M1): a sibling env's manifest transiently unreadable → the project union is
+    # incomplete → NO orphaned copy is detected, so the bulk removal cannot delete the still-shared
+    # clone. The fail-safe is scoped to orphaned detection: this env's shadowed copy still goes.
     svc = _svc(config, settings, metadata_store)
-    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED]})
+    shadowed = metadata_store.env_dir("proj-a1b2c3") / "work" / "libs" / "thing"
+    (shadowed / ".git").mkdir(parents=True)
+    clone = _project_root(metadata_store, "proj-a1b2c3") / "repos" / "netide-other"
+    (clone / ".git").mkdir(parents=True)
+    write_env(metadata_store, "proj-b4c5d6", "ns/Repo", manifest={"repos": [_SHARED2]})  # shares it
+    shutil.rmtree(metadata_store.env_dir("proj-b4c5d6") / "work")  # B mid-reset → manifest gone
 
-    with pytest.raises(ProblemException) as exc:
-        svc.cleanup(
-            "proj-a1b2c3", RepoCleanupRequest(kind=DeadWeightKind.orphaned, location="ghost-slug")
-        )
-    assert exc.value.problem.status == 409
+    svc.cleanup("proj-a1b2c3")
+
+    assert clone.exists()  # the still-shared clone is never deleted during the incomplete window
+    assert not shadowed.exists()
 
 
 def test_cleanup_unknown_env_is_404(
@@ -112,45 +137,8 @@ def test_cleanup_unknown_env_is_404(
     # TS-09-05: an unknown env → 404.
     svc = _svc(config, settings, metadata_store)
     with pytest.raises(ProblemException) as exc:
-        svc.cleanup(
-            "ghost-abc123", RepoCleanupRequest(kind=DeadWeightKind.shadowed, location="x")
-        )
+        svc.cleanup("ghost-abc123")
     assert exc.value.problem.status == 404
-
-
-@pytest.mark.parametrize("bad", ["/abs/path", "../escape", "a/../b", ""])
-def test_cleanup_malformed_location_is_422(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore, bad: str
-) -> None:
-    # TS-09-05 (Q4): an absolute / traversing / empty location → 422 (structural).
-    svc = _svc(config, settings, metadata_store)
-    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
-    with pytest.raises(ProblemException) as exc:
-        svc.cleanup(
-            "proj-a1b2c3", RepoCleanupRequest(kind=DeadWeightKind.shadowed, location=bad)
-        )
-    assert exc.value.problem.status == 422
-
-
-def test_cleanup_incomplete_union_refuses_orphaned(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
-) -> None:
-    # TS-09-07 (M1): a sibling env's manifest transiently unreadable → the project union is
-    # incomplete → an orphaned delete during the window is 409, the still-shared clone is NOT
-    # deleted.
-    svc = _svc(config, settings, metadata_store)
-    clone = _seed_orphaned(metadata_store, "proj-a1b2c3")
-    write_env(metadata_store, "proj-b4c5d6", "ns/Repo", manifest={"repos": [_SHARED]})  # shares R
-    shutil.rmtree(metadata_store.env_dir("proj-b4c5d6") / "work")  # B mid-reset → manifest gone
-
-    with pytest.raises(ProblemException) as exc:
-        svc.cleanup(
-            "proj-a1b2c3",
-            RepoCleanupRequest(kind=DeadWeightKind.orphaned, location="netide-thing"),
-        )
-
-    assert exc.value.problem.status == 409
-    assert clone.exists()  # the still-shared clone is never deleted during the incomplete window
 
 
 def test_cleanup_shadowed_accepts_interior_slash(
@@ -162,21 +150,43 @@ def test_cleanup_shadowed_accepts_interior_slash(
     copy = _seed_shadowed(metadata_store)
     assert copy.exists()
 
-    svc.cleanup(
-        "proj-a1b2c3", RepoCleanupRequest(kind=DeadWeightKind.shadowed, location="libs/thing")
-    )
+    svc.cleanup("proj-a1b2c3")
 
     assert not copy.exists()
     assert copy.parent.is_dir()  # only the leaf removed
+
+
+def test_cleanup_refuses_a_traversing_detected_location(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # m4: a shadowed location comes from `ExtraRepo.path` off a hand-written manifest, which is an
+    # unvalidated str — a '..'-traversing value reaches the detector's output and must not be
+    # pointed at the removal primitives, even though it happens to resolve back inside work/.
+    svc = _svc(config, settings, metadata_store)
+    write_env(
+        metadata_store,
+        "proj-a1b2c3",
+        "ns/Repo",
+        manifest={"repos": [{"url": _URL, "path": "a/../b", "shared": True}]},
+    )
+    work = metadata_store.env_dir("proj-a1b2c3") / "work"
+    (work / "a").mkdir(parents=True)
+    (work / "b" / ".git").mkdir(parents=True)
+
+    with pytest.raises(ProblemException) as exc:
+        svc.cleanup("proj-a1b2c3")
+
+    assert exc.value.problem.status == 409
+    assert (work / "b").exists()  # the traversing target was NOT deleted
 
 
 def test_cleanup_symlinked_escape_is_409_not_500(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # Minor 1: a reported orphaned copy that is actually a symlink escaping the project tree (its
-    # target holds .git, so the detector follows the link and reports it orphaned). EP-01 matches
-    # the reported copy, but the bounded delete's resolve()+is_relative_to guard refuses it → this
-    # must surface as a clean 409 (a state conflict), NOT a 500, and the target is NOT deleted.
+    # target holds .git, so the detector follows the link and reports it orphaned). The bulk delete
+    # reaches it, but the bounded delete's resolve()+is_relative_to guard refuses it → this must
+    # surface as a clean 409 (a state conflict), NOT a 500, and the target is NOT deleted.
     svc = _svc(config, settings, metadata_store)
     write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
     # A dir OUTSIDE the zfs root, holding a .git, plus a repos/<name> symlink pointing at it.
@@ -187,11 +197,34 @@ def test_cleanup_symlinked_escape_is_409_not_500(
     (repos / "escaper").symlink_to(outside)
 
     with pytest.raises(ProblemException) as exc:
-        svc.cleanup(
-            "proj-a1b2c3", RepoCleanupRequest(kind=DeadWeightKind.orphaned, location="escaper")
-        )
+        svc.cleanup("proj-a1b2c3")
 
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "conflict"
     assert (outside / ".git").exists()  # the escaping symlink's target was NOT deleted
     assert (repos / "escaper").is_symlink()  # the symlink itself is left in place
+
+
+def test_cleanup_escape_refuses_only_that_copy_and_says_so(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The mid-loop decision, pinned: the removals are NOT transactional and the guard is per copy,
+    # so an escaping copy neither stops nor undoes the others — the genuine copies are gone and the
+    # 409's detail says the others were removed rather than implying nothing happened.
+    svc = _svc(config, settings, metadata_store)
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    outside = metadata_store.root.parent / "outside-tree"
+    (outside / ".git").mkdir(parents=True)
+    repos = _project_root(metadata_store, "proj-a1b2c3") / "repos"
+    genuine = repos / "stale-one"
+    (genuine / ".git").mkdir(parents=True)
+    (repos / "escaper").symlink_to(outside)
+
+    with pytest.raises(ProblemException) as exc:
+        svc.cleanup("proj-a1b2c3")
+
+    assert exc.value.problem.status == 409
+    assert not genuine.exists()  # the removable copy WAS removed
+    assert (outside / ".git").exists()  # the escaping one was not
+    assert exc.value.problem.detail is not None
+    assert "1 of 2" in exc.value.problem.detail
