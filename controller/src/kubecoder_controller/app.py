@@ -2,10 +2,12 @@
 
 Phase 3a wires the read surface — environments (list/get), repo discovery, profiles,
 capacity, health — against a :class:`~kubecoder_controller.context.ControllerContext`.
-Four routes are unauthenticated — the two k8s probes (``/healthz``, ``/readyz``) and the two
-browser-followed redirects (``/environments/{env_id}/tunnel/open``, D089; ``/logs/{env_id}``,
-D171); every other route requires the surface ① bearer token. The mutating endpoints
-(create/stop/start/delete + the tunnel proxy) land in 3b.
+This module declares four unauthenticated routes — the two k8s probes (``/healthz``, ``/readyz``)
+and the two browser-followed redirects (``/environments/{env_id}/tunnel/open``, D089;
+``/logs/{env_id}``, D171); every other route declared here requires the surface ① bearer token.
+FastAPI additionally serves ``/openapi.json``, ``/docs`` and ``/redoc`` without a bearer (not
+overridden below) — see ``controller/docs/architecture/auth.md`` for the full open surface. The
+mutating endpoints (create/stop/start/delete + the tunnel proxy) land in 3b.
 
 The sync ``kubernetes`` client and the disk reads are blocking, so they run off the event
 loop via ``anyio.to_thread`` (the controller is otherwise async FastAPI + uvicorn).

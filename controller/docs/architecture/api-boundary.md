@@ -34,10 +34,12 @@ The surface:
 - **health** — `GET /healthz`, `GET /readyz` (Kubernetes probes).
 - **logs redirect** — `GET /logs/{envId}` → the env's container logs in Headlamp (D171, below).
 
-Exactly **four** of the routes above are unauthenticated: the two health probes, which are
-machine-called, and the two browser-followed redirects `GET .../tunnel/open` and `GET /logs/{envId}`.
-Every other route requires the bearer token. Both redirects are covered in their own sections below;
-the auth model itself is [auth.md](auth.md).
+**Four** of the routes above are unauthenticated: the two health probes, which are machine-called,
+and the two browser-followed redirects `GET .../tunnel/open` and `GET /logs/{envId}`. Every other
+route listed here requires the bearer token. Note this counts only what *this API declares* — FastAPI
+also serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc` unauthenticated, which
+[auth.md](auth.md) covers as part of the exposed open surface. Both redirects are covered in their
+own sections below; the auth model itself is [auth.md](auth.md).
 
 ## Status codes & the async shape
 
@@ -62,8 +64,8 @@ principal resolution + the self-action guard (200/401/403 semantics) are documen
 
 ## The tunnel-open redirect (D089)
 
-`GET /environments/{id}/tunnel/open` is deliberately **unauthenticated** (one of the four open
-routes — see below): it is a tappable https link the operator opens from Telegram, which
+`GET /environments/{id}/tunnel/open` is deliberately **unauthenticated** (one of the four this API
+declares open — see below): it is a tappable https link the operator opens from Telegram, which
 **307-redirects** to
 the worker's raw `vscode://` deep link. The controller rewrites the *surfaced* tunnel URL to this
 https link at the route layer and in the env projection, but the live tunnel value stays the raw deep
@@ -98,8 +100,10 @@ there are no failure modes here to conflate. Because the id is never validated, 
 `Location` header as caller input; `RedirectResponse` percent-quotes that value, so a hostile path
 segment is encoded rather than splitting the response.
 
-**The open-route set is therefore four:** `/healthz` and `/readyz` (k8s probes, machine-called) and
-`tunnel/open` + `/logs/{envId}` (browser-followed redirects). The two redirects are open for the
+**Surface ① therefore declares four open routes:** `/healthz` and `/readyz` (k8s probes,
+machine-called) and `tunnel/open` + `/logs/{envId}` (browser-followed redirects) — plus the
+framework's own documentation routes, which [auth.md](auth.md) accounts for. The two redirects are
+open for the
 same reason: the operator follows them from a Telegram message, in a browser, which carries no
 bearer token. The controller Service they sit on is published LAN-only (`isPublic: false`). Neither
 redirect *target* is controller-owned: `tunnel/open`'s is the worker's `vscode://` deep link, and

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -1186,27 +1187,47 @@ def test_logs_redirects_307_for_non_running_env(
     assert client.get(f"/logs/{ENV_ID}").status_code == 307
 
 
-def test_open_route_set_is_exactly_these_four(
+def test_unauthenticated_surface_is_exactly_the_known_routes(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # The open set is asserted in prose at six places (app.py's module docstring, both redirect
-    # comments, api-boundary.md's inventory + its /logs section, auth.md, the wire contract). Pin it
-    # mechanically so the code is the thing that decides: a new route declared without
-    # `dependencies=`, or a refactor that wraps one of these four in operator_only, fails HERE
-    # rather than silently contradicting every one of those documents.
+    # The open surface is asserted in prose in several places (app.py's module docstring, both
+    # redirect comments, api-boundary.md, auth.md, the wire contract), so pin it here and let the
+    # code decide. The probe is BEHAVIOURAL — call every declared route with no Authorization header
+    # and see which ones fail to demand a token — not introspective over `dependencies=`. An earlier
+    # introspective form of this test was wrong twice over: it scored a route as guarded if it
+    # carried ANY `Depends` (auth-related or not), and its `isinstance(route, APIRoute)` filter
+    # silently dropped the framework's own routes, which are precisely the ones an audit misses.
     context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
     app = create_app(context)
-    open_paths = {
-        route.path
-        for route in app.routes
-        if isinstance(route, APIRoute) and not route.dependant.dependencies
+    client = TestClient(app, follow_redirects=False)
+
+    declared_open: set[str] = set()
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        probe_path = re.sub(r"\{[^}]+\}", "probe-abc123", route.path)
+        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+            if client.request(method, probe_path).status_code != 401:
+                declared_open.add(f"{method} {route.path}")
+
+    # The four surface ① declares. Anything else reaching this set is a route that forgot its guard;
+    # anything leaving it is a redirect that has been wrapped in one (which would break the
+    # operator's Telegram links, since a browser follow carries no bearer).
+    assert declared_open == {
+        "GET /healthz",
+        "GET /readyz",
+        "GET /environments/{env_id}/tunnel/open",
+        "GET /logs/{env_id}",
     }
-    assert open_paths == {
-        "/healthz",
-        "/readyz",
-        "/environments/{env_id}/tunnel/open",
-        "/logs/{env_id}",
-    }
+
+    # NOT the whole unauthenticated surface: FastAPI serves its own documentation routes and the app
+    # factory overrides none of them, so these answer without a bearer too (`/openapi.json`
+    # publishes every documented path and schema). Pre-existing and outside this task's remit to
+    # change — asserted so the docs' "four declared, plus these" scoping stays honest, and so
+    # closing them (e.g. `openapi_url=None`) trips this test and the prose is updated with it.
+    framework_open = {route.path for route in app.routes if not isinstance(route, APIRoute)}
+    assert framework_open == {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
+    assert client.get("/openapi.json").status_code == 200
 
 
 def test_logs_location_is_percent_quoted(
