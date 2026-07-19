@@ -65,6 +65,15 @@ whatever — and KubeCoder validates almost none of it. The keys documented unde
 [`profiles`](#profiles), [`services`](#services) and [`toolchains`](#toolchains) are the *siblings*
 of `container`, not its contents.
 
+**One deployment-wide convention rides on that passthrough: every container spec in this file
+declares `imagePullPolicy: Always`.** The catalog's images float on mutable tags, so without it a
+node that already holds a layer keeps serving a stale rebuild indefinitely. It is written on every
+profile `mainContainer` and every service and toolchain `container` — including the ones whose tag
+would already imply it, so that the full set is greppable — and it is an **interim** measure, to be
+removed when the catalog's images are pinned to explicit versions. Add it to any new profile,
+service or toolchain entry. The two [`images`](#images) references are deliberately outside this:
+they are image volumes, not containers, and have no such key.
+
 **A handful of things are checked at startup, and each of them is fatal.** The controller refuses to
 start — logging the problem and exiting — when:
 
@@ -72,6 +81,10 @@ start — logging the problem and exiting — when:
   `resources` omits `resources.limits.memory`;
 - any toolchain `container` omits an explicit `command` (toolchains never default it, unlike an
   inline tool in a repository's manifest, which defaults to `cat`);
+- a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
+  `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and both of its
+  keys). Everything else has a default, and `services`, `toolchains`, `secretCatalog`, `whitelist`
+  and `nodes` default to empty;
 - `defaultProfile` does not name a key of `profiles`;
 - `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
 - a toolchain declares only one of `buildScript` / `busyboxShareImage`, a blank `shell`, a
@@ -100,14 +113,25 @@ Each one is recreated from the config that has just been read. So a catalog edit
 waiting for someone to rebuild an environment: the deploy that delivers it also recreates the pods
 that consume it.
 
-Two things follow from this that are easy to get wrong:
+Two things around this are easy to get wrong:
 
-- **No sync will report a pending change from this file.** The comparison a sync makes is between a
-  running pod and a freshly composed candidate, and it looks at a fixed set of things — a
-  container's image, resources, ports, secrets, GitHub grant, and each tool's image, command, args,
-  tty, working directory, environment and resources. `imagePullPolicy` is **not** among them, and
-  neither is `instructions`. Editing either changes nothing about what a sync says; both simply
-  arrive with the pod the deploy recreates.
+- **Part of this file is visible to a sync, and part of it is not.** The check a sync makes compares
+  a running pod against a freshly composed candidate, over eight things: the dev container's
+  **image** and its **resources**, its **memory limit**, its **ports**, the projected **secrets**,
+  the **GitHub grant**, which catalog **services** are selected and which of their ports are
+  exposed, each **tool sidecar's own content** (image, command, args, tty, working directory,
+  environment, resources), and the set of **shared repositories**.
+
+    Some of that is authored here: a profile's `mainContainer` image, resources and memory limit,
+    and every toolchain's `container`. Some of it is not — a **service's** `container` is never
+    compared, only which services the environment selects and which of their ports it exposes, so a
+    service's image or memory limit can change without any sync noticing. `imagePullPolicy` and
+    `instructions` are in none of it.
+
+    You will not normally meet this, because the deploy that delivered the change already recreated
+    every running environment. It shows up when one was left behind — the roll skips an environment
+    that already has an operation in flight, logging a warning when it does — and a later sync on
+    that environment then reports that a restart is needed, over a difference that came from here.
 - **Editing this file is a deployment-wide act.** There is no per-environment scope. Changing a
   service's memory limit changes it for every environment that selects that service, on the next
   deploy.
@@ -298,6 +322,9 @@ The **profile catalog**: a map of profile name to definition. A repository picks
 `profile:` in its [`.kubecoder/config.yaml`](config-yaml.md#profile), and the profile decides what
 the dev container is.
 
+The block itself is **required** — there is no default, and a deployment with no profiles could not
+build an environment anyway.
+
 | Key | Meaning |
 | --- | --- |
 | `mainContainer` | the dev container as a **raw Kubernetes container spec**. **Required**, and it **must** carry `resources.limits.memory` |
@@ -328,6 +355,9 @@ change it, deliberately.
 The **service catalog**: a map of service name to definition. A repository selects one by name in
 its [`services:`](config-yaml.md#services) list and gets it as a sidecar in the same pod, reachable
 on `localhost`.
+
+The block is **optional** and defaults to empty — a deployment that curates no services simply has
+none to select.
 
 | Key | Meaning |
 | --- | --- |
@@ -362,6 +392,8 @@ The **toolchain catalog**: a map of toolchain name to definition. A repository s
 [`kc cexec <name> <command>`](cli/kc-cexec.md). Toolchains are their own namespace — a name here is
 not thereby a service or a profile.
 
+Like `services`, the block is **optional** and defaults to empty.
+
 | Key | Meaning |
 | --- | --- |
 | `container` | the sidecar as a **raw Kubernetes container spec**. **Required**; must carry `resources.limits.memory` **and** an explicit `command` |
@@ -382,10 +414,26 @@ must idle — `[sleep, infinity]` is the usual choice.
 
 **`homeOverlays`** lets a toolchain declare the persistent home directories it needs, so a
 repository selecting it does not have to know. Each entry is a single direct child of the home
-directory (`.corepack`, `.gradle`). The controller **unions and deduplicates** three sources —
-its own built-in list, the selecting repository's own
-[`homeOverlays`](config-yaml.md#homeoverlays), and every selected toolchain's list — so declaring a
-directory another source already covers is harmless. Two rules follow:
+directory (`.corepack`, `.gradle`). The controller **unions** three sources — its own built-in list,
+the selecting repository's own [`homeOverlays`](config-yaml.md#homeoverlays), and every selected
+toolchain's list — and deduplicates them by **exact directory name**. So declaring a directory
+another source already declares, spelled identically, is harmless.
+
+**Spelled differently, it is an error — and the error lands on the repository, not on you.** Each
+entry becomes a Kubernetes volume named after the directory minus its leading dot (`.gradle` →
+`home-gradle`), and it is that derived name that has to be unique. A toolchain declaring `gradle`
+therefore collides with a repository declaring `.gradle`: same derived name, not an exact-dirname
+repeat, so it is a conflict rather than a deduplication, and it is rejected naming both sources. The
+same rejection catches a differently-dotted spelling of a built-in directory (`npm-global` for the
+built-in `.npm-global`, or `local`) and an entry whose derived name is not a valid DNS label.
+
+That rejection surfaces exactly where every other bad-manifest rejection does, in **every**
+environment that selects the toolchain and declares the other spelling: creating, starting or
+resetting one puts it in **error**, and syncing one **fails the sync** and applies nothing. Since a
+catalog entry is shared, a one-word edit here can break a set of environments at once — so prefer
+the dotted spelling the home directory actually uses.
+
+Two more rules:
 
 - **There is no inheritance between entries.** An image built *from* another toolchain's image does
   not inherit its overlays; the union reads each selected toolchain's own list, so the derived entry
@@ -457,7 +505,8 @@ Both default to empty.
 ### `storage`
 
 Where environment storage lives. Two paths for one dataset — the controller reaches it through a
-mount, environment pods reach it directly on the node.
+mount, environment pods reach it directly on the node. The block is **required**, because
+`zfsHostPath` inside it has no default.
 
 | Key | Meaning |
 | --- | --- |
@@ -484,7 +533,8 @@ Default `https://api.github.com`; change it for a GitHub Enterprise deployment.
 
 ### `images`
 
-The two platform images every environment pod gets, independently of its profile.
+The two platform images every environment pod gets, independently of its profile. The block is
+**required**, and so is each of its two keys.
 
 | Key | Meaning |
 | --- | --- |
