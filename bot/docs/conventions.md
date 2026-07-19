@@ -184,10 +184,18 @@ message arrival that would clear it. The rule:
   task (`Application.__update_fetcher`'s `else` branch), so all updates share a single
   `contextvars.Context`; per-update isolation is what the *rejected* concurrent configuration would
   have given. It is effectively a process-lifetime flag, narrowed to one action solely by the
-  wrapper's `finally`. **Nothing may be awaited between the `set()` and the `try`** — a
-  `BaseException` there would wedge the flag for the life of the process and silently disable the
-  indicator everywhere. Pinned by
-  `test_a_cancelled_action_does_not_wedge_the_re_entrancy_guard`.
+  wrapper's `finally` — so a flag left set is a **silent, pod-lifetime** failure: every later action
+  takes the re-entrancy pass-through, no indicator is ever raised again, and nothing is logged.
+  The wrapper is therefore written so that integrity is **structural, not conventional**: the
+  `set()` and its reset bracket everything in one `try`/`finally`, the ticker's creation included,
+  and the region between the `set()` and the `try` is empty (`ticker` is pre-bound *above* the
+  `set()` to keep it that way). Note the hazard is **raising, not awaiting** — an ordinary
+  `Exception` from a non-awaiting statement placed in that region would wedge the flag just as
+  surely as a `BaseException` from an awaited one. Two tests pin the release, one per exception
+  class: `test_a_raise_while_starting_the_indicator_does_not_wedge_the_guard` (an `Exception`
+  raised before the handler runs at all) and
+  `test_a_cancelled_action_does_not_wedge_the_re_entrancy_guard` (a `CancelledError` from inside
+  the handler). Both assert a *subsequent* action still gets an indicator.
 - **`concurrent_updates` stays unset.** The ticker does not need it — the long call is `await`ed
   inside the handler, so the loop is free and the ticker task runs normally. Enabling it would
   change the ordering the conversation state, the `chat_data` stashes (D146) and `events.py`'s

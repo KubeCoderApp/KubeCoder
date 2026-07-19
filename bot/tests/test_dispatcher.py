@@ -3414,6 +3414,37 @@ def test_an_unhandled_exception_still_stops_the_typing_action(controller, monkey
     drive(controller, body)
 
 
+def test_a_raise_while_starting_the_indicator_does_not_wedge_the_guard(
+    controller, monkeypatch
+) -> None:
+    # The other half of the wedge hazard, and the one an `await`-shaped rule would miss: the danger
+    # is RAISING, not awaiting. Everything between _ACTIVE.set() and the wrapper's try must be
+    # empty, because an ordinary Exception from a non-awaiting statement there leaves the flag set
+    # just as surely as a cancellation would — and _ACTIVE is process-lifetime (see the sibling test
+    # below), so that is every later action silently losing its indicator, with a green suite.
+    # Starting the ticker is the statement in question, so make its creation blow up.
+    _fast_forward(monkeypatch)
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+    real_indicate = typing_indicator._indicate
+
+    def exploding_indicate(bot, chat_id):  # raises during argument evaluation, before create_task
+        raise RuntimeError("simulated failure starting the indicator")
+
+    monkeypatch.setattr(typing_indicator, "_indicate", exploding_indicate)
+
+    async def body(d) -> None:
+        await d.message("/ls")  # update 1: the wrapper raises before the handler runs at all
+        assert "Something went wrong" in d.rec.of("sendMessage")[-1]["text"]
+
+        monkeypatch.setattr(typing_indicator, "_indicate", real_indicate)
+        _slow_controller(controller, "list_environments")
+        await d.message("/ls")  # update 2 — a fresh, slow operator action
+
+        assert d.rec.of("sendChatAction"), "the guard stayed set and disabled the indicator"
+
+    drive(controller, body)
+
+
 def test_a_cancelled_action_does_not_wedge_the_re_entrancy_guard(controller, monkeypatch) -> None:
     # _ACTIVE is NOT per-update-scoped: with concurrent_updates unset PTB awaits every update inline
     # in one long-lived fetcher task, so they share a single contextvars.Context and the flag is

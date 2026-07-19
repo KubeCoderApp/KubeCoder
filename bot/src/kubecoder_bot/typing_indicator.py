@@ -52,10 +52,16 @@ slice deliberately keeps) that buys **no** per-update isolation: PTB takes the
 so every update is awaited inline in the one long-lived fetcher task and they all share a single
 ``contextvars.Context``. Per-update context isolation is what the *rejected* concurrent
 configuration would have given. So this is effectively a **process-lifetime flag**, narrowed to one
-operator action by exactly one thing: the ``finally`` that resets it. Nothing may be awaited between
-the ``set()`` and the ``try`` — a ``BaseException`` delivered in such a window would wedge the flag
-for the life of the process and silently disable the indicator for every later action. The wrapper
-below is written with no suspension point in that gap for precisely this reason.
+operator action by exactly one thing: the ``finally`` that resets it.
+
+That makes a wedge the failure mode to design against — a flag left set is silent, disables the
+indicator for every later action for the life of the pod, and logs nothing. The wrapper therefore
+brackets **everything** between the ``set()`` and the reset in one ``try``/``finally``, including
+starting the ticker, so any exit whatsoever releases the flag. Note the hazard is *raising*, not
+awaiting: an ordinary ``Exception`` from a non-awaiting statement placed above the ``try`` would
+wedge it just as surely as a ``BaseException`` from an awaited one — so the rule is that the region
+between the ``set()`` and the ``try`` stays **empty**, and as shipped it holds zero statements
+(``ticker`` is pre-bound *above* the ``set()`` to keep it that way).
 
 **Best-effort, never load-bearing** — the same posture as the callback-query ack: a
 ``sendChatAction`` failure is swallowed and logged at debug, because a cosmetic animation must
@@ -140,20 +146,27 @@ def with_typing(
     ) -> Any:
         if _ACTIVE.get():  # a delegating entry point inside another one — one indicator, not two
             return await handler(update, context, *args, **kwargs)
-        # Nothing between this set() and the try may suspend — see the module docstring's note on
-        # what _ACTIVE actually is. create_task schedules without awaiting, so this gap is empty.
+        # The set() and its reset bracket EVERYTHING below via try/finally — deliberately, so the
+        # flag's integrity is structural rather than a rule a later edit has to remember. _ACTIVE is
+        # process-lifetime (see the module docstring), so anything that could raise between the
+        # set() and the try would wedge it for the life of the pod: there is nothing between them,
+        # not even the ticker's creation, and `ticker` is pre-bound ABOVE the set() so that stays
+        # true. The pre-binding also lets the finally tell "never started" from "started" rather
+        # than masking a raise from create_task with an UnboundLocalError.
+        ticker: asyncio.Task | None = None
         token = _ACTIVE.set(True)
-        ticker = asyncio.create_task(_indicate(context.bot, update.effective_chat.id))
         try:
+            ticker = asyncio.create_task(_indicate(context.bot, update.effective_chat.id))
             return await handler(update, context, *args, **kwargs)
         finally:
             _ACTIVE.reset(token)
-            ticker.cancel()
-            # Reaped, not just cancelled, so no "Task was destroyed but it is pending" escapes.
-            # This suppress would also absorb a CancelledError aimed at the *enclosing* task, but
-            # PTB never delivers one here: Application.stop() retires the update fetcher by
-            # enqueuing _STOP_SIGNAL and awaiting the task, it does not cancel it.
-            with suppress(asyncio.CancelledError):
-                await ticker
+            if ticker is not None:
+                ticker.cancel()
+                # Reaped, not just cancelled, so no "Task was destroyed but it is pending" escapes.
+                # This suppress would also absorb a CancelledError aimed at the *enclosing* task,
+                # but PTB never delivers one here: Application.stop() retires the update fetcher by
+                # enqueuing _STOP_SIGNAL and awaiting the task, it does not cancel it.
+                with suppress(asyncio.CancelledError):
+                    await ticker
 
     return wrapper
