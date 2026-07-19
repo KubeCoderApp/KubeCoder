@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -123,3 +124,28 @@ def test_tunnel_502_when_worker_unreachable(
         asyncio.run(svc.start(ENV_ID))
     assert exc.value.problem.status == 502
     assert exc.value.problem.type == "worker-unreachable"
+
+
+# --- worker-op error mapping: operator-facing copy only (slice 085 §4c) ------------------
+
+
+def test_worker_unreachable_problem_carries_no_raw_exception_text(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The tunnel proxy has only the transport mapping, and it follows the same posture: the
+    problem carries operator copy only, the raw transport message goes to the log."""
+    svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.tunnel"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.start(ENV_ID))
+
+    problem = exc.value.problem
+    assert problem.status == 502
+    assert problem.type == "worker-unreachable"
+    assert problem.title == "worker is unreachable"
+    assert problem.detail is None
+    assert "connection refused" in caplog.text

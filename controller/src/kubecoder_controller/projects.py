@@ -21,6 +21,7 @@ a normal ``200`` result (``ok=false``, nonzero ``exitCode``) — the worker alre
 from __future__ import annotations
 
 import base64
+import logging
 from collections.abc import Callable, Coroutine
 from typing import TypeVar
 
@@ -40,6 +41,8 @@ from .k8s import K8sClient
 from .live import LiveCache
 from .store import EnvironmentStore
 from .worker_client import WorkerClient, WorkerUnreachable
+
+logger = logging.getLogger(__name__)
 
 CONTROL_TOKEN_KEY = "controlToken"
 
@@ -116,19 +119,23 @@ class ProjectService:
 
     @staticmethod
     def _unreachable(exc: Exception) -> ProblemException:
-        return ProblemException(
-            502, ProblemType.worker_unreachable, "worker is unreachable", detail=str(exc)
-        )
+        """502 with operator-facing copy only — the raw transport error goes to the log."""
+        logger.warning("worker project op — worker unreachable: %s", exc)
+        return ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
 
     @staticmethod
     def _worker_origin(exc: httpx.HTTPStatusError) -> ProblemException:
         """Map a worker-origin HTTP status to the controller's own problem+json: a worker 404 →
         404 not-found (unknown ``{verb}`` or a selector naming no component), everything else
-        (incl. a 500 from a malformed ``.kubecoder/project.yaml``) → 500 internal."""
+        (incl. a 500 from a malformed ``.kubecoder/project.yaml``) → 500 internal.
+
+        The raw httpx error is logged — the only diagnostic for a worker-origin failure — and
+        never put in the operator-facing ``detail``."""
+        logger.warning(
+            "worker project op — worker returned %s: %s", exc.response.status_code, exc
+        )
         if exc.response.status_code == 404:
             return ProblemException(
                 404, ProblemType.not_found, "unknown project verb or component"
             )
-        return ProblemException(
-            500, ProblemType.internal, "worker project op failed", detail=str(exc)
-        )
+        return ProblemException(500, ProblemType.internal, "worker project op failed")

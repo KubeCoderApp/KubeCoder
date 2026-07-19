@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 from types import SimpleNamespace
 
 import httpx
@@ -23,9 +24,13 @@ TOKEN = "control-token-xyz"
 
 
 def _http_status_error(status: int) -> httpx.HTTPStatusError:
+    """The exception ``raise_for_status`` itself raises — its message carries the worker URL and
+    the MDN status link, the text slice 085 §4 saw leak onto the operator-facing problem."""
     request = httpx.Request("POST", "http://10.0.0.7:44555/projects/build")
     response = httpx.Response(status, request=request)
-    return httpx.HTTPStatusError("worker error", request=request, response=response)
+    with pytest.raises(httpx.HTTPStatusError) as exc:
+        response.raise_for_status()
+    return exc.value
 
 
 class FakeWorker:
@@ -207,3 +212,49 @@ def test_run_malformed_manifest_passes_through_500(
         asyncio.run(svc.list(ENV_ID))
     assert exc.value.problem.status == 500
     assert exc.value.problem.type == "internal"
+
+
+# --- worker-op error mapping: operator-facing copy only (slice 085 §4c) ------------------
+
+
+def test_worker_500_problem_carries_no_raw_exception_text(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Same posture as the session proxy: the httpx repr never reaches the operator, and the
+    raw text lands in the pod log instead."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=500))
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.projects"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.run(ENV_ID, "build", None))
+
+    problem = exc.value.problem
+    assert problem.status == 500
+    assert problem.type == "internal"
+    assert problem.detail is None
+    body = problem.model_dump_json()
+    assert "http://" not in body
+    assert "developer.mozilla.org" not in body
+    assert "http://10.0.0.7:44555/projects/build" in caplog.text
+
+
+def test_worker_unreachable_problem_carries_no_raw_exception_text(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.projects"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.list(ENV_ID))
+
+    problem = exc.value.problem
+    assert problem.status == 502
+    assert problem.type == "worker-unreachable"
+    assert problem.detail is None
+    assert "connection refused" in caplog.text

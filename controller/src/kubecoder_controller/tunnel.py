@@ -12,6 +12,7 @@ the event loop via ``anyio.to_thread``; the worker call itself is async ``httpx`
 from __future__ import annotations
 
 import base64
+import logging
 
 import anyio.to_thread
 
@@ -23,6 +24,8 @@ from .k8s import K8sClient
 from .live import LiveCache
 from .store import EnvironmentStore
 from .worker_client import WorkerClient, WorkerUnreachable
+
+logger = logging.getLogger(__name__)
 
 CONTROL_TOKEN_KEY = "controlToken"
 
@@ -92,6 +95,6 @@ class TunnelService:
 
     @staticmethod
     def _unreachable(exc: Exception) -> ProblemException:
-        return ProblemException(
-            502, ProblemType.worker_unreachable, "worker is unreachable", detail=str(exc)
-        )
+        """502 with operator-facing copy only — the raw transport error goes to the log."""
+        logger.warning("worker tunnel op — worker unreachable: %s", exc)
+        return ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")

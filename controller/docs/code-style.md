@@ -43,6 +43,12 @@ There is **no** type-checker step (no mypy/pyright in the pipeline) and **no** r
 - `ProblemType` slugs come from `kubecoder_contracts` (`not_found`, `validation_error`,
   `conflict`, `admission_blocked`, `namespace_not_whitelisted`, `unauthenticated`,
   `worker_unreachable`, `internal`). Pick the existing slug; don't stringly-type a new one.
+- A problem's `title`/`detail` are **operator-facing copy** — the bot renders them verbatim into
+  the chat. Never pass a library exception into them: `detail=str(exc)` on an `httpx` error leaks
+  the pod IP, the internal URL and an MDN link to the operator. Log the raw text instead (see
+  `sessions.py`/`projects.py`/`tunnel.py`'s `_unreachable` / `_worker_origin`) and omit `detail`
+  when the `title` already says everything. Full posture:
+  [`docs/architecture/errors.md`](architecture/errors.md).
 - Validate **synchronously** in the request path so the caller gets an immediate 4xx, then do
   slow work async (`environment_service.create` validates then `executor.submit`s the
   bring-up). A failure in the async half has no pod to read a phase from, so it is *recorded*

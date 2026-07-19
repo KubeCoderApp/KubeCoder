@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -35,9 +36,14 @@ TOKEN = "control-token-xyz"
 
 
 def _http_status_error(status: int) -> httpx.HTTPStatusError:
+    """The exception ``raise_for_status`` itself raises, so its message is httpx's real text —
+    the worker URL plus the MDN status link. That is the text slice 085 §4 saw leak onto the
+    operator-facing problem ``detail``, so the mapping tests must face the genuine article."""
     request = httpx.Request("POST", "http://10.0.0.7:44555/sessions")
     response = httpx.Response(status, request=request)
-    return httpx.HTTPStatusError("worker error", request=request, response=response)
+    with pytest.raises(httpx.HTTPStatusError) as exc:
+        response.raise_for_status()
+    return exc.value
 
 
 SNAP_TIME = datetime(2026, 6, 16, 18, 40, 11)
@@ -391,6 +397,10 @@ def test_send_busy_session_passes_through_409_session_busy(
         asyncio.run(svc.send(ENV_ID, "claude", "hi"))
     assert exc.value.problem.status == 409
     assert exc.value.problem.type == "session-busy"
+    # The curated operator copy on this branch is unchanged by the §4c leak fix (it is the
+    # problem `title` — this branch never carried a `detail`).
+    assert exc.value.problem.title == "session is busy with an in-flight turn"
+    assert exc.value.problem.detail is None
 
 
 def test_env_not_running_409_is_distinct_conflict_type(
@@ -643,3 +653,68 @@ def test_response_disconnect_closes_upstream_stream(
 
     assert first == b"event: log\n"
     assert rec.exited is True  # the upstream httpx stream context was exited (no leak)
+
+
+# --- worker-op error mapping: operator-facing copy only (slice 085 §4c) ------------------
+
+
+def test_worker_500_problem_carries_no_raw_exception_text(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The §4c leak: the httpx repr (worker URL + the MDN link) reached the operator verbatim
+    through the problem ``detail``. Assert the leak is absent from the whole problem body — not
+    that ``detail`` equals some new string, so this does not become a copy-editing test."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=500))
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.sessions"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.start(ENV_ID))
+
+    problem = exc.value.problem
+    assert problem.status == 500  # unchanged — the bot branches on type, not on detail
+    assert problem.type == "internal"
+    assert problem.title == "worker session op failed"
+    assert problem.detail is None
+    body = problem.model_dump_json()
+    assert "http://" not in body
+    assert "developer.mozilla.org" not in body
+    # ...and the diagnostic is not merely dropped on the floor: the pod log has the raw text.
+    assert "http://10.0.0.7:44555/sessions" in caplog.text
+    assert "developer.mozilla.org" in caplog.text
+
+
+def test_worker_unreachable_problem_carries_no_raw_exception_text(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Same posture for the transport half — a raw ``httpx`` transport message ("All connection
+    attempts failed") is the same class of leak, and is logged rather than surfaced."""
+    svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.sessions"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.start(ENV_ID))
+
+    problem = exc.value.problem
+    assert problem.status == 502
+    assert problem.type == "worker-unreachable"
+    assert problem.title == "worker is unreachable"
+    assert problem.detail is None
+    assert "connection refused" in caplog.text  # the FakeWorker's raw transport message
+
+
+def test_worker_404_keeps_its_curated_copy(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    """The curated branches are untouched by the leak fix."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=404))
+    with pytest.raises(ProblemException) as exc:
+        asyncio.run(svc.clear(ENV_ID, "ghost"))
+    assert exc.value.problem.status == 404
+    assert exc.value.problem.type == "not-found"
+    assert exc.value.problem.title == "session not found"

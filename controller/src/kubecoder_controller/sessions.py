@@ -27,6 +27,7 @@ failures stay ``502 worker-unreachable``.
 from __future__ import annotations
 
 import base64
+import logging
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager
 from typing import TypeVar
@@ -52,6 +53,8 @@ from .k8s import K8sClient
 from .live import LiveCache
 from .store import EnvironmentStore
 from .worker_client import CONTROL_PORT, WorkerClient, WorkerUnreachable
+
+logger = logging.getLogger(__name__)
 
 CONTROL_TOKEN_KEY = "controlToken"
 
@@ -201,6 +204,9 @@ class SessionService:
                 await upstream.aread()  # drain the (small) problem body so the connection releases
             finally:
                 await cm.__aexit__(None, None, None)
+            logger.warning(
+                "worker session op — response stream returned %s", upstream.status_code
+            )
             raise self._worker_origin_code(upstream.status_code)
         return self._passthrough(cm, upstream)
 
@@ -260,29 +266,33 @@ class SessionService:
 
     @staticmethod
     def _unreachable(exc: Exception) -> ProblemException:
-        return ProblemException(
-            502, ProblemType.worker_unreachable, "worker is unreachable", detail=str(exc)
-        )
+        """502 with operator-facing copy only — the raw transport error goes to the log."""
+        logger.warning("worker session op — worker unreachable: %s", exc)
+        return ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
 
     @staticmethod
     def _worker_origin(exc: httpx.HTTPStatusError) -> ProblemException:
-        return SessionService._worker_origin_code(
-            exc.response.status_code, detail=str(exc)
+        """Log the raw httpx error (the only diagnostic for a worker-origin failure) and map the
+        status; the operator-facing problem never carries the exception text."""
+        logger.warning(
+            "worker session op — worker returned %s: %s", exc.response.status_code, exc
         )
+        return SessionService._worker_origin_code(exc.response.status_code)
 
     @staticmethod
-    def _worker_origin_code(status: int, detail: str | None = None) -> ProblemException:
+    def _worker_origin_code(status: int) -> ProblemException:
         """Map a worker-origin HTTP status to the controller's own problem+json: a worker 404 →
         404 not-found, a worker **409 → 409 session-busy** (the no-queue busy signal; only the
         headless send yields one — kept distinct from the controller's own env-not-running 409
         ``conflict`` by its ``session-busy`` type so an ① driver can tell "busy, re-poll" from an
-        internal failure, M3), everything else (incl. 500) → 500 internal."""
+        internal failure, M3), everything else (incl. 500) → 500 internal.
+
+        Every ``detail`` here is copy written for the operator; the worker's own error text is
+        logged by the callers, never reflected onto surface ①."""
         if status == 404:
             return ProblemException(404, ProblemType.not_found, "session not found")
         if status == 409:
             return ProblemException(
                 409, ProblemType.session_busy, "session is busy with an in-flight turn"
             )
-        return ProblemException(
-            500, ProblemType.internal, "worker session op failed", detail=detail
-        )
+        return ProblemException(500, ProblemType.internal, "worker session op failed")
