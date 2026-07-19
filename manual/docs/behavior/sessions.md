@@ -56,51 +56,92 @@ emits the list as a JSON array, so nothing has to parse the columns.
 ### Driving an interactive session
 
 ```sh
-kc session                    # the smart default: create, open, or offer a picker
-kc session create             # always creates, never opens an existing session
-kc session reconnect          # always the picker (which can also start a new session)
+kc session                    # the smart default: reconnect to what is here, or start fresh
+kc session --new              # always start a fresh session, never open an existing one
+kc session --ui               # always the picker, two tabs: New | Reconnect
 kc session attach claude-2    # attach a named live session in this terminal (never creates one)
+kc session list               # the read-only list above
 ```
 
 `kc session` on its own decides by what is **running in the directory you are standing in** and not
-already open in another terminal: nothing → start a fresh session; exactly one → open that one; more
-than one → show the picker. (A *stopped* session in the directory counts as nothing — the automatic
-path never opens a dead session, though the `reconnect` picker does list it.)
+already open in another terminal. **Nothing** → a fresh session starts there, straight away.
+**One or more** → the picker opens on its **Reconnect** tab with the most recently active session
+*from your directory* already highlighted, so a single Enter opens it — and the rest of the
+environment's sessions are one arrow key away. (A *stopped* session in the directory counts as
+nothing: the automatic path never opens a dead session.)
 
 A session you **already have a terminal attached to** counts as nothing as well, so `kc session`
 starts a fresh one rather than opening that session a second time. This is deliberate: a second
 terminal on one session is a *mirror*, not a second independent view — both terminals share one
 window, and tmux resizes it to fit whichever attached most recently, so the terminal already sitting
 in the session gets reflowed under you. The same goes if *every* running session in the directory is
-already attached: you get a fresh session, which is what the picker would have offered anyway. When a
-second terminal on a session **is** what you want, ask for it by name — `kc session attach <name>`
-attaches whether or not the session is already open elsewhere.
+already attached: the count is nothing, so you get a fresh session. When a second terminal on a
+session **is** what you want, ask for it by name — `kc session attach <name>` attaches whether or not
+the session is already open elsewhere.
 
-`kc session reconnect` is a picker, not the read-only list above: alongside the sessions it offers
-**Start new session**, and in a directory with no sessions at all that — with *Exit* — is all it
-offers. The picker takes over the terminal while it is open and hands the screen back when it
-closes — whatever was scrolled up behind it is still there afterwards, and the picker leaves nothing
-of its own. Run it without a terminal (from a script, say) and it prints the list and exits **1**
-rather than opening anything. From a script, reach for the verbs that each do one thing:
-`kc session list` to see what is there, `kc session attach <name>` to attach a named one.
+#### The picker
+
+`kc session --ui` always opens the picker, whatever is running; bare `kc session` opens the same one
+when your directory has something to reconnect to. It holds **two tabs**, both live at once:
+
+| Tab | What it offers |
+| --- | --- |
+| **New** | the environment's known project folders — Enter starts a session in the highlighted one |
+| **Reconnect** | the environment's live *interactive* sessions that no other terminal has open — Enter opens the highlighted one |
+
+The two entry points differ only in where they drop you: `--ui` always opens on **New**, and bare
+`kc session` opens on **Reconnect**.
+
+`←`/`→` switch tabs, `↑`/`↓` move within the selected one, **Enter** chooses, and **Esc cancels**.
+There are no *Start new session* or *Exit* rows to hunt for any more: **New** is how you start one,
+Esc is how you leave.
+
+Two things about the **Reconnect** tab are worth knowing. It spans **every folder** in the
+environment, not just the one you are standing in, so it is how you get back to a session you left in
+another repository. And it only ever offers **live** sessions — a **stopped** one never appears
+there, because nothing on that path can bring a dead session back. Stopped sessions are still in
+`kc session list`, which hides nothing; that is where to look for one.
+
+The picker takes over the terminal while it is open and hands the screen back when it closes —
+whatever was scrolled up behind it is still there afterwards, and the picker leaves nothing of its
+own.
+
+#### From a script, with no terminal
+
+`kc session --ui` **refuses**: it prints what to run instead and exits **1**, since the UI is
+precisely what you asked for. Bare `kc session` and `kc session --new` keep working, and with no
+terminal they do the **same** thing — both **create a fresh session** in the current directory (or
+`--cwd`), whatever is already running there. Two consequences to write a script around:
+
+- `kc session` no longer opens the session sitting in that folder; it starts another one beside it.
+  A loop over it **accumulates** sessions.
+- To reach one *specific* existing session without a terminal, name it:
+  `kc session attach <name>`. To see what is there, `kc session list`.
 
 ### Which directory a new session starts in
 
-Any command that **creates** an interactive session — `kc session create`, `kc session`'s create
-branch, and the picker's *Start new session* — first asks **where**. It offers a short list of the
-environment's known project folders, with the one you are standing in preselected when it is among
-them, so a single Enter launches where you already are.
+**Creating a session no longer asks you where.** Bare `kc session` and `kc session --new` launch in
+the directory you are standing in — or in `--cwd <path>` when you pass one. Nothing prompts, and
+there is nothing to dismiss.
 
-Two consequences worth knowing before you hit a key:
+**`--cwd <path>` is read relative to your shell's current directory**, the way `cd` is; an absolute
+path is used as given:
 
-- **Esc cancels the create.** Not "launch in the current folder" — the command exits quietly, having
-  started **nothing**. If you dismiss the picker and then go looking for your session, that is why
-  there isn't one.
+```sh
+cd /work/MyRepo
+kc session --cwd sub             # launches in /work/MyRepo/sub
+kc session --cwd /work/Other     # launches in /work/Other
+```
+
+The folder list still exists — it is the picker's **New** tab, and that is now the only place it
+appears. The folder you are standing in is always on it: highlighted already when it is one of the
+environment's known project folders (so a single Enter launches where you are), and listed as
+**Current folder** when it is not. Two consequences worth knowing before you hit a key there:
+
+- **Esc cancels the create.** Not "launch in the current folder" — the picker closes, having started
+  **nothing**. If you dismiss it and then go looking for your session, that is why there isn't one.
 - **The folder you pick is where the session launches**, which need not be your shell's current
   directory.
-
-Pass **`--cwd <path>`** to skip the picker entirely and launch there. With no terminal (a script) or
-no candidate folders, there is no picker either — the session starts in the current directory.
 
 **Where the session opens may not be the terminal you typed in.** By default these commands
 **signal your editor** rather than taking over the terminal: if a VS Code window is attached to the
@@ -108,8 +149,8 @@ environment, the session opens as a panel *there* and the command prints `Openin
 in VS Code…` and exits. With no editor listening — a bare pod shell — it falls back to attaching in
 the terminal you ran it from, so the command always does something useful.
 
-That fallback is the default, not the rule. Two flags override it, on `kc session`, `kc session
-create` and `kc session reconnect`:
+That fallback is the default, not the rule. Two flags override it, on `kc session` in every form —
+bare, `--new` and `--ui` alike:
 
 | Flag | Effect |
 | --- | --- |
@@ -117,14 +158,24 @@ create` and `kc session reconnect`:
 | `--no-attach` | Signal the editor, and **never** attach here — if nothing is listening it says so rather than grabbing your terminal. |
 
 `kc session attach <name>` is the exception: it always attaches in the calling terminal (it is what
-the editor's own panels run), and it never creates a session.
+the editor's own panels run), and it never creates a session. It takes neither flag.
+
+#### One command to bind, everywhere
+
+**`kc session --ui --attach`** is the one entry point worth wiring to an editor task or a
+keybinding — in any environment, from any folder. The picker's **New** tab chooses where a fresh
+session launches and its **Reconnect** tab reaches anything already running, so the command does not
+depend on the directory it was invoked from; `--attach` then puts the result in the terminal that ran
+it. That is what retires the per-project `kc session --attach --cwd .` entries that used to be copied
+into every repository's task file: one global entry does the job of all of them.
 
 From Telegram, the **Sessions** view on a running environment lists them and gives you **Start new**,
 plus **Stop** and **Clear** per session. *Clear* relaunches the session under the same name in the
 same directory with a clean context — one fresh session in the same slot.
 
-**Start new** asks the same *where* question `kc` does, and it asks it almost always: tapping it
-opens a **Launch folder** screen listing the environment's project folders — **one row is enough**, so
+**Start new** does ask **where**, and it asks almost always — unlike `kc`, where the folder list only
+appears on `kc session --ui`'s **New** tab. Tapping it opens a **Launch folder** screen listing the
+environment's project folders — **one row is enough**, so
 the ordinary single-repo environment gets a one-row picker rather than an immediate session. Only an
 environment with *no* candidate folder skips it and starts straight away.
 
