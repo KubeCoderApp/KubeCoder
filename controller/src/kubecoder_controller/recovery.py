@@ -8,7 +8,7 @@ because the failure was a process death, not an exception — **no recorded erro
 a pure function of the op + live pod (status.py), so such an env re-derives
 ``provisioning``/``starting`` forever and nothing ever recovers it.
 
-:class:`RecoveryService` detects that shape and **records an error** (``set_error``) so the
+:class:`RecoveryService` detects that shape and **records an error** (``append_issue``) so the
 env derives ``error`` and is retained for the operator to Retry (D2 — recovery does *not*
 auto-re-drive; the operator's Retry re-runs the existing ``_bring_up``, which the D7/D8
 idempotency fixes make safe). :class:`RecoveryLoop` is the periodic daemon that runs the pass
@@ -39,7 +39,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from kubecoder_contracts import ErrorInfo, ProblemType
+from kubecoder_contracts import EnvIssue, IssueSeverity
 
 from . import layout
 from .departure import departure_error
@@ -61,14 +61,16 @@ logger = logging.getLogger(__name__)
 # thread has picked up holds the job slot and is skipped however slow it is, but one still QUEUED
 # behind the four bring-up workers (a cold clone runs for minutes) holds no slot and can sail past
 # this window — such an env IS judged stuck, deliberately and self-limitingly (see
-# :func:`_no_pod_error` and ``_clear_error_on_success``). Measured from ``op_set_at`` (D1).
+# :func:`_no_pod_error`, and ``_bring_up``'s clear of the stored issue list at the top of its own
+# execution, which erases whatever was recorded in that queued window). Measured from
+# ``op_set_at`` (D1).
 GRACE = 300.0
 # How often the periodic loop runs the pass (D4). Module-level constants in the style of
 # ``POD_DELETE_WAIT_SECONDS`` — deliberately not controller-config fields.
 TICK = 60.0
 
 
-def _no_pod_error(time: datetime) -> ErrorInfo:
+def _no_pod_error(time: datetime) -> EnvIssue:
     """The text for a pod-less env carrying **no** pod-alive marker — the branch that must be honest
     about what it cannot know (slice 082).
 
@@ -105,14 +107,13 @@ def _no_pod_error(time: datetime) -> ErrorInfo:
       time**, while ``op_set_at`` was stamped at *submit*. So a bring-up queued past the grace
       window reaches this branch, and must not be told, as fact, that nothing is running for it.
       The error is still recorded — that shape is self-limiting (the grace makes it rare, and the
-      bring-up's own ``_clear_error_on_success`` drops the error when it lands) — but the *sentence*
-      says no such thing.
+      bring-up clears the stored issue list at the top of its own execution, so this entry does not
+      outlive the attempt it was wrong about) — but the *sentence* says no such thing.
 
     It is what the operator reads: the detail becomes the env's ``status_reason`` (store.py) and the
     body of the bot's error card."""
-    return ErrorInfo(
-        # No more specific slug fits a controller-side stuck bring-up (D2).
-        type=str(ProblemType.internal),
+    return EnvIssue(
+        severity=IssueSeverity.error,
         title="the environment has no pod",
         detail=(
             "the environment has no pod, and the create or start it is under was issued more "
@@ -219,7 +220,15 @@ class RecoveryService:
             meta.pod_alive_at,
             "departure" if departed else "no-pod",
         )
-        self._meta.set_error(env_id, departure_error(now) if departed else _no_pod_error(now))
+        # THE ONE APPEND IN THE TREE THAT CAN LAND MID-EXECUTION. ``_is_stuck`` was evaluated above
+        # — outside any lock, with no epoch re-check and no second in-flight read — so a bring-up
+        # picked up in the gap between that decision and this write runs its own clear (which
+        # covers the queued window) and then takes this entry anyway. What bounds it is the
+        # SUCCESS-side clear: ``_clear_error_on_success`` drops the error entries when that
+        # bring-up lands, and the env converges ``running`` rather than latching this verdict.
+        self._meta.append_issue(
+            env_id, departure_error(now) if departed else _no_pod_error(now)
+        )
         self._events.reconcile(env_id)
 
     def _is_stuck(self, meta: EnvMetadata, now: datetime) -> bool:
@@ -238,12 +247,17 @@ class RecoveryService:
         never flagged ``error`` at the source (R-005). It covers **nothing** for a bring-up that is
         still *queued* behind the four bring-up workers — ``job_in_flight`` reports nothing in
         flight for an unbounded time — so such an env CAN be flagged past the grace window. That
-        shape is bounded by ``_clear_error_on_success`` (the bring-up drops the error when it lands,
-        and the env converges ``running``), and :func:`_no_pod_error`'s text is careful to claim no
-        bring-up state the pass cannot know."""
+        shape is bounded by the bring-up's own clear of the stored issue list at the top of its
+        execution (``_bring_up``: an entry recorded while it was queued does not survive it, and the
+        env converges ``running``), and :func:`_no_pod_error`'s text is careful to claim no
+        bring-up state the pass cannot know.
+
+        The no-error gate reads ``has_error`` — an ``error``-severity entry exists — not "the list
+        is non-empty": an env whose only stored entry is a warning has recorded no failure, and the
+        pass must still flag it if it is genuinely stuck."""
         return (
             meta.op in BRINGUP_OPS
-            and meta.last_error is None
+            and not meta.has_error
             and self._cache.get_pod(meta.env_id) is None
             and (now - meta.op_set_at).total_seconds() >= GRACE
             and self._env_service.job_in_flight(meta.env_id) != JobKind.bringup

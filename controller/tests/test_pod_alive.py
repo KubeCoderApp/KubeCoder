@@ -292,9 +292,9 @@ def test_set_op_clears_the_marker(
 
 
 def test_other_mutators_leave_the_marker_alone(tmp_path: Path) -> None:
-    # CT-07: nothing else clears it — set_error / clear_error / set_name all preserve it (only a new
+    # CT-07: nothing else clears it — append_issue / clear_issues / set_name all preserve it (a new
     # op invalidates the evidence).
-    from kubecoder_contracts import ErrorInfo
+    from kubecoder_contracts import EnvIssue, IssueSeverity
 
     store = MetadataStore(tmp_path)
     store.write(new_metadata(ENV, REPO))
@@ -304,8 +304,11 @@ def test_other_mutators_leave_the_marker_alone(tmp_path: Path) -> None:
     stamped = store.read(ENV).pod_alive_at
     assert stamped is not None
 
-    store.set_error(ENV, ErrorInfo(type="internal", title="boom", time=datetime.now(UTC)))
-    store.clear_error(ENV)
+    store.append_issue(
+        ENV,
+        EnvIssue(severity=IssueSeverity.error, title="boom", time=datetime.now(UTC)),
+    )
+    store.clear_issues(ENV)
     store.set_name(ENV, "renamed")
 
     assert store.read(ENV).pod_alive_at == stamped

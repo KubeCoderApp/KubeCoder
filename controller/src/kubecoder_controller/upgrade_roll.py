@@ -46,7 +46,7 @@ failure path must **not** reach for ``start()`` to get to a bring-up op: it clea
 re-checks admission and submits a bring-up which — against a still-alive stale pod — hits
 ``create_pod``'s live-pod no-op and converges the env back to ``running`` **with the stale worker**,
 which is exactly the lie Q5 forbids. So the failure is recorded straight on the store (``set_op`` +
-``set_error`` + reconcile — the shape ``EnvironmentService._record_error`` already uses).
+``append_issue`` + reconcile — the shape ``EnvironmentService._record_error`` already uses).
 
 Worst case is therefore an env that is **down and loudly reported**, never one quietly running a
 stale worker. Visibility is otherwise **logging plus the lifecycle events the ``stop``/``start`` ops
@@ -83,7 +83,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from kubecoder_contracts import ErrorInfo, ProblemType
+from kubecoder_contracts import EnvIssue, IssueSeverity
 
 from .events import EventReconciler
 from .live import LiveCache, LivePod, PodLiveness, pod_liveness
@@ -159,15 +159,15 @@ def _cause(exc: BaseException) -> str:
     return text
 
 
-def _start_refused_error(cause: str, time: datetime) -> ErrorInfo:
+def _start_refused_error(cause: str, time: datetime) -> EnvIssue:
     """The env's pod is **gone** and it could not be started again — most plausibly the admission
     409, since the deploy that lowers ``maxEnvironments`` is exactly the deploy that fires the roll.
 
     Without this record the env would sit at ``op=stop`` with no pod and derive a silent
     ``stopped``: a running env taken down and left down, indistinguishable from an operator
     ``/stop`` and carrying no notification at all. That is the end-state Q5 forbids."""
-    return ErrorInfo(
-        type=str(ProblemType.internal),
+    return EnvIssue(
+        severity=IssueSeverity.error,
         title="the environment could not be restarted for the new KubeCoder version",
         detail=(
             "a new version of KubeCoder was deployed, so this environment was being restarted onto "
@@ -179,15 +179,15 @@ def _start_refused_error(cause: str, time: datetime) -> ErrorInfo:
     )
 
 
-def _undeletable_pod_error(cause: str, time: datetime) -> ErrorInfo:
+def _undeletable_pod_error(cause: str, time: datetime) -> EnvIssue:
     """The pod could not be deleted — not gracefully, and not by the force-Kill escalation either —
     so it **may still be running the old worker** against the new controller.
 
     The action is the one thing the operator cannot guess: a plain Retry/Start is a **no-op**
     against a live same-named pod (``create_pod`` leaves it in place, ``k8s.py``), so only **Kill +
     Start** replaces it. The message says so."""
-    return ErrorInfo(
-        type=str(ProblemType.internal),
+    return EnvIssue(
+        severity=IssueSeverity.error,
         title="the environment could not be restarted for the new KubeCoder version",
         detail=(
             "a new version of KubeCoder was deployed, so this environment was being restarted onto "
@@ -209,15 +209,19 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     one pure function every other reader of an env answers from — the same three arguments
     ``store.py`` passes when it projects an ``Environment`` for the API and the bot::
 
-        derive_status(meta.op, pod, errored=meta.last_error is not None)
+        derive_status(meta.op, pod, errored=meta.has_error)
+
+    ``has_error`` is the tree's one *"this env has recorded a failure"* predicate (``metadata.py``):
+    an ``error``-severity entry in the stored issue list, never merely a non-empty list — a warning
+    is not a failure and must not derive ``error`` here any more than it does in ``store.py``.
 
     Every earlier version of this line reconstructed the state from a subset of those arguments and
     was wrong about some cell of it: the op it *meant* to write rather than the one on disk, a pod
     assumed Ready, an ``errored=False`` that ignored an error the env **arrived** with (CT-10 — an
     env in ``error`` with a live stale pod is an input the roll rolls, and it is exactly what a
     previous roll's un-deletable-pod failure leaves behind; nothing on the roll's path clears it —
-    ``stop`` does not touch the error, ``kill`` explicitly never clears it, and ``start`` raises
-    admission *before* ``clear_error``). Read the record, do not model it.
+    ``stop`` does not touch the stored issues, ``kill`` explicitly never clears them, and ``start``
+    raises admission *before* its ``clear_issues``). Read the record, do not model it.
 
     The pod is classified through :func:`pod_liveness`, the tree's one alive/terminating/failed
     predicate (``live.py``) — a delete that reached the API server and *then* failed the client
@@ -233,7 +237,7 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     pod finishes going and the env then satisfies recovery's predicate exactly like a pod-less one.
     So the question is not "is there a pod right now" but **"where is this env settling"**; a corpse
     settles nowhere (it stays in the cluster, and recovery never looks at an env that has a pod)."""
-    status = derive_status(meta.op, pod, errored=meta.last_error is not None)
+    status = derive_status(meta.op, pod, errored=meta.has_error)
     liveness = pod_liveness(pod)
     if liveness is PodLiveness.alive:
         where = (
@@ -260,7 +264,7 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     stale_error = (
         " The error it shows is an OLDER one, from an earlier incident — this failure was never "
         "recorded on it."
-        if meta.last_error is not None
+        if meta.has_error
         else ""
     )
     # Recovery's own predicate, and the whole of it (``recovery._is_stuck``): **no live pod, a
@@ -271,7 +275,7 @@ def _unrecorded_state(meta: EnvMetadata, pod: LivePod | None) -> str:
     # ``pod is None`` (rather than on where the pod is HEADED) is what let the line promise
     # self-healing in one breath and deny it in the next.
     settles_pod_less = liveness in {PodLiveness.absent, PodLiveness.terminating}
-    if settles_pod_less and meta.op in BRINGUP_OPS and meta.last_error is None:
+    if settles_pod_less and meta.op in BRINGUP_OPS and not meta.has_error:
         when = (
             "once its pod has finished going away and the grace window elapses"
             if pod is not None
@@ -538,7 +542,7 @@ class UpgradeRollService:
         )
         return True
 
-    def _record_failure(self, env_id: str, error: ErrorInfo, *, pod: LivePod | None) -> None:
+    def _record_failure(self, env_id: str, error: EnvIssue, *, pod: LivePod | None) -> None:
         """Leave the env under a **bring-up op** with the error recorded, then reconcile — so status
         derives ``error`` and the reconciler emits the existing loud ``environment.error``.
 
@@ -564,7 +568,7 @@ class UpgradeRollService:
         **atomic**: each is its own read-modify-write on disk, and a non-``KeyError`` store failure
         (an IO error on the share) leaves the env wherever it hit.
 
-        - **``set_op`` landed, ``set_error`` did not** → ``op=start`` with **no error**. Pod gone
+        - **``set_op`` landed, ``append_issue`` did not** → ``op=start`` with **no error**. Pod gone
           (the refused-``start()`` leg): the env derives ``starting`` — *not* ``stopped`` — and goes
           on counting against admission until the **recovery pass** picks it up: a pod-less bring-up
           env past ``GRACE`` with no recorded error is flagged there with recovery's own *generic*
@@ -581,8 +585,10 @@ class UpgradeRollService:
 
         (And an env that arrived **already carrying an error** — CT-10's live-stale-pod-in-
         ``error``, which the roll rolls — keeps it through all of this: ``stop`` does not touch the
-        error, ``kill`` explicitly never clears it, and ``start`` raises admission *before*
-        ``clear_error``. So "no error" is never a safe assumption about the wreckage either.)
+        stored issues, ``kill`` explicitly never clears them, and ``start`` raises admission
+        *before* its ``clear_issues``. So "no error" is never a safe assumption about the wreckage
+        either — and the store **appends**, so this failure joins the older entry rather than
+        replacing it; ``status_reason`` then shows this one, the newest.)
 
         Which is why the **op is written first**: a landed ``op=start`` is the only thing that lets
         the recovery backstop rescue the common (pod-gone, error-free) leg at all, where an env left
@@ -603,7 +609,7 @@ class UpgradeRollService:
         try:
             with self._meta.locked(env_id):
                 self._meta.set_op(env_id, EnvOp.start)
-                self._meta.set_error(env_id, error)
+                self._meta.append_issue(env_id, error)
         except KeyError:  # the folder raced away under a delete — there is nothing to record on
             logger.warning(
                 "env %s: the env folder is gone; the failed roll has nothing to record on", env_id

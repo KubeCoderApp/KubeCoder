@@ -117,14 +117,22 @@ def _curated_status_reason(
 ) -> str | None:
     """The ``status_reason`` rider (slice 031, Concern C, #78).
 
-    A recorded ``last_error`` detail always wins. Otherwise, only for a still-coming-up env
+    A recorded **error**'s detail always wins — the most recently appended one
+    (``EnvMetadata.latest_error``), so the newest failure explains the env exactly as it did when
+    recording an error overwrote rather than appended. Otherwise, only for a still-coming-up env
     (the derived pending statuses ``provisioning``/``starting`` — NOT ``pod.ready``, so a
     Failed-phase pod derived ``error`` gets no rider), the live pod's raw ``waiting`` reason +
     image is curated into a friendly lifecycle phrase. The raw k8s token is never surfaced; a
     pull reason with no image falls back to ``Starting pod`` rather than emit ``Downloading
-    None``."""
-    if meta.last_error is not None:
-        return meta.last_error.detail
+    None``.
+
+    **The gate is an error, never merely a stored entry.** A ``warning``-severity entry does not
+    take this branch: it is not a failure, so it must neither become the env's ``status_reason``
+    nor rob a healthily-provisioning env of its ``Downloading …`` / ``Starting pod`` rider. This is
+    the first place a stored warning would otherwise change what the operator sees."""
+    recorded = meta.latest_error
+    if recorded is not None:
+        return recorded.detail
     if status not in _SETUP_PENDING_STATUSES or pod is None:
         return None
     reason = pod.waiting_reason
@@ -154,7 +162,7 @@ class EnvironmentBuilder:
         worker_status: WorkerStatus | None,
         dead_weight_copies: list[DeadWeightCopy],
     ) -> Environment:
-        status = derive_status(meta.op, pod, errored=meta.last_error is not None)
+        status = derive_status(meta.op, pod, errored=meta.has_error)
         profile_name = (manifest.profile if manifest else None) or self._config.default_profile
         profile_cfg = self._config.profiles.get(profile_name)
         caps = profile_cfg.capabilities if profile_cfg else []
@@ -260,7 +268,6 @@ class EnvironmentBuilder:
             created_at=meta.created_at,
             updated_at=updated_at,
             status_reason=_curated_status_reason(meta, pod, status),
-            last_error=meta.last_error,
             # Setup is presence-derived (slice 044): a cache entry → its setup blob, no entry →
             # None. A stopped/unreachable env (entry evicted) can no longer show a stale
             # "Setup succeeded" line — absence is structural, not a status-keyed suppression.

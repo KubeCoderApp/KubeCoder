@@ -41,8 +41,9 @@ from typing import TYPE_CHECKING
 
 from kubecoder_contracts import (
     Environment,
+    EnvIssue,
     EnvStatus,
-    ErrorInfo,
+    IssueSeverity,
     Manifest,
     ProblemType,
     ServiceSelector,
@@ -164,8 +165,8 @@ class EnvironmentService:
         """Force-tear the pod down (immediate, zero-grace) — the recovery escape hatch for an env
         wedged in a transitional state (slice 051). Mirrors ``stop`` exactly except the pod is
         force-deleted: it sets ``op=stop`` so the env converges to ``stopped`` (no new op), touches
-        only the pod (folder/Service/IP/Secret/ConfigMap untouched), and never clears the error
-        flag. Idempotent: pod-less → ``200``. The route answers ``200`` if it was already stopped,
+        only the pod (folder/Service/IP/Secret/ConfigMap untouched), and never clears the stored
+        issues. Idempotent: pod-less → ``200``. The route answers ``200`` if it was already stopped,
         else ``202``."""
         meta = self._meta.read(env_id)
         if meta is None:
@@ -192,7 +193,11 @@ class EnvironmentService:
         if env.status == EnvStatus.running:
             return env  # idempotent no-op
         self._capacity.check_admission(exclude_env_id=env_id)
-        self._meta.clear_error(env_id)
+        # Clear rule 1 — synchronously, at the entry point, so the operator sees the previous
+        # attempt's entries drop the MOMENT they Start it, not when the build works
+        # (manual/docs/behavior/lifecycle.md). Deliberately AFTER check_admission: a refused
+        # admission must leave the recorded failure intact (upgrade_roll.py relies on it).
+        self._meta.clear_issues(env_id)
         self._meta.set_op(env_id, EnvOp.start)
         self._events.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async recompose
@@ -223,7 +228,8 @@ class EnvironmentService:
         # same admission gate (a stopped env does not count against the cap, so this genuinely
         # gates the new slot, not a backdoor around maxEnvironments).
         self._capacity.check_admission(exclude_env_id=env_id)
-        self._meta.clear_error(env_id)
+        # Clear rule 1, as /start (above): synchronous, and after the admission check.
+        self._meta.clear_issues(env_id)
         self._meta.set_op(env_id, EnvOp.start)
         self._events.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async wipe + recompose
@@ -265,9 +271,36 @@ class EnvironmentService:
         bring-up failure, not an uncaught worker-thread exception.
 
         Catches everything: a failure here has no pod to read a Failed phase from, so it is
-        recorded on metadata.json (→ status ``error``) and emitted as ``environment.error``."""
+        recorded on metadata.json (→ status ``error``) and emitted as ``environment.error``.
+
+        **The attempt owns the stored issue list.** It clears it as its first act (rule 2, below),
+        appends to it as it runs, and on success drops the errors while keeping the warnings
+        (:meth:`_clear_error_on_success`, rule 3). An abort at one of the three safe points does
+        **neither**: it leaves whatever this attempt appended since its own clear standing,
+        deliberately. A superseded bring-up is one a stop/kill/delete overtook, so the env is
+        heading for ``stopped``/``deleting`` — where a stored entry is invisible to
+        ``derive_status`` anyway — and the next attempt begins by clearing. Nothing here disproves
+        what was recorded: a supersede says the operator changed their mind, not that the entry was
+        wrong."""
         with self._gate.job(env_id, JobKind.bringup):
             try:
+                # CLEAR RULE 2 — the attempt clears the list again as its FIRST act of execution,
+                # inside the job slot. The entry-point clear (rule 1) fires before the attempt is
+                # even queued, and the slot is taken on the worker thread: between the two there is
+                # an UNBOUNDED queued window in which an out-of-band recorder can append (recovery's
+                # stuck detector explicitly can — ``job_in_flight`` reports nothing for a merely
+                # queued bring-up; departure's epoch guard confines its write to this same window).
+                # Without this, such an entry outlives the attempt that disproved it and latches a
+                # permanent `error` on an env that came up healthy.
+                try:
+                    self._meta.clear_issues(env_id)
+                except KeyError:
+                    # The record raced away: a delete's teardown holds the same job slot, so it can
+                    # have run to completion while this bring-up was queued behind it. There is no
+                    # env left to bring up — abort here rather than re-provisioning its folders and
+                    # aborting at the first safe point anyway.
+                    logger.warning("env %s bring-up: the env is gone; aborting", env_id)
+                    return
                 if reset:
                     self._storage.reset_work(env_id)
                     # Wipe the worker-private state dir too (D099 / slice 044) — BEFORE any
@@ -401,17 +434,10 @@ class EnvironmentService:
                 logger.info("env %s composed and applied", env_id)
             except ManifestInvalid as exc:
                 logger.warning("env %s has an invalid manifest: %s", env_id, exc)
-                self._record_error(
-                    env_id,
-                    ProblemType.validation_error,
-                    ".kubecoder/config.yaml is invalid",
-                    str(exc),
-                )
+                self._record_error(env_id, ".kubecoder/config.yaml is invalid", str(exc))
             except Exception as exc:  # noqa: BLE001 — any bring-up failure → recorded error state
                 logger.exception("env %s bring-up failed", env_id)
-                self._record_error(
-                    env_id, ProblemType.internal, "environment bring-up failed", str(exc)
-                )
+                self._record_error(env_id, "environment bring-up failed", str(exc))
 
     def _resolve_tokens(self, env_id: str) -> tuple[str, str]:
         """The env's (control token, self-action token) for compose — **reused** from a present
@@ -432,13 +458,27 @@ class EnvironmentService:
         return control_token, self_action_token
 
     def _clear_error_on_success(self, env_id: str) -> None:
-        """On a successful bring-up, drop any recorded error so a recovery-recorded error can't
-        outlive a now-Ready pod (R-005 → status converges ``running``, not ``error``). Gated on the
-        read so the happy path (no prior error) adds no metadata write — RE-A1 byte-for-byte."""
+        """CLEAR RULE 3 — on a successful bring-up, drop the ``error``-severity entries **and only
+        those**, so a recovery-recorded error can't outlive a now-Ready pod (R-005 → status
+        converges ``running``, not ``error``). Gated on the read so the happy path (no prior error)
+        adds no metadata write — RE-A1 byte-for-byte.
+
+        Clearing errors is safe *because* the attempt succeeded: a fatal problem fails the attempt,
+        so any error still standing here is a stale out-of-band one — the class this has always
+        cleared. It closes the window rule 2 cannot: recovery's stuck detector decides and then
+        writes with no lock and no re-check, so a bring-up picked up in that gap runs rule 2's clear
+        and *then* takes recovery's append.
+
+        **The severity scoping is a decision, not an oversight — do not "tidy" it into an
+        unconditional clear.** A warning is recorded by an attempt that goes on to SUCCEED (slice
+        099's compose degrades: a dropped service, a substituted profile), and it is precisely then
+        that the operator must still be told. Clearing it here would leave a green environment with
+        no record of what was silently dropped, which is the failure this list was created to
+        prevent."""
         meta = self._meta.read(env_id)
-        if meta is not None and meta.last_error is not None:
+        if meta is not None and meta.has_error:
             try:
-                self._meta.clear_error(env_id)
+                self._meta.clear_error_issues(env_id)
             except KeyError:  # folder raced away — nothing to clear
                 return
 
@@ -491,9 +531,7 @@ class EnvironmentService:
                 self._gate.discard(env_id)  # success only — prune the now-deleted env's gate entry
             except Exception as exc:  # noqa: BLE001 — a teardown failure is recorded, not raised
                 logger.exception("env %s teardown failed", env_id)
-                self._record_error(
-                    env_id, ProblemType.internal, "environment teardown failed", str(exc)
-                )
+                self._record_error(env_id, "environment teardown failed", str(exc))
 
     def _teardown_locked(self, env_id: str, repo: str, name: str | None) -> None:
         """The ordered teardown body, run under the job slot (see :meth:`_teardown`)."""
@@ -532,13 +570,19 @@ class EnvironmentService:
                 subfolders.append(service.subfolder)
         return subfolders
 
-    def _record_error(
-        self, env_id: str, type_: ProblemType, title: str, detail: str | None
-    ) -> None:
+    def _record_error(self, env_id: str, title: str, detail: str | None) -> None:
+        """Append an ``error``-severity entry for a failed bring-up/teardown step (→ status
+        ``error``). The attempt is over by the time this runs, so it appends to whatever that
+        attempt already recorded rather than replacing it."""
         try:
-            self._meta.set_error(
+            self._meta.append_issue(
                 env_id,
-                ErrorInfo(type=str(type_), title=title, detail=detail, time=datetime.now(UTC)),
+                EnvIssue(
+                    severity=IssueSeverity.error,
+                    title=title,
+                    detail=detail,
+                    time=datetime.now(UTC),
+                ),
             )
         except KeyError:  # metadata already gone (teardown removed the folder) — nothing to flag
             return

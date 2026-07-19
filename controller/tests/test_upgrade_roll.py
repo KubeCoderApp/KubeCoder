@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from kubecoder_contracts import EnvStatus, ErrorInfo, EventType, ProblemType
+from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity, ProblemType
 from kubecoder_controller.app import create_app
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
@@ -237,7 +237,7 @@ def test_the_lifespan_rolls_every_env_the_previous_deployment_left_behind(
             assert _stamp(core, env_id) == SAMPLE_DEPLOYMENT_ID
             meta = metadata_store.read(env_id)
             assert meta.op is EnvOp.start
-            assert meta.last_error is None  # a rolled env is never left in error
+            assert meta.issues == []  # a rolled env is never left in error
             # CT-08: at the instant the pod delete was issued the env was ALREADY under op=stop with
             # the pod-alive marker cleared — a COMMANDED departure, invisible to the detector.
             snapshot = core.record_at_delete[env_id]
@@ -277,7 +277,7 @@ def test_a_rolled_pod_reads_as_commanded_never_as_an_eviction(
     context.cache.set_pod("env-rolled", None)
     context.departure.check("env-rolled")
 
-    assert metadata_store.read("env-rolled").last_error is None
+    assert metadata_store.read("env-rolled").issues == []
     assert EventType.error not in _types(emitter)
     executor.run_pending()  # the queued bring-up lands: a new pod, composed by THIS deployment
     assert _stamp(core, "env-rolled") == SAMPLE_DEPLOYMENT_ID
@@ -340,7 +340,7 @@ def test_the_predicate_rolls_exactly_the_stale_running_envs(
         after = metadata_store.read(env_id)
         assert after.op is meta.op  # not re-driven, not converged down, not touched at all
         assert after.op_set_at == meta.op_set_at  # …and its op was not even re-recorded
-        assert after.last_error is None  # this pass records nothing on the envs it skips
+        assert after.issues == []  # this pass records nothing on the envs it skips
 
 
 def test_an_error_env_with_a_live_stale_pod_is_rolled(
@@ -352,10 +352,10 @@ def test_an_error_env_with_a_live_stale_pod_is_rolled(
     core = FakeCoreV1()
     context = make_context(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, "env-error", REPO, op=EnvOp.start)
-    metadata_store.set_error(
+    metadata_store.append_issue(
         "env-error",
-        ErrorInfo(
-            type=str(ProblemType.internal),
+        EnvIssue(
+            severity=IssueSeverity.error,
             title="something failed earlier",
             detail="an older failure, still recorded",
             time=datetime.now(UTC),
@@ -368,7 +368,7 @@ def test_an_error_env_with_a_live_stale_pod_is_rolled(
 
     assert _pod_deletes(core) == ["env-error"]
     assert _stamp(core, "env-error") == SAMPLE_DEPLOYMENT_ID
-    assert metadata_store.read("env-error").last_error is None  # start() cleared it
+    assert metadata_store.read("env-error").issues == []  # start() cleared it
     assert context.store.get("env-error").status is not EnvStatus.error  # converged out of error
 
 
@@ -388,7 +388,7 @@ def test_an_env_with_a_job_in_flight_is_not_rolled(
 
     assert _pod_deletes(core) == []
     assert metadata_store.read("env-busy").op is EnvOp.start
-    assert metadata_store.read("env-busy").last_error is None
+    assert metadata_store.read("env-busy").issues == []
 
 
 def test_a_stale_env_skipped_for_a_job_in_flight_is_loud_and_counted_apart(
@@ -419,7 +419,7 @@ def test_a_stale_env_skipped_for_a_job_in_flight_is_loud_and_counted_apart(
     for env_id in ("env-busy-stale", "env-busy-current"):
         meta = metadata_store.read(env_id)
         assert meta.op is EnvOp.start
-        assert meta.last_error is None  # the pass records nothing on the envs it skips
+        assert meta.issues == []  # the pass records nothing on the envs it skips
 
     warnings = [
         r
@@ -461,7 +461,7 @@ def test_a_failed_graceful_delete_escalates_to_the_force_kill_path(
     assert _stamp(core, "env-wedged") == SAMPLE_DEPLOYMENT_ID  # the roll then completed
     meta = metadata_store.read("env-wedged")
     assert meta.op is EnvOp.start
-    assert meta.last_error is None
+    assert meta.issues == []
     status = context.store.get("env-wedged").status
     assert status not in {EnvStatus.error, EnvStatus.stopped, EnvStatus.stopping}
 
@@ -486,15 +486,15 @@ def test_an_undeletable_pod_ends_in_error_and_the_pass_moves_on(
     assert env.status is EnvStatus.error  # NOT `stopping` — the whole point of the posture
     meta = metadata_store.read("env-wedged")
     assert meta.op is EnvOp.start  # the bring-up op — the truth-table trap (an error under op=stop
-    assert meta.last_error is not None  # would be invisible and the env would read `stopped`)
-    detail = meta.last_error.detail
+    assert meta.has_error  # would be invisible and the env would read `stopped`)
+    detail = meta.latest_error.detail
     assert "KubeCoder was deployed" in detail  # names the upgrade roll…
     assert "Kill" in detail and "Start" in detail  # …and the escape hatch
     assert env.status_reason == detail  # it is what the operator's error card says
     assert _types(emitter).count(EventType.error) == 1  # exactly one loud notification
     # …and the pass moved on: the next env rolled normally.
     assert _stamp(core, "env-ok") == SAMPLE_DEPLOYMENT_ID
-    assert metadata_store.read("env-ok").last_error is None
+    assert metadata_store.read("env-ok").issues == []
 
 
 def test_a_refused_start_ends_in_error_never_a_silent_stopped(
@@ -519,13 +519,13 @@ def test_a_refused_start_ends_in_error_never_a_silent_stopped(
     assert refused.status is not EnvStatus.stopped  # the truth-table trap, asserted explicitly
     meta = metadata_store.read("env-a")
     assert meta.op is EnvOp.start  # under a BRING-UP op, or the recorded error is invisible
-    assert "limit" in meta.last_error.detail  # the admission cause rides the message
-    assert "KubeCoder was deployed" in meta.last_error.detail
+    assert "limit" in meta.latest_error.detail  # the admission cause rides the message
+    assert "KubeCoder was deployed" in meta.latest_error.detail
     assert _types(emitter).count(EventType.error) == 1
     assert _cluster_pod(core, "env-a") is None  # down…
     # …and the remaining env still rolled (its slot was freed by env-a's failure).
     assert _stamp(core, "env-b") == SAMPLE_DEPLOYMENT_ID
-    assert metadata_store.read("env-b").last_error is None
+    assert metadata_store.read("env-b").issues == []
 
 
 def test_no_env_is_left_running_a_stale_pod(
@@ -551,7 +551,7 @@ def test_no_env_is_left_running_a_stale_pod(
         # Otherwise its pod is stale or gone — so it MUST be loud, and it must not read as a
         # perfectly ordinary running / stopping / stopped env.
         assert env.status is EnvStatus.error, env_id
-        assert metadata_store.read(env_id).last_error is not None, env_id
+        assert metadata_store.read(env_id).has_error, env_id
     # …and the fixture really did exercise all three shapes.
     assert _stamp(core, "env-third") == SAMPLE_DEPLOYMENT_ID  # rolled
     assert _stamp(core, "env-wedge") == OLD  # un-deletable: still alive, still stale — and errored
@@ -576,22 +576,22 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     for env_id in ("env-a", "env-b", "env-c"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
-    writable = metadata_store.set_error
+    writable = metadata_store.append_issue
 
-    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+    def unwritable(env_id: str, error: EnvIssue) -> Any:
         if env_id == "env-a":
             raise OSError("the metadata store is unwritable")  # an IO error on the ZFS share
         return writable(env_id, error)
 
-    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+    monkeypatch.setattr(metadata_store, "append_issue", unwritable)
 
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
 
     assert _cluster_pod(core, "env-a") is None  # its pod is gone…
-    assert metadata_store.read("env-a").last_error is None  # …and nothing could be recorded on it
+    assert metadata_store.read("env-a").issues == []  # …and nothing could be recorded on it
     # What that ACTUALLY leaves behind — the claim the docstring makes, asserted rather than
-    # asserted-about. `set_op` landed and `set_error` did not (the lock serialises the pair, it does
+    # asserted-about. `set_op` landed and `append_issue` did not (the lock serialises the pair, it
     # not make it atomic), so the env sits at op=start with no error. The watch now delivers the
     # DELETED for the pod the roll removed; the env derives `starting` — NOT `stopped`, and not
     # `error` — and keeps counting against admission until the recovery pass flags it past GRACE.
@@ -613,10 +613,10 @@ def test_a_store_write_that_fails_after_the_pod_is_gone_says_so_loudly(
     # The pass carried on and finished the remaining envs — env-b's start is refused too (the
     # unrecorded env still derives `starting`, so it keeps eating an admission slot), and its
     # failure IS recorded, the store being writable for it; env-c then rolls normally.
-    assert metadata_store.read("env-b").last_error is not None
+    assert metadata_store.read("env-b").has_error
     assert context.store.get("env-b").status is EnvStatus.error
     assert _stamp(core, "env-c") == SAMPLE_DEPLOYMENT_ID
-    assert metadata_store.read("env-c").last_error is None
+    assert metadata_store.read("env-c").issues == []
     summary = [r for r in caplog.records if r.message.startswith("upgrade roll (deployment")]
     assert "1 rolled, 2 failed" in summary[0].getMessage()
 
@@ -656,12 +656,12 @@ def test_an_unrecordable_failure_whose_op_write_fails_says_stopped_and_promises_
 
     meta = metadata_store.read("env-a")
     assert meta.op is EnvOp.stop  # neither write landed — the op is the one stop() recorded
-    assert meta.last_error is None
+    assert meta.issues == []
     assert context.store.get("env-a").status is EnvStatus.stopped  # NOT `starting`
 
     # Nothing in the system will ever revisit it — recovery skips a stuck stop, by design.
     context.recovery.recover_stuck()
-    assert metadata_store.read("env-a").last_error is None
+    assert metadata_store.read("env-a").issues == []
     assert context.store.get("env-a").status is EnvStatus.stopped
 
     loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
@@ -722,10 +722,10 @@ def test_an_env_that_arrives_already_in_error_is_named_error_and_promised_no_res
     # CT-10 is an INPUT to this pass: an env in `error` with a live stale pod is rolled (and it is
     # exactly what a previous roll's un-deletable-pod failure leaves behind, so the next deploy
     # hands the roll this shape). Nothing on the roll's path clears that error — `stop` does not
-    # touch it, `kill` never clears it, `start` raises admission BEFORE `clear_error` — so when the
+    # touch it, `kill` never clears it, `start` raises admission BEFORE `clear_issues` — so when
     # roll's own record-write fails, the env is left carrying the OLD error and really derives
     # `error`. The line must say `error`, must say the card is showing an older incident, and must
-    # NOT promise the recovery rescue: `_is_stuck` requires `last_error is None`, so nothing will
+    # NOT promise the recovery rescue: `_is_stuck` requires no error entry, so nothing will
     # ever touch it.
     capped = _capped_config(1)  # one slot, two running envs → env-a's start is refused
     core = FakeCoreV1()
@@ -733,31 +733,31 @@ def test_an_env_that_arrives_already_in_error_is_named_error_and_promised_no_res
     for env_id in ("env-a", "env-b"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
-    metadata_store.set_error(
+    metadata_store.append_issue(
         "env-a",
-        ErrorInfo(
-            type=str(ProblemType.internal),
+        EnvIssue(
+            severity=IssueSeverity.error,
             title="the environment has no pod",  # an OLDER, unrelated incident
             detail="an earlier failure, still recorded",
             time=datetime.now(UTC),
         ),
     )
     assert context.store.get("env-a").status is EnvStatus.error  # it ARRIVES in error…
-    writable = metadata_store.set_error
+    writable = metadata_store.append_issue
 
-    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+    def unwritable(env_id: str, error: EnvIssue) -> Any:
         if env_id == "env-a":
             raise OSError("the metadata store is unwritable")
         return writable(env_id, error)
 
-    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+    monkeypatch.setattr(metadata_store, "append_issue", unwritable)
 
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
     context.cache.set_pod("env-a", None)  # the watch delivers the DELETED for the pod the roll took
 
     # …and it is left carrying that old error, so it really reads `error` — not `starting`.
-    assert metadata_store.read("env-a").last_error.title == "the environment has no pod"
+    assert metadata_store.read("env-a").latest_error.title == "the environment has no pod"
     assert context.store.get("env-a").status is EnvStatus.error
 
     loud = [r for r in caplog.records if "UNRECORDED" in r.getMessage()]
@@ -771,7 +771,7 @@ def test_an_env_that_arrives_already_in_error_is_named_error_and_promised_no_res
 
     # …and that is not rhetoric: the real recovery pass refuses it (it requires no recorded error).
     context.recovery.recover_stuck()
-    assert metadata_store.read("env-a").last_error.title == "the environment has no pod"
+    assert metadata_store.read("env-a").latest_error.title == "the environment has no pod"
     assert context.store.get("env-a").status is EnvStatus.error
 
 
@@ -799,12 +799,13 @@ def _marking_delete(core: FakeCoreV1, cache: Any, obj: dict[str, Any], **patch: 
 
 
 def _roll_only_write_fails(store: MetadataStore) -> Any:
-    """``set_error`` that fails **only** the roll's own record-write (recognised by its detail), so
+    """``append_issue`` that fails **only** the roll's own record-write (recognised by its
+    detail), so
     the store is healthy again for anything that writes later — e.g. the recovery pass. Without
     that, a test could never tell "nothing revisits this env" from "the store was still broken"."""
-    writable = store.set_error
+    writable = store.append_issue
 
-    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+    def unwritable(env_id: str, error: EnvIssue) -> Any:
         if "KubeCoder was deployed" in (error.detail or ""):
             raise OSError("the metadata store is unwritable")
         return writable(env_id, error)
@@ -850,7 +851,7 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_no
             metadata={"deletion_timestamp": "2026-07-14T00:00:00Z"},
         ),
     )
-    monkeypatch.setattr(metadata_store, "set_error", _roll_only_write_fails(metadata_store))
+    monkeypatch.setattr(metadata_store, "append_issue", _roll_only_write_fails(metadata_store))
 
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
@@ -870,7 +871,7 @@ def test_a_pod_the_delete_marked_but_could_not_confirm_is_rescued_by_recovery_no
     context.cache.set_pod("env-wedged", None)
     context.recovery.recover_stuck()
 
-    assert metadata_store.read("env-wedged").last_error.title == "the environment has no pod"
+    assert metadata_store.read("env-wedged").latest_error.title == "the environment has no pod"
     assert context.store.get("env-wedged").status is EnvStatus.error
     assert EventType.error in _types(emitter)
 
@@ -900,7 +901,7 @@ def test_a_corpse_the_delete_could_not_remove_is_not_promised_a_rescue(
         "delete_namespaced_pod",
         _marking_delete(core, context.cache, obj, status={"phase": "Failed"}),
     )
-    monkeypatch.setattr(metadata_store, "set_error", _roll_only_write_fails(metadata_store))
+    monkeypatch.setattr(metadata_store, "append_issue", _roll_only_write_fails(metadata_store))
 
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
@@ -915,7 +916,7 @@ def test_a_corpse_the_delete_could_not_remove_is_not_promised_a_rescue(
 
     context.recovery.recover_stuck()  # the real pass, past grace — and it declines the env
 
-    assert metadata_store.read("env-corpse").last_error is None  # nothing recorded it after all
+    assert metadata_store.read("env-corpse").issues == []  # nothing recorded it after all
 
 
 def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
@@ -946,25 +947,25 @@ def test_the_recovery_pass_is_the_backstop_for_an_env_the_roll_could_not_record(
     for env_id in ("env-a", "env-b"):
         write_env(metadata_store, env_id, REPO, op=EnvOp.start)
         _seed_running(core, context.cache, env_id, deployment_id=OLD)
-    writable = metadata_store.set_error
+    writable = metadata_store.append_issue
 
-    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+    def unwritable(env_id: str, error: EnvIssue) -> Any:
         if env_id == "env-a" and "KubeCoder was deployed" in (error.detail or ""):
             raise OSError("the metadata store is unwritable")  # the ROLL's write, and only it
         return writable(env_id, error)
 
-    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+    monkeypatch.setattr(metadata_store, "append_issue", unwritable)
 
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
     context.cache.set_pod("env-a", None)  # the watch delivers the DELETED for the pod the roll took
 
-    assert metadata_store.read("env-a").last_error is None  # the roll recorded nothing…
+    assert metadata_store.read("env-a").issues == []  # the roll recorded nothing…
     assert context.store.get("env-a").status is EnvStatus.starting  # …and it reads `starting`
 
     context.recovery.recover_stuck()  # …until the backstop runs (the store is healthy again)
 
-    error = metadata_store.read("env-a").last_error
+    error = metadata_store.read("env-a").latest_error
     assert error is not None
     assert error.title == "the environment has no pod"  # recovery's generic text, not the roll's
     assert context.store.get("env-a").status is EnvStatus.error  # loud at last…
@@ -980,7 +981,7 @@ def test_an_unrecordable_failure_on_a_live_stale_pod_reads_running_and_only_the_
 ) -> None:
     # The worst cell of the failure table, pinned because it is UGLY and the docs now claim it: the
     # TRIPLE fault — graceful delete fails, the force-Kill escalation fails, and then the store
-    # write that would have flagged the env `error` fails too. `set_op` lands, `set_error` does not,
+    # write that would have flagged the env `error` fails too. `set_op` lands, `append_issue` does
     # and the stale pod is genuinely still alive (both deletes failed — the cache is right, not
     # stale here) → the env derives `running` while running the PREVIOUS worker. That is the
     # one thing this module exists to prevent, and against a store that cannot be written there is
@@ -990,14 +991,14 @@ def test_an_unrecordable_failure_on_a_live_stale_pod_reads_running_and_only_the_
     context = make_context(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
     _seed_running(core, context.cache, "env-wedged", deployment_id=OLD)
-    writable = metadata_store.set_error
+    writable = metadata_store.append_issue
 
-    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+    def unwritable(env_id: str, error: EnvIssue) -> Any:
         if env_id == "env-wedged":
             raise OSError("the metadata store is unwritable")
         return writable(env_id, error)
 
-    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+    monkeypatch.setattr(metadata_store, "append_issue", unwritable)
 
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
@@ -1005,7 +1006,7 @@ def test_an_unrecordable_failure_on_a_live_stale_pod_reads_running_and_only_the_
     assert _stamp(core, "env-wedged") == OLD  # the pod is STILL THERE, still the old deployment's
     meta = metadata_store.read("env-wedged")
     assert meta.op is EnvOp.start  # the op landed…
-    assert meta.last_error is None  # …the error did not
+    assert meta.issues == []  # …the error did not
     assert context.store.get("env-wedged").status is EnvStatus.running  # …so it reads HEALTHY
     # The only thing in the system that knows: one line — beside the force-Kill failure's own — and
     # it names the state the env is really in.
@@ -1034,14 +1035,14 @@ def test_the_unrecorded_line_derives_the_status_it_names_rather_than_assuming_re
     context = make_context(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, "env-wedged", REPO, op=EnvOp.start)
     _seed_running(core, context.cache, "env-wedged", deployment_id=OLD, ready=False)
-    writable = metadata_store.set_error
+    writable = metadata_store.append_issue
 
-    def unwritable(env_id: str, error: ErrorInfo) -> Any:
+    def unwritable(env_id: str, error: EnvIssue) -> Any:
         if env_id == "env-wedged":
             raise OSError("the metadata store is unwritable")
         return writable(env_id, error)
 
-    monkeypatch.setattr(metadata_store, "set_error", unwritable)
+    monkeypatch.setattr(metadata_store, "append_issue", unwritable)
 
     with caplog.at_level(logging.INFO, logger="kubecoder_controller.upgrade_roll"):
         context.upgrade_roll.roll()
@@ -1073,7 +1074,7 @@ def test_a_k8s_error_dump_never_reaches_the_operators_error_card(
 
     context.upgrade_roll.roll()
 
-    detail = metadata_store.read("env-wedged").last_error.detail
+    detail = metadata_store.read("env-wedged").latest_error.detail
     assert "Kill the environment and then Start it" in detail  # the actionable half survives…
     assert "500" in detail and "Internal Server Error" in detail  # …beside what identifies the k8s
     assert AUDIT_ID not in detail  # …and nothing of the transport: no headers…
@@ -1131,7 +1132,7 @@ def test_the_roll_runs_after_the_warm_and_the_recovery_kick_and_before_the_subsc
         assert _pod_deletes(core) == ["env-stale"]  # the warm cache is what makes the roll see it
         assert _stamp(core, "env-stale") == SAMPLE_DEPLOYMENT_ID
         # the recovery kick left the healthy running env alone (it ran after the warm too)…
-        assert metadata_store.read("env-healthy").last_error is None
+        assert metadata_store.read("env-healthy").issues == []
         assert context.store.get("env-healthy").status is not EnvStatus.error
         # …and the subscribers dialled only once the roll had already taken the stale pod down.
         assert notifications.pod_deletes_at_start == 1

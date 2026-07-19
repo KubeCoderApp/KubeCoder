@@ -33,7 +33,7 @@ from typing import Any
 
 import pytest
 
-from kubecoder_contracts import EnvStatus, ErrorInfo, EventType
+from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import LABEL_ENV_ID, LABEL_MANAGED_BY, MANAGED_BY
@@ -253,7 +253,7 @@ def test_no_marker_no_branch_for_any_cache_shape_from_any_entry_point(
 
     meta = metadata_store.read(ENV)
     assert meta.pod_alive_at is None  # the gate this test is ABOUT — assert it, don't assume it
-    assert meta.last_error is None
+    assert meta.issues == []
     assert not _errors(emitter)
     assert core.pod_reads == 0  # and an unmarked env never even reaches the apiserver (CT-16)
 
@@ -277,7 +277,7 @@ def test_a_terminating_pod_records_the_error_on_that_very_event(
     context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
 
     meta = metadata_store.read(ENV)
-    assert meta.last_error is not None
+    assert meta.has_error
     assert context.store.get(ENV).status is EnvStatus.error
     # the grace window was never in play — the anchor it is measured from has not even moved
     assert meta.op_set_at == op_set_at
@@ -327,7 +327,7 @@ def test_an_absent_pod_records_the_error_on_the_next_hook_entry(
     _evict(core, context)
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is not None
+    assert metadata_store.read(ENV).has_error
     assert context.store.get(ENV).status is EnvStatus.error
 
 
@@ -347,7 +347,7 @@ def test_a_stale_deleted_after_a_recreate_does_not_record(
     context.cache.set_pod(ENV, None)  # the stale DELETED — but the cluster still has a live pod
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
     assert context.store.get(ENV).status is not EnvStatus.error
 
 
@@ -364,7 +364,7 @@ def test_a_relist_that_wiped_the_cache_entry_does_not_record(
     context.cache.replace_pods({})
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
 
 
 def test_a_stale_terminating_snapshot_after_the_bringup_completed_does_not_record(
@@ -380,7 +380,7 @@ def test_a_stale_terminating_snapshot_after_the_bringup_completed_does_not_recor
     context.cache.set_pod(ENV, LivePod(phase="Running", ready=False, deleting=True))
     on_change(ENV)  # the stale terminating snapshot — the cluster's pod is alive
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
 
 
 def test_the_confirming_read_classifies_a_pod_with_no_status_block(
@@ -399,7 +399,7 @@ def test_the_confirming_read_classifies_a_pod_with_no_status_block(
     assert pod_now(context.k8s, ENV) is PodLiveness.alive
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
 
 
 def test_the_confirming_read_classifies_a_model_object_not_just_a_dict() -> None:
@@ -447,7 +447,7 @@ def test_an_evicted_corpse_records_the_eviction_error_not_the_departure_one(
     _corpse(core, context)
     on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error == failed_pod_error("Evicted", error.time)  # …the eviction text
     assert error != departure_error(error.time)  # …and NOT the departure text
     detail = error.detail.lower()
@@ -480,7 +480,7 @@ def test_a_corpse_records_once_pages_once_and_reads_the_apiserver_once(
     corpse = _corpse(core, context)
 
     context.watch.on_event("pods", {"type": "MODIFIED", "object": corpse})
-    recorded = metadata_store.read(ENV).last_error
+    recorded = metadata_store.read(ENV).latest_error
     assert recorded is not None
     latched_reads = core.pod_reads
 
@@ -490,7 +490,9 @@ def test_a_corpse_records_once_pages_once_and_reads_the_apiserver_once(
     context.watch.on_event("services", {"type": "MODIFIED", "object": _service_obj()})
     context.watch._resync_and_replay("pods")
 
-    assert metadata_store.read(ENV).last_error == recorded  # the same error, not a second one
+    # The list, not just its newest entry: the store APPENDS, so `latest_error == recorded` alone
+    # would pass on a second identical write. One incident leaves exactly ONE entry.
+    assert metadata_store.read(ENV).issues == [recorded]
     assert len(_errors(emitter)) == 1  # ONE page for the incident
     assert core.pod_reads == latched_reads  # …and not one further confirming read
 
@@ -508,7 +510,7 @@ def test_a_failed_pod_with_no_reason_still_gets_an_honest_message(
     _corpse(core, context, reason=None)  # dead, with no cause the controller can name
     on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error == failed_pod_error(None, error.time)
     detail = error.detail
     assert detail.strip()  # never blank
@@ -544,7 +546,7 @@ def test_the_node_reboot_corpse_gets_the_no_cause_message_not_a_claim_of_silence
     assert context.cache.get_pod(ENV).restart_reason is None  # the extraction drops BOTH tokens
     on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error == failed_pod_error(None, error.time)
     detail = error.detail
     assert "did not say" not in detail  # THE claim under test — nothing here ever looked
@@ -577,7 +579,7 @@ def test_a_failed_pod_with_an_uncurated_reason_never_claims_the_cluster_was_sile
     assert context.cache.get_pod(ENV).restart_reason == "OOMKilled"  # the lifted token, as prd
     on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error == failed_pod_error("OOMKilled", error.time)
     detail = error.detail
     assert "did not say" not in detail  # THE claim under test — a reason is in hand
@@ -619,7 +621,7 @@ def test_a_pod_level_only_token_is_never_answered_with_a_claim_of_cluster_silenc
     assert context.cache.get_pod(ENV).restart_reason is None  # the extraction dropped the token
     on_change(ENV)
 
-    detail = metadata_store.read(ENV).last_error.detail
+    detail = metadata_store.read(ENV).latest_error.detail
     assert "did not say" not in detail  # THE claim under test — nothing here ever looked
     assert token not in detail  # …and still no raw token in the prose
     assert "no cause to name" in detail  # what IS true: the controller holds nothing
@@ -670,8 +672,8 @@ def test_the_eviction_message_never_overwrites_an_error_already_recorded(
 
     # The give-up: create_pod found a corpse, deleted it, the name was still taken at the cap, and
     # the bring-up recorded THAT — the operator-facing sentence 05a wrote (k8s.py).
-    recorded = ErrorInfo(
-        type="internal",
+    recorded = EnvIssue(
+        severity=IssueSeverity.error,
         title="the environment's pod could not be created",
         detail=(
             f"pod {naming.pod_name(ENV)} was dead (failed) and the controller deleted it, but it "
@@ -679,7 +681,7 @@ def test_the_eviction_message_never_overwrites_an_error_already_recorded(
         ),
         time=now(),
     )
-    metadata_store.set_error(ENV, recorded)
+    metadata_store.append_issue(ENV, recorded)
     corpse = _corpse(core, context)  # …and the corpse is (still) lying there, Failed + Evicted
     latched_reads = core.pod_reads
 
@@ -687,8 +689,9 @@ def test_the_eviction_message_never_overwrites_an_error_already_recorded(
     context.watch.on_event("pods", {"type": "MODIFIED", "object": corpse})
     context.watch._resync_and_replay("pods")
 
-    kept = metadata_store.read(ENV).last_error
+    kept = metadata_store.read(ENV).latest_error
     assert kept == recorded  # the env's ORIGINAL error, not the more specific eviction one
+    assert metadata_store.read(ENV).issues == [recorded]  # and nothing appended beneath it
     assert kept != failed_pod_error("Evicted", kept.time)
     assert context.store.get(ENV).status_reason == recorded.detail
     # …and the latch declines AHEAD of the read (gate 2 precedes gate 4): the corpse costs nothing
@@ -731,13 +734,14 @@ def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
 
     assert context.env_service.job_in_flight(ENV) is None, "no slot is held — and none is needed"
     assert metadata_store.read(ENV).pod_alive_at is None  # THE gate: set_op(start) cleared it
-    assert metadata_store.read(ENV).last_error is None  # /start cleared the error too
-    # /start re-renders the card itself, and that envelope is typed `error`: clearing the error
-    # takes the eviction explanation off the card while the corpse — still there, still Failed —
-    # keeps the status at `error` (a status_reason change re-renders; events.py). That is the
-    # operator's own action redrawing their own card (`last_error` already None, and the bot EDITS a
-    # tracked card, which never notifies) — not this recorder firing. Anything MORE would be.
-    assert _errors(emitter)[-1].data.last_error is None
+    assert metadata_store.read(ENV).issues == []  # /start cleared the error too
+    # /start re-renders the card itself, and that envelope is typed `error`: clearing the stored
+    # issues takes the eviction explanation off the card while the corpse — still there, still
+    # Failed — keeps the status at `error` (a status_reason change re-renders; events.py). That is
+    # the operator's own action redrawing their own card (the explanation is already gone, and the
+    # bot EDITS a tracked card, which never notifies) — not this recorder firing. Anything MORE
+    # would be.
+    assert _errors(emitter)[-1].data.status_reason is None
     rendered = len(_errors(emitter))
 
     # The Retry's slow half, with the corpse STILL present: the create_service replace fires a
@@ -746,7 +750,7 @@ def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
     context.watch._resync_and_replay("pods")
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None  # not one word about the corpse
+    assert metadata_store.read(ENV).issues == []  # not one word about the corpse
     assert metadata_store.read(ENV).pod_alive_at is None  # the corpse never re-stamped the marker
     assert len(_errors(emitter)) == rendered  # and not one event out of the recorder
 
@@ -758,7 +762,7 @@ def test_the_retry_against_an_already_dead_corpse_is_completely_silent(
     )
 
     assert ("pod", naming.pod_name(ENV)) in core.deleted  # the corpse was replaced, not left
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
     assert metadata_store.read(ENV).pod_alive_at is not None  # the NEW pod stamped the marker
     assert context.store.get(ENV).status is not EnvStatus.error
 
@@ -783,8 +787,13 @@ def test_an_eviction_during_the_retry_of_a_live_pod_fires_and_then_self_heals(
     )
     _running(core, context, on_change, metadata_store)
     # the bring-up failed AFTER its pod was up (reconcile_front_services, the event reconcile)
-    metadata_store.set_error(
-        ENV, ErrorInfo(type="internal", title="environment bring-up failed", time=now())
+    metadata_store.append_issue(
+        ENV,
+        EnvIssue(
+            severity=IssueSeverity.error,
+            title="environment bring-up failed",
+            time=now(),
+        ),
     )
     assert context.store.get(ENV).status is EnvStatus.error
 
@@ -796,13 +805,13 @@ def test_an_eviction_during_the_retry_of_a_live_pod_fires_and_then_self_heals(
     _corpse(core, context)  # the pod is evicted while the bring-up is still queued
     on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error == failed_pod_error("Evicted", error.time)  # it fires — and it is not wrong to
 
     executor.run_pending()  # the bring-up runs: it replaces the corpse and clears the error
     context.watch.on_event("pods", {"type": "MODIFIED", "object": _live(core, context)})
 
-    assert metadata_store.read(ENV).last_error is None  # _clear_error_on_success
+    assert metadata_store.read(ENV).issues == []  # the attempt cleared the list as it started
     assert context.store.get(ENV).status is EnvStatus.running  # the env converges, not sticks
 
 
@@ -826,14 +835,14 @@ def test_the_reap_of_a_recorded_corpse_records_no_second_error(
     _running(core, context, on_change, metadata_store)
     corpse = _corpse(core, context)
     on_change(ENV)
-    recorded = metadata_store.read(ENV).last_error
+    recorded = metadata_store.read(ENV).latest_error
     assert recorded == failed_pod_error("Evicted", recorded.time)
 
     _evict(core, context)  # the corpse is reaped: the pod object is gone from the cluster
     context.watch.on_event("pods", {"type": "DELETED", "object": corpse})
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error == recorded  # intact — no departure text on top
+    assert metadata_store.read(ENV).issues == [recorded]  # intact — no departure text appended
     assert context.store.get(ENV).status_reason == recorded.detail
     assert len(_errors(emitter)) == 1  # and no second page
 
@@ -853,7 +862,7 @@ def test_a_stale_failed_snapshot_after_the_corpse_was_replaced_records_nothing(
     context.cache.set_pod(ENV, LivePod(phase="Failed", ready=False, restart_reason="Evicted"))
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
 
 
 # --- CT-33: the documented gap — a corpse that was never observed alive ------------------
@@ -884,7 +893,7 @@ def test_a_corpse_with_no_marker_records_nothing_and_is_still_loud_exactly_once(
 
     meta = metadata_store.read(ENV)
     assert meta.pod_alive_at is None  # the gate this test is ABOUT — assert it, don't assume it
-    assert meta.last_error is None  # …so the card carries no explanation: the gap, stated
+    assert meta.issues == []  # …so the card carries no explanation: the gap, stated
     assert core.pod_reads == 0  # an unmarked env does not even reach the apiserver
     assert context.store.get(ENV).status is EnvStatus.error  # but the env IS loud…
     assert len(_errors(emitter)) == 1  # …exactly once, as it already was
@@ -906,7 +915,7 @@ def test_a_latched_error_issues_no_further_confirming_reads(
     _evict(core, context)
 
     on_change(ENV)
-    assert metadata_store.read(ENV).last_error is not None
+    assert metadata_store.read(ENV).has_error
     reads_after_latch = core.pod_reads
     for _ in range(5):
         on_change(ENV)
@@ -944,7 +953,7 @@ def test_a_failing_confirming_read_records_nothing_and_never_raises(
 
     on_change(ENV)  # must not raise
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
 
 
 # --- CT-18: the error is HONEST --------------------------------------------------------
@@ -963,7 +972,7 @@ def test_the_recorded_error_says_what_actually_happened(
     _evict(core, context)
     on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error == departure_error(error.time)  # ONE definition of the text — task 04 reuses it
     detail = error.detail.lower()
     assert "without kubecoder stopping it" in detail  # it was not us
@@ -1014,14 +1023,14 @@ def test_the_detector_creates_no_pod_and_a_start_clears_the_error_and_re_drives(
     for _ in range(3):
         on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error is not None
     assert core.pods_named == {}  # nothing was re-driven: no pod was created by the detector
-    assert metadata_store.read(ENV).last_error.time == error.time  # latched, not re-recorded
+    assert metadata_store.read(ENV).issues == [error]  # latched, not re-recorded ON TOP of itself
 
     context.env_service.start(ENV)  # the Retry the operator already has (InlineExecutor: it runs)
 
-    assert metadata_store.read(ENV).last_error is None  # the re-drive cleared it
+    assert metadata_store.read(ENV).issues == []  # the re-drive cleared it
     assert naming.pod_name(ENV) in core.pods_named  # and the bring-up created the pod
     assert metadata_store.read(ENV).pod_alive_at is None  # set_op(start) cleared the marker
 
@@ -1063,7 +1072,7 @@ def test_a_commanded_removal_records_nothing_with_no_job_slot_held(
     _evict(core, context)
     context.watch.on_event("pods", {"type": "DELETED", "object": terminating})
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
     assert not _errors(emitter)
 
 
@@ -1094,7 +1103,7 @@ def test_the_compensating_delete_after_a_supersede_records_nothing(
     context.cache.set_pod(ENV, None)
     on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
     assert not _errors(emitter)
 
 
@@ -1134,7 +1143,7 @@ def test_a_stop_start_restart_with_the_bringup_queued_records_nothing(
     context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
     context.watch.on_event("pods", {"type": "MODIFIED", "object": terminating})
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
     assert not _errors(emitter)
 
     # …and now let the queued bring-up actually run: the new pod comes up and the env converges.
@@ -1142,7 +1151,7 @@ def test_a_stop_start_restart_with_the_bringup_queued_records_nothing(
     executor.run_pending()
     context.watch.on_event("pods", {"type": "MODIFIED", "object": _live(core, context)})
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
     assert context.store.get(ENV).status is EnvStatus.running
     assert metadata_store.read(ENV).pod_alive_at is not None  # the NEW pod re-stamped the marker
 
@@ -1175,7 +1184,7 @@ def test_a_queued_create_with_no_pod_records_nothing(
     for _ in range(5):
         context.watch._on_change(env)
 
-    assert metadata_store.read(env).last_error is None
+    assert metadata_store.read(env).issues == []
     assert not _errors(emitter)
     assert core.pod_reads == 0  # no marker → not one confirming read (CT-16)
 
@@ -1205,7 +1214,7 @@ def test_a_queued_start_on_a_stopped_env_records_nothing(
     for _ in range(3):
         on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
     assert not _errors(emitter)
 
 
@@ -1225,7 +1234,7 @@ def test_a_departure_is_detected_from_a_service_event(
     _evict(core, context)
     context.watch.on_event("services", {"type": "MODIFIED", "object": _service_obj()})
 
-    assert metadata_store.read(ENV).last_error is not None
+    assert metadata_store.read(ENV).has_error
     assert context.store.get(ENV).status is EnvStatus.error
 
 
@@ -1244,7 +1253,7 @@ def test_a_departure_is_detected_from_a_resync_replay(
     core.delete_namespaced_pod(naming.pod_name(ENV), "kubecoder-prd")
     context.watch._resync_and_replay("pods")  # relist (the pod is gone) + replay every env-id
 
-    assert metadata_store.read(ENV).last_error is not None
+    assert metadata_store.read(ENV).has_error
     assert context.store.get(ENV).status is EnvStatus.error
 
 
@@ -1270,7 +1279,7 @@ def test_a_healthy_env_stays_quiet_from_every_entry_point(
     else:
         context.watch._resync_and_replay("services")
 
-    assert metadata_store.read(ENV).last_error is None
+    assert metadata_store.read(ENV).issues == []
     assert not _errors(emitter)
     assert context.store.get(ENV).status is EnvStatus.running
     assert core.pod_reads == reads_after_stamp  # the healthy env costs nothing, on every event
@@ -1324,7 +1333,7 @@ def test_a_commanded_removal_racing_the_record_read_records_nothing(
     final = store.read(ENV)
     assert final.op is EnvOp.stop  # both stop and kill converge the env to `stopped`
     assert final.pod_alive_at is None  # the commanded op cleared the marker…
-    assert final.last_error is None  # …so the departure verdict was declined, not written
+    assert final.issues == []  # …so the departure verdict was declined, not written
     assert not _errors(emitter)
 
 
@@ -1368,7 +1377,7 @@ def test_a_retry_landing_during_the_confirming_read_records_nothing(
     assert not watch.is_alive()
 
     final = store.read(ENV)
-    assert final.last_error is None  # the stale verdict was declined
+    assert final.issues == []  # the stale verdict was declined
     assert context.store.get(ENV).status is EnvStatus.running  # the env is healthy, and stays so
     assert not _errors(emitter)
 
@@ -1394,7 +1403,10 @@ def test_a_bringup_already_holding_the_slot_declines_the_verdict(
         config, settings, store, core_v1=core, emitter=emitter, executor=executor
     )
     _running(core, context, on_change, store)
-    store.set_error(ENV, ErrorInfo(type="internal", title="bring-up failed", time=now()))
+    store.append_issue(
+        ENV,
+        EnvIssue(severity=IssueSeverity.error, title="bring-up failed", time=now()),
+    )
     context.env_service.start(ENV)  # the Retry: set_op(start); the bring-up is QUEUED
     context.pod_alive.observe(ENV)  # the still-alive pod re-stamps the marker
     _evict(core, context)  # the pod is evicted; the bring-up is about to recreate it
@@ -1414,14 +1426,14 @@ def test_a_bringup_already_holding_the_slot_declines_the_verdict(
 
     context.departure.check(ENV)  # …so the detector must not judge this env's pod at all
 
-    assert store.read(ENV).last_error is None
+    assert store.read(ENV).issues == []
     assert not _errors(emitter)
 
     release.set()
     worker.join(timeout=5)
     assert not worker.is_alive()
     assert naming.pod_name(ENV) in core.pods_named  # the Retry completed; the env is healthy
-    assert store.read(ENV).last_error is None
+    assert store.read(ENV).issues == []
 
 
 def test_a_bringup_that_starts_inside_gate_3_itself_declines_the_verdict(
@@ -1451,7 +1463,10 @@ def test_a_bringup_that_starts_inside_gate_3_itself_declines_the_verdict(
     # An `error` env whose pod is still UP (the bring-up failed after create_pod) — the one state in
     # which a Retry legitimately re-stamps the marker under the SAME op instance, so no record gate
     # can decline anything. The job epoch is the only signal left.
-    store.set_error(ENV, ErrorInfo(type="internal", title="bring-up failed", time=now()))
+    store.append_issue(
+        ENV,
+        EnvIssue(severity=IssueSeverity.error, title="bring-up failed", time=now()),
+    )
     context.env_service.start(ENV)  # the Retry: set_op(start); the bring-up is QUEUED
     context.pod_alive.observe(ENV)  # the still-alive pod re-stamps the marker
     marked_under = store.read(ENV).op_instance
@@ -1486,14 +1501,14 @@ def test_a_bringup_that_starts_inside_gate_3_itself_declines_the_verdict(
 
     assert real_in_flight(ENV) is JobKind.bringup  # the slot was PROVABLY held at write time
     assert store.read(ENV).op_instance == marked_under  # and no record gate moved at all
-    assert store.read(ENV).last_error is None  # …so only the epoch could decline it — and did
+    assert store.read(ENV).issues == []  # …so only the epoch could decline it — and did
     assert not _errors(emitter)
 
     release.set()  # let the Retry finish: the pod comes back and the env is healthy
     worker.join(timeout=5)
     assert not worker.is_alive()
     assert naming.pod_name(ENV) in core.pods_named
-    assert store.read(ENV).last_error is None  # nothing was left latched on a running env
+    assert store.read(ENV).issues == []  # nothing was left latched on a running env
 
 
 def test_a_bringup_that_runs_inside_the_confirming_read_declines_the_verdict(
@@ -1512,7 +1527,8 @@ def test_a_bringup_that_runs_inside_the_confirming_read_declines_the_verdict(
     # under the SAME op instance. Record-wise, nothing changed. Only the job epoch declines it — and
     # it must, because the pod the read saw missing is the one KubeCoder is recreating right now.
     # Recording here would page the operator during their own Retry and, if the bring-up's
-    # `_clear_error_on_success` had already run, latch a permanent `error` on a healthy env.
+    # clears had already run (they have — it ran to completion), latch a permanent `error` on a
+    # healthy env.
     #
     # It is the window task 05's [delete → recreate] will live in, and it is closed BEFORE 05 opens
     # it: here the bring-up simply recreates the pod (today's create_pod), which is enough to make
@@ -1527,7 +1543,10 @@ def test_a_bringup_that_runs_inside_the_confirming_read_declines_the_verdict(
     _running(core, context, on_change, store)
     # The env fails AFTER create_pod (reconcile_front_services / the reconcile) — an `error` env
     # whose pod is still up, which is what lets `start()` legitimately proceed against a live pod.
-    store.set_error(ENV, ErrorInfo(type="internal", title="bring-up failed", time=now()))
+    store.append_issue(
+        ENV,
+        EnvIssue(severity=IssueSeverity.error, title="bring-up failed", time=now()),
+    )
 
     context.env_service.start(ENV)  # the Retry: set_op(start) clears the marker; bring-up QUEUED
     context.pod_alive.observe(ENV)  # the still-alive pod re-stamps it — under the NEW instance
@@ -1552,18 +1571,20 @@ def test_a_bringup_that_runs_inside_the_confirming_read_declines_the_verdict(
     assert not watch.is_alive()
 
     final = store.read(ENV)
-    assert final.last_error is None  # declined — the pod it was about is being recreated
+    assert final.issues == []  # declined — the pod it was about is being recreated
     assert not _errors(emitter)
 
 
 # --- the error text is ONE definition (task 04 reuses it) --------------------------------
 
 
-def test_the_departure_error_is_the_internal_slug_and_carries_the_time() -> None:
+def test_the_departure_error_is_error_severity_and_carries_the_time() -> None:
     stamp = now()
     error = departure_error(stamp)
 
-    assert error.type == "internal"  # the existing slug — no new ProblemType
+    # Slice 103: the entry is an EnvIssue, and its severity is what every gate reads. It is an
+    # `error` — a departed pod is a failure, never a warning the env can be brought up past.
+    assert error.severity is IssueSeverity.error
     assert error.time == stamp
 
 
@@ -1606,7 +1627,7 @@ def test_the_evicted_corpse_line_names_the_eviction_and_dumps_its_token(
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error == failed_pod_error("Evicted", error.time)  # the card this line sits beside
     lines = _logged(caplog)
     assert len(lines) == 1  # ONE line: folded, not appended
@@ -1644,7 +1665,7 @@ def test_a_surviving_restart_token_is_logged_as_what_it_is_not_as_the_cause_of_d
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         on_change(ENV)
 
-    error = metadata_store.read(ENV).last_error
+    error = metadata_store.read(ENV).latest_error
     assert error == failed_pod_error("OOMKilled", error.time)  # the card, for this very pod
     lines = _logged(caplog)
     assert len(lines) == 1
@@ -1683,7 +1704,7 @@ def test_the_node_reboot_corpse_logs_that_the_controller_holds_no_reason(
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is not None
+    assert metadata_store.read(ENV).has_error
     lines = _logged(caplog)
     assert len(lines) == 1
     message = lines[0].getMessage()
@@ -1712,8 +1733,8 @@ def test_the_departure_logs_a_different_incident_from_the_corpse(
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error == departure_error(
-        metadata_store.read(ENV).last_error.time
+    assert metadata_store.read(ENV).latest_error == departure_error(
+        metadata_store.read(ENV).latest_error.time
     )
     lines = _logged(caplog)
     assert len(lines) == 1
@@ -1742,7 +1763,7 @@ def test_an_alive_confirming_read_says_so(
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         on_change(ENV)
 
-    assert metadata_store.read(ENV).last_error is None  # nothing recorded, and nothing wrong
+    assert metadata_store.read(ENV).issues == []  # nothing recorded, and nothing wrong
     lines = _logged(caplog)
     assert len(lines) == 1
     assert "nothing departed" in lines[0].getMessage()
@@ -1769,7 +1790,7 @@ def test_the_declined_verdict_keeps_its_line(
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         context.departure.check(ENV)
 
-    assert store.read(ENV).last_error is None  # declined, not written
+    assert store.read(ENV).issues == []  # declined, not written
     lines = _logged(caplog)
     assert len(lines) == 1
     message = lines[0].getMessage()
@@ -1788,7 +1809,7 @@ def test_the_failed_pod_error_never_dumps_a_raw_kubernetes_token(reason: str | N
     stamp = now()
     error = failed_pod_error(reason, stamp)
 
-    assert error.type == "internal"  # the existing slug — no new ProblemType
+    assert error.severity is IssueSeverity.error  # a dead pod is a failure, not a warning
     assert error.time == stamp
     assert error.detail.strip()
     if reason is not None:

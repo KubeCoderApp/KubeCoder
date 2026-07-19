@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from kubecoder_contracts import EnvStatus, EventType
+from kubecoder_contracts import EnvStatus, EventType, IssueSeverity
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import (
     DEPLOYMENT_ID_ANNOTATION,
@@ -162,7 +162,7 @@ def test_within_grace_is_not_stuck(
 
     recovery.recover_stuck()
 
-    assert metadata_store.read("env-grace").last_error is None
+    assert metadata_store.read("env-grace").issues == []
     assert store.get("env-grace").status == EnvStatus.starting
     assert EventType.error not in _error_types(emitter)
 
@@ -183,7 +183,7 @@ def test_at_grace_boundary_is_stuck(
     assert store.get("env-boundary").status == EnvStatus.starting  # before the pass
     recovery.recover_stuck()
 
-    assert metadata_store.read("env-boundary").last_error is not None
+    assert metadata_store.read("env-boundary").has_error
     assert store.get("env-boundary").status == EnvStatus.error  # after the pass
 
 
@@ -214,10 +214,11 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     recovery.recover_stuck()
 
     meta = metadata_store.read("env-create")
-    assert meta.last_error is not None
-    assert meta.last_error.type == "internal"
-    assert meta.last_error != departure_error(meta.last_error.time)  # not the departure incident
-    text = f"{meta.last_error.title} {meta.last_error.detail}".lower()
+    assert meta.has_error
+    assert meta.latest_error.severity is IssueSeverity.error
+    # not the departure incident
+    assert meta.latest_error != departure_error(meta.latest_error.time)
+    text = f"{meta.latest_error.title} {meta.latest_error.detail}".lower()
     assert "controller restarted" not in text  # the claim the old text made as fact
     assert "never created" not in text and "was never" not in text  # ditto
     assert "objects" not in text  # never checked: only metadata.json + the pod cache are read
@@ -230,7 +231,7 @@ def test_create_past_grace_records_an_honest_no_pod_error(
     assert "retry" in text  # and it points at the action the operator has
     env = store.get("env-create")
     assert env.status == EnvStatus.error
-    assert env.status_reason == meta.last_error.detail
+    assert env.status_reason == meta.latest_error.detail
     assert EventType.error in _error_types(emitter)
 
 
@@ -245,10 +246,11 @@ def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
     # submit. DeferredExecutor IS that window (InlineExecutor runs the bring-up inside submit and
     # cannot express it).
     #
-    # The pass STILL records the error here — unchanged and correct: the grace makes the shape rare
-    # and the bring-up's own _clear_error_on_success drops the error when it lands (asserted at the
-    # bottom). What must not happen is the TEXT telling the operator, as fact, that no bring-up is
-    # running for their env while their clone sits in the queue.
+    # The pass STILL records the error here — unchanged and correct: the grace makes the shape
+    # rare, and the bring-up clears the whole stored issue list at the top of its own execution, so
+    # an entry appended in this queued window does not outlive the attempt it was wrong about
+    # (asserted at the bottom). What must not happen is the TEXT telling the operator, as fact,
+    # that no bring-up is running for their env while their clone sits in the queue.
     env_id = "pvginkel-da-queued"
     executor = DeferredExecutor()
     clock = FakeClock()
@@ -268,13 +270,13 @@ def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
     assert context.env_service.job_in_flight(env_id) is None  # queued: the slot is NOT held
     assert context.cache.get_pod(env_id) is None  # and no pod exists yet
     queued = metadata_store.read(env_id)
-    assert queued.op is EnvOp.start and queued.last_error is None and queued.pod_alive_at is None
+    assert queued.op is EnvOp.start and queued.issues == [] and queued.pod_alive_at is None
     # …and the bring-up is still sitting in the queue when the grace window elapses.
     clock.now = queued.op_set_at + timedelta(seconds=GRACE + 60)
 
     context.recovery.recover_stuck()
 
-    error = metadata_store.read(env_id).last_error
+    error = metadata_store.read(env_id).latest_error
     assert error is not None  # the error IS recorded — that behaviour is unchanged
     text = f"{error.title} {error.detail}".lower()
     assert "no bring-up" not in text  # THE claim it cannot make: this env's bring-up is QUEUED
@@ -288,7 +290,7 @@ def test_a_queued_bringup_past_grace_is_not_told_that_no_bringup_is_running(
 
     executor.run_pending()  # the queued bring-up finally runs…
 
-    assert metadata_store.read(env_id).last_error is None  # …and clears the error: self-limiting
+    assert metadata_store.read(env_id).issues == []  # …and clears the error: self-limiting
 
 
 def test_marked_env_whose_pod_vanished_while_down_gets_the_departure_error(
@@ -312,7 +314,7 @@ def test_marked_env_whose_pod_vanished_while_down_gets_the_departure_error(
 
     recovery.recover_stuck()  # observed alive → marker stamped; a running env is not stuck
     assert metadata_store.read("env-gone").pod_alive_at is not None
-    assert metadata_store.read("env-gone").last_error is None
+    assert metadata_store.read("env-gone").issues == []
 
     # …the pod is then evicted while the controller is down. It is simply not there any more: no
     # event was ever delivered for it, and the restarted controller's relist never sees it.
@@ -323,21 +325,21 @@ def test_marked_env_whose_pod_vanished_while_down_gets_the_departure_error(
     recovery.recover_stuck()
 
     meta = metadata_store.read("env-gone")
-    assert meta.last_error is not None
+    assert meta.has_error
     # THE departure error — the one definition (departure.py), not a second copy of the text.
-    assert meta.last_error == departure_error(BASE)
-    assert "interrupted" not in meta.last_error.title.lower()  # not the ambiguous bring-up text
+    assert meta.latest_error == departure_error(BASE)
+    assert "interrupted" not in meta.latest_error.title.lower()  # not the ambiguous bring-up text
     env = store.get("env-gone")
     assert env.status == EnvStatus.error
-    assert env.status_reason == meta.last_error.detail
+    assert env.status_reason == meta.latest_error.detail
     assert EventType.error in _error_types(emitter)
 
 
 def test_already_errored_env_is_skipped_no_thrash(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-01-04: an env recovered on a prior pass (last_error set) is already error → skipped on
-    # every subsequent pass, with no second set_error and no re-emit (D2 no anti-thrash needed).
+    # TS-01-04: an env recovered on a prior pass (an error entry stored) is already error →
+    # skipped on every subsequent pass, with no second append and no re-emit (D2 no anti-thrash).
     recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
     write_env(
         metadata_store,
@@ -348,14 +350,16 @@ def test_already_errored_env_is_skipped_no_thrash(
     )
     recovery.recover_stuck()  # first pass records the error
     error_meta = metadata_store.read("env-errored")
-    assert error_meta.last_error is not None
-    first_error_time = error_meta.last_error.time
+    assert error_meta.has_error
+    first_error_time = error_meta.latest_error.time
     emitter.events.clear()
 
     recovery.recover_stuck()  # second pass
 
     again = metadata_store.read("env-errored")
-    assert again.last_error.time == first_error_time  # not re-stamped
+    assert again.latest_error.time == first_error_time  # not re-stamped
+    assert len(again.issues) == 1  # and not appended beneath — the store APPENDS, so a second
+    # pass that recorded again would leave two entries with the newest carrying a later time
     assert store.get("env-errored").status == EnvStatus.error
     assert emitter.events == []  # no second emission
 
@@ -363,7 +367,7 @@ def test_already_errored_env_is_skipped_no_thrash(
 def test_representative_mix_only_stuck_env_recovered(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-01-05 / TS-04-04: a mix of envs — only the genuinely stuck one gets set_error; the
+    # TS-01-05 / TS-04-04: a mix of envs — only the genuinely stuck one gets an entry; the
     # op=delete env is dispatched to delete-resume (not left untouched, slice 062); all others
     # untouched.
     recovery, cache, store, emitter, _clock, env_service = _build(config, settings, metadata_store)
@@ -393,12 +397,12 @@ def test_representative_mix_only_stuck_env_recovered(
 
     assert store.get("env-stuck").status == EnvStatus.error
     for env_id in ("env-running", "env-stopped", "env-create-pod", "env-young", "env-deleting"):
-        assert metadata_store.read(env_id).last_error is None, env_id
+        assert metadata_store.read(env_id).issues == [], env_id
     # exactly one error event, for the stuck env
     error_events = [e for e in emitter.events if e.type == EventType.error]
     assert len(error_events) == 1
     assert error_events[0].env_id == "env-stuck"
-    # the op=delete env was dispatched to delete-resume (and ONLY it — no set_error on it)
+    # the op=delete env was dispatched to delete-resume (and ONLY it — nothing recorded on it)
     assert env_service.resumed == ["env-deleting"]
 
 
@@ -419,7 +423,7 @@ def test_iterates_uncached_env_folders(
     recovery.recover_stuck()
 
     assert store.get("env-uncached").status == EnvStatus.error
-    assert metadata_store.read("env-cached").last_error is None
+    assert metadata_store.read("env-cached").issues == []
 
 
 # --- TS-02: loop + startup-kick wiring -------------------------------------------------
@@ -477,7 +481,7 @@ def test_lifespan_startup_kick_recovers_stuck_env(
         assert context.store.get("env-startup").status == EnvStatus.error
         # warmed cache → the healthy running env is NOT mass-errored by a pre-warm kick
         assert context.cache.get_pod("env-healthy") is not None
-        assert metadata_store.read("env-healthy").last_error is None
+        assert metadata_store.read("env-healthy").issues == []
         assert context.store.get("env-healthy").status != EnvStatus.error
     # the loop was stopped cleanly on lifespan exit
     assert context.recovery_loop._stop.is_set()
@@ -513,7 +517,7 @@ def test_lifespan_backfills_the_pod_alive_marker_for_an_already_running_env(
         after = metadata_store.read("env-running")
         assert after.pod_alive_at is not None  # backfilled from the observation
         assert after.op is EnvOp.start and after.op_set_at == before.op_set_at  # no op change
-        assert after.last_error is None
+        assert after.issues == []
         assert core.pods_named == pods_before  # the pass creates (and deletes) no pod
 
 
@@ -587,11 +591,11 @@ def test_recovery_skips_env_with_bringup_in_flight(
 
     with context.env_service.gate.job("env-inflight", JobKind.bringup):
         context.recovery.recover_stuck()
-        assert metadata_store.read("env-inflight").last_error is None  # skipped (in flight)
+        assert metadata_store.read("env-inflight").issues == []  # skipped (in flight)
         assert context.store.get("env-inflight").status != EnvStatus.error
 
     context.recovery.recover_stuck()  # no longer in flight → the guard no longer skips it
-    assert metadata_store.read("env-inflight").last_error is not None
+    assert metadata_store.read("env-inflight").has_error
     assert context.store.get("env-inflight").status == EnvStatus.error
 
 

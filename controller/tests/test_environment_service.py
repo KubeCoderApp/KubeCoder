@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
-from kubecoder_contracts import EnvStatus, ErrorInfo, EventType, ProblemType
+from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity
 from kubecoder_controller import naming
 from kubecoder_controller.auth import read_control_token, read_self_action_token
 from kubecoder_controller.capacity import CapacityService
@@ -169,6 +169,15 @@ class Harness:
         return [e.type for e in self.emitter.events]
 
 
+def _recorded(h: Harness, env_id: str) -> EnvIssue | None:
+    """The env's most recent stored ``error`` entry — where a recorded bring-up/teardown failure
+    lives now that ``EnvMetadata.last_error`` is a list (slice 103). These assertions used to read
+    the wire's ``Environment.last_error``; that field lost its source in this slice and task 02a
+    projects the stored list onto ``Environment.issues`` instead, so they read the record."""
+    meta = h.meta.read(env_id)
+    return meta.latest_error if meta is not None else None
+
+
 def _harness(
     tmp_path: Path, *, git: Any = None, core: FakeCoreV1 | None = None, executor: Any = None
 ) -> Harness:
@@ -297,7 +306,7 @@ def test_create_provisions_npm_global_overlay(tmp_path: Path) -> None:
 
     refreshed = h.store.get(env.env_id)
     assert refreshed is not None
-    assert refreshed.last_error is None  # no recorded error
+    assert refreshed.issues == []  # no recorded error
     assert (env_dir / "home" / ".npm-global").is_dir()
     assert env.env_id in h.core.pods_named  # a pod was applied
 
@@ -335,10 +344,11 @@ def test_create_unknown_toolchain_use_records_error_no_stray_dir(tmp_path: Path)
     env_dir = h.meta.env_dir(env.env_id)
 
     refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
     assert refreshed.status == EnvStatus.error
-    assert refreshed.last_error is not None
-    assert refreshed.last_error.type == ProblemType.validation_error
+    assert recorded is not None
+    assert recorded.title == ".kubecoder/config.yaml is invalid"
     assert EventType.error in h.types()
     assert not (env_dir / "home").exists()  # validate-before-provision left no stray dir
     assert env.env_id not in h.core.pods_named  # no pod applied
@@ -367,12 +377,13 @@ def test_create_unknown_catalog_name_records_validation_error(
     env = h.service.create(REPO)
 
     refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
     assert refreshed.status == EnvStatus.error
-    assert refreshed.last_error is not None
-    assert refreshed.last_error.type == ProblemType.validation_error
-    assert refreshed.last_error.detail is not None
-    assert needle in refreshed.last_error.detail
+    assert recorded is not None
+    assert recorded.title == ".kubecoder/config.yaml is invalid"
+    assert recorded.detail is not None
+    assert needle in recorded.detail
     assert refreshed.status_reason is not None and needle in refreshed.status_reason
     assert EventType.error in h.types()
     assert env.env_id not in h.core.pods_named  # no pod applied — nothing to wedge Pending
@@ -394,11 +405,12 @@ def test_create_catalog_guard_precedes_the_toolchain_rejection(tmp_path: Path) -
     env = h.service.create(REPO)
 
     refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
-    assert refreshed.last_error is not None
-    assert refreshed.last_error.detail is not None
-    assert "ghost-profile" in refreshed.last_error.detail
-    assert "ghost-toolchain" not in refreshed.last_error.detail
+    assert recorded is not None
+    assert recorded.detail is not None
+    assert "ghost-profile" in recorded.detail
+    assert "ghost-toolchain" not in recorded.detail
 
 
 # 'npm-global' is the alternate-dotting bypass (derived home-npm-global collides on the DERIVED
@@ -425,10 +437,11 @@ def test_create_invalid_overlay_records_error_and_leaves_no_stray_dir(
 
     # the env recorded an error (the invalid manifest surfaced as environment.error)
     refreshed = h.store.get(env_id)
+    recorded = _recorded(h, env_id)
     assert refreshed is not None
     assert refreshed.status == EnvStatus.error
-    assert refreshed.last_error is not None
-    assert refreshed.last_error.type == ProblemType.validation_error
+    assert recorded is not None
+    assert recorded.title == ".kubecoder/config.yaml is invalid"
     assert EventType.error in h.types()
     # no stray home/ overlay dir was mkdir'd (the home/ subtree never came into existence)
     assert not (env_dir / "home").exists()
@@ -480,10 +493,11 @@ def test_create_records_error_on_invalid_manifest(tmp_path: Path) -> None:
     env = h.service.create(REPO)
 
     refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
     assert refreshed.status == EnvStatus.error
-    assert refreshed.last_error is not None
-    assert refreshed.last_error.type == "validation-error"
+    assert recorded is not None
+    assert recorded.title == ".kubecoder/config.yaml is invalid"
     assert EventType.error in h.types()
     # no pod was created
     assert env.env_id not in h.core.pods_named
@@ -493,8 +507,9 @@ def test_create_records_error_on_clone_failure(tmp_path: Path) -> None:
     h = _harness(tmp_path, git=WritingGit(fail=True))
     env = h.service.create(REPO)
     refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
     assert refreshed is not None and refreshed.status == EnvStatus.error
-    assert refreshed.last_error.type == "internal"
+    assert recorded.title == "environment bring-up failed"
 
 
 def test_bring_up_reserved_tool_name_records_validation_error(tmp_path: Path) -> None:
@@ -519,10 +534,11 @@ def test_bring_up_reserved_tool_name_records_validation_error(tmp_path: Path) ->
     env = h.service.create(REPO)
 
     refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
     assert refreshed.status == EnvStatus.error
-    assert refreshed.last_error is not None
-    assert refreshed.last_error.type == ProblemType.validation_error
+    assert recorded is not None
+    assert recorded.title == ".kubecoder/config.yaml is invalid"
     assert EventType.error in h.types()
     # no pod was created
     assert env.env_id not in h.core.pods_named
@@ -548,10 +564,11 @@ def test_bring_up_colliding_service_ports_records_validation_error(tmp_path: Pat
     env = h.service.create(REPO)
 
     refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
     assert refreshed.status == EnvStatus.error
-    assert refreshed.last_error is not None
-    assert refreshed.last_error.type == ProblemType.validation_error
+    assert recorded is not None
+    assert recorded.title == ".kubecoder/config.yaml is invalid"
     assert EventType.error in h.types()
     # no pod was created — the colliding manifest never reached a k8s call
     assert env.env_id not in h.core.pods_named
@@ -865,10 +882,16 @@ def test_reset_refused_unless_stopped(
     elif setup == "error":
         from datetime import UTC, datetime
 
-        from kubecoder_contracts import ErrorInfo
+        from kubecoder_contracts import EnvIssue, IssueSeverity
 
-        h.meta.set_error(
-            env_id, ErrorInfo(type="internal", title="boom", detail=None, time=datetime.now(UTC))
+        h.meta.append_issue(
+            env_id,
+            EnvIssue(
+                severity=IssueSeverity.error,
+                title="boom",
+                detail=None,
+                time=datetime.now(UTC),
+            ),
         )  # op=create + errored + no pod → error
 
     with pytest.raises(ProblemException) as exc:
@@ -907,7 +930,7 @@ def test_reset_blocked_when_node_at_cap(tmp_path: Path) -> None:
 
 def test_reset_wipe_failure_records_error(tmp_path: Path) -> None:
     # TS-04-04 (CT-06 / A3): reset_work raising inside _bring_up is caught by the error handler →
-    # status error, last_error recorded, env retained. SEPARATE from the on-disk re-clone test.
+    # status error, an error entry recorded, env retained. SEPARATE from the on-disk re-clone.
     h, env_id = _stopped_env(tmp_path)
 
     def boom(_env_id: str) -> None:
@@ -919,10 +942,11 @@ def test_reset_wipe_failure_records_error(tmp_path: Path) -> None:
 
     assert result.status == EnvStatus.starting  # the synchronous snapshot still returns starting
     refreshed = h.store.get(env_id)
+    recorded = _recorded(h, env_id)
     assert refreshed is not None
     assert refreshed.status == EnvStatus.error  # the wipe failure was recorded, not raised
-    assert refreshed.last_error is not None
-    assert refreshed.last_error.type == "internal"
+    assert recorded is not None
+    assert recorded.title == "environment bring-up failed"
     assert h.meta.read(env_id) is not None  # the env is retained for inspection
 
 
@@ -1076,7 +1100,7 @@ def test_retry_redrive_reconciles_service_preserving_lb_ip(tmp_path: Path) -> No
     assert result.status == EnvStatus.starting
     refreshed = h.store.get(env_id)
     assert refreshed.status != EnvStatus.error  # did not land back in error
-    assert refreshed.last_error is None
+    assert refreshed.issues == []
     # the Service was reconciled in place: composed app port present, identity preserved
     svc = h.core.services_named[env_id]
     assert any(p["port"] == 5000 for p in svc["spec"]["ports"])  # composed port reached the Service
@@ -1105,7 +1129,7 @@ def test_retry_redrive_no_op_against_existing_pod(tmp_path: Path) -> None:
     assert result.status == EnvStatus.starting
     refreshed = h.store.get(env_id)
     assert refreshed.status != EnvStatus.error
-    assert refreshed.last_error is None
+    assert refreshed.issues == []
     assert h.core.pods_named[env_id]["marker"] == "original"  # existing pod left in place
 
 
@@ -1262,9 +1286,9 @@ def test_bringup_clears_recovery_error_on_success(tmp_path: Path) -> None:
 
     def hook(safe_point: SafePoint, env_id: str) -> None:
         if safe_point == SafePoint.after_pod:  # still current — no supersede
-            h.meta.set_error(
+            h.meta.append_issue(
                 env_id,
-                ErrorInfo(type="internal", title="recovery boom", detail="x",
+                EnvIssue(severity=IssueSeverity.error, title="recovery boom", detail="x",
                           time=datetime.now(UTC)),
             )
 
@@ -1272,7 +1296,7 @@ def test_bringup_clears_recovery_error_on_success(tmp_path: Path) -> None:
     env = h.service.create(REPO)
     env_id = env.env_id
 
-    assert h.meta.read(env_id).last_error is None  # clear-on-success dropped the injected error
+    assert h.meta.read(env_id).issues == []  # clear-on-success dropped the injected error
     _running(h, env_id)  # seed a ready pod so status derives running
     assert h.store.get(env_id).status == EnvStatus.running  # not error
 
@@ -1456,7 +1480,7 @@ def test_double_start_serializes_on_job_slot_with_token_reuse(tmp_path: Path) ->
         assert core.secrets[f"{env_id}-control"].data["controlToken"] == first_token
         refreshed = h.store.get(env_id)
         assert refreshed.status != EnvStatus.error
-        assert refreshed.last_error is None
+        assert refreshed.issues == []
     finally:
         executor.shutdown(wait=True)
 
@@ -1557,9 +1581,10 @@ def test_teardown_pod_wont_terminate_records_error_keeps_folder(tmp_path: Path) 
     h.service.delete(env_id)
 
     refreshed = h.store.get(env_id)
+    recorded = _recorded(h, env_id)
     assert refreshed is not None
-    assert refreshed.last_error is not None  # recorded, not swallowed
-    assert refreshed.last_error.type == "internal"
+    assert recorded is not None  # recorded, not swallowed
+    assert recorded.title == "environment teardown failed"
     assert env_dir.exists()  # folder kept → resumable
     assert h.meta.read(env_id) is not None
 
@@ -1625,6 +1650,7 @@ def test_unsafe_shared_url_records_error_before_provision(tmp_path: Path) -> Non
 
     env = h.service.create(REPO)
     refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
     assert refreshed.status == EnvStatus.error
-    assert refreshed.last_error.type == ProblemType.validation_error
+    assert recorded.title == ".kubecoder/config.yaml is invalid"
     assert env.env_id not in h.core.pods_named  # no pod applied

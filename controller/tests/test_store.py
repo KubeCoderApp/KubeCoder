@@ -882,15 +882,18 @@ def test_curated_status_reason_none_for_failed_pod(
 def test_curated_status_reason_recorded_error_wins(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-05-05: a recorded last_error wins over the curated pull-waiting phrase.
-    from kubecoder_contracts import ErrorInfo
+    # TS-05-05: a recorded error's detail wins over the curated pull-waiting phrase.
+    from kubecoder_contracts import EnvIssue, IssueSeverity
 
     env_id = "e-error-and-pull"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
-    metadata_store.set_error(
+    metadata_store.append_issue(
         env_id,
-        ErrorInfo(
-            type="internal", title="boom", detail="bring-up exploded", time=datetime.now(UTC)
+        EnvIssue(
+            severity=IssueSeverity.error,
+            title="boom",
+            detail="bring-up exploded",
+            time=datetime.now(UTC),
         ),
     )
     store, cache, _wsc = _store(config, settings, metadata_store)

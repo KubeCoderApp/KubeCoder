@@ -123,12 +123,12 @@ def test_delete_emits_one_deleting_on_entry(
 def test_recorded_error_emits_error(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    from kubecoder_contracts import ErrorInfo
+    from kubecoder_contracts import EnvIssue, IssueSeverity
 
     rec, _cache, _wsc, emitter = _reconciler(config, settings, metadata_store)
     write_env(metadata_store, "e-4", "pvginkel/DA", op=EnvOp.create)
-    metadata_store.set_error(
-        "e-4", ErrorInfo(type="internal", title="boom", time=datetime.now(UTC))
+    metadata_store.append_issue(
+        "e-4", EnvIssue(severity=IssueSeverity.error, title="boom", time=datetime.now(UTC))
     )
 
     rec.reconcile("e-4")

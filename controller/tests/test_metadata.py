@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from kubecoder_contracts import ErrorInfo
+from kubecoder_contracts import EnvIssue, IssueSeverity
 from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore, new_metadata
 
 from .conftest import SLOW, SlowReadStore, race
@@ -151,7 +151,7 @@ def test_set_name_clears_to_none(tmp_path: Path) -> None:
 
 
 def test_set_name_unknown_env_raises_keyerror(tmp_path: Path) -> None:
-    # TS-01-05: set_name on a missing record raises KeyError (mirrors set_op/set_error).
+    # TS-01-05: set_name on a missing record raises KeyError (mirrors set_op/append_issue).
     store = MetadataStore(tmp_path)
     with pytest.raises(KeyError):
         store.set_name("ghost", "x")
@@ -252,8 +252,10 @@ def test_orphan_env_dirs_excludes_system_and_envless_slug(tmp_path: Path) -> Non
 
 # --- slice 082: the read-modify-writes are serialised per env (CT-01..CT-03) ------------
 
-BRINGUP_ERROR = ErrorInfo(
-    type="internal", title="bring-up failed", time=datetime(2026, 7, 1, tzinfo=UTC)
+BRINGUP_ERROR = EnvIssue(
+    severity=IssueSeverity.error,
+    title="bring-up failed",
+    time=datetime(2026, 7, 1, tzinfo=UTC),
 )
 
 class SlowRecentsStore(MetadataStore):
@@ -267,36 +269,36 @@ class SlowRecentsStore(MetadataStore):
 
 
 @pytest.mark.parametrize("op", [EnvOp.stop, EnvOp.delete])
-def test_concurrent_set_error_does_not_roll_back_a_set_op(tmp_path: Path, op: EnvOp) -> None:
-    # CT-01/CT-02: a bring-up pool thread's set_error racing the API thread's set_op(stop|delete)
+def test_concurrent_append_issue_does_not_roll_back_a_set_op(tmp_path: Path, op: EnvOp) -> None:
+    # CT-01/CT-02: a bring-up pool thread's append_issue racing the API thread's set_op(stop|del)
     # must not write its stale snapshot back over the op — the env must still derive `stopped`, and
     # the recovery pass's delete-resume (which keys on op == delete) must still fire. This fails
-    # against the unserialised store: set_error read the pre-op record and clobbers it.
+    # against the unserialised store: append_issue read the pre-op record and clobbers it.
     store = SlowReadStore(tmp_path)
     store.write(new_metadata("e-1", "ns/Repo"))
     store.read_delay["slow-mutator"] = SLOW
 
-    race(lambda: store.set_error("e-1", BRINGUP_ERROR), lambda: store.set_op("e-1", op))
+    race(lambda: store.append_issue("e-1", BRINGUP_ERROR), lambda: store.set_op("e-1", op))
 
     final = store.read("e-1")
     assert final is not None
-    assert final.op is op  # the op survives the racing set_error
-    assert final.last_error == BRINGUP_ERROR  # and the error survives too — both mutations landed
+    assert final.op is op  # the op survives the racing append_issue
+    assert final.latest_error == BRINGUP_ERROR  # and the error survives too — both mutations landed
 
 
-@pytest.mark.parametrize("mutator", ["set_op", "set_error", "clear_error", "set_name"])
+@pytest.mark.parametrize("mutator", ["set_op", "append_issue", "clear_issues", "set_name"])
 def test_every_mutator_serialises_its_read_modify_write(tmp_path: Path, mutator: str) -> None:
     # CT-03: each mutator in turn plays the slow writer against a concurrent set_op(stop). If it did
     # not hold the env lock across its read-modify-write, its stale snapshot would roll the op back.
     store = SlowReadStore(tmp_path)
     store.write(new_metadata("e-1", "ns/Repo"))
-    store.set_error("e-1", BRINGUP_ERROR)  # so clear_error has something to clear
+    store.append_issue("e-1", BRINGUP_ERROR)  # so the clears have something to clear
     store.read_delay["slow-mutator"] = SLOW
 
     slow: dict[str, Callable[[], object]] = {
         "set_op": lambda: store.set_op("e-1", EnvOp.start),
-        "set_error": lambda: store.set_error("e-1", BRINGUP_ERROR),
-        "clear_error": lambda: store.clear_error("e-1"),
+        "append_issue": lambda: store.append_issue("e-1", BRINGUP_ERROR),
+        "clear_issues": lambda: store.clear_issues("e-1"),
         "set_name": lambda: store.set_name("e-1", "renamed"),
     }
 
@@ -466,8 +468,8 @@ def test_concurrent_mutations_across_envs_do_not_serialise_on_each_other(tmp_pat
         store.set_op("e-2", EnvOp.stop)
         elapsed.append(time.monotonic() - started)
 
-    race(lambda: store.set_error("e-1", BRINGUP_ERROR), other_env)
+    race(lambda: store.append_issue("e-1", BRINGUP_ERROR), other_env)
 
     assert elapsed[0] < SLOW / 2  # e-2's mutation did not wait on e-1's in-flight write
     assert store.read("e-2").op is EnvOp.stop
-    assert store.read("e-1").last_error == BRINGUP_ERROR
+    assert store.read("e-1").latest_error == BRINGUP_ERROR

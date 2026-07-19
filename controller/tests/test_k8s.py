@@ -30,7 +30,7 @@ from typing import Any
 
 import pytest
 
-from kubecoder_contracts import EnvStatus, ErrorInfo
+from kubecoder_contracts import EnvIssue, EnvStatus, IssueSeverity
 from kubecoder_controller import k8s as k8s_module
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, Settings
@@ -441,8 +441,8 @@ def test_a_start_against_an_evicted_corpse_recovers_the_env(
     core = FakeCoreV1()
     context = make_context(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, RETRY_ENV, RETRY_REPO, op=EnvOp.start, manifest=RETRY_MANIFEST)
-    metadata_store.set_error(
-        RETRY_ENV, ErrorInfo(type="internal", title="pod evicted", time=now())
+    metadata_store.append_issue(
+        RETRY_ENV, EnvIssue(severity=IssueSeverity.error, title="pod evicted", time=now())
     )
     name = naming.pod_name(RETRY_ENV)
     # The corpse, as the apiserver holds it: it owns the pod NAME (so the bring-up's create hits the
@@ -459,7 +459,7 @@ def test_a_start_against_an_evicted_corpse_recovers_the_env(
     assert ("pod", name) in core.deleted  # the corpse was deleted...
     assert "marker" not in core.pods_named[name]  # ...and a freshly composed pod replaced it
     assert "spec" in core.pods_named[name]
-    assert metadata_store.read(RETRY_ENV).last_error is None  # the env left `error`
+    assert metadata_store.read(RETRY_ENV).issues == []  # the env left `error`
 
 
 def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
@@ -470,7 +470,7 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
 ) -> None:
     # CT-27c, end to end: the same Retry against a corpse — but this time the delete does not take.
     # The bring-up fails (as it must: no pod was created), and what the OPERATOR ends up reading —
-    # metadata's last_error.detail, which becomes the env's status_reason and the bot's error-card
+    # the recorded error's detail, which becomes the env's status_reason and the bot's error-card
     # body — says the controller deleted the pod and the pod did not go. It does NOT say the pod
     # "already exists": the controller had just deleted it, and that sentence is the lie this test
     # exists to prevent.
@@ -478,8 +478,8 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
     core = FakeCoreV1(linger_delete_polls=99)  # ...against a delete that never clears
     context = make_context(config, settings, metadata_store, core_v1=core)
     write_env(metadata_store, RETRY_ENV, RETRY_REPO, op=EnvOp.start, manifest=RETRY_MANIFEST)
-    metadata_store.set_error(
-        RETRY_ENV, ErrorInfo(type="internal", title="pod evicted", time=now())
+    metadata_store.append_issue(
+        RETRY_ENV, EnvIssue(severity=IssueSeverity.error, title="pod evicted", time=now())
     )
     name = naming.pod_name(RETRY_ENV)
     core.pods_named[name] = {
@@ -492,7 +492,7 @@ def test_a_start_whose_corpse_will_not_die_records_an_honest_error(
 
     assert ("pod", name) in core.deleted  # the controller deleted the corpse...
     assert core.pods_named[name]["marker"] == "corpse"  # ...it stayed, so nothing replaced it
-    detail = metadata_store.read(RETRY_ENV).last_error.detail
+    detail = metadata_store.read(RETRY_ENV).latest_error.detail
     assert "already exists" not in detail  # the sentence this task removes
     assert "the controller deleted it" in detail  # the sentence it replaces it with
     assert "never created" in detail

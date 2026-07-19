@@ -39,11 +39,12 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, model_validator
 from pydantic.alias_generators import to_camel
 
-from kubecoder_contracts import ErrorInfo
+from kubecoder_contracts import EnvIssue, IssueSeverity
 
 from . import layout, naming
 from .config import SYSTEM_SUBDIR
@@ -82,10 +83,23 @@ class EnvMetadata(BaseModel):
     # legitimate ``/start`` resets the grace window. ``created_at`` is set once and never
     # re-stamped, so it is the wrong anchor for a long-lived env that is later ``/start``ed.
     op_set_at: datetime = None  # type: ignore[assignment]  # the validator fills it from created_at
-    # Set when an async bring-up/teardown fails (clone/compose/apply): with no live pod to
-    # read a Failed phase from, the error is recorded here so status derives `error` and the
-    # env is retained for inspection (controller-api.md state machine). Cleared on a retry.
-    last_error: ErrorInfo | None = None
+    # THE STARTUP-ISSUES LIST (slice 103, D165): what the env's LAST BRING-UP ATTEMPT has to say
+    # about itself. Cleared at the start of an attempt and appended to during it — an `error` entry
+    # when a step fails fatally (clone/compose/apply, and the out-of-band runtime verdicts from
+    # recovery/departure/upgrade_roll), a `warning` entry for a problem the attempt carried on past.
+    # With no live pod to read a Failed phase from, a recorded `error` is what makes status derive
+    # `error` and the env be retained for inspection (controller-api.md state machine).
+    #
+    # It is a LIST, not a single slot: a fatal step can follow an out-of-band verdict with no clear
+    # in between (``_teardown``'s handler, ``upgrade_roll._record_failure``), and slice 099 appends
+    # warnings alongside. **No dedup and no cap** — the existing no-error gates
+    # (``departure._suspect``, ``recovery._is_stuck``) already deliver one-incident-one-message, and
+    # growth is bounded by the clear at every attempt, so a cap would trade a real behaviour
+    # (keeping every failure of the current attempt) for a hypothetical one.
+    #
+    # An old record's ``lastError`` object migrates into a one-element `error` list on read
+    # (:meth:`_migrate_last_error`).
+    issues: list[EnvIssue] = []
     # The optional operator-set display name (slice 052). None when unset — the env falls back to
     # its ``env_id`` everywhere. Always unset at create (``new_metadata`` never sets it); set or
     # cleared via ``set_name``. An old ``metadata.json`` without the field loads cleanly
@@ -128,6 +142,74 @@ class EnvMetadata(BaseModel):
         the substitution the slice's atomicity precondition forbids."""
         return (self.op, self.op_set_at)
 
+    @property
+    def latest_error(self) -> EnvIssue | None:
+        """The **most recently appended** ``error``-severity entry, or ``None``.
+
+        List order is append order (:meth:`MetadataStore.append_issue` only ever appends), so the
+        last matching entry is the newest one — and **newest wins** is what preserves today's
+        observable behaviour now that recording an error is an append rather than an overwrite
+        (slice 103). Two paths reach a second entry with no clear in between —
+        ``EnvironmentService._teardown``'s failure handler (an env already in ``error``, then
+        Deleted, then failing teardown) and ``UpgradeRollService._record_failure`` (explicitly not
+        gated on the absence of an error) — and in both, the *later* failure is the one the
+        operator's card must explain, exactly as the old overwrite left it."""
+        return next(
+            (issue for issue in reversed(self.issues) if issue.severity is IssueSeverity.error),
+            None,
+        )
+
+    @property
+    def has_error(self) -> bool:
+        """**The** predicate for *"has this env recorded a failure"* — one definition, every gate.
+
+        Deliberately NOT ``bool(self.issues)``: once warnings can be stored (slice 099's compose
+        degrades), *"the list is non-empty"* is a different question, and answering it here would
+        silently change every gate that asks this one — a warning-only env would stop being flagged
+        by the stuck detector, would lose its curated bring-up rider, and would derive ``error``.
+        Every reader of the stored list that means *failure* resolves through this property."""
+        return self.latest_error is not None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_last_error(cls, data: Any) -> Any:
+        """Convert a pre-slice-103 ``lastError`` object into a one-element ``issues`` list.
+
+        The record has no schema marker, so presence of the legacy key is the only discriminator.
+        It must run in ``before`` mode on the RAW record: this model is ``extra="ignore"``, so by
+        the time any ``after`` validator runs the unknown key is already gone — an env sitting in
+        ``error`` across the deploy would read back with ``issues == []`` and quietly derive a
+        non-error status, losing its explanation. (That is why the file's other validator,
+        :meth:`_default_op_set_at`, is not the model for this one: it backfills an *absent* field,
+        which ``extra="ignore"`` does not interfere with.)
+
+        The legacy blob is read as a plain mapping, never parsed as the old ``ErrorInfo`` model —
+        that model is being retired, and it is ``extra="forbid"``, so an unknown nested key would
+        raise instead of degrading. Its ``type`` is dropped: ``EnvIssue`` has no counterpart, and
+        only ``validation_error`` and ``internal`` ever reached it.
+
+        **Self-retiring.** Every mutator rewrites the whole record, so the first write after the
+        deploy erases the legacy key for good — a reconcile that tolerates the old shape until it
+        is re-written (``docs/conventions/change-discipline.md``), not a standing dual-shape
+        adapter."""
+        if not isinstance(data, dict):
+            return data  # a model instance being re-validated — nothing raw to migrate
+        legacy = data.get("lastError")
+        if legacy is None or data.get("issues") is not None:
+            # No legacy error, or already migrated/written in the new shape — pass through
+            # untouched. A record carrying `issues` is never re-converted.
+            return data
+        migrated = dict(data)
+        migrated["issues"] = [
+            {
+                "severity": IssueSeverity.error,
+                "title": legacy.get("title"),
+                "detail": legacy.get("detail"),
+                "time": legacy.get("time"),
+            }
+        ]
+        return migrated
+
     @model_validator(mode="after")
     def _default_op_set_at(self) -> EnvMetadata:
         # Pre-slice-023 ``metadata.json`` files carry no ``opSetAt`` (``extra="ignore"`` drops
@@ -145,11 +227,12 @@ class MetadataStore:
     **Mutations are serialised per env.** Every mutator is a read-modify-write — ``read()`` →
     ``model_copy(update=…)`` → atomic write — and ``model_copy`` carries the writer's *whole*
     snapshot of the record. The tmp+rename write makes each *write* atomic; it does NOT serialise
-    the *pair*, so two mutators that interleave lose an update: a ``set_error`` from a bring-up
+    the *pair*, so two mutators that interleave lose an update: an ``append_issue`` from a bring-up
     pool thread that read before a concurrent ``set_op(stop)`` landed writes the old op straight
     back, and the env then never derives ``stopped``. Four threads mutate this store — the API
-    thread (``set_op`` / ``clear_error`` / ``set_name``), the bring-up pool threads (``set_error``
-    / ``clear_error``), the recovery thread (``set_error``) and the watch thread (the pod-alive
+    thread (``set_op`` / ``clear_issues`` / ``set_name``), the bring-up pool threads
+    (``append_issue`` / ``clear_issues`` / ``clear_error_issues``), the recovery thread
+    (``append_issue``) and the watch thread (the pod-alive
     marker) — so each read-modify-write is held under the env's own lock and is one indivisible
     unit against that record. The lock is **per env** (an ``EnvGate``-style registry: the registry
     lock guards only find-or-create, never the work), so one env's file IO never serialises
@@ -298,23 +381,53 @@ class MetadataStore:
             self.write(updated)
             return updated
 
-    def set_error(self, env_id: str, error: ErrorInfo) -> EnvMetadata:
-        """Record an async-bring-up failure (→ status ``error``). Idempotent overwrite."""
+    def append_issue(self, env_id: str, issue: EnvIssue) -> EnvMetadata:
+        """Append one entry to the env's startup-issues list — an **append**, never an overwrite.
+
+        Takes an issue of **either severity**: an ``error`` (a step that failed the attempt, or an
+        out-of-band runtime verdict) or a ``warning`` (a problem the attempt carried on past —
+        slice 099's compose degrades file onto exactly this seam). The store does not care which;
+        severity is what the readers gate on (:attr:`EnvMetadata.has_error`) and what the on-success
+        clear scopes by (:meth:`clear_error_issues`).
+
+        Under the env lock, like every other mutator: an append is a read-modify-write, so two
+        concurrent recorders would otherwise lose one of the two entries."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:
                 raise KeyError(env_id)
-            updated = meta.model_copy(update={"last_error": error})
+            updated = meta.model_copy(update={"issues": [*meta.issues, issue]})
             self.write(updated)
             return updated
 
-    def clear_error(self, env_id: str) -> EnvMetadata:
-        """Drop a recorded error (e.g. on a retrying ``/start``)."""
+    def clear_issues(self, env_id: str) -> EnvMetadata:
+        """Drop **every** entry — the list describes one bring-up attempt, so a new attempt starts
+        it empty. Called at the entry points (``/start``, ``/reset``) and again at the top of the
+        bring-up's own execution, which is what erases anything recorded while it was still queued
+        (``EnvironmentService._bring_up``)."""
         with self.locked(env_id):
             meta = self.read(env_id)
             if meta is None:
                 raise KeyError(env_id)
-            updated = meta.model_copy(update={"last_error": None})
+            updated = meta.model_copy(update={"issues": []})
+            self.write(updated)
+            return updated
+
+    def clear_error_issues(self, env_id: str) -> EnvMetadata:
+        """Drop only the ``error``-severity entries; **warnings survive**.
+
+        The on-success clear, and the severity scoping is a **decision, not an oversight**: a
+        successful attempt proves no error is current (a fatal problem fails the attempt, so an
+        error still present at success is necessarily a stale out-of-band one), while a warning the
+        attempt itself recorded is exactly what the operator must still be told about a green
+        environment. Tidying this back into an unconditional clear silently destroys slice 099's
+        compose degrades — the whole reason this list exists."""
+        with self.locked(env_id):
+            meta = self.read(env_id)
+            if meta is None:
+                raise KeyError(env_id)
+            kept = [issue for issue in meta.issues if issue.severity is not IssueSeverity.error]
+            updated = meta.model_copy(update={"issues": kept})
             self.write(updated)
             return updated
 
