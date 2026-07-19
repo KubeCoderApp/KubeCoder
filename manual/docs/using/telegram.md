@@ -62,8 +62,8 @@ The message then becomes the new environment's card, headed **Creating…**, and
 the build proceeds — to **Ready** when it comes up, or **Failed** with the reason when it does not.
 
 If the node is full, the create is refused with a message telling you so — *Node X is at capacity
-(running/cap). Stop or delete an env, then try again.* You stay in the flow, so freeing a slot and
-tapping the repository again is all it takes.
+(running/cap). Stop or delete an env, then try again.* You stay in the flow, with the confirm still
+above it: free a slot and tap **Yes, create** again, or **« Back** to pick a different repository.
 
 ## The environment list and the card
 
