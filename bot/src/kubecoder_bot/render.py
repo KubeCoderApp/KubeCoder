@@ -732,7 +732,7 @@ def _tunnel_control(env: Environment) -> InlineKeyboardButton:
     tunnel is ``active`` AND a surfaced https ``url`` is present, it is an "Open tunnel" URL
     button that opens that link directly (no callback, no sub-screen). Otherwise it is a
     "Start tunnel" callback button carrying :data:`CB_TUNNEL`. Gated on tunnel state only —
-    unconditional on a running env, never gated on ``code_tunnel.enabled``."""
+    unconditional on a running env."""
     tunnel = env.capabilities.code_tunnel
     if tunnel.state == TunnelState.active and tunnel.url:
         return url_button("Open tunnel", tunnel.url)
