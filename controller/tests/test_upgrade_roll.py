@@ -1295,3 +1295,35 @@ def test_an_error_env_is_promised_no_recovery_rescue(tmp_path: Path) -> None:
     assert "`error`" in line
     assert "OLDER one" in line
     assert "NOTHING in the system will revisit it" in line
+
+
+def test_a_roll_failure_appends_beneath_an_older_error_and_wins_the_status_reason(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-35 on a REAL accumulation path, not a synthetic fixture. `_record_failure` is explicitly
+    # not gated on the absence of an error — an env that arrives already carrying one keeps it
+    # through `stop`/`kill`/`start` — and the store now APPENDS rather than overwrites. So the env
+    # ends up holding BOTH, and the card must explain the failure that just happened: the newest.
+    # Under a first-wins reading it would instead show the older, superseded one.
+    capped = _capped_config(1)  # one slot, two running envs → env-a's restart is refused
+    core = FakeCoreV1()
+    context = make_context(capped, settings, metadata_store, core_v1=core)
+    for env_id in ("env-a", "env-b"):
+        write_env(metadata_store, env_id, REPO, op=EnvOp.start)
+        _seed_running(core, context.cache, env_id, deployment_id=OLD)
+    older = EnvIssue(
+        severity=IssueSeverity.error,
+        title="something failed earlier",
+        detail="an older, unrelated failure",
+        time=datetime.now(UTC),
+    )
+    metadata_store.append_issue("env-a", older)
+
+    context.upgrade_roll.roll()
+
+    issues = metadata_store.read("env-a").issues
+    assert len(issues) == 2  # appended, not overwritten
+    assert issues[0] == older  # …and the older one is still on the record
+    assert "KubeCoder was deployed" in issues[1].detail
+    # The card explains THIS failure, not the one it superseded.
+    assert context.store.get("env-a").status_reason == issues[1].detail
