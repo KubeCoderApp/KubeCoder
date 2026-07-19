@@ -7,11 +7,15 @@ message in place (button-driven navigation, lifecycle events) keeps the chat tid
 send is used when there is no message to edit (typed commands, broadcasts).
 
 A fresh send carries **exactly one** of {a persistent reply keyboard, an inline keyboard,
-nothing}: a ``RenderedMessage`` that sets ``reply_keyboard`` (only the intro does) attaches
-that :class:`~telegram.ReplyKeyboardMarkup`; otherwise its button rows wrap in an
-:class:`~telegram.InlineKeyboardMarkup`. A reply keyboard is **invalid** on
+nothing}: a ``RenderedMessage`` that sets ``reply_keyboard`` (the intro and the two typed-input
+placeholders) attaches that :class:`~telegram.ReplyKeyboardMarkup`; otherwise its button rows
+wrap in an :class:`~telegram.InlineKeyboardMarkup`. A reply keyboard is **invalid** on
 ``editMessageText``, so the edit path never attaches one — it always passes only the inline
 keyboard (relying on the keyboard already being persistent in the chat).
+
+The returned message id is what makes the placeholder-then-edit pattern possible (D173): a
+typed-input flow fresh-sends a bar-carrying placeholder, keeps this id, and edits that same
+message into the result once the controller answers.
 """
 
 from __future__ import annotations
@@ -43,8 +47,8 @@ async def send_or_edit(
     the lifecycle-broadcast path passes silent for every event but ``environment.error``; every
     handler-driven send keeps the default and stays loud. The edit path ignores it (edits never
     notify). A fresh send attaches a reply keyboard when the rendered message carries one (the
-    intro), else its inline keyboard, else nothing — never both; the edit path never attaches a
-    reply keyboard."""
+    intro, the typed-input placeholders), else its inline keyboard, else nothing — never both;
+    the edit path never attaches a reply keyboard."""
     if message_id is not None:
         try:
             await bot.edit_message_text(

@@ -91,17 +91,36 @@ path below.
 Rename is **not** a confirm either — it is a **free-text capture** (slice 052). The Rename control on
 an env's detail opens `rename_prompt` (a `Clear` control + `« Back`, no `Yes, …` button), and the next
 text message the operator sends becomes the new display name; the bot calls the rename endpoint and
-re-renders the detail with the new title. **Clear** renames to an empty name, which the controller
-treats as a reset back to the `env_id`. Setting a name is non-destructive, so there is nothing to gate
-— the prompt is a capture step, like the launch-folder picker is a selection step. The capture and its
-coexistence with `/create` live in [navigation.md](navigation.md).
+renders the refreshed detail. **Clear** renames to an empty name, which the controller treats as a
+reset back to the `env_id`. Setting a name is non-destructive, so there is nothing to gate — the
+prompt is a capture step, like the launch-folder picker is a selection step.
+
+Where that refreshed detail lands differs by how the rename was asked for, and the prompt does not
+survive the typed path (D173):
+
+- **Typed** — the detail is edited into the flow's own placeholder, **below** the operator's typed
+  name, and the prompt above is **consumed** into a button-less `Renamed to …` line.
+- **Tapped** (`Clear`) — no placeholder; the prompt message the operator tapped is edited in place
+  into the detail, and stays the tracked message. Nothing is superseded, so nothing is consumed.
+
+The capture, the placeholder-then-edit shape, why a consumed message must carry no buttons, and its
+coexistence with `/create` all live in [navigation.md](navigation.md).
 
 ## Synchronous refusals (R6)
 
 When the controller refuses an action synchronously — admission `409`, namespace `403`, validation
 `422` — the bot renders the `problem+json` body **inline as a fresh message** (`refusal()` in
 `render.py`, posted by `_refuse` in `handlers.py`), so the originating menu or detail message stays
-put and the operator can read the reason and retry from where they were. The copy is operator-facing:
+put and the operator can read the reason and retry from where they were.
+
+The two **typed-input** flows are the exception (D173): they have already put a placeholder on
+screen claiming work is in flight, so their refusal is edited **into** that placeholder by
+`_refuse_into` — no orphan still reading "Renaming…", and no extra message beneath it. That is a
+sibling of `_refuse`, not a change to it: `_refuse`'s eight other call sites have no placeholder and
+must leave the view the operator acted from put, so they keep fresh-sending. (`refusal()` returns a
+`str`, so `_refuse_into` wraps it in a `RenderedMessage` to reach the single send/edit path.)
+
+The copy is operator-facing:
 the problem title and detail, plus, for an `admission-blocked` capacity refusal, a concrete
 `Node X is at capacity (running/cap). Stop or delete an env, then try again.`
 
@@ -110,9 +129,12 @@ chosen display name is already used by another environment, `refusal()` appends 
 `That name is already used by another environment — try a different one.` line alongside the
 controller's problem detail (mirroring the `admission-blocked` case). It is distinct from the generic
 `409 conflict` the controller returns while an env is deleting. Because it is a try-again situation,
-the rename flow **stays in its capture state**: the fresh refusal message is posted, the rename prompt
-stays on screen, and the operator's next typed name is a retry — no need to re-tap Rename. Every other
-rename refusal (`404`, `422`, the deleting `409 conflict`) renders inline and ends the capture.
+the rename flow **stays in its capture state**: the refusal renders, the rename prompt stays on screen
+— deliberately **not** consumed, because its controls are still live — and the operator's next typed
+name is a retry (which sends its own placeholder), no need to re-tap Rename. Every other rename refusal
+(`404`, `422`, the deleting `409 conflict`) renders inline and **ends** the capture, which kills the
+prompt's controls — so those paths consume the prompt into a button-less line (D173,
+[navigation.md](navigation.md)) rather than leave a dead `Clear` and a tracking-recapturing `« Back`.
 
 The one exception that is *not* a refusal at all is the sync `409 restart-required`: instead of the
 generic refusal it is special-cased to the in-place needs-restart dialog above, because it is a choice

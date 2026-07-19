@@ -144,9 +144,11 @@ def url_button(text: str, url: str) -> InlineKeyboardButton:
 class RenderedMessage:
     text: str
     buttons: list[list[InlineKeyboardButton]] = field(default_factory=list)
-    # The persistent reply-keyboard action bar (BT-01). Set ONLY by :func:`intro` — every other
-    # producer leaves it ``None``. The fresh-send path attaches it (mutually exclusive with the
-    # inline ``buttons``); an edit never carries a reply keyboard. See ``messaging.send_or_edit``.
+    # The persistent reply-keyboard action bar (BT-01). Set by :func:`intro` and by the two
+    # typed-input placeholders (:func:`renaming_placeholder` / :func:`searching_placeholder`) —
+    # every other producer leaves it ``None``. The fresh-send path attaches it (mutually exclusive
+    # with the inline ``buttons``); an edit never carries a reply keyboard. See
+    # ``messaging.send_or_edit``.
     reply_keyboard: ReplyKeyboardMarkup | None = None
 
 
@@ -234,9 +236,9 @@ def action_keyboard() -> ReplyKeyboardMarkup:
 def intro() -> RenderedMessage:
     """The intro / help view: guidance text carried by the persistent reply-keyboard action bar
     (BT-04). It has **no** inline action buttons — the action bar is the primary navigation —
-    while the typed slash commands still work. It is the sole carrier of the reply keyboard, so
-    the keyboard first appears on its first fresh send (``/start`` / ``/help`` / idle text) and
-    persists for the chat.
+    while the typed slash commands still work. The keyboard first appears on its first fresh send
+    (``/start`` / ``/help`` / idle text) and persists for the chat; the typed-input placeholders
+    below are the only other carriers.
 
     The manual pointer (:data:`MANUAL_URL`, slice 084) is an **HTML anchor in the text**, not a
     :func:`url_button` — deliberately. Telegram permits one ``reply_markup`` per message, and
@@ -254,14 +256,38 @@ def intro() -> RenderedMessage:
     return RenderedMessage(text, reply_keyboard=action_keyboard())
 
 
-def action_bar() -> RenderedMessage:
-    """A minimal fresh message whose sole payload is the persistent reply-keyboard action bar
-    (R11 / #112). A tracked-message edit — e.g. a rename's in-place detail re-render — cannot carry
-    a reply keyboard (it is invalid on ``editMessageText``), so after such an edit the action bar
-    would be dead until the next fresh send. This one-line message re-surfaces it on the fresh-send
-    path (via :func:`action_keyboard`, mirroring :func:`intro`) without touching the edited card or
-    its tracking. The text is a minimal nudge; the keyboard is the point."""
-    return RenderedMessage("Use the action bar below.", reply_keyboard=action_keyboard())
+# --- typed-input placeholders (D173) ----------------------------------------------------
+#
+# The two flows that read **typed** operator text — the rename capture and the /create fuzzy
+# search — fresh-send one of these BEFORE the controller call, then edit that same message into
+# the result. Two things fall out of the fresh send that an in-place edit cannot give:
+#
+# 1. It carries the reply keyboard, so the action bar is back the moment the operator hits send
+#    (an ``editMessageText`` can neither carry nor clear one).
+# 2. It lands BELOW the operator's typed message, so the result does too — instead of being
+#    edited into a card that now sits above what the operator just wrote.
+#
+# Both therefore carry the keyboard and **no** inline buttons: Telegram permits one
+# ``reply_markup`` per message, and ``send_or_edit`` prefers the reply keyboard, so any inline
+# button here would be silently dropped. The result's inline keyboard arrives with the edit.
+#
+# Each text must differ from the text it is edited into — an edit to identical text is Telegram's
+# benign "message is not modified" no-op, which would leave the placeholder on screen forever.
+# This is a **typed-input-only** pattern: a button flow has a tapped card to edit in place and
+# gets no placeholder.
+
+
+def renaming_placeholder() -> RenderedMessage:
+    """The placeholder for a typed rename, sent before ``rename_environment`` and edited into the
+    refreshed env card (or, on a refusal, into the refusal)."""
+    return RenderedMessage("Renaming…", reply_keyboard=action_keyboard())
+
+
+def searching_placeholder(query: str) -> RenderedMessage:
+    """The placeholder for a typed /create fuzzy search, sent before ``search_repos`` and edited
+    into the matches picker. Names the query the same way the picker's title does, so the search
+    string reads identically across the two."""
+    return RenderedMessage(f"Searching for “{esc(query)}”…", reply_keyboard=action_keyboard())
 
 
 # --- repo pickers (the /create workflow) ------------------------------------------------
@@ -766,6 +792,35 @@ def rename_prompt(env_id: str, label: str) -> RenderedMessage:
     return RenderedMessage(text, buttons)
 
 
+# --- consumed superseded messages (D173) ------------------------------------------------
+#
+# When a typed rename finishes, the live env card is the edited placeholder BELOW the operator's
+# typed message, which leaves the prompt stranded above it. Both of its controls are actively
+# harmful once the conversation has ended: ``renclr:`` is registered only in the conversation's
+# AWAITING_NAME state, so after END it reaches the catch-all callback handler, which has no
+# ``renclr`` branch — it acks and does nothing. And ``« Back`` (``e:<env_id>``) routes to the env
+# detail, which re-tracks the message it was tapped on — and tracking is latest-wins per chat, so
+# one tap would re-point every later lifecycle edit at the stale message above.
+#
+# So the superseded message is **consumed**: edited into one of these short, button-less lines.
+# No buttons means no dead control and nothing that can re-capture the tracking, by construction.
+# Nothing is deleted — the bot has no delete path.
+
+
+def renamed_line(label: str) -> RenderedMessage:
+    """The consumed rename prompt after a successful typed rename: what happened, no controls.
+    ``label`` is the env's new display label (its name when set, else the env_id — so a typed
+    whitespace-only name, which the controller treats as a clear, reads as the env_id)."""
+    return RenderedMessage(f"Renamed to <b>{esc(label)}</b>.")
+
+
+def rename_not_applied() -> RenderedMessage:
+    """The consumed rename prompt after a **terminal** rename refusal (anything but the
+    ``name-conflict`` retry, which leaves the prompt live). The refusal itself is rendered
+    separately; this only retires the prompt's now-dead controls."""
+    return RenderedMessage("Rename not applied.")
+
+
 def deleted(env_id: str, label: str, repo: str = "") -> RenderedMessage:
     """The terminal 'deleted' line. The ``label`` (the display name when set, else the env_id) is
     the scoping word; ``repo`` is shown when known (surface ② event); no buttons, so editing a
@@ -1116,13 +1171,14 @@ def sync_result_view(env_id: str, label: str, result: SyncResult) -> RenderedMes
 
 
 def sync_outcomes_report(env_id: str, label: str, result: SyncResult) -> RenderedMessage:
-    """The button-less per-repo outcomes report posted as a fresh follow-up message AFTER a
-    sync-with-restart re-renders the env detail in place (BT-05). It reuses
+    """The button-less per-repo outcomes report a sync-with-restart **consumes its tapped dialog
+    message into** (BT-05, D173): the dialog becomes the report in place, and the refreshed env
+    card is re-sent below it as the bottom-most, tracked message. It reuses
     :func:`_repo_outcome_lines` so the operator sees the SAME per-repo lines a partial-sync
-    already produces. No navigation control: a ``« Back`` → ``CB_ENV`` control would route to the
-    env-detail handler and re-track this report's message, orphaning the tracked detail
-    message; the report is a pure, button-less view to avoid that divergence. The ``label`` heads
-    the report (display name when set, else the env_id, BT-04)."""
+    already produces. No navigation control — that is what makes it safe to consume a superseded
+    message into: a ``« Back`` → ``CB_ENV`` control would route to the env-detail handler and
+    re-track this report's message, orphaning the env card below it. The ``label`` heads the
+    report (display name when set, else the env_id, BT-04)."""
     lines = [f"<b>Synced</b> {esc(label)}", *_repo_outcome_lines(result)]
     return RenderedMessage("\n".join(lines))
 

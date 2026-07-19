@@ -193,17 +193,46 @@ def render_action_keyboard_shape(msg: render.RenderedMessage):
     return kb
 
 
-def test_action_bar_message_carries_only_the_reply_keyboard() -> None:  # R11 / #112
-    # The R11 re-surface message: minimal text, NO inline buttons (so the fresh-send path attaches
-    # the reply keyboard, mutually exclusive with inline buttons), and its reply keyboard IS the
-    # action bar.
-    msg = render.action_bar()
-    assert msg.text  # non-empty (Telegram rejects an empty message body)
-    assert msg.buttons == []  # no inline keyboard — leaves the fresh send free to carry the bar
+@pytest.mark.parametrize(
+    ("msg", "expected"),
+    [
+        (render.renaming_placeholder(), "Renaming"),
+        (render.searching_placeholder("arch"), "Searching"),
+    ],
+)
+def test_typed_input_placeholder_carries_only_the_reply_keyboard(
+    msg: render.RenderedMessage, expected: str
+) -> None:  # slice 085 / D173
+    # A typed-input placeholder must carry the action bar and NO inline buttons: Telegram permits
+    # one reply_markup per message and send_or_edit prefers the reply keyboard, so an inline button
+    # here would be silently dropped. The result's inline keyboard arrives with the later edit.
+    assert expected in msg.text  # non-empty, and says what is happening
+    assert msg.buttons == []
     kb = msg.reply_keyboard
     assert kb is not None
     assert [[b.text for b in row] for row in kb.keyboard] == [["Create", "Envs", "Capacity"]]
     assert kb.is_persistent is True
+
+
+def test_searching_placeholder_names_and_escapes_the_query() -> None:  # slice 085 / D173
+    # The query is operator input, so it is escaped like every other operator string; and the
+    # placeholder must never render the same text as the picker it is edited into — an edit to
+    # identical text is Telegram's "not modified" no-op, which would strand the placeholder.
+    msg = render.searching_placeholder("<b>arch</b>")
+    assert "&lt;b&gt;arch&lt;/b&gt;" in msg.text
+    assert "<b>arch</b>" not in msg.text
+    assert msg.text != render.repo_picker([], title="<b>Matches</b> for “arch”").text
+
+
+def test_consumed_lines_carry_no_buttons() -> None:  # slice 085 / D173
+    # A consumed superseded message must have NO control: no dead button, and nothing that routes
+    # to _show_env and re-captures the env's message tracking.
+    for msg in (render.renamed_line("My Env"), render.rename_not_applied()):
+        assert msg.text
+        assert msg.buttons == []
+        assert msg.reply_keyboard is None
+    assert "My Env" in render.renamed_line("My Env").text
+    assert "&lt;script&gt;" in render.renamed_line("<script>").text  # escaped like any label
 
 
 def test_action_keyboard_shape_persistence_no_emoji_no_help() -> None:  # TS-01-01 / BT-01

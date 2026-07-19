@@ -82,6 +82,11 @@ from kubecoder_contracts import (
 
 CHAT_ID = 4242
 OTHER_CHAT_ID = 9999
+# The message_id the transport's canned sendMessage/editMessageText answer reports (``_canned``),
+# and therefore the id ``send_or_edit`` returns from a fresh send. A flow that keeps that id —
+# a typed-input placeholder it later edits into the result, the env card a sync-with-restart
+# re-sends, an untracked env's first event broadcast — acts on this id.
+SENT_MESSAGE_ID = 1
 TOKEN = "123456:TEST-TOKEN"  # dummy; RecordingRequest intercepts the transport
 _UPDATE_IDS = itertools.count(1)
 _DATE = datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC)
@@ -153,7 +158,7 @@ class RecordingRequest(BaseRequest):
             return {"id": 1, "is_bot": True, "first_name": "KubeCoder", "username": "kubecoder_bot"}
         if endpoint in ("sendMessage", "editMessageText"):
             return {
-                "message_id": 1,
+                "message_id": SENT_MESSAGE_ID,
                 "date": 0,
                 "chat": {"id": payload.get("chat_id", 0), "type": "private"},
                 "text": payload.get("text", ""),
@@ -202,6 +207,16 @@ class RecordingRequest(BaseRequest):
 
     def last_reply_keyboard(self) -> dict | None:
         return self.reply_keyboard(self.sends[-1])
+
+    @staticmethod
+    def buttons_of(payload: dict) -> list[dict]:
+        """Every button the payload carries, whichever markup kind it is — empty when the message
+        has no tappable control at all. That emptiness is what a **consumed** superseded message
+        must show (D173): no buttons means no dead control and nothing that can re-capture the
+        env's message tracking."""
+        markup = payload.get("reply_markup") or {}
+        rows = markup.get("inline_keyboard") or markup.get("keyboard") or []
+        return [b for row in rows for b in row]
 
 
 # --- in-process driver ------------------------------------------------------------------
@@ -594,9 +609,20 @@ class FakeController:
         # The env rename_environment returns; defaults to echoing the requested name (see below).
         self.rename_returns: Environment | None = None
         self.raise_on: dict[str, ControllerError] = {}
+        # Optional observer fired with each call tuple at the instant it is made, BEFORE the canned
+        # answer. It exists to make interleaving assertable: ``calls`` and the transport's ``calls``
+        # are two separate ordered logs, so neither alone shows what had already been sent to
+        # Telegram when the controller was called. A test that cares (the placeholder-then-edit
+        # ordering, D173) sets this to snapshot the transport mid-flight.
+        self.on_call: Callable[[tuple], None] | None = None
+
+    def _record(self, call: tuple) -> None:
+        self.calls.append(call)
+        if self.on_call is not None:
+            self.on_call(call)
 
     def _guard(self, name: str) -> None:
-        self.calls.append((name,))
+        self._record((name,))
         if name in self.raise_on:
             raise self.raise_on[name]
 
@@ -605,13 +631,13 @@ class FakeController:
         return list(self.recents)
 
     async def search_repos(self, q: str) -> list[ScoredRepoItem]:
-        self.calls.append(("search_repos", q))
+        self._record(("search_repos", q))
         if "search_repos" in self.raise_on:
             raise self.raise_on["search_repos"]
         return list(self.matches)
 
     async def create_environment(self, repo: str) -> Environment:
-        self.calls.append(("create_environment", repo))
+        self._record(("create_environment", repo))
         if "create_environment" in self.raise_on:
             raise self.raise_on["create_environment"]
         return self.create_result or make_env(repo=repo, status=EnvStatus.provisioning)
@@ -623,39 +649,39 @@ class FakeController:
         return list(self.list_result)
 
     async def get_environment(self, env_id: str) -> Environment:
-        self.calls.append(("get_environment", env_id))
+        self._record(("get_environment", env_id))
         if "get_environment" in self.raise_on:
             raise self.raise_on["get_environment"]
         return self.by_id[env_id]
 
     async def stop_environment(self, env_id: str) -> Environment:
-        self.calls.append(("stop_environment", env_id))
+        self._record(("stop_environment", env_id))
         if "stop_environment" in self.raise_on:
             raise self.raise_on["stop_environment"]
         return make_env(env_id, status=EnvStatus.stopping)
 
     async def kill_environment(self, env_id: str) -> Environment:
-        self.calls.append(("kill_environment", env_id))
+        self._record(("kill_environment", env_id))
         if "kill_environment" in self.raise_on:
             raise self.raise_on["kill_environment"]
         # Kill force-deletes the pod with op=stop, so the re-rendered detail shows Stopping…
         return make_env(env_id, status=EnvStatus.stopping)
 
     async def start_environment(self, env_id: str) -> Environment:
-        self.calls.append(("start_environment", env_id))
+        self._record(("start_environment", env_id))
         if "start_environment" in self.raise_on:
             raise self.raise_on["start_environment"]
         return make_env(env_id, status=EnvStatus.starting)
 
     async def reset_environment(self, env_id: str) -> Environment:
-        self.calls.append(("reset_environment", env_id))
+        self._record(("reset_environment", env_id))
         if "reset_environment" in self.raise_on:
             raise self.raise_on["reset_environment"]
         # The real reset sets op=start, so the re-rendered detail shows Starting… (mirrors start).
         return make_env(env_id, status=EnvStatus.starting)
 
     async def rename_environment(self, env_id: str, name: str) -> Environment:
-        self.calls.append(("rename_environment", env_id, name))
+        self._record(("rename_environment", env_id, name))
         if "rename_environment" in self.raise_on:
             raise self.raise_on["rename_environment"]
         if self.rename_returns is not None:
@@ -665,51 +691,51 @@ class FakeController:
         return make_env(env_id, name=name or None, status=EnvStatus.running)
 
     async def delete_environment(self, env_id: str) -> Environment | None:
-        self.calls.append(("delete_environment", env_id))
+        self._record(("delete_environment", env_id))
         if "delete_environment" in self.raise_on:
             raise self.raise_on["delete_environment"]
         return self.delete_returns
 
     async def start_tunnel(self, env_id: str) -> TunnelStatus:
-        self.calls.append(("start_tunnel", env_id))
+        self._record(("start_tunnel", env_id))
         if "start_tunnel" in self.raise_on:
             raise self.raise_on["start_tunnel"]
         assert self.tunnel is not None
         return self.tunnel
 
     async def list_sessions(self, env_id: str) -> list[SessionView]:
-        self.calls.append(("list_sessions", env_id))
+        self._record(("list_sessions", env_id))
         if "list_sessions" in self.raise_on:
             raise self.raise_on["list_sessions"]
         return list(self.sessions)
 
     async def list_session_cwds(self, env_id: str) -> list[str]:
-        self.calls.append(("list_session_cwds", env_id))
+        self._record(("list_session_cwds", env_id))
         if "list_session_cwds" in self.raise_on:
             raise self.raise_on["list_session_cwds"]
         return list(self.cwds)
 
     async def start_session(self, env_id: str, cwd: str | None = None) -> SessionOpResult:
-        self.calls.append(("start_session", env_id, cwd))
+        self._record(("start_session", env_id, cwd))
         if "start_session" in self.raise_on:
             raise self.raise_on["start_session"]
         assert self.session_op is not None
         return self.session_op
 
     async def stop_session(self, env_id: str, name: str) -> None:
-        self.calls.append(("stop_session", env_id, name))
+        self._record(("stop_session", env_id, name))
         if "stop_session" in self.raise_on:
             raise self.raise_on["stop_session"]
 
     async def clear_session(self, env_id: str, name: str) -> SessionOpResult:
-        self.calls.append(("clear_session", env_id, name))
+        self._record(("clear_session", env_id, name))
         if "clear_session" in self.raise_on:
             raise self.raise_on["clear_session"]
         assert self.session_op is not None
         return self.session_op
 
     async def sync_environment(self, env_id: str, mode: SyncMode) -> SyncResult:
-        self.calls.append(("sync_environment", env_id, mode))
+        self._record(("sync_environment", env_id, mode))
         if "sync_environment" in self.raise_on:
             raise self.raise_on["sync_environment"]
         assert self.sync_result is not None
@@ -718,7 +744,7 @@ class FakeController:
     async def cleanup_repo(
         self, env_id: str, kind: DeadWeightKind, location: str
     ) -> Environment:
-        self.calls.append(("cleanup_repo", env_id, kind, location))
+        self._record(("cleanup_repo", env_id, kind, location))
         if "cleanup_repo" in self.raise_on:
             raise self.raise_on["cleanup_repo"]
         assert self.cleanup_returns is not None

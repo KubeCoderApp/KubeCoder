@@ -44,8 +44,9 @@ And you cannot get trapped: the action bar keeps working even in the middle of a
 Tap **Create**. The bot shows your recently used repositories as buttons; tap one and the
 environment is created on the spot.
 
-For anything not in that list, **type a name** — the bot searches for matching repositories and
-shows the ranked matches. Tapping a match asks once — *Create an environment for `owner/Name`?* —
+For anything not in that list, **type a name** — the bot answers straight away with a *Searching
+for …* line beneath what you typed, which then becomes the ranked matches. Tapping a match asks
+once — *Create an environment for `owner/Name`?* —
 behind a **Yes, create** button, even when the search found exactly one: a searched-for repository
 is a guess, and a guess is confirmed before a heavyweight build starts on it. A repository tapped
 from the recents list is not a guess, so it creates on one tap.
@@ -117,6 +118,10 @@ That is the whole mapping: the three buttons *are* the three sync modes that
 result lists the repositories that were cloned (or that nothing needed cloning), and after a *Sync
 only* it names what was left unapplied and still needs the restart.
 
+After a **Sync + restart** the dialog you tapped turns into that per-repository result, and the
+environment's card is re-sent underneath it — so the card tracking the restart is the bottom-most
+message, and there is only one of it.
+
 ### Sessions
 
 **Sessions** (on a running environment) lists the environment's Claude sessions — name, state,
@@ -145,11 +150,21 @@ confirm, just type it. **Clear** on the prompt resets the name back to the envir
 already used by another environment is rejected with a note, and the prompt stays open, so the
 next thing you type is a retry.
 
+When the rename goes through, the environment's card comes back **below** the name you typed —
+the bot replies where you were looking, rather than editing a card that has scrolled above your
+own message. The prompt it replaces shrinks to a plain *Renamed to …* line with no buttons left on
+it, so there is only ever one live card for an environment. Tapping **Clear** works the other way
+round, because a tap has a card on screen already: that card is edited in place, and no new message
+appears.
+
 ## When the controller says no
 
 A refused action — the node is full, the environment is in the wrong state for the verb, a name
-conflicts — arrives as a **fresh message** naming the reason, and the screen you acted from stays
-where it was. Read it, fix it, tap again.
+conflicts — names the reason, and the screen you acted from stays where it was. Read it, fix it,
+tap again. Where the reason appears follows how you asked: an action you **tapped** gets a fresh
+message below the card you tapped, while an action you **typed** — a rename, a repository search —
+turns the bot's own "working on it" line beneath your message into the reason, so nothing is left
+behind still claiming to be busy.
 
 ## Messages the bot sends on its own
 

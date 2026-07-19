@@ -25,9 +25,68 @@ conversations into one — see [conventions.md](../conventions.md)) and coexists
 reply-keyboard routing: a `Create` / `Envs` / `Capacity` tap mid-rename is never captured as a name (a
 `Create` tap ends the rename and enters create as a plain reentry of the same conversation; `Envs` /
 `Capacity` abandon it and run that hub action), and a typed name is never mis-routed into `/create`. The
-Rename prompt's **Clear** control renames to an empty name, resetting the env back to its `env_id`. When
-a rename completes, the detail card is edited in place and the persistent action bar is re-surfaced via
-a separate fresh message so it is never dead until the next message (slice 072, #112).
+Rename prompt's **Clear** control renames to an empty name, resetting the env back to its `env_id`.
+
+## Typed input: placeholder-then-edit (D173)
+
+The bot has exactly **two** flows that read typed operator text — the rename capture
+(`rename_capture` → `_do_rename`) and the `/create` fuzzy search (`search_repos`). Both render by
+the same three-step shape:
+
+1. **Fresh-send a placeholder** (`render.renaming_placeholder()` / `render.searching_placeholder()`)
+   **before** the controller call. It carries the reply keyboard and **no** inline buttons.
+2. **Call the controller.**
+3. **Edit that same message** into the result — the refreshed env card, or the matches picker —
+   which is what attaches the result's inline keyboard.
+
+It buys two things an in-place edit cannot. The bar is back the instant the operator hits send: a
+reply keyboard can only ride a fresh send, and it survives step 3 because it is **chat-level** state
+(`is_persistent=True`), not a property of the edited message — `editMessageText` can neither carry
+*nor clear* one. And the result lands **below** the operator's typed message instead of being edited
+into a card that has scrolled above it.
+
+Two constraints fall out and must hold. The placeholder carries no inline buttons because Telegram
+permits one `reply_markup` per message and `send_or_edit` prefers the reply keyboard, so an inline
+button there would be silently dropped. And each placeholder's text must **differ** from the text it
+is edited into — an edit to identical text is Telegram's benign "message is not modified" no-op,
+which would strand the placeholder on screen.
+
+This is **typed-input-only**. A button flow already has the tapped card on screen to edit in place,
+so it gets no placeholder — including the rename prompt's own **Clear** control, which is a tap that
+routes into the same `_do_rename` (hence its `typed` flag). This replaces the earlier workaround
+(slice 072, R11 / #112), a standalone "Use the action bar below." message posted after a rename;
+`render.action_bar()` is deleted.
+
+## Consuming a superseded message (D173)
+
+When the live view moves to a **different** message, the one it superseded is **consumed**: edited
+into a short, **button-less** line. Nothing is deleted — the bot has no delete path.
+
+| Flow | Consumed message | Becomes |
+| --- | --- | --- |
+| Typed rename (success) | the rename prompt | `render.renamed_line()` — "Renamed to *name*." |
+| Typed rename (terminal refusal) | the rename prompt | `render.rename_not_applied()` |
+| Sync + restart | the tapped sync dialog | `render.sync_outcomes_report()` |
+
+Button-less is the whole point, and it closes two concrete holes rather than being tidiness. A
+surviving **`Clear`** is a *dead* control: `renclr:` is registered only in the conversation's
+`AWAITING_NAME` state, so after `ConversationHandler.END` it falls through to the catch-all
+`CallbackQueryHandler`, whose `_dispatch_callback` has no `renclr` branch — it acks and does nothing.
+A surviving **`« Back`** is worse than dead: `e:<env_id>` falls to that same catch-all → `_show_env`,
+which calls `track_message`, and tracking is **latest-wins per chat** (`state.py`) — so one tap
+re-points every subsequent lifecycle edit at the stale message *above* the live card, re-creating
+the stale-ordering bug the pattern exists to fix. A message with no buttons has neither problem by
+construction.
+
+The **name-conflict** refusal is the deliberate exception: it stays in `AWAITING_NAME`, so the prompt
+is still live and is **not** consumed — the operator's next typed name is a retry driven from it, and
+that retry sends its own placeholder. Only a terminal refusal, which ENDs the conversation and thereby
+kills the prompt's controls, consumes it.
+
+Consuming is also why a terminal rename refusal does **not** re-render the env detail into the prompt:
+that would need a second `get_environment`, and the refusals reaching that path include
+`controller-unreachable` and 5xx — precisely the cases where the re-GET also fails, raising *after* the
+refusal has rendered and dumping a spurious "Something went wrong" over the real reason.
 
 ## The entry surface
 
@@ -38,9 +97,11 @@ The entry surface is a **persistent reply-keyboard action bar** plus the intro g
   rule; see [button-rows.md](button-rows.md)) and **no Help button** (`/start` / `/help` stay typed
   commands). It is `is_persistent=True` + `resize_keyboard=True`, so once shown it stays for the chat
   and is the primary way to act. A reply keyboard can only ride a **fresh send** with no inline
-  keyboard, so the **intro is its sole carrier** (`messaging.send_or_edit` attaches it only on the
-  fresh-send path); it first appears on the first intro-producing send (`/start`, `/help`, idle text)
-  and persists thereafter. Each tap drives the same hub action as the command of that name — Create →
+  keyboard (`messaging.send_or_edit` attaches it only on the fresh-send path), which is why it has
+  exactly three carriers: the **intro** and the two **typed-input placeholders** above. It first
+  appears on the first such send (`/start`, `/help`, idle text) and persists thereafter, and the
+  placeholders are what bring it back after a flow that could only edit. Each tap drives the same
+  hub action as the command of that name — Create →
   the `/create` flow, Envs → `/ls`, Capacity → `/capacity` — and the taps fire even **mid-`/create`**
   (Envs/Capacity abandon the half-finished create and run the hub action; Create re-enters it), routed
   by dedicated label handlers so they are never swallowed by the fuzzy-search step. (A repo literally

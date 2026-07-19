@@ -77,8 +77,8 @@ _SETTINGS = "settings"
 _CANDIDATES = "candidates"  # chat_data key: the repo list the index-addressed buttons hit
 _QUERY = "query"  # chat_data key: the last fuzzy-search query (reproduces the matches title)
 # chat_data keys for the rename capture: the target env_id (NEVER the name — a name can be 64 chars,
-# so only the bounded env_id is stashed, BT-05) and the originating detail message_id the success
-# re-render edits in place.
+# so only the bounded env_id is stashed, BT-05) and the message_id of the prompt itself — the
+# tapped path edits the env card into it, the typed path consumes it into a button-less line (D173).
 _RENAME_ENV = "rename_env"
 _RENAME_MSG = "rename_msg"
 
@@ -168,6 +168,48 @@ async def _refuse(context: ContextTypes.DEFAULT_TYPE, chat_id: int, exc: Control
     )
 
 
+async def _refuse_into(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    exc: ControllerError,
+    message_id: int | None,
+) -> None:
+    """Render a refusal **into** an already-sent placeholder (D173), falling back to ``_refuse``'s
+    fresh send when there is none. A typed-input flow has put a "Renaming…" / "Searching…" message
+    on screen claiming work is in flight *before* the call; on a refusal that message must not be
+    left saying so, and a fresh refusal beneath it would orphan it. Editing the refusal into it
+    resolves both with no extra message.
+
+    Deliberately a sibling of :func:`_refuse` rather than a change to it: ``_refuse``'s eight other
+    call sites have no placeholder and must keep the view the operator acted from put, so they keep
+    fresh-sending. ``render.refusal`` returns a ``str``, so it is wrapped to reach the single
+    send/edit path."""
+    if message_id is None:
+        await _refuse(context, chat_id, exc)
+        return
+    await send_or_edit(
+        context.bot, chat_id, render.RenderedMessage(render.refusal(exc.problem)), message_id
+    )
+
+
+async def _consume(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int | None,
+    rendered: render.RenderedMessage,
+) -> None:
+    """Consume a superseded prompt/dialog: edit it into ``rendered``, which must be **button-less**
+    (D173). Once the live view has moved to another message, every control left on the old one is
+    either dead (``renclr:`` outside AWAITING_NAME acks and does nothing) or harmful (``e:`` routes
+    to ``_show_env``, whose ``track_message`` re-points the env's tracking at the stale message —
+    latest-wins per chat — so one tap would send every later lifecycle edit to the wrong message).
+    A missing ``message_id`` (a lost stash after a restart mid-capture) degrades to doing nothing:
+    there is no message to retire."""
+    if message_id is None:
+        return
+    await send_or_edit(context.bot, chat_id, rendered, message_id)
+
+
 async def _ack(query) -> None:
     """Answer a callback query to dismiss the client-side spinner — best-effort (R4). Answering is
     not load-bearing: a stale query (a tap that outlived a bot restart), an already-answered one, or
@@ -238,19 +280,26 @@ async def create_entry(
 
 
 async def search_repos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Typed text during /create → controller fuzzy match (R3.2); show ranked candidates as
-    a fresh message (the typed text has no inline message to edit)."""
+    """Typed text during /create → controller fuzzy match (R3.2), rendered by the
+    placeholder-then-edit pattern (D173): fresh-send the bar-carrying "Searching…" placeholder
+    **before** the call, then edit that same message into the ranked candidates. The fresh send
+    re-summons the action bar (an edit cannot carry a reply keyboard) and puts the result below
+    the operator's typed message; the edit attaches the picker's inline keyboard. A refusal is
+    consumed into the placeholder and stays in AWAITING_REPO so the next typed text retries."""
     chat_id = update.effective_chat.id
     text = (update.message.text or "").strip()
+    placeholder_id = await send_or_edit(
+        context.bot, chat_id, render.searching_placeholder(text)
+    )
     try:
         matches = await _controller(context).search_repos(text)
     except ControllerError as exc:
-        await _refuse(context, chat_id, exc)
+        await _refuse_into(context, chat_id, exc, placeholder_id)
         return AWAITING_REPO
     context.chat_data[_CANDIDATES] = list(matches)
     context.chat_data[_QUERY] = text
     picker = render.repo_picker(matches, title=_matches_title(text))
-    await send_or_edit(context.bot, chat_id, picker)
+    await send_or_edit(context.bot, chat_id, picker, placeholder_id)
     return AWAITING_REPO
 
 
@@ -425,9 +474,10 @@ async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE)
 async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Enter the rename capture (the ``ren:`` tap): GET the env to label the prompt, edit the
     detail message in place into the rename prompt (a Clear control + « Back), and stash the
-    target env_id + the originating message_id so the success re-render edits it in place. Only
-    the bounded env_id is stashed — never the name (BT-05). A GET failure renders the refusal
-    inline and ENDs (no prompt)."""
+    target env_id + this message_id — which is what the ``Clear`` tap edits the new env card into,
+    and what the typed path consumes once its own placeholder carries the card (D173). Only the
+    bounded env_id is stashed — never the name (BT-05). A GET failure renders the refusal inline
+    and ENDs (no prompt)."""
     query = update.callback_query
     await _ack(query)
     chat_id = query.message.chat.id
@@ -448,25 +498,27 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
 
 async def rename_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The typed new name (free text in AWAITING_NAME). Sent verbatim — the controller trims,
-    validates, and treats whitespace-only as a clear. A lost stash (bot restart) ENDs with no
-    controller call."""
+    validates, and treats whitespace-only as a clear. This is one of the bot's two typed-input
+    flows, so it takes the placeholder-then-edit path (``typed=True``, D173). A lost stash (bot
+    restart) ENDs with no controller call — and therefore no placeholder either."""
     env_id = context.chat_data.get(_RENAME_ENV)
     if env_id is None:
         return ConversationHandler.END
-    return await _do_rename(update, context, env_id, update.message.text or "")
+    return await _do_rename(update, context, env_id, update.message.text or "", typed=True)
 
 
 async def rename_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The Clear control (the ``renclr:`` tap): rename with an empty name (a clear → the title
     falls back to env_id). Resolves the env_id from the callback arg, with the stash as a
-    fallback."""
+    fallback. A **tap**, not typed input, so it gets no placeholder (``typed=False``, D173) — it
+    keeps editing the prompt message it was tapped on straight into the new env card."""
     query = update.callback_query
     await _ack(query)
     _, _, arg = (query.data or "").partition(":")
     env_id = arg or context.chat_data.get(_RENAME_ENV)
     if env_id is None:
         return ConversationHandler.END
-    return await _do_rename(update, context, env_id, "")
+    return await _do_rename(update, context, env_id, "", typed=False)
 
 
 async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -492,43 +544,58 @@ async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 
 
 async def _do_rename(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, env_id: str, name: str
+    update: Update, context: ContextTypes.DEFAULT_TYPE, env_id: str, name: str, *, typed: bool
 ) -> int:
-    """POST the rename, then edit the originating detail message in place with the new title and
-    END. A ``name-conflict`` refusal stays in AWAITING_NAME (a fresh refusal message, the prompt
-    stays on screen) so the next typed text is a retry; any OTHER refusal renders via the standard
-    ``_refuse`` and ENDs (not a retry loop). On success the persistent action bar is re-surfaced
-    (R11) — see below."""
+    """POST the rename and render the refreshed env card, shared by the typed capture and the
+    ``Clear`` tap. ``typed`` selects between the two shapes (D173) — it is the whole difference:
+
+    - **typed** (``rename_capture``): fresh-send the bar-carrying "Renaming…" placeholder BEFORE
+      the call and edit *it* into the env card, so the bar returns on send and the card lands
+      below the operator's typed message. The prompt left above is then **consumed** into a
+      button-less line, retiring its dead ``Clear`` and its tracking-recapturing ``« Back``.
+    - **tapped** (``rename_clear``): no placeholder — a tap has a card on screen to edit in place,
+      which is exactly what the prompt message becomes. Nothing is superseded, so nothing is
+      consumed.
+
+    A ``name-conflict`` refusal stays in AWAITING_NAME so the next typed text is a retry: the
+    prompt is still live, so it is NOT consumed, and the next attempt sends its own placeholder.
+    Any OTHER refusal ENDs, which kills the prompt's controls — so the prompt is consumed there
+    too, even though no rename happened. Consuming (rather than re-rendering the env detail into
+    the prompt) needs no controller call, and the terminal refusals reaching here include
+    ``controller-unreachable`` and 5xx — precisely the cases where a second GET would also fail
+    and dump a spurious "Something went wrong" on top of the real reason."""
     chat_id = update.effective_chat.id
+    prompt_id = context.chat_data.get(_RENAME_MSG)
+    placeholder_id = (
+        await send_or_edit(context.bot, chat_id, render.renaming_placeholder()) if typed else None
+    )
     try:
         env = await _controller(context).rename_environment(env_id, name)
     except ControllerError as exc:
+        await _refuse_into(context, chat_id, exc, placeholder_id)
         if exc.problem.type == "name-conflict":
-            await _refuse(context, chat_id, exc)
             return AWAITING_NAME
-        await _refuse(context, chat_id, exc)
+        await _consume(context, chat_id, prompt_id, render.rename_not_applied())
+        context.chat_data.pop(_RENAME_ENV, None)
+        context.chat_data.pop(_RENAME_MSG, None)
         return ConversationHandler.END
-    message_id = context.chat_data.get(_RENAME_MSG)
-    # Track only a real message id: a lost stash (a bot restart mid-capture) leaves message_id None,
-    # in which case send_or_edit degrades to a fresh send — tracking None would wrongly route the
-    # next lifecycle event to the fresh-broadcast path (M-1). The fresh send is then left untracked;
-    # the next event broadcasts fresh, the existing harmless behaviour for an untracked env.
-    if message_id is not None:
-        _state(context).track_message(env_id, chat_id, message_id)
+    if typed:
+        await _consume(context, chat_id, prompt_id, render.renamed_line(render.display_label(env)))
+    # The message the env card lands on: the placeholder on the typed path, the tapped prompt on
+    # the Clear path. Track only a real message id — a lost stash (a bot restart mid-capture)
+    # leaves the tapped path's target None, in which case send_or_edit degrades to a fresh send;
+    # tracking None would wrongly route the next lifecycle event to the fresh-broadcast path (M-1).
+    # The fresh send is then left untracked; the next event broadcasts fresh, the existing harmless
+    # behaviour for an untracked env.
+    target_id = placeholder_id if typed else prompt_id
+    if target_id is not None:
+        _state(context).track_message(env_id, chat_id, target_id)
     await send_or_edit(
         context.bot,
         chat_id,
         render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
-        message_id,
+        target_id,
     )
-    # R11: the detail re-render above is an in-place EDIT, which cannot carry a reply keyboard
-    # (invalid on editMessageText), so the persistent action bar would be dead until the next fresh
-    # send. Re-surface it via a SEPARATE, untracked fresh message carrying only the reply keyboard —
-    # this leaves the tracked detail message id pointing at the edited card (no orphan), so the next
-    # lifecycle event still edits it in place. Mirrors the standalone fresh sends
-    # (tunnel_login_message, sync_outcomes_report): a send_or_edit with no message_id, no
-    # track_message.
-    await send_or_edit(context.bot, chat_id, render.action_bar())
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     return ConversationHandler.END
@@ -912,28 +979,41 @@ async def _sync(
 async def _sync_restart(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int, env_id: str
 ) -> None:
-    """Sync + restart → full-sync (which restarts the pod), then GET the env and re-render the
-    (transient) detail in place + track the message, following the op → GET → render flow; the
-    existing lifecycle events (stopping/starting → running) land the detail. The
-    full-sync's per-repo outcomes are then posted as a fresh, button-less follow-up message so a
-    no-clobber skip is visible (BT-05) — a fresh send (not an edit) keeps the tracked detail in
-    place; it carries no nav control so it never re-tracks and orphans the detail message. A
-    ``ControllerError`` here propagates to the outer ``_refuse`` (a genuine refusal)."""
+    """Sync + restart → full-sync (which restarts the pod), then GET the env, following the op →
+    GET → render flow; the existing lifecycle events (stopping/starting → running) land the detail.
+
+    The two messages are ordered so the live card is the bottom-most one (D173). The tapped dialog
+    is **consumed into** the per-repo outcomes report — an edit in place, so a no-clobber skip is
+    visible (BT-05) and the dialog's three now-answered buttons are gone; the report is button-less
+    by construction, so it can never re-track. The refreshed env card is then **re-sent below it**
+    and becomes the tracked message, so every later lifecycle edit — and its own ``« Back`` — acts
+    on the bottom-most message. Exactly one env card exists either way: the dialog becomes the
+    report, not a second card. This is a **button** flow, so there is no placeholder.
+
+    The lifecycle race here is real, benign, and not closable: the window opens at the full-sync
+    (which restarts the pod, hence starts the event stream) and closes when the new card is
+    tracked, and throughout it the still-tracked dialog message is what ``events.py`` edits — so it
+    can absorb a ``stopping`` / ``starting`` edit and then be consumed into the report on top of
+    it. Self-correcting: the re-sent card is tracked and takes every subsequent edit.
+
+    A ``ControllerError`` here propagates to the outer ``_refuse`` (a genuine refusal)."""
     controller = _controller(context)
     result = await controller.sync_environment(env_id, SyncMode.full_sync)
     env = await controller.get_environment(env_id)
-    _state(context).track_message(env_id, chat_id, message_id)
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
-        message_id,
-    )
     # The outcomes report's label comes from the single existing post-full-sync GET above — no new
     # GET is added here (M2), so the exact sync_environment→get_environment call sequence holds.
     await send_or_edit(
-        context.bot, chat_id, render.sync_outcomes_report(env_id, render.display_label(env), result)
+        context.bot,
+        chat_id,
+        render.sync_outcomes_report(env_id, render.display_label(env), result),
+        message_id,
     )
+    card_id = await send_or_edit(
+        context.bot,
+        chat_id,
+        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+    )
+    _state(context).track_message(env_id, chat_id, card_id)
 
 
 async def _sync_only(

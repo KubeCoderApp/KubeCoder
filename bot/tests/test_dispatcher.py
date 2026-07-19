@@ -30,6 +30,7 @@ from kubecoder_contracts import (
 from .conftest import (
     CHAT_ID,
     OTHER_CHAT_ID,
+    SENT_MESSAGE_ID,
     RecordingRequest,
     admission_error,
     agent_notification_event,
@@ -54,6 +55,36 @@ from .conftest import (
 
 # The serialized action-bar reply keyboard a fresh intro send carries (BT-01).
 _ACTION_BAR_ROW = [{"text": "Create"}, {"text": "Envs"}, {"text": "Capacity"}]
+
+
+def _edits_on(d, message_id: int) -> list[dict]:
+    """Every editMessageText payload aimed at ``message_id``, in order. Flows that now touch two
+    messages (a typed-input placeholder plus the superseded prompt/dialog it consumes, slice 085)
+    need per-message assertions rather than "the last edit"."""
+    return [p for p in d.rec.of("editMessageText") if p["message_id"] == message_id]
+
+
+def _callback_data(payload: dict) -> list[str]:
+    """The callback_data of every button in a specific recorded payload (``last_callback_data``
+    only reaches the most recent send)."""
+    buttons = RecordingRequest.buttons_of(payload)
+    return [b["callback_data"] for b in buttons if "callback_data" in b]
+
+
+def _sends_when_called(d, controller, method: str) -> list[list[dict]]:
+    """Arm the controller fake to snapshot the sendMessage payloads already recorded at the instant
+    ``method`` is called, and return the (initially empty) list of snapshots. The controller fake's
+    call log and the transport's log are separate ordered lists, so this is what makes their
+    interleaving assertable — specifically that a typed-input flow's placeholder goes out BEFORE
+    the controller call rather than after it (CT-07)."""
+    snapshots: list[list[dict]] = []
+
+    def observe(call: tuple) -> None:
+        if call[0] == method:
+            snapshots.append(list(d.rec.of("sendMessage")))
+
+    controller.on_call = observe
+    return snapshots
 
 
 # --- AC6: authorisation -----------------------------------------------------------------
@@ -254,6 +285,71 @@ def test_typed_text_during_create_triggers_fuzzy_search(controller) -> None:
         assert ("search_repos", "desinassist") in controller.calls
         assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
         assert any("DesignAssistant" in t for t in d.rec.last_button_text())
+
+    drive(controller, body)
+
+
+def test_search_sends_bar_carrying_placeholder_then_edits_the_picker_into_it(controller) -> None:
+    # §1 (slice 085 / D173): the repo-search query is the bot's other typed-input flow, so it takes
+    # the same shape as the rename — a fresh placeholder carrying only the reply keyboard, sent
+    # before the call, then edited into the matches picker (which brings the inline keyboard).
+    controller.matches = [scored("pvginkel/DesignAssistant", 2)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        sends_before = len(d.rec.of("sendMessage"))
+        await d.message("desin")
+
+        placeholder = d.rec.of("sendMessage")[-1]
+        assert len(d.rec.of("sendMessage")) == sends_before + 1
+        assert "Searching" in placeholder["text"]
+        assert "desin" in placeholder["text"]  # names the query, as the picker's title does
+        kb = RecordingRequest.reply_keyboard(placeholder)
+        assert kb is not None
+        assert kb["keyboard"] == [_ACTION_BAR_ROW]
+
+        picker = _edits_on(d, SENT_MESSAGE_ID)[-1]
+        assert "Matches" in picker["text"]  # the existing title, unchanged
+        assert "desin" in picker["text"]
+        assert picker["text"] != placeholder["text"]  # else Telegram's "not modified" no-op
+        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_search_placeholder_is_sent_before_the_controller_call(controller) -> None:  # CT-07
+    controller.matches = [scored("pvginkel/DesignAssistant", 2)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        at_call = _sends_when_called(d, controller, "search_repos")
+        await d.message("desin")
+
+        assert len(at_call) == 1
+        assert "Searching" in at_call[0][-1]["text"]
+        assert RecordingRequest.reply_keyboard(at_call[0][-1]) is not None
+
+    drive(controller, body)
+
+
+def test_search_refusal_is_consumed_into_the_placeholder_and_stays_awaiting(controller) -> None:
+    # A refusal must not leave the placeholder reading "Searching…" forever, and must not orphan it
+    # under a fresh refusal message. It is edited into it; the flow stays in AWAITING_REPO so the
+    # next typed text is a retry.
+    controller.raise_on["search_repos"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.message("/create")
+        sends_before = len(d.rec.of("sendMessage"))
+        await d.message("desin")
+        assert len(d.rec.of("sendMessage")) == sends_before + 1  # the placeholder only
+        refused = _edits_on(d, SENT_MESSAGE_ID)[-1]
+        assert "Searching" not in refused["text"]
+
+        controller.raise_on.pop("search_repos")
+        controller.matches = [scored("pvginkel/DesignAssistant", 2)]
+        await d.message("desin2")  # still awaiting a repo → a retry, not an idle intro dump
+        assert ("search_repos", "desin2") in controller.calls
 
     drive(controller, body)
 
@@ -1166,18 +1262,19 @@ def test_sync_restart_full_sync_then_gets_and_rerenders(controller) -> None:  # 
             ("sync_environment", "e-1", SyncMode.full_sync),
             ("get_environment", "e-1"),
         ]
-        # the tracked detail message is edited in place with the (transient) env detail
-        edits = d.rec.of("editMessageText")
-        assert edits[-1]["message_id"] == 80
-        assert "Starting" in edits[-1]["text"]
-        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]  # message tracked
+        # slice 085 / CT-11: the tapped dialog is CONSUMED into the outcomes report, and the env
+        # card is re-sent BELOW it as the bottom-most, tracked message.
+        assert "Starting" in d.rec.of("sendMessage")[-1]["text"]
+        assert d.state.messages_for("e-1") == [(CHAT_ID, SENT_MESSAGE_ID)]
 
     drive(controller, body)
 
 
-def test_sync_restart_no_skip_still_surfaces_outcomes(controller) -> None:  # BT-05 (no regression)
-    # A full-sync that skips nothing still re-renders the detail in place AND posts its per-repo
-    # outcomes as a fresh, button-less follow-up message.
+def test_sync_restart_consumes_the_dialog_into_the_report(controller) -> None:  # CT-11 / BT-05
+    # §2: the tapped dialog message BECOMES the per-repo outcomes report (an edit in place), so its
+    # three now-answered buttons are gone; the report is button-less, so it can never re-track and
+    # orphan the card below it. There is exactly ONE env card — the dialog is not left as a second,
+    # stale one above the report.
     controller.sync_result = make_sync_result(
         mode=SyncMode.full_sync,
         repos=[synced_repo("DesignAssistant")],
@@ -1187,14 +1284,17 @@ def test_sync_restart_no_skip_still_surfaces_outcomes(controller) -> None:  # BT
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        # in-place env-detail re-render is intact (no regression)
-        assert "Starting" in d.rec.of("editMessageText")[-1]["text"]
-        # the outcomes arrive as a fresh follow-up sendMessage with no inline keyboard
-        report = d.rec.of("sendMessage")
-        assert len(report) == 1
-        assert "DesignAssistant" in report[-1]["text"]
-        assert "cloned" in report[-1]["text"]
-        assert "reply_markup" not in report[-1]  # button-less pure report (no « nav control)
+
+        report = _edits_on(d, 80)[-1]  # the dialog message, consumed
+        assert "DesignAssistant" in report["text"]
+        assert "cloned" in report["text"]
+        assert RecordingRequest.buttons_of(report) == []  # button-less: nothing left to re-track
+
+        # exactly one env card, and it is the last message — a fresh send, not a placeholder
+        cards = [s for s in d.rec.sends if cb(render.CB_RENAME, "e-1") in str(s)]
+        assert len(cards) == 1
+        assert cards[0] is d.rec.sends[-1]
+        assert len(d.rec.of("sendMessage")) == 1  # a button flow: no placeholder either
 
     drive(controller, body)
 
@@ -1212,31 +1312,50 @@ def test_sync_restart_cloned_repos_visible_after_restart(controller) -> None:  #
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        # the detail re-render edits the tracked message in place
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        # the cloned checkouts (path + cloned) are visible in the fresh follow-up report
-        report = d.rec.of("sendMessage")[-1]["text"]
+        # the cloned checkouts (path + cloned) are visible in the report the dialog became
+        report = _edits_on(d, 80)[-1]["text"]
         assert "LibC" in report
         assert report.count("cloned") == 2
 
     drive(controller, body)
 
 
-def test_sync_restart_lifecycle_event_lands_it(controller) -> None:  # TS-02-05 / BT-03
+def test_sync_restart_lifecycle_event_lands_the_resent_card(controller) -> None:  # TS-02-05 / BT-03
     controller.sync_result = make_sync_result(mode=SyncMode.full_sync, restart_performed=True)
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
-        sends_before = len(d.rec.of("sendMessage"))  # the per-repo follow-up report
-        # the env is tracked; the restart's ready lifecycle event edits the tracked message
+        sends_before = len(d.rec.of("sendMessage"))  # the re-sent env card
+        # the re-sent card is the tracked one; the restart's ready event edits THAT message
         await d.event(event(EventType.ready, ready_env("e-1")))
-        # the event edits in place — no further broadcast send beyond the earlier report
+        # the event edits in place — no fresh broadcast beyond the card already sent
         assert len(d.rec.of("sendMessage")) == sends_before
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert d.rec.of("editMessageText")[-1]["message_id"] == SENT_MESSAGE_ID
         assert "Ready" in d.rec.last_text()  # the ready-event header word
         # it landed on a running env — the running-only Sync button is back
         assert cb(render.CB_SYNC, "e-1") in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_sync_restart_back_from_the_resent_card_edits_that_message(controller) -> None:  # CT-24
+    # §2's back-out: the live card is the bottom-most message, so its « Back edits THAT message
+    # into the env list rather than adding a further message below it — the ordering stays correct
+    # on the way out too.
+    controller.sync_result = make_sync_result(mode=SyncMode.full_sync, restart_performed=True)
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+    controller.list_result = [make_env("e-1", status=EnvStatus.starting)]
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
+        card = d.rec.of("sendMessage")[-1]
+        assert cb(render.CB_MENU, "ls") in _callback_data(card)  # « Back → the env list
+
+        sends_before = len(d.rec.of("sendMessage"))
+        await d.tap(cb(render.CB_MENU, "ls"), message_id=SENT_MESSAGE_ID)
+        assert len(d.rec.of("sendMessage")) == sends_before  # no new message below it
+        assert d.rec.of("editMessageText")[-1]["message_id"] == SENT_MESSAGE_ID
 
     drive(controller, body)
 
@@ -1922,9 +2041,9 @@ def test_rename_capture_then_set(controller) -> None:  # TS-05-01
 
         await d.message("My Env")  # the typed new name
         assert ("rename_environment", "e-1", "My Env") in controller.calls
-        # the detail re-renders in place with the new title (R11 appends the action-bar message
-        # AFTER it, so assert on the detail edit itself, not the last overall send)
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        # The typed path renders the new card into its own placeholder (slice 085), NOT into the
+        # prompt at 80 — so the card is the last edit and lands on the placeholder's message.
+        assert d.rec.of("editMessageText")[-1]["message_id"] == SENT_MESSAGE_ID
         assert "<b>My Env</b>" in d.rec.of("editMessageText")[-1]["text"]
 
     drive(controller, body)
@@ -1939,7 +2058,7 @@ def test_rename_clear_resets_to_env_id(controller) -> None:  # TS-05-02
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
         assert ("rename_environment", "e-1", "") in controller.calls  # cleared (empty name)
-        text = d.rec.of("editMessageText")[-1]["text"]  # the in-place detail edit (R11 tail after)
+        text = d.rec.of("editMessageText")[-1]["text"]  # the in-place detail edit (a tap flow)
         lines = text.splitlines()
         assert "<b>e-1</b>" in lines  # title falls back to env_id
         assert "e-1" not in lines  # no duplicate bare secondary identifier line
@@ -1975,24 +2094,28 @@ def test_rename_capture_without_active_state_is_no_op(controller) -> None:  # TS
 
 
 def test_rename_name_conflict_stays_awaiting_then_retry_succeeds(controller) -> None:  # TS-06
-    # A 409 name-conflict posts a FRESH refusal (bot line + problem detail), leaves the prompt
-    # on screen, and stays AWAITING_NAME — a second name retries (no re-tap of Rename) and succeeds.
+    # A 409 name-conflict renders the refusal (bot line + problem detail), leaves the prompt on
+    # screen, and stays AWAITING_NAME — a second name retries (no re-tap of Rename) and succeeds.
+    # Since slice 085 the refusal is CONSUMED INTO the typed path's placeholder rather than posted
+    # beneath it, so it arrives as an edit — no orphaned "Renaming…" left claiming work in flight.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.raise_on["rename_environment"] = name_conflict_error()
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         await d.message("Taken")  # first attempt → name-conflict
-        refusal = d.rec.of("sendMessage")[-1]
+        refusal = d.rec.of("editMessageText")[-1]
+        assert refusal["message_id"] == SENT_MESSAGE_ID  # edited into the placeholder
         assert "already used by another environment" in refusal["text"]  # bot-authored line
         assert "another environment already uses that name" in refusal["text"]  # problem detail
         assert ("rename_environment", "e-1", "Taken") in controller.calls
+        assert not any("Renaming" in s["text"] for s in d.rec.sends[-1:])  # placeholder consumed
 
         # still awaiting — a second name retries without re-tapping Rename
         controller.raise_on.pop("rename_environment")
         await d.message("Fresh Name")
         assert ("rename_environment", "e-1", "Fresh Name") in controller.calls
-        # the retry re-renders the detail in place (R11's action-bar message follows it)
+        # the retry renders the new card into its own (second) placeholder
         assert "<b>Fresh Name</b>" in d.rec.of("editMessageText")[-1]["text"]
 
     drive(controller, body)
@@ -2012,7 +2135,8 @@ def test_rename_other_refusal_renders_and_ends(controller) -> None:  # TS-06-03
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         await d.message("x" * 200)
-        assert "name too long" in d.rec.of("sendMessage")[-1]["text"]  # inline refusal
+        # since slice 085 the refusal is consumed into the typed path's placeholder (an edit)
+        assert "name too long" in _edits_on(d, SENT_MESSAGE_ID)[-1]["text"]
         # the conversation ended: a later typed text is no longer a rename
         controller.raise_on.pop("rename_environment")
         await d.message("Late Name")
@@ -2093,65 +2217,175 @@ def test_rename_create_handoff_routes_followup_text_to_create(controller) -> Non
     drive(controller, body)
 
 
-# --- slice 072 R11: a completed rename keeps the action bar alive (#112) ------------------
+# --- slice 085 / D173: placeholder-then-edit + consumed superseded messages ---------------
+#
+# NOTE on the premise these tests can and cannot settle. They pin the PAYLOADS: a sendMessage
+# carrying a ReplyKeyboardMarkup, then an editMessageText on that same message id. Whether the
+# action bar stays *visible* to the operator after that edit is Telegram CLIENT behaviour — the
+# in-process transport cannot prove it. That is a hand-verified live check on deploy (CT-06).
 
 
-def test_rename_set_re_surfaces_action_bar_and_keeps_tracked_card(controller) -> None:  # R11
-    # After a typed-name rename completes, the persistent reply-keyboard action bar is re-surfaced
-    # on a SEPARATE fresh send (not dead until the next message), and the tracked detail card is
-    # NOT orphaned — a later lifecycle event still edits the same message in place, not a broadcast.
+def test_rename_typed_placeholder_then_card_edited_into_it(controller) -> None:
+    # §1: the typed rename fresh-sends a placeholder carrying ONLY the reply keyboard (no inline
+    # buttons — Telegram permits one reply_markup per message), then edits THAT message into the
+    # refreshed env card, which brings the card's inline keyboard with it. The card is therefore
+    # the bottom-most message (below the operator's typed name) and is the tracked one.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # prompt edited onto the detail
-        await d.message("My Env")  # the typed new name → rename completes
-        assert ("rename_environment", "e-1", "My Env") in controller.calls
-        # the detail re-render is an in-place edit on the tracked card (message_id 80)...
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
-        # ...and the action bar rides a trailing FRESH send so it is not dead until the next message
-        kb = d.rec.last_reply_keyboard()
-        assert kb is not None
+        sends_before = len(d.rec.of("sendMessage"))
+        await d.message("My Env")
+
+        placeholder = d.rec.of("sendMessage")[-1]
+        assert len(d.rec.of("sendMessage")) == sends_before + 1  # exactly one new message
+        assert "Renaming" in placeholder["text"]
+        kb = RecordingRequest.reply_keyboard(placeholder)
+        assert kb is not None  # the bar rides the placeholder
         assert kb["keyboard"] == [_ACTION_BAR_ROW]
         assert kb["is_persistent"] is True
-        # the trailing action-bar message did NOT re-track/re-mint the card — the tracked id is 80
-        assert (CHAT_ID, 80) in d.state.messages_for("e-1")
-        # so a subsequent lifecycle event edits the SAME detail card, never posts a fresh broadcast
-        sends_before = len(d.rec.of("sendMessage"))
+
+        card = _edits_on(d, SENT_MESSAGE_ID)[-1]  # the placeholder, edited into the card
+        assert "<b>My Env</b>" in card["text"]
+        assert cb(render.CB_RENAME, "e-1") in _callback_data(card)  # the card's inline keyboard
+        # tracking moved to the placeholder — a later lifecycle event edits the bottom-most card
+        assert d.state.messages_for("e-1") == [(CHAT_ID, SENT_MESSAGE_ID)]
         await d.event(event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)))
-        assert len(d.rec.of("sendMessage")) == sends_before  # no fresh broadcast — edited in place
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+        assert d.rec.of("editMessageText")[-1]["message_id"] == SENT_MESSAGE_ID
 
     drive(controller, body)
 
 
-def test_rename_clear_re_surfaces_action_bar(controller) -> None:  # R11 / CT-11
-    # The Clear path (rename to an empty name) is also a completion, so it too re-surfaces the bar.
+def test_rename_typed_placeholder_is_sent_before_the_controller_call(controller) -> None:  # CT-07
+    # §1 rider 1: the placeholder goes out BEFORE rename_environment, not after it — otherwise the
+    # bar only returns once the controller has answered. Snapshot the transport at the instant the
+    # controller is called and assert the placeholder send is already in it.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        at_call = _sends_when_called(d, controller, "rename_environment")
+        await d.message("My Env")
+
+        assert len(at_call) == 1  # the rename fired
+        assert "Renaming" in at_call[0][-1]["text"]  # ...with the placeholder already sent
+        assert RecordingRequest.reply_keyboard(at_call[0][-1]) is not None
+
+    drive(controller, body)
+
+
+def test_rename_typed_consumes_the_prompt_into_a_button_less_line(controller) -> None:  # CT-10
+    # §2: the superseded rename prompt is CONSUMED — edited into a short line carrying NO buttons
+    # at all. This is the regression guard for the two hazards a live prompt leaves behind: its
+    # `Clear` is dead once the conversation has ENDed (renclr: is registered only in AWAITING_NAME,
+    # so it reaches the catch-all, which has no renclr branch and does nothing), and its `« Back`
+    # would route to _show_env, whose track_message is latest-wins per chat — one tap would
+    # re-point every later lifecycle edit at this stale message above the live card.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        prompt = _edits_on(d, 80)[-1]
+        assert RecordingRequest.buttons_of(prompt)  # the live prompt HAS controls...
+
+        await d.message("My Env")
+        consumed = _edits_on(d, 80)[-1]
+        assert "My Env" in consumed["text"]  # ...and says what happened
+        assert RecordingRequest.buttons_of(consumed) == []  # ...but carries no control at all
+        # nothing left that could re-capture the tracking or ack into a no-op
+        assert cb(render.CB_ENV, "e-1") not in str(consumed.get("reply_markup", ""))
+        assert cb(render.CB_RENAME_CLEAR, "e-1") not in str(consumed.get("reply_markup", ""))
+        assert d.state.messages_for("e-1") == [(CHAT_ID, SENT_MESSAGE_ID)]  # the card, not 80
+
+    drive(controller, body)
+
+
+def test_rename_clear_tap_gets_no_placeholder(controller) -> None:  # CT-08
+    # §1 rider 2: the placeholder is a TYPED-INPUT-only pattern. `Clear` is a tap that routes into
+    # the same _do_rename, and it must keep editing the tapped prompt in place — no extra message,
+    # nothing consumed (nothing was superseded).
     controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
-        await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)  # Clear → empty-name rename
+        sends_before = len(d.rec.of("sendMessage"))
+        await d.tap(cb(render.CB_RENAME_CLEAR, "e-1"), message_id=80)
         assert ("rename_environment", "e-1", "") in controller.calls
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # detail edited in place
-        kb = d.rec.last_reply_keyboard()
-        assert kb is not None
-        assert kb["keyboard"] == [_ACTION_BAR_ROW]
-        assert (CHAT_ID, 80) in d.state.messages_for("e-1")  # card still tracked, not orphaned
+        assert len(d.rec.of("sendMessage")) == sends_before  # NO placeholder on a tap
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80  # card edited in place
+        assert (CHAT_ID, 80) in d.state.messages_for("e-1")  # the tapped card stays tracked
 
     drive(controller, body)
 
 
-def test_rename_name_conflict_retry_does_not_re_surface_action_bar(controller) -> None:  # R11 edge
-    # A name-conflict refusal is NOT a completion — it stays AWAITING_NAME with the prompt onscreen,
-    # so it must NOT post the action-bar message (the bar re-surface is a completion-only tail).
+@pytest.mark.parametrize(
+    "tap",
+    [cb(render.CB_SESSIONS, "e-1"), cb(render.CB_START, "e-1"), cb(render.CB_ENV, "e-1")],
+)
+def test_button_flows_send_no_placeholder(controller, tap: str) -> None:  # CT-08
+    # The guard against the placeholder leaking into button flows: a representative lifecycle tap,
+    # a sub-view tap, and plain env-detail nav each still edit the tapped card in place and add no
+    # message of their own.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.stopped)}
+
+    async def body(d) -> None:
+        await d.tap(tap, message_id=80)
+        assert d.rec.of("sendMessage") == []
+        assert d.rec.of("editMessageText")[-1]["message_id"] == 80
+
+    drive(controller, body)
+
+
+def test_rename_flow_posts_no_action_bar_workaround_message(controller) -> None:  # CT-09
+    # The regression guard for the deleted workaround (render.action_bar / R11 / #112): the rename
+    # no longer posts a standalone "Use the action bar below." message anywhere — the placeholder
+    # carries the bar instead, and it is a real part of the flow rather than a nudge.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.message("My Env")
+        assert not any("action bar below" in s["text"] for s in d.rec.sends)
+
+    drive(controller, body)
+
+
+def test_rename_terminal_refusal_leaves_no_stale_placeholder_and_retires_the_prompt(
+    controller,
+) -> None:
+    # A terminal (non-conflict) refusal ENDs the conversation, so BOTH messages must be resolved:
+    # the placeholder must stop claiming work is in flight (it becomes the refusal), and the prompt
+    # — whose controls are now dead — is consumed into a button-less line even though no rename
+    # happened. Consuming needs no second controller call, which matters here: the refusals that
+    # reach this path include controller-unreachable and 5xx, exactly the cases where a re-GET
+    # would fail too and dump a spurious "something went wrong" over the real reason.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["rename_environment"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.message("My Env")
+
+        placeholder = _edits_on(d, SENT_MESSAGE_ID)[-1]
+        assert "Renaming" not in placeholder["text"]  # no orphan claiming work in flight
+        consumed = _edits_on(d, 80)[-1]
+        assert RecordingRequest.buttons_of(consumed) == []  # the dead Clear / « Back are gone
+        assert "not applied" in consumed["text"]
+
+    drive(controller, body)
+
+
+def test_rename_name_conflict_leaves_the_prompt_live(controller) -> None:
+    # The counterpart: a name-conflict stays in AWAITING_NAME, so the prompt is STILL LIVE and must
+    # NOT be consumed — the operator's next typed name is a retry, driven from that same prompt.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.raise_on["rename_environment"] = name_conflict_error()
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
-        await d.message("Taken")  # name-conflict → stays awaiting, prompt stays
-        # the last send is the inline refusal, not an action-bar re-surface
-        assert d.rec.last_reply_keyboard() is None
+        edits_before = len(_edits_on(d, 80))
+        await d.message("Taken")
+        assert len(_edits_on(d, 80)) == edits_before  # the prompt was left untouched
 
     drive(controller, body)
 
