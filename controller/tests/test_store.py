@@ -1166,3 +1166,35 @@ def test_a_warning_beneath_an_error_does_not_displace_the_status_reason(
     store, _cache, _wsc = _store(config, settings, metadata_store)
 
     assert store.get(env_id).status_reason == "the real failure"
+
+
+def test_a_stored_error_still_explains_a_stopped_or_deleting_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The stored list is NOT inert once the env leaves a bring-up op. `_curated_status_reason` reads
+    # `latest_error` unconditionally, ahead of every status gate, so a `stopped` or `deleting` env
+    # keeps explaining itself — while `derive_status` answers from the op first, so the entry cannot
+    # hold it in `error`. The invariant is one-directional, and both directions are asserted here.
+    #
+    # This is the promise manual/docs/behavior/lifecycle.md makes about Kill — a killed env reads
+    # `stopped` and *keeps the error text on its card* — and it is the case task 02a's projection
+    # calls "the case that proves" its own one-directional invariant. Nothing pinned it before, so a
+    # later "a stopped env has no failure to report" tidy of the gate would have gone unnoticed.
+    for env_id, op, expected in (
+        ("e-killed", EnvOp.stop, EnvStatus.stopped),
+        ("e-deleting", EnvOp.delete, EnvStatus.deleting),
+    ):
+        write_env(metadata_store, env_id, "pvginkel/DA", op=op, manifest=SAMPLE_MANIFEST)
+        metadata_store.append_issue(
+            env_id,
+            EnvIssue(
+                severity=IssueSeverity.error,
+                title="environment bring-up failed",
+                detail="the explanation the operator keeps",
+            ),
+        )
+        store, _cache, _wsc = _store(config, settings, metadata_store)
+
+        env = store.get(env_id)
+        assert env.status == expected  # the op wins — the entry does NOT hold it in `error`…
+        assert env.status_reason == "the explanation the operator keeps"  # …and still explains it

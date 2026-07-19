@@ -176,6 +176,16 @@ lock like every other mutator:
    it (409) before its clear, `/reset` refuses anything not `stopped`, and stop/kill only record an
    op. It is the one production path that retries its own append, so without this clear the record
    would grow by one identical entry a minute, durably, with no operator action able to prune it.
+
+   **What it trades, stated because a consumer will meet it.** A **`deleting`** env's list is
+   therefore empty for as long as its teardown is executing — which for a wedged pod is however long
+   `wait_for_pod_gone` blocks. An env that arrived carrying a bring-up error and is then Deleted
+   shows no `status_reason` for that window, where before the teardown clear existed it showed the
+   bring-up error's detail. No durable end state changes: a teardown that fails re-records within the
+   same run (leaving exactly its own entry, which is what the pre-slice overwrite left too), and one
+   that succeeds removes the env. `stopping` / `stopped` are **not** affected — stop and kill only
+   record an op — so the manual's Kill promise is untouched. Read *"only a new attempt or `/reset`
+   clears the list"* with a teardown counted among the attempts.
 3. **On success, only the `error` entries are cleared.** A successful attempt proves no error is
    current — a fatal problem fails the attempt, so an error still standing at success is a stale
    out-of-band one. It closes the window rule 2 cannot: the recovery pass decides and then writes
@@ -186,8 +196,14 @@ lock like every other mutator:
    dropped.
 
 An abort at one of the bring-up's safe points does neither: it leaves what the attempt appended
-standing. A supersede says the operator changed their mind, not that the entry was wrong — and the
-env is heading for `stopped`/`deleting`, where the list is never read.
+standing. A supersede says the operator changed their mind, not that the entry was wrong, and the
+env is heading for `stopped`/`deleting` — where the entry **cannot hold the env in `error`**
+(`derive_status` answers from the op *before* it reads `errored`) but is **still read**: the
+`status_reason` rider surfaces the newest error's detail at every status, `stopped` and `deleting`
+included. That is deliberate and is the promise [the manual makes about
+Kill](../../../manual/docs/behavior/lifecycle.md) — a killed environment reads `stopped` and *keeps
+the explanation on its card*. So the abort leaves an entry that explains the env without holding it
+anywhere; the next attempt clears it.
 
 **No dedup and no cap.** The existing no-error gates already deliver one-incident-one-message, and
 rule 2 bounds growth *because every async attempt — bring-up and teardown — clears first*, so a cap
@@ -323,8 +339,10 @@ Every mutator (`set_op`, `append_issue`, `clear_issues`, `clear_error_issues`, `
 snapshot of the record. The atomic write makes each **write** atomic; it does **not** serialise the
 **pair**, so two interleaved mutators lose an update. That matters because several threads mutate
 this store concurrently: the **API thread** (`set_op` on stop/kill/start/reset/delete, `clear_issues`
-on **start and reset only** — stop, kill and delete record an op and never touch the stored issues,
-which the upgrade roll depends on; `set_name` on a rename), the **bring-up/teardown pool threads**
+on **start and reset only** — **`stop` and `kill` never touch the stored issues at all**, which is
+what the upgrade roll depends on; `delete` likewise records only an op *on this thread*, but its
+**async teardown** clears the list when it runs, per rule 2 above; `set_name` on a rename), the
+**bring-up/teardown pool threads**
 (`clear_issues` at the top of an attempt, `append_issue` on a failed step, `clear_error_issues` on
 a successful bring-up), the **recovery thread** (`append_issue`) and the **watch thread**
 (the pod-alive marker, see [recovery.md](../lifecycle/recovery.md)). An `append_issue` that read before
