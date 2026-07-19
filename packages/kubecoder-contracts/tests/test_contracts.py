@@ -97,8 +97,8 @@ def _sample_environment() -> Environment:
         profile="claude-dev",
         status=EnvStatus.running,
         capabilities=Capabilities(
-            claude_code=ClaudeCodeCapability(enabled=True, session_state="running"),
-            code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
+            claude_code=ClaudeCodeCapability(session_state="running"),
+            code_tunnel=CodeTunnelCapability(auto_start=False, state="inactive"),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=True),
         ),
@@ -127,6 +127,40 @@ def test_environment_round_trips_from_camel_case() -> None:
     wire = env.model_dump(by_alias=True)
     again = Environment.model_validate(wire)
     assert again == env
+
+
+def test_capabilities_wire_shape_drops_the_value_free_enabled_flags() -> None:
+    # CT-10 / CT-11 (slice 090): the two constant `enabled` booleans are gone from the *wire*,
+    # while every value-bearing member of the `capabilities` object is retained and populated.
+    # Asserted on the serialized dict, not the model, so the wire shape itself is what is pinned.
+    env = _sample_environment()
+    env.capabilities.code_tunnel.url = "https://kubecoder.home/environments/env-1/tunnel/open"
+    caps = env.model_dump(by_alias=True)["capabilities"]
+
+    assert "enabled" not in caps["claudeCode"]
+    assert "enabled" not in caps["codeTunnel"]
+
+    assert caps["claudeCode"] == {"sessionState": "running"}
+    assert caps["codeTunnel"] == {
+        "autoStart": False,
+        "state": "inactive",
+        "url": "https://kubecoder.home/environments/env-1/tunnel/open",
+    }
+    assert caps["github"] == {"level": "rw"}
+
+
+def test_capabilities_reject_the_removed_enabled_field() -> None:
+    # CT-10 / CT-19 (slice 090): the proof the clean break happened rather than the field being
+    # silently ignored — `CamelModel` is extra="forbid", so a payload still carrying `enabled`
+    # is REJECTED on both models.
+    for model in (ClaudeCodeCapability, CodeTunnelCapability):
+        with pytest.raises(ValidationError) as exc:
+            model.model_validate({"enabled": True})
+        assert [e["type"] for e in exc.value.errors()] == ["extra_forbidden"]
+
+    # ClaudeCodeCapability is left with a single optional field, so the empty object is valid —
+    # the member is the extension point and must not be collapsed into its parent (CT-11).
+    assert ClaudeCodeCapability.model_validate({}).session_state is None
 
 
 def test_environment_name_absent_is_none() -> None:
@@ -2393,22 +2427,26 @@ def test_code_tunnel_capability_state_rejects_out_of_set_value() -> None:
     # TS-04-01: CodeTunnelCapability.state is now typed TunnelState — an out-of-set string
     # is a loud ValidationError, while a valid slug (and the enum member) still coerces and
     # the default is TunnelState.inactive.
-    with pytest.raises(ValidationError):
-        CodeTunnelCapability(enabled=True, state="bogus")
-    assert CodeTunnelCapability(enabled=True).state is TunnelState.inactive
-    assert CodeTunnelCapability(enabled=True, state="inactive").state is TunnelState.inactive
-    assert CodeTunnelCapability(enabled=True, state=TunnelState.active).state is TunnelState.active
+    # Slice 090 pins the *reason*: with `enabled` removed, an argument left in one of these
+    # constructors would be rejected as an extra field before the enum check ran — pytest.raises
+    # would still pass and this guard would be silently vacated.
+    with pytest.raises(ValidationError) as exc:
+        CodeTunnelCapability(state="bogus")
+    assert [(e["type"], e["loc"]) for e in exc.value.errors()] == [("enum", ("state",))]
+    assert CodeTunnelCapability().state is TunnelState.inactive
+    assert CodeTunnelCapability(state="inactive").state is TunnelState.inactive
+    assert CodeTunnelCapability(state=TunnelState.active).state is TunnelState.active
 
 
 def test_claude_code_capability_session_state_rejects_out_of_set_value() -> None:
     # TS-04-02: ClaudeCodeCapability.session_state is now typed SessionState | None — an
     # out-of-set string raises; `running` coerces and None stays valid (absent by default).
-    with pytest.raises(ValidationError):
-        ClaudeCodeCapability(enabled=True, session_state="bogus")
-    assert ClaudeCodeCapability(enabled=True, session_state="running").session_state is (
-        SessionState.running
-    )
-    assert ClaudeCodeCapability(enabled=True).session_state is None
+    # Slice 090 pins the *reason* — see the note on TS-04-01 above.
+    with pytest.raises(ValidationError) as exc:
+        ClaudeCodeCapability(session_state="bogus")
+    assert [(e["type"], e["loc"]) for e in exc.value.errors()] == [("enum", ("session_state",))]
+    assert ClaudeCodeCapability(session_state="running").session_state is SessionState.running
+    assert ClaudeCodeCapability().session_state is None
 
 
 def test_claude_code_status_session_state_rejects_out_of_set_value() -> None:

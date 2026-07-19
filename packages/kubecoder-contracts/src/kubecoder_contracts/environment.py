@@ -82,12 +82,10 @@ class PodInfo(CamelModel):
 
 
 class ClaudeCodeCapability(CamelModel):
-    enabled: bool
     session_state: SessionState | None = None  # running | stopped | None
 
 
 class CodeTunnelCapability(CamelModel):
-    enabled: bool
     auto_start: bool = False
     state: TunnelState = TunnelState.inactive  # inactive | starting | login_required | active
     # an https link that 307-redirects (through the controller) to the vscode://

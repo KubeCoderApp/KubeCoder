@@ -51,7 +51,6 @@ class CodeTunnelProfile(CamelModel):
 
 class ProfileItem(CamelModel):
     name: str
-    capabilities: list[str] = Field(default_factory=list)
     default_memory_limit: str  # from the profile's main-container YAML (D030)
     code_tunnel: CodeTunnelProfile = Field(default_factory=CodeTunnelProfile)
 

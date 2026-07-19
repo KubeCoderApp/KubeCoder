@@ -95,8 +95,8 @@ def env_json(env_id: str = "e-1", status: str = "running", **extra: Any) -> dict
         "profile": "claude-dev",
         "status": status,
         "capabilities": {
-            "claudeCode": {"enabled": True},
-            "codeTunnel": {"enabled": True, "state": "inactive"},
+            "claudeCode": {},
+            "codeTunnel": {"state": "inactive"},
             "github": {"level": "rw"},
             "samba": {"enabled": True},
         },

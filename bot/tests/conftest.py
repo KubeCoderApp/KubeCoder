@@ -378,8 +378,8 @@ def make_env(
         profile="claude-dev",
         status=status,
         capabilities=Capabilities(
-            claude_code=ClaudeCodeCapability(enabled=True, session_state="running"),
-            code_tunnel=CodeTunnelCapability(enabled=True, state=tunnel_state, url=tunnel_url),
+            claude_code=ClaudeCodeCapability(session_state="running"),
+            code_tunnel=CodeTunnelCapability(state=tunnel_state, url=tunnel_url),
             github=GithubCapability(level=GithubLevel.rw),
             samba=SambaCapability(enabled=samba_enabled),
         ),

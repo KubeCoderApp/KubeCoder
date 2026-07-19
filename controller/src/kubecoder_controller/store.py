@@ -272,7 +272,6 @@ class EnvironmentBuilder:
         status = derive_status(meta.op, pod, errored=meta.has_error)
         profile_name = (manifest.profile if manifest else None) or self._config.default_profile
         profile_cfg = self._config.profiles.get(profile_name)
-        caps = profile_cfg.capabilities if profile_cfg else []
 
         svc_dns = service.dns_name if service else None
         dns_name = svc_dns or f"{meta.env_id}.home"
@@ -292,11 +291,9 @@ class EnvironmentBuilder:
         # present entry projects them straight from the pulled ``WorkerStatus`` (slice 044).
         capabilities = Capabilities(
             claude_code=ClaudeCodeCapability(
-                enabled="claude-code" in caps,
                 session_state=ws.claude_code.session_state if ws else None,
             ),
             code_tunnel=CodeTunnelCapability(
-                enabled="code-tunnel" in caps,
                 auto_start=auto_start,
                 state=ws.code_tunnel.state if ws else TunnelState.inactive,
                 # Surface the https link the controller 307-redirects to the raw vscode:// deep

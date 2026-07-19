@@ -75,9 +75,7 @@ def test_reconstructs_running_environment(
 
     assert env.pod is not None and env.pod.ready and env.pod.node_name == "srvk8s4"
 
-    assert env.capabilities.claude_code.enabled
     assert env.capabilities.claude_code.session_state == "running"
-    assert env.capabilities.code_tunnel.enabled
     assert env.capabilities.code_tunnel.auto_start
     assert env.capabilities.code_tunnel.state == "active"
     # slice 027: the surfaced url is the https redirect link, NOT the raw worker vscode:// value.

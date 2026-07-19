@@ -534,7 +534,6 @@ def create_app(context: ControllerContext) -> FastAPI:
         items = [
             ProfileItem(
                 name=name,
-                capabilities=profile.capabilities,
                 default_memory_limit=profile_memory_limit(profile),
                 code_tunnel=CodeTunnelProfile(auto_start=profile.code_tunnel.auto_start),
             )
