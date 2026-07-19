@@ -194,9 +194,9 @@ class EnvironmentBuilder:
                 ),
             ),
             github=GithubCapability(level=github_level),
-            # Deployment-wide (D139): the samba sidecar is composed into every env pod iff the
-            # ``controllerConfig.samba`` block is present, so the presence of that block IS the
-            # signal — identical on every env, never gated on status or pod readiness.
+            # Deployment-wide (D170 surfaces D139's switch): the sidecar is composed into every
+            # env pod iff the ``controllerConfig.samba`` block is present, so the presence of that
+            # block IS the signal — identical on every env, never gated on status or pod readiness.
             samba=SambaCapability(enabled=self._config.samba is not None),
         )
 

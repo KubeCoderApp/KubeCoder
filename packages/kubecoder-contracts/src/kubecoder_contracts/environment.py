@@ -1,7 +1,10 @@
 """The `Environment` resource — the central object of surface ① (controller REST API)
 and the `data` payload of surface ② (events). One schema for reads *and* events.
 
-See KubeCoderSpecs/api/controller-api.md.
+Because one schema serves both surfaces, it mirrors **two** markdown contracts and a field
+change moves both in lockstep: KubeCoderSpecs/api/controller-api.md (the `Environment`
+resource block) and KubeCoderSpecs/api/controller-events.md (the `environment.ready`
+example, whose `data` is a full snapshot).
 """
 
 from __future__ import annotations
@@ -105,7 +108,7 @@ class GithubCapability(CamelModel):
 
 
 class SambaCapability(CamelModel):
-    """Whether env pods carry the Samba `/work` sidecar (D139).
+    """Whether env pods carry the Samba `/work` sidecar (D170; the switch itself is D139).
 
     **Deployment-wide, not per-env**: the controller composes the sidecar into *every* env pod
     when the `controllerConfig.samba` block is present and into none when it is absent, so this

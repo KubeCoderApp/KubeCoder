@@ -12,7 +12,7 @@ is absent, no env pod has it and composition is byte-for-byte unchanged. It is *
 catalog entry and **not** manifest-selected — a repo cannot opt in or out, and there is no
 per-manifest knob. The presence of the config block is the deployment-wide on/off switch.
 
-That switch is **surfaced on the wire** so consumers do not have to assume samba is on: the
+That switch is **surfaced on the wire** (D170) so consumers do not have to assume samba is on: the
 controller projects it onto every env snapshot as `capabilities.samba.enabled` (block present ⇒
 `true`, absent ⇒ `false`), in the same projection seam that serves both surface-① reads and
 surface-② event payloads. It is a one-bit signal — no host, share name, or port rides with it,
