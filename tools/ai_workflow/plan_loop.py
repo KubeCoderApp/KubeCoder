@@ -49,7 +49,7 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from claude_session import run_claude  # noqa: E402
@@ -68,6 +68,15 @@ VERDICTS = {
     "plan-writer": {"done", "questions", "blocked"},
     "plan-reviewer": {"go", "issues", "questions"},
 }
+
+# Files the loop itself writes into the slice folder. They are working state,
+# not slice artifacts, so they are excluded from every cleanliness check: the
+# loop must not read its own output as an agent leaving work uncommitted.
+LOOP_OWNED_FILES = frozenset({
+    "plan_log.txt",       # loop + session output, appended across runs
+    "plan_state.json",    # loop-owned state; survives so a rerun can resume
+    "plan_bailout.json",  # bail record, rewritten each run
+})
 
 
 class Bailout(Exception):
@@ -237,7 +246,29 @@ class PlanLoop:
         return self.git("rev-parse", "--show-toplevel")
 
     def _slice_dirty(self) -> bool:
-        return bool(self.git("status", "--porcelain", "--", str(self.slice_dir)))
+        return bool(self._slice_dirty_paths())
+
+    def _slice_dirty_paths(self) -> list[str]:
+        """Changed paths under the slice dir, excluding the loop's own files.
+
+        Uses -z so paths carrying spaces or quotes parse exactly; a rename or
+        copy entry is followed by its origin path, which is consumed and
+        ignored (the destination alone decides dirtiness).
+        """
+        raw = self.git("status", "--porcelain", "-z", "--", str(self.slice_dir))
+        entries = [e for e in raw.split("\0") if e]
+        dirty: list[str] = []
+        i = 0
+        while i < len(entries):
+            entry = entries[i]
+            i += 1
+            # "XY path": two status columns then a space, then the path.
+            status, path = entry[:2], entry[3:]
+            if status[0] in ("R", "C"):
+                i += 1  # skip the origin path of a rename/copy
+            if PurePosixPath(path).name not in LOOP_OWNED_FILES:
+                dirty.append(path)
+        return dirty
 
     # -- session spawning ----------------------------------------------------
 
@@ -304,11 +335,13 @@ class PlanLoop:
         if self._slice_dirty():
             if session_id:
                 self._nudge(COMMIT_NUDGE_PROMPT, session_id, label)
-            if self._slice_dirty():
+            dirty = self._slice_dirty_paths()
+            if dirty:
                 raise Bailout(
                     "protocol_failure",
                     details=f"{role} left the slice folder uncommitted"
-                            + (" after a commit nudge" if session_id else ""),
+                            + (" after a commit nudge" if session_id else "")
+                            + ": " + ", ".join(dirty),
                 )
 
         outcome = verdict["outcome"]
@@ -490,10 +523,13 @@ class PlanLoop:
         if not (self.slice_dir / "slice.md").exists():
             print(f"Error: {self.slice_dir} has no slice.md", file=sys.stderr)
             sys.exit(2)
-        if self._slice_dirty():
+        dirty = self._slice_dirty_paths()
+        if dirty:
             print(f"Error: uncommitted changes under {self.slice_dir}; "
-                  "commit (stage by name) before running the loop.",
+                  "commit (stage by name) before running the loop:",
                   file=sys.stderr)
+            for path in dirty:
+                print(f"  {path}", file=sys.stderr)
             sys.exit(2)
         self._init_state(grant)
         (self.slice_dir / "plan_bailout.json").unlink(missing_ok=True)

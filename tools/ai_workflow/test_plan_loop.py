@@ -270,6 +270,78 @@ def test_dirty_slice_folder_fails_preflight():
         assert not (slice_dir / "plan_state.json").exists()
 
 
+def _loop_with_status(slice_dir, porcelain_z):
+    """A loop whose `git status` returns a scripted -z porcelain payload."""
+    loop = ScriptedLoop(slice_dir, [])
+    real_git = loop.git
+
+    def scripted_git(*args):
+        if args[0] == "status":
+            return porcelain_z
+        return real_git(*args)
+
+    loop.git = scripted_git
+    return loop
+
+
+def test_loop_owned_files_are_not_dirty():
+    # The loop writes plan_log.txt/plan_state.json into the slice dir it then
+    # checks; reading its own output as agent work made the loop unable to
+    # pass its own preflight on any rerun.
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = _loop_with_status(
+            slice_dir,
+            "?? slices/099_test_slice/plan_log.txt\0"
+            "?? slices/099_test_slice/plan_state.json\0"
+            "?? slices/099_test_slice/plan_bailout.json\0",
+        )
+        assert loop._slice_dirty_paths() == []
+        assert loop._slice_dirty() is False
+
+
+def test_real_work_is_still_dirty_alongside_loop_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = _loop_with_status(
+            slice_dir,
+            "?? slices/099_test_slice/plan_log.txt\0"
+            " M slices/099_test_slice/tasks/01_x/plan.md\0"
+            "?? slices/099_test_slice/plan_state.json\0",
+        )
+        assert loop._slice_dirty_paths() == [
+            "slices/099_test_slice/tasks/01_x/plan.md"
+        ]
+        assert loop._slice_dirty() is True
+
+
+def test_dirty_paths_parse_spaces_and_renames():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        # -z keeps a spaced path in one entry; a rename emits its origin as a
+        # following entry, which must be consumed rather than counted.
+        loop = _loop_with_status(
+            slice_dir,
+            "R  slices/099_test_slice/new name.md\0"
+            "slices/099_test_slice/old name.md\0"
+            "?? slices/099_test_slice/plan_log.txt\0",
+        )
+        assert loop._slice_dirty_paths() == [
+            "slices/099_test_slice/new name.md"
+        ]
+
+
+def test_loop_owned_files_pass_preflight():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        loop = _loop_with_status(
+            slice_dir, "?? slices/099_test_slice/plan_log.txt\0")
+        loop.script = [("plan-writer", {"outcome": "done"}),
+                       ("plan-reviewer", {"outcome": "go"})]
+        assert run_to_exit(loop) == 0
+        assert loop.state["phase"] == "done"
+
+
 if __name__ == "__main__":
     _tests = [v for k, v in sorted(globals().items())
               if k.startswith("test_") and callable(v)]
