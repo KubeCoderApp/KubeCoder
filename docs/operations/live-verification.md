@@ -144,8 +144,8 @@ subfolder was made, or a `reset` wiped only `work/` and `state/`.
 ## Technique 5 — the connect picker is not drivable without a terminal
 
 There is **no non-interactive way to observe the `kc session` connect picker** in a live pod. This
-section exists to say so plainly, because the obvious probes look like reads and are not: every
-no-TTY `kc session` invocation that does not refuse outright **creates a session**.
+section exists to say so plainly, because the obvious probes look like reads and are not: bare
+`kc session` and `kc session --new`, run without a terminal, both **create a session**.
 
 `kc`'s TTY check is a **real-terminal** test — `term.IsTerminal`, not the `os.ModeCharDevice` idiom —
 so a pipe (a FIFO) and `/dev/null` (a character device that is not a terminal) alike report
@@ -167,10 +167,12 @@ without one it refuses ahead of any create — one stderr line, **exit 1** — a
 it to either creating row above and that row refuses instead. `--no-attach` adds no terminal
 requirement at all — it still creates, and reports rather than attaching.
 
-So the only two no-TTY connect invocations that create nothing are the two that name a terminal-only
-thing, `--ui` and `--attach`; everything else here is a **mutating probe**. `echo | kc session` and
-`kc session </dev/null` are not list reads; run in a loop they accumulate sessions.
-`kc session attach <name>` is the non-interactive way to reach one specific existing session.
+So on the connect verb itself, `--ui` and `--attach` are the only two flags that refuse without a
+terminal rather than creating — `--new`, `--no-attach` and `--cwd` all still create. Without one of
+those two, `echo | kc session` and `kc session </dev/null` are **mutating probes**, not list reads;
+run in a loop they accumulate sessions. `kc session attach <name>` is a different verb — it takes
+none of these flags and never creates — and is the non-interactive way to reach one specific
+existing session.
 
 `kc session list` is the read-only verb, and it proves the **wire read**: the localhost list,
 unfiltered, across both session kinds. It applies no state, attachment or mode filter, so it is not a
