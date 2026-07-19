@@ -4,6 +4,7 @@ the event-data union, manifest parsing, and the worker input contract.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -298,6 +299,32 @@ def test_env_issue_optionals_serialise_present_but_null() -> None:
         for key in ("detail", "time"):
             assert key in entry, f"{key} key dropped from an issue entry"
             assert entry[key] is None
+
+
+def test_env_issue_round_trips_through_json_persistence() -> None:
+    # 103 CT-01/qa_log A7: EnvIssue is NOT wire-only — the controller persists the same shape as an
+    # env's stored issue list, so it must survive a plain JSON write/read as faithfully as the API
+    # path. This is the only test exercising mode="json", where `time` becomes an ISO string and
+    # `severity` a plain str; the other round-trips stay in python mode, where a datetime stays a
+    # datetime and the conversion is never tested.
+    issues = [
+        EnvIssue(
+            severity=IssueSeverity.error,
+            title="Bring-up failed",
+            detail="image pull backoff",
+            time=datetime(2026, 7, 18, 10, 0, 0, tzinfo=UTC),
+        ),
+        EnvIssue(severity=IssueSeverity.warning, title="Leftover repository copies"),
+    ]
+    written = json.dumps([entry.model_dump(mode="json", by_alias=True) for entry in issues])
+    persisted = json.loads(written)
+    assert persisted[0]["time"] == "2026-07-18T10:00:00Z"
+    assert persisted[0]["severity"] == "error"
+    # the optionals survive the JSON hop as present null keys, exactly as on the API path
+    for key in ("detail", "time"):
+        assert key in persisted[1]
+        assert persisted[1][key] is None
+    assert [EnvIssue.model_validate(entry) for entry in persisted] == issues
 
 
 @pytest.mark.parametrize("value", ["error", "warning"])

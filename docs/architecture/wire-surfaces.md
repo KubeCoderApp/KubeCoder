@@ -30,6 +30,20 @@ Direction × trust is the natural seam. It keeps the bot's two jobs legible (it 
 *receives* ②), and it makes the south, low-trust worker visibly distinct from the north bot. The same
 seam is what made the **MCP adapter** (D151) cheap to add — it is just another north client of ①.
 
+## What shapes a wire model (D165)
+
+A wire model is designed for **what its consumer needs to see**, and the projection that fills it
+adapts the internal sources to that shape — **never the reverse**. A field that exists on a surface
+only because some internal producer happens to be shaped that way is a leak, not a contract: it makes
+the surface a mirror of one component's mechanics, and it grows a new field every time a new mechanic
+appears. The rule binds whoever writes the **projection** as much as whoever writes the model — most
+concretely the controller's `Environment` projection, which is where the inversion it names was
+found.
+
+Rationale and the worked example that produced it (the environment's `issues` channel, which replaced
+three per-mechanism advisory fields):
+[`packages/kubecoder-contracts/docs/conventions.md`](../../packages/kubecoder-contracts/docs/conventions.md).
+
 ## Shared REST conventions
 
 All three surfaces share one set of conventions, specified once in
