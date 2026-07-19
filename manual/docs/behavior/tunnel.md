@@ -52,6 +52,39 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
   editor reconnects; expect the panels to be reopened for the sessions that survived, which for
   interactive sessions is all of them (see [sessions](sessions.md#what-survives-a-pod-restart)).
 
+## Telling two windows apart — the window title
+
+Two VS Code windows attached to two different environments look identical in the title bar. The
+session-restore extension fixes that by contributing **one window-title variable**,
+`${kubecoderRootName}`, carrying the environment's identity.
+
+**You write the setting; the extension does not.** It contributes the variable and nothing else — no
+VS Code setting is written for you, and there is no title format the extension owns. The variable is
+a **complete replacement for the built-in `${rootName}`**, not something to use beside it, so the
+short route is to swap one for the other in whatever `window.title` you already have. Everything
+else in your title is untouched. For the identity on its own:
+
+```json
+"window.title": "${kubecoderRootName}"
+```
+
+What it renders, for an environment whose id is `pvginkel-iotsupport-123456`:
+
+| Window opened as | Display name | `${kubecoderRootName}` renders |
+| --- | --- | --- |
+| folder | unset | `IoTSupport [KubeCoder: pvginkel-iotsupport-123456]` |
+| workspace | unset | `IoTSupport (Workspace) [KubeCoder: pvginkel-iotsupport-123456]` |
+| folder | set | `IoTSupport-Env-1 [KubeCoder: pvginkel-iotsupport-123456]` |
+| workspace | set | `IoTSupport-Env-1 [KubeCoder: pvginkel-iotsupport-123456]` |
+
+So the label is the environment's **display name** when one is set, and the folder or workspace name
+otherwise; the ` (Workspace)` marker appears **only** on that fallback; and the environment's id is
+always appended in brackets.
+
+**It follows a rename live.** Change the display name — [`kc env rename`](../reference/cli/kc-env-rename.md),
+or **Rename** in [Telegram](../using/telegram.md) — and the title re-renders on its own. There is no
+reload to do and nothing to re-apply.
+
 ## When you kill an environment
 
 A graceful **Stop** (or Delete) lets the environment deregister its tunnel on the way out, releasing

@@ -168,10 +168,21 @@ the known ones. Two consequences worth knowing before you hit a key there:
   directory.
 
 **Where the session opens may not be the terminal you typed in.** By default these commands
-**signal your editor** rather than taking over the terminal: if a VS Code window is attached to the
-environment, the session opens as a panel *there* and the command prints `Opening session "claude-2"
-in VS Code…` and exits. With no editor listening — a bare pod shell — it falls back to attaching in
-the terminal you ran it from, so the command always does something useful.
+**signal your editor** rather than taking over the terminal: the session opens as a panel there, the
+command prints `Opening session "claude-2" in VS Code…`, and exits.
+
+**Which** window gets that panel depends on where you ran the command:
+
+- **From a terminal inside a VS Code window** — the panel opens in **that window only**. Other
+  windows connected to the same environment are left alone.
+- **From anywhere else** — Telegram, or a plain pod shell — the panel opens in **every** connected
+  window.
+
+When no window opens the session, the command **falls back to attaching in the terminal you ran it
+from**, so it always does something useful. That happens when nothing is connected at all — a bare
+pod shell — and also when the terminal you typed in belongs to a window that is no longer listening,
+most often after that window was reloaded. A **fresh terminal** in the window you want the panel in
+is what puts you back on the panel path; `kc session attach <name>` reaches the session either way.
 
 That fallback is the default, not the rule. Two flags override it, on `kc session` in every form —
 bare, `--new` and `--ui` alike:
@@ -179,7 +190,7 @@ bare, `--new` and `--ui` alike:
 | Flag | Effect |
 | --- | --- |
 | `--attach` | Attach **here**, in this terminal, whatever the editor is doing. No panel is opened. It **needs a terminal**: with none it refuses (one stderr line, exit **1**) and creates nothing. |
-| `--no-attach` | Signal the editor, and **never** attach here — if nothing is listening it says so rather than grabbing your terminal. |
+| `--no-attach` | Signal the editor, and **never** attach here — when no window opens the session it says so, and names what to do instead, rather than grabbing your terminal. |
 
 `kc session attach <name>` is the exception: it always attaches in the calling terminal (it is what
 the editor's own panels run), and it never creates a session. It takes neither flag.
@@ -312,9 +323,21 @@ A session that already has a panel open is never opened twice, and the panels ar
 Code will not resurrect them as dead shells after a window reload; the extension reopens the live
 ones instead.
 
+**What a panel is, exactly.** It runs `kc session attach` as its **own process** — there is no shell
+inside it. Two things you may notice follow from that:
+
+- **The tab is titled by Claude**, not by the session name. Claude Code retitles it as it works, so
+  the tab tells you what that session is doing rather than reading `claude`, `claude-2`, ….
+- **Nothing lands in your shell history.** The attach is never typed into a shell, so it does not
+  appear in `~/.bash_history`.
+
+When the attach ends, the panel's process has ended with it, and VS Code closes the tab rather than
+leaving a dead shell sitting there.
+
 **A session created later gets a panel too — and by a different rule.** Start one from Telegram, or
-with `kc session` in some other terminal, and a panel for it appears in the connected editor on its
-own. That path deliberately drops both of the startup rules: it **never steals your focus**, and it
-is **not** folder-scoped — a session whose directory lies outside every folder you have open still
-opens, in its own directory. The scoping above is about which sessions are worth reopening when a
-window comes up; a session you *just started* is one you are obviously waiting for.
+with `kc session` in a plain pod shell, and a panel for it appears on its own in **every** connected
+window; start one from a terminal **inside** a window and only that window gets it. Either way that
+path deliberately drops both of the startup rules: it **never steals your focus**, and it is **not**
+folder-scoped — a session whose directory lies outside every folder you have open still opens, in
+its own directory. The scoping above is about which sessions are worth reopening when a window comes
+up; a session you *just started* is one you are obviously waiting for.
