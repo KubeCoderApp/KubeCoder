@@ -153,8 +153,10 @@ func addLaunchCwdFlag(cmd *cobra.Command) {
 
 // depsWithCwd builds the production Deps for a create-path command, threading the --cwd override:
 // presence is detected via Flags().Changed("cwd") (so `--cwd ""` forces "" and an absent flag shows
-// the picker), and the value is read verbatim (no CLI validation; the worker's ResolveLaunchCwd
-// handles a bad path, D091).
+// the picker), and the value is read as given. sessioncli resolves a RELATIVE value against the
+// caller's process working directory before it leaves the CLI (Deps.resolvedLaunchCwd) — the flag is
+// shell-cwd-relative, unlike the picker's /work-relative candidates. Existence is still NOT validated
+// here; the worker's ResolveLaunchCwd + launch-time fallback handle a bad path (D091).
 func depsWithCwd(cmd *cobra.Command) sessioncli.Deps {
 	cwd, _ := cmd.Flags().GetString("cwd")
 	return sessioncli.NewDepsWithCwd(transportOf(cmd), cwd, cmd.Flags().Changed("cwd"))

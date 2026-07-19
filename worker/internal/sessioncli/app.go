@@ -47,7 +47,9 @@ type sessionApp struct {
 	// fetchCwds fetches the launch-folder candidates as a tea.Cmd on the session -> folder
 	// transition (Deps.Client.Cwds in production). pwd / launchCwd / launchCwdSet are the create
 	// funnel's inputs that transition needs; a program STARTING on the folder view carries none of
-	// them, because its candidates are already resolved.
+	// them, because its candidates are already resolved. launchCwd is the `--cwd` value ALREADY
+	// resolved against the caller's pwd (Deps.resolvedLaunchCwd, set in newSessionApp), so this
+	// in-program create and the pre-program one force the identical directory.
 	fetchCwds    func() ([]string, error)
 	pwd          string
 	launchCwd    string
@@ -112,7 +114,7 @@ func newSessionApp(d Deps, resp contracts.SessionListResponse, attached map[stri
 		sessions:     newSessionView(resp, d.Pwd, attached, time.Now()),
 		fetchCwds:    d.Client.Cwds,
 		pwd:          d.Pwd,
-		launchCwd:    d.LaunchCwd,
+		launchCwd:    d.resolvedLaunchCwd(),
 		launchCwdSet: d.LaunchCwdSet,
 		styles:       newStyleSet(),
 	}

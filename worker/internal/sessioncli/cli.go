@@ -22,6 +22,7 @@ package sessioncli
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -86,12 +87,40 @@ type Deps struct {
 	// local tmux server; a query error degrades to an empty set (show all). A nil map hides nothing.
 	AttachedNames func() map[string]bool
 	// LaunchCwd / LaunchCwdSet carry the `--cwd <path>` override (slice 050, WK-05). When
-	// LaunchCwdSet is true the create funnel forces LaunchCwd as the launch cwd VERBATIM (no CLI
-	// validation) and skips the launch-folder picker for EVERY create in the invocation; presence is
-	// detected via cobra's Flags().Changed("cwd"), so `--cwd ""` forces "" (→ env.cwd default). Both
-	// default to the zero value = "no override; resolve the launch cwd via the folder picker".
+	// LaunchCwdSet is true the create funnel forces the launch cwd and skips the launch-folder picker
+	// for EVERY create in the invocation; presence is detected via cobra's Flags().Changed("cwd"), so
+	// `--cwd ""` forces "" (→ env.cwd default). LaunchCwd holds the flag value AS GIVEN — every
+	// consumer reads it through resolvedLaunchCwd, which makes a relative value absolute against Pwd.
+	// Both default to the zero value = "no override; resolve the launch cwd via the folder picker".
 	LaunchCwd    string
 	LaunchCwdSet bool
+}
+
+// resolvedLaunchCwd turns the `--cwd <path>` flag value into the launch cwd that leaves the CLI: a
+// RELATIVE value is made absolute against the CALLER's process working directory (Pwd), so
+// `kc session --cwd sub` run in /work/Repo launches in /work/Repo/sub rather than /work/sub (#244).
+//
+// Resolving here is what keeps two different relative-path semantics from colliding at one rule: the
+// worker's single normaliser (config.ResolveLaunchCwd, D091) joins a relative cwd onto /work, which is
+// RIGHT for the folder picker's candidates (they are /work-relative by design, D087/D091) and WRONG
+// for this flag, which the operator types against their own shell cwd. Sending an absolute path makes
+// the flag immune to that join; the worker-side rule is untouched, and picker-chosen launch cwds never
+// come through here.
+//
+// Two values pass through unchanged:
+//   - an ABSOLUTE value, which is already unambiguous (and which ResolveLaunchCwd returns verbatim);
+//   - the EMPTY string, which `--cwd ""` uses to force the env.cwd default. Making it absolute would
+//     silently rewrite it to the caller's pwd and break that contract, so the empty case is explicit.
+//
+// It is a PURE transform over (flag value, pwd): it touches no filesystem and validates no existence —
+// a missing directory still degrades via the worker's launch-time fallback (D091), not a CLI error.
+// Every entrypoint that reaches it has already failed loudly on an empty Pwd (D082), so it never
+// resolves against nothing.
+func (d Deps) resolvedLaunchCwd() string {
+	if d.LaunchCwd == "" || filepath.IsAbs(d.LaunchCwd) {
+		return d.LaunchCwd
+	}
+	return filepath.Join(d.Pwd, d.LaunchCwd)
 }
 
 // entry is one selectable picker row: a session (action=actionAttach, target=name) or a
@@ -363,7 +392,7 @@ func entriesFromViews(views []contracts.SessionView) []entry {
 // IS the create funnel (slice 050, D104) — every fallback that decides a launch-folder view is not
 // needed at all runs HERE, before any program, so a create that needs no view never enters the
 // alternate screen and never flashes an empty one. The order:
-//   - --cwd given (Q1): force LaunchCwd verbatim and skip the view for THIS create;
+//   - --cwd given (Q1): force the resolved LaunchCwd and skip the view for THIS create;
 //   - fetch error (Q4): create in pwd with a VISIBLE stderr warning (never hard-fail a create);
 //   - no candidates (WK-06): create in pwd directly (no dead-end view);
 //   - no TTY (Q2): skip the view and create in pwd (a non-interactive create still works — the
@@ -377,7 +406,7 @@ func entriesFromViews(views []contracts.SessionView) []entry {
 // second program's frame below the session list.
 func createSession(d Deps) int {
 	if d.LaunchCwdSet {
-		return startInCwd(d, d.LaunchCwd)
+		return startInCwd(d, d.resolvedLaunchCwd())
 	}
 
 	cands, err := d.Client.Cwds()

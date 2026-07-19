@@ -39,8 +39,14 @@ the **same single rule**:
   `ResolveLaunchCwd` re-roots the relative string onto `/work` once (`/work/KubeCoder/worker`);
 - the **"Current folder"** entry sends the **absolute** pwd (not the display label), so `ResolveLaunchCwd`
   returns it verbatim and the recorded cwd matches future pwd filters (D082);
-- `--cwd <path>` sends `<path>` verbatim with no CLI validation; a missing dir degrades via the
-  launch-time existence fallback below (D091), not a CLI error.
+- `--cwd <path>` is the one value the CLI resolves itself, because it is **caller-cwd-relative**
+  while everything else feeding this rule is `/work`-relative. `Deps.resolvedLaunchCwd`
+  (`internal/sessioncli`) makes a **relative** `<path>` absolute against the calling process's
+  working directory before it is sent, so `kc session --cwd sub` run in `/work/Repo` launches in
+  `/work/Repo/sub` rather than `/work/sub`. An **absolute** `<path>` and the **empty string** pass
+  through unchanged — the empty string is how `--cwd ""` forces the `env.cwd` default, so it must
+  not become the caller's pwd. The transform is pure: it still performs **no existence check**, and
+  a missing dir degrades via the launch-time existence fallback below (D091), not a CLI error.
 
 Matching (pre-highlight) and rendering happen in **display** space; only the canonical
 candidate/absolute form is ever sent, so a chosen folder round-trips to the exact directory the operator

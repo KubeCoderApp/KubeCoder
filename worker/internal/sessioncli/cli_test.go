@@ -1679,3 +1679,167 @@ func TestNoAttachNoSubscriberHonestLineNoFallback(t *testing.T) {
 		t.Errorf("stdout = %q, want the distinct honest line telling the operator to re-run", printed)
 	}
 }
+
+// --- slice 097 R3 (#244): `--cwd` resolves a RELATIVE value against the CALLER's shell cwd ---
+//
+// The flag is caller-cwd-relative, but the worker's single normaliser joins a relative cwd onto
+// /work (config.ResolveLaunchCwd, D091) — which is correct for the folder picker's /work-relative
+// candidates and wrong for this flag. The CLI therefore makes a relative --cwd absolute against
+// Deps.Pwd before it is sent, so the worker's rule (untouched) returns it verbatim.
+//
+// Coverage targets BARE `kc session` (SmartSession) — the entry point that survives the connect-verb
+// collapse — and asserts the value that reaches Client.Start.
+
+// cwdFlagDeps builds Deps for a bare-`kc session` create under `--cwd`: a pwd distinct from /work so
+// a caller-relative resolution is visibly different from a /work-relative one, an empty session list
+// (0 running in cwd -> the smart default creates), and a RunPicker that fails the test if the create
+// funnel ever reaches the folder view.
+func cwdFlagDeps(t *testing.T, client *fakeClient, pwd, cwd string, cwdSet bool) Deps {
+	t.Helper()
+	var attached []string
+	return Deps{
+		Pwd:           pwd,
+		Client:        client,
+		RunPicker:     noPicker(t, "--cwd skips the launch-folder view"),
+		Out:           &bytes.Buffer{},
+		Err:           &bytes.Buffer{},
+		Attach:        recordAttach(&attached, nil),
+		IsTTY:         func() bool { return true },
+		AttachedNames: func() map[string]bool { return nil },
+		LaunchCwd:     cwd,
+		LaunchCwdSet:  cwdSet,
+	}
+}
+
+// The full flag-form table, asserted on the cwd reaching Client.Start. The caller's pwd is
+// /work/KubeCoderTestRepo — the card's own reproduction — so every relative row lands under it and
+// NOT under /work.
+func TestSmartSessionCwdFlagResolution(t *testing.T) {
+	const pwd = "/work/KubeCoderTestRepo"
+	for _, tc := range []struct {
+		name string
+		flag string
+		want string
+		why  string
+	}{
+		{"absolute stays verbatim", "/home/me/elsewhere", "/home/me/elsewhere", "an absolute --cwd is already unambiguous"},
+		{"dot is the caller's pwd", ".", pwd, "`kc session --cwd .` must launch HERE, not in /work"},
+		{"bare relative lands under the caller's pwd", "sub", pwd + "/sub", "the card's repro: /work/KubeCoderTestRepo/sub, not /work/sub"},
+		{"dotted relative lands under the caller's pwd", "./sub/deep", pwd + "/sub/deep", "a leading ./ resolves the same way"},
+		{"parent relative resolves upward from the caller's pwd", "..", "/work", "`..` is the caller's parent, not /work/.."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+			d := cwdFlagDeps(t, client, pwd, tc.flag, true)
+			if code := SmartSession(d); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if len(client.startCwds) != 1 || client.startCwds[0] != tc.want {
+				t.Fatalf("--cwd %q: start cwds = %v, want [%q] (%s)", tc.flag, client.startCwds, tc.want, tc.why)
+			}
+			if client.cwdsCalls != 0 {
+				t.Errorf("Cwds() consulted %d times under --cwd, want 0 (the flag skips the picker)", client.cwdsCalls)
+			}
+		})
+	}
+}
+
+// The regression the resolution is most likely to introduce: a naive "make every --cwd absolute"
+// would rewrite the EMPTY string to the caller's pwd and silently break the documented `--cwd ""`
+// contract (presence via Flags().Changed("cwd"), value "" -> the worker applies the env.cwd default).
+// The empty string must stay empty.
+func TestSmartSessionCwdFlagEmptyStaysEmptySoTheWorkerAppliesEnvCwd(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	d := cwdFlagDeps(t, client, "/work/KubeCoderTestRepo", "", true)
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "" {
+		t.Fatalf("start cwds = %v, want [\"\"] (--cwd \"\" keeps meaning `use the env.cwd default`, NOT the caller's pwd)", client.startCwds)
+	}
+}
+
+// An ABSENT --cwd is no override at all: the create funnel runs unchanged (here: no candidates ->
+// create in pwd), and nothing is resolved.
+func TestSmartSessionCwdFlagAbsentIsNoOverride(t *testing.T) {
+	const pwd = "/work/KubeCoderTestRepo"
+	client := &fakeClient{cwds: nil, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	d := cwdFlagDeps(t, client, pwd, "", false)
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != pwd {
+		t.Fatalf("start cwds = %v, want [%q] (no --cwd -> the funnel's own pwd fallback, unchanged)", client.startCwds, pwd)
+	}
+	if client.cwdsCalls != 1 {
+		t.Errorf("Cwds() consulted %d times, want 1 (an absent --cwd still resolves via the funnel)", client.cwdsCalls)
+	}
+}
+
+// The invariant that bounds the resolution: it applies to the FLAG value and nothing else. A launch
+// cwd chosen in the folder picker is a /work-relative candidate string BY DESIGN (D087/D091) and must
+// reach Start unresolved, so the worker re-roots it onto /work. Joining it onto the caller's pwd
+// would send /work/KubeCoderTestRepo/KubeCoder.
+//
+// Slice 097 task 03 re-homes this assertion onto the --ui New tab when it deletes the create-path
+// folder picker; it is written here because that is where the picker lives today.
+func TestPickerChosenCandidateIsNotResolvedAgainstPwd(t *testing.T) {
+	client := &fakeClient{
+		cwds:      []string{"KubeCoder"},
+		startResp: contracts.SessionOpResult{Name: "claude-2"},
+	}
+	var attached []string
+	d := Deps{
+		Pwd:           "/work/KubeCoderTestRepo",
+		Client:        client,
+		RunPicker:     scriptedRunner("enter"), // the single candidate row
+		Out:           &bytes.Buffer{},
+		Err:           &bytes.Buffer{},
+		Attach:        recordAttach(&attached, nil),
+		IsTTY:         func() bool { return true },
+		AttachedNames: func() map[string]bool { return nil },
+	}
+	if code := SmartSession(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
+		t.Fatalf("start cwds = %v, want [KubeCoder] (a picker candidate stays /work-relative; only --cwd is resolved)", client.startCwds)
+	}
+}
+
+// The empty-pwd precondition still fires FIRST on bare `kc session`, including under a relative
+// --cwd: an unknown pwd must stay a loud failure, never a silent "resolve against nothing" that
+// would send the bare relative string and let the worker re-root it onto /work.
+func TestSmartSessionEmptyPwdFailsLoudlyUnderRelativeCwdFlag(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	d := cwdFlagDeps(t, client, "", "sub", true)
+	var errb bytes.Buffer
+	d.Err = &errb
+	if code := SmartSession(d); code != 1 {
+		t.Fatalf("exit = %d, want 1 (an empty pwd is fatal before any resolution)", code)
+	}
+	if !strings.Contains(errb.String(), "cannot determine working directory") {
+		t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (never resolve --cwd against an unknown pwd)", client.startCalls)
+	}
+}
+
+// The SAME resolved value must reach the create the session view's "Start new session" row performs
+// (sessionApp.startNew, app.go), which is the second consumer of the flag: newSessionApp carries the
+// resolved launch cwd, so an operator who reaches a create through the picker forces the identical
+// directory as one who does not. Without this, `--cwd sub` would mean two different folders
+// depending on which route the create took.
+func TestSessionAppCarriesTheResolvedCwdFlag(t *testing.T) {
+	const pwd = "/work/KubeCoderTestRepo"
+	client := &fakeClient{}
+	d := cwdFlagDeps(t, client, pwd, "sub", true)
+	m := newSessionApp(d, twoSessions(), nil)
+	if m.launchCwd != pwd+"/sub" {
+		t.Fatalf("sessionApp.launchCwd = %q, want %q (the in-program create forces the same resolved folder)", m.launchCwd, pwd+"/sub")
+	}
+	if !m.launchCwdSet {
+		t.Error("sessionApp.launchCwdSet = false, want true (presence is carried through unchanged)")
+	}
+}
