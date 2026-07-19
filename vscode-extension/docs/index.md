@@ -9,8 +9,9 @@ at one focused area.
 - [restore-flow.md](restore-flow.md) — activation (onStartupFinished, never-throw), the two
   idempotency guards, the `planRestore` scoping/ordering/dedupe pipeline, the shared
   `openPanel` create path, the transient-terminal + `exec kc session attach` panel model,
-  and the live open-session SSE consumer (`lib/events.js` + `planOpen`, no-focus/no-folder-scope,
-  reconnect resilience, teardown).
+  the live open-session SSE consumer (`lib/events.js` + `planOpen`, no-focus/no-folder-scope,
+  reconnect resilience, teardown), and the window-id routing that decides which window opens
+  an incoming panel.
 - [packaging.md](packaging.md) — `npm run package` → `.vsix`, the zero-runtime-dep / devDep-pin
   rules, and the worker-owned embed → `--install-extension` → `exec kc session attach` contract this
   artifact plugs into.

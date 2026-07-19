@@ -3,9 +3,14 @@
 // vscode-free, long-lived consumer of the worker's unauthenticated localhost
 // open-session SSE channel GET http://127.0.0.1:44556/local/sessions/events
 // (D071, D103, slice 047). It uses Node's built-in http module only (no global
-// fetch assumption, no SSE dependency), parses the byte stream into {name,cwd}
-// signal objects, and invokes a per-signal callback for each well-formed `data:`
-// JSON frame.
+// fetch assumption, no SSE dependency), parses the byte stream into
+// {name, cwd, windowId?} signal objects, and invokes a per-signal callback for
+// each well-formed `data:` JSON frame.
+//
+// The subscribing window DECLARES its own id by dialling a path that carries
+// `?windowId=<id>` (built by lib/window.js, slice 071 R1). Nothing here knows about
+// that — the declaration rides in the `path` option, and because connect() rebuilds
+// the request on every reconnect it is re-declared for the life of the window.
 //
 // The worker writes the 200 + text/event-stream headers and flushes IMMEDIATELY
 // on connect, before any data — so a successful 200 response counts as "connected"
@@ -108,7 +113,18 @@ function startOpenSessionConsumer(options) {
         return;
       }
       if (onSignal) {
-        onSignal({ name: parsed.name, cwd: parsed.cwd });
+        // The projection is explicit, so a field the worker adds does NOT reach the
+        // callback until it is named here. `windowId` is optional on the frame — the
+        // worker omits it when the request had no originating window — so it is
+        // carried only when it is a non-empty string. A frame without it therefore
+        // projects byte-identically to the pre-R1 {name,cwd} shape, and a malformed
+        // (non-string) one degrades to "no originating window", which every window
+        // opens: the fail-open direction lib/plan.js acceptsSignal documents.
+        const signal = { name: parsed.name, cwd: parsed.cwd };
+        if (typeof parsed.windowId === 'string' && parsed.windowId.length > 0) {
+          signal.windowId = parsed.windowId;
+        }
+        onSignal(signal);
       }
     }
 

@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
 const { startOpenSessionConsumer } = require('../lib/events');
+const { declaredEventsPath } = require('../lib/window');
 
 // Start an http server on an ephemeral port (listen(0)) with a per-test handler.
 // Returns { port, close } — close() shuts the server down so the process exits
@@ -609,6 +610,166 @@ test('stop() during a teardown-in-flight leaves no reconnect or late callback', 
     await settle(150);
     assert.strictEqual(connections, 1, 'no reconnect after stop()');
     assert.strictEqual(signals.length, 1, 'no late callback after stop()');
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// Window-id routing (slice 071, R1). Two halves live here: the frame's optional
+// windowId must survive the consumer's explicit two-field projection, and the
+// window's own declaration must ride the subscribe URL on every connect.
+
+// TS-04-16 — a frame carrying windowId delivers it to the callback. The projection
+// in dispatchEvent is explicit, so this is the line that would silently drop the
+// field and leave every window opening everything.
+test('carries a frame windowId through to the callback', async () => {
+  const srv = await startServer((req, res) => {
+    openStream(res);
+    res.write('data: {"name":"routed","cwd":"/work/r","windowId":"win-a"}\n\n');
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => signals.length >= 1);
+    assert.deepStrictEqual(signals[0], {
+      name: 'routed',
+      cwd: '/work/r',
+      windowId: 'win-a',
+    });
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-17 — a frame WITHOUT windowId still yields a well-formed signal and is not
+// rejected. The worker omits the field entirely when there is no originating
+// window, so this is the bot / plain pod-shell path: the projected object must be
+// byte-identical to the pre-R1 shape, with no windowId key at all.
+test('a frame without windowId yields the unchanged {name,cwd} signal', async () => {
+  const srv = await startServer((req, res) => {
+    openStream(res);
+    res.write('data: {"name":"no-window","cwd":"/work/n"}\n\n');
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => signals.length >= 1);
+    assert.deepStrictEqual(signals[0], { name: 'no-window', cwd: '/work/n' });
+    assert.strictEqual('windowId' in signals[0], false);
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-18 — a malformed (non-string / empty) windowId does not crash the consumer
+// and is NOT coerced onto the signal. Not coercing is what stops it wrongly
+// matching another window: a stringified 42 would be accepted by a window that
+// happened to mint "42". It degrades to absent, which every window opens.
+test('a malformed windowId is dropped rather than coerced', async () => {
+  const srv = await startServer((req, res) => {
+    openStream(res);
+    res.write('data: {"name":"numeric","cwd":"/work/x","windowId":42}\n\n');
+    res.write('data: {"name":"nulled","cwd":"/work/x","windowId":null}\n\n');
+    res.write('data: {"name":"objected","cwd":"/work/x","windowId":{"a":1}}\n\n');
+    res.write('data: {"name":"blank","cwd":"/work/x","windowId":""}\n\n');
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => signals.length >= 4);
+    // All four delivered (no throw, no spurious rejection) and none carries a
+    // windowId key — so none can compare equal to any window's minted id.
+    assert.deepStrictEqual(
+      signals.map((s) => s.name),
+      ['numeric', 'nulled', 'objected', 'blank']
+    );
+    for (const s of signals) {
+      assert.strictEqual('windowId' in s, false, s.name + ' must carry no windowId');
+    }
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-19 — the declaration reaches the worker on the request URL, and a forced
+// reconnect re-sends it. The declaration rides the `path` option, which connect()
+// rebuilds every attempt, so an indefinitely reconnecting window keeps declaring
+// (CT-28). Asserting the SECOND url is the point: a declaration computed once
+// outside the connect loop would pass the first assertion and fail this one.
+test('declares the window id on the subscribe URL, on every connect', async () => {
+  const urls = [];
+  let connections = 0;
+  const srv = await startServer((req, res) => {
+    urls.push(req.url);
+    connections += 1;
+    openStream(res);
+    if (connections === 1) {
+      // Drop the stream so the consumer reconnects and re-declares.
+      res.end();
+    } else {
+      res.write('data: {"name":"declared","cwd":"/work/d"}\n\n');
+    }
+  });
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    path: declaredEventsPath('/local/sessions/events', 'win-a'),
+    backoffFloorMs: 10,
+    backoffCapMs: 20,
+    onSignal: () => {},
+  });
+  try {
+    await waitFor(() => urls.length >= 2, 2000);
+    assert.strictEqual(urls[0], '/local/sessions/events?windowId=win-a');
+    assert.strictEqual(
+      urls[1],
+      '/local/sessions/events?windowId=win-a',
+      'the reconnect must re-send the declaration'
+    );
+  } finally {
+    consumer.stop();
+    await srv.close();
+  }
+});
+
+// TS-04-20 — a window with no minted id declares NOTHING: the base path, with no
+// windowId parameter for the worker to read. Worker-side that is "declared none",
+// which accepts every signal — the fail-open half that must match this window's own
+// open-everything filter.
+test('declares nothing when the window has no minted id', async () => {
+  const urls = [];
+  const srv = await startServer((req, res) => {
+    urls.push(req.url);
+    openStream(res);
+    res.write('data: {"name":"undeclared","cwd":"/work/u"}\n\n');
+  });
+  const signals = [];
+  const consumer = startOpenSessionConsumer({
+    host: '127.0.0.1',
+    port: srv.port,
+    path: declaredEventsPath('/local/sessions/events', ''),
+    onSignal: (s) => signals.push(s),
+  });
+  try {
+    await waitFor(() => signals.length >= 1);
+    assert.strictEqual(urls[0], '/local/sessions/events');
+    assert.strictEqual(urls[0].includes('windowId'), false);
   } finally {
     consumer.stop();
     await srv.close();

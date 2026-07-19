@@ -2,7 +2,13 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { planRestore, planOpen, folderOwns, isHeadless } = require('../lib/plan');
+const {
+  planRestore,
+  planOpen,
+  folderOwns,
+  isHeadless,
+  acceptsSignal,
+} = require('../lib/plan');
 
 // The fixture carries `mode: 'interactive'` because the worker's list is cross-kind
 // and `mode` is REQUIRED on every view — a fixture without it does not model the
@@ -311,4 +317,127 @@ test('planOpen does not apply workspace-folder scoping', () => {
 test('planOpen never takes focus, even for the first/only signal', () => {
   const first = planOpen({ name: 'first', cwd: '/work/first' }, []);
   assert.strictEqual(first.takeFocus, false);
+});
+
+// planOpen window-id routing (slice 071, R1) — the worker fans every open-session
+// signal out to EVERY connected window, so this predicate is what makes a session
+// started from one window's terminal open its panel only there.
+
+// TS-01-16 — the acceptance predicate itself, as a table. It is the one statement
+// of the rule on this side and the worker's opensession.Accepts is its twin; the
+// two must agree or `kc` reports a panel that never opens.
+test('acceptsSignal implements the match-or-empty predicate', () => {
+  // Signal carries no window id -> every window opens it (the bot / plain
+  // pod-shell path, unchanged from before R1).
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w' }, 'win-a'), true);
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: '' }, 'win-a'), true);
+
+  // This window has no minted id -> it opens everything (fail-open).
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: 'win-b' }, ''), true);
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: 'win-b' }, undefined), true);
+
+  // Both empty -> open.
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w' }, ''), true);
+
+  // Equal ids -> open. Differing -> skip.
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: 'win-a' }, 'win-a'), true);
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: 'win-b' }, 'win-a'), false);
+
+  // Verbatim compare — the id is an opaque token, never case-folded or trimmed.
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: 'WIN-A' }, 'win-a'), false);
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: ' win-a' }, 'win-a'), false);
+
+  // A non-string id on either side reads as absent (open), never as a coerced
+  // string that would match nothing and drop the panel in every window.
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: 42 }, 'win-a'), true);
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: null }, 'win-a'), true);
+  assert.strictEqual(acceptsSignal({ name: 'a', cwd: '/w', windowId: 'win-b' }, 42), true);
+  assert.strictEqual(acceptsSignal(null, 'win-a'), true);
+});
+
+// TS-01-17 — a signal with no window id opens in this window even though it has a
+// minted id. This is the bot / non-VS-Code path and must not regress.
+test('planOpen opens a signal that carries no window id', () => {
+  const panel = planOpen({ name: 'from-bot', cwd: '/work/b' }, [], 'win-a');
+  assert.strictEqual(panel.name, 'from-bot');
+
+  const empty = planOpen({ name: 'empty-id', cwd: '/work/b', windowId: '' }, [], 'win-a');
+  assert.strictEqual(empty.name, 'empty-id');
+});
+
+// TS-01-18 — a signal addressed to THIS window opens; one addressed to another
+// window is skipped. This is R1's whole point.
+test('planOpen opens a matching window id and skips a differing one', () => {
+  const mine = planOpen({ name: 'mine', cwd: '/work/m', windowId: 'win-a' }, [], 'win-a');
+  assert.deepStrictEqual(mine, {
+    name: 'mine',
+    cwd: '/work/m',
+    command: 'exec kc session attach mine',
+    takeFocus: false,
+  });
+
+  const theirs = planOpen({ name: 'theirs', cwd: '/work/t', windowId: 'win-b' }, [], 'win-a');
+  assert.strictEqual(theirs, null);
+});
+
+// TS-01-19 — a window with NO minted id opens everything, whatever the signal says.
+// Fail-open: a window whose mint/injection failed opening too much is the pre-R1
+// behaviour, while one opening nothing is a silent total regression of restore.
+test('planOpen opens every signal when this window has no minted id', () => {
+  const panel = planOpen({ name: 'any', cwd: '/work/a', windowId: 'win-b' }, [], '');
+  assert.strictEqual(panel.name, 'any');
+
+  const undef = planOpen({ name: 'any', cwd: '/work/a', windowId: 'win-b' }, []);
+  assert.strictEqual(undef.name, 'any');
+});
+
+// TS-01-20 — the window-id check COMPOSES with the existing checks rather than
+// replacing them: well-formedness still rejects, and the name dedup still applies
+// to a signal this window accepts.
+test('planOpen composes the window-id check with well-formedness and dedup', () => {
+  // Malformed AND addressed here -> still null (well-formedness first).
+  assert.strictEqual(
+    planOpen({ name: '', cwd: '/work/x', windowId: 'win-a' }, [], 'win-a'),
+    null
+  );
+  assert.strictEqual(
+    planOpen({ name: 'x', cwd: '', windowId: 'win-a' }, [], 'win-a'),
+    null
+  );
+
+  // Addressed here but already open -> still null (dedup survives).
+  assert.strictEqual(
+    planOpen({ name: 'claude', cwd: '/work/p', windowId: 'win-a' }, ['claude'], 'win-a'),
+    null
+  );
+
+  // Addressed elsewhere but NOT open -> null for the routing reason alone.
+  assert.strictEqual(
+    planOpen({ name: 'claude', cwd: '/work/p', windowId: 'win-b' }, [], 'win-a'),
+    null
+  );
+
+  // Addressed here, not open, well-formed -> the descriptor.
+  const panel = planOpen(
+    { name: 'claude', cwd: '/work/p', windowId: 'win-a' },
+    ['other'],
+    'win-a'
+  );
+  assert.strictEqual(panel.name, 'claude');
+});
+
+// TS-01-21 — C1 and C4 are unchanged by the routing: a matching signal whose cwd is
+// outside every window folder still opens, and still never takes focus.
+test('planOpen keeps no-focus and no-folder-scoping under window-id routing', () => {
+  const panel = planOpen(
+    { name: 'cross', cwd: '/elsewhere/outside', windowId: 'win-a' },
+    [],
+    'win-a'
+  );
+  assert.deepStrictEqual(panel, {
+    name: 'cross',
+    cwd: '/elsewhere/outside',
+    command: 'exec kc session attach cross',
+    takeFocus: false,
+  });
 });

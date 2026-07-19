@@ -51,6 +51,34 @@ function isHeadless(session) {
   return session.mode === 'headless';
 }
 
+// The window-id routing rule (slice 071, R1). This is the ONE statement of the
+// predicate on this side of the wire: the worker states the same rule in
+// `opensession.Accepts` and reads it to compute deliverability, so the two sides
+// must agree — a disagreement makes `kc` report a panel that never opens.
+//
+// This window ACCEPTS a signal iff the SIGNAL carries no window id, OR this window
+// has no minted id, OR the two are equal. The compare is verbatim, with no
+// normalisation or case-folding: the id is an opaque token (mirrors the D082/D087
+// verbatim-compare discipline the cwd scoping already follows).
+//
+// Both empty cases accept, and that asymmetry is deliberate — the same fail-open
+// reasoning as isHeadless above. A signal with no window id is the bot / plain
+// pod-shell path, which must keep opening in every window (the pre-R1 behaviour);
+// and a window whose mint or injection failed keeps opening everything rather than
+// nothing, because a window that silently opens NO panel is a total regression of
+// session restore, while one that opens too many is merely the pre-R1 behaviour.
+//
+// A non-string windowId on either side reads as absent, for that same asymmetry.
+// The worker omits the field when empty and never sends a non-string, so it is not
+// a real case — but coercing one to a string would match no window at all and drop
+// the panel in every window, which is the failure worth avoiding.
+function acceptsSignal(signal, windowId) {
+  const signalId =
+    signal && typeof signal.windowId === 'string' ? signal.windowId : '';
+  const ownId = typeof windowId === 'string' ? windowId : '';
+  return signalId === '' || ownId === '' || signalId === ownId;
+}
+
 // A folder F owns cwd when cwd === F or cwd is nested under F. The boundary
 // compare uses F + "/" so a string prefix that is not a path boundary does NOT
 // match (folder "/work/a" must NOT own cwd "/work/ab"). Verbatim string compare,
@@ -137,9 +165,10 @@ function planRestore(sessions, workspaceFolders, openTerminalNames) {
 }
 
 // planOpen() is the pure decision for the live SSE open-on-event path (slice 047).
-// It takes one open-session signal ({name, cwd}, the worker's Signal — no `state`
-// field, since it is emitted only on a genuine create/open) and the names of
-// terminals already open, and returns a single panel descriptor or null to skip.
+// It takes one open-session signal ({name, cwd, windowId?}, the worker's Signal —
+// no `state` field, since it is emitted only on a genuine create/open), the names
+// of terminals already open, and THIS window's own minted id, and returns a single
+// panel descriptor or null to skip.
 //
 // It reuses the well-formed check, the name-keyed dedup, and the descriptor shape
 // from the restore flow, but deliberately differs from planRestore on two points
@@ -150,8 +179,17 @@ function planRestore(sessions, workspaceFolders, openTerminalNames) {
 //   - C4: NO workspace-folder scoping (planRestore step 2). Applying it would
 //     silently drop a cross-folder Ctrl+A reconnect, whose cwd may be outside any
 //     window folder; open in the carried cwd regardless.
-function planOpen(signal, openTerminalNames) {
+//
+// The window-id check (slice 071, R1) COMPOSES with those, it does not replace
+// them: a malformed signal is still skipped, and a signal this window accepts is
+// still deduped by name. The worker fans every signal out to every window whatever
+// it declared — routing is decided here, so a window that declines a signal can
+// say so in its own output channel rather than never seeing it.
+function planOpen(signal, openTerminalNames, windowId) {
   if (!signal || !isWellFormed(signal)) {
+    return null;
+  }
+  if (!acceptsSignal(signal, windowId)) {
     return null;
   }
   const openNames = Array.isArray(openTerminalNames) ? openTerminalNames : [];
@@ -172,6 +210,7 @@ module.exports = {
   isRunning,
   isWellFormed,
   isHeadless,
+  acceptsSignal,
   folderOwns,
   longestOwningFolder,
   compareNames,

@@ -146,6 +146,59 @@ The startup restore and the SSE consumer are complementary, and a session presen
 is **not** double-opened: `planOpen` dedupes by name and `openPanel` re-reads the live terminal
 set before creating (EX-04).
 
+### Window-id routing — which window opens the panel
+
+Several VS Code windows can be attached to one env pod at once, each running its own extension
+host and so its own subscriber. The worker's hub **fans every signal out to every connected
+subscriber** (`opensession.Hub.Forward`) — it deliberately does *not* filter by window, because
+the extension is the decider. Without an identity, then, a session started from one window's
+terminal opened a panel in **all** of them. Routing (slice 071, R1) fixes that:
+
+1. **The extension mints and injects.** On each activation it mints an opaque token
+   (`lib/window.js` `mintWindowId`) and sets it on `context.environmentVariableCollection` as
+   **`KUBECODER_VSCODE_WINDOW_ID`** (the `KUBECODER_` prefix rule, D106), so terminals this
+   window creates inherit it. The collection is marked **`persistent = false`**: VS Code
+   otherwise caches it per-extension-per-*workspace* and replays it before activation, and two
+   windows on one env pod are the same workspace — a persisted id would be shared by precisely
+   the two windows the routing exists to tell apart. That is what makes the id genuinely fresh
+   per activation rather than a stale replay.
+2. **`kc` carries it.** A `kc` run in such a terminal reads the variable once per invocation and
+   sends it on both the create and the open-existing request; the worker puts it on the
+   open-session signal as the optional `windowId` field, **omitted** when empty — so a signal
+   with no originating window is byte-identical to the pre-routing frame.
+3. **Each window decides.** `lib/plan.js` `acceptsSignal` is the single statement of the rule
+   here, and `planOpen` applies it alongside the well-formed and dedup checks:
+
+   > This window **opens** iff the **signal** carries no window id, **or** this window has no
+   > minted id, **or** the two are equal (verbatim compare — the id is an opaque token).
+
+   A signal this window declines is logged in the output channel, since a panel that
+   deliberately does not appear is otherwise undiagnosable.
+4. **The window declares its id when it subscribes**, as a `?windowId=` query parameter on the
+   SSE dial (`lib/window.js` `declaredEventsPath`). This is what keeps the worker's *emit-time
+   deliverability* read honest: it counts only subscribers that would accept the signal, under
+   the same predicate (`opensession.Accepts`). Without the declaration, `kc` would print its
+   "Opening session … in VS Code…" confirmation for a signal that every window declined, leaving
+   a session with no panel anywhere. The declaration rides the consumer's `path` option, which
+   `connect()` rebuilds on every attempt, so the indefinite reconnect loop re-declares for free.
+
+**Both empty cases open, and that asymmetry is deliberate** — the same fail-open reasoning as the
+`mode` filter above. A signal with **no** window id (from Telegram, or `kc` in a plain pod shell)
+opens in **every** window, exactly as before routing existed. And a window whose mint or injection
+failed keeps **both** halves consistent: it declares nothing *and* filters nothing, so it opens
+everything. Opening too much is the pre-routing behaviour; opening nothing would be a silent total
+regression of session restore. The two halves must fail open together — a window that filters but
+does not declare, or declares but does not filter, puts `kc`'s report and reality back out of step.
+
+**The restore path is unaffected.** `planRestore` works from the worker's session list, not from
+signals; there is no window id on a restore and none is invented. Restore stays folder-scoped.
+
+> **Live-verification only (LV-01).** That each window's extension host injects into *only* its
+> own terminals — the premise the whole design rests on — is not assertable from this repo and is
+> not covered by the unit tests. It requires the operator's live two-window check (echo
+> `KUBECODER_VSCODE_WINDOW_ID` in each, start a session in one, and reconnect from the other).
+> The minted id is written to the output channel so it can be read back during that test.
+
 ### Resilience and teardown
 
 The consumer is long-lived and starts during pod bring-up, so it tolerates the worker not being

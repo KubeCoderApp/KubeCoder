@@ -13,8 +13,9 @@
 const vscode = require('vscode');
 const { fetchSessions } = require('./lib/sessions');
 const { startOpenSessionConsumer } = require('./lib/events');
-const { planRestore, planOpen } = require('./lib/plan');
+const { planRestore, planOpen, acceptsSignal } = require('./lib/plan');
 const { buildTerminalOptions } = require('./lib/terminal');
+const { mintWindowId, declaredEventsPath } = require('./lib/window');
 
 const SESSIONS_HOST = '127.0.0.1';
 const SESSIONS_PORT = 44556;
@@ -22,7 +23,16 @@ const SESSIONS_PATH = '/local/sessions';
 const SESSIONS_EVENTS_PATH = '/local/sessions/events';
 const SESSIONS_TIMEOUT_MS = 1500;
 
+// The env var carrying this window's id into the terminals it creates, read back by
+// `kc` and put on the open-session signal (KUBECODER_ prefix per D106).
+const WINDOW_ID_ENV_VAR = 'KUBECODER_VSCODE_WINDOW_ID';
+
 let output = null;
+
+// This window's minted id (slice 071, R1) — empty when the mint or the injection
+// failed, which is the fail-open state: this window then declares nothing when it
+// subscribes and opens every signal, exactly as it did before R1.
+let windowId = '';
 
 // The long-lived open-session SSE consumer (slice 047). It is stored at module
 // scope so deactivate can stop it even though it is also registered as a
@@ -41,6 +51,40 @@ function log(message) {
     output.appendLine(message);
   } else {
     console.log('[kubecoder-session-restore] ' + message);
+  }
+}
+
+// Mint this window's id and inject it into the terminals this window creates, so a
+// session started from one of them tells the worker which window asked (slice 071,
+// R1). Returns the id, or '' when anything failed.
+//
+// persistent = false is load-bearing, not hygiene. VS Code otherwise caches the
+// collection per-extension-per-WORKSPACE and replays it into terminals before this
+// activation runs — and two windows on one env pod are the same workspace, so a
+// persisted id would be shared by precisely the two windows the routing exists to
+// tell apart (qa_log.md Q11). Opting out is what makes the id genuinely fresh per
+// activation.
+//
+// A failure here must not fail activation (EX-08) and must not disable the
+// extension: returning '' leaves this window opening every session, which is the
+// pre-R1 behaviour. It is deliberately NOT the other way round — a window that
+// filters on an id it never injected would open nothing at all.
+function establishWindowId(context) {
+  try {
+    const id = mintWindowId();
+    context.environmentVariableCollection.persistent = false;
+    context.environmentVariableCollection.replace(WINDOW_ID_ENV_VAR, id);
+    // Logged because the id is otherwise invisible: a panel that does not appear is
+    // undiagnosable without it, and the operator's live multi-window test reads it
+    // back from a terminal (LV-01).
+    log('window id ' + id + ' injected as ' + WINDOW_ID_ENV_VAR);
+    return id;
+  } catch (err) {
+    log(
+      'window id mint/injection failed, this window opens every session: ' +
+        (err && err.message ? err.message : err)
+    );
+    return '';
   }
 }
 
@@ -108,6 +152,11 @@ function activate(context) {
   output = vscode.window.createOutputChannel('KubeCoder Session Restore');
   context.subscriptions.push(output);
 
+  // Before anything that can create a terminal or subscribe: the id has to be in the
+  // environment collection ahead of the restore loop's terminals, and it is what the
+  // SSE consumer declares below.
+  windowId = establishWindowId(context);
+
   context.subscriptions.push(
     vscode.commands.registerCommand('kubecoder.restoreSessions', () =>
       // Mirror the activation catch so the on-demand command never surfaces an
@@ -133,20 +182,39 @@ function activate(context) {
   // openPanel re-reads the live terminal set and planOpen dedupes by name (EX-04).
   // The consumer never throws (it reconnects best-effort, EX-03); per-signal work
   // is wrapped so a thrown error still never surfaces as a failed activation.
+  //
+  // The dial declares this window's id (slice 071, R1) so the worker's emit-time
+  // deliverability read counts only windows that would actually open the signal.
+  // The declaration rides in the path, which the consumer rebuilds on every
+  // reconnect, so it survives the indefinite reconnect loop.
   openConsumer = startOpenSessionConsumer({
     host: SESSIONS_HOST,
     port: SESSIONS_PORT,
-    path: SESSIONS_EVENTS_PATH,
+    path: declaredEventsPath(SESSIONS_EVENTS_PATH, windowId),
     onSignal: (signal) => {
       try {
         // Read the live open-terminal names, then decide. planOpen applies the
-        // well-formed + name-dedup check but NO folder scoping (C4): a cross-folder
-        // Ctrl+A reconnect opens in the signal's own cwd. takeFocus is always false
-        // on this path (C1).
+        // well-formed + window-id + name-dedup checks but NO folder scoping (C4): a
+        // cross-folder reconnect opens in the signal's own cwd. takeFocus is always
+        // false on this path (C1).
         const openNames = vscode.window.terminals.map((t) => t.name);
-        const panel = planOpen(signal, openNames);
+        const panel = planOpen(signal, openNames, windowId);
         if (panel) {
           openPanel(panel);
+          return;
+        }
+        // planOpen is the single decider; this only explains its null so a panel
+        // that deliberately does not appear is diagnosable. The other nulls
+        // (malformed, already open) are silent or logged by openPanel as before.
+        if (!acceptsSignal(signal, windowId)) {
+          log(
+            'not opening ' +
+              signal.name +
+              ': signal is routed to window ' +
+              signal.windowId +
+              ', this window is ' +
+              windowId
+          );
         }
       } catch (err) {
         log('open-session signal failed: ' + (err && err.message ? err.message : err));

@@ -23,10 +23,14 @@ It is a new read-only client of the worker's existing unauthenticated localhost 
 The decision logic is factored into `vscode`-free modules so it is unit-testable with no
 live VS Code host:
 
-- `lib/plan.js` — **pure**, `vscode`-free decision logic (`planRestore`). No imports.
+- `lib/plan.js` — **pure**, `vscode`-free decision logic (`planRestore`, `planOpen`,
+  `acceptsSignal`). No imports.
 - `lib/sessions.js` — **`vscode`-free** quiet-failure HTTP read over Node's `http`.
+- `lib/events.js` — **`vscode`-free** long-lived open-session SSE consumer over Node's `http`.
+- `lib/window.js` — **`vscode`-free** per-window identity: mints this window's opaque token and
+  builds the SSE subscribe path that declares it.
 - `extension.js` — the thin `vscode`-aware wiring (`activate`/`deactivate`, the command, the
-  create/send/show loop). The only module that imports `vscode`.
+  create/send/show loop, the window-id injection). The only module that imports `vscode`.
 
 See [`docs/code-style.md`](docs/code-style.md) for the layout/style rules and
 [`docs/index.md`](docs/index.md) for the full doc index.
@@ -37,9 +41,10 @@ See [`docs/code-style.md`](docs/code-style.md) for the layout/style rules and
 npm test     # node --test over test/*.test.js
 ```
 
-`lib/plan.js` and `lib/sessions.js` are fully covered. The VS Code-host-bound behaviour
-(real terminal creation, the sparkle icon, focus over the tunnel) is **live-verification
-only** (LV-03) and is not automated. See [`docs/testing.md`](docs/testing.md).
+Every `lib/` module is fully covered. The VS Code-host-bound behaviour (real terminal
+creation, the sparkle icon, focus over the tunnel) is **live-verification only** (LV-03) and
+is not automated; so is the premise that a window's injected `KUBECODER_VSCODE_WINDOW_ID`
+reaches only its own terminals (LV-01). See [`docs/testing.md`](docs/testing.md).
 
 ## Packaging + provisioning
 
