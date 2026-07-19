@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from kubecoder_contracts import EnvStatus, EventType, IssueSeverity
+from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.constants import (
     DEPLOYMENT_ID_ANNOTATION,
@@ -676,3 +676,35 @@ def test_orphan_folder_sweep_reaps_only_aged_metadata_less_dirs(
     assert fresh.exists()  # fresh metadata-less subtree survives (age-gate)
     assert metadata_store.env_dir("env-normal").exists()  # metadata-bearing env survives
     assert system.exists()  # system/ is excluded from the sweep
+
+
+# --- slice 103: the stuck detector's no-error gate is an ERROR gate (CT-32) --------------
+
+
+def test_a_warning_only_env_is_still_judged_stuck(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `_is_stuck`'s no-error clause used to read `last_error is None`. Translated as "the list is
+    # empty" it would STOP FIRING on an env whose only stored entry is a warning — a genuinely
+    # stuck bring-up would then sit pod-less and unflagged forever because composition once noted
+    # something it carried on past. A warning is not a recorded failure; the pass must still fire.
+    recovery, _cache, store, emitter, _clock, _env = _build(config, settings, metadata_store)
+    write_env(
+        metadata_store,
+        "env-warned",
+        REPO,
+        op=EnvOp.create,
+        op_set_at=BASE - timedelta(seconds=GRACE + 120),
+    )
+    metadata_store.append_issue(
+        "env-warned",
+        EnvIssue(severity=IssueSeverity.warning, title="a service was dropped"),
+    )
+
+    recovery.recover_stuck()
+
+    meta = metadata_store.read("env-warned")
+    assert meta.has_error  # the pass fired and recorded its no-pod error…
+    assert meta.issues[0].severity is IssueSeverity.warning  # …beneath the warning it kept
+    assert store.get("env-warned").status == EnvStatus.error
+    assert [e.type for e in emitter.events] == [EventType.error]

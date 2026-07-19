@@ -4,8 +4,10 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from kubecoder_contracts import (
+    EnvIssue,
     EnvStatus,
     GithubLevel,
+    IssueSeverity,
     PortType,
     SetupStatus,
     SetupStepStatus,
@@ -1066,3 +1068,101 @@ def test_list_fault_isolated_per_env(
     # NOTE: proj-b's unreadable manifest makes the project union incomplete, so orphaned is
     # suppressed project-wide — but the shadowed copy (per-env) is still reported for the healthy A.
     assert [c.kind.value for c in envs["proj-a1b2c3"].dead_weight_copies] == ["shadowed"]
+
+
+# --- slice 103: the stored issue list is read as an ERROR gate, not a presence gate -----
+#
+# `_curated_status_reason` and `derive_status(..., errored=)` are two of the nine sites that used to
+# ask "is there a recorded error". Both now resolve through `EnvMetadata.has_error` / `latest_error`
+# — an `error`-severity entry — and NOT "the list is non-empty". Every fixture in the curation
+# tests above is error-only, so both readings pass on them; these are the ones that tell them apart.
+
+
+def test_a_warning_only_env_keeps_its_curated_bringup_rider(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-32 at store.py's gate — the FIRST site at which a stored warning would change what the
+    # operator sees. A healthily-provisioning env that recorded a warning must still get its
+    # "Downloading <image>" rider; on the "the list is non-empty" reading it would instead surface
+    # the warning's prose as its status_reason and lose the rider entirely.
+    env_id = "e-warning-and-pull"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(
+            severity=IssueSeverity.warning,
+            title="a service was dropped",
+            detail="the 'minio' service is not in the catalog",
+        ),
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, _pulling_pod())
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.provisioning  # NOT error — a warning is not a failure
+    assert env.status_reason == "Downloading registry:5000/foo:latest"  # the rider survives
+
+
+def test_a_warning_only_env_does_not_derive_error(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-32 at `derive_status(..., errored=)`. Same trap, the other gate in this module: a stored
+    # warning must not flip the env into `error`.
+    env_id = "e-warning-only"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id, EnvIssue(severity=IssueSeverity.warning, title="degraded")
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True))
+
+    assert store.get(env_id).status == EnvStatus.running
+
+
+def test_status_reason_shows_the_newest_error_not_the_first(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-35, from a MULTI-ERROR fixture. Recording an error was an idempotent overwrite, so "the
+    # recorded error" was unambiguous and the card showed the newest by construction; an append
+    # makes first-wins and last-wins differ, and a first-wins implementation would surface the
+    # OLDER, superseded failure. Two paths reach this with no clear in between — `_teardown`'s
+    # handler (an env in `error`, then Deleted, then a failing teardown) and the upgrade roll's
+    # `_record_failure`. Every other test in this file records exactly one error, so nothing else
+    # distinguishes the two readings.
+    env_id = "e-two-errors"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    for title, detail in (
+        ("environment bring-up failed", "the older failure"),
+        ("environment teardown failed", "the newer failure"),
+    ):
+        metadata_store.append_issue(
+            env_id,
+            EnvIssue(severity=IssueSeverity.error, title=title, detail=detail),
+        )
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert env.status_reason == "the newer failure"
+
+
+def test_a_warning_beneath_an_error_does_not_displace_the_status_reason(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The two rules meeting: `latest_error` is the newest ERROR, so a later warning does not become
+    # the card's explanation. (Reading "the last entry" rather than "the last error" would.)
+    env_id = "e-error-then-warning"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(
+            severity=IssueSeverity.error, title="bring-up failed", detail="the real failure"
+        ),
+    )
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(severity=IssueSeverity.warning, title="degraded", detail="not the failure"),
+    )
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    assert store.get(env_id).status_reason == "the real failure"

@@ -19,6 +19,7 @@ import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -34,7 +35,12 @@ from kubecoder_controller.live import live_pod_from_obj
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.recovery import GRACE
 from kubecoder_controller.testing import pod_key
-from kubecoder_controller.upgrade_roll import CAUSE_CAP, _cause, _undeletable_pod_error
+from kubecoder_controller.upgrade_roll import (
+    CAUSE_CAP,
+    _cause,
+    _undeletable_pod_error,
+    _unrecorded_state,
+)
 
 from .conftest import (
     SAMPLE_CONFIG,
@@ -1248,3 +1254,44 @@ def test_a_failed_roll_logs_the_failure(
     assert "recording the error" in text
     summary = [r for r in caplog.records if r.message.startswith("upgrade roll (deployment")]
     assert "0 rolled, 1 failed" in summary[0].getMessage()
+
+
+# --- slice 103: the roll's three stored-error gates are ERROR gates (CT-32) --------------
+
+
+def test_a_warning_only_env_reads_as_healthy_to_the_unrecorded_state_line(
+    tmp_path: Path,
+) -> None:
+    # `_unrecorded_state` holds THREE of the nine gates: the `errored=` it derives the status from,
+    # and the two that decide what the loud line promises — whether the env is showing an OLDER
+    # error the operator should distrust, and whether the recovery pass will ever revisit it.
+    # Read as "the list is non-empty" all three flip on a stored warning: a pod-less warning-only
+    # env would be described as reading `error`, as showing a stale error card, and as one NOTHING
+    # will revisit — when in fact recovery's own predicate still matches it.
+    store = MetadataStore(tmp_path)
+    write_env(store, "env-warned", REPO, op=EnvOp.start)
+    store.append_issue(
+        "env-warned", EnvIssue(severity=IssueSeverity.warning, title="a service was dropped")
+    )
+
+    line = _unrecorded_state(store.read("env-warned"), None)
+
+    assert "`starting`" in line  # not `error` — a warning is not a recorded failure
+    assert "OLDER one" not in line  # no stale-error caveat: there is no error to distrust
+    assert "recovery pass will flag it" in line  # …and recovery's predicate still matches it
+
+
+def test_an_error_env_is_promised_no_recovery_rescue(tmp_path: Path) -> None:
+    # The same three gates, with a real error — the reading that must NOT change. Paired with the
+    # test above, this is what makes it a gate test rather than a snapshot of one branch.
+    store = MetadataStore(tmp_path)
+    write_env(store, "env-errored", REPO, op=EnvOp.start)
+    store.append_issue(
+        "env-errored", EnvIssue(severity=IssueSeverity.error, title="something failed earlier")
+    )
+
+    line = _unrecorded_state(store.read("env-errored"), None)
+
+    assert "`error`" in line
+    assert "OLDER one" in line
+    assert "NOTHING in the system will revisit it" in line

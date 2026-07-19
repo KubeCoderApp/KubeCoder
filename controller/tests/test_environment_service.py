@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
-from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity
+from kubecoder_contracts import EnvIssue, EnvStatus, EventType, IssueSeverity, ProblemType
 from kubecoder_controller import naming
 from kubecoder_controller.auth import read_control_token, read_self_action_token
 from kubecoder_controller.capacity import CapacityService
@@ -29,6 +29,7 @@ from kubecoder_controller.storage import StorageManager
 from .conftest import (
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
+    DeferredExecutor,
     FakeCoreV1,
     FakeRbacV1,
     InlineExecutor,
@@ -1654,3 +1655,242 @@ def test_unsafe_shared_url_records_error_before_provision(tmp_path: Path) -> Non
     assert refreshed.status == EnvStatus.error
     assert recorded.title == ".kubecoder/config.yaml is invalid"
     assert env.env_id not in h.core.pods_named  # no pod applied
+
+
+# --- slice 103: the stored issue list's three clear rules (CT-29/CT-30) ------------------
+#
+# The list describes THE LAST BRING-UP ATTEMPT: cleared synchronously at the entry point (rule 1),
+# cleared again at the top of the attempt's own execution (rule 2 — the entry-point clear fires
+# before the attempt is even queued, and the job slot is taken on the worker thread, so an
+# out-of-band recorder can append across an unbounded queued window), and on success scoped to
+# `error` entries only (rule 3 — a warning the attempt itself recorded is exactly what the operator
+# must still be told about a green env; it is the seam slice 099 files onto).
+
+ERR = EnvIssue(severity=IssueSeverity.error, title="an out-of-band verdict", detail="stale")
+WARN = EnvIssue(severity=IssueSeverity.warning, title="degraded", detail="a service was dropped")
+
+
+class AppendingGit(WritingGit):
+    """A git client that appends an issue from **inside** the bring-up's execution.
+
+    The clone runs after rule 2's clear and before the success tail, which is precisely the window
+    slice 099's compose degrades land in — so this is the seam that exercises rule 3 without
+    inventing a degrade path in composition (that is 099's slice, not this one)."""
+
+    def __init__(
+        self, manifest: Any, store: MetadataStore, env_id: str, *issues: EnvIssue
+    ) -> None:
+        super().__init__(manifest)
+        self._store = store
+        self._env_id = env_id
+        self._issues = issues
+        self.appended = False
+
+    def clone_if_absent(self, url: str, dest: Any, ref: str | None = None) -> bool:
+        result = super().clone_if_absent(url, dest, ref)
+        if not self.appended:
+            for issue in self._issues:
+                self._store.append_issue(self._env_id, issue)
+            self.appended = True
+        return result
+
+
+def test_start_clears_the_list_the_moment_the_request_is_accepted(tmp_path: Path) -> None:
+    # CT-30 rule 1, and the observable timing the manual promises: the previous attempt's entries
+    # are dropped when the operator Starts the env — up front, not held back until the build works.
+    h, env_id = _stopped_env(tmp_path)
+    h.meta.append_issue(env_id, ERR)
+    h.meta.append_issue(env_id, WARN)
+    h.service._executor = DeferredExecutor()  # the bring-up must NOT run: rule 1 alone is on trial
+
+    h.service.start(env_id)
+
+    assert h.meta.read(env_id).issues == []  # both severities, gone at the entry point
+
+
+def test_reset_clears_the_list_the_moment_the_request_is_accepted(tmp_path: Path) -> None:
+    # CT-30 rule 1: /reset is an explicit, independent clear — the same synchronous drop as /start.
+    h, env_id = _stopped_env(tmp_path)
+    h.meta.append_issue(env_id, ERR)
+    h.service._executor = DeferredExecutor()
+
+    h.service.reset(env_id)
+
+    assert h.meta.read(env_id).issues == []
+
+
+def test_a_refused_admission_leaves_the_recorded_failure_intact(tmp_path: Path) -> None:
+    # The ordering rule 1 must preserve: `check_admission` runs BEFORE the clear, so a /start that
+    # is refused leaves the env's recorded failure standing. `upgrade_roll` relies on exactly this
+    # (its `_unrecorded_state` reasons about an env that "arrived already carrying an error", and
+    # names `start` raising admission before the clear as the reason nothing drops it).
+    h, env_id = _stopped_env(tmp_path)
+    h.meta.append_issue(env_id, ERR)
+
+    def refuse(**_kwargs: Any) -> None:
+        raise ProblemException(409, ProblemType.conflict, "at the environment cap")
+
+    h.service._capacity.check_admission = refuse  # type: ignore[method-assign]
+
+    with pytest.raises(ProblemException):
+        h.service.start(env_id)
+
+    assert h.meta.read(env_id).issues == [ERR]  # untouched — the clear never ran
+
+
+def test_an_entry_appended_while_the_bringup_is_queued_does_not_survive_it(
+    tmp_path: Path,
+) -> None:
+    # CT-30 RULE 2, in isolation. The entry-point clear fires before the attempt is queued, and the
+    # job slot is acquired on the worker thread — so `job_in_flight` reports nothing for an
+    # unbounded window in which recovery's stuck detector (or departure) can append. Without the
+    # clear at the top of the attempt's own execution, that entry outlives the attempt that
+    # disproved it and latches a permanent `error` on an env that came up healthy.
+    executor = DeferredExecutor()
+    h, env_id = _stopped_env(tmp_path)
+    h.service._executor = executor
+
+    h.service.start(env_id)  # accepted; rule 1 clears; the bring-up is QUEUED
+    assert h.service.job_in_flight(env_id) is None  # …holding no slot, for an unbounded time
+    h.meta.append_issue(env_id, ERR)  # an out-of-band recorder gets in
+    assert h.store.get(env_id).status == EnvStatus.error
+
+    executor.run_pending()  # …and now the attempt actually runs
+
+    assert h.meta.read(env_id).issues == []
+    _running(h, env_id)
+    assert h.store.get(env_id).status == EnvStatus.running  # it converges, it does not stick
+
+
+def test_a_warning_appended_while_the_bringup_is_queued_does_not_survive_it(
+    tmp_path: Path,
+) -> None:
+    # RULE 2 ISOLATED. For an ERROR, the queued-window entry is covered twice over — rule 2 erases
+    # it, and rule 3 would drop it on success anyway — so an error-only test cannot tell the two
+    # apart. A WARNING can: rule 3 deliberately KEEPS warnings, so if this entry is gone after the
+    # attempt, it is rule 2 that took it. That is the stated boundary of the guarantee slice 099
+    # files against — a warning survives an attempt only if the attempt's own EXECUTION recorded
+    # it; one that landed in the queued window belongs to no attempt and is erased.
+    executor = DeferredExecutor()
+    h, env_id = _stopped_env(tmp_path)
+    h.service._executor = executor
+
+    h.service.start(env_id)  # accepted; rule 1 clears; the bring-up is QUEUED
+    h.meta.append_issue(env_id, WARN)  # …and something appends across the queued window
+
+    executor.run_pending()  # the attempt runs and succeeds
+
+    assert h.meta.read(env_id).issues == []  # rule 3 would have kept it; rule 2 did not
+
+
+def test_a_stale_queued_entry_is_gone_even_when_the_attempt_fails(tmp_path: Path) -> None:
+    # RULE 2's other half: the list describes THE LAST ATTEMPT, including a failed one. Rule 3 only
+    # runs on the success tail, so a failing attempt has nothing but rule 2 to erase what was
+    # recorded before it started — and without that, the operator's error card would mix a stale
+    # out-of-band verdict in with the failure that actually just happened.
+    executor = DeferredExecutor()
+    h, env_id = _stopped_env(tmp_path)
+    h.service._executor = executor
+    h.service._git = WritingGit(fail=True)  # this attempt will fail in the clone
+
+    h.service.start(env_id)
+    h.meta.append_issue(env_id, ERR)  # a stale verdict, appended while queued
+
+    executor.run_pending()
+
+    recorded = h.meta.read(env_id).issues
+    assert [issue.title for issue in recorded] == ["environment bring-up failed"]
+    assert ERR not in recorded  # the previous attempt's verdict is not mixed into this one
+
+
+def test_a_warning_appended_during_the_attempt_survives_a_successful_bringup(
+    tmp_path: Path,
+) -> None:
+    # CT-30 RULE 3, and THE guarantee slice 099 files against: a warning recorded by an attempt
+    # that then SUCCEEDS is still there afterwards. This is the test a later "tidy the on-success
+    # clear back to unconditional" change must break — without it, an env comes up green with no
+    # record of what composition silently dropped.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)  # the create's bring-up ran inline and succeeded
+    env_id = env.env_id
+    h.service._git = AppendingGit({"cwd": "DesignAssistant"}, h.meta, env_id, WARN)
+
+    h.service.start(env_id)  # a second, successful attempt — the warning lands mid-execution
+
+    assert h.meta.read(env_id).issues == [WARN]  # survived its own attempt's success
+    _running(h, env_id)
+    assert h.store.get(env_id).status == EnvStatus.running  # …without making the env `error`
+
+
+def test_the_on_success_clear_takes_the_errors_and_leaves_the_warnings(
+    tmp_path: Path,
+) -> None:
+    # RULE 3's SCOPING, on trial by itself. The warning-only test above passes even against an
+    # unconditional clear-on-success, because the read gate (`has_error`) short-circuits before the
+    # clear runs at all. Only a MIXED attempt — one that records both, so the gate opens — puts the
+    # severity scoping itself under test. This is the test that fails when someone "tidies"
+    # `clear_error_issues` back into `clear_issues`.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    h.service._git = AppendingGit({"cwd": "DesignAssistant"}, h.meta, env_id, WARN, ERR)
+
+    h.service.start(env_id)
+
+    assert h.meta.read(env_id).issues == [WARN]  # the error dropped, the warning kept
+
+
+def test_an_error_appended_during_the_attempt_is_gone_after_a_successful_bringup(
+    tmp_path: Path,
+) -> None:
+    # The OTHER half of rule 3, and the parity-with-today property: a successful attempt PROVES no
+    # error is current, so an error still standing at success is a stale out-of-band one and is
+    # dropped — exactly what the on-success clear has always done. Without this test an
+    # unconditional-KEEP implementation would pass the warning test above.
+    h = _harness(tmp_path)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    h.service._git = AppendingGit({"cwd": "DesignAssistant"}, h.meta, env_id, ERR)
+
+    h.service.start(env_id)
+
+    assert h.meta.read(env_id).issues == []
+    _running(h, env_id)
+    assert h.store.get(env_id).status == EnvStatus.running
+
+
+def test_a_superseded_bringup_leaves_what_it_appended_standing(tmp_path: Path) -> None:
+    # The safe-point edge, decided rather than incidental: an abort at a safe point clears NOTHING.
+    # A supersede says the operator changed their mind, not that the entry was wrong — and the env
+    # is heading for stopped/deleting, where `derive_status` never reads the list anyway. The next
+    # attempt begins by clearing, so nothing accumulates.
+    executor = DeferredExecutor()
+    h = _harness(tmp_path, executor=executor)
+    env = h.service.create(REPO)
+    env_id = env.env_id
+    executor.pending.clear()  # drop the create's own queued bring-up
+    h.service._git = AppendingGit({"cwd": "DesignAssistant"}, h.meta, env_id, WARN)
+
+    h.service.start(env_id)  # queued
+    h.service.stop(env_id)  # …and superseded before it runs (gate generation moves)
+    executor.run_pending()  # the attempt runs, appends, and aborts at safe point 1
+
+    assert h.meta.read(env_id).issues == [WARN]  # left standing, deliberately
+    assert env_id not in h.core.pods_named  # …and it really did abort: no pod was created
+
+
+def test_the_wire_last_error_field_is_no_longer_populated(tmp_path: Path) -> None:
+    # The guard against the shim. `Environment.last_error` lost its source in this slice, and
+    # rebuilding an `ErrorInfo` from a stored `EnvIssue` to keep it alive is exactly the
+    # translation trampoline change-discipline.md forbids. Task 02a projects the stored list onto
+    # `Environment.issues`; task 05 retires this field. Until then it is simply None.
+    h = _harness(tmp_path, git=WritingGit(fail=True))
+    env = h.service.create(REPO)
+
+    projected = h.store.get(env.env_id)
+    assert projected.status == EnvStatus.error  # the failure IS recorded…
+    assert h.meta.read(env.env_id).has_error
+    assert projected.last_error is None  # …and nothing reconstructs the retired field from it
+    # The recorded detail still reaches the operator through the rider, which is re-sourced rather
+    # than removed (CT-33).
+    assert projected.status_reason == h.meta.read(env.env_id).latest_error.detail

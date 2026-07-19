@@ -1815,3 +1815,29 @@ def test_the_failed_pod_error_never_dumps_a_raw_kubernetes_token(reason: str | N
     if reason is not None:
         assert reason not in error.detail
     assert error == failed_pod_error(reason, stamp)  # ONE definition of the text
+
+
+# --- slice 103: the departure gates read an ERROR entry, not a stored entry (CT-32) ------
+
+
+def test_a_warning_only_env_is_still_a_departure_suspect(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `_suspect`'s no-error clause is the recorder's idempotence latch (one incident → one
+    # message). Read as "the list is empty" it would decline an env whose only stored entry is a
+    # warning — so a real eviction on an env that had merely been noted as degraded would go
+    # unrecorded, and the operator's card would explain nothing. A warning latches nothing.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+    metadata_store.append_issue(
+        ENV, EnvIssue(severity=IssueSeverity.warning, title="a service was dropped")
+    )
+
+    _evict(core, context)
+    on_change(ENV)
+
+    meta = metadata_store.read(ENV)
+    assert meta.has_error  # the departure WAS recorded…
+    assert meta.latest_error == departure_error(meta.latest_error.time)
+    assert meta.issues[0].severity is IssueSeverity.warning  # …appended beneath the warning

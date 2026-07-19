@@ -32,6 +32,25 @@ def test_metadata_json_is_camelcase(tmp_path: Path) -> None:
     store.write(new_metadata("e-1", "ns/Repo"))
     text = store.metadata_path("e-1").read_text(encoding="utf-8")
     assert '"envId"' in text and '"createdAt"' in text
+    # The persisted key for the stored issue list (slice 103): `issues`, camelCase like the rest,
+    # and `lastError` is gone from the shape a fresh record is written in.
+    assert '"issues"' in text and "lastError" not in text
+
+
+def test_a_stored_issue_persists_with_camelcase_keys(tmp_path: Path) -> None:
+    # The entries themselves go through `by_alias` too — an `EnvIssue` written here must read back
+    # as the same entry, so the persisted key casing is part of the record's contract.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.append_issue(
+        "e-1",
+        EnvIssue(severity=IssueSeverity.warning, title="t", detail="d", time=NOW),
+    )
+
+    raw = json.loads(store.metadata_path("e-1").read_text(encoding="utf-8"))
+    assert raw["issues"] == [
+        {"severity": "warning", "title": "t", "detail": "d", "time": "2026-07-01T00:00:00Z"}
+    ]
 
 
 def test_read_missing_returns_none(tmp_path: Path) -> None:
@@ -251,6 +270,8 @@ def test_orphan_env_dirs_excludes_system_and_envless_slug(tmp_path: Path) -> Non
 
 
 # --- slice 082: the read-modify-writes are serialised per env (CT-01..CT-03) ------------
+
+NOW = datetime(2026, 7, 1, tzinfo=UTC)
 
 BRINGUP_ERROR = EnvIssue(
     severity=IssueSeverity.error,
@@ -473,3 +494,192 @@ def test_concurrent_mutations_across_envs_do_not_serialise_on_each_other(tmp_pat
     assert elapsed[0] < SLOW / 2  # e-2's mutation did not wait on e-1's in-flight write
     assert store.read("e-2").op is EnvOp.stop
     assert store.read("e-1").latest_error == BRINGUP_ERROR
+
+
+# --- slice 103: the stored startup-issues list (CT-29/CT-30/CT-31/CT-35) ----------------
+
+
+def _legacy_record(store: MetadataStore, env_id: str, **last_error: object) -> None:
+    """Write a genuine PRE-slice-103 ``metadata.json`` — raw JSON carrying ``lastError`` and no
+    ``issues`` key at all. It must be written as raw text, never by constructing an ``EnvMetadata``
+    in Python: the model no longer has the field, and the whole reason the migration is needed is
+    the ``extra="ignore"`` drop that only happens on a real parse of a real file."""
+    path = store.metadata_path(env_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": env_id,
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": "2026-07-01T10:00:00Z",
+                "opSetAt": "2026-07-01T10:00:00Z",
+                "lastError": last_error,
+                "podAliveAt": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_append_round_trips_both_severities_and_the_clears_scope_correctly(
+    tmp_path: Path,
+) -> None:
+    # CT-29: the substrate holds EITHER severity, persists it, reads it back, and each of the three
+    # clears removes exactly what it says. The warning half is SYNTHETIC by design — under this
+    # slice no production path appends one (composition still rejects, which is slice 099's to
+    # change), so the storage seam 099 files against is proven here rather than by a live producer.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    err = EnvIssue(severity=IssueSeverity.error, title="boom", detail="it broke", time=NOW)
+    warn = EnvIssue(severity=IssueSeverity.warning, title="degraded", detail="dropped a service")
+
+    store.append_issue("e-1", err)
+    store.append_issue("e-1", warn)
+
+    # Persisted and read back off disk — not merely held in the returned model.
+    reloaded = store.read("e-1")
+    assert reloaded.issues == [err, warn]  # append order, both severities intact
+    assert reloaded.has_error
+    assert reloaded.latest_error == err
+
+    # The severity-scoped clear keeps the warning…
+    store.clear_error_issues("e-1")
+    kept = store.read("e-1")
+    assert kept.issues == [warn]
+    assert not kept.has_error  # …and a warning-only env has recorded NO failure
+
+    # …and the unconditional clear takes everything.
+    store.clear_issues("e-1")
+    assert store.read("e-1").issues == []
+
+
+def test_has_error_is_not_the_list_being_non_empty(tmp_path: Path) -> None:
+    # CT-32, at the source. This is THE distinction the whole predicate sweep rests on: an env
+    # carrying only warnings has recorded no failure. Every gate in the controller resolves through
+    # this property, so getting it wrong here changes nine behaviours at once.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.append_issue("e-1", EnvIssue(severity=IssueSeverity.warning, title="a"))
+    store.append_issue("e-1", EnvIssue(severity=IssueSeverity.warning, title="b"))
+
+    meta = store.read("e-1")
+    assert meta.issues != []  # the list is non-empty…
+    assert not meta.has_error  # …and the env has still recorded no failure
+    assert meta.latest_error is None
+
+
+def test_latest_error_is_the_newest_error_entry_not_the_first(tmp_path: Path) -> None:
+    # CT-35: `set_error` was an idempotent OVERWRITE, so "the recorded error" was unambiguous and
+    # `status_reason` showed the newest by construction. An append makes first-wins and last-wins
+    # differ, and first-wins would surface the OLDER, superseded failure. Two reachable paths stack
+    # entries with no clear between them (`_teardown`'s handler; `_record_failure`).
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    older = EnvIssue(severity=IssueSeverity.error, title="first", detail="the older failure")
+    warn = EnvIssue(severity=IssueSeverity.warning, title="mid", detail="not a failure at all")
+    newer = EnvIssue(severity=IssueSeverity.error, title="second", detail="the newer failure")
+    for issue in (older, warn, newer):
+        store.append_issue("e-1", issue)
+
+    # The newest ERROR — and a later warning does not displace it.
+    assert store.read("e-1").latest_error == newer
+
+
+def test_a_legacy_last_error_record_migrates_to_a_one_element_error_list(
+    tmp_path: Path,
+) -> None:
+    # CT-31, against a GENUINE legacy record. An env sitting in `error` when this deploys has a
+    # metadata.json carrying `lastError`; `EnvMetadata` is extra="ignore", so without the
+    # convert-on-read the key is dropped silently, `issues` defaults to [] and the env quietly
+    # derives a non-error status with its explanation gone.
+    store = MetadataStore(tmp_path)
+    _legacy_record(
+        store,
+        "e-legacy",
+        type="internal",
+        title="environment bring-up failed",
+        detail="the clone failed",
+        time="2026-07-01T11:00:00Z",
+    )
+
+    meta = store.read("e-legacy")
+
+    assert meta.issues == [
+        EnvIssue(
+            severity=IssueSeverity.error,
+            title="environment bring-up failed",
+            detail="the clone failed",
+            time=datetime(2026, 7, 1, 11, 0, tzinfo=UTC),
+        )
+    ]
+    assert meta.has_error  # …so the env still derives `error` across the deploy
+    # The legacy `type` (a ProblemType) has no counterpart on EnvIssue and is dropped; nothing
+    # parsed the legacy blob as `ErrorInfo` to get here (that model is extra="forbid").
+    assert not hasattr(meta.issues[0], "type")
+
+
+def test_a_legacy_record_with_a_bare_title_migrates_without_a_detail(tmp_path: Path) -> None:
+    # `ErrorInfo.detail` was optional and `EnvIssue.detail` is too — a title-only legacy error
+    # migrates to a title-only entry rather than failing to parse.
+    store = MetadataStore(tmp_path)
+    _legacy_record(
+        store,
+        "e-bare",
+        type="internal",
+        title="the environment has no pod",
+        time="2026-07-01T11:00:00Z",
+    )
+
+    issue = store.read("e-bare").latest_error
+    assert issue.title == "the environment has no pod"
+    assert issue.detail is None
+
+
+def test_the_first_write_after_the_migration_erases_the_legacy_key(tmp_path: Path) -> None:
+    # CT-31's self-retiring half: every mutator rewrites the whole record, so the old shape is gone
+    # for good after one write. That is what makes this a "reconcile that tolerates the old shape
+    # until re-created" (change-discipline.md) rather than a standing dual-shape adapter.
+    store = MetadataStore(tmp_path)
+    _legacy_record(store, "e-legacy", type="internal", title="boom", time="2026-07-01T11:00:00Z")
+
+    store.set_name("e-legacy", "renamed")  # any mutator at all
+
+    text = store.metadata_path("e-legacy").read_text(encoding="utf-8")
+    assert "lastError" not in text
+    assert '"issues"' in text
+    assert store.read("e-legacy").latest_error.title == "boom"  # …and the entry survived the write
+
+
+def test_a_record_already_carrying_issues_is_not_re_converted(tmp_path: Path) -> None:
+    # The migration must be a no-op on a current record, not a second conversion.
+    store = MetadataStore(tmp_path)
+    store.write(new_metadata("e-1", "ns/Repo"))
+    store.append_issue("e-1", EnvIssue(severity=IssueSeverity.warning, title="only this"))
+
+    reread = store.read("e-1")
+    assert reread.issues == [EnvIssue(severity=IssueSeverity.warning, title="only this")]
+
+
+def test_a_legacy_record_with_no_last_error_migrates_to_an_empty_list(tmp_path: Path) -> None:
+    # The migration must not fabricate an entry for an env that never had one.
+    store = MetadataStore(tmp_path)
+    path = store.metadata_path("e-clean")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "envId": "e-clean",
+                "repo": "ns/Repo",
+                "op": "start",
+                "createdAt": "2026-07-01T10:00:00Z",
+                "opSetAt": "2026-07-01T10:00:00Z",
+                "lastError": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    meta = store.read("e-clean")
+    assert meta.issues == []
+    assert not meta.has_error
