@@ -1,7 +1,7 @@
-// Package workpath is the single DISPLAY-ONLY `/work`-relative render rule (D087), shared by the
-// session picker (internal/sessioncli) and the launch-cwd discovery routine (internal/cwds) so the
-// two render candidate directories identically. It owns ONLY the display transform — it never joins
-// or resolves a cwd (that is config.ResolveLaunchCwd, the single launch-cwd rule).
+// Package workpath is the single `/work`-relative render rule (D087), shared by the session picker
+// (internal/sessioncli) and the launch-cwd discovery routine (internal/cwds) so the two render
+// candidate directories identically. It owns ONLY the string transform — it never joins or resolves
+// a cwd (that is config.ResolveLaunchCwd, the single launch-cwd rule).
 package workpath
 
 import "strings"
@@ -13,10 +13,15 @@ const workPrefix = "/work/"
 // Display renders an absolute cwd in the operator-facing relative-under-/work form (D087): a cwd
 // beginning with the literal prefix "/work/" shows the segment after it (/work/DesignAssistant ->
 // DesignAssistant, /work/a/b -> a/b); /work itself and any non-/work cwd (/home/me, /tmp/x,
-// /workshop) render absolute verbatim. It never feeds launching, so the canonical recorded and
-// launch forms always stay the absolute path. It is not purely cosmetic, though: the session picker
-// compares the New tab's candidates against the rendered target in display space, so this render is
-// that comparison's key and a change to it moves the match.
+// /workshop) render absolute verbatim.
+//
+// This render is NOT presentation-only. Its output IS the launch-cwd candidate list (internal/cwds
+// renders each discovered folder through it), and the picker sends a candidate row's string VERBATIM
+// as the launch cwd — so a rendered value is what reaches Client.Start, and config.ResolveLaunchCwd
+// re-roots it onto /work to produce the absolute cwd finally recorded. The picker also compares the
+// New tab's candidates against the rendered target in display space, so this is that comparison's
+// key. Changing the render moves both the match and the directory a session launches in; whatever it
+// emits must stay re-rootable.
 //
 // A degenerate exact "/work/" (trailing slash) input would otherwise strip to "". In practice the
 // rendered cwd is an absolute path without a trailing slash, so this is a defensive guard: strip only
