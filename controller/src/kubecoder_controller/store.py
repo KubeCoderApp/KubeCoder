@@ -42,6 +42,7 @@ from kubecoder_contracts import (
     PodRestart,
     Port,
     PortType,
+    SambaCapability,
     ServiceSelector,
     ServiceStatus,
     Storage,
@@ -193,6 +194,10 @@ class EnvironmentBuilder:
                 ),
             ),
             github=GithubCapability(level=github_level),
+            # Deployment-wide (D139): the samba sidecar is composed into every env pod iff the
+            # ``controllerConfig.samba`` block is present, so the presence of that block IS the
+            # signal — identical on every env, never gated on status or pod readiness.
+            samba=SambaCapability(enabled=self._config.samba is not None),
         )
 
         services = self._build_services(manifest, pod, dns_name)

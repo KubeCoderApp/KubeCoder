@@ -58,6 +58,7 @@ from kubecoder_contracts import (
     RestartDeltaField,
     ResultEvent,
     RuntimeState,
+    SambaCapability,
     ServiceSelector,
     SessionCwdsResponse,
     SessionEntry,
@@ -98,6 +99,7 @@ def _sample_environment() -> Environment:
             claude_code=ClaudeCodeCapability(enabled=True, session_state="running"),
             code_tunnel=CodeTunnelCapability(enabled=True, auto_start=False, state="inactive"),
             github=GithubCapability(level=GithubLevel.rw),
+            samba=SambaCapability(enabled=True),
         ),
         endpoints=Endpoints(
             dns_name="pvginkel-designassistant-a3efb1.home",
@@ -142,6 +144,46 @@ def test_environment_name_round_trips_from_camel_case() -> None:
     wire = env.model_dump(by_alias=True)
     assert wire["name"] == "My Env"
     assert Environment.model_validate(wire) == env
+
+
+def test_samba_capability_round_trips_from_camel_case() -> None:
+    # CT-01: the samba capability is a required member carrying a required `enabled` bool. The
+    # wire key is the bare `samba` (to_camel is identity here — no explicit alias needed).
+    env = _sample_environment()
+    wire = env.model_dump(by_alias=True)
+    assert wire["capabilities"]["samba"] == {"enabled": True}
+    assert Environment.model_validate(wire) == env
+
+    env.capabilities.samba.enabled = False
+    assert env.model_dump(by_alias=True)["capabilities"]["samba"]["enabled"] is False
+
+
+def test_environment_rejects_missing_samba_capability() -> None:
+    # CT-01: `samba` is REQUIRED — a capabilities block without it fails validation rather than
+    # defaulting to a silent "no samba". No default anywhere on the path.
+    wire = _sample_environment().model_dump(by_alias=True)
+    del wire["capabilities"]["samba"]
+    with pytest.raises(ValidationError):
+        Environment.model_validate(wire)
+
+
+def test_samba_capability_survives_event_payload() -> None:
+    # CT-01: one schema serves reads AND surface-② events, so the samba signal rides the event
+    # payload too — the bot reconciles the same field from either path (D083).
+    env = _sample_environment()
+    env.capabilities.samba.enabled = False
+    ev = EventEnvelope(
+        id="0f8c",
+        type=EventType.ready,
+        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    wire = ev.model_dump(by_alias=True)
+    assert wire["data"]["capabilities"]["samba"] == {"enabled": False}
+    parsed = EventEnvelope.model_validate(wire)
+    assert isinstance(parsed.data, Environment)
+    assert parsed.data.capabilities.samba.enabled is False
 
 
 def test_event_data_union_picks_environment() -> None:

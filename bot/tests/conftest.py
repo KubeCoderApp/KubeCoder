@@ -65,6 +65,7 @@ from kubecoder_contracts import (
     RepoSyncOutcome,
     RepoSyncResult,
     RestartDeltaField,
+    SambaCapability,
     ScoredRepoItem,
     SessionMode,
     SessionOpResult,
@@ -332,6 +333,10 @@ def make_env(
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
     dead_weight_copies: list[DeadWeightCopy] | None = None,
+    # Deployment-wide samba signal (D139). Defaults to enabled because that is what the deployed
+    # config does today (the chart ships a samba block), so the render tests keep exercising the
+    # SMB share line; pass False to build an env from a samba-less deployment.
+    samba_enabled: bool = True,
 ) -> Environment:
     return Environment(
         env_id=env_id,
@@ -344,6 +349,7 @@ def make_env(
             claude_code=ClaudeCodeCapability(enabled=True, session_state="running"),
             code_tunnel=CodeTunnelCapability(enabled=True, state=tunnel_state, url=tunnel_url),
             github=GithubCapability(level=GithubLevel.rw),
+            samba=SambaCapability(enabled=samba_enabled),
         ),
         ports=ports if ports is not None else [],
         endpoints=Endpoints(dns_name=f"{env_id}.home", loadBalancerIP="10.2.1.37"),

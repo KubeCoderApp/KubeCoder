@@ -26,6 +26,7 @@ def _env_json(env_id: str = "e-1", status: str = "provisioning") -> dict:
             "claudeCode": {"enabled": True},
             "codeTunnel": {"enabled": True, "state": "inactive"},
             "github": {"level": "rw"},
+            "samba": {"enabled": True},
         },
         "endpoints": {"dnsName": f"{env_id}.home"},
         "memoryLimit": "8Gi",

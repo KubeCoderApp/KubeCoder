@@ -1,9 +1,9 @@
 # KubeCoder — Kubecoder-Contracts
 
 The shared **pydantic v2** wire-contract models for KubeCoder — the in-code single
-source of truth for the request/response, event, manifest, and worker-input shapes that
-the controller, worker, and bot exchange. It is a library, not a service: the apps import
-it as a workspace dependency. The human-readable companion contracts live in
+source of truth for the request/response, event, manifest, and worker-input shapes the
+apps exchange. It is a library, not a service: the apps import it as a workspace
+dependency. The human-readable companion contracts live in
 `../KubeCoderSpecs/api/*.md`; this package is their executable counterpart.
 
 ## Sandbox environment
@@ -11,23 +11,27 @@ it as a workspace dependency. The human-readable companion contracts live in
 - The monorepo is available at `/work/KubeCoder`.
 - This package lives under `packages/kubecoder-contracts/` — a `uv` workspace member
   (`[tool.uv.sources] kubecoder-contracts = { workspace = true }`) depended on by the
-  `controller/`, `worker/`, and `bot/` apps.
+  `controller/`, `bot/`, and `mcp-server/` apps.
 - Dev agents work scoped to the `packages/kubecoder-contracts/` subdirectory but commit
   to the single shared repository.
 
 ## Design philosophy
 
 - **Always do the clean refactor.** Changing a model means updating every consuming app
-  (`controller/`, `worker/`, `bot/`) **and** the matching markdown contract in
-  `../KubeCoderSpecs/api/*.md` in the same change. Do not add optional parameters that
+  (`controller/`, `bot/`, `mcp-server/` — the three Python apps that import this package;
+  the Go `worker/` consumes the *generated* projection of the worker subset instead, see
+  `docs/go-codegen.md`) **and** the matching markdown contract in
+  `../KubeCoderSpecs/api/*.md` in the same change. That includes each app's **test
+  fixtures**: a new required field breaks every hand-written wire payload, and the full
+  workspace suite is what proves you found them all. Do not add optional parameters that
   default to old behavior, adapter layers, or shims. The number of files changed is not a
   cost; incomplete migrations are.
-- **No backwards compatibility.** There are no external consumers — all three apps are
+- **No backwards compatibility.** There are no external consumers — the apps are
   developed and deployed together. There is never a reason to preserve an old wire shape.
 - **No tombstones.** When a field or model is removed, delete it completely from the
   module, the `__init__.py` re-exports, and `__all__`. No commented-out fields, no
   `# removed` markers, no re-exports at old import paths.
-- Because all three apps import these models, a change here **ripples**: keep this package
+- Because every app imports these models, a change here **ripples**: keep this package
   and `../KubeCoderSpecs/api/*.md` in lockstep — the code and the markdown contract are
   one unit of change.
 

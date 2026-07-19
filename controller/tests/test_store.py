@@ -18,7 +18,14 @@ from kubecoder_controller.live import LiveCache, LivePod, LiveService, WorkerSta
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 from kubecoder_controller.store import EnvironmentStore, _port_url
 
-from .conftest import SAMPLE_CONFIG, SAMPLE_MANIFEST, make_store, seed_worker_status, write_env
+from .conftest import (
+    SAMBA_CONFIG_BLOCK,
+    SAMPLE_CONFIG,
+    SAMPLE_MANIFEST,
+    make_store,
+    seed_worker_status,
+    write_env,
+)
 
 
 def _store(
@@ -90,6 +97,39 @@ def test_reconstructs_running_environment(
     assert env.endpoints.load_balancer_ip == "10.2.1.37"
 
     assert env.setup is None  # the seeded cache entry carried no setup blob
+
+
+def test_samba_capability_projects_from_config_block_presence(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-02: the samba capability mirrors the presence of the ``controllerConfig.samba`` block —
+    # the deployment-wide on/off switch (D139) — and nothing else. The SAME env projected under a
+    # config WITH the block reports enabled, and under the shared samba-less SAMPLE_CONFIG reports
+    # disabled, even though it is running with a populated dns_name (the dead-SMB-line case).
+    env_id = "e-samba"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+
+    samba_config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "samba": SAMBA_CONFIG_BLOCK}
+    )
+    with_samba, cache, _wsc = _store(samba_config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    enabled = with_samba.get(env_id)
+    assert enabled is not None
+    assert enabled.status == EnvStatus.running
+    assert enabled.endpoints.dns_name == f"{env_id}.home"
+    assert enabled.capabilities.samba.enabled is True
+
+    # SAMPLE_CONFIG deliberately carries no samba block (see its conftest note).
+    without_samba, cache2, _wsc2 = _store(config, settings, metadata_store)
+    cache2.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    disabled = without_samba.get(env_id)
+    assert disabled is not None
+    assert disabled.status == EnvStatus.running
+    assert disabled.endpoints.dns_name == f"{env_id}.home"
+    assert disabled.capabilities.samba.enabled is False
 
 
 def test_display_name_projects_when_set(

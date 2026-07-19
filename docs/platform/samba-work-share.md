@@ -12,6 +12,15 @@ is absent, no env pod has it and composition is byte-for-byte unchanged. It is *
 catalog entry and **not** manifest-selected — a repo cannot opt in or out, and there is no
 per-manifest knob. The presence of the config block is the deployment-wide on/off switch.
 
+That switch is **surfaced on the wire** so consumers do not have to assume samba is on: the
+controller projects it onto every env snapshot as `capabilities.samba.enabled` (block present ⇒
+`true`, absent ⇒ `false`), in the same projection seam that serves both surface-① reads and
+surface-② event payloads. It is a one-bit signal — no host, share name, or port rides with it,
+because the share is fixed at `/work` and the host is the env's existing `endpoints.dnsName`. Being
+deployment-wide, it is identical on every env in a snapshot and is **not** gated on env status or
+sidecar readiness; a consumer that renders the share applies its own status/reachability gates on
+top.
+
 It shares **`/work` only** (the source tree), read-write, over authenticated SMB on **445/TCP**. It
 does **not** share the home (`/home/<user>`) or any other path, and it drops the legacy NetBIOS
 ports (137/138/139) — only 445 is exposed.

@@ -104,10 +104,26 @@ class GithubCapability(CamelModel):
     level: GithubLevel
 
 
+class SambaCapability(CamelModel):
+    """Whether env pods carry the Samba `/work` sidecar (D139).
+
+    **Deployment-wide, not per-env**: the controller composes the sidecar into *every* env pod
+    when the `controllerConfig.samba` block is present and into none when it is absent, so this
+    flag is identical on every environment in a snapshot. It is not a per-env toggle, and no
+    manifest can opt an env in or out. Consumers that render the SMB share (host from
+    `Endpoints.dns_name`, share fixed at `work`) gate on it so a samba-less deployment shows no
+    share; they apply their own status/reachability gates on top — `enabled` says the sidecar is
+    composed, not that it is up.
+    """
+
+    enabled: bool
+
+
 class Capabilities(CamelModel):
     claude_code: ClaudeCodeCapability
     code_tunnel: CodeTunnelCapability
     github: GithubCapability
+    samba: SambaCapability
 
 
 class ExposedPort(CamelModel):

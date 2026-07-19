@@ -3,7 +3,9 @@
 These are the conventions the wire models in `src/kubecoder_contracts/` actually follow.
 Every claim below is grounded in a real module. When you add or change a model, follow the
 pattern of its module and mirror the change in `../../KubeCoderSpecs/api/*.md` and the
-consuming apps (`controller/`, `worker/`, `bot/`) in the same change.
+consuming apps (`controller/`, `bot/`, `mcp-server/` — the Python importers; the Go
+`worker/` consumes the generated projection instead, see [go-codegen.md](go-codegen.md)) in
+the same change, their test fixtures included.
 
 ## The two base classes
 
@@ -125,7 +127,9 @@ both, and remove them from both when deleted (no re-exports left at old paths).
 
 This package and `../../KubeCoderSpecs/api/*.md` are one unit of change. A field added,
 renamed, retyped, or removed here must be reflected in the matching markdown contract and in
-every app that imports the model — in the same change. A change to a model in the **worker
+every app that imports the model — in the same change. A **required** field additionally
+breaks every hand-written camelCase fixture across the workspace suites; the full
+`uv run pytest` is what proves you found them all. A change to a model in the **worker
 codegen closure** additionally requires regenerating the Go projection; see
 [go-codegen.md](go-codegen.md). The model docstrings cite the relevant spec file and `Dxxx`
 decisions; keep those citations accurate when you edit.

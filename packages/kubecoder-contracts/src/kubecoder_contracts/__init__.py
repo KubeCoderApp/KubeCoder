@@ -37,6 +37,7 @@ from .environment import (
     PodRestart,
     Port,
     PortType,
+    SambaCapability,
     ServiceStatus,
     Storage,
 )
@@ -150,6 +151,7 @@ __all__ = [
     "PodRestart",
     "Port",
     "PortType",
+    "SambaCapability",
     "ServiceStatus",
     "Storage",
     # events
