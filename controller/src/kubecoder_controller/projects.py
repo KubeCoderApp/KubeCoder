@@ -86,9 +86,9 @@ class ProjectService:
         try:
             return await call(pod_ip, token)
         except WorkerUnreachable as exc:
-            raise self._unreachable(exc) from exc
+            raise self._unreachable(env_id, exc) from exc
         except httpx.HTTPStatusError as exc:
-            raise self._worker_origin(exc) from exc
+            raise self._worker_origin(env_id, exc) from exc
 
     def _resolve(self, env_id: str) -> tuple[str, str]:
         """(pod IP, control token) for a running env, or a mapped ProblemException."""
@@ -118,24 +118,31 @@ class ProjectService:
         return base64.b64decode(raw).decode("utf-8")
 
     @staticmethod
-    def _unreachable(exc: Exception) -> ProblemException:
-        """502 with operator-facing copy only — the raw transport error goes to the log."""
-        logger.warning("worker project op — worker unreachable: %s", exc)
+    def _unreachable(env_id: str, exc: Exception) -> ProblemException:
+        """502 with operator-facing copy only — the raw transport error goes to the log, tagged
+        with the env. A transport error stringifies to "All connection attempts failed" and names
+        neither the env nor the pod IP, so without ``env=`` the log line cannot be tied to the
+        environment that failed."""
+        logger.warning("worker project op unreachable env=%s: %s", env_id, exc)
         return ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
 
     @staticmethod
-    def _worker_origin(exc: httpx.HTTPStatusError) -> ProblemException:
-        """Map a worker-origin HTTP status to the controller's own problem+json: a worker 404 →
+    def _worker_origin(env_id: str, exc: httpx.HTTPStatusError) -> ProblemException:
+        """Map a worker-origin HTTP status to the controller's own problem+json — a worker 404 →
         404 not-found (unknown ``{verb}`` or a selector naming no component), everything else
-        (incl. a 500 from a malformed ``.kubecoder/project.yaml``) → 500 internal.
+        (incl. a 500 from a malformed ``.kubecoder/project.yaml``) → 500 internal — and log the
+        raw httpx error, which the operator-facing ``detail`` deliberately never carries.
 
-        The raw httpx error is logged — the only diagnostic for a worker-origin failure — and
-        never put in the operator-facing ``detail``."""
-        logger.warning(
-            "worker project op — worker returned %s: %s", exc.response.status_code, exc
-        )
-        if exc.response.status_code == 404:
-            return ProblemException(
+        The level follows the outcome, as in the session proxy: the mapped 404 is an ordinary
+        result whose curated title says what happened, so it logs at ``debug``; the 500
+        fall-through leaves the operator a bare title, so it logs at ``warning``."""
+        status = exc.response.status_code
+        if status == 404:
+            problem = ProblemException(
                 404, ProblemType.not_found, "unknown project verb or component"
             )
-        return ProblemException(500, ProblemType.internal, "worker project op failed")
+        else:
+            problem = ProblemException(500, ProblemType.internal, "worker project op failed")
+        log = logger.warning if problem.problem.status == 500 else logger.debug
+        log("worker project op failed env=%s status=%s: %s", env_id, status, exc)
+        return problem

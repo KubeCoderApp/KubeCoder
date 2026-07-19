@@ -29,11 +29,25 @@ exception must never be passed into either. A
 status link into a Telegram message, which is what slice 085 fixed.
 
 The raw text is still the pod log's only diagnostic for a worker-origin failure, so it is **logged,
-not dropped**. The worker-proxy mappings (`sessions.py`, `projects.py`, `tunnel.py`) log the
-exception at `warning` and raise a problem carrying operator copy only. Where there is nothing to
-tell the operator beyond the `title` — "worker is unreachable", "worker session op failed" — the
-problem carries **no `detail`** at all; `render.refusal` appends `detail` only when it is truthy, so
-this renders as a clean one-liner.
+not dropped**. The worker-proxy mappings (`sessions.py`, `projects.py`, `tunnel.py`) log it and raise
+a problem carrying operator copy only. Where there is nothing to tell the operator beyond the
+`title` — "worker is unreachable", "worker session op failed" — the problem carries **no `detail`**
+at all; `render.refusal` appends `detail` only when it is truthy, so this renders as a clean
+one-liner.
+
+Two things make that log line worth reading:
+
+- **The level follows the outcome.** A failure whose operator-facing text was stripped — the `500
+  internal` fall-through and the `502 worker-unreachable` — logs at `warning`, above the production
+  `INFO` threshold (`main.py`). A *mapped* `404`/`409` keeps a curated title that already says what
+  happened and lost nothing, so its raw text logs at `debug`: a busy-session `409` is ordinary
+  traffic, and routing it to `warning` would bury the real failures.
+- **The line names the environment.** An `httpx.HTTPStatusError` message embeds the worker URL, but a
+  *transport* error stringifies to bare `"All connection attempts failed"` — no env, no pod IP. Since
+  the operator-facing half is now a generic one-liner, an unattributed log line would leave the pair
+  of surfaces identifying the failing env less well than the leak they replaced. So these lines carry
+  `env=<env-id>` (the house convention, cf. `notifications.py`), and `tunnel.py` — where `start`,
+  `status` and `stop` share one helper — also names the op.
 
 `str(exc)` is not itself the smell — surfacing a *library* exception is. An internal exception type
 whose message is already operator-facing prose is fine to pass through: `repos.py` raises

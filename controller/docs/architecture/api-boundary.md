@@ -39,8 +39,9 @@ Provisioning and teardown are asynchronous: `create`/`delete`/`reset` answer a f
 with the env in its pending state and a `Location` header on create; `stop`/`start` answer **200** if
 the env is already in the target state, else **202** (idempotent). The terminal outcome arrives as a
 surface-② event and is always observable by polling. The one synchronous refusal is the admission
-gate (409 — see [admission.md](../lifecycle/admission.md)). Errors are problem+json (see
-[errors.md](errors.md)).
+gate (409 — see [admission.md](../lifecycle/admission.md)). Errors are problem+json, and a
+problem's `title`/`detail` are **operator-facing copy** — the bot renders them into the chat, so raw
+library-exception text never goes there; it goes to the log. Both: [errors.md](errors.md).
 
 ## Who may call the boundary (D043/D101/D102)
 

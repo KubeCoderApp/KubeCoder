@@ -48,21 +48,21 @@ class TunnelService:
         try:
             return await self._worker.start_tunnel(pod_ip, token)
         except WorkerUnreachable as exc:
-            raise self._unreachable(exc) from exc
+            raise self._unreachable(env_id, "start", exc) from exc
 
     async def status(self, env_id: str) -> TunnelStatus:
         pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
         try:
             return await self._worker.get_tunnel(pod_ip, token)
         except WorkerUnreachable as exc:
-            raise self._unreachable(exc) from exc
+            raise self._unreachable(env_id, "status", exc) from exc
 
     async def stop(self, env_id: str) -> None:
         pod_ip, token = await anyio.to_thread.run_sync(self._resolve, env_id)
         try:
             await self._worker.stop_tunnel(pod_ip, token)
         except WorkerUnreachable as exc:
-            raise self._unreachable(exc) from exc
+            raise self._unreachable(env_id, "stop", exc) from exc
 
     # --- helpers -----------------------------------------------------------------------
 
@@ -94,7 +94,10 @@ class TunnelService:
         return base64.b64decode(raw).decode("utf-8")
 
     @staticmethod
-    def _unreachable(exc: Exception) -> ProblemException:
-        """502 with operator-facing copy only — the raw transport error goes to the log."""
-        logger.warning("worker tunnel op — worker unreachable: %s", exc)
+    def _unreachable(env_id: str, op: str, exc: Exception) -> ProblemException:
+        """502 with operator-facing copy only — the raw transport error goes to the log, tagged
+        with the env and the tunnel op. A transport error stringifies to "All connection attempts
+        failed" and names neither, and all three tunnel ops funnel through here, so without these
+        two tags the line identifies neither the environment nor what was attempted."""
+        logger.warning("worker tunnel %s unreachable env=%s: %s", op, env_id, exc)
         return ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")

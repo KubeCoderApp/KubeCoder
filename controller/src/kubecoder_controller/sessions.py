@@ -198,16 +198,18 @@ class SessionService:
         try:
             upstream = await cm.__aenter__()
         except httpx.HTTPError as exc:  # connect/read timeout opening the stream — worker silent
-            raise self._unreachable(exc) from exc
+            raise self._unreachable(env_id, exc) from exc
         if upstream.status_code != 200:
+            # Drain the (small) problem body: it releases the connection AND it is the only error
+            # text this leg has — no ``raise_for_status`` runs here, so there is no exception
+            # message to log the way the buffered ops do.
             try:
-                await upstream.aread()  # drain the (small) problem body so the connection releases
+                body = await upstream.aread()
             finally:
                 await cm.__aexit__(None, None, None)
-            logger.warning(
-                "worker session op — response stream returned %s", upstream.status_code
+            raise self._worker_origin(
+                env_id, upstream.status_code, body.decode("utf-8", "replace")
             )
-            raise self._worker_origin_code(upstream.status_code)
         return self._passthrough(cm, upstream)
 
     # --- helpers -----------------------------------------------------------------------
@@ -233,9 +235,9 @@ class SessionService:
         try:
             return await call(pod_ip, token)
         except WorkerUnreachable as exc:
-            raise self._unreachable(exc) from exc
+            raise self._unreachable(env_id, exc) from exc
         except httpx.HTTPStatusError as exc:
-            raise self._worker_origin(exc) from exc
+            raise self._worker_origin(env_id, exc.response.status_code, str(exc)) from exc
 
     def _resolve(self, env_id: str) -> tuple[str, str]:
         """(pod IP, control token) for a running env, or a mapped ProblemException."""
@@ -265,34 +267,39 @@ class SessionService:
         return base64.b64decode(raw).decode("utf-8")
 
     @staticmethod
-    def _unreachable(exc: Exception) -> ProblemException:
-        """502 with operator-facing copy only — the raw transport error goes to the log."""
-        logger.warning("worker session op — worker unreachable: %s", exc)
+    def _unreachable(env_id: str, exc: Exception) -> ProblemException:
+        """502 with operator-facing copy only — the raw transport error goes to the log, tagged
+        with the env. A transport error stringifies to "All connection attempts failed" and names
+        neither the env nor the pod IP, so without ``env=`` the log line cannot be tied to the
+        environment that failed."""
+        logger.warning("worker session op unreachable env=%s: %s", env_id, exc)
         return ProblemException(502, ProblemType.worker_unreachable, "worker is unreachable")
 
     @staticmethod
-    def _worker_origin(exc: httpx.HTTPStatusError) -> ProblemException:
-        """Log the raw httpx error (the only diagnostic for a worker-origin failure) and map the
-        status; the operator-facing problem never carries the exception text."""
-        logger.warning(
-            "worker session op — worker returned %s: %s", exc.response.status_code, exc
-        )
-        return SessionService._worker_origin_code(exc.response.status_code)
-
-    @staticmethod
-    def _worker_origin_code(status: int) -> ProblemException:
-        """Map a worker-origin HTTP status to the controller's own problem+json: a worker 404 →
+    def _worker_origin(env_id: str, status: int, raw: str) -> ProblemException:
+        """Map a worker-origin HTTP status to the controller's own problem+json — a worker 404 →
         404 not-found, a worker **409 → 409 session-busy** (the no-queue busy signal; only the
         headless send yields one — kept distinct from the controller's own env-not-running 409
         ``conflict`` by its ``session-busy`` type so an ① driver can tell "busy, re-poll" from an
-        internal failure, M3), everything else (incl. 500) → 500 internal.
+        internal failure, M3), everything else (incl. 500) → 500 internal — and log the worker's
+        raw error text, which the operator-facing problem deliberately never carries.
 
-        Every ``detail`` here is copy written for the operator; the worker's own error text is
-        logged by the callers, never reflected onto surface ①."""
+        Both worker-origin paths come through here: the buffered ops pass the ``httpx`` message,
+        the response stream passes the worker's drained problem body.
+
+        The level follows the outcome. A mapped 404/409 is an ordinary result whose curated title
+        already tells the operator what happened, so its raw text logs at ``debug`` — routing an
+        expected busy-session reply to ``warning`` would bury the real failures. The 500
+        fall-through leaves the operator a bare title, so its diagnostic goes to ``warning``,
+        above the production INFO threshold."""
         if status == 404:
-            return ProblemException(404, ProblemType.not_found, "session not found")
-        if status == 409:
-            return ProblemException(
+            problem = ProblemException(404, ProblemType.not_found, "session not found")
+        elif status == 409:
+            problem = ProblemException(
                 409, ProblemType.session_busy, "session is busy with an in-flight turn"
             )
-        return ProblemException(500, ProblemType.internal, "worker session op failed")
+        else:
+            problem = ProblemException(500, ProblemType.internal, "worker session op failed")
+        log = logger.warning if problem.problem.status == 500 else logger.debug
+        log("worker session op failed env=%s status=%s: %s", env_id, status, raw)
+        return problem

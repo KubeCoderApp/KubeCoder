@@ -681,9 +681,11 @@ def test_worker_500_problem_carries_no_raw_exception_text(
     body = problem.model_dump_json()
     assert "http://" not in body
     assert "developer.mozilla.org" not in body
-    # ...and the diagnostic is not merely dropped on the floor: the pod log has the raw text.
+    # ...and the diagnostic is not merely dropped on the floor: the pod log has the raw text,
+    # attributed to the env that failed.
     assert "http://10.0.0.7:44555/sessions" in caplog.text
     assert "developer.mozilla.org" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
 
 
 def test_worker_unreachable_problem_carries_no_raw_exception_text(
@@ -693,7 +695,12 @@ def test_worker_unreachable_problem_carries_no_raw_exception_text(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Same posture for the transport half — a raw ``httpx`` transport message ("All connection
-    attempts failed") is the same class of leak, and is logged rather than surfaced."""
+    attempts failed") is the same class of leak, and is logged rather than surfaced.
+
+    The log line must name the env: unlike an ``HTTPStatusError``, whose message embeds the worker
+    URL, a transport error names neither the env nor the pod IP. Without ``env=`` the operator's
+    message and the log line together identify the failing environment less well than the leak
+    they replaced."""
     svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
 
     with caplog.at_level(logging.WARNING, logger="kubecoder_controller.sessions"):
@@ -706,6 +713,7 @@ def test_worker_unreachable_problem_carries_no_raw_exception_text(
     assert problem.title == "worker is unreachable"
     assert problem.detail is None
     assert "connection refused" in caplog.text  # the FakeWorker's raw transport message
+    assert f"env={ENV_ID}" in caplog.text
 
 
 def test_worker_404_keeps_its_curated_copy(
@@ -718,3 +726,55 @@ def test_worker_404_keeps_its_curated_copy(
     assert exc.value.problem.status == 404
     assert exc.value.problem.type == "not-found"
     assert exc.value.problem.title == "session not found"
+
+
+def test_curated_worker_4xx_logs_below_warning(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A worker 409 (send to a busy session) is an ordinary, expected outcome whose curated title
+    already tells the operator what happened. Its raw text is still recorded, but at ``debug`` —
+    logging every busy reply at WARNING, full httpx message and MDN link included, would bury the
+    genuine failures this change is meant to make findable."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=409))
+
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.sessions"):
+        with pytest.raises(ProblemException):
+            asyncio.run(svc.send(ENV_ID, "claude", "hi"))
+
+    levels = [r.levelno for r in caplog.records if r.name == "kubecoder_controller.sessions"]
+    assert levels == [logging.DEBUG]
+    assert "developer.mozilla.org" in caplog.text  # ...but the diagnostic is not lost
+    assert f"env={ENV_ID}" in caplog.text
+
+
+def test_response_stream_failure_logs_the_worker_problem_body(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The SSE leg has no ``httpx`` exception to stringify — ``raise_for_status`` never runs on it.
+    The worker's problem body, which this leg already drains to release the connection, is the only
+    error text it has, so that is what reaches the log. Otherwise a failed stream would be the one
+    worker-origin failure with nothing on either surface."""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            500, json={"type": "internal", "title": "claude binary missing", "status": 500}
+        )
+
+    svc = _service(
+        config, settings, metadata_store, FakeWorker(), response_stream=_sse_source(handler)
+    )
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.sessions"):
+        with pytest.raises(ProblemException) as exc:
+            asyncio.run(svc.response(ENV_ID, "claude", None, None))
+
+    assert exc.value.problem.status == 500
+    assert exc.value.problem.detail is None  # nothing leaked to the operator...
+    assert "claude binary missing" in caplog.text  # ...and the cause is in the log
+    assert f"env={ENV_ID}" in caplog.text

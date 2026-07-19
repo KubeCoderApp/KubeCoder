@@ -149,3 +149,27 @@ def test_worker_unreachable_problem_carries_no_raw_exception_text(
     assert problem.title == "worker is unreachable"
     assert problem.detail is None
     assert "connection refused" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
+
+
+def test_unreachable_log_distinguishes_the_three_tunnel_ops(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """start / status / stop all funnel through the one ``_unreachable`` helper, and a transport
+    error's message names neither the env nor the operation — so the helper tags both, and the
+    three ops do not collapse into one indistinguishable line."""
+    svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
+
+    with caplog.at_level(logging.WARNING, logger="kubecoder_controller.tunnel"):
+        for call in (svc.start, svc.status, svc.stop):
+            with pytest.raises(ProblemException):
+                asyncio.run(call(ENV_ID))
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "kubecoder_controller.tunnel"]
+    assert len(set(lines)) == 3  # each op is distinguishable in the log
+    for op, line in zip(("start", "status", "stop"), lines, strict=True):
+        assert op in line
+        assert f"env={ENV_ID}" in line

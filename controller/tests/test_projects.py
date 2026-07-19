@@ -239,6 +239,7 @@ def test_worker_500_problem_carries_no_raw_exception_text(
     assert "http://" not in body
     assert "developer.mozilla.org" not in body
     assert "http://10.0.0.7:44555/projects/build" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
 
 
 def test_worker_unreachable_problem_carries_no_raw_exception_text(
@@ -247,6 +248,8 @@ def test_worker_unreachable_problem_carries_no_raw_exception_text(
     metadata_store: MetadataStore,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """As in the session proxy, the transport error's message names neither the env nor the pod
+    IP, so the log line has to carry the env itself."""
     svc = _service(config, settings, metadata_store, FakeWorker(unreachable=True))
 
     with caplog.at_level(logging.WARNING, logger="kubecoder_controller.projects"):
@@ -258,3 +261,23 @@ def test_worker_unreachable_problem_carries_no_raw_exception_text(
     assert problem.type == "worker-unreachable"
     assert problem.detail is None
     assert "connection refused" in caplog.text
+    assert f"env={ENV_ID}" in caplog.text
+
+
+def test_curated_worker_404_logs_below_warning(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unknown verb/component is an ordinary client-side outcome with curated operator copy —
+    its raw text is recorded at ``debug``, not as a warning."""
+    svc = _service(config, settings, metadata_store, FakeWorker(http_status=404))
+
+    with caplog.at_level(logging.DEBUG, logger="kubecoder_controller.projects"):
+        with pytest.raises(ProblemException):
+            asyncio.run(svc.run(ENV_ID, "nope", None))
+
+    levels = [r.levelno for r in caplog.records if r.name == "kubecoder_controller.projects"]
+    assert levels == [logging.DEBUG]
+    assert f"env={ENV_ID}" in caplog.text
