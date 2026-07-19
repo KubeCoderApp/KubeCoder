@@ -470,6 +470,53 @@ def test_timezone_honored_when_set() -> None:
     assert config.timezone == "America/New_York"
 
 
+# --- slice 085: headlampLogsUrl + the logs-redirect link builder (D171) -----------------
+
+
+def test_headlamp_logs_url_defaults_to_unset() -> None:
+    # An absent key (SAMPLE_CONFIG omits it) parses fine and yields no link — the pre-chart state
+    # the code ships in, where GET /logs/{envId} 404s. Optional is forced: a required key would
+    # refuse startup until the chart delivers the value.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.headlamp_logs_url is None
+    assert config.headlamp_logs_link("env-x") is None
+
+
+def test_headlamp_logs_url_parses_and_substitutes_token() -> None:
+    # The camelCase authoring key decodes, and the builder substitutes the literal {env_id} token
+    # — the same substitution the bot does, so one template string moves between the two unchanged.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["headlampLogsUrl"] = "https://headlamp.home/c/main/pods/ns/{env_id}?tab=logs"
+    config = ControllerConfig.model_validate(data)
+    assert config.headlamp_logs_url == "https://headlamp.home/c/main/pods/ns/{env_id}?tab=logs"
+    assert (
+        config.headlamp_logs_link("env-x")
+        == "https://headlamp.home/c/main/pods/ns/env-x?tab=logs"
+    )
+
+
+def test_headlamp_logs_url_without_token_is_verbatim() -> None:
+    # A template carrying no {env_id} token is a no-op substitution and redirects to itself. The
+    # value is operator-owned and opaque, so this is accepted, never validated into a startup
+    # refusal (the timezone posture, not the externalBaseUrl one).
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["headlampLogsUrl"] = "https://headlamp.home/"
+    config = ControllerConfig.model_validate(data)
+    assert config.headlamp_logs_link("env-x") == "https://headlamp.home/"
+
+
+def test_headlamp_logs_url_substitutes_every_occurrence() -> None:
+    # str.replace substitutes ALL occurrences — a Headlamp link that repeats the pod name (path +
+    # query) resolves fully rather than half-substituted.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["headlampLogsUrl"] = "https://headlamp.home/pods/{env_id}?container={env_id}"
+    config = ControllerConfig.model_validate(data)
+    assert (
+        config.headlamp_logs_link("env-x")
+        == "https://headlamp.home/pods/env-x?container=env-x"
+    )
+
+
 # --- slice 027: externalBaseUrl + the tunnel-open link builder (D089) -------------------
 
 

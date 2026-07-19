@@ -2,9 +2,10 @@
 
 Phase 3a wires the read surface — environments (list/get), repo discovery, profiles,
 capacity, health — against a :class:`~kubecoder_controller.context.ControllerContext`.
-``/healthz`` and ``/readyz`` are unauthenticated (k8s probes); every other route requires
-the surface ① bearer token. The mutating endpoints (create/stop/start/delete + the tunnel
-proxy) land in 3b.
+Four routes are unauthenticated — the two k8s probes (``/healthz``, ``/readyz``) and the two
+browser-followed redirects (``/environments/{env_id}/tunnel/open``, D089; ``/logs/{env_id}``,
+D171); every other route requires the surface ① bearer token. The mutating endpoints
+(create/stop/start/delete + the tunnel proxy) land in 3b.
 
 The sync ``kubernetes`` client and the disk reads are blocking, so they run off the event
 loop via ``anyio.to_thread`` (the controller is otherwise async FastAPI + uvicorn).
@@ -308,6 +309,41 @@ def create_app(context: ControllerContext) -> FastAPI:
             logger.debug("tunnel/open: no active tunnel for env %s", env_id)
             return Response(status_code=404)
         return RedirectResponse(url=status.url, status_code=307)
+
+    # --- headlamp logs redirect ---------------------------------------------------------
+
+    @app.get("/logs/{env_id}")
+    async def logs_open(env_id: str) -> Response:
+        # UNAUTHENTICATED (joins /healthz, /readyz and tunnel/open — no auth dependency): the
+        # operator follows this link from a Telegram message, in a browser, which carries no token;
+        # the controller Service is published LAN-only (isPublic: false) and the target is the
+        # operator's own Headlamp (D171). The path is
+        # deliberately NOT under /environments/{env_id}/ — the whole point is a SHORT url, since an
+        # unbounded Headlamp deep link in the message body is what pushes the env-detail card past
+        # Telegram's 4096-char cap.
+        #
+        # NO ENV LOOKUP, BY DESIGN — do not "helpfully" resolve the env here. The target is a pure
+        # substitution into a fixed, operator-owned template, so there is nothing to resolve: an
+        # unknown id still 307s (Headlamp just renders an empty view, a perfectly good answer), and
+        # a stopped/error env still 307s — logs are exactly what the operator wants for an env that
+        # is NOT healthy, which is why the bot renders this link on the setup-FAILED block. A lookup
+        # would buy nothing and would turn an open route into an env-existence oracle (307 = exists,
+        # 404 = does not).
+        #
+        # The env id is therefore caller-supplied and unvalidated, but it cannot split the response:
+        # RedirectResponse percent-quotes the Location value (starlette quote(), whose safe set
+        # excludes CR/LF and space), so a hostile path segment is encoded, not honoured.
+        #
+        # The ONE failure is an unconfigured template ⇒ a BARE 404, no body: an open route must not
+        # leak the controller's problem vocabulary (the tunnel_open policy above). Unlike
+        # tunnel_open, that 404 conflates nothing — this route has no other failure mode.
+        link = context.config.headlamp_logs_link(env_id)
+        if link is None:
+            # Debug-only (PUBLIC unauthenticated endpoint — scanners will hit it; keep it off
+            # info/warning to avoid log spam), matching tunnel/open.
+            logger.debug("logs: no headlampLogsUrl configured (env %s)", env_id)
+            return Response(status_code=404)
+        return RedirectResponse(url=link, status_code=307)
 
     # --- sessions (per-env proxy to the worker) ----------------------------------------
 

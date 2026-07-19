@@ -395,6 +395,15 @@ class ControllerConfig(ConfigModel):
     # config+chart); REQUIRED, no default, and validated like external_base_url so a missing or
     # host-less value refuses startup rather than handing the pod a broken base URL.
     internal_base_url: str
+    # The opaque Headlamp container-logs deep-link template the short ``GET /logs/{envId}`` redirect
+    # resolves (authoring key headlampLogsUrl), carrying a literal ``{env_id}`` token the controller
+    # substitutes with the env id (D171). OPTIONAL, default unset — this is forced, not a
+    # preference: the config is ``extra=forbid`` and chart-delivered, so a REQUIRED key would refuse
+    # startup until the chart lands, and that chart change is an operator-gated deployment tail.
+    # Unset ⇒ the route 404s. Deliberately un-validated, like ``timezone``: an operator-owned
+    # verbatim pass-through (a template carrying no ``{env_id}`` token redirects to itself), never
+    # a startup refusal — unlike external_base_url, which does validate.
+    headlamp_logs_url: str | None = None
     # The IANA timezone projected as the env pod's dev-container ``TZ`` (the dev image no longer
     # bakes one). Optional-with-default, so an absent key still parses. Deliberately un-validated:
     # a verbatim pass-through string — a bogus/empty value is projected as-is, never a startup
@@ -484,6 +493,19 @@ class ControllerConfig(ConfigModel):
         without an import cycle. The link 307-redirects to the worker's raw vscode:// deep link."""
         base = self.external_base_url.rstrip("/")
         return f"{base}/environments/{env_id}/tunnel/open"
+
+    def headlamp_logs_link(self, env_id: str) -> str | None:
+        """The Headlamp container-logs link for ``env_id``, or ``None`` when no template is
+        configured — in which case ``GET /logs/{envId}`` returns a bare 404 (D171).
+
+        The single place the link is built, mirroring ``tunnel_open_url``. Substitution only: the
+        template is opaque and operator-owned, so a value carrying no ``{env_id}`` token yields
+        itself and is redirected to verbatim. The literal ``.replace("{env_id}", env_id)`` mirrors
+        the bot's own substitution (``bot/render.py``'s ``_headlamp_link``) exactly, so the operator
+        can move one template string between the bot knob and this key unchanged."""
+        if self.headlamp_logs_url is None:
+            return None
+        return self.headlamp_logs_url.replace("{env_id}", env_id)
 
 
 def container_memory_limit(container: Mapping[str, Any]) -> str | None:

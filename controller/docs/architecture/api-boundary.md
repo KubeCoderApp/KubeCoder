@@ -56,8 +56,9 @@ principal resolution + the self-action guard (200/401/403 semantics) are documen
 
 ## The tunnel-open redirect (D089)
 
-`GET /environments/{id}/tunnel/open` is deliberately **unauthenticated** (it joins `/healthz` and
-`/readyz`): it is a tappable https link the operator opens from Telegram, which **307-redirects** to
+`GET /environments/{id}/tunnel/open` is deliberately **unauthenticated** (one of the four open
+routes — see below): it is a tappable https link the operator opens from Telegram, which
+**307-redirects** to
 the worker's raw `vscode://` deep link. The controller rewrites the *surfaced* tunnel URL to this
 https link at the route layer and in the env projection, but the live tunnel value stays the raw deep
 link, so the redirect target is the deep link and never loops back through this route. Every
@@ -65,3 +66,35 @@ non-redirect outcome — unknown env, stopped, unreachable, no tunnel — collap
 no body**, so an unauthenticated caller cannot tell those cases apart (no information leak); a genuine
 bug still surfaces as a 500. The worker half of D089 (the deep link itself) lives in the worker docs;
 the bot half is in [bot Open/Start control](../../../bot/docs/ux/tunnel.md).
+
+## The Headlamp logs redirect (D171)
+
+`GET /logs/{envId}` is the second unauthenticated redirect, and it exists to be **short**. The
+operator's Headlamp container-logs deep link is long and unbounded; rendering it into the env-detail
+card is what pushes that message past Telegram's 4096-char cap. So the bot links to
+`https://kubecoder.home/logs/<envId>` instead and the controller **307-redirects** to the real deep
+link, resolved from the optional `headlampLogsUrl` config template by substituting its literal
+`{env_id}` token ([config-model.md](../config/config-model.md)). The path deliberately sits at the
+root rather than under `/environments/{envId}/…`: it is a redirect *utility* like the probes, not a
+REST operation on the resource, and the resource family would cost the characters this exists to
+save.
+
+**The route performs no env lookup** — that is a design property, not an omission. The target is a
+substitution into a fixed, operator-owned string, so there is nothing to resolve: an unknown id
+still redirects (Headlamp renders an empty view), and a **stopped or failed** env still redirects,
+which is the point — the bot puts this link on the setup-failed block, so logs are exactly what the
+operator wants when the env is *not* healthy. Gating it on status would break its main use, and a
+lookup would turn an open route into an env-existence oracle (307 = exists, 404 = does not).
+
+Its **one** failure is an unconfigured template ⇒ a **bare 404 with no body**, borrowing
+`tunnel/open`'s no-leak form so an open route never emits problem+json — but not its rationale:
+there are no failure modes here to conflate. Because the id is never validated, it reaches the
+`Location` header as caller input; `RedirectResponse` percent-quotes that value, so a hostile path
+segment is encoded rather than splitting the response.
+
+**The open-route set is therefore four:** `/healthz` and `/readyz` (k8s probes, machine-called) and
+`tunnel/open` + `/logs/{envId}` (browser-followed redirects). The two redirects are open for the
+same reason: the operator follows them from a Telegram message, in a browser, which carries no
+bearer token. The controller Service they sit on is published LAN-only (`isPublic: false`). Neither
+redirect *target* is controller-owned: `tunnel/open`'s is the worker's `vscode://` deep link, and
+`/logs/{envId}`'s is whatever Headlamp the operator configured.

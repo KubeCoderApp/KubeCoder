@@ -10,8 +10,8 @@ camelCase authoring keys, snake_case fields, `extra="forbid"` (so an unknown key
 error, and a key the chart renders must have a matching field). It carries: the profiles, the service
 catalog, the toolchain catalog, the secret catalog (ESO key names), the namespace whitelist, env-pod
 placement (affinity/tolerations), storage roots, images, the per-node admission caps, the
-default-manifest knobs, the kube-access write defaults, the `externalBaseUrl`, and the projected
-`timezone`.
+default-manifest knobs, the kube-access write defaults, the `externalBaseUrl`, the optional
+`headlampLogsUrl`, and the projected `timezone`.
 
 Two authoring choices matter:
 
@@ -26,7 +26,12 @@ Two authoring choices matter:
   `command`** (toolchains never default it — D115; see below), the `defaultProfile` exists, and
   `externalBaseUrl` is a valid http(s) origin with a host (so a malformed value refuses startup rather
   than minting a broken tunnel link — D089). `timezone` is a deliberate exception: a verbatim
-  pass-through, never validated.
+  pass-through, never validated. So is **`headlampLogsUrl`** — the optional, opaque Headlamp
+  container-logs deep link whose literal `{env_id}` token `GET /logs/{envId}` substitutes to build
+  its redirect target ([api-boundary.md](../architecture/api-boundary.md) — D171). It carries a
+  default (unset ⇒ that route 404s) because the config is `extra="forbid"` and chart-delivered: a
+  *required* key would refuse startup until the chart delivered the value. Being operator-owned and
+  un-validated, a template with no `{env_id}` token is redirected to verbatim, never refused.
 
 ## A profile does not list capabilities (D161)
 

@@ -1104,6 +1104,101 @@ def test_tunnel_open_location_is_raw_while_surfaced_url_is_https(
     assert redirect.headers["location"] != surfaced.json()["url"]
 
 
+# --- slice 085: the short, unauthenticated Headlamp logs redirect (D171) ----------------
+
+HEADLAMP_TEMPLATE = "https://headlamp.home/c/main/pods/kubecoder-prd/{env_id}?tab=logs"
+
+
+def _logs_client(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    template: str | None = HEADLAMP_TEMPLATE,
+) -> TestClient:
+    # NO env is written and the live cache is never primed: the route does no lookup, so seeding an
+    # env would hide the very property these tests pin. follow_redirects=False is load-bearing —
+    # it is what makes the 307 + Location assertable.
+    if template is not None:
+        config = config.model_copy(update={"headlamp_logs_url": template})
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    return TestClient(create_app(context), follow_redirects=False)
+
+
+def test_logs_redirects_307_to_substituted_template_no_auth(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The success shape: 307 whose Location is the configured template with {env_id} substituted,
+    # with NO Authorization header — the route is unauthenticated.
+    client = _logs_client(config, settings, metadata_store)
+    resp = client.get(f"/logs/{ENV_ID}")
+    assert resp.status_code == 307
+    assert (
+        resp.headers["location"]
+        == f"https://headlamp.home/c/main/pods/kubecoder-prd/{ENV_ID}?tab=logs"
+    )
+
+
+def test_logs_404_when_template_unconfigured(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The pre-chart state this ships in: no headlampLogsUrl ⇒ the app STARTS (the field is optional
+    # precisely so it can) and the route returns a BARE 404 — no problem+json body, so the open
+    # route leaks none of the controller's error vocabulary.
+    client = _logs_client(config, settings, metadata_store, template=None)
+    _assert_bare_404(client.get(f"/logs/{ENV_ID}"))
+
+
+def test_logs_redirects_307_even_with_invalid_token(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The no-auth proof: an invalid bearer still 307s, because the route ignores the header
+    # entirely. This is the assertion that stops a later refactor from quietly wrapping the route
+    # in operator_only.
+    client = _logs_client(config, settings, metadata_store)
+    resp = client.get(
+        f"/logs/{ENV_ID}", headers={"Authorization": "Bearer not-the-real-token"}
+    )
+    assert resp.status_code == 307
+
+
+def test_logs_redirects_307_for_unknown_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An env id that does not exist STILL 307s — the route resolves nothing, it substitutes. This
+    # pins the no-lookup design so nobody later adds a store dependency (which would also turn an
+    # open route into an env-existence oracle).
+    client = _logs_client(config, settings, metadata_store)
+    resp = client.get("/logs/ghost-000000")
+    assert resp.status_code == 307
+    assert resp.headers["location"].endswith("/ghost-000000?tab=logs")
+
+
+def test_logs_redirects_307_for_non_running_env(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A real env with no live pod (stopped / failed) STILL 307s. Not incidental: the logs link's
+    # whole purpose is an env that is NOT healthy — the bot renders it on the setup-failed block —
+    # so this route must never be gated on status.
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    client = _logs_client(config, settings, metadata_store)
+    assert client.get(f"/logs/{ENV_ID}").status_code == 307
+
+
+def test_logs_location_is_percent_quoted(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The id is caller-supplied and unvalidated (there is no lookup to reject it), so pin that it
+    # cannot split the response: RedirectResponse percent-quotes the Location, so a CR/LF in the
+    # path segment is encoded rather than honoured as a header break.
+    client = _logs_client(config, settings, metadata_store)
+    resp = client.get("/logs/abc%0d%0aX-Injected:%20yes")
+    assert resp.status_code == 307
+    location = resp.headers["location"]
+    assert "\r" not in location and "\n" not in location
+    assert "X-Injected" not in resp.headers
+
+
 # --- rename (POST /environments/{envId}/rename) (slice 052, TS-07) ----------------------
 
 RENAME_ENV = "pvginkel-da-abc"
