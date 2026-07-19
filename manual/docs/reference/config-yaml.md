@@ -171,8 +171,8 @@ packages:
 setup:
   - kc project setup
 
-# The VS Code tunnel. Present only to turn the automatic start OFF; the tunnel itself is
-# granted by the profile, not by this block.
+# The VS Code tunnel. Every environment has one; this block is present only to override the
+# profile's default for whether it starts automatically.
 codeTunnel:
   autoStart: true
 
@@ -208,8 +208,8 @@ The **environment profile** — the dev container's image and its CPU/memory lim
 deployment's [catalog](#names-that-come-from-the-catalog).
 
 - Default: the deployment's default profile.
-- The profile also decides which *capabilities* the environment has at all — whether a VS Code
-  tunnel is available, whether Claude auto-starts.
+- The profile also decides whether Claude auto-starts, and supplies the default for whether the
+  VS Code tunnel starts with the pod (see [`codeTunnel`](#codetunnel)).
 - **Forces a restart.**
 
 ### `ref`
@@ -434,8 +434,8 @@ codeTunnel:
 - **Block present** — your value wins over the profile's, and `autoStart` itself defaults to `true`
   within the block. So the reason to write this block is `autoStart: false`.
 
-Setting it to `false` does not remove the tunnel; it can still be started on demand. And whether the
-environment has a tunnel **at all** is decided by the `profile`, not here.
+Setting it to `false` does not remove the tunnel — every environment has one, and it can still be
+started on demand. `autoStart` decides only whether it is already up when the pod comes online.
 
 **Read when the pod is built.**
 

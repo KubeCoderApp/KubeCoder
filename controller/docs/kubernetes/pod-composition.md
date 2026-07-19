@@ -18,6 +18,12 @@ derives from the same single source the controller actually clones into (`repo_d
 never drift from the on-disk checkout. This is the declarative half of the controller→worker
 contract; the HTTP control API is the other half.
 
+The **code-tunnel block is composed on every env** — there is no profile gate on it (D161), which
+makes it symmetric with `claudeCode`, which never had one. Only its `autoStart` is resolved
+(`manifest.codeTunnel.autoStart` when the manifest sets one, else the profile's). `codeTunnel` stays
+**optional** in `WorkerEnvConfig` — that is the shape the worker's `409 capability-unavailable`
+answer still exists for — the controller simply never composes an env without it.
+
 The **CLAUDE.md instruction projection** (D147) surfaces free-text guidance into the env pod's
 container-local CLAUDE.md so the agent knows what its environment can do. Two feeds: `preamble.instructions`
 is the env-level blurb (verbatim from `manifest.preamble.instructions` — it replaces the retired

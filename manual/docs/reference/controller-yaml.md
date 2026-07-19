@@ -167,7 +167,6 @@ profiles:
       resources:
         limits:
           memory: 4Gi                 # REQUIRED — the admission gate reads this
-    capabilities: [claude-code, code-tunnel]
     codeTunnel:
       autoStart: true                 # default true
     claudeCode:
@@ -328,7 +327,6 @@ build an environment anyway.
 | Key | Meaning |
 | --- | --- |
 | `mainContainer` | the dev container as a **raw Kubernetes container spec**. **Required**, and it **must** carry `resources.limits.memory` |
-| `capabilities` | a list of capability names the profile grants. Default: empty |
 | `codeTunnel.autoStart` | whether the VS Code tunnel starts with the pod. Default `true` |
 | `claudeCode.autoStart` | whether the environment auto-starts a default Claude session. Default `false` |
 
@@ -337,18 +335,13 @@ mounts and environment it needs when it composes the pod. Its memory limit is no
 limit — it is the figure the [admission gate](#nodes) treats as this environment's size, which is
 why a missing one is fatal rather than defaulted.
 
-**`capabilities`** are plain strings, and two of them are recognised:
+A profile does not list *which* capabilities an environment has. Claude Code and the VS Code tunnel
+are features of the system rather than per-profile options: **every** environment is built with a
+tunnel, and the profile only sets the defaults below.
 
-- `code-tunnel` — without it, the environment is composed with no tunnel at all, and KubeCoder
-  reports the tunnel capability as disabled. With it, the tunnel exists and
-  `codeTunnel.autoStart` decides whether it comes up with the pod.
-- `claude-code` — reported as the environment's Claude capability.
-
-Any other string is accepted and does nothing.
-
-**`codeTunnel.autoStart`** is the profile's default, and a repository **can** override it with its
-own `codeTunnel.autoStart`. **`claudeCode.autoStart`** is profile-only: no repository manifest can
-change it, deliberately.
+**`codeTunnel.autoStart`** is the profile's default for whether that tunnel comes up with the pod,
+and a repository **can** override it with its own `codeTunnel.autoStart`. **`claudeCode.autoStart`**
+is profile-only: no repository manifest can change it, deliberately.
 
 ### `services`
 

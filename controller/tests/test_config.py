@@ -413,10 +413,20 @@ def test_missing_file_refuses_start(tmp_path: Path) -> None:
 
 def test_profile_resolution() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    assert config.profile(None).capabilities == ["claude-code", "code-tunnel"]
     assert config.profile("claude-dev") is config.profiles["claude-dev"]
     with pytest.raises(KeyError):
         config.profile("ghost")
+
+
+def test_profile_capabilities_key_refuses_start(tmp_path: Path) -> None:
+    # CT-12/CT-19 (slice 090): `capabilities` is GONE from ProfileConfig, not merely ignored.
+    # ConfigModel is extra="forbid" and load_config validates the mounted ConfigMap against it,
+    # so a chart still rendering the key fails the controller loudly at load. That rejection is
+    # the guard behind the config+chart coupling — without it a stale chart key regresses silently.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["profiles"]["claude-dev"]["capabilities"] = ["claude-code", "code-tunnel"]
+    with pytest.raises(ConfigError, match="capabilities"):
+        load_config(_write(tmp_path, data))
 
 
 # --- slice 012: ServicePort.type default + kubeAccess block ----------------------------

@@ -69,7 +69,6 @@ SAMPLE_CONFIG: dict[str, Any] = {
                 "image": "registry:5000/kube-coder-dev:latest",
                 "resources": {"limits": {"memory": "8Gi"}},
             },
-            "capabilities": ["claude-code", "code-tunnel"],
             "codeTunnel": {"autoStart": True},
         }
     },

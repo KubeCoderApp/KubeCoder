@@ -628,14 +628,17 @@ class PodComposer:
     def _worker_env(
         self, env_id: str, repo: str, manifest: Manifest, profile: ProfileConfig
     ) -> WorkerEnvConfig:
-        tunnel = None
-        if "code-tunnel" in profile.capabilities:
-            auto_start = (
-                manifest.code_tunnel.auto_start
-                if manifest.code_tunnel is not None
-                else profile.code_tunnel.auto_start
-            )
-            tunnel = WorkerCodeTunnel(auto_start=auto_start, tunnel_name=short_tunnel_name(env_id))
+        # Composed on EVERY env: the tunnel is not gated on a profile capability list, matching
+        # ``claude_code`` below, which was always unconditional. ``codeTunnel`` stays OPTIONAL on
+        # the wire — the worker's 409 capability-unavailable remains the right answer to an env
+        # config carrying no block, which the schema still permits; the controller just never
+        # composes one.
+        auto_start = (
+            manifest.code_tunnel.auto_start
+            if manifest.code_tunnel is not None
+            else profile.code_tunnel.auto_start
+        )
+        tunnel = WorkerCodeTunnel(auto_start=auto_start, tunnel_name=short_tunnel_name(env_id))
         # Present-flags carry exactly the effective grants used to gate the write-file
         # projection, so the worker never lists a kubeconfig the pod did not mount (D085).
         effective_dev, effective_prd = self._effective_grants(manifest)
