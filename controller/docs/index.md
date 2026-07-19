@@ -32,7 +32,7 @@ linked files. Plan-writers survey this index to build the required-reading list 
   four sources an `Environment` is rebuilt from, and the env-id label join key.
 - **[state/storage-and-metadata.md](state/storage-and-metadata.md)** — the ZFS pool layout (the env
   folder's `home/`/`sidecars/`/`work/` tiers, D096), the `metadata.json` record (op / `opSetAt` /
-  `lastError`, atomic writes), and the recents MRU.
+  the stored `issues` list and its clear rules, atomic writes), and the recents MRU.
 - **[state/status-derivation.md](state/status-derivation.md)** — the pure status truth table (D012), the
   curated `status_reason` rider, and setup suppression (D092).
 - **[state/watch.md](state/watch.md)** — the k8s watch (D002): list→watch→relist into the cache, the

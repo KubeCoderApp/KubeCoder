@@ -45,7 +45,7 @@ Three lock families exist: the gate's short lock (per env), the gate's job slot 
 pre-existing metadata / reconciler locks. The rule the code holds: **never call `reconcile`, a
 `MetadataStore` write, `delete_pod`, or any k8s/IO while holding the gate's short lock** — that lock
 guards *only* the in-memory generation compare/bump. `set_op`, `reconcile`, the compensating delete, and
-`clear_error` all run outside it; the safe-point hook fires with no lock held. The **job slot** is the
+the stored-issue writes (`append_issue` / `clear_issues` / `clear_error_issues`) all run outside it; the safe-point hook fires with no lock held. The **job slot** is the
 exception to the "no slow work under a lock" instinct: it is *meant* to be held across the whole
 bring-up/teardown, and §6.6 does not apply to it.
 

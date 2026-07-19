@@ -117,9 +117,9 @@ a `<slug>/` parent or a `repos/` sibling.
 ## metadata.json
 
 `EnvMetadata` (`metadata.py`) is the durable per-env record: `envId`, `repo`, `createdAt`, the desired
-`op`, `opSetAt`, a recorded `lastError`, and the pod-alive marker `podAliveAt`. The env's *shape* is
-**not** stored here — it is read from the on-disk manifest every reconstitution (D045). Three fields
-are load-bearing beyond identity:
+`op`, `opSetAt`, the startup-issues list `issues`, and the pod-alive marker `podAliveAt`. The env's
+*shape* is **not** stored here — it is read from the on-disk manifest every reconstitution (D045).
+Three fields are load-bearing beyond identity:
 
 - **`opSetAt`** — when the current `op` was last recorded. Stamped on create and refreshed on every
   `set_op`, so a legitimate `/start` resets the grace window the recovery pass measures against (see
@@ -133,9 +133,94 @@ are load-bearing beyond identity:
   pod was evicted" verdict about a pod the operator has already Retried past (see
   [recovery.md](../lifecycle/recovery.md)). The op's *value* cannot serve: `/stop` → `/start` returns
   it to `start`, so only the instance distinguishes one recording from the next.
-- **`lastError`** — set when an async bring-up/teardown fails (there is no pod to read a Failed phase
-  from), so status derives `error` and the env is retained; cleared on a retry.
+- **`issues`** — the **startup-issues list** (below).
 - **`podAliveAt`** — the **pod-alive marker** (below).
+
+### The startup-issues list (`issues`, slice 103, D165)
+
+> **What the env's last bring-up attempt has to say about itself.**
+
+A list of `EnvIssue` entries — the same model the wire's `Environment.issues` uses, reused for
+storage rather than forked into a second, storage-shaped one. Each entry is pure prose: a
+`severity` (`error` | `warning`), a `title`, an optional `detail` and an optional `time`. An
+`error` is a failure the attempt could not continue past; a `warning` is a problem it carried on
+past. With no live pod to read a Failed phase from, a recorded **`error`** is what makes status
+derive `error` and the env be retained for inspection.
+
+**The store exposes three primitives, one per clear rule** (`MetadataStore`), all under the env
+lock like every other mutator:
+
+| Primitive | What it does |
+|---|---|
+| `append_issue` | appends one entry of **either** severity — never an overwrite |
+| `clear_issues` | drops **every** entry |
+| `clear_error_issues` | drops only the `error`-severity entries; **warnings survive** |
+
+**The list describes one attempt, and three rules keep it that way**
+(`EnvironmentService`; `/reset` clears explicitly and independently):
+
+1. **Cleared synchronously at the entry point** — `/start` and `/reset`, so the previous attempt's
+   entries drop the moment the operator acts rather than when the build works. It runs *after*
+   `check_admission`, so a **refused** admission leaves the recorded failure intact — the upgrade
+   roll depends on that.
+2. **Cleared again at the top of `_bring_up`'s own execution.** Rule 1 fires before the attempt is
+   even queued, and the job slot is acquired on the *worker* thread, so there is an unbounded
+   **queued window** in which an out-of-band recorder can append (the stuck detector explicitly
+   can; the departure detector's epoch guard confines its write to exactly this window). Without
+   this, such an entry outlives the attempt that disproved it and latches a permanent `error` on
+   an env that came up healthy.
+3. **On success, only the `error` entries are cleared.** A successful attempt proves no error is
+   current — a fatal problem fails the attempt, so an error still standing at success is a stale
+   out-of-band one. It closes the window rule 2 cannot: the recovery pass decides and then writes
+   with no lock and no re-check, so a bring-up picked up in that gap runs rule 2's clear and *then*
+   takes recovery's append. **The severity scoping is a decision, not an oversight**: a warning is
+   recorded by an attempt that goes on to succeed, and that is exactly when the operator must still
+   be told. Tidying it into an unconditional clear leaves a green env with no record of what was
+   dropped.
+
+An abort at one of the bring-up's safe points does neither: it leaves what the attempt appended
+standing. A supersede says the operator changed their mind, not that the entry was wrong — and the
+env is heading for `stopped`/`deleting`, where the list is never read.
+
+**No dedup and no cap.** The existing no-error gates already deliver one-incident-one-message, and
+the clear at every attempt bounds growth, so a cap would trade a real behaviour (keeping every
+failure of the current attempt) for a hypothetical one.
+
+**Every gate reads `has_error`, never "the list is non-empty."** Nine sites ask *"has this env
+recorded a failure"* — the status projection, the curated `status_reason` rider, the stuck
+detector, the departure gates, the roll's three, and the on-success clear's own read gate. They all
+resolve through one predicate on the record (`EnvMetadata.has_error` — an `error`-severity entry
+exists). Answering "the list is non-empty" instead would silently change all nine at once: an env
+carrying only a warning would derive `error`, lose its curated bring-up rider, and stop being
+flagged when genuinely stuck. `status_reason` resolves through `EnvMetadata.latest_error` — the
+**most recently appended** error, so the newest failure explains the env exactly as it did when
+recording an error was an overwrite.
+
+#### Migration: convert on read
+
+This replaced a single stored `lastError` object, so it is a change to a **persisted shape** — an
+external surface under [change-discipline](../../../docs/conventions/change-discipline.md), which
+requires the change to account for what already exists live. **The mechanism is convert-on-read**: a
+record carrying the legacy `lastError` yields a one-element `issues` list with `severity: error`,
+carrying its `title`, `detail` and `time`. The legacy `type` (a `ProblemType`) has no counterpart on
+`EnvIssue` and is dropped, which loses nothing — only `validation_error` and `internal` ever reached
+it.
+
+It is **not optional**, and the reason is a quirk of this model: `EnvMetadata` is `extra="ignore"`
+(a deliberate divergence from `CamelModel`'s `extra="forbid"`), so without a conversion the legacy
+key is dropped *silently*, `issues` defaults to `[]`, and an env sitting in `error` across the
+deploy quietly derives a non-error status with its explanation gone. That same `extra="ignore"` is
+why the conversion runs in a `before`-mode validator on the raw record: by the time an `after`
+validator runs the key is already gone. (The record carries no schema/version marker, so presence of
+`lastError` is the only available discriminator.)
+
+**It is self-retiring.** Every mutator rewrites the whole record, so the first write after the
+deploy erases the legacy key permanently — this is a *"reconcile that tolerates the old shape until
+re-created"* in the discipline doc's sense, not the standing dual-shape adapter that doc forbids.
+Note this is the **other** route that doc allows than the one the nesting change above took (a
+one-time manual delete, no migration code): a stray flat folder was inert and invisible, whereas a
+dropped `lastError` would silently change an env's status, so it is worth conversion code that
+deletes itself.
 
 ### The pod-alive marker (`podAliveAt`, slice 082)
 
@@ -183,7 +268,8 @@ The **two exclusions are load-bearing** — they are what make the marker's supp
   recorder](../lifecycle/recovery.md) would re-fire during the operator's own Retry — which is the
   Retry that actually happens.
 
-**`set_op` clears it, and nothing else does** (`set_error`/`clear_error`/`set_name` all preserve it).
+**`set_op` clears it, and nothing else does** (`append_issue`/`clear_issues`/`clear_error_issues`/
+`set_name` all preserve it).
 That is what makes every commanded pod removal quiet: stop, kill, delete and the compensating delete
 all record their op **before** touching the pod, so the marker is already gone when the pod goes. A
 create writes a brand-new record (`new_metadata`), unstamped by construction.
@@ -222,14 +308,16 @@ on each create — feeding [repo-discovery.md](../config/repo-discovery.md).
 
 ## Mutations are serialised per env
 
-Every mutator (`set_op`, `set_error`, `clear_error`, `set_name`) is a **read-modify-write** —
+Every mutator (`set_op`, `append_issue`, `clear_issues`, `clear_error_issues`, `set_name`) is a
+**read-modify-write** —
 `read()` → `model_copy(update=…)` → atomic write — and `model_copy` carries the writer's *whole*
 snapshot of the record. The atomic write makes each **write** atomic; it does **not** serialise the
 **pair**, so two interleaved mutators lose an update. That matters because several threads mutate
-this store concurrently: the **API thread** (`set_op`/`clear_error` on stop/kill/start/reset/delete,
-`set_name` on a rename), the **bring-up pool threads** (`set_error` on a failed bring-up,
-`clear_error` on a successful one), the **recovery thread** (`set_error`) and the **watch thread**
-(the pod-alive marker, see [recovery.md](../lifecycle/recovery.md)). A `set_error` that read before
+this store concurrently: the **API thread** (`set_op`/`clear_issues` on
+stop/kill/start/reset/delete, `set_name` on a rename), the **bring-up pool threads**
+(`append_issue` on a failed step, `clear_issues` at the top of an attempt, `clear_error_issues` on
+a successful one), the **recovery thread** (`append_issue`) and the **watch thread**
+(the pod-alive marker, see [recovery.md](../lifecycle/recovery.md)). An `append_issue` that read before
 a concurrent `set_op(stop)` landed would write the old op straight back — the env would never derive
 `stopped`, and a lost `set_op(delete)` would defeat the recovery pass's delete-resume.
 
