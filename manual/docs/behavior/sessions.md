@@ -126,8 +126,8 @@ terminal they do the **same** thing — both **create a fresh session** in the c
 the directory you are standing in — or in `--cwd <path>` when you pass one. Nothing prompts, and
 there is nothing to dismiss.
 
-**`--cwd <path>` is read relative to your shell's current directory**, the way `cd` is; an absolute
-path is used as given:
+**`kc session`'s `--cwd <path>` is read relative to your shell's current directory**, the way `cd`
+is; an absolute path is used as given:
 
 ```sh
 cd /work/MyRepo
@@ -141,6 +141,11 @@ standing in, never on `--cwd`. So on a terminal, in a repository that already ho
 session, bare `kc session --cwd sub` opens the Reconnect picker rather than launching anything in
 `sub`; the folder you named survives only as the **New** tab's preselected row. Reach for `--new`
 when you mean "start one, and start it *there*".
+
+**The `--cwd` on [`kc session create-headless`](#driving-a-headless-session) is a different flag and
+does not follow this rule** — a relative path there is read from `/work`, not from where you are
+standing. The two are spelled the same and mean different things; the headless one is covered in its
+own section below.
 
 The folder list still exists — it is the picker's **New** tab, and that is now the only place it
 appears. With no `--cwd`, the folder you are standing in is always on it: highlighted already when it
@@ -171,14 +176,13 @@ bare, `--new` and `--ui` alike:
 `kc session attach <name>` is the exception: it always attaches in the calling terminal (it is what
 the editor's own panels run), and it never creates a session. It takes neither flag.
 
-#### One command to bind, everywhere
-
-**`kc session --ui --attach`** is the one entry point worth wiring to an editor task or a
-keybinding — in any environment, from any folder. The picker's **New** tab chooses where a fresh
-session launches and its **Reconnect** tab reaches anything already running, so the command does not
-depend on the directory it was invoked from; `--attach` then puts the result in the terminal that ran
-it. That is what retires the per-project `kc session --attach --cwd .` entries that used to be copied
-into every repository's task file: one global entry does the job of all of them.
+**One command to bind, everywhere: `kc session --ui --attach`.** It is the one entry point worth
+wiring to an editor task or a keybinding — in any environment, from any folder. The picker's **New**
+tab chooses where a fresh session launches and its **Reconnect** tab reaches anything already
+running, so the command does not depend on the directory it was invoked from; `--attach` then puts
+the result in the terminal that ran it. That is what retires the per-project
+`kc session --attach --cwd .` entries that used to be copied into every repository's task file: one
+global entry does the job of all of them.
 
 From Telegram, the **Sessions** view on a running environment lists them and gives you **Start new**,
 plus **Stop** and **Clear** per session. *Clear* relaunches the session under the same name in the
@@ -196,10 +200,17 @@ Sessions list having created **nothing**. Backing out of the screen is not "star
 ### Driving a headless session
 
 ```sh
-name=$(kc session create-headless --cwd work/myrepo)
+name=$(kc session create-headless --cwd myrepo)
 echo "summarise the failing test" | kc session send "$name"
 kc session end "$name"
 ```
+
+**`create-headless --cwd` is read relative to `/work`**, not to your shell's current directory — so
+`--cwd myrepo` is `/work/myrepo` wherever you run it from, and an absolute path is used as given.
+This is the one place the flag differs from [`kc session`'s
+`--cwd`](#which-directory-a-new-session-starts-in), which resolves against the directory you are
+standing in. Nothing checks that the folder exists, so a path that lands somewhere unintended starts
+the session there rather than failing.
 
 Three rules matter:
 
@@ -225,7 +236,7 @@ can pick it back up:
 
 ```sh
 kc session status claude-2                                        # ... Session ID: 4f1c8e02-...
-kc session create-headless --cwd work/myrepo --resume 4f1c8e02-...
+kc session create-headless --cwd myrepo --resume 4f1c8e02-...
 ```
 
 Two things make that work, and both are easy to get wrong:
