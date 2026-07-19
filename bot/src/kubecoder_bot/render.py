@@ -420,8 +420,11 @@ _SETUP_BUDGET = 2400
 # it is an unbounded contributor exactly like every other free string here — it used to be appended
 # on top of _SETUP_BUDGET rather than counted in it, which let a long template push the error card
 # past 4096. Two rules close that: a rendered line longer than this ceiling is dropped entirely
-# (a truncated href is a dead link — better no link than a broken one), and a line that does render
-# comes OFF the step ceiling in _setup_section, so the section total stays _SETUP_BUDGET either way.
+# (a truncated href is a dead link — better no link than a broken one), and on the failed-STEPS
+# branch a line that does render comes OFF the step ceiling in _setup_section, so that section's
+# total stays within _SETUP_BUDGET. The other branch that carries the link — a bare `Setup failed`
+# with no per-step detail to charge anything against — does no such arithmetic: at one 12-char line
+# plus a link capped here, it is ~415 chars against a 2400 ceiling with nothing to displace.
 _HEADLAMP_LINK_BUDGET = 400
 
 # A modest fixed cap on the per-step command line's rendered length — commands are normally

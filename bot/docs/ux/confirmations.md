@@ -132,9 +132,20 @@ curated title plus the same generic retry line `something_went_wrong()` uses, an
 controller withholds the text at the source too (its `internal` refusals carry a title and no
 detail, the raw text going to its log), but the suppression here is keyed on the **type**, so it
 holds for whatever an `internal` problem carries next; a type `refusal()` has no case for keeps
-rendering its detail. This is only the synchronous-refusal path — the env card's error line comes
-from the env snapshot's `last_error` (`ErrorInfo`), whose `internal` detail *is* curated operator
-copy and still renders in full.
+rendering its detail.
+
+This is only the **synchronous-refusal** path, and the bound is worth stating precisely, because
+the other path is *not* clean. The env card's error line renders whatever the env snapshot's
+`last_error` (`ErrorInfo`) carries — `env_detail` (`render.py`) prints `last_error.detail or
+.title` clamped to `_ERROR_BUDGET`, 600 chars — and the controller's `internal` `ErrorInfo`
+producers are not uniform. Some are curated: `departure_error()` (`departure.py`) is operator prose
+end to end, and `upgrade_roll.py` embeds only a deliberately reduced, `CAUSE_CAP`-capped slice of
+the failure (`_cause()`, status + reason, everything else collapsed) inside curated prose. But
+`environment_service.py` records a failed bring-up or teardown as bare `str(exc)` — the raw
+exception text, verbatim, as the detail. So the leak class the refusal path just closed is **still
+open on the env card**, merely clipped at 600 chars. Slice 085 scoped those paths out deliberately;
+this is a known gap, not a closed one, and a reader auditing the leak should not read the paragraph
+above as an all-clear for the card. It is tracked in Triage (card 268).
 
 A second special-cased refusal is the rename **`409 name-conflict`** (slice 052, BT-09): when the
 chosen display name is already used by another environment, `refusal()` appends a concrete

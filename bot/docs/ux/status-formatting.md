@@ -84,8 +84,9 @@ unchanged across every status. Unset ⇒ no line, no error (slice 041, BT-09..BT
 
 The configured template is free-form operator input, so the link is bounded like every other free
 string in the body (slice 085): a rendered line longer than `_HEADLAMP_LINK_BUDGET` is dropped whole
-— a clamped `href` would be a dead link, not a shorter one — and a line that does render is charged
-to the setup section's own ceiling rather than appended on top of it. See the budget section below.
+— a clamped `href` would be a dead link, not a shorter one — and on the failed-*steps* branch a line
+that does render is charged to the setup section's own ceiling rather than appended on top of it.
+See the budget section below.
 
 ## The samba /work share line
 
@@ -142,8 +143,10 @@ branch to 4205 rendered chars — an unrenderable message. Now `_setup_section` 
 first and subtracts its cost from the step ceiling: with a long template it is the *failed steps*
 that give way, never the 4096 limit. The worst-case guards set a deliberately pathological
 ~180-char template — **not** the ~36-char value the chart will hold once it points at the
-controller's short redirect, which would make the guard pass vacuously — and measure the error
-branch at 3914 and the running branch at 3839.
+controller's short redirect, which would make the guard pass vacuously — and render at **3901**
+(error) and **3826** (running). The branch *maxima*, swept across template lengths and setup-step
+shapes, are slightly higher at **3914** and **3839**, and fall on the no-template case: the link
+never raises the maximum, because the steps it displaces cost more than it does.
 
 ## Other display formatting
 

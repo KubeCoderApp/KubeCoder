@@ -602,8 +602,8 @@ def test_port_links_hidden_on_non_running_env() -> None:  # R5
 
 def test_env_detail_running_renders_samba_work_line() -> None:  # slice 069 (BT-01) / 085 (§5)
     # A running env of a samba-composed deployment surfaces the /work share as a single copyable
-    # <code> body line (not a button) in the Windows UNC form \\<dns_name>\work — no username, no
-    # smb:// scheme, dns_name HTML-safe.
+    # <code> body line (not a button) in the Windows UNC form \\<dns_name>\work — no username and
+    # no smb:// scheme. (The escaping of the host is pinned by the next test.)
     env = ready_env("e-1")
     assert env.endpoints.dns_name == "e-1.home"
     assert env.capabilities.samba.enabled
@@ -611,6 +611,19 @@ def test_env_detail_running_renders_samba_work_line() -> None:  # slice 069 (BT-
     assert "Files (SMB): <code>\\\\e-1.home\\work</code>" in msg.text
     assert "smb://" not in msg.text
     assert "pvginkel@" not in msg.text
+
+
+def test_env_detail_samba_line_escapes_the_dns_name() -> None:  # slice 085 (§5)
+    # The line's delimiters changed, not its escaping: the host is still untrusted text going into
+    # an HTML message, so it goes through esc() like every other body string. A `\` is not an HTML
+    # entity, which is exactly why this needs pinning — the previous smb:// form was never covered
+    # either, so a future edit could drop the escape from the f-string with the suite still green.
+    env = ready_env("e-1").model_copy(
+        update={"endpoints": Endpoints(dns_name="a&b<c>.home", loadBalancerIP="10.2.1.37")}
+    )
+    msg = render.env_detail(env)
+    assert "Files (SMB): <code>\\\\a&amp;b&lt;c&gt;.home\\work</code>" in msg.text
+    assert "a&b<c>" not in msg.text  # never the raw form
 
 
 def test_env_detail_samba_absent_when_capability_disabled() -> None:  # slice 085 (§5, D170)
