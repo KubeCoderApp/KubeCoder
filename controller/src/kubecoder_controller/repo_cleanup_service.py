@@ -109,16 +109,21 @@ class RepoCleanupService:
             )
 
         if refused:
-            # Per copy, NOT a rollback: the removals are not transactional and every other copy is
-            # already gone, so the refusal has to say so rather than let the operator read it as
-            # "nothing happened".
+            # Per copy, NOT a rollback: the removals are not transactional, so every copy that was
+            # not refused is already gone. The detail states BOTH counts rather than asserting
+            # either direction — "the others were removed" is false when every reported copy was
+            # refused (refused == len(copies) is reachable), and "nothing happened" is false in the
+            # mixed case. It states no cause either: the two refusal arms differ (a location we
+            # will not address at all vs. one that escapes the tree) and only the second is an
+            # escape, so a single named cause would be false for one of them.
             raise ProblemException(
                 409,
                 ProblemType.conflict,
-                "some leftover repo copies are not genuine in-tree copies",
+                "some leftover repository copies could not be removed",
                 detail=(
-                    f"{refused} of {len(copies)} reported copies do not resolve inside the "
-                    "environment's own tree and were left in place; the others were removed."
+                    f"{len(copies) - refused} of {len(copies)} leftover repository copies "
+                    f"removed; {refused} left in place because the location reported for them "
+                    "is not one the controller will delete."
                 ),
             )
 

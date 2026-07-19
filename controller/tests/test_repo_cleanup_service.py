@@ -131,6 +131,32 @@ def test_cleanup_incomplete_union_leaves_orphaned_but_still_clears_shadowed(
     assert not shadowed.exists()
 
 
+def test_cleanup_never_reaches_a_live_work_tree(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-12/CT-13, and the bound on the bulk form's blast radius: one tap now executes the
+    # detector's WHOLE output, so the detector is the only thing standing between this action and
+    # live work. A checkout for an extra repo the env does NOT mark shared is live work, not a
+    # shadowed leftover, and must be neither reported nor removed — nor may the env's own primary
+    # checkout be, which is not a manifest extra at all.
+    svc = _svc(config, settings, metadata_store)
+    write_env(
+        metadata_store,
+        "proj-a1b2c3",
+        "ns/Repo",
+        manifest={"repos": [{"url": _URL, "path": "libs/thing", "shared": False}]},
+    )
+    work = metadata_store.env_dir("proj-a1b2c3") / "work"
+    live = work / "libs" / "thing"
+    (live / ".git").mkdir(parents=True)
+
+    env = svc.cleanup("proj-a1b2c3")
+
+    assert (live / ".git").is_dir()  # the live extra-repo checkout survives the bulk cleanup
+    assert (work / "Repo").is_dir()  # so does the primary checkout
+    assert env.dead_weight_copies == []  # and neither was ever reported as dead weight
+
+
 def test_cleanup_unknown_env_is_404(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
@@ -203,6 +229,10 @@ def test_cleanup_symlinked_escape_is_409_not_500(
     assert exc.value.problem.type == "conflict"
     assert (outside / ".git").exists()  # the escaping symlink's target was NOT deleted
     assert (repos / "escaper").is_symlink()  # the symlink itself is left in place
+    # ALL-REFUSED: the operator copy must not claim a partial success that did not happen — there
+    # were no other copies and nothing was removed.
+    assert exc.value.problem.detail is not None
+    assert exc.value.problem.detail.startswith("0 of 1 leftover repository copies removed;")
 
 
 def test_cleanup_escape_refuses_only_that_copy_and_says_so(
@@ -227,4 +257,4 @@ def test_cleanup_escape_refuses_only_that_copy_and_says_so(
     assert not genuine.exists()  # the removable copy WAS removed
     assert (outside / ".git").exists()  # the escaping one was not
     assert exc.value.problem.detail is not None
-    assert "1 of 2" in exc.value.problem.detail
+    assert exc.value.problem.detail.startswith("1 of 2 leftover repository copies removed;")

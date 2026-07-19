@@ -1473,6 +1473,30 @@ def test_ep01_ignores_a_body_from_an_old_client(
     assert not copy.exists()
 
 
+def test_ep01_refused_copy_is_409_problem_json(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The bulk contract's one refusal, at ROUTE level: a reported copy the delete guard refuses
+    # renders as 409 application/problem+json with the `conflict` slug — and this is where the
+    # operator-facing detail (both counts, no claim of a partial success that did not happen)
+    # actually reaches the wire, through anyio.to_thread.run_sync and the problem handler.
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
+    outside = metadata_store.root.parent / "outside-tree"
+    (outside / ".git").mkdir(parents=True)
+    repos = metadata_store.env_dir("proj-a1b2c3").parent.parent / "repos"
+    repos.mkdir(parents=True)
+    (repos / "escaper").symlink_to(outside)
+    client = _ep01_client(config, settings, metadata_store)
+
+    resp = client.post("/environments/proj-a1b2c3/repos/cleanup", headers=AUTH)
+
+    assert resp.status_code == 409
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert resp.json()["type"] == "conflict"
+    assert resp.json()["detail"].startswith("0 of 1 leftover repository copies removed;")
+    assert (outside / ".git").exists()  # nothing outside the tree was touched
+
+
 def test_ep01_no_dead_weight_is_200(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
