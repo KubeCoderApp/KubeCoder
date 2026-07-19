@@ -14,8 +14,8 @@ linked files. Plan-writers survey this index to build the required-reading list 
 ## Architecture (`architecture/`)
 
 - **[architecture/api-boundary.md](architecture/api-boundary.md)** — the REST API as the orchestration
-  boundary (D043): the route inventory, the 202-async + `Location` shape, and the unauthenticated
-  no-leak `tunnel/open` redirect (D089).
+  boundary (D043): the route inventory, the 202-async + `Location` shape, and the two unauthenticated
+  no-leak redirects — `tunnel/open` (D089) and the Headlamp `/logs/{envId}` link (D171).
 - **[architecture/wiring.md](architecture/wiring.md)** — the `ControllerContext` composition root, the
   request→service→infrastructure layering, and the concurrency model (anyio off-thread + the
   plain-thread/asyncio subsystems + lifespan ordering).

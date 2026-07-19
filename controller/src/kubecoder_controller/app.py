@@ -289,14 +289,14 @@ def create_app(context: ControllerContext) -> FastAPI:
 
     @app.get("/environments/{env_id}/tunnel/open")
     async def tunnel_open(env_id: str) -> Response:
-        # UNAUTHENTICATED (joins /healthz, /readyz — no auth dependency): a tappable https link
-        # that 307-redirects to the worker's RAW vscode:// deep link (D089). The live path stays
-        # RAW (no-loop, D4) — TunnelService.status returns the vscode:// value, so the redirect
-        # target is the deep link, never this route. Every non-redirect outcome collapses to a
-        # BARE 404 with no body so an unauthenticated caller can't tell unknown / stopped /
-        # unreachable / tunnel-less apart (D2 no-leak). Catch ProblemException SPECIFICALLY — a
-        # genuine bug still surfaces as 500; never raise ProblemException here (its handler would
-        # emit a problem+json body, leaking the controller's error vocabulary).
+        # UNAUTHENTICATED (joins /healthz, /readyz and /logs/{env_id} — no auth dependency): a
+        # tappable https link that 307-redirects to the worker's RAW vscode:// deep link (D089).
+        # The live path stays RAW (no-loop, D4) — TunnelService.status returns the vscode:// value,
+        # so the redirect target is the deep link, never this route. Every non-redirect outcome
+        # collapses to a BARE 404 with no body so an unauthenticated caller can't tell unknown /
+        # stopped / unreachable / tunnel-less apart (D2 no-leak). Catch ProblemException
+        # SPECIFICALLY — a genuine bug still surfaces as 500; never raise ProblemException here (its
+        # handler would emit a problem+json body, leaking the controller's error vocabulary).
         try:
             status = await context.tunnel_service.status(env_id)
         except ProblemException:

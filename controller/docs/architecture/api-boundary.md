@@ -31,7 +31,13 @@ The surface:
 - **repos** — `GET /repos` (+ `?q=` search), `GET /repos/recent` (see
   [repo-discovery.md](../config/repo-discovery.md)).
 - **profiles & capacity** — `GET /profiles`, `GET /capacity`.
-- **health** — `GET /healthz`, `GET /readyz` (the only unauthenticated routes besides `tunnel/open`).
+- **health** — `GET /healthz`, `GET /readyz` (Kubernetes probes).
+- **logs redirect** — `GET /logs/{envId}` → the env's container logs in Headlamp (D171, below).
+
+Exactly **four** of the routes above are unauthenticated: the two health probes, which are
+machine-called, and the two browser-followed redirects `GET .../tunnel/open` and `GET /logs/{envId}`.
+Every other route requires the bearer token. Both redirects are covered in their own sections below;
+the auth model itself is [auth.md](auth.md).
 
 ## Status codes & the async shape
 

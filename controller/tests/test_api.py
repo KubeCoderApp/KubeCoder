@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from kubecoder_contracts import (
@@ -1183,6 +1184,29 @@ def test_logs_redirects_307_for_non_running_env(
     write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
     client = _logs_client(config, settings, metadata_store)
     assert client.get(f"/logs/{ENV_ID}").status_code == 307
+
+
+def test_open_route_set_is_exactly_these_four(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The open set is asserted in prose at six places (app.py's module docstring, both redirect
+    # comments, api-boundary.md's inventory + its /logs section, auth.md, the wire contract). Pin it
+    # mechanically so the code is the thing that decides: a new route declared without
+    # `dependencies=`, or a refactor that wraps one of these four in operator_only, fails HERE
+    # rather than silently contradicting every one of those documents.
+    context = make_context(config, settings, metadata_store, core_v1=FakeCoreV1())
+    app = create_app(context)
+    open_paths = {
+        route.path
+        for route in app.routes
+        if isinstance(route, APIRoute) and not route.dependant.dependencies
+    }
+    assert open_paths == {
+        "/healthz",
+        "/readyz",
+        "/environments/{env_id}/tunnel/open",
+        "/logs/{env_id}",
+    }
 
 
 def test_logs_location_is_percent_quoted(
