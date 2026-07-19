@@ -109,7 +109,7 @@ def test_restarted_event_edits_tracked_message_in_place(controller) -> None:  # 
         text = d.rec.last_text()
         assert "Restarted" in text  # distinct header word
         assert "e-1" in text  # names the env
-        assert "Last restart: Evicted" in text  # states the reason
+        assert "<b>Warning:</b> Pod restarted — Evicted" in text  # states the reason (D165)
         assert "(exit" not in text  # exit code omitted cleanly when absent
 
     drive(controller, body)

@@ -6,8 +6,8 @@ Click-first (D040): everything actionable is a button carrying a compact ``callb
 (``<verb>:<arg>``, ≤64 bytes — Telegram's inline-button limit, enforced at construction by
 :func:`_guard_callback_data`). Repo picks are referenced by index into the chat's ephemeral
 candidate list (repo names can be long); single-arg env actions embed the bounded ``envId``
-directly; and the two-argument env sub-item actions (session stop/clear, launch-cwd pick,
-dead-weight cleanup) are addressed ``<verb>:<envtok>:<index>`` — a short env-scoping token
+directly; and the two-argument env sub-item actions (session stop/clear, launch-cwd pick) are
+addressed ``<verb>:<envtok>:<index>`` — a short env-scoping token
 (:func:`envtok`) plus an index into a per-chat stash keyed by that token, so a max-slug env id
 never overflows 64 bytes and a stale/foreign tap can never resolve to another env (D146).
 Buttons are :class:`telegram.InlineKeyboardButton`; :class:`RenderedMessage` carries the rows,
@@ -25,9 +25,10 @@ from telegram import InlineKeyboardButton, ReplyKeyboardMarkup
 
 from kubecoder_contracts import (
     CapacityView,
-    DeadWeightCopy,
     Environment,
+    EnvIssue,
     EnvStatus,
+    IssueSeverity,
     Problem,
     ProblemType,
     RepoItem,
@@ -78,14 +79,14 @@ CB_SYNC_RESTART = "syncr"  # syncr:<envId> — sync + restart (full-sync)
 CB_SYNC_ONLY = "synco"  # synco:<envId> — sync only, no restart (partial-sync)
 CB_RENAME = "ren"  # ren:<envId> — open the rename free-text capture prompt
 CB_RENAME_CLEAR = "renclr"  # renclr:<envId> — clear the display name (rename with an empty name)
-# The dead-weight repo-copy notification (slice 058). Dedicated verbs — never CB_ENV env-detail nav
-# (the standalone notification must not re-track/orphan the detail card). Each reported copy is
-# addressed ``<envtok>:<index>`` — a short env-scoping token + an index into the per-chat stash the
-# notification captured at render, so the on-disk location (an unbounded path) and the env id both
-# stay out of the ≤64-byte callback_data and a stale/foreign tap can't hit another env (D146).
-CB_DEADWEIGHT = "dw"  # dw:<envtok>:<index> — ask to confirm deleting the stashed dead-weight copy
-CB_DEADWEIGHT_OK = "dwok"  # dwok:<envtok>:<index> — confirmed cleanup of the stashed copy
-CB_DEADWEIGHT_BACK = "dwbk"  # dwbk:<envId> — back from the confirm → re-render (env-id inline)
+# The one control the issues notification carries (D165). Its action is the env-level BULK repo
+# cleanup, so there is nothing to select: the env id rides inline like every other single-arg verb,
+# and no per-chat stash addresses it. That is what lets the notification stay a fresh, untracked
+# broadcast while remaining cross-env safe — a stale tap carries its own env id, so it acts on the
+# env the operator saw or, the endpoint being idempotent, on an env with nothing left to remove.
+# Deliberately NOT CB_ENV: env-detail nav on this message would re-track the detail card onto the
+# notification and orphan the real one.
+CB_CLEANUP = "cln"  # cln:<envId> — remove all of the env's dead-weight repo copies
 CB_NOP = "nop"
 
 
@@ -444,9 +445,35 @@ _TAIL_BUDGET = 600
 # uses (keep-start, visible "…" marker) so the whole message stays well under Telegram's ~4096:
 # their sum (1300) + the already-bounded setup section (~2400) + the tiny fixed markup is < 4096.
 _STATUS_REASON_BUDGET = 200  # the status_reason rider on the header line
-_ERROR_BUDGET = 600  # the error detail/title line (in error)
-_RESTART_REASON_BUDGET = 200  # the involuntary-restart reason
 _META_FIELD_BUDGET = 100  # each free string of the repo · ref · profile meta line
+
+# The issue channel (D165) is the body's OTHER unbounded contributor, and the reason it needs a
+# SECTION ceiling rather than only per-field caps: where the retired `last_error` / `pod.restart`
+# lines were two fixed slots, `Environment.issues` is a list the contract puts no length bound on,
+# so N per-entry-clamped lines would still scale without limit. The section therefore mirrors
+# _setup_section's budget-driven cap exactly — render full detail for as many of the FIRST entries
+# as fit under _ISSUES_BUDGET (counting each line's join newline, so the ceiling is a TRUE rendered
+# length), then summarize the remainder as one "… and N more" tail. Ordering is the controller's
+# (every error precedes every warning), so what a full card drops is always the least severe.
+#
+# _ISSUES_BUDGET is 800 = exactly the 600 + 200 the retired _ERROR_BUDGET and _RESTART_REASON_BUDGET
+# contributed. One entry costs at most `<b>Warning:</b> ` (17) + title (120) + " — " (3) + detail
+# (400) + a " (YYYY-MM-DD HH:MM UTC)" stamp (24) = 564 < 800, so the first entry — which is shown
+# unconditionally, like the setup section's first step — can never alone exceed the ceiling.
+#
+# THE SECTION'S COST IS CHARGED OFF _SETUP_BUDGET, and that is load-bearing, not tidiness. The old
+# per-mechanism lines were affordable because the two branches were MUTUALLY EXCLUSIVE: the error
+# line rendered only under `error`, the port section only under `running`, so neither ever paid for
+# the other. The channel is not gated on status at all — that is the point of it — so it renders
+# alongside the port links, and adding it on top would take the running branch to 4188 rendered
+# chars (measured), an unrenderable message. Charging it against the setup ceiling is the same move
+# slice 085 made for the Headlamp link, for the same reason and with the same guarantee: the setup
+# section is the ELASTIC contributor (a flood of failed steps), the issues are the operator's
+# actual signal, so however long the issues run it is the failed STEPS that give way, never the
+# 4096 limit. See test_env_detail_worst_case_* for the measured, non-vacuous guards.
+_ISSUES_BUDGET = 800  # the whole issues section's rendered ceiling
+_ISSUE_TITLE_BUDGET = 120  # each entry's one-line title
+_ISSUE_DETAIL_BUDGET = 400  # each entry's optional longer detail
 
 # The agent.notification degrade budget (R2). A malformed or over-length agent notification is
 # re-sent HTML-escaped + clamped to this budget by :func:`agent_notification_degraded` so it fits
@@ -465,22 +492,29 @@ _NOTIFICATION_BUDGET = 3900
 #
 # That reservation is reconciled against the WHOLE env_detail budget, not merely appended on top:
 # the port section renders on a `running` env only (env_detail gates it exactly like the samba line
-# — R4's "dump on ready": the ports are reachable only while the pod is up), so it can never share a
-# message with the error line, which renders only under `env.status == error`. And _setup_section
-# now counts its own inter-line newlines, so _SETUP_BUDGET is a TRUE rendered-length ceiling (a
-# section of many tiny failed steps used to overshoot it by ~one char per step) — and it counts the
-# `Open in Headlamp` link too (_HEADLAMP_LINK_BUDGET above): the link's cost comes off the step
-# ceiling instead of riding on top of it. Back when it rode on top, a long link took this very
-# error branch to 4205 rendered chars — an unrenderable message. The two mutually-exclusive
-# worst-case branches therefore both close under 4096 with real headroom — measured by sweeping
-# every setup-step shape (tiny steps pack the newline overhead hardest) against every per-field cap
-# maxed simultaneously, across every link shape the renderer can produce: one sized exactly at
-# _HEADLAMP_LINK_BUDGET (the longest _headlamp_link can emit, since anything past it is dropped
-# whole), the realistic ~85-char link the controller mints (`<externalBaseUrl>/logs/<envId>`, D171 —
-# the bot holds no template of its own), and no link at all. The maxima below fall on that last
-# shape — the link never raises the maximum, since the steps give way by at least what it costs:
-#     error branch   (error line ~600, no ports / no samba)                      max 3914  < 4096
-#     running branch (ports ≈425 + samba ≈95, no error line)                     max 3839  < 4096
+# — R4's "dump on ready": the ports are reachable only while the pod is up). And _setup_section now
+# counts its own inter-line newlines, so _SETUP_BUDGET is a TRUE rendered-length ceiling (a section
+# of many tiny failed steps used to overshoot it by ~one char per step) — and it counts BOTH the
+# `Open in Headlamp` link (_HEADLAMP_LINK_BUDGET above) and the issue channel (_ISSUES_BUDGET
+# above): each cost comes off the step ceiling instead of riding on top of it. Back when the link
+# rode on top, it took the error branch to 4205 rendered chars — an unrenderable message.
+#
+# The two branches used to be MUTUALLY EXCLUSIVE (the error line was error-only, the ports
+# running-only, so neither paid for the other). D165 ended that — the issue channel is not gated on
+# status at all, which is the point of it — so the running branch now carries ports, samba AND the
+# issues. That is exactly why the channel is charged against the setup ceiling: added on top it
+# takes the running branch to 4188 (measured). Both branches therefore still close under 4096 with
+# real headroom — measured by sweeping every setup-step shape (tiny steps pack the newline overhead
+# hardest) and every issue-list shape against every per-field cap maxed simultaneously, across
+# every link shape the renderer can produce: one sized exactly at _HEADLAMP_LINK_BUDGET (the
+# longest _headlamp_link can emit, since anything past it is dropped whole), the realistic ~85-char
+# link the controller mints (`<externalBaseUrl>/logs/<envId>`, D171 — the bot holds no template of
+# its own), and no link at all. Neither the link nor the issues raise the maximum, since the steps
+# give way by at least what each costs — each branch's maximum is reachable with a link and without
+# one alike (the two displacements round against each other, so the no-link card now lands one char
+# BELOW the maximum rather than ON it, as it did before the channel was charged here):
+#     error branch   (issues, no ports / no samba)                               max 3087  < 4096
+#     running branch (issues + ports ≈425 + samba ≈95)                           max 3613  < 4096
 # See test_render.py::test_env_detail_worst_case_* for the measured, non-vacuous guards.
 _PORT_LABEL_BUDGET = 30  # each link's "{name} :{port}" label
 _PORT_URL_BUDGET = 90  # each link's url (href / <code> body)
@@ -545,8 +579,74 @@ def _tail_pre(tail: str, budget: int) -> str:
     return f"<pre>{_clamp_escaped(tail, budget, keep_end=True)}</pre>"
 
 
-def _setup_section(setup: SetupStatus, logs_url: str | None) -> list[str]:
+# The two severity levels D165 fixes (there is deliberately no `info`), as the word that leads an
+# issue line. A WORD, not a glyph: the env-detail body carries no decorative emoji (BT-06, slice
+# 013 — the status header is the one place an icon appears), and a bold "Error:" / "Warning:" is
+# what makes a warning scannable on a card whose header reads ✅ Running.
+_ISSUE_SEVERITY_WORD = {
+    IssueSeverity.error: "Error",
+    IssueSeverity.warning: "Warning",
+}
+
+
+def _issue_line(issue: EnvIssue) -> str:
+    """One issue rendered as one line: ``<b>{Severity}:</b> {title} — {detail} ({time})``.
+
+    The renderer is GENERIC and stays that way (CT-20). An entry is pure prose — a severity, a
+    title, an optional detail, an optional time — with no ``kind``, no id and no machine-readable
+    discriminator, so there is nothing to switch on and reconstructing one by string-matching the
+    title would defeat the whole point of the channel. The only thing this branches on is
+    **severity** (which is the enum) and **presence** of the two optional fields.
+
+    ``detail`` and ``time`` are each normally absent: a title-only entry is valid, and ``time`` is
+    set only for an entry recorded when it happened — a warning re-derived on every read has none,
+    where a detection timestamp of "now" would be noise. Both strings are producer-authored prose
+    off the wire, so both go through :func:`_clamp_escaped` like every other untrusted body string.
+    """
+    line = f"<b>{_ISSUE_SEVERITY_WORD[issue.severity]}:</b> "
+    line += _clamp_escaped(issue.title, _ISSUE_TITLE_BUDGET, keep_end=False)
+    if issue.detail:
+        line += f" — {_clamp_escaped(issue.detail, _ISSUE_DETAIL_BUDGET, keep_end=False)}"
+    if issue.time is not None:
+        line += f" ({issue.time.astimezone(UTC).strftime('%Y-%m-%d %H:%M')} UTC)"
+    return line
+
+
+def _issues_section(issues: list[EnvIssue]) -> list[str]:
+    """The env's error/warning channel as body-text lines (D165), or NO lines at all when the list
+    is empty — ``[]`` is the normal case for a healthy env, and it renders nothing rather than an
+    empty section.
+
+    Deliberately NOT gated on ``env.status``: the retired ``last_error`` block only rendered under
+    ``error``, and losing that gate is the point — dead weight and pod restarts are warnings on a
+    perfectly *running* env, so a running env with a warning must show it.
+
+    Bounded by :data:`_ISSUES_BUDGET` the way :func:`_setup_section` bounds its steps: the first
+    entry always renders, then each further entry is added only while the running total (its line
+    plus the ``"\\n"`` the join adds) stays under the ceiling, and whatever is left is summarized as
+    one ``… and N more`` tail. The controller orders every error ahead of every warning, so an
+    over-full card drops the least severe entries, never the fatal one."""
+    lines: list[str] = []
+    used = 0
+    for issue in issues:
+        line = _issue_line(issue)
+        cost = len(line) + 1
+        if lines and used + cost > _ISSUES_BUDGET:
+            break
+        lines.append(line)
+        used += cost
+    remaining = len(issues) - len(lines)
+    if remaining > 0:
+        lines.append(f"… and {remaining} more")
+    return lines
+
+
+def _setup_section(setup: SetupStatus, logs_url: str | None, *, charged: int = 0) -> list[str]:
     """Render the advisory setup status as body-text lines (D040 — pure presentation).
+
+    ``charged`` is the rendered cost of the issues section above this one, subtracted from the step
+    ceiling so the two together stay within :data:`_SETUP_BUDGET` — see that constant's preamble
+    for why the issue channel is charged here rather than added on top.
 
     In-progress vs. terminal keys off **per-step ``running``**, not ``overall`` (V14): the
     worker continues through failures, so ``overall`` flips to ``failed`` the instant a step
@@ -570,10 +670,11 @@ def _setup_section(setup: SetupStatus, logs_url: str | None) -> list[str]:
     if not failed:
         return ["Setup failed", *link]
     lines = ["Setup failed:"]
-    # The Headlamp link is part of this section, so its rendered cost (its line plus the "\n" the
-    # join adds) comes OFF the step ceiling instead of being appended on top of it: however long the
-    # surfaced link runs, it is the failed steps that give way, never the 4096-char message limit.
-    ceiling = _SETUP_BUDGET - sum(len(one) + 1 for one in link)
+    # The Headlamp link is part of this section, and the issues section above it is charged here
+    # too, so both costs come OFF the step ceiling instead of being appended on top of it: however
+    # long the surfaced link and the env's issues run, it is the failed steps that give way, never
+    # the 4096-char message limit.
+    ceiling = _SETUP_BUDGET - charged - sum(len(one) + 1 for one in link)
     # Budget-driven cap, not a fixed step count: render full detail for as many of the FIRST
     # failed steps as fit under the section ceiling, accumulating each step's rendered cost.
     # The first step is always shown (even if alone it would overshoot — its command and tail
@@ -709,9 +810,14 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
     """Render the env-detail block (Option A): a single status header line ``{icon} {Word}``
     (the icon always from :data:`_STATUS_EMOJI`, the word from ``header_word`` when an event
     drives the edit, else synthesized from the env's status), the de-iconed bold env id, the
-    ``repo · ref · profile`` meta line, the error detail (in error), and the port links (on
+    ``repo · ref · profile`` meta line, the env's error/warning channel, and the port links (on
     ready). The status is the header line only — there is no separate status line, so the
     icon and word each appear once.
+
+    The problems the card reports all arrive through ONE generic path (:func:`_issues_section`,
+    D165): there is no per-mechanism block, because the entries carry nothing to tell them apart
+    by. Unlike the ``last_error`` line it replaces, that section is not gated on ``error`` — a
+    running env's warnings are exactly what it exists to surface.
 
     The ``Open in Headlamp`` line on the setup-failed branch comes from ``env.logs_url`` — the
     controller derives that link and surfaces it on the snapshot (D171), so this function needs no
@@ -732,17 +838,15 @@ def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedM
         meta += f" · {_clamp_escaped(env.ref, _META_FIELD_BUDGET, keep_end=False)}"
     meta += f" · {_clamp_escaped(env.profile, _META_FIELD_BUDGET, keep_end=False)}"
     parts.append(meta)
-    if env.pod and env.pod.restart:
-        restart = env.pod.restart
-        reason = _clamp_escaped(restart.reason, _RESTART_REASON_BUDGET, keep_end=False)
-        if restart.exit_code is not None:
-            reason += f" (exit {restart.exit_code})"
-        parts.append(f"Last restart: {reason}")
-    if env.last_error and env.status == EnvStatus.error:
-        detail = env.last_error.detail or env.last_error.title
-        parts.append(_clamp_escaped(detail, _ERROR_BUDGET, keep_end=False))
+    issue_lines = _issues_section(env.issues)
+    parts.extend(issue_lines)
     if env.setup is not None:
-        parts.extend(_setup_section(env.setup, env.logs_url))
+        # The issues section's rendered cost (each line plus the "\n" the join adds) is charged to
+        # the setup ceiling — see _ISSUES_BUDGET. The channel is not status-gated, so unlike the
+        # error line it replaces it CAN share a card with the port links; the setup steps are what
+        # absorb it.
+        charged = sum(len(line) + 1 for line in issue_lines)
+        parts.extend(_setup_section(env.setup, env.logs_url, charged=charged))
     # Port links render on a running env only — the ports are reachable only while the pod is up
     # (R4, "dump on ready") — so, like the samba line below, they never share a message with the
     # error line (error-only). That keeps the length-budget branches mutually exclusive: see the
@@ -916,66 +1020,34 @@ def agent_notification_degraded(env_id: str, label: str, message: str) -> Render
     )
 
 
-# --- dead-weight repo copies (slice 058) ------------------------------------------------
+# --- the proactive issues notification (D165) -------------------------------------------
+
+# The terminal body for a notification whose env has nothing left to report — the state a Clean up
+# tap lands in once the copies are gone. It says so rather than leaving a bare label on screen.
+_NO_ISSUES_LINE = "No outstanding issues."
 
 
-def deadweight_notification(env: Environment) -> RenderedMessage:
-    """The standalone dead-weight-copies notification (slice 058) — broadcast fresh when an env
-    starts carrying ≥1 reported dead-weight repo copy, and re-rendered in place after each cleanup.
-    Distinct from the tracked env-detail card, so it carries its OWN callback verbs, never
-    :data:`CB_ENV` env-detail nav (which would re-track/orphan that card).
+def issues_notification(env: Environment) -> RenderedMessage:
+    """The standalone issues notification — broadcast fresh when an env starts with a repo cleanup
+    pending (``events.py``), and re-rendered in place after a Clean up tap.
 
-    One Delete control per reported copy, each addressed ``<envtok>:<index>`` — a short
-    env-scoping token + the copy's INDEX into ``env.dead_weight_copies``. The copy's on-disk
-    ``location`` is an unbounded path and the env id would overflow 64 bytes at a max-slug env, so
-    both stay out of the ``callback_data``: the handler stashes ``(env_id, label, copies)`` keyed
-    by the token when this renders and resolves the index against the copies the operator SAW
-    (D146). The button label distinguishes the copy by its ``repo`` display identity.
+    It is the SAME generic renderer the env card uses (:func:`_issues_section`, D165) under the
+    env's display label, in the ``<b>{label}</b>`` + body shape :func:`agent_notification` uses —
+    there is no bespoke per-mechanism copy here any more, so an issue's prose is the operator's
+    only route to what is wrong and what to do about it.
 
-    When no copies remain (re-rendered after the last cleanup) it becomes a terminal 'cleaned' line
-    with NO button — an env-detail nav button would re-track the detail card."""
-    label = display_label(env)
-    copies = env.dead_weight_copies
-    if not copies:
-        return RenderedMessage(f"Dead-weight repo copies for <b>{esc(label)}</b> — all cleaned up.")
-    token = envtok(env.env_id)
-    lines = [
-        f"<b>Dead-weight repo copies</b> for <b>{esc(label)}</b>",
-        "These repo copies are left over and no longer used — delete any you don't need:",
-    ]
+    It carries **one** control, the env-level bulk **Clean up** (:data:`CB_CLEANUP`), and only
+    while ``cleanup_pending`` — so the post-cleanup re-render is a terminal, button-less line.
+    There is deliberately **no env-nav button**: this message is a fresh, UNTRACKED broadcast, and
+    a :data:`CB_ENV` control on it would re-track the env-detail card onto the notification and
+    orphan the real one. That hazard is the reason the retired dead-weight tree carried its own
+    verbs, and it outlives the tree that implemented it."""
+    lines = [f"<b>{esc(display_label(env))}</b>"]
+    lines.extend(_issues_section(env.issues) or [_NO_ISSUES_LINE])
     rows: list[list[InlineKeyboardButton]] = []
-    for i, copy in enumerate(copies):
-        lines.append(f"• <b>{esc(copy.repo)}</b> — <code>{esc(copy.location)}</code>")
-        rows.append([button(f"Delete {copy.repo}", cb2(CB_DEADWEIGHT, token, str(i)))])
+    if env.cleanup_pending:
+        rows.append([button("Clean up", cb(CB_CLEANUP, env.env_id))])
     return RenderedMessage("\n".join(lines), rows)
-
-
-def deadweight_confirm(env_id: str, index: str, copy: DeadWeightCopy) -> RenderedMessage:
-    """Confirm deleting one dead-weight repo copy (slice 058). Names exactly which copy (its
-    ``repo`` display identity) and where it is (its ``location``) so the operator is not surprised —
-    the affirmative follows the ``Yes, <verb>`` pattern (``Yes, delete``). The copy is addressed
-    ``<envtok>:<index>`` (resolved from the per-chat stash at cleanup time, D146); ``« Back`` goes
-    back to the notification via the env-id-inline :data:`CB_DEADWEIGHT_BACK`, not env nav."""
-    text = (
-        f"Delete dead-weight copy <b>{esc(copy.repo)}</b>?\n"
-        f"This removes <code>{esc(copy.location)}</code>."
-    )
-    buttons = [
-        [
-            button("Yes, delete", cb2(CB_DEADWEIGHT_OK, envtok(env_id), index)),
-            button("« Back", cb(CB_DEADWEIGHT_BACK, env_id)),
-        ]
-    ]
-    return RenderedMessage(text, buttons)
-
-
-def deadweight_gone(label: str) -> RenderedMessage:
-    """The terminal 'already cleaned' state (slice 058): the dead-weight copy the operator tapped is
-    no longer reported (already cleaned, or its index shifted under a concurrent cleanup). No button
-    — a terminal line with no env-detail nav (which would re-track/orphan the detail card)."""
-    return RenderedMessage(
-        f"That dead-weight copy for <b>{esc(label)}</b> has already been cleaned up."
-    )
 
 
 # --- code-tunnel ------------------------------------------------------------------------
@@ -1359,7 +1431,7 @@ def something_went_wrong() -> str:
 
 def view_expired() -> RenderedMessage:
     """The stale-tap recovery terminal for a token-addressed ``cb2`` action whose per-chat stash is
-    gone (D146). A two-argument session / launch-cwd / dead-weight button carries only
+    gone (D146). A two-argument session / launch-cwd button carries only
     ``<envtok>:<index>`` — the env id is out of the inline data — so once the stash that keyed the
     token is evicted or lost (a bot restart drops the in-memory ``chat_data``), the token can no
     longer recover the env id. The tap therefore degrades to a **non-env-specific** recovery — a

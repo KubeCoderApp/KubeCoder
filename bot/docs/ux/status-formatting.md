@@ -70,6 +70,46 @@ message **verbatim** — only the scoping label (the display label) is HTML-esca
 markup is preserved — with no decorative emoji and a single inline **Open** button (`CB_ENV`, keyed on
 the env_id) that navigates to that env's detail (slice 041, BT-06).
 
+## The issues section — one renderer for every problem (D165)
+
+Everything the card says is *wrong* with an env comes from one place: `Environment.issues`, the
+env's single error/warning channel, rendered by `_issues_section` (`render.py`). There is no
+per-mechanism block any more — the `Last restart: …` line and the `last_error` line it replaced are
+both gone, along with the fields behind them.
+
+An entry is **pure prose**: a severity, a title, an optional detail, an optional time. It carries no
+`kind`, no id and no machine-readable discriminator, so **the renderer never branches on issue
+identity** — there is nothing to switch on, and reconstructing one by string-matching titles would
+defeat the point. Each entry is one line:
+
+```
+<b>{Error|Warning}:</b> {title} — {detail} (YYYY-MM-DD HH:MM UTC)
+```
+
+The severity is a **bold word, not a glyph**: the body carries no decorative emoji (the status
+header is the one place an icon appears, BT-06), and a warning still has to be scannable on a card
+whose header reads ✅ Running. The detail and the stamp are each dropped when absent — `detail`
+omitted is a normal title-only entry, and `time` is set only for an entry *recorded* when it
+happened, null for one re-derived on every read (a detection timestamp of "now" would be noise). A
+present `time` is converted to UTC before formatting, so the stamp's `UTC` is true whatever offset
+arrived on the wire.
+
+Two consequences of the fold worth stating outright:
+
+- **The section is not gated on `status`.** The `last_error` line only rendered under `error`;
+  losing that gate is the *point*, because dead weight and pod restarts are warnings on a perfectly
+  **running** env. A healthy env with a warning must show it.
+- **`issues == []` renders nothing** — no section, no header, no empty-state line. That is the
+  normal case, not an edge one.
+
+Ordering is the controller's (every error precedes every warning), so the operator reads the fatal
+thing first and a truncated card drops only the least severe entries. The section carries its own
+ceiling — see the budget section below.
+
+The same renderer produces the body of the proactive **issues notification** (`issues_notification`,
+posted on `environment.started` with a cleanup pending). Its one `Clean up` control and the reason
+it carries no env-nav button are in [confirmations.md](confirmations.md).
+
 ## The setup-failed Headlamp link
 
 The advisory-setup section (`_setup_section`, `render.py`) has three forms — `Setup running: …`,
@@ -128,39 +168,42 @@ separator.
 Every free-string contributor to a message body is clamped to a per-field budget with a visible `…`
 marker (`_clamp_escaped`, `render.py`) so the whole message stays under Telegram's ~4096-char limit
 (acceptance BT-03/BT-04, slice 020; the same bound is reused for sync output in slice 023). The
-status_reason rider above is one such field; the meta line, error detail, and setup steps each have
-their own budget. Sync output is clone-only (slice 042), so it has a single per-path budget — there
-is no per-outcome or per-reason budget — plus a cap on the number of repos listed.
+status_reason rider above is one such field; the meta line, each issue's title and detail, and the
+setup steps each have their own budget. Sync output is clone-only (slice 042), so it has a single
+per-path budget — there is no per-outcome or per-reason budget — plus a cap on the number of repos
+listed.
 
 The env-detail **port-links** section (`_port_links`, `render.py`) is likewise bounded (slice 072,
 R5): the manifest can expose arbitrarily many app + service ports and each link's label/url are free
 strings, so — mirroring the sync-repo cap — each line's label + url are clamped and at most
 `_PORT_LINKS_CAP` ports are listed, with the rest summarized as a single `… and N more` tail. The
 section renders on a **`running`** env only (like the samba line — R4's "dump on ready": the ports
-are reachable only while the pod is up), so it never shares a message with the error line, which
-renders only in `error`. That makes the two the mutually-exclusive tips of the length budget — the
-running branch (port section + samba, no error line) and the error branch (error line, no
-port/samba) each close under 4096 against a setup section packed to its ceiling and every per-field
-cap maxed. For that guarantee to hold the setup section must be a *true* rendered-length ceiling, so
-its budget loop counts each step line's inter-line newline (a flood of tiny failed steps otherwise
-overshoots the ceiling by ~one char per step); so a manifest-rich env at full budget stays
-renderable (measured by `test_env_detail_worst_case_*`).
+are reachable only while the pod is up). For the whole-message guarantee to hold the setup section
+must be a *true* rendered-length ceiling, so its budget loop counts each step line's inter-line
+newline (a flood of tiny failed steps otherwise overshoots the ceiling by ~one char per step); so a
+manifest-rich env at full budget stays renderable (measured by `test_env_detail_worst_case_*`).
 
-The *Open in Headlamp* deep-link is part of that ceiling too (slice 085). It used to be appended
-**on top of** the setup budget, so a long link took the error branch to 4205 rendered chars — an
-unrenderable message. Now `_setup_section` renders the link first and subtracts its cost from the
-step ceiling: however long the surfaced link runs, it is the *failed steps* that give way, never the
-4096 limit.
+**The two branches used to be mutually exclusive, and are not any more.** The error line rendered
+only in `error` and the port section only in `running`, so neither ever paid for the other, and the
+budget was reconciled as two independent tips. D165 ended that: the issues section is **not gated
+on status at all**, so the running branch now carries the port links, the samba line *and* the
+issues. Added on top, that takes the running branch to **4188** rendered chars — unsendable.
 
-The guards' premise changed with the mechanism. The URL is no longer a free-form operator template
-the bot substitutes into — it is `Environment.logsUrl`, a contract string the controller mints
-(`<externalBaseUrl>/logs/<envId>`), so a realistic value is ~85 chars for a max-length 57-char env
-id. The guards therefore pin two shapes, both **non-vacuous** (the link *is* rendered): the longest
-link `_headlamp_link` will ever emit — one sized exactly at `_HEADLAMP_LINK_BUDGET`, since anything
-past it is dropped whole — rendering at **3899** (error) and **3824** (running); and the realistic
-minted link, at **3903** and **3828**. The branch *maxima*, swept across link lengths and setup-step
-shapes, are **3914** and **3839**, and fall on the null-`logsUrl` case: the link never raises the
-maximum, because the steps it displaces cost more than it does.
+So the issues section is charged **off the setup ceiling**, exactly as the *Open in Headlamp*
+deep-link already was (slice 085; the link used to be appended on top of the setup budget, which
+took the error branch to 4205). `_setup_section` subtracts both costs from its step ceiling:
+however long the surfaced link and the env's issues run, it is the **failed steps** that give way,
+never the 4096 limit. The setup section is the elastic contributor; the issues are the operator's
+actual signal.
+
+The guards pin the three link shapes the renderer can produce, all **non-vacuous** (the link *is*
+rendered where one is passed), against a setup section packed to its ceiling, an issue list flooded
+past its own, and every per-field cap maxed: the longest link `_headlamp_link` will ever emit — one
+sized exactly at `_HEADLAMP_LINK_BUDGET`, since anything past it is dropped whole — rendering at
+**3087** (error) and **3613** (running); the realistic minted link at **3075** and **3601**; and no
+link at all at **3086** and **3612**. The branch *maxima*, swept across link lengths, setup-step
+shapes and issue-list shapes, are **3087** and **3613** — reachable with a link and without one
+alike, so a link still never *raises* the bound.
 
 ## Other display formatting
 

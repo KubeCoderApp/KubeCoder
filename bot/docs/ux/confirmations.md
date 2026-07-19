@@ -19,7 +19,6 @@ detail — see [navigation.md](navigation.md)):
 | Stop a session                 | `Yes, stop`      | `session_stop_confirm`  |
 | Clear a session                | `Yes, clear`     | `session_clear_confirm` |
 | Create an env (any repo pick)  | `Yes, create`    | `repo_create_confirm`   |
-| Delete a dead-weight repo copy | `Yes, delete`    | `deadweight_confirm`    |
 
 The **body copy** is part of the language, not boilerplate: it names exactly what the action does so
 the operator is not surprised. `delete_confirm` enumerates what is removed (pod, env storage, LB IP,
@@ -77,27 +76,32 @@ a restart is needed and what is changing (the humanized manifest field classes),
 keyboard style but is three single-button rows — the only env keyboard exempt from the
 single-row-limit rule in [button-rows.md](button-rows.md). (Acceptance BT-02, slice 006.)
 
-### The dead-weight repo-copy notification (slice 058)
+### The proactive issues notification (slice 058, re-shaped by D165)
 
-When an env **starts via the controller** and its snapshot reports one or more dead-weight repo copies
-(shadowed / orphaned leftovers), the bot posts a **standalone notification** — a fresh, untracked
-broadcast (`deadweight_notification`, driven from `events.py` on the `environment.started` event),
-distinct from the tracked env-detail card so it never re-tracks or orphans it. It carries **one Delete
-control per reported copy**, each labelled `Delete <repo>` and addressed by its **index** into the
-snapshot's `dead_weight_copies` — the copy's on-disk `location` is an unbounded path, too big for the
-≤64-byte `callback_data`, so only the index rides it and the `{kind, location}` pair is **re-resolved
-off a fresh GET at action time** (never a stale snapshot). An empty report → no notification, and the
-notification fires on `started` only (not the handler `/start` response, which would double-fire).
+When an env **starts via the controller** and its snapshot has a repo cleanup pending
+(`cleanupPending`), the bot posts a **standalone notification** — a fresh, untracked broadcast
+(`issues_notification`, driven from `events.py` on the `environment.started` event), distinct from
+the tracked env-detail card so it never re-tracks or orphans it. Nothing pending → no notification,
+and it fires on `started` only (not the handler `/start` response, which would double-fire).
 
-A Delete tap runs the standard two-verb confirm split into `deadweight_confirm`, whose body names
-**exactly which copy and where** (its `repo` display identity + its `location`) behind `Yes, delete`.
-Its `« Back` re-renders the **notification** in place (its own `CB_DEADWEIGHT_BACK` verb), **not**
-env-detail nav (see [navigation.md](navigation.md)). After a successful cleanup the notification
-re-renders in place from the returned env — dropping the just-deleted copy's control, and, when none
-remain, showing a terminal "cleaned" line with **no** button. An out-of-range / already-cleaned index
-(a copy cleaned under a concurrent action) renders a terminal "already cleaned" line rather than
-crashing; the controller's `409` (target no longer dead weight / stale) renders inline via the refusal
-path below.
+The **trigger** is what slice 058 established; the **shape** is not. The message body is the env's
+display label over the *same generic issues renderer the env card uses* (D165) — there is no
+per-mechanism copy here, so an issue's own prose is the operator's only route to what is wrong and
+what to do about it. And it carries exactly **one** control, `Clean up` (`CB_CLEANUP`), which runs
+the **env-level bulk** cleanup: the controller re-detects the copies and removes every one it
+reports, so there is nothing for the operator to select.
+
+**It is the one destructive action with no confirm dialog** — a deliberate exception to the rule at
+the top of this page, settled with the operator when the per-copy tree was retired ("one Clean up
+button"). What the confirm used to buy was naming *which* copy was about to go; a bulk action over
+copies the controller has already established are unused has nothing equivalent to name.
+
+Because the action is env-level, the `Clean up` button carries the **env id inline** like any other
+single-arg verb — no index, no per-chat stash, and so no way for a stale tap to resolve to another
+env (which is why D146's dead-weight clause went with the tree). A tap on an env whose copies are
+already gone is a `200` with the env unchanged, so it renders as the terminal, button-less line
+rather than an error; a `409` (a copy whose on-disk location the controller refuses to delete)
+renders inline via the refusal path below.
 
 ### The rename capture (not a confirm)
 
@@ -148,15 +152,16 @@ holds for whatever an `internal` problem carries next; a type `refusal()` has no
 rendering its detail.
 
 This is only the **synchronous-refusal** path, and the bound is worth stating precisely, because
-the other path is *not* clean. The env card's error line renders whatever the env snapshot's
-`last_error` (`ErrorInfo`) carries — `env_detail` (`render.py`) prints `last_error.detail or
-.title` clamped to `_ERROR_BUDGET`, 600 chars — and the controller's `internal` `ErrorInfo`
-producers are not uniform. Some are curated: `departure_error()` (`departure.py`) is operator prose
-end to end, and `upgrade_roll.py` embeds only a deliberately reduced, `CAUSE_CAP`-capped slice of
-the failure (`_cause()`, status + reason, everything else collapsed) inside curated prose. But
-`environment_service.py` records a failed bring-up or teardown as bare `str(exc)` — the raw
-exception text, verbatim, as the detail. So the leak class the refusal path just closed is **still
-open on the env card**, merely clipped at 600 chars. Slice 085 scoped those paths out deliberately;
+the other path is *not* clean. The env card renders whatever the env snapshot's `issues` carry —
+`env_detail` (`render.py`) prints each entry's title and detail, clamped to `_ISSUE_TITLE_BUDGET`
+(120) and `_ISSUE_DETAIL_BUDGET` (400) — and the controller's `error`-severity producers are not
+uniform. Some are curated: `departure_error()` (`departure.py`) is operator prose end to end, and
+`upgrade_roll.py` embeds only a deliberately reduced, `CAUSE_CAP`-capped slice of the failure
+(`_cause()`, status + reason, everything else collapsed) inside curated prose. But
+`environment_service.py`'s `_record_error` is called with a bare `str(exc)` as the detail for an
+invalid `config.yaml`, a failed bring-up and a failed teardown alike — the raw exception text,
+verbatim. So the leak class the refusal path just closed is **still open on the env card**, merely
+clipped (at 400 chars since D165, 600 before it). Slice 085 scoped those paths out deliberately;
 this is a known gap, not a closed one, and a reader auditing the leak should not read the paragraph
 above as an all-clear for the card. It is tracked in Triage (card 268).
 

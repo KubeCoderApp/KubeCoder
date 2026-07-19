@@ -6,7 +6,7 @@ import json
 import httpx
 
 from kubecoder_bot.controller_client import ControllerClient, ControllerError
-from kubecoder_contracts import DeadWeightKind, EnvStatus, SyncMode
+from kubecoder_contracts import EnvStatus, SyncMode
 
 
 def _client(handler) -> ControllerClient:
@@ -230,46 +230,42 @@ def test_rename_name_conflict_raises_controller_error() -> None:  # TS-04-03
         assert exc.problem.type == "name-conflict"
 
 
-def test_cleanup_repo_posts_route_body_returns_env() -> None:  # slice 058 (EP-01)
+def test_cleanup_repo_posts_route_with_no_body_returns_env() -> None:  # EP-01 / D165
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["method"] = request.method
         seen["url"] = str(request.url)
         seen["auth"] = request.headers.get("authorization")
-        seen["body"] = json.loads(request.content)
-        # the updated snapshot no longer reports the cleaned copy
-        body = {**_env_json("e-1", status="running"), "deadWeightCopies": []}
+        seen["content"] = request.content
+        # the updated snapshot no longer reports the cleaned copies, so nothing is pending
+        body = {**_env_json("e-1", status="running"), "issues": [], "cleanupPending": False}
         return httpx.Response(200, json=body)
 
-    env = asyncio.run(
-        _client(handler).cleanup_repo(
-            "e-1", DeadWeightKind.shadowed, "pvginkel/shared/envs/a3efb1/work/Shared"
-        )
-    )
+    env = asyncio.run(_client(handler).cleanup_repo("e-1"))
 
     assert seen["method"] == "POST"
     assert seen["url"] == "http://controller:8080/environments/e-1/repos/cleanup"
     assert seen["auth"] == "Bearer api-token"
-    # the {kind, location} pair is round-tripped verbatim under its wire names
-    assert seen["body"] == {
-        "kind": "shadowed",
-        "location": "pvginkel/shared/envs/a3efb1/work/Shared",
-    }
+    # The action is env-level and BODYLESS — there is nothing to select, so nothing is sent (the
+    # bodyless idiom of the other POST lifecycle ops). Asserted on the raw bytes: a `{}` body would
+    # be accepted by the controller and would sail past a json.loads-based check.
+    assert seen["content"] == b""
     assert env.env_id == "e-1"
-    assert env.dead_weight_copies == []
+    assert env.issues == []
+    assert env.cleanup_pending is False
 
 
-def test_cleanup_repo_409_not_dead_weight_raises() -> None:  # slice 058 (stale / not dead weight)
+def test_cleanup_repo_409_undeletable_location_raises() -> None:  # EP-01 (per-copy refusal)
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             409,
-            json={"type": "conflict", "title": "Not dead weight", "status": 409},
+            json={"type": "conflict", "title": "Some copies were left in place", "status": 409},
             headers={"content-type": "application/problem+json"},
         )
 
     try:
-        asyncio.run(_client(handler).cleanup_repo("e-1", DeadWeightKind.orphaned, "loc"))
+        asyncio.run(_client(handler).cleanup_repo("e-1"))
         raise AssertionError("expected ControllerError")
     except ControllerError as exc:
         assert exc.status == 409

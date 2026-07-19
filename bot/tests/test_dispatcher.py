@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from kubecoder_bot import render, typing_indicator
+from kubecoder_bot import handlers, render, typing_indicator
 from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
-    DeadWeightKind,
+    Environment,
     EnvStatus,
     EventType,
     RestartDeltaField,
@@ -36,9 +37,10 @@ from .conftest import (
     admission_error,
     agent_notification_event,
     controller_down_error,
-    deadweight_copy,
+    dead_weight_issue,
     deleted_event,
     drive,
+    env_issue,
     event,
     failed_setup_env,
     make_env,
@@ -1651,18 +1653,14 @@ def test_event_edits_tracked_message_in_place(controller) -> None:
 
 
 def test_error_event_edits_tracked_message_in_place(controller) -> None:  # BT-03
-    from datetime import UTC, datetime
-
-    from kubecoder_contracts import ErrorInfo
+    from kubecoder_contracts import IssueSeverity
 
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 70)
-        env = make_env("e-1", status=EnvStatus.error).model_copy(
-            update={
-                "last_error": ErrorInfo(
-                    type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
-                )
-            }
+        env = make_env(
+            "e-1",
+            status=EnvStatus.error,
+            issues=[env_issue(IssueSeverity.error, "Bring-up failed", "clone failed")],
         )
         await d.event(event(EventType.error, env))
         assert d.rec.of("sendMessage") == []  # edited in place, not broadcast
@@ -2043,17 +2041,13 @@ def test_lifecycle_broadcast_is_silent(controller, event_type, status) -> None: 
 
 
 def test_error_lifecycle_broadcast_is_loud(controller) -> None:  # TS-05-02
-    from datetime import UTC, datetime
-
-    from kubecoder_contracts import ErrorInfo
+    from kubecoder_contracts import IssueSeverity
 
     async def body(d) -> None:
-        env = make_env("e-1", status=EnvStatus.error).model_copy(
-            update={
-                "last_error": ErrorInfo(
-                    type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
-                )
-            }
+        env = make_env(
+            "e-1",
+            status=EnvStatus.error,
+            issues=[env_issue(IssueSeverity.error, "Bring-up failed", "clone failed")],
         )
         await d.event(event(EventType.error, env))
         sends = d.rec.of("sendMessage")
@@ -2670,294 +2664,247 @@ def test_capacity_labels_named_env_and_falls_back_for_missing(controller) -> Non
     drive(controller, body)
 
 
-# --- slice 058: dead-weight repo-copy notification + cleanup (C1..C4) --------------------
+# --- D165: the proactive issues notification + bulk cleanup ------------------------------
 
 
-def test_started_event_with_deadweight_broadcasts_notification(controller) -> None:  # C1
-    # A started event whose Environment reports ≥1 dead-weight copy: the existing detail-card edit
-    # is UNCHANGED (edits the tracked message), and a SECOND, separate fresh message — the
-    # standalone notification — carries one Delete control per reported copy.
+def _cleaned_env(env_id: str = "e-1", *, name: str | None = None) -> Environment:
+    """What the controller returns from a successful bulk cleanup: the copies are gone, so the
+    dead-weight warning is no longer derived and nothing is pending."""
+    return make_env(env_id, name=name, status=EnvStatus.running)
+
+
+def test_started_event_with_cleanup_pending_broadcasts_notification(controller) -> None:  # CT-15
+    # The proactive trigger SURVIVES D165: a started event whose Environment has a cleanup pending
+    # still posts unsolicited. The existing detail-card edit is UNCHANGED (edits the tracked
+    # message), and a SECOND, separate fresh message carries the issues + the one Clean up control.
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 77)
         env = make_env(
             "e-1",
             status=EnvStatus.running,
-            dead_weight_copies=[deadweight_copy(repo="pvginkel/Shared", location="loc-shared")],
+            issues=[dead_weight_issue("pvginkel/Shared")],
+            cleanup_pending=True,
         )
         await d.event(event(EventType.started, env))
         # the existing started detail-card render is unchanged (edited in place on the tracked msg)
         edits = d.rec.of("editMessageText")
         assert edits[-1]["message_id"] == 77
         assert "Resumed" in edits[-1]["text"]
-        # a SECOND, standalone fresh message: the notification with a per-copy Delete control
+        # a SECOND, standalone fresh message: the issues, rendered generically, plus ONE control
         sends = d.rec.of("sendMessage")
         assert len(sends) == 1
         rows = (sends[0]["reply_markup"] or {}).get("inline_keyboard", [])
         data = [b["callback_data"] for row in rows for b in row if "callback_data" in b]
-        tok = render.envtok("e-1")
-        assert data == [cb2(render.CB_DEADWEIGHT, tok, "0")]
-        assert "Delete pvginkel/Shared" in [b["text"] for row in rows for b in row]
-        assert "loc-shared" in sends[0]["text"]  # the body names where the copy is
+        assert data == [cb(render.CB_CLEANUP, "e-1")]
+        assert [b["text"] for row in rows for b in row] == ["Clean up"]
+        assert "Leftover repository copies" in sends[0]["text"]  # the issue's own prose
+        assert "pvginkel/Shared" in sends[0]["text"]  # …which names the copies
         # the notification is untracked (a fresh broadcast) — only the detail card stays tracked
         assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]
-        # the broadcast stashed (env_id, label, copies) keyed by the token, so the first Delete tap
-        # can resolve the copy the operator saw (env id out of the callback_data) and the terminal
-        # can still name the env (D146)
-        stashed = d.app.chat_data[CHAT_ID]["deadweight_stash"][tok]
-        assert stashed[0] == "e-1"
-        assert stashed[1] == "e-1"  # no display name set → the label falls back to the env_id
-        assert stashed[2][0].location == "loc-shared"
+        # and nothing is stashed per chat: the Clean up carries the env id inline, so there is
+        # nothing for a tap to resolve (the retired per-copy tree is what needed a stash)
+        assert d.app.chat_data[CHAT_ID] == {}
 
     drive(controller, body)
 
 
-def test_started_event_without_deadweight_no_notification(controller) -> None:  # C1 (BT-03)
-    # An empty dead-weight report → no notification (only the tracked detail edit).
+def test_started_event_broadcasts_to_every_allow_listed_chat(controller) -> None:  # CT-15
+    # "Unsolicited to EVERY allow-listed chat" — the fan-out is part of the surviving trigger, and
+    # a single-chat harness would let a regression to "the tracked chat only" pass unnoticed.
+    settings = make_settings(allowed_chat_ids=frozenset({CHAT_ID, OTHER_CHAT_ID}))
+
+    async def body(d) -> None:
+        env = make_env(
+            "e-1",
+            status=EnvStatus.running,
+            issues=[dead_weight_issue()],
+            cleanup_pending=True,
+        )
+        await d.event(event(EventType.started, env))
+        # Select on the CONTROL, not on the text: the env card renders the same issue prose (whose
+        # detail names Clean up), so a text match would also pick up the lifecycle broadcast.
+        notifications = [
+            s
+            for s in d.rec.of("sendMessage")
+            if cb(render.CB_CLEANUP, "e-1") in str(s.get("reply_markup", ""))
+        ]
+        assert sorted(s["chat_id"] for s in notifications) == sorted([CHAT_ID, OTHER_CHAT_ID])
+
+    drive(controller, body, settings=settings)
+
+
+def test_started_event_without_cleanup_pending_no_notification(controller) -> None:  # CT-15
+    # Nothing pending → no notification (only the tracked detail edit) — including for an env that
+    # HAS issues but no actionable cleanup: the flag is the trigger, never the issue list.
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 77)
         await d.event(event(EventType.started, make_env("e-1", status=EnvStatus.running)))
         assert d.rec.of("sendMessage") == []  # no standalone notification produced
+        noisy = make_env("e-1", status=EnvStatus.running, issues=[env_issue(title="Pod restarted")])
+        await d.event(event(EventType.started, noisy))
+        assert d.rec.of("sendMessage") == []  # a warning alone does not trigger the broadcast
 
     drive(controller, body)
 
 
-def test_deadweight_not_surfaced_on_other_event_types(controller) -> None:  # C1
-    # The notification fires on `started` ONLY — a `ready` event carrying copies produces none.
+def test_issues_notification_not_surfaced_on_other_event_types(controller) -> None:  # CT-15
+    # The notification fires on `started` ONLY — a `ready` event with a cleanup pending produces
+    # none (the handler /start response would otherwise double-fire it).
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 77)
         env = make_env(
-            "e-1", status=EnvStatus.running, dead_weight_copies=[deadweight_copy()]
+            "e-1",
+            status=EnvStatus.running,
+            issues=[dead_weight_issue()],
+            cleanup_pending=True,
         )
         await d.event(event(EventType.ready, env))
-        assert d.rec.of("sendMessage") == []  # ready-with-copies → still no notification
+        assert d.rec.of("sendMessage") == []  # ready-with-cleanup-pending → still no notification
 
     drive(controller, body)
 
 
-async def _open_deadweight(d, copies, *, env_id="e-1", name=None):
-    """Broadcast the dead-weight notification (its production entry point — a ``started`` event
-    carrying copies, events.py) so the per-chat token-keyed stash is populated before any Delete
-    tap, and return the env's token (D146). Nothing is pre-tracked, so the broadcast is fresh sends
-    only (no edits), keeping later in-place re-render / refusal assertions clean."""
-    env = make_env(env_id, name=name, status=EnvStatus.running, dead_weight_copies=copies)
+async def _open_issues(d, *, env_id="e-1", name=None):
+    """Broadcast the issues notification via its production entry point — a ``started`` event with
+    a cleanup pending (events.py). Nothing is pre-tracked, so the broadcast is fresh sends only (no
+    edits), keeping later in-place re-render / refusal assertions clean."""
+    env = make_env(
+        env_id,
+        name=name,
+        status=EnvStatus.running,
+        issues=[dead_weight_issue()],
+        cleanup_pending=True,
+    )
     await d.event(event(EventType.started, env))
-    return render.envtok(env_id)
 
 
-def test_deadweight_delete_shows_confirm_naming_copy_no_cleanup(controller) -> None:  # C2/C4
-    # Tapping a Delete control resolves the copy off the token-keyed stash (captured at broadcast,
-    # NOT a fresh GET) and shows the confirm dialog (Yes, delete + « Back → the notification),
-    # calling NO cleanup yet.
-    copy = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/Shared", "shared/envs/x/work/Shared")
+def test_cleanup_tap_calls_the_bulk_action_and_rerenders(controller) -> None:  # CT-15/CT-16
+    # One tap, no confirm step: Clean up calls the env-level bulk action (env id only — there is no
+    # copy to select any more) and re-renders the notification in place from the returned env,
+    # which no longer carries the warning or the control.
+    controller.cleanup_returns = _cleaned_env(name="My Env")
 
     async def body(d) -> None:
-        tok = await _open_deadweight(d, [copy], name="My Env")
-        await d.tap(cb2(render.CB_DEADWEIGHT, tok, "0"), message_id=90)
+        await _open_issues(d, name="My Env")
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
+        assert ("cleanup_repo", "e-1") in controller.calls
         assert not any(c[0] == "get_environment" for c in controller.calls)  # no fresh GET
-        assert not any(c[0] == "cleanup_repo" for c in controller.calls)  # nothing deleted yet
-        data = d.rec.last_callback_data()
-        assert cb2(render.CB_DEADWEIGHT_OK, tok, "0") in data  # affirmative, same token:index
-        assert cb(render.CB_DEADWEIGHT_BACK, "e-1") in data  # « Back → notification (env id inline)
-        assert cb(render.CB_ENV, "e-1") not in data
-        text = d.rec.last_text()
-        assert "pvginkel/Shared" in text  # names which copy (from the stash)
-        assert "shared/envs/x/work/Shared" in text  # names where it is
-        assert d.rec.of("editMessageText")[-1]["message_id"] == 90  # rendered in place
-
-    drive(controller, body)
-
-
-def test_deadweight_cleanup_deletes_correct_copy_and_rerenders(controller) -> None:  # C2/C3
-    # Yes, delete on index 1 → cleanup called with the index-1 copy's kind + location (resolved from
-    # the stash the operator saw), then the notification re-renders in place dropping the deleted
-    # copy and RE-STASHES the survivors.
-    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-    c1 = deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b")
-    controller.cleanup_returns = make_env(
-        "e-1", status=EnvStatus.running, dead_weight_copies=[c0]
-    )
-
-    async def body(d) -> None:
-        tok = await _open_deadweight(d, [c0, c1])
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "1"), message_id=90)
-        # cleanup called for the CORRECT copy: index-1's kind + location, from the stash
-        assert ("cleanup_repo", "e-1", DeadWeightKind.orphaned, "loc-b") in controller.calls
-        assert not any(c[0] == "get_environment" for c in controller.calls)  # no fresh GET
-        # re-rendered in place; the surviving copy keeps a (re-indexed) Delete control
-        edit = d.rec.of("editMessageText")[-1]
-        assert edit["message_id"] == 90
-        assert cb2(render.CB_DEADWEIGHT, tok, "0") in d.rec.last_callback_data()
-        assert "pvginkel/A" in edit["text"]  # surviving copy shown
-        assert "pvginkel/B" not in edit["text"]  # deleted copy dropped
-        # the re-render re-stashed the survivors (index 2 of the (env_id, label, copies) tuple) so a
-        # subsequent Delete still resolves
-        assert d.app.chat_data[CHAT_ID]["deadweight_stash"][tok][2] == [c0]
-
-    drive(controller, body)
-
-
-def test_deadweight_cleanup_last_copy_shows_terminal_no_button(controller) -> None:  # C3
-    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-    controller.cleanup_returns = make_env(
-        "e-1", name="My Env", status=EnvStatus.running, dead_weight_copies=[]
-    )
-
-    async def body(d) -> None:
-        tok = await _open_deadweight(d, [c0], name="My Env")
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "0"), message_id=90)
-        assert ("cleanup_repo", "e-1", DeadWeightKind.shadowed, "loc-a") in controller.calls
-        edit = d.rec.of("editMessageText")[-1]
-        assert edit["message_id"] == 90
-        assert d.rec.last_callback_data() == []  # terminal — no button (no env-detail nav)
-        assert "cleaned up" in edit["text"].lower()
-
-    drive(controller, body)
-
-
-def test_deadweight_confirm_out_of_range_index_graceful(controller) -> None:  # C2
-    # A Delete tap for an index no longer present (already cleaned / concurrent shift) is a token
-    # HIT with a bad index → the terminal 'already cleaned' state — never IndexError, never cleanup.
-    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-
-    async def body(d) -> None:
-        tok = await _open_deadweight(d, [c0], name="My Env")  # stash holds ONE copy
-        await d.tap(cb2(render.CB_DEADWEIGHT, tok, "3"), message_id=90)  # index 3 is out of range
-        assert not any(c[0] == "cleanup_repo" for c in controller.calls)
-        assert d.rec.last_callback_data() == []  # terminal, no button
-        assert "already been cleaned" in d.rec.last_text().lower()
-
-    drive(controller, body)
-
-
-def test_deadweight_gone_terminal_names_env_by_display_name(controller) -> None:  # D146 regression
-    # The 'already cleaned' terminal names the env by its operator-set display NAME — resolved from
-    # the stash (which carries the label alongside the copies), not the bare env_id. The fresh GET
-    # that used to supply the label was removed (resolve-off-stash), so the label must ride the
-    # stash or this regresses to showing the env_id (round-1 finding).
-    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-
-    async def body(d) -> None:
-        tok = await _open_deadweight(d, [c0], env_id="env-abc", name="My Env")
-        await d.tap(cb2(render.CB_DEADWEIGHT, tok, "5"), message_id=90)  # out of range → terminal
-        text = d.rec.last_text()
-        assert "My Env" in text  # the friendly display name…
-        assert "env-abc" not in text  # …not the bare env_id
-        assert "already been cleaned" in text.lower()
-
-    drive(controller, body)
-
-
-def test_deadweight_cleanup_out_of_range_index_calls_nothing(controller) -> None:  # C2
-    # A Yes, delete tap for an out-of-range index (token hit, bad index) finds nothing in the stash
-    # and calls NO cleanup — the terminal 'already cleaned' state, not a crash.
-    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-
-    async def body(d) -> None:
-        tok = await _open_deadweight(d, [c0], name="My Env")
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "5"), message_id=90)
-        assert not any(c[0] == "cleanup_repo" for c in controller.calls)
-        assert "already been cleaned" in d.rec.last_text().lower()
-
-    drive(controller, body)
-
-
-def test_deadweight_negative_in_range_index_lands_terminal(controller) -> None:  # C2
-    # A negative-but-in-range index ("-1") must NOT resolve via Python negative indexing to a real
-    # copy — both the confirm (dw:) and the Yes, delete (dwok:) paths land in the terminal 'already
-    # cleaned' state, and the cleanup path calls NO cleanup (never deletes the last-reported copy).
-    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-    c1 = deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b")
-
-    async def body(d) -> None:
-        tok = await _open_deadweight(d, [c0, c1], name="My Env")
-        await d.tap(cb2(render.CB_DEADWEIGHT, tok, "-1"), message_id=90)
-        assert not any(c[0] == "cleanup_repo" for c in controller.calls)
-        assert d.rec.last_callback_data() == []  # terminal, no button
-        assert "already been cleaned" in d.rec.last_text().lower()
-
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "-1"), message_id=90)
-        assert not any(c[0] == "cleanup_repo" for c in controller.calls)  # nothing deleted
-        assert "already been cleaned" in d.rec.last_text().lower()
-
-    drive(controller, body)
-
-
-def test_deadweight_confirm_back_rerenders_notification(controller) -> None:  # C4
-    # « Back carries the env id inline (dwbk:<env_id>) so it can re-fetch, re-render AND re-stash —
-    # keeping the stash tracking the display even if a concurrent cleanup diverged it.
-    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-    controller.by_id = {
-        "e-1": make_env("e-1", status=EnvStatus.running, dead_weight_copies=[c0])
-    }
-
-    async def body(d) -> None:
-        tok = render.envtok("e-1")
-        await d.tap(cb(render.CB_DEADWEIGHT_BACK, "e-1"), message_id=90)
-        assert ("get_environment", "e-1") in controller.calls  # re-rendered off a fresh GET
         edit = d.rec.of("editMessageText")[-1]
         assert edit["message_id"] == 90  # re-rendered in place
-        assert cb2(render.CB_DEADWEIGHT, tok, "0") in d.rec.last_callback_data()  # back to Delete
-        # « Back re-stashed so a subsequent Delete tap resolves against the fresh copies (copies are
-        # index 2 of the (env_id, label, copies) tuple)
-        assert d.app.chat_data[CHAT_ID]["deadweight_stash"][tok][2] == [c0]
+        assert d.rec.last_callback_data() == []  # terminal — the control is gone
+        assert "Leftover repository copies" not in edit["text"]  # …and so is the warning
+        assert "My Env" in edit["text"]
 
     drive(controller, body)
 
 
-def test_deadweight_cleanup_409_renders_refusal_inline(controller) -> None:  # C2 (refusal path)
-    # A 409 (target no longer dead weight / stale) propagates to the outer _refuse and renders
-    # inline as a fresh message; the tap does NOT re-render the notification in place on failure.
-    c0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
+def test_cleanup_tap_on_an_env_with_nothing_left_is_success(controller) -> None:  # CT-15
+    # The action is idempotent: a stale tap on an env whose copies are already gone is a 200 with
+    # the env unchanged, which the bot must render as the terminal, NOT as an error.
+    controller.cleanup_returns = _cleaned_env()
+
+    async def body(d) -> None:
+        await _open_issues(d)
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)  # tapped again, nothing left
+        assert [c for c in controller.calls if c[0] == "cleanup_repo"] == [
+            ("cleanup_repo", "e-1"),
+            ("cleanup_repo", "e-1"),
+        ]
+        assert "No outstanding issues." in d.rec.last_text()
+        assert "went wrong" not in d.rec.last_text().lower()  # rendered as success, not a failure
+
+    drive(controller, body)
+
+
+def test_cleanup_notification_is_never_tracked(controller) -> None:  # CT-16
+    # The reason the retired tree carried its own verbs, preserved without them: this message is a
+    # fresh untracked broadcast, and neither the broadcast nor the Clean up re-render may track it
+    # — doing so would re-point the env's lifecycle edits here and orphan the real detail card.
+    controller.cleanup_returns = _cleaned_env()
+
+    async def body(d) -> None:
+        d.state.track_message("e-1", CHAT_ID, 77)
+        await _open_issues(d)
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 77)]  # still the detail card, not 90
+
+    drive(controller, body)
+
+
+def test_cleanup_409_renders_refusal_inline(controller) -> None:  # refusal path
+    # A 409 (a copy whose on-disk location the controller refuses to delete) propagates to the
+    # outer _refuse and renders inline as a fresh message; the tap does NOT re-render in place.
     controller.raise_on["cleanup_repo"] = repo_cleanup_conflict_error()
 
     async def body(d) -> None:
-        tok = await _open_deadweight(d, [c0])
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok, "0"), message_id=90)
-        assert ("cleanup_repo", "e-1", DeadWeightKind.shadowed, "loc-a") in controller.calls
+        await _open_issues(d)
+        await d.tap(cb(render.CB_CLEANUP, "e-1"), message_id=90)
+        assert ("cleanup_repo", "e-1") in controller.calls
         refusal = d.rec.of("sendMessage")[-1]  # inline refusal is a FRESH send
-        assert "Not dead weight" in refusal["text"]
+        assert "Some copies were left in place" in refusal["text"]
         assert d.rec.of("editMessageText") == []  # no in-place re-render on the failure
 
     drive(controller, body)
 
 
-# --- slice 072 R9 / D146: token-keyed cross-env safety + stale-tap recovery ----------------
+def test_cleanup_tap_after_a_bot_restart_still_acts_on_the_right_env(controller) -> None:  # D146
+    # What the D146 narrowing rests on. The retired per-copy Delete carried only <envtok>:<index>,
+    # so a tap whose per-chat stash was gone (a bot restart drops chat_data) could not recover the
+    # env id and had to degrade to a non-env-specific recovery. Clean up carries the env id INLINE
+    # — with chat_data empty it still acts, and it still acts on the env the operator saw.
+    controller.cleanup_returns = _cleaned_env("env-a")
 
-
-def test_deadweight_lost_token_recovers_never_acts(controller) -> None:  # D146 post-restart
-    # A Delete tap whose token has no stash (post-restart — the in-memory chat_data is gone) can't
-    # recover the env id (it is out of the callback_data), so it degrades to the non-env-specific
-    # recovery terminal and NEVER cleans up — no fresh GET, no action.
     async def body(d) -> None:
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, render.envtok("e-1"), "0"), message_id=90)
-        assert not any(c[0] in ("cleanup_repo", "get_environment") for c in controller.calls)
-        assert "expired" in d.rec.last_text().lower()
-        assert d.rec.last_callback_data() == [cb(render.CB_MENU, "ls")]  # Envs recovery, not Delete
+        assert d.app.chat_data[CHAT_ID] == {}  # no stash at all — the post-restart state
+        await d.tap(cb(render.CB_CLEANUP, "env-a"), message_id=90)
+        assert ("cleanup_repo", "env-a") in controller.calls
+        assert "expired" not in d.rec.last_text().lower()  # no recovery terminal needed
 
     drive(controller, body)
 
 
-def test_deadweight_cross_env_token_never_acts_on_another_env(controller) -> None:  # D146 cross-env
-    # Two envs' notifications rendered in one chat: a Delete tapped with env A's token resolves to
-    # env A's copy (never env B's), and env B's token resolves to env B's — the token-keyed stash
-    # keeps both tappable and never mis-resolves one to the other.
-    a0 = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a")
-    b0 = deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b")
-    controller.cleanup_returns = make_env("env-a", status=EnvStatus.running, dead_weight_copies=[])
+def test_cleanup_never_acts_on_another_env(controller) -> None:  # D146 cross-env
+    # Two envs' notifications in one chat: a stale env-A Clean up tapped after env B's notification
+    # rendered still targets env A. There is no shared slot to mis-resolve through — the env id is
+    # in the callback_data — so the wrong-env hazard the token stash existed to close cannot arise.
+    controller.cleanup_returns = _cleaned_env("env-a")
 
     async def body(d) -> None:
-        tok_a = await _open_deadweight(d, [a0], env_id="env-a")
-        tok_b = await _open_deadweight(d, [b0], env_id="env-b")
-        assert tok_a != tok_b
-        # A stale env-A Delete after env B's notification rendered still targets env A's copy
-        await d.tap(cb2(render.CB_DEADWEIGHT_OK, tok_a, "0"), message_id=90)
-        assert ("cleanup_repo", "env-a", DeadWeightKind.shadowed, "loc-a") in controller.calls
-        # never env B
-        assert not any(
-            c[0] == "cleanup_repo" and c[1] == "env-b" for c in controller.calls
-        )
+        await _open_issues(d, env_id="env-a")
+        await _open_issues(d, env_id="env-b")
+        await d.tap(cb(render.CB_CLEANUP, "env-a"), message_id=90)
+        assert ("cleanup_repo", "env-a") in controller.calls
+        assert not any(c == ("cleanup_repo", "env-b") for c in controller.calls)
 
     drive(controller, body)
+
+
+@pytest.mark.parametrize("verb", ["dw", "dwok", "dwbk"])
+def test_retired_deadweight_verbs_are_gone(verb: str) -> None:  # CT-16
+    # The bespoke tree is RETIRED, asserted directly rather than by tapping a retired verb and
+    # watching nothing happen: an unknown verb is already a silent no-op, so a behavioural test
+    # would pass on unretired code too. Assert the absence at the source — no CB_* constant holds
+    # the slug, and the dispatcher's source carries no branch for it.
+    slugs = {
+        value
+        for name in dir(render)
+        if name.startswith("CB_") and isinstance((value := getattr(render, name)), str)
+    }
+    assert verb not in slugs
+    assert not hasattr(render, "deadweight_notification")
+    assert not hasattr(render, "deadweight_confirm")
+    assert not hasattr(render, "deadweight_gone")
+    assert f'"{verb}"' not in inspect.getsource(handlers)
+
+
+def test_the_shared_stash_machinery_survives_the_retirement() -> None:  # CT-16
+    # Only the dead-weight KEY and its 3-tuple usage go: `_stash_put` / `_stash_get` / `_STASH_MAX`
+    # and the session + launch-cwd stashes are still used by their own flows (exercised end-to-end
+    # by the session and launch-cwd tests), so deleting the machinery would have broken them.
+    assert not hasattr(handlers, "_DEADWEIGHT_STASH")
+    assert handlers._SESSION_STASH and handlers._CWD_CANDIDATES
+    assert callable(handlers._stash_put) and callable(handlers._stash_get)
 
 
 def test_sessions_cross_env_stop_never_acts_on_another_env(controller) -> None:  # D146 cross-env

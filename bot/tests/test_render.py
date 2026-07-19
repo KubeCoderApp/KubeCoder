@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -9,14 +9,12 @@ from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     CapacityEnvironment,
     CapacityView,
-    DeadWeightKind,
     Endpoints,
     Environment,
     EnvStatus,
-    ErrorInfo,
     ExposedPort,
+    IssueSeverity,
     PodInfo,
-    PodRestart,
     Port,
     PortType,
     Problem,
@@ -32,7 +30,8 @@ from kubecoder_contracts import (
 )
 
 from .conftest import (
-    deadweight_copy,
+    dead_weight_issue,
+    env_issue,
     make_env,
     make_session,
     make_sync_result,
@@ -78,16 +77,16 @@ def test_callback_verb_slugs_are_unique() -> None:  # slice 030 — verb-uniquen
 # A max-slug env id is the TRUE controller-minted worst case: MAX_SLUG_LEN (50) + "-<6hex>" = 57.
 _MAX_ENV_ID = "x" * 50 + "-a3efb1"
 
-# Every two-argument cb2 verb (the five session verbs + the two dead-weight verbs) — the set that
-# would overflow 64 bytes with an inline env id, so all seven are re-addressed by <envtok>:<idx>.
+# Every two-argument cb2 verb (the five session verbs) — the set that would overflow 64 bytes with
+# an inline env id, so each is re-addressed by <envtok>:<idx>. The two dead-weight verbs used to
+# belong here; their replacement, the issues notification's Clean up, addresses a WHOLE env, so it
+# is a plain single-arg verb with the env id inline and is covered by the cb guard below.
 _CB2_VERBS = [
     render.CB_SESSION_STOP,
     render.CB_SESSION_STOP_OK,
     render.CB_SESSION_CLEAR,
     render.CB_SESSION_CLEAR_OK,
     render.CB_SESSION_CWD,
-    render.CB_DEADWEIGHT,
-    render.CB_DEADWEIGHT_OK,
 ]
 
 
@@ -136,22 +135,23 @@ def test_envtok_is_deterministic_distinct_and_not_the_bare_suffix() -> None:  # 
     assert render.envtok("other-a3efb1") != render.envtok("slug-a3efb1")
 
 
-def test_all_seven_cb2_verbs_fit_64_bytes_at_max_slug_env() -> None:  # R9 — the max-slug fixture
-    # The whole point: the Sessions view, both confirms, the launch-cwd picker, AND the dead-weight
-    # notification + confirm — all seven cb2 verbs — produce callback_data ≤64 UTF-8 bytes for a
-    # fully supported (57-char) env id, where the old inline-env-id shape overflowed.
+def test_every_env_sub_item_view_fits_64_bytes_at_max_slug_env() -> None:  # R9 — max-slug fixture
+    # The whole point: the Sessions view, both confirms, the launch-cwd picker — every cb2 verb —
+    # produce callback_data ≤64 UTF-8 bytes for a fully supported (57-char) env id, where the old
+    # inline-env-id shape overflowed. The issues notification rides along because it is the view
+    # that REPLACED a cb2 one: its Clean up carries the env id inline, and 57 chars + "cln:" fits.
     env = make_env(
         _MAX_ENV_ID,
         status=EnvStatus.running,
-        dead_weight_copies=[deadweight_copy(repo="pvginkel/A", location="l" * 200)],
+        issues=[dead_weight_issue("pvginkel/A")],
+        cleanup_pending=True,
     )
     views = [
         render.sessions_view(_MAX_ENV_ID, [make_session("claude")], now=_NOW),
         render.session_stop_confirm(_MAX_ENV_ID, "0", "claude"),
         render.session_clear_confirm(_MAX_ENV_ID, "0", "claude"),
         render.launch_cwd_picker(_MAX_ENV_ID, ["DesignAssistant"]),
-        render.deadweight_notification(env),
-        render.deadweight_confirm(_MAX_ENV_ID, "0", deadweight_copy()),
+        render.issues_notification(env),
     ]
     for msg in views:
         for d in _flat_data(msg):
@@ -517,6 +517,20 @@ def _maxed_env(status: EnvStatus, *, nports: int, logs_url: str | None = None) -
             for i in range(1500)
         ],
     )
+    # The ISSUES list is the slot that can now overflow the card: it is the body's one contributor
+    # with no length bound on the wire (the retired last_error / pod.restart lines were two fixed
+    # slots), so the fixture floods it — far more entries than can fit, each with a maxed title, a
+    # maxed detail and a `time` stamp — to drive the section to its rendered ceiling and force the
+    # "… and N more" tail. Errors first, matching the order the controller projects.
+    issues = [
+        env_issue(
+            IssueSeverity.error if i == 0 else IssueSeverity.warning,
+            "T" * 300,
+            "D" * 800,
+            datetime(2026, 6, 16, tzinfo=UTC),
+        )
+        for i in range(40)
+    ]
     # The env_id is the TRUE controller-minted maximum — a 50-char slug (MAX_SLUG_LEN) + "-<6hex>"
     # = 57 chars — not the 63-char RFC-1123 label ceiling (the controller never mints that long).
     # 57 is what the 64-byte callback_data guard is calibrated for, so every detail button stays
@@ -530,12 +544,8 @@ def _maxed_env(status: EnvStatus, *, nports: int, logs_url: str | None = None) -
             "ports": ports,
             "services": services,
             "setup": setup,
-            "pod": PodInfo(
-                phase="Running", ready=True, restart=PodRestart(reason="R" * 300, exit_code=137)
-            ),
-            "last_error": ErrorInfo(
-                type="t", title="T", detail="D" * 800, time=datetime(2026, 6, 16, tzinfo=UTC)
-            ),
+            "issues": issues,
+            "pod": PodInfo(phase="Running", ready=True),
         }
     )
 
@@ -559,6 +569,15 @@ _MAX_RENDERED_LOGS_URL = _LOGS_URL_PREFIX + "q" * (
     render._HEADLAMP_LINK_BUDGET - _LINK_MARKUP_LEN - len(_LOGS_URL_PREFIX)
 )
 
+# How many issue entries `_maxed_env` floods the channel with — far more than fit, so the section
+# always renders at its ceiling with a summarizing tail.
+_MAXED_ISSUE_COUNT = 40
+
+
+def _issue_lines(text: str) -> list[str]:
+    """The rendered issue lines of a card — every line the generic issues renderer emitted."""
+    return [ln for ln in text.splitlines() if ln.startswith(("<b>Error:</b>", "<b>Warning:</b>"))]
+
 
 def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5 / slice 085 (§6)
     # The adversarial ERROR branch: every per-field cap maxed + the setup section packed to its
@@ -572,6 +591,9 @@ def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5 / slice
     assert text.count("<a href") == 1  # the Headlamp link only — ports are not rendered here
     assert "Open in Headlamp" in text  # and it IS rendered (dropping it would make this vacuous)
     assert "… and" in text and "more failed" in text  # setup IS packed to its cap (non-vacuous)
+    # and so is the issues section — the body's OTHER unbounded slot since D165 (non-vacuous:
+    # entries render, and the flood is capped rather than dumped whole)
+    assert 0 < len(_issue_lines(text)) < _MAXED_ISSUE_COUNT
     assert len(text) < 4096
 
 
@@ -587,6 +609,7 @@ def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5 / sli
     assert text.count("<a href") == render._PORT_LINKS_CAP + 1
     assert "Open in Headlamp" in text
     assert "more failed" in text  # setup IS packed to its cap (non-vacuous guard)
+    assert 0 < len(_issue_lines(text)) < _MAXED_ISSUE_COUNT  # issues packed to their cap too
     assert "Files (SMB):" in text  # samba line present (samba enabled + running + dns_name)
     assert len(text) < 4096
 
@@ -601,23 +624,32 @@ def test_env_detail_worst_case_with_realistically_minted_logs_link() -> None:  #
         ).text
         assert f'<a href="{_MINTED_LOGS_URL}">Open in Headlamp</a>' in text  # non-vacuous
         assert "more failed" in text  # setup IS packed to its cap
+        assert 0 < len(_issue_lines(text)) < _MAXED_ISSUE_COUNT
         assert len(text) < 4096
 
 
 def test_env_detail_worst_case_without_logs_link() -> None:  # R5 / slice 085 (§6)
-    # The shape that actually BOUNDS the feature: no Headlamp link at all, i.e. _maxed_env's
-    # `logs_url=None` default. The link is counted INSIDE the setup ceiling rather than appended on
-    # top, so the steps give way by at least what it costs — a link can only buy headroom, never
-    # spend it, which makes the no-link card the maximum on both branches. The three guards above
-    # each pass an explicit link, so without this one the maxima published in render.py's
-    # _PORT_LABEL_BUDGET preamble — and the tightest shape the renderer can emit — ride unpinned.
-    for status, maximum in ((EnvStatus.error, 3914), (EnvStatus.running, 3839)):
+    # The fourth shape the guards must cover: no Headlamp link at all, i.e. _maxed_env's
+    # `logs_url=None` default. The three guards above each pass an explicit link, so without this
+    # one the tightest shape the renderer can emit rides unpinned. Both the link and — since D165 —
+    # the issue channel are counted INSIDE the setup ceiling rather than appended on top, so the
+    # failed steps give way by at least what each costs. Charging the channel there is not
+    # tidiness: it is NOT status-gated, so unlike the error line it replaced it shares the running
+    # branch with the port links, and adding it on top takes that branch past 4096.
+    #
+    # Note this shape is NO LONGER the branch maximum, as it was before the channel was charged
+    # here: the two displacements round against each other, so the max-link card measures one char
+    # ABOVE these. The maxima are pinned in render.py's _PORT_LABEL_BUDGET preamble (3087 / 3613,
+    # swept across setup shapes, link lengths and issue-list shapes) — reachable with or without a
+    # link, so a link still never RAISES the bound.
+    for status, rendered in ((EnvStatus.error, 3086), (EnvStatus.running, 3612)):
         text = render.env_detail(_maxed_env(status, nports=40)).text
         assert "Open in Headlamp" not in text  # the no-link shape really is the one under test
         assert "more failed" in text  # setup IS still packed to its cap (non-vacuous)
-        # Exact, not merely `< 4096`: these ARE the maxima the budget arithmetic publishes, so a
-        # regression eating headroom in this otherwise unguarded band stays visible, not silent.
-        assert len(text) == maximum
+        assert 0 < len(_issue_lines(text)) < _MAXED_ISSUE_COUNT  # …and so is the issues section
+        # Exact, not merely `< 4096`: this IS the fixture's rendered length, so a regression eating
+        # headroom in this otherwise unguarded band stays visible, not silent.
+        assert len(text) == rendered
         assert len(text) < 4096
 
 
@@ -729,13 +761,9 @@ def test_reset_offered_only_on_stopped() -> None:  # BT-01
 
 
 def test_error_detail_has_retry_and_shows_reason() -> None:
-    env = make_env(status=EnvStatus.error)
-    env = env.model_copy(
-        update={
-            "last_error": ErrorInfo(
-                type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
-            )
-        }
+    env = make_env(
+        status=EnvStatus.error,
+        issues=[env_issue(IssueSeverity.error, "Bring-up failed", "clone failed")],
     )
     msg = render.env_detail(env)
     assert "clone failed" in msg.text
@@ -811,14 +839,6 @@ def test_kill_offered_on_transitional_states_and_error() -> None:  # BT-02 / TS-
     }
     for status in EnvStatus:
         env = make_env("e-1", status=status)
-        if status == EnvStatus.error:
-            env = env.model_copy(
-                update={
-                    "last_error": ErrorInfo(
-                        type="internal", title="boom", detail="x", time=datetime.now(UTC)
-                    )
-                }
-            )
         data = _flat_data(render.env_detail(env))
         has_kill = any(d.startswith(render.CB_KILL + ":") for d in data)
         assert has_kill == (status in offered), status
@@ -843,14 +863,6 @@ def test_no_detail_keyboard_has_more_than_one_single_button_row() -> None:  # BT
     # deleting keyboard (the one that used to violate this) now reads [Delete, « Back].
     for status in EnvStatus:
         env = make_env("e-1", status=status)
-        if status == EnvStatus.error:
-            env = env.model_copy(
-                update={
-                    "last_error": ErrorInfo(
-                        type="internal", title="boom", detail="x", time=datetime.now(UTC)
-                    )
-                }
-            )
         msg = render.env_detail(env)
         single_button_rows = [row for row in msg.buttons if len(row) == 1]
         assert len(single_button_rows) <= 1, status
@@ -908,14 +920,6 @@ def test_rename_offered_on_every_status_except_deleting() -> None:  # TS-03-01 /
     # the deleting keyboard offers no Rename (it stays [Delete, « Back]).
     for status in EnvStatus:
         env = make_env("e-1", status=status)
-        if status == EnvStatus.error:
-            env = env.model_copy(
-                update={
-                    "last_error": ErrorInfo(
-                        type="internal", title="boom", detail="x", time=datetime.now(UTC)
-                    )
-                }
-            )
         data = _flat_data(render.env_detail(env))
         has_rename = cb(render.CB_RENAME, "e-1") in data
         assert has_rename == (status != EnvStatus.deleting), status
@@ -1027,75 +1031,189 @@ def test_agent_notification_degraded_clamps_over_length_body() -> None:  # R2
     assert msg.text.endswith("…")
 
 
-# --- slice 058: dead-weight repo-copy notification --------------------------------------
+# --- D165: the generic issues renderer on the env card ----------------------------------
 
 
-def test_deadweight_notification_has_one_delete_per_copy_indexed() -> None:
+def test_env_detail_renders_error_and_warning_entries() -> None:  # CT-08
+    # Both severities render through the ONE generic path, each as a `<b>{Severity}:</b> {title}`
+    # line with its optional detail after an em-dash.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[
+            env_issue(IssueSeverity.error, "Bring-up failed", "image pull backoff"),
+            env_issue(IssueSeverity.warning, "Leftover repository copies", "Lib, Shared"),
+        ],
+    )
+    lines = _issue_lines(render.env_detail(env).text)
+    assert lines == [
+        "<b>Error:</b> Bring-up failed — image pull backoff",
+        "<b>Warning:</b> Leftover repository copies — Lib, Shared",
+    ]
+
+
+def test_env_detail_issue_without_detail_renders_title_only() -> None:  # CT-08
+    # `detail` omitted is normal — a title-only entry renders cleanly, with no dangling separator.
+    env = make_env("e-1", status=EnvStatus.running, issues=[env_issue(title="Pod restarted")])
+    assert _issue_lines(render.env_detail(env).text) == ["<b>Warning:</b> Pod restarted"]
+
+
+def test_env_detail_issue_time_rendered_only_when_present() -> None:  # CT-20
+    # `time` is set for a RECORDED entry and null for a live re-derived one; a renderer that
+    # assumed it present would crash on every warning the controller re-derives per read.
+    recorded = env_issue(
+        IssueSeverity.error, "Bring-up failed", "boom", datetime(2026, 7, 18, 10, 5, tzinfo=UTC)
+    )
+    env = make_env("e-1", status=EnvStatus.error, issues=[recorded, env_issue()])
+    lines = _issue_lines(render.env_detail(env).text)
+    assert lines[0] == "<b>Error:</b> Bring-up failed — boom (2026-07-18 10:05 UTC)"
+    assert lines[1] == "<b>Warning:</b> Pod restarted"  # no stamp, no empty parens
+
+
+def test_env_detail_issue_time_is_normalised_to_utc() -> None:
+    # An entry's `time` is a wire datetime that may carry any offset; the stamp says UTC, so it is
+    # converted rather than formatted in whatever offset arrived.
+    at = datetime(2026, 7, 18, 12, 5, tzinfo=timezone(timedelta(hours=2)))
+    env = make_env("e-1", status=EnvStatus.error, issues=[env_issue(title="T", time=at)])
+    assert "(2026-07-18 10:05 UTC)" in render.env_detail(env).text
+
+
+def test_env_detail_no_issues_renders_no_section() -> None:  # CT-01 render side
+    # `[]` is the normal empty case: no section, no header, no empty-state line.
+    text = render.env_detail(make_env("e-1", status=EnvStatus.running)).text
+    assert _issue_lines(text) == []
+    assert "Error:" not in text and "Warning:" not in text
+
+
+def test_env_detail_warning_shows_on_a_running_env() -> None:  # CT-08 — the dropped-gate net
+    # The retired `last_error` block was gated on `status == error`. Losing that gate is the POINT:
+    # dead weight and pod restarts are warnings on a perfectly healthy env, so a running env with a
+    # warning must show it.
+    env = make_env("e-1", status=EnvStatus.running, issues=[dead_weight_issue("Lib")])
+    text = render.env_detail(env).text
+    assert text.startswith(f"{render._STATUS_EMOJI[EnvStatus.running]} <b>Running</b>")
+    assert "<b>Warning:</b> Leftover repository copies" in text
+
+
+def test_env_detail_issues_render_through_one_path_regardless_of_prose() -> None:  # CT-20
+    # The renderer must not branch on issue IDENTITY — there is no `kind` to switch on, and
+    # reconstructing one by string-matching titles would defeat the slice. Two entries differing
+    # ONLY in their prose therefore render byte-identically apart from that prose.
+    def line(title: str) -> str:
+        issue = env_issue(IssueSeverity.warning, title, "Lib")
+        env = make_env("e-1", status=EnvStatus.running, issues=[issue])
+        return _issue_lines(render.env_detail(env).text)[0]
+
+    for title in ("Leftover repository copies", "Pod restarted", "Anything at all"):
+        assert line(title) == f"<b>Warning:</b> {title} — Lib"
+
+
+def test_env_detail_issue_strings_are_escaped_and_clamped() -> None:
+    # Both strings are producer-authored prose off the wire, so both go through _clamp_escaped like
+    # every other untrusted body string: HTML-escaped, and clamped with the visible "…" marker.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[env_issue(IssueSeverity.error, "a<b>&", "p<a>th")],
+    )
+    assert "<b>Error:</b> a&lt;b&gt;&amp; — p&lt;a&gt;th" in render.env_detail(env).text
+
+    long = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[env_issue(IssueSeverity.error, "t" * 5000, "d" * 5000)],
+    )
+    line = _issue_lines(render.env_detail(long).text)[0]
+    assert "t" * 5000 not in line and "d" * 5000 not in line
+    assert line.count("…") == 2  # both the title and the detail carry the truncation marker
+
+
+def test_env_detail_many_issues_are_capped_with_a_tail() -> None:
+    # The channel is a list the contract puts no length bound on, so the section carries its own
+    # ceiling and summarizes the remainder — the card must not grow without limit.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[env_issue(IssueSeverity.warning, f"issue {i}", "d" * 300) for i in range(60)],
+    )
+    text = render.env_detail(env).text
+    shown = len(_issue_lines(text))
+    assert 0 < shown < 60
+    assert f"… and {60 - shown} more" in text
+    assert len(text) < 4096
+
+
+# --- D165: the proactive issues notification --------------------------------------------
+
+
+def test_issues_notification_renders_issues_with_one_cleanup_button() -> None:  # CT-15
     env = make_env(
         "e-1",
         status=EnvStatus.running,
         name="My Env",
-        dead_weight_copies=[
-            deadweight_copy(DeadWeightKind.shadowed, "pvginkel/A", "loc-a"),
-            deadweight_copy(DeadWeightKind.orphaned, "pvginkel/B", "loc-b"),
-        ],
+        issues=[dead_weight_issue("pvginkel/A, pvginkel/B")],
+        cleanup_pending=True,
     )
-    msg = render.deadweight_notification(env)
-    # one Delete control per reported copy, addressed <envtok>:<index> (env id + unbounded location
-    # both out of the callback_data), labelled by the copy's repo (D146)
-    tok = render.envtok("e-1")
-    assert _flat_data(msg) == [
-        cb2(render.CB_DEADWEIGHT, tok, "0"),
-        cb2(render.CB_DEADWEIGHT, tok, "1"),
-    ]
-    assert _flat_text(msg) == ["Delete pvginkel/A", "Delete pvginkel/B"]
-    # the body names each copy (repo display identity) and where it is (location); heads with label
-    assert "My Env" in msg.text
-    assert "pvginkel/A" in msg.text and "loc-a" in msg.text
-    assert "pvginkel/B" in msg.text and "loc-b" in msg.text
-    # dedicated verbs — never env-detail nav (which would re-track/orphan the detail card)
+    msg = render.issues_notification(env)
+    # exactly ONE control — the env-level bulk cleanup, env id inline
+    assert _flat_data(msg) == [cb(render.CB_CLEANUP, "e-1")]
+    assert _flat_text(msg) == ["Clean up"]
+    # and NO env-detail nav: that would re-track the detail card onto this untracked broadcast
     assert cb(render.CB_ENV, "e-1") not in _flat_data(msg)
+    # the body heads with the display label and carries the SAME generic issue lines as the card
+    assert msg.text.splitlines()[0] == "<b>My Env</b>"
+    assert _issue_lines(msg.text) == [
+        "<b>Warning:</b> Leftover repository copies — "
+        "Left over and no longer used: pvginkel/A, pvginkel/B. Use Clean up to remove them."
+    ]
 
 
-def test_deadweight_notification_empty_is_terminal_cleaned_no_button() -> None:
-    # Re-rendered after the last cleanup: a terminal 'cleaned' line, NO button (no env-detail nav).
-    msg = render.deadweight_notification(make_env("e-1", status=EnvStatus.running, name="My Env"))
-    assert msg.buttons == []
-    assert "My Env" in msg.text
-    assert "cleaned up" in msg.text.lower()
-
-
-def test_deadweight_notification_escapes_operator_strings() -> None:
+def test_issues_notification_without_cleanup_pending_is_terminal_no_button() -> None:  # CT-15
+    # The post-cleanup re-render: nothing pending → no control at all. A terminal, button-less
+    # message, exactly as the retired notification's 'cleaned' line was.
     env = make_env(
         "e-1",
         status=EnvStatus.running,
-        dead_weight_copies=[deadweight_copy(repo="a<b>&", location="p<a>th")],
+        name="My Env",
+        issues=[env_issue(title="Pod restarted", detail="OOMKilled (exit 137)")],
     )
-    msg = render.deadweight_notification(env)
-    assert "a&lt;b&gt;&amp;" in msg.text  # repo HTML-escaped in the body
-    assert "p&lt;a&gt;th" in msg.text  # location HTML-escaped in the body
-
-
-def test_deadweight_confirm_names_copy_and_routes_back_to_notification() -> None:
-    copy = deadweight_copy(DeadWeightKind.shadowed, "pvginkel/Shared", "loc-shared")
-    msg = render.deadweight_confirm("e-1", "0", copy)
-    # Yes, delete affirmative addressed <envtok>:<index>; « Back re-renders the notification via the
-    # env-id-inline verb (NOT CB_ENV env-detail nav) (D146)
-    tok = render.envtok("e-1")
-    assert _flat_text(msg) == ["Yes, delete", "« Back"]
-    assert cb2(render.CB_DEADWEIGHT_OK, tok, "0") in _flat_data(msg)
-    assert cb(render.CB_DEADWEIGHT_BACK, "e-1") in _flat_data(msg)
-    assert cb(render.CB_ENV, "e-1") not in _flat_data(msg)
-    # body names exactly which copy (repo) and where it is (location)
-    assert "pvginkel/Shared" in msg.text
-    assert "loc-shared" in msg.text
-
-
-def test_deadweight_gone_is_terminal_no_button() -> None:
-    msg = render.deadweight_gone("My Env")
+    msg = render.issues_notification(env)
     assert msg.buttons == []
     assert "My Env" in msg.text
-    assert "already been cleaned" in msg.text.lower()
+    assert "<b>Warning:</b> Pod restarted — OOMKilled (exit 137)" in msg.text
+
+
+def test_issues_notification_with_nothing_left_says_so() -> None:
+    # Cleaning up the last copy can empty the channel entirely; the re-render then says there is
+    # nothing outstanding rather than leaving a bare label on screen.
+    msg = render.issues_notification(make_env("e-1", status=EnvStatus.running, name="My Env"))
+    assert msg.buttons == []
+    assert msg.text == "<b>My Env</b>\nNo outstanding issues."
+
+
+def test_issues_notification_escapes_operator_strings() -> None:
+    env = make_env(
+        "e-1",
+        status=EnvStatus.running,
+        name="a<b>&",
+        issues=[env_issue(IssueSeverity.warning, "t<i>", "p<a>th")],
+        cleanup_pending=True,
+    )
+    text = render.issues_notification(env).text
+    assert "<b>a&lt;b&gt;&amp;</b>" in text  # the display label HTML-escaped
+    assert "t&lt;i&gt; — p&lt;a&gt;th" in text  # the issue prose HTML-escaped
+
+
+def test_issues_notification_stays_under_the_message_limit() -> None:
+    # Bot-rendered broadcasts are escaped + budgeted at the source (there is no degrade path for
+    # them), so a flooded channel must not produce an unsendable notification.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.running,
+        issues=[env_issue(IssueSeverity.warning, "t" * 500, "d" * 2000) for _ in range(50)],
+        cleanup_pending=True,
+    )
+    assert len(render.issues_notification(env).text) < 4096
 
 
 def test_sync_views_head_with_label() -> None:  # TS-02-07
@@ -1156,14 +1274,6 @@ def test_no_detail_keyboard_offers_a_refresh() -> None:  # BT-02
     # re-fetch of the same env detail). CB_ENV only appears as the env-list tap target.
     for status in EnvStatus:
         env = make_env("e-1", status=status)
-        if status == EnvStatus.error:
-            env = env.model_copy(
-                update={
-                    "last_error": ErrorInfo(
-                        type="internal", title="boom", detail="x", time=datetime.now(UTC)
-                    )
-                }
-            )
         data = _flat_data(render.env_detail(env))
         assert cb(render.CB_ENV, "e-1") not in data
 
@@ -1202,19 +1312,23 @@ def test_env_detail_keeps_essential_lines() -> None:  # BT-06
 
 
 def test_env_detail_error_keeps_detail_without_decorative_glyph() -> None:  # BT-06
-    env = make_env("e-1", status=EnvStatus.error)
-    env = env.model_copy(
-        update={
-            "last_error": ErrorInfo(
-                type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
-            )
-        }
+    # The body carries NO decorative glyph — the status header is the one place an icon appears.
+    # That survives D165: an issue's severity is carried by a bold WORD ("Error:" / "Warning:"),
+    # not by an emoji, so a card full of issues still has exactly one glyph on it.
+    env = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[
+            env_issue(IssueSeverity.error, "Bring-up failed", "clone failed"),
+            env_issue(IssueSeverity.warning, "Pod restarted", "OOMKilled (exit 137)"),
+        ],
     )
     msg = render.env_detail(env)
     icon = render._STATUS_EMOJI[EnvStatus.error]
     assert msg.text.startswith(f"{icon} <b>Error</b>")
     assert "clone failed" in msg.text  # error detail preserved
-    assert "⚠️" not in msg.text  # the decorative warning glyph is stripped
+    assert "⚠️" not in msg.text  # no decorative warning glyph, not even on the warning entry
+    assert msg.text.count(icon) == 1  # the status icon is not re-used to mark the error entry
 
 
 def test_env_detail_reason_rides_on_header() -> None:  # BT-06
@@ -1248,35 +1362,34 @@ def test_env_detail_no_status_reason_renders_no_rider() -> None:  # BT-03
     assert " — " not in header  # no rider when the reason is absent
 
 
-def test_env_detail_shows_restart_reason_with_exit_code() -> None:  # BT-02
+def test_env_detail_shows_restart_reason_with_exit_code() -> None:  # BT-02 / CT-05
+    # The involuntary-restart reason survives the fold into the issue channel (D165) — it is now a
+    # WARNING entry on a running env, worded by the controller, not a bespoke "Last restart:" line.
     msg = render.env_detail(restarted_env("e-1", reason="OOMKilled", exit_code=137))
-    assert "Last restart: OOMKilled (exit 137)" in msg.text
+    assert "<b>Warning:</b> Pod restarted — OOMKilled (exit 137)" in msg.text
 
 
-def test_env_detail_restart_reason_omits_exit_code_when_absent() -> None:  # BT-02
+def test_env_detail_restart_reason_omits_exit_code_when_absent() -> None:  # BT-02 / CT-05
     msg = render.env_detail(restarted_env("e-1", reason="Evicted", exit_code=None))
-    assert "Last restart: Evicted" in msg.text
+    assert "<b>Warning:</b> Pod restarted — Evicted" in msg.text
     assert "(exit" not in msg.text
 
 
 def test_env_detail_normal_length_fields_unchanged() -> None:  # BT-03 (no over-clamping)
     # Ordinary short free-string fields render verbatim — no truncation marker creeps in.
-    env = make_env("e-1", status=EnvStatus.error).model_copy(
-        update={
-            "status_reason": "node drained",
-            "last_error": ErrorInfo(
-                type="internal", title="boom", detail="clone failed", time=datetime.now(UTC)
-            ),
-            "pod": PodInfo(
-                phase="Running", ready=True, restart=PodRestart(reason="OOMKilled", exit_code=137)
-            ),
-        }
-    )
+    env = make_env(
+        "e-1",
+        status=EnvStatus.error,
+        issues=[
+            env_issue(IssueSeverity.error, "Bring-up failed", "clone failed"),
+            env_issue(IssueSeverity.warning, "Pod restarted", "OOMKilled (exit 137)"),
+        ],
+    ).model_copy(update={"status_reason": "node drained"})
     msg = render.env_detail(env)
     assert "node drained" in msg.text
     assert "pvginkel/DesignAssistant · develop · claude-dev" in msg.text
-    assert "Last restart: OOMKilled (exit 137)" in msg.text
-    assert "clone failed" in msg.text
+    assert "<b>Warning:</b> Pod restarted — OOMKilled (exit 137)" in msg.text
+    assert "<b>Error:</b> Bring-up failed — clone failed" in msg.text
     assert "…" not in msg.text  # nothing was clamped
 
 
@@ -1290,17 +1403,16 @@ def test_env_detail_all_long_contributors_stay_under_4096() -> None:  # BT-03 / 
     setup_steps = [
         _step(f"step-{i}", '"' * 6000, SetupStepStatus.failed, tail='"' * 6000) for i in range(50)
     ]
-    env = make_env("e-1", repo=long, status=EnvStatus.error).model_copy(
+    env = make_env(
+        "e-1",
+        repo=long,
+        status=EnvStatus.error,
+        issues=[env_issue(IssueSeverity.error, "t" * 6000, long) for _ in range(20)],
+    ).model_copy(
         update={
             "ref": long,
             "profile": long,
             "status_reason": long,
-            "last_error": ErrorInfo(
-                type="internal", title="t" * 6000, detail=long, time=datetime.now(UTC)
-            ),
-            "pod": PodInfo(
-                phase="Running", ready=True, restart=PodRestart(reason=long, exit_code=137)
-            ),
             "setup": SetupStatus(overall=SetupStepStatus.failed, steps=setup_steps),
         }
     )
@@ -1322,11 +1434,14 @@ def test_env_detail_clamps_status_reason_with_marker() -> None:  # BT-04
     assert len(msg.text) < 4096
 
 
-def test_env_detail_omits_restart_line_when_no_restart() -> None:  # BT-02
-    # No pod.restart (plain running env) → no restart line.
-    assert "Last restart:" not in render.env_detail(ready_env("e-1")).text
-    # pod absent entirely (stopped) → no restart line, no crash.
-    assert "Last restart:" not in render.env_detail(make_env("e-1", status=EnvStatus.stopped)).text
+def test_env_detail_omits_restart_line_when_no_restart() -> None:  # BT-02 / CT-05
+    # A healthy env reports no restart because it carries no issue saying so — `issues == []` is
+    # the normal case and renders NO section at all, not an empty one.
+    assert "Pod restarted" not in render.env_detail(ready_env("e-1")).text
+    # pod absent entirely (stopped) → still nothing, no crash.
+    stopped = render.env_detail(make_env("e-1", status=EnvStatus.stopped)).text
+    assert "Pod restarted" not in stopped
+    assert "Warning:" not in stopped and "Error:" not in stopped
 
 
 # --- advisory setup section (BT-01) -----------------------------------------------------
@@ -1818,7 +1933,6 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.sync_result_view(
             "e-1", "e-1", make_sync_result(repos=[synced_repo()])
         ),  # sync-result back
-        render.deadweight_confirm("e-1", "0", deadweight_copy()),  # dead-weight confirm cancel
         render.capacity_view(
             CapacityView(
                 node="srvk8s4",
@@ -1864,11 +1978,6 @@ def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
             render.sync_result_view("e-1", "e-1", make_sync_result(repos=[synced_repo()])),
             cb(render.CB_ENV, "e-1"),
         ),
-        # the dead-weight confirm's « Back re-renders the notification (its OWN verb), NOT env nav
-        (
-            render.deadweight_confirm("e-1", "0", deadweight_copy()),
-            cb(render.CB_DEADWEIGHT_BACK, "e-1"),
-        ),
     ]
     for msg, target in cases:
         back = next(b for row in msg.buttons for b in row if b.text == "« Back")
@@ -1911,14 +2020,14 @@ def test_action_button_labels_are_plain_text() -> None:  # BT-06
                 restart_needed=[RestartDeltaField.secrets],
             ),
         ),
-        render.deadweight_notification(
+        render.issues_notification(
             make_env(
                 "e-1",
                 status=EnvStatus.running,
-                dead_weight_copies=[deadweight_copy(repo="pvginkel/A")],
+                issues=[dead_weight_issue("pvginkel/A")],
+                cleanup_pending=True,
             )
-        ),  # slice 058: Delete <repo> buttons are plain text
-        render.deadweight_confirm("e-1", "0", deadweight_copy()),  # Yes, delete / « Back plain text
+        ),  # D165: the Clean up button is plain text
     ]
     for msg in keyboards:
         for label in _flat_text(msg):

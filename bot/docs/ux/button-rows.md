@@ -89,15 +89,15 @@ Refresh would be redundant chrome.
   `<envtok>:<index>`-addressed against the picker's per-chat stash, D146), then `[« Back]` (→ the
   Sessions list). Like the sync dialog it is not an env-detail keyboard, so the single-button-row
   invariant does not apply.
-- **Dead-weight notification** (`deadweight_notification`, slice 058): the standalone notification
-  posted when an env starts carrying dead-weight repo copies — **one single-button row per reported
-  copy**, each labelled `Delete <repo>` and `<envtok>:<index>`-addressed (the env id and the
-  unbounded on-disk location are both out of the `callback_data`, D146). It is a fresh, untracked
-  broadcast, so `events.py` stashes `envtok → (env_id, label, copies)` per chat at broadcast; it is not an
-  env-detail keyboard, so the single-button-row invariant does not apply; when no copies remain it
-  re-renders to a terminal, button-less "cleaned" line. Its confirm (`deadweight_confirm`) is one
-  two-button row `[Yes, delete, « Back]`, with `« Back` (env-id-inline) re-rendering **and
-  re-stashing** the notification (see [confirmations.md](confirmations.md)).
+- **Issues notification** (`issues_notification`, slice 058 re-shaped by D165): the standalone
+  notification posted when an env starts with a repo cleanup pending — **one single-button row**,
+  `Clean up`, and nothing else. The action is the env-level bulk cleanup, so the button is a plain
+  single-arg `cln:<envId>` with the env id inline; there is no index to address and no per-chat
+  stash behind it (which is why D146 no longer names this flow). It is a fresh, untracked broadcast
+  and not an env-detail keyboard, so the single-button-row invariant does not apply. It carries
+  **no env-nav button** — that would re-track the env-detail card onto the notification and orphan
+  the real one — and once nothing is pending it re-renders to a terminal, button-less line. There
+  is no confirm dialog behind it; see [confirmations.md](confirmations.md) for why.
 - **The action bar** (`action_keyboard`) is a **`ReplyKeyboardMarkup`**, not an inline keyboard — a
   single row `[Create] [Envs] [Capacity]` shown in the compose area, persistent across messages
   (`is_persistent` + `resize_keyboard`). Being a reply keyboard, it is **exempt from the inline

@@ -25,7 +25,6 @@ from kubecoder_contracts import (
 
 from . import render
 from .config import Settings
-from .handlers import _DEADWEIGHT_STASH, _stash_put
 from .messaging import send_or_edit
 from .render import RenderedMessage
 from .state import BotState
@@ -50,10 +49,6 @@ class EventRenderer:
     bot-global state."""
 
     def __init__(self, application: Application, state: BotState, settings: Settings) -> None:
-        # The Application (not just its bot): the dead-weight broadcast writes the token-keyed stash
-        # into each target chat's ``chat_data`` (D146), reached via ``application.chat_data`` — the
-        # same per-chat dict the handlers resolve those taps against.
-        self._application = application
         self.bot = application.bot
         self.state = state
         self.settings = settings
@@ -105,8 +100,8 @@ class EventRenderer:
 
     async def _render_lifecycle(self, envelope: EventEnvelope) -> None:
         """Render one ordered lifecycle event — the terminal ``deleted`` line, or the env-detail
-        edit/broadcast plus the ``started`` dead-weight notification. Always called inside the
-        per-env lock, so it is the serialized critical section for an env."""
+        edit/broadcast plus the ``started`` issues notification. Always called inside the per-env
+        lock, so it is the serialized critical section for an env."""
         if envelope.type == EventType.deleted:
             data = envelope.data
             repo = data.repo if isinstance(data, EnvironmentDeletedData) else ""
@@ -125,14 +120,14 @@ class EventRenderer:
             broadcast=True,
             silent=envelope.type != EventType.error,
         )
-        # Dead-weight repo copies surface on a controller-driven resume only (slice 058, C1):
-        # ``environment.started`` fires on every completed resume (manual AND auto-start), so this
-        # gives one notification per start without double-firing (the handler /start response does
-        # NOT surface it). It is a SECOND, standalone fresh broadcast — distinct from the detail
-        # card edited above — carrying one Delete control per reported copy. An empty report → no
-        # notification.
-        if envelope.type == EventType.started and env.dead_weight_copies:
-            await self._broadcast_deadweight(env)
+        # A pending repo cleanup surfaces on a controller-driven resume only (slice 058, C1;
+        # trigger preserved by D165's A2a): ``environment.started`` fires on every completed resume
+        # (manual AND auto-start), so this gives one notification per start without double-firing
+        # (the handler /start response does NOT surface it). It is a SECOND, standalone fresh
+        # broadcast — distinct from the detail card edited above — carrying the env's issues and the
+        # one Clean up control. Nothing pending → no notification.
+        if envelope.type == EventType.started and env.cleanup_pending:
+            await self._broadcast_issues(env)
 
     async def _render_event(
         self, env_id: str, rendered: RenderedMessage, *, broadcast: bool, silent: bool = False
@@ -187,24 +182,23 @@ class EventRenderer:
             except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                 logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
 
-    async def _broadcast_deadweight(self, env) -> None:
-        """Post the dead-weight-copies notification (slice 058) *fresh + untracked* to every
-        allow-listed chat AND stash ``(env_id, label, copies)`` under the env's token in that chat's
-        ``chat_data`` (D146). The notification's Delete controls carry only ``<envtok>:<index>`` —
-        the env id and the unbounded on-disk location are both out of the ≤64-byte callback_data —
-        so a Delete tap resolves the copy the operator saw against this stash, exactly as the
-        in-place cleanup / « Back re-renders (``handlers.py``) re-stash it. Reuses ``send_or_edit``
-        fresh-send with the same per-chat error isolation as the lifecycle broadcast, never
-        consulting or updating the env's tracked detail snapshot; the stash is written only after a
-        successful send (a bot-rendered message is already escaped + budgeted, so no degrade path —
-        ``agent.notification`` takes its own degrade-aware :meth:`_broadcast_notification`)."""
-        rendered = render.deadweight_notification(env)
-        token = render.envtok(env.env_id)
-        value = (env.env_id, render.display_label(env), env.dead_weight_copies)
+    async def _broadcast_issues(self, env) -> None:
+        """Post the issues notification (D165) *fresh + untracked* to every allow-listed chat.
+
+        It stays untracked on purpose: the tracked card is ``BotState._env_messages``, and tracking
+        this message would re-point the env's later lifecycle edits at it and orphan the real detail
+        card. Its one Clean up control carries the env id inline, so — unlike the per-copy tree it
+        replaces — nothing has to be stashed per chat for a tap to resolve, and a stale tap is safe
+        by construction rather than by a token lookup.
+
+        Reuses ``send_or_edit``'s fresh send with the same per-chat error isolation as the
+        lifecycle broadcast, never consulting or updating the env's tracked detail snapshot. A
+        bot-rendered message is already escaped + budgeted, so there is no degrade path here —
+        ``agent.notification`` takes its own degrade-aware :meth:`_broadcast_notification`."""
+        rendered = render.issues_notification(env)
         for chat_id in self.settings.allowed_chat_ids:
             try:
                 await send_or_edit(self.bot, chat_id, rendered)
-                _stash_put(self._application.chat_data[chat_id], _DEADWEIGHT_STASH, token, value)
             except Exception:  # noqa: BLE001 — one chat failing must not block the rest
                 logger.warning("failed to post notification to chat %s", chat_id, exc_info=True)
 

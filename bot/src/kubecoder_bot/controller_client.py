@@ -18,12 +18,10 @@ import httpx
 from kubecoder_contracts import (
     CapacityView,
     CreateEnvironmentRequest,
-    DeadWeightKind,
     Environment,
     EnvStatus,
     Problem,
     RenameEnvironmentRequest,
-    RepoCleanupRequest,
     RepoItem,
     ScoredRepoItem,
     SessionCwdsResponse,
@@ -171,16 +169,16 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/sync", json=body)
         return SyncResult.model_validate(resp.json())
 
-    async def cleanup_repo(
-        self, env_id: str, kind: DeadWeightKind, location: str
-    ) -> Environment:
-        """Delete one reported dead-weight repo copy (EP-01). The ``kind`` + ``location`` are the
-        pair the controller reported on the ``DeadWeightCopy``, round-tripped verbatim. Returns the
-        updated :class:`Environment` (the cleaned copy no longer reported); a non-2xx raises a
-        ``ControllerError`` (a ``409`` — target not dead weight / stale — is NOT swallowed here, so
-        the dispatcher renders it inline)."""
-        body = RepoCleanupRequest(kind=kind, location=location).model_dump(by_alias=True)
-        resp = await self._request("POST", f"/environments/{env_id}/repos/cleanup", json=body)
+    async def cleanup_repo(self, env_id: str) -> Environment:
+        """Remove **all** of the env's dead-weight repo copies (EP-01). The action is env-level and
+        takes **no request body** — the controller re-detects the copies and deletes every one it
+        currently reports, so there is nothing for the caller to select — matching the bodyless
+        idiom of the other POST lifecycle ops above. Returns the updated :class:`Environment` (the
+        cleaned copies no longer reported); an env with no dead weight is also a ``200`` with the
+        env unchanged, since "nothing to remove" is a success. A non-2xx raises a
+        ``ControllerError`` (a ``409`` — at least one copy's location the controller refuses to
+        delete — is NOT swallowed here, so the dispatcher renders it inline)."""
+        resp = await self._request("POST", f"/environments/{env_id}/repos/cleanup")
         return Environment.model_validate(resp.json())
 
     # --- code-tunnel -------------------------------------------------------------------

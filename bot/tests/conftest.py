@@ -46,18 +46,17 @@ from kubecoder_contracts import (
     Capabilities,
     ClaudeCodeCapability,
     CodeTunnelCapability,
-    DeadWeightCopy,
-    DeadWeightKind,
     Endpoints,
     Environment,
     EnvironmentDeletedData,
+    EnvIssue,
     EnvStatus,
     EventEnvelope,
     EventType,
     GithubCapability,
     GithubLevel,
+    IssueSeverity,
     PodInfo,
-    PodRestart,
     Port,
     PortType,
     Problem,
@@ -357,7 +356,11 @@ def make_env(
     ports: list[Port] | None = None,
     tunnel_state: str = "inactive",
     tunnel_url: str | None = None,
-    dead_weight_copies: list[DeadWeightCopy] | None = None,
+    # The env's one error/warning channel (D165) and the actionability its entries deliberately do
+    # not carry. `issues` is always present on the wire and defaults to the healthy `[]`;
+    # `cleanup_pending` is what the proactive broadcast triggers on.
+    issues: list[EnvIssue] | None = None,
+    cleanup_pending: bool = False,
     # Deployment-wide samba signal (D139). Defaults to enabled because that is what the deployed
     # config does today (the chart ships a samba block), so the render tests keep exercising the
     # SMB share line; pass False to build an env from a samba-less deployment.
@@ -385,19 +388,34 @@ def make_env(
         logs_url=logs_url,
         memory_limit="8Gi",
         storage=Storage(env_folder=f"/zfs/{env_id}"),
-        dead_weight_copies=dead_weight_copies if dead_weight_copies is not None else [],
+        issues=issues if issues is not None else [],
+        cleanup_pending=cleanup_pending,
         created_at=datetime(2026, 6, 16, 18, 24, 55, tzinfo=UTC),
         updated_at=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
     )
 
 
-def deadweight_copy(
-    kind: DeadWeightKind = DeadWeightKind.shadowed,
-    repo: str = "pvginkel/Shared",
-    location: str = "pvginkel/shared/envs/a3efb1/work/Shared",
-) -> DeadWeightCopy:
-    """One reported dead-weight repo copy (slice 058) for the notification/cleanup tests."""
-    return DeadWeightCopy(kind=kind, repo=repo, location=location)
+def env_issue(
+    severity: IssueSeverity = IssueSeverity.warning,
+    title: str = "Pod restarted",
+    detail: str | None = None,
+    time: datetime | None = None,
+) -> EnvIssue:
+    """One entry of the env's error/warning channel (D165). Pure prose — no ``kind``, no id, no
+    discriminator — so a test that wants a *different* issue changes only the wording."""
+    return EnvIssue(severity=severity, title=title, detail=detail, time=time)
+
+
+def dead_weight_issue(repos: str = "pvginkel/Shared") -> EnvIssue:
+    """The dead-weight warning as the controller words it (``store.py``'s ``_DEAD_WEIGHT_TITLE`` +
+    its ``Use Clean up to remove them.`` prose). It is the entry the proactive broadcast is about,
+    but nothing in the bot recognises it as such — it renders through the same generic path as
+    every other entry, and the ``cleanup_pending`` flag beside it is what carries the action."""
+    return env_issue(
+        IssueSeverity.warning,
+        "Leftover repository copies",
+        f"Left over and no longer used: {repos}. Use Clean up to remove them.",
+    )
 
 
 def ready_env(env_id: str = "pvginkel-designassistant-a3efb1") -> Environment:
@@ -414,16 +432,16 @@ def restarted_env(
     reason: str = "OOMKilled",
     exit_code: int | None = 137,
 ) -> Environment:
-    """A running env whose pod carries an involuntary-restart reason (slice 007)."""
-    return make_env(env_id, status=EnvStatus.running).model_copy(
-        update={
-            "pod": PodInfo(
-                phase="Running",
-                ready=True,
-                restart=PodRestart(reason=reason, exit_code=exit_code),
-            )
-        }
-    )
+    """A running env carrying the involuntary-restart warning (slice 007, folded into the issue
+    channel by D165). Mirrors the controller's producer exactly (``store.py``'s ``_RESTART_TITLE``
+    and its ``{reason} (exit {code})`` detail, the exit code appended only when there is one), and
+    the entry is re-derived per read, so it carries no ``time``."""
+    detail = f"{reason} (exit {exit_code})" if exit_code is not None else reason
+    return make_env(
+        env_id,
+        status=EnvStatus.running,
+        issues=[env_issue(IssueSeverity.warning, "Pod restarted", detail)],
+    ).model_copy(update={"pod": PodInfo(phase="Running", ready=True)})
 
 
 def failed_setup_env(
@@ -549,13 +567,14 @@ def name_conflict_error() -> ControllerError:
 
 
 def repo_cleanup_conflict_error() -> ControllerError:
-    """A ``409`` the controller returns when the cleanup target is no longer dead weight / stale
-    (slice 058) — rendered inline via the generic refusal path (not special-cased)."""
+    """The ``409`` the bulk repo cleanup returns when at least one reported copy has an on-disk
+    location the controller refuses to delete — rendered inline via the generic refusal path (not
+    special-cased). The refusal is per copy, not a rollback, so the detail carries both counts."""
     problem = Problem(
         type="conflict",
-        title="Not dead weight",
+        title="Some copies were left in place",
         status=409,
-        detail="that copy is no longer dead weight",
+        detail="removed 1 of 2 copies; 1 was left in place",
     )
     return ControllerError(409, problem)
 
@@ -621,7 +640,8 @@ class FakeController:
         self.capacity_view: Any = None
         self.delete_returns: Environment | None = None
         self.sync_result: SyncResult | None = None
-        # The env cleanup_repo returns (the updated snapshot with the cleaned copy dropped).
+        # The env cleanup_repo returns (the updated snapshot: the cleaned copies no longer
+        # reported, so no dead-weight issue and no cleanup pending).
         self.cleanup_returns: Environment | None = None
         # The env rename_environment returns; defaults to echoing the requested name (see below).
         self.rename_returns: Environment | None = None
@@ -758,10 +778,8 @@ class FakeController:
         assert self.sync_result is not None
         return self.sync_result
 
-    async def cleanup_repo(
-        self, env_id: str, kind: DeadWeightKind, location: str
-    ) -> Environment:
-        self._record(("cleanup_repo", env_id, kind, location))
+    async def cleanup_repo(self, env_id: str) -> Environment:
+        self._record(("cleanup_repo", env_id))
         if "cleanup_repo" in self.raise_on:
             raise self.raise_on["cleanup_repo"]
         assert self.cleanup_returns is not None

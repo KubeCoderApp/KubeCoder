@@ -91,34 +91,37 @@ all three are cosmetic and non-fatal (log on failure, never block boot — R8). 
 
 ### Two-argument `callback_data` — `<verb>:<envtok>:<index>` + a token-keyed stash (D146)
 
-The env sub-item actions (session stop/clear + their confirms, the launch-cwd pick, the dead-weight
-cleanup + its confirm — the seven `cb2` verbs) address an item **within** an env. Embedding the env
-id inline (`<verb>:<envId>:<sub>`) overflows 64 bytes at a max-slug env id and a single-slot stash
-would let a stale tap resolve to the **wrong env**. Instead (`render.cb2`):
+The env sub-item actions (session stop/clear + their confirms, the launch-cwd pick — the five `cb2`
+verbs) address an item **within** an env. Embedding the env id inline (`<verb>:<envId>:<sub>`)
+overflows 64 bytes at a max-slug env id and a single-slot stash would let a stale tap resolve to the
+**wrong env**. Instead (`render.cb2`):
 
 - The button carries `<verb>:<envtok>:<index>`, where `envtok = render.envtok(env_id)` is a short
   (`_ENVTOK_HEX`-wide) hash prefix of the **full** env id and `index` addresses the list the
   operator saw. The env id is **out** of the `callback_data`, so it never overflows. The token width
   is a **safety** lever (a collision would reintroduce the wrong-env risk), so the bare 6-hex env-id
   suffix — which two envs can share — is deliberately not used.
-- Each rendered list/notification stashes `envtok → (env_id, items)` in `context.chat_data` under a
-  per-flow key (`_SESSION_STASH`, `_CWD_CANDIDATES`, `_DEADWEIGHT_STASH`) — a **dict keyed by the
-  token**, bounded LRU (`_stash_put` / `_stash_get` in `handlers.py`). The dead-weight stash also
-  carries the env's display label (`(env_id, label, copies)`) so its "already cleaned" terminal can
-  name the env without a fresh GET. The dead-weight notification is a surface-② broadcast, so
-  `events.py` stashes it via `application.chat_data[chat_id]` at broadcast; the in-place cleanup /
-  « Back re-renders re-stash from a handler.
+- Each rendered list stashes `envtok → (env_id, items)` in `context.chat_data` under a per-flow key
+  (`_SESSION_STASH`, `_CWD_CANDIDATES`) — a **dict keyed by the token**, bounded LRU (`_stash_put` /
+  `_stash_get` in `handlers.py`).
 - Resolution looks the callback's token up: a **hit** yields that env's `(env_id, items)` and the
-  index into the list the operator saw (not a fresh GET, which could reorder sessions or shift
-  dead-weight copies and act on the wrong item), and the name/identity is handed to the controller
-  intact. A **miss** (stale / evicted / post-bot-restart — the in-memory `chat_data` is gone, and
-  the token can't recover the env id) degrades to a **non-env-specific recovery** (`render.view_
-  expired()` — a terminal line + an Envs control) and **never acts on another env**. A hit with an
-  out-of-range index degrades **within** that env (re-render its list / a "gone" terminal).
+  index into the list the operator saw (not a fresh GET, which could reorder sessions and act on the
+  wrong item), and the name/identity is handed to the controller intact. A **miss** (stale /
+  evicted / post-bot-restart — the in-memory `chat_data` is gone, and the token can't recover the
+  env id) degrades to a **non-env-specific recovery** (`render.view_expired()` — a terminal line +
+  an Envs control) and **never acts on another env**. A hit with an out-of-range index degrades
+  **within** that env (re-render its list / a "gone" terminal).
 - The dispatcher still peels `verb` then partitions the `arg` on the next colon — the arg is now
   `envtok:index`, so the colon-partition **mechanism** is unchanged. Single-arg `cb` verbs and the
-  env-id-inline « Back entry points (`ses:<envId>`, `dwbk:<envId>`, reached before any stash exists)
-  are unchanged.
+  env-id-inline entry points (`ses:<envId>`, reached before any stash exists) are unchanged.
+
+**A third flow used to be here and is not any more.** The dead-weight cleanup addressed one copy of
+one env (`dw`/`dwok`/`dwbk` + `_DEADWEIGHT_STASH`), which is why it needed all of this: the copy's
+on-disk `location` is an unbounded path and could not ride the `callback_data`. D165 replaced it
+with an env-level **bulk** cleanup, which has nothing to select — so its `Clean up` button is a
+plain single-arg `cln:<envId>`, and the stale-tap hazard is closed by construction (the env id is
+*in* the data) rather than by a token lookup. The scope of this decision narrowed with it; the
+session and launch-cwd flows above are untouched.
 - `on_callback` **acks first** — via `_ack(query)`, a **best-effort** `query.answer()` that
   swallows failure (a stale/already-answered query or a transport slip) so the ack is never
   load-bearing: the owning handler acks **exactly once** and a delegated restart re-entering
@@ -289,7 +292,7 @@ a Telegram `BadRequest` — malformed markup or an over-length body — it re-se
 HTML-escaped as plain text, clamped to `_NOTIFICATION_BUDGET`
 (`render.agent_notification_degraded`), so a broken ping arrives **degraded** rather than being lost.
 The degrade is per chat (a chat that took the verbatim send never sees the fallback); a well-formed,
-in-budget notification is never escaped. Bot-rendered broadcasts (the dead-weight notification) are
+in-budget notification is never escaped. Bot-rendered broadcasts (the issues notification) are
 already escaped + budgeted and are not the degrade target — they keep the plain `_broadcast_fresh`.
 
 ## Config + chat-id gating (`config.py`)
