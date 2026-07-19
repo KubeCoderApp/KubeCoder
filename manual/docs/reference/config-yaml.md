@@ -500,6 +500,14 @@ merged, not duplicated — but naming one with different dotting (`npm-global` f
 `.npm-global`) is an error, as are two entries that reduce to the same name; see
 [Validation](#validation-and-where-the-errors-show-up).
 
+**A selected toolchain can contribute overlays too.** A catalog toolchain declares the persistent
+home directories it needs on its own entry, and the controller merges three lists — the built-in
+one, yours, and every toolchain your `tools:` selects — deduplicating across all three. So a
+toolchain that needs a package-manager cache persisted already brings it, and you do not have to
+know which directory that is; see
+[`toolchains`](controller-yaml.md#toolchains). The same duplicate rules apply across the merged
+set: naming a toolchain's directory verbatim is harmless, naming it differently dotted is not.
+
 **Read when the pod is built** — no sync applies it, and no sync warns about it. Rebuild the pod.
 
 ## Names that come from the catalog
@@ -524,6 +532,10 @@ change. The live list is in the controller's configuration (the chart's controll
 your deployment) — that is the one place to look, and the operator who deployed KubeCoder owns it.
 The examples on this page use `<placeholder>` names for exactly that reason: substitute your
 deployment's.
+
+What the manual *can* tell you is what a catalog entry may say about itself — the schema those
+per-deployment names are declared with, and what each key does.
+[`controller.yaml` (Helm config)](controller-yaml.md) documents it in full.
 
 A name that is not in its catalog is **not** caught when the file is parsed — it is caught when the
 environment is composed, and all four are caught the same way — see [a mistyped catalog
