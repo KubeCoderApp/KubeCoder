@@ -111,12 +111,14 @@ own.
 #### From a script, with no terminal
 
 `kc session --ui` **refuses**: it prints what to run instead and exits **1**, since the UI is
-precisely what you asked for. **`kc session --attach` refuses too**, and it is the one that creates
-**nothing**: `--attach` needs a terminal to attach *in*, so without one it prints a line on stderr
-and exits **1** instead of leaving behind a session the caller has nowhere to put. Bare
-`kc session` and `kc session --new` keep working, and with no terminal they do the **same** thing —
-both **create a fresh session** in the current directory (or `--cwd`), whatever is already running
-there. Three consequences to write a script around:
+precisely what you asked for. **`kc session --attach` refuses the same way** — it needs a terminal
+to attach *in*, so without one it prints a line on stderr and exits **1** rather than leaving behind
+a session the caller has nowhere to put. **Neither refusal creates anything**, and those two are the
+only ones: both flags name something that only exists on a terminal, so without one they say so
+instead of quietly doing something else. Bare `kc session` and `kc session --new` keep working, and
+with no terminal they do the **same** thing — both **create a fresh session** in the current
+directory (or `--cwd`), whatever is already running there. Three consequences to write a script
+around:
 
 - `kc session` no longer opens the session sitting in that folder; it starts another one beside it.
   A loop over it **accumulates** sessions.

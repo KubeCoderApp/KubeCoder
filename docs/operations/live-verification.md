@@ -144,16 +144,17 @@ subfolder was made, or a `reset` wiped only `work/` and `state/`.
 ## Technique 5 — the connect picker is not drivable without a terminal
 
 There is **no non-interactive way to observe the `kc session` connect picker** in a live pod. This
-section exists to say so plainly, because the obvious probes look like reads and are not: two of the
-four no-TTY paths **create a session**.
+section exists to say so plainly, because the obvious probes look like reads and are not: every
+no-TTY `kc session` invocation that does not refuse outright **creates a session**.
 
 `kc`'s TTY check is a **real-terminal** test — `term.IsTerminal`, not the `os.ModeCharDevice` idiom —
 so a pipe (a FIFO) and `/dev/null` (a character device that is not a terminal) alike report
-**non-interactive**. It gates the two things in this surface that need a terminal, each as a
+**non-interactive**. Across `kc session`'s three interactive forms it gates two things, each as a
 *pre*-check: every path that would construct the Bubble Tea program, and every path that would exec
 the tmux attach (the seam and its rationale are the worker's, in
-[connect-cli](../../worker/docs/sessions/connect-cli.md)). That leaves four outcomes — three for the
-forms:
+[connect-cli](../../worker/docs/sessions/connect-cli.md)). It does **not** reach
+`kc session attach <name>`, which carries no terminal check of its own. The three forms, with the
+default transport:
 
 | invocation, no TTY | what happens |
 |---|---|
@@ -161,13 +162,15 @@ forms:
 | bare `kc session` | **creates** a session in the caller's cwd (or `--cwd`), consulting nothing |
 | `kc session --new` | creates in the same target — indistinguishable from bare without a terminal |
 
-and one the transport flags add: `kc session --attach` needs a terminal to attach *in*, so without
-one it refuses ahead of any create — one stderr line, **exit 1** — and creates nothing. It is the one
-no-TTY connect invocation that is **not** a mutating probe.
+The transport flags then sit on top of those rows. `--attach` needs a terminal to attach *in*, so
+without one it refuses ahead of any create — one stderr line, **exit 1** — and creates nothing: add
+it to either creating row above and that row refuses instead. `--no-attach` adds no terminal
+requirement at all — it still creates, and reports rather than attaching.
 
-So `echo | kc session` and `kc session </dev/null` are **mutating probes**, not list reads; run in a
-loop they accumulate sessions. `kc session attach <name>` is the non-interactive way to reach one
-specific existing session.
+So the only two no-TTY connect invocations that create nothing are the two that name a terminal-only
+thing, `--ui` and `--attach`; everything else here is a **mutating probe**. `echo | kc session` and
+`kc session </dev/null` are not list reads; run in a loop they accumulate sessions.
+`kc session attach <name>` is the non-interactive way to reach one specific existing session.
 
 `kc session list` is the read-only verb, and it proves the **wire read**: the localhost list,
 unfiltered, across both session kinds. It applies no state, attachment or mode filter, so it is not a
