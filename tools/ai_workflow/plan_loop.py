@@ -57,7 +57,7 @@ from claude_session import run_claude  # noqa: E402
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 
-REVIEW_BUDGET = 2  # total review rounds per planning cycle; --grant extends
+REVIEW_BUDGET = 4  # total review rounds per planning cycle; --grant extends
 TIMEOUTS = {"plan-writer": 7200, "plan-reviewer": 3600}
 NUDGE_TIMEOUT = 900
 

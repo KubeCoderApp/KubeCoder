@@ -20,6 +20,7 @@ plan_loop = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(plan_loop)
 PlanLoop = plan_loop.PlanLoop
 VERDICTS = plan_loop.VERDICTS
+REVIEW_BUDGET = plan_loop.REVIEW_BUDGET
 
 
 class ScriptedLoop(PlanLoop):
@@ -128,17 +129,23 @@ def test_review_issues_then_go():
 def test_budget_exhausted_then_grant():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
+        # Spend exactly the default budget: every review comes back issues, so
+        # the round after the last one bails. Derived from REVIEW_BUDGET rather
+        # than pinned, so raising the default does not re-break this test.
         loop = ScriptedLoop(
-            slice_dir, [W_DONE, R_ISSUES, W_DONE, R_ISSUES, W_DONE])
+            slice_dir, [W_DONE] + [R_ISSUES, W_DONE] * REVIEW_BUDGET)
         assert run_to_exit(loop) == 3
         bail = json.loads((slice_dir / "plan_bailout.json").read_text())
         assert bail["reason"] == "review_budget"
+        state = load_state(slice_dir)
+        assert state["review_rounds"] == REVIEW_BUDGET
         # The fixed breakdown awaits its confirming round; the operator grants.
         loop2 = ScriptedLoop(slice_dir, [R_GO])
         assert run_to_exit(loop2, grant=1) == 0
         assert not (slice_dir / "plan_bailout.json").exists()
         state = load_state(slice_dir)
-        assert state["review_budget"] == 3 and state["review_rounds"] == 3
+        assert state["review_budget"] == REVIEW_BUDGET + 1
+        assert state["review_rounds"] == REVIEW_BUDGET + 1
 
 
 def test_reviewer_questions_pause_and_resume():
@@ -222,7 +229,8 @@ def test_reopen_after_done():
         assert loop2.spawned[0][0] == "plan-writer"
         assert "plan_review_r1.md" in loop2.prompts[0][1]
         state = load_state(slice_dir)
-        assert state["review_budget"] == 3 and state["review_rounds"] == 2
+        assert state["review_budget"] == REVIEW_BUDGET + 1
+        assert state["review_rounds"] == 2
         assert state["phase"] == "done"
 
 
