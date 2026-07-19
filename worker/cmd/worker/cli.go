@@ -172,9 +172,13 @@ func transportOf(cmd *cobra.Command) sessioncli.Transport {
 // Its help text is rendered verbatim into the generated CLI reference, so it states what the flag
 // actually does on each mode: it is the directory a CREATE launches in (bare's create arm and
 // `--new`), resolved against the caller's shell cwd when relative, and under `--ui` it is the folder
-// the New tab opens pre-selected on.
+// the New tab is aimed at.
+//
+// "points the New tab at that folder" is deliberately weaker than "pre-selects it": the tab
+// pre-selects the target only where it differs from the folder the operator is standing in, so
+// `--cwd .` aims at the same folder and changes no highlight (CT-09, buildFolderEntries).
 func addLaunchCwdFlag(cmd *cobra.Command) {
-	cmd.Flags().String("cwd", "", "launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it pre-selects that folder on the New tab")
+	cmd.Flags().String("cwd", "", "launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it points the New tab at that folder rather than at the current one")
 }
 
 // depsWithCwd builds the production Deps for the `session` command, threading the --cwd override:

@@ -559,7 +559,7 @@ func TestTabEmptyReconnectTab(t *testing.T) {
 // branch inside the program: the launch-folder builder yields at least the target row even when the
 // candidate list is empty.
 func TestFolderRowsAreNeverEmpty(t *testing.T) {
-	entries, cursor := buildFolderEntries(nil, "/work/Other", false)
+	entries, cursor := buildFolderEntries(nil, "/work/Other", "/work/Other")
 	if len(entries) != 1 || cursor != 0 {
 		t.Fatalf("buildFolderEntries(nil) = %d rows at cursor %d, want exactly 1 row at cursor 0", len(entries), cursor)
 	}

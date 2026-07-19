@@ -132,16 +132,9 @@ func (d Deps) resolvedLaunchCwd() string {
 	return filepath.Join(d.Pwd, d.LaunchCwd)
 }
 
-// launchCwdRequested reports whether `--cwd` NAMED a folder. `--cwd ""` is set but names none — it is
-// the worker-side "use the env.cwd default" form (WK-05), which the New tab can neither render nor
-// match — so it is not a request as far as that tab is concerned.
-func (d Deps) launchCwdRequested() bool {
-	return d.LaunchCwdSet && d.resolvedLaunchCwd() != ""
-}
-
 // launchTarget is the cwd a create on this invocation starts in: the resolved `--cwd` when the flag
 // was given, else the caller's pwd. `--cwd ""` deliberately yields "" rather than the pwd — that is
-// how the operator asks for the env's configured default.
+// how the operator asks for the env's configured default (WK-05).
 func (d Deps) launchTarget() string {
 	if d.LaunchCwdSet {
 		return d.resolvedLaunchCwd()
@@ -149,10 +142,16 @@ func (d Deps) launchTarget() string {
 	return d.Pwd
 }
 
-// folderTarget is the folder the New tab aims at: the resolved `--cwd` when it named one, else the
-// caller's pwd. It differs from launchTarget only on `--cwd ""`, which names no folder to show.
+// folderTarget is the folder the New tab is aimed at: the resolved `--cwd` when the flag NAMED one,
+// else the caller's pwd. It differs from launchTarget only on `--cwd ""`, which is set but names no
+// folder — it is the worker-side "use the env.cwd default" form, which the tab can neither render nor
+// match, so that tab treats it as no target given (CT-09/CT-27) and falls back to the pwd.
+//
+// This decides only WHICH folder the tab aims at. Whether the resulting row is pre-selected is a
+// separate test made against the pwd inside buildFolderEntries, so a `--cwd` that resolves back to
+// the caller's own pwd behaves exactly as no flag at all.
 func (d Deps) folderTarget() string {
-	if d.launchCwdRequested() {
+	if d.LaunchCwdSet && d.resolvedLaunchCwd() != "" {
 		return d.resolvedLaunchCwd()
 	}
 	return d.Pwd
@@ -245,7 +244,7 @@ func runPicker(d Deps, tab tabKind, resp contracts.SessionListResponse, attached
 		warning = fmt.Sprintf("warning: could not fetch launch-folder candidates: %v", err)
 		cands = nil
 	}
-	folders, folderCursor := buildFolderEntries(cands, d.folderTarget(), d.launchCwdRequested())
+	folders, folderCursor := buildFolderEntries(cands, d.folderTarget(), d.Pwd)
 
 	final, runErr := d.RunPicker(newTabApp(tabAppInput{
 		folders:       folders,

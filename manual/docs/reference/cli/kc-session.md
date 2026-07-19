@@ -21,7 +21,7 @@ Available Commands:
 
 Flags:
       --attach       force an in-place tmux attach and suppress the open-session signal
-      --cwd string   launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it pre-selects that folder on the New tab
+      --cwd string   launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it points the New tab at that folder rather than at the current one
   -h, --help         help for session
       --new          always create a fresh session; never reuse a live one, never show the picker
       --no-attach    signal the extension but never fall back to an in-place attach

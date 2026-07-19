@@ -19,7 +19,7 @@ func testTree() *cobra.Command {
 
 	cat := &cobra.Command{Use: "session", Short: "session things"}
 	cat.AddCommand(
-		&cobra.Command{Use: "create", Short: "create one", RunE: func(*cobra.Command, []string) error { return nil }},
+		&cobra.Command{Use: "demo", Short: "demo one", RunE: func(*cobra.Command, []string) error { return nil }},
 		&cobra.Command{Use: "attach <name>", Short: "attach to one", RunE: func(*cobra.Command, []string) error { return nil }},
 	)
 
@@ -32,7 +32,7 @@ func testTree() *cobra.Command {
 	// Neither hidden NOR deprecated commands are part of the advertised surface (cobra keeps both out
 	// of its help listings), so neither may get a page — and the coverage test in cmd/worker must not
 	// demand one, which is why both sides share clidocs.Documented.
-	deprecated := &cobra.Command{Use: "legacy", Short: "old", Deprecated: "use create",
+	deprecated := &cobra.Command{Use: "legacy", Short: "old", Deprecated: "use demo",
 		RunE: func(*cobra.Command, []string) error { return nil }}
 
 	root.AddCommand(cat, leaf, hidden, deprecated)
@@ -66,7 +66,7 @@ func TestRenderPageSet(t *testing.T) {
 		t.Fatalf("Render: %v", err)
 	}
 
-	want := []string{"index.md", "kc.md", "kc-cexec.md", "kc-session.md", "kc-session-attach.md", "kc-session-create.md"}
+	want := []string{"index.md", "kc.md", "kc-cexec.md", "kc-session.md", "kc-session-attach.md", "kc-session-demo.md"}
 	got := map[string]bool{}
 	for _, p := range pages {
 		got[p.File] = true
@@ -95,9 +95,9 @@ func TestDocumented(t *testing.T) {
 		cmd  *cobra.Command
 		want bool
 	}{
-		{"plain", &cobra.Command{Use: "create"}, true},
+		{"plain", &cobra.Command{Use: "demo"}, true},
 		{"hidden", &cobra.Command{Use: "secret", Hidden: true}, false},
-		{"deprecated", &cobra.Command{Use: "legacy", Deprecated: "use create"}, false},
+		{"deprecated", &cobra.Command{Use: "legacy", Deprecated: "use demo"}, false},
 	}
 	for _, c := range cases {
 		if got := Documented(c.cmd); got != c.want {
@@ -114,17 +114,17 @@ func TestRenderCapturesHelpVerbatim(t *testing.T) {
 		t.Fatalf("Render: %v", err)
 	}
 
-	page := pageByFile(t, pages, "kc-session-create.md")
-	if !strings.HasPrefix(page.Content, generatedNotice+"# kc session create\n\n```text\n") {
+	page := pageByFile(t, pages, "kc-session-demo.md")
+	if !strings.HasPrefix(page.Content, generatedNotice+"# kc session demo\n\n```text\n") {
 		t.Errorf("page does not open with the notice + heading + fence; got:\n%s", page.Content)
 	}
 	if !strings.HasSuffix(page.Content, "\n```\n") {
 		t.Errorf("page does not close its fence; got:\n%s", page.Content)
 	}
 	for _, want := range []string{
-		"create one",                              // the Short cobra renders above the usage
-		"Usage:\n  kc session create [flags]",     // the usage line, unreflowed
-		"-h, --help   help for create",            // the help flag cobra only adds while executing
+		"demo one",                                // the Short cobra renders above the usage
+		"Usage:\n  kc session demo [flags]",       // the usage line, unreflowed
+		"-h, --help   help for demo",              // the help flag cobra only adds while executing
 		"Full manual: https://example.test/help/", // the root's footer, inherited by every child
 	} {
 		if !strings.Contains(page.Content, want) {
@@ -177,7 +177,7 @@ func TestRenderIndex(t *testing.T) {
 	index := pageByFile(t, pages, IndexFile)
 	for _, want := range []string{
 		"| [`kc`](kc.md) | the CLI |",
-		"| [`kc session create`](kc-session-create.md) | create one |",
+		"| [`kc session demo`](kc-session-demo.md) | demo one |",
 		"| [`kc cexec`](kc-cexec.md) | exec |",
 	} {
 		if !strings.Contains(index.Content, want) {

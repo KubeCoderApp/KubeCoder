@@ -5,12 +5,16 @@ import (
 )
 
 // --- buildFolderEntries: the New tab's rows and its pre-selection rule (CT-09) ---
+//
+// The builder takes the TARGET folder and the caller's PWD. Pre-selection and the target row's label
+// both read one test — does the target resolve to the pwd — so they cannot disagree, and neither
+// keys on whether `--cwd` was the thing that named the target.
 
 // WK-02: candidates render in discovery order with launchCwd == the candidate string and no target
 // marker; when the target matches none of them, the target row is appended.
 func TestBuildFolderEntriesOrderAndTargetRow(t *testing.T) {
 	cands := []string{"KubeCoder/worker", "KubeCoder", "DesignAssistant"}
-	entries, cursor := buildFolderEntries(cands, "/work/Other", false)
+	entries, cursor := buildFolderEntries(cands, "/work/Other", "/work/Other")
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (the first candidate, not the target row)", cursor)
 	}
@@ -29,7 +33,7 @@ func TestBuildFolderEntriesOrderAndTargetRow(t *testing.T) {
 // target row is appended — the unchanged behaviour when the target is the caller's pwd.
 func TestBuildFolderEntriesPreHighlightMatch(t *testing.T) {
 	cands := []string{"KubeCoder/worker", "KubeCoder", "DesignAssistant"}
-	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder/worker", false)
+	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder/worker", "/work/KubeCoder/worker")
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (the matching candidate KubeCoder/worker)", cursor)
 	}
@@ -43,26 +47,26 @@ func TestBuildFolderEntriesPreHighlightMatch(t *testing.T) {
 	}
 
 	// A match on a non-first candidate pre-highlights its index.
-	if _, cursor2 := buildFolderEntries(cands, "/work/KubeCoder", false); cursor2 != 1 {
+	if _, cursor2 := buildFolderEntries(cands, "/work/KubeCoder", "/work/KubeCoder"); cursor2 != 1 {
 		t.Errorf("cursor = %d, want 1 (KubeCoder is the second candidate)", cursor2)
 	}
 }
 
 // A `--cwd` target that IS a candidate pre-highlights that candidate exactly like a pwd target: the
-// target row exists only when nothing matched, so `requested` cannot conjure one.
-func TestBuildFolderEntriesRequestedTargetMatchingACandidate(t *testing.T) {
+// target row exists only when nothing matched, so aiming elsewhere cannot conjure one.
+func TestBuildFolderEntriesTargetAwayFromPwdMatchingACandidate(t *testing.T) {
 	cands := []string{"KubeCoder/worker", "KubeCoder"}
-	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder", true)
+	entries, cursor := buildFolderEntries(cands, "/work/KubeCoder", "/work/Elsewhere")
 	if cursor != 1 || len(entries) != 2 {
 		t.Fatalf("entries = %+v at cursor %d, want the 2 candidates with KubeCoder pre-highlighted", entries, cursor)
 	}
 }
 
-// WK-04: a non-candidate PWD target inside /work appends an UNSELECTED `Current folder (<rel>)` row
+// WK-04: a non-candidate target that IS the pwd appends an UNSELECTED `Current folder (<rel>)` row
 // whose label is /work-relative but whose launchCwd is the ABSOLUTE path; the cursor stays on
 // candidate 0.
 func TestBuildFolderEntriesPwdTargetInWork(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Other", false)
+	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Other", "/work/Other")
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (the first candidate, not the target row)", cursor)
 	}
@@ -78,9 +82,9 @@ func TestBuildFolderEntriesPwdTargetInWork(t *testing.T) {
 	}
 }
 
-// WK-04: a PWD target OUTSIDE /work renders verbatim in the label and launches the absolute path.
+// WK-04: a pwd target OUTSIDE /work renders verbatim in the label and launches the absolute path.
 func TestBuildFolderEntriesPwdTargetOutsideWork(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/home/me", false)
+	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/home/me", "/home/me")
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0", cursor)
 	}
@@ -90,19 +94,19 @@ func TestBuildFolderEntriesPwdTargetOutsideWork(t *testing.T) {
 	}
 }
 
-// CT-09: a `--cwd` target that matches nothing becomes a PRE-SELECTED row labelled `Requested folder
-// (…)`. Both halves matter: the pre-selection is what makes the flag do something, and the label is
-// what keeps the one row the design pre-selects from claiming to be a folder the operator is not
-// standing in. This is also what keeps `--cwd` live outside /work, where workpath.Display returns the
-// path verbatim so no /work-relative candidate can ever match it.
-func TestBuildFolderEntriesRequestedTargetIsPreSelectedAndLabelled(t *testing.T) {
+// CT-09: a target that matches nothing AND is not the pwd becomes a PRE-SELECTED row labelled
+// `Requested folder (…)`. Both halves matter: the pre-selection is what makes an explicit target do
+// something, and the label is what keeps the one row the design pre-selects from claiming to be a
+// folder the operator is not standing in. This is also what keeps `--cwd` live outside /work, where
+// workpath.Display returns the path verbatim so no /work-relative candidate can ever match it.
+func TestBuildFolderEntriesTargetAwayFromPwdIsPreSelectedAndLabelled(t *testing.T) {
 	cands := []string{"KubeCoder/worker", "KubeCoder"}
-	entries, cursor := buildFolderEntries(cands, "/home/me/scratch", true)
+	entries, cursor := buildFolderEntries(cands, "/home/me/scratch", "/work/Elsewhere")
 	if len(entries) != 3 {
 		t.Fatalf("entries = %+v, want the 2 candidates plus the target row", entries)
 	}
 	if cursor != 2 {
-		t.Errorf("cursor = %d, want 2 (the operator NAMED that folder, so its row is pre-selected)", cursor)
+		t.Errorf("cursor = %d, want 2 (the target is a folder the operator is not standing in)", cursor)
 	}
 	row := entries[2]
 	if !row.isTarget {
@@ -116,10 +120,10 @@ func TestBuildFolderEntriesRequestedTargetIsPreSelectedAndLabelled(t *testing.T)
 	}
 }
 
-// A requested target INSIDE /work that matches no candidate keeps the /work-relative render in its
-// label while still launching the absolute path.
-func TestBuildFolderEntriesRequestedTargetInWork(t *testing.T) {
-	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Scratch", true)
+// A target away from the pwd but INSIDE /work keeps the /work-relative render in its label while
+// still launching the absolute path.
+func TestBuildFolderEntriesTargetAwayFromPwdInWork(t *testing.T) {
+	entries, cursor := buildFolderEntries([]string{"KubeCoder"}, "/work/Scratch", "/work/Elsewhere")
 	if cursor != 1 {
 		t.Fatalf("cursor = %d, want 1 (the pre-selected target row)", cursor)
 	}
@@ -131,11 +135,34 @@ func TestBuildFolderEntriesRequestedTargetInWork(t *testing.T) {
 	}
 }
 
+// CT-09's discriminating case, and the reason the rule keys on RESOLUTION rather than on "came from
+// --cwd": `kc session --ui --cwd .` names the folder the operator is already standing in. A
+// provenance rule would move the highlight onto a row labelled `Requested folder` for the current
+// folder — the mirror image of the mislabel CT-09 exists to prevent — so a target that resolves back
+// to the pwd must be indistinguishable from no target at all, whichever way it was named.
+// (The end-to-end half — that `--cwd .` and `--cwd <pwd>` actually RESOLVE to the pwd and so reach
+// this case — lives in cli_test.go, where Deps.folderTarget runs.)
+func TestBuildFolderEntriesTargetEqualToPwdIsTheCurrentFolderRow(t *testing.T) {
+	const pwd = "/home/me/elsewhere" // not among the candidates, so the target row is reached
+	entries, cursor := buildFolderEntries([]string{"KubeCoder", "Other"}, pwd, pwd)
+
+	if cursor != 0 {
+		t.Fatalf("cursor = %d, want 0: a target that IS the pwd must not move the highlight off the first candidate", cursor)
+	}
+	row := entries[len(entries)-1]
+	if !row.isTarget {
+		t.Fatalf("last entry = %+v, want the target row", row)
+	}
+	if row.display != "Current folder (/home/me/elsewhere)" {
+		t.Errorf("label = %q, want the CURRENT-folder wording — the target IS the folder the operator is standing in", row.display)
+	}
+}
+
 // WK-03 (reviewer Minor C): the work root /work as a candidate self-matches when the target is /work
 // (workpath.Display("/work") == "/work" verbatim) — pre-highlighted, no target row.
 func TestBuildFolderEntriesWorkRootSelfMatch(t *testing.T) {
 	cands := []string{"/work", "KubeCoder"}
-	entries, cursor := buildFolderEntries(cands, "/work", false)
+	entries, cursor := buildFolderEntries(cands, "/work", "/work")
 	if cursor != 0 {
 		t.Errorf("cursor = %d, want 0 (the /work candidate self-matches)", cursor)
 	}
@@ -148,23 +175,25 @@ func TestBuildFolderEntriesWorkRootSelfMatch(t *testing.T) {
 }
 
 // PD-2: with NO candidates at all the result is exactly the target row at cursor 0 — the invariant
-// behind "the New tab is never empty", for both kinds of target.
+// behind "the New tab is never empty". With no candidates there is nothing for the cursor to sit on
+// but the target row, so BOTH kinds of target land on index 0; only the label distinguishes them.
 func TestBuildFolderEntriesNoCandidatesYieldsTheTargetRow(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		requested bool
-		want      string
+		name   string
+		target string
+		pwd    string
+		want   string
 	}{
-		{"pwd target", false, "Current folder (Other)"},
-		{"--cwd target", true, "Requested folder (Other)"},
+		{"the target is the pwd", "/work/Other", "/work/Other", "Current folder (Other)"},
+		{"the target is elsewhere", "/work/Other", "/work/Elsewhere", "Requested folder (Other)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			entries, cursor := buildFolderEntries(nil, "/work/Other", tc.requested)
+			entries, cursor := buildFolderEntries(nil, tc.target, tc.pwd)
 			if len(entries) != 1 || cursor != 0 {
 				t.Fatalf("entries = %+v at cursor %d, want exactly 1 row at cursor 0", entries, cursor)
 			}
-			if entries[0].display != tc.want || entries[0].launchCwd != "/work/Other" {
-				t.Errorf("row = %+v, want %q launching /work/Other", entries[0], tc.want)
+			if entries[0].display != tc.want || entries[0].launchCwd != tc.target {
+				t.Errorf("row = %+v, want %q launching %q", entries[0], tc.want, tc.target)
 			}
 		})
 	}

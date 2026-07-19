@@ -12,8 +12,9 @@
 // and it never prints help.
 //
 // The `kc` commands are short-lived foreground CLIs that exit their own code: the `session`
-// category (`create` starts a fresh session, `reconnect` — and bare `kc session` — opens the
-// interactive picker, `attach <name>` non-interactively attaches the exactly-named live tmux
+// category (`kc session` connects — reusing a session in the calling folder through the two-tab
+// picker or creating one, with `--new` forcing the create and `--ui` forcing the picker —
+// `attach <name>` non-interactively attaches the exactly-named live tmux
 // session the VS Code session-restore extension's terminals reopen, never creating it); the `env`
 // category (`env sync` reconciles this pod's own env, `env rename` changes its display name); and `cexec
 // <container> <cmd…>`, which execs into a sibling container in the same pod (the cexec package) and

@@ -47,9 +47,9 @@ const indexIntro = "# The kc CLI\n\n" +
 // Page is one rendered page of the reference: the command it documents, the file it lands in, and
 // its Markdown content.
 type Page struct {
-	// CommandPath is the full invocation path (e.g. `kc session create`); empty for the index page.
+	// CommandPath is the full invocation path (e.g. `kc session attach`); empty for the index page.
 	CommandPath string
-	// File is the page's file name inside the output directory (e.g. `kc-session-create.md`).
+	// File is the page's file name inside the output directory (e.g. `kc-session-attach.md`).
 	File string
 	// Content is the page's full Markdown content.
 	Content string
@@ -122,8 +122,8 @@ func Generate(root *cobra.Command, dir string) error {
 }
 
 // FileName maps a command path to its page file. It is a pure function of the path, so a new command
-// never renumbers or renames its siblings' pages: `kc` → kc.md, `kc session create` →
-// kc-session-create.md.
+// never renumbers or renames its siblings' pages: `kc` → kc.md, `kc session attach` →
+// kc-session-attach.md.
 func FileName(commandPath string) string {
 	return strings.ReplaceAll(commandPath, " ", "-") + ".md"
 }

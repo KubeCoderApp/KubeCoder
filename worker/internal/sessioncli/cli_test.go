@@ -769,8 +769,7 @@ func TestUICwdOutsideWorkYieldsAPreSelectedRequestedFolderRow(t *testing.T) {
 }
 
 // With NO --cwd an unmatched pwd still yields the UNSELECTED `Current folder (…)` row at cursor 0 —
-// today's behaviour, unchanged. Pre-selection keys on where the target came from, not on the fact
-// that it did not match.
+// today's behaviour, unchanged.
 func TestUIWithoutCwdKeepsTheUnselectedCurrentFolderRow(t *testing.T) {
 	client := &fakeClient{cwds: []string{"KubeCoder"}}
 	var attached []string
@@ -808,6 +807,46 @@ func TestUICwdEmptyBehavesAsNoCwd(t *testing.T) {
 	}
 	if len(m.folders) != 2 || m.folders[1].display != "Current folder (Other)" {
 		t.Errorf("New rows = %v, want the unselected current-folder row", folderDisplays(m.folders))
+	}
+}
+
+// CT-09's discriminating input, and the reason the pre-selection keys on what the target RESOLVES TO
+// rather than on whether `--cwd` was passed: every one of these forms names the folder the operator
+// is ALREADY standing in, so each must behave exactly as no flag at all — the unselected
+// `Current folder (…)` row at cursor 0, never a pre-selected row labelled `Requested folder` for the
+// current folder. A provenance rule passes the `--cwd ""` case above and fails every row here.
+//
+// The pwd is deliberately outside /work and not among the candidates, so the target row is reached
+// (no candidate can match an absolute non-/work path) and the assertion is not vacuous.
+func TestUICwdResolvingToThePwdBehavesAsNoCwd(t *testing.T) {
+	const pwd = "/home/me/elsewhere"
+	for _, tc := range []struct {
+		name string
+		flag string
+	}{
+		{"--cwd . (the card's form)", "."},
+		{"--cwd ./ ", "./"},
+		{"--cwd <the absolute pwd>", pwd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{cwds: []string{"KubeCoder", "Other"}}
+			var runs pickerRun
+			d := uiCwdDeps(client, &runs, pwd, tc.flag, "esc")
+
+			if code := Connect(d, ConnectUI); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			m := runs.only(t)
+			if m.folderCursor != 0 {
+				t.Errorf("New cursor = %d, want 0: --cwd %q resolves to the pwd, so it must not move the highlight off the first candidate", m.folderCursor, tc.flag)
+			}
+			if len(m.folders) != 3 {
+				t.Fatalf("New rows = %v, want the 2 candidates plus the target row", folderDisplays(m.folders))
+			}
+			if got := m.folders[2].display; got != "Current folder (/home/me/elsewhere)" {
+				t.Errorf("target row label = %q, want the CURRENT-folder wording — --cwd %q names the folder the operator is standing in", got, tc.flag)
+			}
+		})
 	}
 }
 
