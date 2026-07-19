@@ -143,7 +143,7 @@ channel (the `opensession` package vs `notify`): an open-session signal is **nev
 `/notifications` subscriber and a controller forward is **never** delivered to an open-session
 subscriber. The type difference makes cross-delivery impossible to even compile.
 
-#### Deliverability is routing-aware
+#### Deliverability is routing-aware (D143)
 
 A subscriber **accepts** a signal iff the **signal** carries no window id, **or** the **subscriber**
 declared none, **or** the two are equal (verbatim compare on an opaque token — no trimming, no case

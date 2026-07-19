@@ -32,7 +32,7 @@ The tool **result is honest about delivery**. After validating its arguments, ea
 a controller subscriber is connected (the **notify** hub's `SubscriberCount() > 0` at emit time — a
 non-atomic read, D103; the open-session channel shares the non-atomicity but **not** the rule, since
 it counts only subscribers that would accept the signal, see
-[localhost-subpath.md](localhost-subpath.md#deliverability-is-routing-aware)), always attempts the best-effort
+[localhost-subpath.md](localhost-subpath.md#deliverability-is-routing-aware-d143)), always attempts the best-effort
 forward, then returns **success** when a subscriber was connected and a **tool error** ("not
 delivered … retry") when none was — so a forward dropped into an empty hub (the controller-reconnect
 window) surfaces to the agent as a retryable failure instead of a false success. The full-channel

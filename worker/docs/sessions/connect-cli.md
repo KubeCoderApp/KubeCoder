@@ -149,13 +149,13 @@ exits 0 without attaching; if **not** deliverable it falls back to attaching in 
 — **when there is a terminal to attach in**. With
 none, there is nothing to fall back into, so it prints and exits 0 instead (above).
 
-**Deliverable means "some connected subscriber would ACCEPT this signal"**, not "a subscriber is
-connected". Both routes carry the **originating VS Code window id** — read once per invocation from
+**Deliverable means "some connected subscriber would ACCEPT this signal"** (D143), not "a subscriber
+is connected". Both routes carry the **originating VS Code window id** — read once per invocation from
 `KUBECODER_VSCODE_WINDOW_ID` into `Deps.VSCodeWindowId` (the `Pwd` constructor-observation
 precedent), so one read serves both — and a subscriber declares the window it speaks for when it
 subscribes. A subscriber accepts iff the signal carries no window id, or the subscriber declared
 none, or the two are equal; the worker counts only those. See
-[the deliverability rule](../api/localhost-subpath.md#deliverability-is-routing-aware).
+[the deliverability rule](../api/localhost-subpath.md#deliverability-is-routing-aware-d143).
 
 So there are **two** ways a signal is not deliverable, and only the first used to exist:
 

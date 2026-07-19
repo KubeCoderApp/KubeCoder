@@ -237,7 +237,7 @@ The startup restore and the SSE consumer are complementary, and a session presen
 is **not** double-opened: `planOpen` dedupes on the injected identity and `openPanel` re-reads
 the live terminal set before creating (EX-04).
 
-### Window-id routing — which window opens the panel
+### Window-id routing — which window opens the panel (D143)
 
 Several VS Code windows can be attached to one env pod at once. The design assumes each runs its
 own extension host — and so its own subscriber, and its own injected variable reaching only its own
@@ -275,6 +275,24 @@ window's terminal opened a panel in **all** of them. Routing (slice 071, R1) fix
    "Opening session … in VS Code…" confirmation for a signal that every window declined, leaving
    a session with no panel anywhere. The declaration rides the consumer's `path` option, which
    `connect()` rebuilds on every attempt, so the indefinite reconnect loop re-declares for free.
+
+**Why an identity, and why an extension-minted one.** The alternative discriminator was the
+session's **cwd** — let a window open the panel when the cwd sits in one of its folders, the way
+`planRestore` step 2 already scopes. It is fragile exactly where an id is exact: two windows on one
+env pod are the same workspace and can have the **same** folder open, so a cwd names no single
+window; and a session whose cwd is outside every window's folders — the cross-folder Reconnect-tab
+case above — has no owner at all, so a window would have to be *elected*, which needs cross-window
+coordination the extension has no channel for. An id match needs none: each window decides from the
+signal alone, against a value only it holds. The id is **minted and injected by the extension**
+rather than read from a VS Code-native per-window variable because no such variable is reliably
+available to a window running over a remote tunnel — which is how these windows reach the env pod in
+the first place.
+
+**What this amends.** C4 (no folder scoping, above) still governs a signal carrying **no** window
+id: it opens everywhere, unscoped by folder. Routing narrows only the signals that carry one. On the
+worker side the same amendment makes D103's deliverability read routing-aware rather than a bare
+subscriber count ([localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)); D103 still
+owns the channel itself.
 
 **Both empty cases open, and that asymmetry is deliberate** — the same fail-open reasoning as the
 `mode` filter above. A signal with **no** window id (from Telegram, or `kc` in a plain pod shell)
