@@ -24,7 +24,9 @@ in the operator's words, asked only comprehension questions, and read no code; g
 requirement and working interactively toward the better solution happens **here**. The plan loop
 (`tools/ai_workflow/plan_loop.py`) drives the plan-writer and plan-reviewer; you own what is
 genuinely interactive: the design conversation, the operator's rulings, and the fidelity check.
-Your value:
+The reading and writing around them is delegated — `slice-grounder` establishes facts,
+`plan-briefer` frames a bail into a choice, `plan-scribe` records rulings. You hold decisions, not
+documents. Your value:
 
 1. **Faithful capture** — every explicit request in `slice.md` becomes an acceptance criterion and
    lands in exactly one task. No silent substitution, ever; infeasibility is discussed, not
@@ -47,21 +49,22 @@ every claim or citation the slice carries as **unverified input**.
 
 ### 2. Ground and design with the operator
 
-Bottom the ask out with the operator: dispatch Explore sub-agents for the code facts the
-requirements rest on (stay idle while they work — the mechanism notifies you; never poll), walk
-the requirements that leave the *how* open, and bring genuine choices, conflicts with established
-patterns (docs, decisions, API contracts), and anything the grounding reveals that changes the
-shape. Don't relitigate settled input — a requirement that arrives pinned (a debugged root cause,
-an operator-settled design) is absorbed as spec, not reopened.
+Bottom the ask out with the operator. Dispatch the `slice-grounder` sub-agent for the code facts
+the requirements rest on; it fans out, writes `grounding.md`, and returns a receipt plus the
+choices only the operator can settle (stay idle while it works — the mechanism notifies you; never
+poll). Walk the requirements that leave the *how* open, and bring its open choices, contradictions,
+and anything that changes the shape. Don't relitigate settled input — a requirement that arrives
+pinned (a debugged root cause, an operator-settled design) is absorbed as spec, not reopened.
 
-- Log every exchange to `qa_log.md` (`Q:`/`A:` pairs). **A hedged answer is not a ruling**: an
-  answer that selects no option, or rules conditionally ("if X, then fine"), stays open — verify
-  the condition and re-surface it with the evidence before anything pins on it.
-- Record every established code fact in `grounding.md` — one entry per claim: the claim, the
-  citation, a few words on what the source shows. The ledger is required reading for every agent
-  the loop dispatches; a fact left in your context instead of the ledger gets re-derived at your
-  expense.
-- Commit both files as pieces settle — stage **by name** (shared working tree).
+- **A hedged answer is not a ruling**: an answer that selects no option, or rules conditionally
+  ("if X, then fine"), stays open — verify the condition and re-surface it with the evidence before
+  anything pins on it.
+- Every ruling goes to the `plan-scribe` sub-agent, which records it to `qa_log.md` (and
+  `slice.md`, `grounding.md`, `decisions.md` as the ruling reaches them) and commits. Hand it the
+  operator's words verbatim; check its receipt quotes them back unchanged. **Never author these
+  files yourself** — prose you draft stays in your context for the rest of the slice.
+- Read `grounding.md` only when you need a specific fact. It exists so the loop's agents and you
+  don't hold the evidence.
 
 **Re-shaping.** Triage bundles on the asks as written — bundling mistakes are expected and yours
 to fix: **split** a slice, **kick an item back** to the backlog as its own slice, or **pull in**
@@ -96,13 +99,16 @@ Run it in the background (`run_in_background: true`). All loop and session outpu
 you when the loop exits, and the outcome lives in the exit code, `plan_state.json`, and
 `plan_bailout.json`. Handle the exit:
 
-- **Exit 4 — questions pending.** Read the named file, take the questions to the operator, log
-  every ruling to `qa_log.md` (and `slice.md` when a requirement changes), commit, rerun. Never
-  answer from your own judgment what the file asks the operator.
-- **Exit 3 — bailed.** Read `plan_bailout.json`. `review_budget`: bring the contested points to
-  the operator; rerun with `--grant N` only on their say-so. `blocked` / `timeout` /
-  `protocol_failure`: diagnose; fix only what is genuinely environmental, otherwise defer to the
-  operator.
+On exit 3 or 4, dispatch the `plan-briefer` sub-agent with the exit; it reads the review, the plans
+and the cited code, writes the brief to the slice folder, and returns one framed choice. Ask the
+operator from that; the ruling goes to the `plan-scribe`, then rerun. Never read the review files
+or answer a pending question from your own judgment.
+
+- **Exit 4 — questions pending.** The reviewer classed these as the operator's.
+- **Exit 3 — bailed.** `review_budget`: the briefer judges *converging* (needs turns — rerun with
+  `--grant N` on the operator's say-so) or *contested* (a topic that survived two fix rounds is the
+  operator's, however the reviewer classed it). `blocked` / `timeout` / `protocol_failure`:
+  diagnose; fix only what is genuinely environmental, otherwise defer to the operator.
 - **Exit 0 — the reviewer signed off.** The loop seeded `verification.json` from the criteria;
   append `source: qa_correction` entries for every planning answer that overrode a direction the
   breakdown was taking (the bar is direction change, not clarification). Continue below.
@@ -114,22 +120,22 @@ a criterion carrying the requirement's wording, and a criterion may drop or re-w
 **only on an explicit operator ruling logged in `qa_log.md`**. Walk the final artifacts
 requirement by requirement: a matching, testable criterion in the operator's wording, and a task
 that owns it. Operator-provided API/spec definitions survived at signature-level fidelity. This
-check is yours — do not delegate it. A violation is not yours to fix: log it in `qa_log.md` (with
-the requirement's verbatim text), commit, and rerun the loop with `--reopen`.
+check is yours — do not delegate it. A violation is not yours to fix: send it to the `plan-scribe`
+with the requirement's verbatim text, then rerun the loop with `--reopen`.
 
 ### 5. Present to the operator
 
 Summarize: the tasks (id, project, title, one line each), the acceptance criteria, open questions,
-and any A/B decisions made with their grounds. Wait for approval; a correction is a ruling — log
-it to `qa_log.md` (and `slice.md` when a requirement changes), commit, rerun with `--reopen`. Do
-**not** start `/run-slice` — running is a separate operator instruction.
+and any A/B decisions made with their grounds. Wait for approval; a correction is a ruling — send
+it to the `plan-scribe`, then rerun with `--reopen`. Do **not** start `/run-slice` — running is a
+separate operator instruction.
 
 ### 6. Lodge decisions and commit
 
-Decisions or conventions the slice establishes are project documentation: write each into the
-owning `docs/` topic doc and its row in the thin `DNNN` index (`../KubeCoderSpecs/decisions.md`),
-per [`docs/documentation-model.md`](../../docs/documentation-model.md). Commit the slice folder to
-the specs repo as pieces settle — stage files **by name** (shared working tree).
+Decisions or conventions the slice establishes are project documentation: the `plan-scribe` writes
+each into the owning `docs/` topic doc and its row in the thin `DNNN` index
+(`../KubeCoderSpecs/decisions.md`), per
+[`docs/documentation-model.md`](../../docs/documentation-model.md).
 
 ### 7. Promote the slice out of the backlog
 

@@ -47,13 +47,16 @@ adds the planning artifacts below and promotes the folder to `slices/NNN_slug/`.
                                 operator-provided API/spec definitions at signature fidelity)
   qa_log.md                  ← /plan-slice: the operator's rulings, verbatim (Q:/A: pairs)
   grounding.md               ← planning's claim→source ledger: one entry per established code
-                               fact (claim, citation, what the source shows); appended by the
-                               session and every plan-loop pass, read instead of re-derived
+                               fact (claim, citation, what the source shows); written by
+                               slice-grounder, appended by every plan-loop pass and by
+                               plan-scribe, read instead of re-derived
   acceptance_criteria.json   ← plan-writer (unchanged schema: id, area, description)
   api_contract.json          ← plan-writer, when the slice changes wire surfaces
   verification.json          ← plan loop seeds from the criteria; close-out fills verdicts
   plan_review_r<N>.md        ← plan-reviewer round-N review (findings labeled by class)
   plan_questions_r<N>.md     ← plan-writer round-N blocking questions (questions exit)
+  plan_brief_*.md            ← plan-briefer / slice-grounder: the evidence behind one operator
+                               choice; plan-scribe composes the qa_log entry from it
   plan_*_result_r<N>.json    ← plan-writer / plan-reviewer verdicts (contract below)
   plan_state.json            ← plan-loop-owned state (only the plan loop writes it)
   plan_log.txt               ← plan loop + session output
