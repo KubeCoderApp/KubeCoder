@@ -13,6 +13,12 @@ cluster.
 order (primary repo first, then the extra repos). It does **not** walk `/work` blindly; a nil/empty
 `RepoDirs` yields an empty candidate list with no `git` invoked.
 
+The scan runs **here, in the daemon**, and not in the controller — which also holds the checkouts and
+could scan them itself — so that a single implementation serves both consumers over an API rather
+than being duplicated in-pod and control-plane side (D104). That is why the worker is *told* its
+ordered repo dirs: the controller owns the env's configuration, the worker owns the scan, and one
+discoverer backs [both endpoints](#the-two-endpoints).
+
 Each repo dir is turned into an absolute root through the **single** launch-cwd rule
 (`config.ResolveLaunchCwd`, the same rule the rest of the worker uses) — not a second join helper.
 Within a root, a candidate is a folder containing a **tracked** `CLAUDE.md`, found via
