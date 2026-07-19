@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from kubecoder_bot import handlers, render, typing_indicator
+from kubecoder_bot import events, handlers, render, typing_indicator
 from kubecoder_bot.render import cb, cb2
 from kubecoder_contracts import (
     Environment,
@@ -2883,28 +2883,43 @@ def test_cleanup_never_acts_on_another_env(controller) -> None:  # D146 cross-en
 @pytest.mark.parametrize("verb", ["dw", "dwok", "dwbk"])
 def test_retired_deadweight_verbs_are_gone(verb: str) -> None:  # CT-16
     # The bespoke tree is RETIRED, asserted directly rather than by tapping a retired verb and
-    # watching nothing happen: an unknown verb is already a silent no-op, so a behavioural test
-    # would pass on unretired code too. Assert the absence at the source — no CB_* constant holds
-    # the slug, and the dispatcher's source carries no branch for it.
+    # watching nothing happen: an unknown verb is already a silent no-op (`_dispatch_callback`
+    # falls off the end), so a behavioural test would pass on unretired code too.
+    #
+    # The load-bearing assertion is the SLUG one: the dispatcher routes on `render.CB_DEADWEIGHT`,
+    # not on the literal "dw", so an unretired branch necessarily keeps its constant alive here.
     slugs = {
         value
         for name in dir(render)
         if name.startswith("CB_") and isinstance((value := getattr(render, name)), str)
     }
     assert verb not in slugs
-    assert not hasattr(render, "deadweight_notification")
-    assert not hasattr(render, "deadweight_confirm")
-    assert not hasattr(render, "deadweight_gone")
-    assert f'"{verb}"' not in inspect.getsource(handlers)
+
+
+def test_the_bespoke_deadweight_tree_is_gone() -> None:  # CT-16
+    # The rest of the tree, by name: the three renderers, the stash key, the stash resolver and the
+    # three handlers. `inspect.getsource` catches what `hasattr` cannot — a surviving dispatcher
+    # branch referencing a constant this module no longer defines would be an AttributeError at
+    # runtime, but a leftover *comment* or dead helper would sail past an attribute check.
+    for name in ("deadweight_notification", "deadweight_confirm", "deadweight_gone"):
+        assert not hasattr(render, name)
+    for name in ("_DEADWEIGHT_STASH", "_deadweight_ref", "_deadweight_confirm",
+                 "_deadweight_cleanup", "_deadweight_back"):
+        assert not hasattr(handlers, name)
+    assert "DEADWEIGHT" not in inspect.getsource(handlers)
+    assert "DEADWEIGHT" not in inspect.getsource(render)
+    # and events.py no longer reaches across into the handler module for the retired stash
+    assert "_DEADWEIGHT_STASH" not in inspect.getsource(events)
+    assert "_stash_put" not in inspect.getsource(events)
 
 
 def test_the_shared_stash_machinery_survives_the_retirement() -> None:  # CT-16
     # Only the dead-weight KEY and its 3-tuple usage go: `_stash_put` / `_stash_get` / `_STASH_MAX`
     # and the session + launch-cwd stashes are still used by their own flows (exercised end-to-end
     # by the session and launch-cwd tests), so deleting the machinery would have broken them.
-    assert not hasattr(handlers, "_DEADWEIGHT_STASH")
     assert handlers._SESSION_STASH and handlers._CWD_CANDIDATES
     assert callable(handlers._stash_put) and callable(handlers._stash_get)
+    assert handlers._STASH_MAX > 0
 
 
 def test_sessions_cross_env_stop_never_acts_on_another_env(controller) -> None:  # D146 cross-env

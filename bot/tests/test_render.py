@@ -1128,6 +1128,22 @@ def test_env_detail_issue_strings_are_escaped_and_clamped() -> None:
     assert line.count("…") == 2  # both the title and the detail carry the truncation marker
 
 
+def test_env_detail_error_entry_adds_no_further_duplicate_of_the_rider() -> None:  # CT-26
+    # The KNOWN, pre-existing wart: an errored env prints the recorded error's detail TWICE — once
+    # as the header rider (the controller's `_curated_status_reason` returns that very detail) and
+    # once in the body. Out of scope to fix, but this task must not make it a THIRD copy: the
+    # retired body line printed `detail or title` (ONE string), so a renderer that printed the
+    # error entry's title AND detail on separate lines would put the same text on screen again.
+    # It prints them on one line, so the count stays at today's two.
+    detail = "clone of pvginkel/Lib failed: exit 128"
+    env = make_env("e-1", status=EnvStatus.error, issues=[
+        env_issue(IssueSeverity.error, "environment bring-up failed", detail),
+    ]).model_copy(update={"status_reason": detail})  # what _curated_status_reason returns
+    text = render.env_detail(env).text
+    assert text.count(detail) == 2
+    assert text.splitlines()[0].endswith(f"— {detail}")  # the rider, untouched by this slice
+
+
 def test_env_detail_many_issues_are_capped_with_a_tail() -> None:
     # The channel is a list the contract puts no length bound on, so the section carries its own
     # ceiling and summarizes the remainder — the card must not grow without limit.
