@@ -54,7 +54,6 @@ from telegram.ext import (
 from kubecoder_contracts import ProblemType, SyncMode, TunnelState
 
 from . import render
-from .config import Settings
 from .controller_client import ControllerClient, ControllerError
 from .messaging import _NO_PREVIEW, send_or_edit
 from .state import BotState
@@ -151,10 +150,6 @@ def _controller(context: ContextTypes.DEFAULT_TYPE) -> ControllerClient:
 
 def _state(context: ContextTypes.DEFAULT_TYPE) -> BotState:
     return context.bot_data[_STATE]
-
-
-def _settings(context: ContextTypes.DEFAULT_TYPE) -> Settings:
-    return context.bot_data[_SETTINGS]
 
 
 # --- auth gate (group -1) ---------------------------------------------------------------
@@ -427,11 +422,7 @@ async def _do_create(
     await send_or_edit(
         context.bot,
         chat_id,
-        render.env_detail(
-            env,
-            header_word="Creating…",
-            headlamp_logs_url=_settings(context).headlamp_logs_url,
-        ),
+        render.env_detail(env, header_word="Creating…"),
         message_id,
     )
     context.chat_data.pop(_CANDIDATES, None)
@@ -648,7 +639,7 @@ async def _do_rename(
     await send_or_edit(
         context.bot,
         chat_id,
-        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        render.env_detail(env),
         target_id,
     )
     context.chat_data.pop(_RENAME_ENV, None)
@@ -772,7 +763,7 @@ async def _show_env(
     await send_or_edit(
         context.bot,
         chat_id,
-        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        render.env_detail(env),
         message_id,
     )
 
@@ -797,7 +788,7 @@ async def _lifecycle(
     await send_or_edit(
         context.bot,
         chat_id,
-        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        render.env_detail(env),
         message_id,
     )
 
@@ -822,7 +813,7 @@ async def _delete(
     await send_or_edit(
         context.bot,
         chat_id,
-        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        render.env_detail(env),
         message_id,
     )
 
@@ -845,7 +836,7 @@ async def _tunnel(
     await send_or_edit(
         context.bot,
         chat_id,
-        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        render.env_detail(env),
         message_id,
     )
     if status.state == TunnelState.login_required:
@@ -1067,7 +1058,7 @@ async def _sync_restart(
     card_id = await send_or_edit(
         context.bot,
         chat_id,
-        render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
+        render.env_detail(env),
     )
     _state(context).track_message(env_id, chat_id, card_id)
     # Only now is the dialog safe to retire — see the docstring. The outcomes report's label comes

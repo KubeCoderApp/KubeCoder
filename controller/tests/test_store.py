@@ -132,6 +132,72 @@ def test_samba_capability_projects_from_config_block_presence(
     assert disabled.capabilities.samba.enabled is False
 
 
+def test_logs_url_projects_from_headlamp_template_presence(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # D171: the surfaced logs link is DERIVED (externalBaseUrl + our own route), not configured on
+    # a consumer, and it is present iff `headlampLogsUrl` is — i.e. iff GET /logs/{envId} would
+    # actually redirect. The SAME env projected under a config with the template carries the link;
+    # under the shared template-less SAMPLE_CONFIG it is None, so the snapshot never advertises a
+    # link that would 404. Modelled on the samba presence test above.
+    env_id = "e-logs"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+
+    logs_config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "headlampLogsUrl": "https://headlamp.home/c/main/pods/ns/{env_id}?logs"}
+    )
+    with_template, cache, _wsc = _store(logs_config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    configured = with_template.get(env_id)
+    assert configured is not None
+    assert configured.logs_url == f"https://kubecoder.home/logs/{env_id}"
+    # The surfaced value is OUR route; the operator's Headlamp deep link stays server-side behind
+    # the 307 (the same invariant the tunnel link holds — see test_api.py).
+    assert "headlamp" not in configured.logs_url
+
+    # SAMPLE_CONFIG carries no headlampLogsUrl — the state this merges into, before the chart tail.
+    without_template, cache2, _wsc2 = _store(config, settings, metadata_store)
+    cache2.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    unconfigured = without_template.get(env_id)
+    assert unconfigured is not None
+    assert unconfigured.logs_url is None
+
+
+def test_logs_url_is_status_and_worker_cache_independent(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # D171: unlike the tunnel link, the logs link is NOT gated on env status or on a worker-cache
+    # entry — logs are exactly what the operator wants for an unhealthy env, which is why the bot
+    # renders the link on the setup-failed block. A stopped env with no pod and no cache entry
+    # still carries it. Gating this on liveness would silently vanish the link where it matters
+    # most, so pin it here.
+    logs_config = ControllerConfig.model_validate(
+        {**SAMPLE_CONFIG, "headlampLogsUrl": "https://headlamp.home/pods/{env_id}"}
+    )
+    stopped_id = "e-logs-stopped"
+    running_id = "e-logs-running"
+    write_env(metadata_store, stopped_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    write_env(metadata_store, running_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+
+    store, cache, wsc = _store(logs_config, settings, metadata_store)
+    # running_id gets a pod + a worker-status entry; stopped_id gets neither.
+    cache.set_pod(running_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    seed_worker_status(wsc, running_id, session_state="running", tunnel_state="inactive")
+
+    stopped = store.get(stopped_id)
+    running = store.get(running_id)
+    assert stopped is not None and running is not None
+    assert stopped.status != EnvStatus.running  # no pod ⇒ not running
+    assert running.status == EnvStatus.running
+    assert stopped.logs_url == f"https://kubecoder.home/logs/{stopped_id}"
+    assert running.logs_url == f"https://kubecoder.home/logs/{running_id}"
+    # …and the tunnel link, which IS cache-gated, is absent on both — the contrast is the point.
+    assert stopped.capabilities.code_tunnel.url is None
+    assert running.capabilities.code_tunnel.url is None
+
+
 def test_display_name_projects_when_set(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

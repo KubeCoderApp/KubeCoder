@@ -362,6 +362,10 @@ def make_env(
     # config does today (the chart ships a samba block), so the render tests keep exercising the
     # SMB share line; pass False to build an env from a samba-less deployment.
     samba_enabled: bool = True,
+    # The controller-derived `Open in Headlamp` redirect link (D171). Defaults to None — the state
+    # a controller with no `headlampLogsUrl` configured projects — so a test that wants the link
+    # puts it on the snapshot, which is the only place the bot can get one.
+    logs_url: str | None = None,
 ) -> Environment:
     return Environment(
         env_id=env_id,
@@ -378,6 +382,7 @@ def make_env(
         ),
         ports=ports if ports is not None else [],
         endpoints=Endpoints(dns_name=f"{env_id}.home", loadBalancerIP="10.2.1.37"),
+        logs_url=logs_url,
         memory_limit="8Gi",
         storage=Storage(env_folder=f"/zfs/{env_id}"),
         dead_weight_copies=dead_weight_copies if dead_weight_copies is not None else [],
@@ -422,12 +427,14 @@ def restarted_env(
 
 
 def failed_setup_env(
-    env_id: str = "e-1", *, status: EnvStatus = EnvStatus.running
+    env_id: str = "e-1", *, status: EnvStatus = EnvStatus.running, logs_url: str | None = None
 ) -> Environment:
     """An env whose advisory setup overall FAILED (one failed step), for the Headlamp-link tests.
     ``status`` is independent of the failed setup — a running env can carry a failed setup (an
-    advisory-setup failure does not kill the pod), which is exactly the status-independent case."""
-    return make_env(env_id, status=status).model_copy(
+    advisory-setup failure does not kill the pod), which is exactly the status-independent case.
+    ``logs_url`` is the controller-derived redirect link the failed block renders; the bot has no
+    other source for it, so a test that expects the link passes one here."""
+    return make_env(env_id, status=status, logs_url=logs_url).model_copy(
         update={
             "setup": SetupStatus(
                 overall=SetupStepStatus.failed,

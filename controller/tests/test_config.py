@@ -476,15 +476,51 @@ def test_timezone_honored_when_set() -> None:
 def test_headlamp_logs_url_defaults_to_unset() -> None:
     # An absent key (SAMPLE_CONFIG omits it) parses fine and yields no link — the pre-chart state
     # the code ships in, where GET /logs/{envId} 404s. Optional is forced: a required key would
-    # refuse startup until the chart delivers the value.
+    # refuse startup until the chart delivers the value. BOTH ends of the redirect go None
+    # together: no target to resolve ⇒ nothing to surface (the snapshot never advertises a 404).
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     assert config.headlamp_logs_url is None
     assert config.headlamp_logs_link("env-x") is None
+    assert config.logs_redirect_url("env-x") is None
+
+
+def test_logs_redirect_url_builds_our_own_route() -> None:
+    # The SOURCE link the controller surfaces is derived from externalBaseUrl plus the route this
+    # codebase owns — never declared by an operator, so nothing can point it somewhere that 404s.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["headlampLogsUrl"] = "https://headlamp.home/c/main/pods/ns/{env_id}?tab=logs"
+    config = ControllerConfig.model_validate(data)
+    assert config.logs_redirect_url("env-x") == "https://kubecoder.home/logs/env-x"
+
+
+def test_logs_redirect_url_trailing_slash_safe() -> None:
+    # Same rstrip("/") safety as tunnel_open_url: a trailing slash on externalBaseUrl never
+    # produces a // before /logs/.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["externalBaseUrl"] = "https://kubecoder.home/"
+    data["headlampLogsUrl"] = "https://headlamp.home/pods/{env_id}"
+    config = ControllerConfig.model_validate(data)
+    assert config.logs_redirect_url("env-x") == "https://kubecoder.home/logs/env-x"
+
+
+def test_logs_redirect_url_is_our_route_never_the_headlamp_target() -> None:
+    # The anti-regression that matters (mirroring the tunnel's own invariant): the SURFACED link is
+    # the controller's short route; the operator's long Headlamp deep link stays server-side behind
+    # the 307 and must never leak into the value handed to consumers. Swapping the two builders at
+    # the projection seam would render the very URL D171 exists to keep out of the message.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["headlampLogsUrl"] = "https://headlamp.home/c/main/pods/ns/{env_id}?tab=logs"
+    config = ControllerConfig.model_validate(data)
+    source = config.logs_redirect_url("env-x")
+    assert source is not None
+    assert not source.startswith("https://headlamp.home")
+    assert "headlamp" not in source
+    assert source != config.headlamp_logs_link("env-x")
 
 
 def test_headlamp_logs_url_parses_and_substitutes_token() -> None:
-    # The camelCase authoring key decodes, and the builder substitutes the literal {env_id} token
-    # — the same substitution the bot does, so one template string moves between the two unchanged.
+    # The camelCase authoring key decodes, and the TARGET builder substitutes the literal {env_id}
+    # token. This value is server-side only — it is the redirect's destination, never surfaced.
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["headlampLogsUrl"] = "https://headlamp.home/c/main/pods/ns/{env_id}?tab=logs"
     config = ControllerConfig.model_validate(data)

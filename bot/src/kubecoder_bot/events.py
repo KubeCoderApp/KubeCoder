@@ -118,11 +118,7 @@ class EventRenderer:
             self.state.untrack_env(envelope.env_id)
             return
         env = envelope.data  # full Environment snapshot for every non-deleted event
-        rendered = render.env_detail(
-            env,
-            header_word=_EVENT_HEADER_WORD.get(envelope.type),
-            headlamp_logs_url=self.settings.headlamp_logs_url,
-        )
+        rendered = render.env_detail(env, header_word=_EVENT_HEADER_WORD.get(envelope.type))
         await self._render_event(
             envelope.env_id,
             rendered,

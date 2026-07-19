@@ -489,7 +489,7 @@ def test_port_links_count_spans_ports_and_services() -> None:  # R5
     assert f"… and {app_ports} more" in msg.text
 
 
-def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
+def _maxed_env(status: EnvStatus, *, nports: int, logs_url: str | None = None) -> Environment:
     # An adversarially maxed env for the whole-message budget guards: every per-field clamp is fed
     # a value past its ceiling, and the setup section is packed with its TRUE worst-case shape —
     # a flood of empty-command / no-tail failed steps. Round-2 review flagged that many *tiny*
@@ -523,6 +523,7 @@ def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
     # within the limit while the body still stresses the 4096-char text budget.
     return make_env("x" * 50 + "-abcdef", repo="r" * 100, status=status, name="n" * 60).model_copy(
         update={
+            "logs_url": logs_url,
             "ref": "f" * 100,
             "profile": "p" * 100,
             "status_reason": "S" * 300,
@@ -539,27 +540,34 @@ def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
     )
 
 
-# A deliberately PATHOLOGICAL Headlamp template (~180 chars) for the worst-case guards. The knob
-# (KUBECODER_HEADLAMP_LOGS_URL, `config.py`) is free-form operator input, so the guards must not be
-# sized to whatever prod holds today: once the chart points it at the controller's short redirect
-# the configured value is ~36 chars, and a guard calibrated to THAT would pass vacuously and
-# re-open the hole this closes (slice 085 §6). Escaped, with a max-length env id substituted, this
-# renders well past 200 chars — comfortably the worst realistic case.
-_LONG_HEADLAMP_URL = (
-    "https://headlamp.home/c/main/pods/kubecoder-prd/{env_id}"
-    "?view=logs&container=dev&tail=2000&follow=true&timestamps=true"
-    "&wrap=true&sortBy=timestamp&namespace=kubecoder-prd&since=1h"
+# The REAL bounded logs link the controller mints for a max-length env id (D171):
+# `<externalBaseUrl>/logs/<envId>`. Since the bot no longer holds a free-form operator template,
+# the worst-case guards exercise this actual shape rather than a fabricated long template — the
+# premise changed with the mechanism (slice 085 follow-up).
+_MAXED_ENV_ID = "x" * 50 + "-abcdef"
+_MINTED_LOGS_URL = f"https://kubecoder.home/logs/{_MAXED_ENV_ID}"
+
+# The longest link `_headlamp_link` will ever RENDER: anything whose rendered line exceeds
+# _HEADLAMP_LINK_BUDGET is dropped whole, so a line sized exactly at the budget is the true upper
+# bound the setup-section arithmetic must absorb. `logs_url` is a controller-minted contract string
+# and will not realistically reach this, but it is unvalidated input off the wire, and this is the
+# bound the budget actually promises — so the guards below pin it rather than the realistic value
+# alone. Derived from the budget so it tracks any change to it.
+_LINK_MARKUP_LEN = len('<a href="">Open in Headlamp</a>')
+_LOGS_URL_PREFIX = "https://h.home/logs/"
+_MAX_RENDERED_LOGS_URL = _LOGS_URL_PREFIX + "q" * (
+    render._HEADLAMP_LINK_BUDGET - _LINK_MARKUP_LEN - len(_LOGS_URL_PREFIX)
 )
 
 
 def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5 / slice 085 (§6)
     # The adversarial ERROR branch: every per-field cap maxed + the setup section packed to its
-    # TRUE ceiling (tiny-step flood) + a many-port manifest + the pathological Headlamp template.
-    # Port links are gated to running, so the error line renders WITHOUT the port section — the two
-    # never stack — and the Headlamp link is counted INSIDE the setup ceiling rather than appended
-    # on top of it, which is what used to push this branch past 4096.
+    # TRUE ceiling (tiny-step flood) + a many-port manifest + the longest link the renderer can
+    # emit. Port links are gated to running, so the error line renders WITHOUT the port section —
+    # the two never stack — and the Headlamp link is counted INSIDE the setup ceiling rather than
+    # appended on top of it, which is what used to push this branch past 4096.
     text = render.env_detail(
-        _maxed_env(EnvStatus.error, nports=40), headlamp_logs_url=_LONG_HEADLAMP_URL
+        _maxed_env(EnvStatus.error, nports=40, logs_url=_MAX_RENDERED_LOGS_URL)
     ).text
     assert text.count("<a href") == 1  # the Headlamp link only — ports are not rendered here
     assert "Open in Headlamp" in text  # and it IS rendered (dropping it would make this vacuous)
@@ -569,11 +577,11 @@ def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5 / slice
 
 def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5 / slice 085 (§6)
     # The adversarial RUNNING branch: every per-field cap maxed + the setup section packed to its
-    # TRUE ceiling + the samba line + a many-port manifest (capped + clamped) + the pathological
-    # Headlamp template. No error line renders on a running env, so the bounded port section takes
-    # the error line's place; stays under 4096.
+    # TRUE ceiling + the samba line + a many-port manifest (capped + clamped) + the longest link
+    # the renderer can emit. No error line renders on a running env, so the bounded port section
+    # takes the error line's place; stays under 4096.
     text = render.env_detail(
-        _maxed_env(EnvStatus.running, nports=40), headlamp_logs_url=_LONG_HEADLAMP_URL
+        _maxed_env(EnvStatus.running, nports=40, logs_url=_MAX_RENDERED_LOGS_URL)
     ).text
     # the capped port links plus the one Headlamp link
     assert text.count("<a href") == render._PORT_LINKS_CAP + 1
@@ -581,6 +589,19 @@ def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5 / sli
     assert "more failed" in text  # setup IS packed to its cap (non-vacuous guard)
     assert "Files (SMB):" in text  # samba line present (samba enabled + running + dns_name)
     assert len(text) < 4096
+
+
+def test_env_detail_worst_case_with_realistically_minted_logs_link() -> None:  # slice 085 (§6)
+    # The same two adversarial branches against the link the controller ACTUALLY mints — an origin
+    # plus `/logs/` plus a max-length (57-char) env id. This is the shape prod will carry, and it
+    # is far shorter than the rendered ceiling above, so both branches keep headroom.
+    for status in (EnvStatus.error, EnvStatus.running):
+        text = render.env_detail(
+            _maxed_env(status, nports=40, logs_url=_MINTED_LOGS_URL)
+        ).text
+        assert f'<a href="{_MINTED_LOGS_URL}">Open in Headlamp</a>' in text  # non-vacuous
+        assert "more failed" in text  # setup IS packed to its cap
+        assert len(text) < 4096
 
 
 def test_port_links_hidden_on_non_running_env() -> None:  # R5
@@ -1635,31 +1656,43 @@ def test_env_detail_setup_advancing_then_terminal_failed() -> None:  # BT-01 / B
 
 
 # --- Open in Headlamp link on the setup-failed block (BT-09..BT-11) ---------------------
+#
+# The link's URL comes off the SNAPSHOT (`Environment.logs_url`, D171) — the controller derives
+# `<externalBaseUrl>/logs/<envId>` and surfaces it. The bot holds no template and substitutes no
+# token, so these tests put the link on the fixture env; there is no settings knob to set.
 
-_HEADLAMP_URL = "https://headlamp.home/c/main/pods/dev/{env_id}/logs?container=dev"
+_LOGS_URL = "https://kubecoder.home/logs/e-1"
 
 
-def test_headlamp_link_present_when_configured_on_failed_block() -> None:  # TS-06-01 / BT-09
+def _failed_setup(env_id: str = "e-1", *, logs_url: str | None = None):
     env = _with_setup(
-        "e-1",
+        env_id,
         SetupStepStatus.failed,
         [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
     )
-    msg = render.env_detail(env, headlamp_logs_url=_HEADLAMP_URL)
-    expected = _HEADLAMP_URL.replace("{env_id}", "e-1")
-    assert f'<a href="{expected}">Open in Headlamp</a>' in msg.text
+    return env.model_copy(update={"logs_url": logs_url})
+
+
+def test_headlamp_link_present_when_snapshot_carries_it() -> None:  # TS-06-01 / BT-09
+    msg = render.env_detail(_failed_setup(logs_url=_LOGS_URL))
+    assert f'<a href="{_LOGS_URL}">Open in Headlamp</a>' in msg.text
     assert "Setup failed" in msg.text  # the link sits inside the failed block
-    assert "{env_id}" not in msg.text  # the token is substituted, not rendered literally
 
 
-def test_headlamp_link_absent_when_url_unset() -> None:  # TS-06-02 / BT-10
-    env = _with_setup(
-        "e-1",
-        SetupStepStatus.failed,
-        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
-    )
-    msg = render.env_detail(env)  # headlamp_logs_url defaults to None
-    assert "Headlamp" not in msg.text  # no link, no error
+def test_headlamp_link_rendered_verbatim_no_token_substitution() -> None:  # BT-09 (derived link)
+    # The bot renders the surfaced link as-is. It performs no `{env_id}` substitution any more —
+    # a snapshot value carrying that literal is passed straight through, which is the observable
+    # proof the templating is gone rather than merely unused.
+    literal = "https://kubecoder.home/logs/{env_id}"
+    msg = render.env_detail(_failed_setup(logs_url=literal))
+    assert f'<a href="{literal}">Open in Headlamp</a>' in msg.text
+
+
+def test_headlamp_link_absent_when_snapshot_logs_url_is_null() -> None:  # TS-06-02 / BT-10
+    # `logs_url` is null exactly when the controller has no headlampLogsUrl configured — the
+    # pre-chart state — so the failed block renders with no link and no error.
+    msg = render.env_detail(_failed_setup())  # logs_url defaults to None on the fixture
+    assert "Headlamp" not in msg.text
     assert "Setup failed" in msg.text  # the failed block still renders
 
 
@@ -1669,16 +1702,14 @@ def test_headlamp_link_only_on_failed_branch_not_running_or_succeeded() -> None:
             "e-1",
             SetupStepStatus.running,
             [_step("s", "pip install thing", SetupStepStatus.running)],
-        ),
-        headlamp_logs_url=_HEADLAMP_URL,
+        ).model_copy(update={"logs_url": _LOGS_URL})
     )
     succeeded = render.env_detail(
         _with_setup(
             "e-1",
             SetupStepStatus.succeeded,
             [_step("s", "pip install thing", SetupStepStatus.succeeded)],
-        ),
-        headlamp_logs_url=_HEADLAMP_URL,
+        ).model_copy(update={"logs_url": _LOGS_URL})
     )
     assert "Headlamp" not in running.text  # the in-flight setup line carries no link
     assert "Headlamp" not in succeeded.text  # nor the succeeded line
@@ -1687,49 +1718,28 @@ def test_headlamp_link_only_on_failed_branch_not_running_or_succeeded() -> None:
 def test_headlamp_link_status_independent_running_env_with_failed_setup() -> None:  # TS-06-04/BT-11
     # A RUNNING-status env whose advisory setup nevertheless FAILED still gets the link — the
     # gate is the failed setup branch, independent of env.status (a failed advisory setup does
-    # not kill the pod).
-    env = _with_setup(  # _with_setup builds a running-status env
-        "e-1",
-        SetupStepStatus.failed,
-        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
-    )
+    # not kill the pod). The controller projects logs_url status-independently to match.
+    env = _failed_setup(logs_url=_LOGS_URL)  # _with_setup builds a running-status env
     assert env.status == EnvStatus.running
-    msg = render.env_detail(env, headlamp_logs_url=_HEADLAMP_URL)
-    assert "Open in Headlamp" in msg.text
+    assert "Open in Headlamp" in render.env_detail(env).text
 
 
 def test_headlamp_link_keeps_message_under_4096() -> None:  # TS-06-05
-    env = _with_setup(
-        "e-1",
-        SetupStepStatus.failed,
-        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
-    )
-    msg = render.env_detail(env, headlamp_logs_url=_HEADLAMP_URL)
-    assert len(msg.text) < 4096
+    assert len(render.env_detail(_failed_setup(logs_url=_LOGS_URL)).text) < 4096
 
 
-def test_headlamp_link_omitted_when_template_is_absurdly_long() -> None:  # slice 085 (§6)
-    # The template is free-form operator input, so it gets a ceiling like every other free string.
-    # Past it the line is dropped whole — a clamped href would be a dead link, not a shorter one —
-    # and the failed block itself still renders.
-    env = _with_setup(
-        "e-1",
-        SetupStepStatus.failed,
-        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
-    )
-    msg = render.env_detail(env, headlamp_logs_url="https://h.home/" + "q" * 5000 + "/{env_id}")
+def test_headlamp_link_omitted_when_surfaced_link_is_absurdly_long() -> None:  # slice 085 (§6)
+    # logs_url is a contract string the controller mints, but it is still unvalidated input off the
+    # wire, so it keeps a ceiling like every other free string. Past it the line is dropped whole —
+    # a clamped href would be a dead link, not a shorter one — and the failed block still renders.
+    msg = render.env_detail(_failed_setup(logs_url="https://h.home/logs/" + "q" * 5000))
     assert "Open in Headlamp" not in msg.text
     assert "Setup failed" in msg.text
     assert len(msg.text) < 4096
 
 
 def test_headlamp_link_url_escaped() -> None:  # TS-06 — HTML safety, mirrors tunnel_login_message
-    env = _with_setup(
-        "e-1",
-        SetupStepStatus.failed,
-        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
-    )
-    msg = render.env_detail(env, headlamp_logs_url="https://h.home/?a=1&b=2#{env_id}")
+    msg = render.env_detail(_failed_setup(logs_url="https://h.home/logs/e-1?a=1&b=2"))
     assert "&amp;" in msg.text  # the & in the query string is HTML-escaped
 
 

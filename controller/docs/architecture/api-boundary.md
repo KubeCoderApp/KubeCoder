@@ -87,6 +87,25 @@ root rather than under `/environments/{envId}/…`: it is a redirect *utility* l
 REST operation on the resource, and the resource family would cost the characters this exists to
 save.
 
+**Both ends of that redirect are built here, and only one of them is surfaced.** `ControllerConfig`
+carries a pair of builders whose names say which end is which: `logs_redirect_url(env_id)` is the
+**source** — `<externalBaseUrl>/logs/<envId>`, trailing-slash-safe exactly like `tunnel_open_url` —
+and `headlamp_logs_link(env_id)` is the **target** the 307 resolves to. The source rides the env
+snapshot as `Environment.logsUrl`, set at the single projection seam (`EnvironmentBuilder.build`),
+so surface ① reads and surface ② events carry it identically; the target never leaves the process.
+That is the same invariant the tunnel link holds, and it is what keeps the unbounded deep link out
+of a rendered message.
+
+The link is therefore **derived, not declared**: it is `externalBaseUrl` — already required and
+validated — plus a route this codebase owns, so no consumer configures or assembles it and nothing
+an operator can set will make a consumer's link and this route disagree. `logsUrl` is null **iff**
+`headlampLogsUrl` is unset, which is exactly when the route would 404, so the snapshot never
+advertises a dead link; the null rule lives in `logs_redirect_url` rather than at the seam, keeping
+"is this redirect usable" in one place. Unlike the tunnel link, it is **not** gated on env status or
+on a worker-cache entry — the same reasoning as the route's own no-status-gate rule below. After
+this shape landed, `controllerConfig.headlampLogsUrl` is the *only* operator-set value on the whole
+path (the bot's former `KUBECODER_HEADLAMP_LOGS_URL` knob is deleted).
+
 **The route performs no env lookup** — that is a design property, not an omission. The target is a
 substitution into a fixed, operator-owned string, so there is nothing to resolve: an unknown id
 still redirects (Headlamp renders an empty view), and a **stopped or failed** env still redirects,

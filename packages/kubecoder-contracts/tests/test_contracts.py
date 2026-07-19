@@ -146,6 +146,49 @@ def test_environment_name_round_trips_from_camel_case() -> None:
     assert Environment.model_validate(wire) == env
 
 
+def test_environment_logs_url_absent_is_none() -> None:
+    # D171: the logs link is optional-with-default, so a snapshot minted by a controller with no
+    # `headlampLogsUrl` configured (and every hand-written fixture) parses with it absent, and it
+    # serialises as a present null key (the codebase-wide present-but-null convention).
+    env = _sample_environment()
+    assert env.logs_url is None
+    assert env.model_dump(by_alias=True)["logsUrl"] is None
+    wire = env.model_dump(by_alias=True)
+    del wire["logsUrl"]
+    assert Environment.model_validate(wire).logs_url is None
+
+
+def test_environment_logs_url_round_trips_from_camel_case() -> None:
+    # D171: the wire key is `logsUrl` (to_camel maps logs_url -> logsUrl) and it round-trips both
+    # ways. The surfaced value is the CONTROLLER's own short redirect route, never the Headlamp
+    # deep link it resolves to.
+    env = _sample_environment()
+    env.logs_url = "https://kubecoder.home/logs/pvginkel-designassistant-a3efb1"
+    wire = env.model_dump(by_alias=True)
+    assert wire["logsUrl"] == "https://kubecoder.home/logs/pvginkel-designassistant-a3efb1"
+    assert Environment.model_validate(wire) == env
+
+
+def test_logs_url_survives_event_payload() -> None:
+    # D171: one schema serves reads AND surface-② events, so the derived logs link rides the event
+    # payload too — the bot renders the same link from either path (D083), which is what makes the
+    # single projection seam in the controller sufficient.
+    env = _sample_environment()
+    env.logs_url = "https://kubecoder.home/logs/pvginkel-designassistant-a3efb1"
+    ev = EventEnvelope(
+        id="0f8d",
+        type=EventType.ready,
+        time=datetime(2026, 6, 16, 18, 25, 40, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    wire = ev.model_dump(by_alias=True)
+    assert wire["data"]["logsUrl"] == "https://kubecoder.home/logs/pvginkel-designassistant-a3efb1"
+    parsed = EventEnvelope.model_validate(wire)
+    assert isinstance(parsed.data, Environment)
+    assert parsed.data.logs_url == env.logs_url
+
+
 def test_samba_capability_round_trips_from_camel_case() -> None:
     # CT-01: the samba capability is a required member carrying a required `enabled` bool. The
     # wire key is the bare `samba` (to_camel is identity here — no explicit alias needed).

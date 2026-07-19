@@ -242,6 +242,14 @@ class EnvironmentBuilder:
             services=services,
             ports=ports,
             endpoints=Endpoints(dns_name=dns_name, load_balancer_ip=lb_ip),
+            # The short https link that 307-redirects to the operator's Headlamp container logs
+            # (D171) — derived from externalBaseUrl + our own route, so no consumer configures it.
+            # None iff headlampLogsUrl is unset (the builder owns that rule), which is exactly when
+            # the route would 404. Unlike the tunnel link this is NOT gated on status or on a
+            # worker-cache entry: logs are what the operator wants when the env is unhealthy, which
+            # is why consumers render it on the setup-failed block. This seam also covers surface-②
+            # events (they serialize the full Environment).
+            logs_url=self._config.logs_redirect_url(meta.env_id),
             memory_limit=memory_limit,
             storage=Storage(
                 env_folder=(

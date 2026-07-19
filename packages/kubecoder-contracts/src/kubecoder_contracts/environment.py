@@ -186,6 +186,15 @@ class Environment(CamelModel):
     services: list[ServiceStatus] = Field(default_factory=list)
     ports: list[Port] = Field(default_factory=list)
     endpoints: Endpoints
+    # The controller's own short ``<externalBaseUrl>/logs/<env_id>`` link, which 307-redirects to
+    # the operator's real Headlamp container-logs deep link (D171). It is DERIVED here, never
+    # configured on a consumer: the controller mints it from config it already requires plus a
+    # route it owns, so nothing an operator sets can make a consumer's link and the route disagree.
+    # Null exactly when ``controllerConfig.headlampLogsUrl`` is unset — i.e. when that redirect
+    # would 404 — so a consumer renders the link iff it is present. It is always OUR route, never
+    # the Headlamp URL itself: the long target stays server-side behind the redirect, which is the
+    # whole point of D171. Not gated on env status: logs matter most for an unhealthy env.
+    logs_url: str | None = None
 
     memory_limit: str  # k8s quantity, from the main-container YAML (D030)
     storage: Storage

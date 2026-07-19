@@ -28,7 +28,10 @@ Two authoring choices matter:
   than minting a broken tunnel link — D089). `timezone` is a deliberate exception: a verbatim
   pass-through, never validated. So is **`headlampLogsUrl`** — the optional, opaque Headlamp
   container-logs deep link whose literal `{env_id}` token `GET /logs/{envId}` substitutes to build
-  its redirect target ([api-boundary.md](../architecture/api-boundary.md) — D171). It carries a
+  its redirect target ([api-boundary.md](../architecture/api-boundary.md) — D171). It is the **only**
+  operator-set value on that path: the browser-facing link consumers render is derived from
+  `externalBaseUrl` and surfaced as `Environment.logsUrl`, and its presence is keyed on this key
+  being set, so an unset `headlampLogsUrl` means both a 404ing route and a null `logsUrl`. It carries a
   default (unset ⇒ that route 404s) because the config is `extra="forbid"` and chart-delivered: a
   *required* key would refuse startup until the chart delivered the value. Being operator-owned and
   un-validated, a template with no `{env_id}` token is redirected to verbatim, never refused.

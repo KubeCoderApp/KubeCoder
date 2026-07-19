@@ -11,13 +11,6 @@ def test_defaults_when_env_empty() -> None:
     assert s.allowed_chat_ids == frozenset()
     assert s.controller_url == "http://kubecoder-controller:8080"
     assert s.telegram_api_base == "https://api.telegram.org"
-    assert s.headlamp_logs_url is None  # TS-08-01
-
-
-def test_headlamp_logs_url_passthrough_opaque() -> None:  # TS-08-02
-    url = "https://headlamp.home/c/main/pods/dev/{env_id}/logs?container=dev"
-    s = load_settings({"KUBECODER_HEADLAMP_LOGS_URL": url})
-    assert s.headlamp_logs_url == url  # opaque verbatim, not parsed
 
 
 def test_chat_ids_csv_parsed_skipping_junk() -> None:

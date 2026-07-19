@@ -296,11 +296,11 @@ already escaped + budgeted and are not the degrade target — they keep the plai
 
 - All config is read from the pod environment in `load_settings` — the bot holds **no**
   business config (D017/D040). Keys: `KUBECODER_BOT_TOKEN`, `KUBECODER_CONTROLLER_URL`,
-  `KUBECODER_API_TOKEN`, `KUBECODER_CALLBACK_SECRET`, `KUBECODER_ALLOWED_CHAT_IDS`,
-  `KUBECODER_TELEGRAM_API_BASE`, and `KUBECODER_HEADLAMP_LOGS_URL` (an **opaque** deep-link
-  template for the setup-failed Headlamp link; the `{env_id}` token is substituted, the value is
-  never parsed; unset ⇒ no link). Secrets are ESO-materialised env vars — **never** in code or
-  config files.
+  `KUBECODER_API_TOKEN`, `KUBECODER_CALLBACK_SECRET`, `KUBECODER_ALLOWED_CHAT_IDS`, and
+  `KUBECODER_TELEGRAM_API_BASE`. Secrets are ESO-materialised env vars — **never** in code or
+  config files. Note what is *not* here: the setup-failed Headlamp link is not configured on the
+  bot at all — it rides the env snapshot as `logsUrl`, derived by the controller (D171, see
+  [ux/status-formatting.md](ux/status-formatting.md)).
 - `KUBECODER_ALLOWED_CHAT_IDS` is a CSV of ints parsed leniently (blanks/junk skipped,
   negative ids kept). **Empty ⇒ the bot answers nobody** — a safe default. Multiple chat ids
   are supported (R5/Q013). This frozenset is the single source of truth for the auth gate and

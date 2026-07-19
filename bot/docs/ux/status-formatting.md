@@ -75,14 +75,23 @@ the env_id) that navigates to that env's detail (slice 041, BT-06).
 The advisory-setup section (`_setup_section`, `render.py`) has three forms — `Setup running: …`,
 `Setup succeeded`, and the `Setup failed:` block (per failed step's command + output tail). On the
 **failed branch only** — and **independent of `env.status`** (an advisory-setup failure does not kill
-the pod, so a *running* env can carry a failed setup) — when `KUBECODER_HEADLAMP_LOGS_URL` is
-configured the block ends with one `<a href>` body line, **Open in Headlamp**, deep-linking to the env
-pod's container logs. The link is pure templating (D040): the configured opaque URL with its literal
-`{env_id}` token replaced by the env id, HTML-escaped (mirroring the tunnel device-login line, see
-[tunnel.md](tunnel.md)). It is a **body line, not a button**, so the env-detail keyboard shape is
-unchanged across every status. Unset ⇒ no line, no error (slice 041, BT-09..BT-11).
+the pod, so a *running* env can carry a failed setup) — when the env snapshot carries a `logsUrl` the
+block ends with one `<a href>` body line, **Open in Headlamp**, deep-linking to the env pod's
+container logs. It is a **body line, not a button**, so the env-detail keyboard shape is unchanged
+across every status. Null `logsUrl` ⇒ no line, no error (slice 041, BT-09..BT-11).
 
-The configured template is free-form operator input, so the link is bounded like every other free
+**The bot holds no URL and builds none.** `Environment.logsUrl` is the *controller's* short redirect
+link — `<externalBaseUrl>/logs/<envId>`, which 307s to the operator's real Headlamp deep link (D171)
+— derived by the controller and surfaced on the snapshot the way the tunnel `url` is. `render.py`
+takes it verbatim and HTML-escapes it (mirroring the tunnel device-login line, see
+[tunnel.md](tunnel.md)); it performs **no `{env_id}` substitution**, and there is no bot-side config
+knob (the former `KUBECODER_HEADLAMP_LOGS_URL` is deleted). That is what makes the link
+unmisconfigurable from here: the one operator-set value in the system is the controller's
+`headlampLogsUrl`, and the controller nulls `logsUrl` exactly when its own route would 404, so the
+bot's "render it iff present" rule cannot show a dead link. This is D040 in its strict form — the bot
+renders what it is handed.
+
+The link is still an unvalidated string off the wire, so it stays bounded like every other free
 string in the body (slice 085): a rendered line longer than `_HEADLAMP_LINK_BUDGET` is dropped whole
 — a clamped `href` would be a dead link, not a shorter one — and on the failed-*steps* branch a line
 that does render is charged to the setup section's own ceiling rather than appended on top of it.
@@ -138,15 +147,20 @@ overshoots the ceiling by ~one char per step); so a manifest-rich env at full bu
 renderable (measured by `test_env_detail_worst_case_*`).
 
 The *Open in Headlamp* deep-link is part of that ceiling too (slice 085). It used to be appended
-**on top of** the setup budget, so a long `KUBECODER_HEADLAMP_LOGS_URL` template took the error
-branch to 4205 rendered chars — an unrenderable message. Now `_setup_section` renders the link
-first and subtracts its cost from the step ceiling: with a long template it is the *failed steps*
-that give way, never the 4096 limit. The worst-case guards set a deliberately pathological
-~180-char template — **not** the ~36-char value the chart will hold once it points at the
-controller's short redirect, which would make the guard pass vacuously — and render at **3901**
-(error) and **3826** (running). The branch *maxima*, swept across template lengths and setup-step
-shapes, are slightly higher at **3914** and **3839**, and fall on the no-template case: the link
-never raises the maximum, because the steps it displaces cost more than it does.
+**on top of** the setup budget, so a long link took the error branch to 4205 rendered chars — an
+unrenderable message. Now `_setup_section` renders the link first and subtracts its cost from the
+step ceiling: however long the surfaced link runs, it is the *failed steps* that give way, never the
+4096 limit.
+
+The guards' premise changed with the mechanism. The URL is no longer a free-form operator template
+the bot substitutes into — it is `Environment.logsUrl`, a contract string the controller mints
+(`<externalBaseUrl>/logs/<envId>`), so a realistic value is ~85 chars for a max-length 57-char env
+id. The guards therefore pin two shapes, both **non-vacuous** (the link *is* rendered): the longest
+link `_headlamp_link` will ever emit — one sized exactly at `_HEADLAMP_LINK_BUDGET`, since anything
+past it is dropped whole — rendering at **3899** (error) and **3824** (running); and the realistic
+minted link, at **3903** and **3828**. The branch *maxima*, swept across link lengths and setup-step
+shapes, are **3914** and **3839**, and fall on the null-`logsUrl` case: the link never raises the
+maximum, because the steps it displaces cost more than it does.
 
 ## Other display formatting
 

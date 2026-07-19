@@ -494,15 +494,37 @@ class ControllerConfig(ConfigModel):
         base = self.external_base_url.rstrip("/")
         return f"{base}/environments/{env_id}/tunnel/open"
 
-    def headlamp_logs_link(self, env_id: str) -> str | None:
-        """The Headlamp container-logs link for ``env_id``, or ``None`` when no template is
-        configured — in which case ``GET /logs/{envId}`` returns a bare 404 (D171).
+    def logs_redirect_url(self, env_id: str) -> str | None:
+        """The **source** link the controller surfaces on the env snapshot for the env's container
+        logs: ``<external_base_url>/logs/<env_id>``, or ``None`` when no ``headlampLogsUrl``
+        template is configured (D171).
 
-        The single place the link is built, mirroring ``tunnel_open_url``. Substitution only: the
-        template is opaque and operator-owned, so a value carrying no ``{env_id}`` token yields
-        itself and is redirected to verbatim. The literal ``.replace("{env_id}", env_id)`` mirrors
-        the bot's own substitution (``bot/render.py``'s ``_headlamp_link``) exactly, so the operator
-        can move one template string between the bot knob and this key unchanged."""
+        Pairs with :meth:`headlamp_logs_link`, and the names say which end is which: this is the
+        SOURCE — our own route, derived and handed to consumers, so no consumer configures or
+        assembles it — while ``headlamp_logs_link`` is the TARGET that route resolves to (the
+        operator's Headlamp). The None rule is the same on both ends *on purpose*: unconfigured ⇒
+        ``GET /logs/{envId}`` 404s, so the snapshot must not advertise a link that would 404.
+        Keeping the "is this redirect usable" test in one place is why the rule lives here rather
+        than at the projection seam.
+
+        Trailing-slash-safe like ``tunnel_open_url`` — the ``rstrip("/")`` guarantees no ``//``
+        before ``/logs/``. A pure string method (no imports) so the projection reuses it without an
+        import cycle."""
+        if self.headlamp_logs_url is None:
+            return None
+        base = self.external_base_url.rstrip("/")
+        return f"{base}/logs/{env_id}"
+
+    def headlamp_logs_link(self, env_id: str) -> str | None:
+        """The **target** the ``GET /logs/{envId}`` redirect resolves to — the operator's real
+        Headlamp container-logs link for ``env_id`` — or ``None`` when no template is configured,
+        in which case that route returns a bare 404 (D171).
+
+        The single place the target is built. Substitution only: the template is opaque and
+        operator-owned, so a value carrying no ``{env_id}`` token yields itself and is redirected to
+        verbatim. This value is deliberately server-side-only — it is never surfaced on the env
+        snapshot, so the unbounded deep link never reaches a consumer's rendered message. The link
+        consumers see is :meth:`logs_redirect_url`."""
         if self.headlamp_logs_url is None:
             return None
         return self.headlamp_logs_url.replace("{env_id}", env_id)

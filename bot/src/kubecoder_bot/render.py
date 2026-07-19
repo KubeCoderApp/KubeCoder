@@ -417,13 +417,16 @@ def _samba_line(env: Environment) -> str | None:
 _SETUP_BUDGET = 2400
 
 # The `Open in Headlamp` deep link's own ceiling (R5 / R-024). The link belongs to the setup-failed
-# block, and its URL comes from a free-form operator-set template (KUBECODER_HEADLAMP_LOGS_URL), so
-# it is an unbounded contributor exactly like every other free string here — it used to be appended
-# on top of _SETUP_BUDGET rather than counted in it, which let a long template push the error card
-# past 4096. Two rules close that: a rendered line longer than this ceiling is dropped entirely
-# (a truncated href is a dead link — better no link than a broken one), and on the failed-STEPS
-# branch a line that does render comes OFF the step ceiling in _setup_section, so that section's
-# total stays within _SETUP_BUDGET. The other branch that carries the link — a bare `Setup failed`
+# block, and its URL is `Environment.logs_url` — a contract string MINTED BY THE CONTROLLER
+# (`<externalBaseUrl>/logs/<envId>`, D171), which 307-redirects to the operator's real Headlamp deep
+# link. The bot holds no URL of its own and substitutes nothing: it renders what the snapshot hands
+# it. That makes the realistic length small (an origin + `/logs/` + a <=57-char env id), but it is
+# still an unvalidated string off the wire, so both safety rules stay: a rendered line longer than
+# this ceiling is dropped entirely (a truncated href is a dead link — better no link than a broken
+# one), and on the failed-STEPS branch a line that does render comes OFF the step ceiling in
+# _setup_section, so that section's total stays within _SETUP_BUDGET. Counting the link in rather
+# than appending it on top of _SETUP_BUDGET is what closed the 4096 overshoot in slice 085, and the
+# arithmetic below still leans on it. The other branch that carries the link — a bare `Setup failed`
 # with no per-step detail to charge anything against — does no such arithmetic: at one 12-char line
 # plus a link capped here, it is ~415 chars against a 2400 ceiling with nothing to displace.
 _HEADLAMP_LINK_BUDGET = 400
@@ -539,9 +542,7 @@ def _tail_pre(tail: str, budget: int) -> str:
     return f"<pre>{_clamp_escaped(tail, budget, keep_end=True)}</pre>"
 
 
-def _setup_section(
-    setup: SetupStatus, env_id: str, *, headlamp_logs_url: str | None = None
-) -> list[str]:
+def _setup_section(setup: SetupStatus, logs_url: str | None) -> list[str]:
     """Render the advisory setup status as body-text lines (D040 — pure presentation).
 
     In-progress vs. terminal keys off **per-step ``running``**, not ``overall`` (V14): the
@@ -550,10 +551,10 @@ def _setup_section(
     in-flight command; only once nothing is running do we show the succeeded line or the
     failed steps.
 
-    On the **failed** branch only — and independent of ``env.status`` — when
-    ``headlamp_logs_url`` is configured, one ``<a href>`` body line deep-links to the env pod's
-    container logs in Headlamp (the configured opaque template with its ``{env_id}`` token
-    substituted; the URL is HTML-escaped, mirroring ``tunnel_login_message``). Unset ⇒ no line.
+    On the **failed** branch only — and independent of ``env.status`` — when the snapshot carries a
+    ``logs_url``, one ``<a href>`` body line deep-links to the env pod's container logs in Headlamp
+    (the controller's own short redirect link, HTML-escaped, mirroring ``tunnel_login_message``).
+    ``None`` ⇒ no line — which the controller sets exactly when that redirect would 404.
     """
     running = next((s for s in setup.steps if s.status == SetupStepStatus.running), None)
     if running is not None:
@@ -562,13 +563,13 @@ def _setup_section(
     if setup.overall == SetupStepStatus.succeeded:
         return ["Setup succeeded"]
     failed = [s for s in setup.steps if s.status == SetupStepStatus.failed]
-    link = _headlamp_link(env_id, headlamp_logs_url)
+    link = _headlamp_link(logs_url)
     if not failed:
         return ["Setup failed", *link]
     lines = ["Setup failed:"]
     # The Headlamp link is part of this section, so its rendered cost (its line plus the "\n" the
-    # join adds) comes OFF the step ceiling instead of being appended on top of it: with a long
-    # configured template it is the failed steps that give way, never the 4096-char message limit.
+    # join adds) comes OFF the step ceiling instead of being appended on top of it: however long the
+    # surfaced link runs, it is the failed steps that give way, never the 4096-char message limit.
     ceiling = _SETUP_BUDGET - sum(len(one) + 1 for one in link)
     # Budget-driven cap, not a fixed step count: render full detail for as many of the FIRST
     # failed steps as fit under the section ceiling, accumulating each step's rendered cost.
@@ -601,21 +602,22 @@ def _setup_section(
     return lines
 
 
-def _headlamp_link(env_id: str, headlamp_logs_url: str | None) -> list[str]:
-    """The one-line ``Open in Headlamp`` deep link for the setup-failed block, or no line when
-    unconfigured (BT-09/BT-10). The opaque configured template's ``{env_id}`` token is
-    substituted with the env id; the resulting URL is HTML-escaped (matching
-    ``tunnel_login_message``).
+def _headlamp_link(logs_url: str | None) -> list[str]:
+    """The one-line ``Open in Headlamp`` deep link for the setup-failed block, or no line when the
+    snapshot carries no ``logs_url`` (BT-09/BT-10). Pure presentation (D040): ``logs_url`` is the
+    controller's short redirect link, taken verbatim and HTML-escaped (matching
+    ``tunnel_login_message``). The bot builds no URL and substitutes no token — the label still says
+    Headlamp because that is where the redirect lands, but the Headlamp URL itself never reaches the
+    bot.
 
-    The template is free-form operator input, so the rendered line is bounded like every other
-    free string in the body: past :data:`_HEADLAMP_LINK_BUDGET` there is no line at all, since a
-    clamped href would be a dead link rather than a shorter one. Within the budget the line's
-    cost is charged to :data:`_SETUP_BUDGET` by the caller, so the section — and the message —
-    stays under Telegram's ~4096-char limit at any configured template length."""
-    if headlamp_logs_url is None:
+    The link is still an unvalidated string off the wire, so the rendered line is bounded like every
+    other free string in the body: past :data:`_HEADLAMP_LINK_BUDGET` there is no line at all, since
+    a clamped href would be a dead link rather than a shorter one. Within the budget the line's cost
+    is charged to :data:`_SETUP_BUDGET` by the caller, so the section — and the message — stays
+    under Telegram's ~4096-char limit at any surfaced link length."""
+    if logs_url is None:
         return []
-    link = headlamp_logs_url.replace("{env_id}", env_id)
-    line = f'<a href="{esc(link)}">Open in Headlamp</a>'
+    line = f'<a href="{esc(logs_url)}">Open in Headlamp</a>'
     if len(line) > _HEADLAMP_LINK_BUDGET:
         return []
     return [line]
@@ -700,9 +702,7 @@ def _detail_buttons(env: Environment) -> list[list[InlineKeyboardButton]]:
     ]
 
 
-def env_detail(
-    env: Environment, *, header_word: str | None = None, headlamp_logs_url: str | None = None
-) -> RenderedMessage:
+def env_detail(env: Environment, *, header_word: str | None = None) -> RenderedMessage:
     """Render the env-detail block (Option A): a single status header line ``{icon} {Word}``
     (the icon always from :data:`_STATUS_EMOJI`, the word from ``header_word`` when an event
     drives the edit, else synthesized from the env's status), the de-iconed bold env id, the
@@ -710,10 +710,9 @@ def env_detail(
     ready). The status is the header line only — there is no separate status line, so the
     icon and word each appear once.
 
-    ``headlamp_logs_url`` (keyword-only, defaulting to ``None``) is the opaque deep-link
-    template threaded down to the setup section, where it produces the ``Open in Headlamp``
-    line on the failed branch only. The default keeps ``render.py`` pure (callers that hold
-    :class:`Settings` pass it in) and leaves URL-agnostic call sites unchanged."""
+    The ``Open in Headlamp`` line on the setup-failed branch comes from ``env.logs_url`` — the
+    controller derives that link and surfaces it on the snapshot (D171), so this function needs no
+    URL argument and every call site is identical. The bot configures nothing here."""
     word = header_word if header_word is not None else _status_word(env.status)
     header = f"{_status_emoji(env.status)} <b>{esc(word)}</b>"
     if env.status_reason:
@@ -740,9 +739,7 @@ def env_detail(
         detail = env.last_error.detail or env.last_error.title
         parts.append(_clamp_escaped(detail, _ERROR_BUDGET, keep_end=False))
     if env.setup is not None:
-        parts.extend(
-            _setup_section(env.setup, env.env_id, headlamp_logs_url=headlamp_logs_url)
-        )
+        parts.extend(_setup_section(env.setup, env.logs_url))
     # Port links render on a running env only — the ports are reachable only while the pod is up
     # (R4, "dump on ready") — so, like the samba line below, they never share a message with the
     # error line (error-only). That keeps the length-budget branches mutually exclusive: see the

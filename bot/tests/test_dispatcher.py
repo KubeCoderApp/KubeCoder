@@ -2153,42 +2153,49 @@ def test_send_or_edit_reply_markup_selection(controller) -> None:  # TS-05-06
     drive(controller, body)
 
 
-# --- BT-09..BT-11: Headlamp link threaded through the call sites -------------------------
+# --- BT-09..BT-11: Headlamp link carried on the snapshot, through both surfaces ----------
+#
+# The link rides `Environment.logs_url`, which the controller derives and surfaces (D171), so these
+# drive it off the fixture snapshot — there is no bot-side setting to configure. That the SAME
+# value reaches both surfaces is the point: the controller sets it at one projection seam, so a
+# surface-① read and a surface-② event carry it identically.
 
-_HEADLAMP_URL = "https://headlamp.home/c/main/pods/dev/{env_id}/logs?container=dev"
+_LOGS_URL = "https://kubecoder.home/logs/e-1"
 
 
-def test_headlamp_link_threaded_through_show_env_handler(controller) -> None:  # TS-07-01
-    settings = make_settings(headlamp_logs_url=_HEADLAMP_URL)
-    controller.by_id = {"e-1": failed_setup_env("e-1")}
+def test_headlamp_link_rendered_from_snapshot_through_show_env_handler(controller) -> None:  # TS-07
+    controller.by_id = {"e-1": failed_setup_env("e-1", logs_url=_LOGS_URL)}
 
     async def body(d) -> None:
         await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # open the detail from the list
         edit = d.rec.of("editMessageText")[-1]
-        expected = _HEADLAMP_URL.replace("{env_id}", "e-1")
-        assert f'<a href="{expected}">Open in Headlamp</a>' in edit["text"]
+        assert f'<a href="{_LOGS_URL}">Open in Headlamp</a>' in edit["text"]
 
-    drive(controller, body, settings=settings)
+    drive(controller, body)
 
 
-def test_headlamp_link_threaded_through_events(controller) -> None:  # TS-07-02
-    settings = make_settings(headlamp_logs_url=_HEADLAMP_URL)
-
+def test_headlamp_link_rendered_from_snapshot_through_events(controller) -> None:  # TS-07-02
     async def body(d) -> None:
         d.state.track_message("e-1", CHAT_ID, 70)
-        await d.event(event(EventType.error, failed_setup_env("e-1", status=EnvStatus.error)))
+        await d.event(
+            event(
+                EventType.error,
+                failed_setup_env("e-1", status=EnvStatus.error, logs_url=_LOGS_URL),
+            )
+        )
         edit = d.rec.of("editMessageText")[-1]
-        expected = _HEADLAMP_URL.replace("{env_id}", "e-1")
-        assert f'<a href="{expected}">Open in Headlamp</a>' in edit["text"]
+        assert f'<a href="{_LOGS_URL}">Open in Headlamp</a>' in edit["text"]
 
-    drive(controller, body, settings=settings)
+    drive(controller, body)
 
 
-def test_headlamp_link_absent_when_unconfigured_through_handler(controller) -> None:  # TS-07
+def test_headlamp_link_absent_when_snapshot_carries_no_logs_url(controller) -> None:  # TS-07
+    # The controller leaves logs_url null when it has no headlampLogsUrl configured; the bot then
+    # renders no link, with no error — the pre-chart-tail state.
     controller.by_id = {"e-1": failed_setup_env("e-1")}
 
     async def body(d) -> None:
-        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # default settings: no headlamp url
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
         assert "Headlamp" not in d.rec.of("editMessageText")[-1]["text"]
 
     drive(controller, body)
