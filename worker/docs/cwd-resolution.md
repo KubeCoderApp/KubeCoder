@@ -22,25 +22,32 @@ It has no special-case for the empty string — each seam decides what it *feeds
 - `session.Manager.resolveCwd(requested)` is the **per-session** seam: an empty request defaults to
   `Config.LaunchCwd()`; a non-empty request goes through `ResolveLaunchCwd`. The one resolved string
   feeds **both** the seeded registry cwd and the tmux launch target, so seed-form, match-form, and
-  launch-target are identical (a TUI's absolute pwd is recorded exactly as it will be matched).
+  launch-target are identical (the connect CLI's absolute pwd is recorded exactly as it will be
+  matched).
 
 Both create paths feed this per-session seam a caller-chosen cwd: the localhost `POST /local/sessions`
-carries the TUI's pwd, and surface-③ `POST /sessions` now carries an **optional** chosen launch cwd
-(D104 — no longer always cwd-less; an absent cwd still defaults to `env.cwd`). The candidates the
-operator picks from come from the [launch-cwd discovery routine](sessions/launch-cwd-discovery.md).
+carries the connect CLI's chosen launch cwd, and surface-③ `POST /sessions` now carries an
+**optional** chosen launch cwd (D104 — no longer always cwd-less; an absent cwd still defaults to
+`env.cwd`). The candidates the operator picks from come from the
+[launch-cwd discovery routine](sessions/launch-cwd-discovery.md).
 
-## What the in-pod picker sends (D104)
+## What the in-pod CLI sends (D104)
 
-The in-pod CLI's launch-folder picker (see [sessions/connect-cli.md](sessions/connect-cli.md)) picks a
-launch cwd ahead of every create and sends it as that localhost create cwd, so it round-trips through
-the **same single rule**:
+The connect CLI (see [sessions/connect-cli.md](sessions/connect-cli.md)) resolves a launch cwd for
+every create and sends it as that localhost create cwd, so it round-trips through the **same single
+rule**. It comes from one of three places — the caller's pwd on a create with no interactive step, a
+row picked on the picker's New tab, or `--cwd`:
 
-- a chosen **candidate** is its own `/work`-relative string (e.g. `KubeCoder/worker`), sent verbatim →
-  `ResolveLaunchCwd` re-roots the relative string onto `/work` once (`/work/KubeCoder/worker`);
-- the **"Current folder"** entry sends the **absolute** pwd (not the display label), so `ResolveLaunchCwd`
-  returns it verbatim and the recorded cwd matches future pwd filters (D082);
-- `--cwd <path>` is the one value the CLI resolves itself, because it is **caller-cwd-relative**
-  while everything else feeding this rule is `/work`-relative. `Deps.resolvedLaunchCwd`
+- the caller's **pwd**, sent **absolute**, so `ResolveLaunchCwd` returns it verbatim and the recorded
+  cwd matches future pwd filters (D082);
+- a chosen **candidate** row is its own `/work`-relative string (e.g. `KubeCoder/worker`), sent
+  verbatim → `ResolveLaunchCwd` re-roots the relative string onto `/work` once
+  (`/work/KubeCoder/worker`);
+- the New tab's **target row** (`Current folder (…)` / `Requested folder (…)`) sends the **absolute**
+  target path, not the display label, for the same reason the pwd is sent absolute;
+- `--cwd <path>` is the one value the CLI resolves itself, because a relative one is
+  **caller-cwd-relative** while the New tab's relative candidates are `/work`-relative by design —
+  the two would otherwise collide on this single rule. `Deps.resolvedLaunchCwd`
   (`internal/sessioncli`) makes a **relative** `<path>` absolute against the calling process's
   working directory before it is sent, so `kc session --cwd sub` run in `/work/Repo` launches in
   `/work/Repo/sub` rather than `/work/sub`. An **absolute** `<path>` and the **empty string** pass

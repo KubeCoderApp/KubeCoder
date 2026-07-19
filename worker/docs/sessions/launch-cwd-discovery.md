@@ -1,9 +1,10 @@
 # Launch-cwd discovery
 
 The worker daemon discovers the env's **launch-cwd candidates** — the folders carrying a tracked
-`CLAUDE.md` across the configured repos — and serves them on two endpoints so the in-pod picker
-(slice 050) and the controller can offer the operator a directory to launch a Claude session in
-(D104). It is a pure read: it persists nothing and never touches the cluster.
+`CLAUDE.md` across the configured repos — and serves them on two endpoints so the in-pod picker's New
+tab ([connect-cli.md](connect-cli.md)) and the controller can offer the operator a directory to
+launch a Claude session in (D104). It is a pure read: it persists nothing and never touches the
+cluster.
 
 ## What a candidate is
 
@@ -63,8 +64,9 @@ list serialises with the key omitted (`omitempty`); the controller defaults `cwd
   (`server.NewLocal`); the bind is the boundary (D071). It is mounted **only** here, so a request
   for it against the surface-③ pod-IP mux is a 404.
 
-The in-pod client (the picker) that consumes the localhost endpoint lands in slice 050; only the
-server side is here.
+Only the server side is here; the in-pod client that consumes the localhost endpoint — the connect
+CLI, which fetches the candidates before it constructs the picker — is in
+[connect-cli.md](connect-cli.md).
 
 ## cwd-on-create
 

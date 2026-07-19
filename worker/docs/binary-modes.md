@@ -29,9 +29,7 @@ a CLI command — it is reached only via the `worker` invocation name. The tree:
 | Invocation | What it does |
 | --- | --- |
 | basename `worker` (any args) | the env daemon — binds the three listeners, serves until SIGTERM (see [startup-and-lifecycle.md](startup-and-lifecycle.md)); reached only by this invocation name, never a CLI subcommand |
-| `kc session` (bare) | the smart default — create / open / picker, scoped to the cwd ([sessions/connect-cli.md](sessions/connect-cli.md)) |
-| `kc session reconnect` | the interactive session picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
-| `kc session create` | start a fresh session ([sessions/connect-cli.md](sessions/connect-cli.md)) |
+| `kc session [--new\|--ui] [--attach\|--no-attach] [--cwd P]` | the **one** interactive connect verb: bare is the smart default (create, or the picker on Reconnect when the cwd holds a running session), `--new` always creates, `--ui` always opens the two-tab `New \| Reconnect` picker ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session attach <name>` | non-interactive attach to a named live session ([sessions/attach.md](sessions/attach.md)) |
 | `kc session list [--output=json]` | list every session, both kinds, one `mode`-carrying row each; read-only ([sessions/connect-cli.md](sessions/connect-cli.md)) |
 | `kc session create-headless [--cwd P] [--resume ID] [--agent A] [--model M] [--reasoning-effort E] [-e\|--env NAME=VALUE]…` | create a headless (programmatic) session and print its name; `-e/--env` passes env vars through to the spawned `claude` ([sessions/headless-cli.md](sessions/headless-cli.md)) |
@@ -58,7 +56,8 @@ argv[0]), so help always reads `kc` regardless of how the CLI was invoked.
   listing) to **stdout** and exit **0**. Bare `kc` never serves — this footgun-guard carries over
   verbatim from the old bare-`worker`; the daemon is reached only via the `worker` invocation name.
 - `kc <command> --help` prints that command's usage to stdout and exits 0 — including
-  `kc session --help` (which lists `create`/`reconnect`/`attach`) and the bare-category `kc env`.
+  `kc session --help` (which lists `attach`/`list` and the headless-drive verbs) and the
+  bare-category `kc env`.
 - The `worker` invocation name has **no help**: it does not parse subcommands, so a bare `worker` (or
   `worker anything`) serves rather than printing help.
 - Every help render ends with the **manual footer** — `Full manual: https://kubecoder.home/help/`

@@ -9,9 +9,9 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [startup-and-lifecycle.md](startup-and-lifecycle.md) — what the worker does on boot, the background
   goroutines, the three listeners, and the SIGTERM graceful-shutdown order (no preStop).
 - [binary-modes.md](binary-modes.md) — argv[0]-basename mode select (worker → daemon, kc → the connect/exec
-  CLI, cexec → cexec), the `kc` cobra tree (session create·reconnect·attach·create-headless·send·interrupt·
-  status·end / env / cexec), the help model + exit-code convention, the cexec symlink form, packaging, and
-  no-tasks-file.
+  CLI, cexec → cexec), the `kc` cobra tree (session[--new|--ui]·attach·list·create-headless·send·
+  interrupt·status·end / env / cexec), the help model + exit-code convention, the cexec symlink form,
+  packaging, and no-tasks-file.
 - [config-input.md](config-input.md) — the declarative input contract: the strict `env.json` decode +
   the pod-env overlay; the worker fetches nothing.
 - [cwd-resolution.md](cwd-resolution.md) — the single absolute-verbatim-else-join cwd rule at both
@@ -66,9 +66,10 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
   cross-kind name authority (D149/D150).
 - [sessions/status-machine.md](sessions/status-machine.md) — the running/was-running machine: the
   SIGTERM flip and the reaper's in-lock re-check.
-- [sessions/connect-cli.md](sessions/connect-cli.md) — the `session reconnect`/`session create` TUI
-  (Bubble Tea), cwd scoping, relative-cwd display, real-terminal TTY detection, hiding
-  already-attached sessions, and excluding headless sessions from the picker.
+- [sessions/connect-cli.md](sessions/connect-cli.md) — the one interactive `kc session` verb (bare /
+  `--new` / `--ui`), the two-tab `New | Reconnect` Bubble Tea picker and its frame budget, `--cwd`,
+  `kc session list`, real-terminal TTY detection + the no-TTY create rule, and hiding
+  already-attached / headless sessions.
 - [sessions/headless-cli.md](sessions/headless-cli.md) — the `kc session` headless-drive verbs
   (create-headless / send / interrupt / status / end): the synchronous `send` I/O contract, the M-R3
   dedicated-streaming-client invariant, the `status` render, and the shared exit-code map.

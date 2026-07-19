@@ -42,14 +42,15 @@ no second registry/tmux implementation.
   taking the other. No headless session and an empty registry still yield `{"sessions": []}`, never
   `null`.
 
-  The picker and the smart default are **interactive-only**, which they keep via a **client-side**
-  filter on `mode` — see [../sessions/connect-cli.md](../sessions/connect-cli.md). The in-pod VS Code
-  session-restore extension filters the same way for its own restore plan.
-- `POST /local/sessions` — start a fresh session in the request body's **cwd** (the TUI's pwd) and
-  return its identity **plus `deliverable`**. The body is decoded **forgivingly**: an
-  empty/absent/malformed body yields cwd `""` (default to the env cwd), never a 4xx — the localhost
-  surface is the TUI's own trusted in-pod client (`StartRequest` is a worker-local, non-contract
-  shape, D082, so carrying the pwd needs no wire change). The body also carries an optional
+  The connect CLI's routing and its Reconnect tab are **interactive-only**, which they keep via a
+  **client-side** filter on `mode` — see [../sessions/connect-cli.md](../sessions/connect-cli.md).
+  The in-pod VS Code session-restore extension filters the same way for its own restore plan.
+- `POST /local/sessions` — start a fresh session in the request body's **cwd** (the connect CLI's
+  resolved launch cwd) and return its identity **plus `deliverable`**. The body is decoded
+  **forgivingly**: an empty/absent/malformed body yields cwd `""` (default to the env cwd), never a
+  4xx — the localhost surface is the CLI's own trusted in-pod client (`StartRequest` is a
+  worker-local, non-contract shape, D082, so carrying that cwd needs no wire change). The body also
+  carries an optional
   `suppressEmit` boolean: `true` (the CLI's `--attach` path) creates **without** emitting an
   open-session signal, so a connected extension does not *also* open a transient terminal. On a
   normal create the worker emits one open-session signal (see below); the response is the worker-local
@@ -84,7 +85,8 @@ no second registry/tmux implementation.
   the same discoverer (D104). Unauthenticated like every `/local/*` route (the bind is the boundary),
   so a request against the surface-③ pod-IP mux is 404. The discovery routine + its per-folder
   HEAD-keyed cache are in [../sessions/launch-cwd-discovery.md](../sessions/launch-cwd-discovery.md);
-  the in-pod client (the picker) that consumes this lands in slice 050.
+  the in-pod client that consumes it is the connect CLI, which fetches the candidates before it
+  constructs the picker ([../sessions/connect-cli.md](../sessions/connect-cli.md)).
 - `GET /local/sessions/{name}` — the **unified status snapshot** for either kind (slice 075). It
   reshaped from the old summary-enriched connect-info `SessionView` to the `StatusSnapshot` the
   cross-kind Drive coordinator returns (interactive `attached` from the daemon-side tmux-attach
@@ -100,7 +102,7 @@ no second registry/tmux implementation.
   /local/sessions/headless/{name}/interrupt` (→ 204). These mirror surface ③ one-for-one over the
   **same** Drive coordinator (one engine, two front doors) — see [surface-3.md](surface-3.md) — but
   unauthenticated like every `/local/*` route (the bind is the boundary), so each is 404 against the
-  surface-③ pod-IP mux. The picker's summary-enriched list stays on `GET /local/sessions`.
+  surface-③ pod-IP mux. The connect CLI's summary-enriched list stays on `GET /local/sessions`.
 
 ### Open-session push channel + the isolation / deliverability rules (D103)
 
@@ -120,5 +122,5 @@ the actual fan-out are **not atomic** — a subscriber connecting in the gap can
 double-open (the extension's name-keyed dedup catches it) or a rare no-open (re-run `kc session`).
 This is an accepted caveat, not a defect to engineer away.
 
-The CLI side that drives these is the connect picker ([../sessions/connect-cli.md](../sessions/connect-cli.md)),
+The CLI side that drives these is the connect CLI ([../sessions/connect-cli.md](../sessions/connect-cli.md)),
 reached through the `localclient` HTTP client — the only caller (no worker→controller surface, D002).
