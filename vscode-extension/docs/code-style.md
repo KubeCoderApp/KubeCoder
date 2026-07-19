@@ -18,9 +18,13 @@ The module layout and the `vscode`-free testability split are in
 - **Zero runtime dependencies** — only the host-provided `vscode` module is available at
   runtime. Do not add a runtime dependency.
 - `devDependencies` are exactly `@vscode/vsce` (packaging) and `@types/vscode` (editor
-  types). `@types/vscode` is pinned to the `engines.vscode` floor (`~1.75`), **not** a
-  floating `^` that would resolve up to the deployed server version and let a sub-floor API
-  typecheck cleanly.
+  types). `@types/vscode` is pinned to the `engines.vscode` floor (`~1.93`), **not** a
+  floating `^` that would resolve up to the deployed server version. Nothing in this repo
+  typechecks — there is no `tsconfig.json`, no `jsconfig.json`, no `// @ts-check`, and the
+  gate runs only `npm test` — so the pin's effect is entirely on what an **editor's**
+  language service resolves: it shows the author the API surface the extension actually
+  declares support for. **When the floor moves, the pin moves with it**; that is what keeps
+  the invariant "the types match the declared floor" true.
 
 ## Quiet-failure logging
 

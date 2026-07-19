@@ -1,13 +1,19 @@
 # KubeCoder — VS Code Session Restore Extension
 
-This subproject is a small, KubeCoder-owned VS Code **workspace** extension. On VS Code
-startup inside the env pod it reopens **one terminal panel per live Claude/tmux session**
-and re-attaches it via `kc session attach <name>`, closing the UI-only gap where a restarted
-pod's already-revived sessions (`RestoreAll`, D069) are invisible in the reconnecting VS
-Code window. It does **not** recreate sessions — it only reopens panels and re-attaches.
+This subproject is a small, KubeCoder-owned VS Code **workspace** extension. It makes the env
+pod's state visible in the VS Code window that is connected to it, in two ways:
 
-It is a new read-only client of the worker's existing unauthenticated localhost surface
-`GET http://127.0.0.1:44556/local/sessions` (D071). There is **no** wire-contract change.
+- **Session panels.** On startup it reopens **one terminal panel per live Claude/tmux session**
+  and re-attaches it via `kc session attach <name>`, closing the gap where a restarted pod's
+  already-revived sessions (`RestoreAll`, D069) are invisible in the reconnecting window. It
+  does **not** recreate sessions — it only reopens panels and re-attaches.
+- **Window title.** It contributes one window-title variable, `${kubecoderRootName}`, carrying
+  the environment's identity (D175). The operator writes the `window.title` template; the
+  extension writes no VS Code settings.
+
+It is a read-only client of the worker's existing unauthenticated localhost surface
+`GET http://127.0.0.1:44556/local/sessions` (D071) and of the per-pod env-name file. There is
+**no** wire-contract change.
 
 ## Toolchain
 
@@ -15,7 +21,8 @@ It is a new read-only client of the worker's existing unauthenticated localhost 
   bundle step beyond packaging. Node 24 / npm 11.
 - **Zero runtime dependencies.** Only `vscode` is available at runtime. `devDependencies`
   are exactly `@vscode/vsce` (packaging) and `@types/vscode` (editor types, pinned to the
-  `engines.vscode` floor `~1.75`, NOT a floating `^`).
+  `engines.vscode` floor `~1.93`, NOT a floating `^`). When the floor moves, the pin moves
+  with it.
 - `package.json` + `package-lock.json` are committed so CI can `npm ci`.
 
 ## Module layout
@@ -29,8 +36,13 @@ live VS Code host:
 - `lib/events.js` — **`vscode`-free** long-lived open-session SSE consumer over Node's `http`.
 - `lib/window.js` — **`vscode`-free** per-window identity: mints this window's opaque token and
   builds the SSE subscribe path that declares it.
+- `lib/title.js` — **pure**, `vscode`-free composition of the `${kubecoderRootName}` value. No
+  imports.
+- `lib/envname.js` — **`vscode`-free** read + directory watch of the per-pod env-name file over
+  Node's `fs`.
 - `extension.js` — the thin `vscode`-aware wiring (`activate`/`deactivate`, the command, the
-  create/send/show loop, the window-id injection). The only module that imports `vscode`.
+  create/send/show loop, the window-id injection, the title-variable registration). The only
+  module that imports `vscode`.
 
 See [`docs/code-style.md`](docs/code-style.md) for the layout/style rules and
 [`docs/index.md`](docs/index.md) for the full doc index.
@@ -42,9 +54,10 @@ npm test     # node --test over test/*.test.js
 ```
 
 Every `lib/` module is fully covered. The VS Code-host-bound behaviour (real terminal
-creation, the sparkle icon, focus over the tunnel) is **live-verification only** (LV-03) and
-is not automated; so is the premise that a window's injected `KUBECODER_VSCODE_WINDOW_ID`
-reaches only its own terminals (LV-01). See [`docs/testing.md`](docs/testing.md).
+creation, the sparkle icon, focus over the tunnel, and the workbench actually accepting the
+title-variable command) is **live-verification only** (LV-03) and is not automated; so is the
+premise that a window's injected `KUBECODER_VSCODE_WINDOW_ID` reaches only its own terminals
+(LV-01). See [`docs/testing.md`](docs/testing.md).
 
 ## Packaging + provisioning
 

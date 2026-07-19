@@ -16,9 +16,12 @@ The packaging rules that keep the artifact small and predictable:
 - **Zero runtime dependencies** — only the host-provided `vscode` module is available at
   runtime; do not add one.
 - **`devDependencies` are exactly** `@vscode/vsce` (packaging) and `@types/vscode` (editor
-  types). `@types/vscode` is pinned to the `engines.vscode` floor (`~1.75`), **not** a floating
-  `^` that would resolve up to the deployed server version and let a sub-floor API typecheck
-  cleanly.
+  types). `@types/vscode` is pinned to the `engines.vscode` floor (`~1.93`), **not** a floating
+  `^` that would resolve up to the deployed server version. No gate reads it — nothing in this
+  subproject typechecks — so the pin's effect is on what an **editor's** language service
+  resolves. **When the floor moves, the pin moves with it.** The floor is `^1.93.0` because the
+  `registerWindowTitleVariable` workbench command the extension calls first shipped in VS Code
+  1.93.0 (D175).
 - `package.json` + `package-lock.json` are committed so CI can `npm ci`; `.vscodeignore`
   excludes `test/`, `docs/`, and `CLAUDE.md` from the package.
 

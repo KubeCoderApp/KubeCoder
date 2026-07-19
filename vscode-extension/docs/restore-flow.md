@@ -11,10 +11,19 @@ decision is the pure `planOpen` (`lib/plan.js`); the SSE read is the `vscode`-fr
 The extension activates on `onStartupFinished` (`package.json`). On activate it creates the
 `KubeCoder Session Restore` output channel (pushed to `context.subscriptions` so the host
 disposes it), registers the on-demand `kubecoder.restoreSessions` command, runs the restore
-once, **and** starts the long-lived open-session SSE consumer (below). **Activation never
-throws** — the activation run, the command, and the SSE per-signal work are all wrapped so a
-thrown/rejected error is caught and logged, never surfaced as a failed activation (EX-08 /
-EX-03).
+once, starts the long-lived open-session SSE consumer (below), **and** contributes the
+`${kubecoderRootName}` window-title variable ([window-title.md](window-title.md)).
+
+**No part of the restore path can fail activation** — the activation run, the command, and the
+SSE per-signal work are all wrapped so a thrown/rejected error is caught and logged, never
+surfaced as a failed activation (EX-08 / EX-03).
+
+The title registration is the **one deliberate exception**, and it is deliberate on the
+operator's ruling: `registerWindowTitleVariable` is an undocumented workbench command, and if a
+future VS Code drops or renames it, activation must fail loudly rather than degrade silently to
+a default title. That is why it runs **last** and its promise is what `activate` returns —
+every part of the restore path is wired and running by the time it can reject, so a failure
+there costs the title, not the panels. Do not wrap it.
 
 ## Idempotency — two guards
 

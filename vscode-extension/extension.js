@@ -1,14 +1,18 @@
 'use strict';
 
-// Thin vscode-aware wiring for the session-restore extension (slice 034, 047).
+// Thin vscode-aware wiring for the session-restore extension (slice 034, 047, 071).
 //
 // This is the only module that imports `vscode`; all decision logic lives in the
-// pure lib/plan.js, the one-shot HTTP read in lib/sessions.js, and the long-lived
-// open-session SSE consumer in lib/events.js. On activation it runs the restore
-// once, registers the on-demand command, and starts the SSE consumer so sessions
-// created after startup open immediately. Both the restore loop and the SSE
-// handler open panels through the single openPanel helper. It never throws on
-// activation (EX-08).
+// pure lib/plan.js and lib/title.js, the one-shot HTTP read in lib/sessions.js,
+// the long-lived open-session SSE consumer in lib/events.js, and the env-name
+// read/watch in lib/envname.js. On activation it runs the restore once, registers
+// the on-demand command, starts the SSE consumer so sessions created after startup
+// open immediately, and contributes the window-title variable. Both the restore
+// loop and the SSE handler open panels through the single openPanel helper.
+//
+// It never throws on activation (EX-08) with exactly one deliberate, documented
+// exception: the registerWindowTitleVariable call at the end of activate is
+// unguarded — see establishWindowTitle.
 
 const vscode = require('vscode');
 const { fetchSessions } = require('./lib/sessions');
@@ -16,6 +20,8 @@ const { startOpenSessionConsumer } = require('./lib/events');
 const { planRestore, planOpen, acceptsSignal, isWellFormed } = require('./lib/plan');
 const { buildTerminalOptions } = require('./lib/terminal');
 const { mintWindowId, declaredEventsPath } = require('./lib/window');
+const { composeWindowTitle } = require('./lib/title');
+const { readEnvName, watchEnvName, ENV_NAME_DIR } = require('./lib/envname');
 
 const SESSIONS_HOST = '127.0.0.1';
 const SESSIONS_PORT = 44556;
@@ -26,6 +32,18 @@ const SESSIONS_TIMEOUT_MS = 1500;
 // The env var carrying this window's id into the terminals it creates, read back by
 // `kc` and put on the open-session signal (KUBECODER_ prefix per D106).
 const WINDOW_ID_ENV_VAR = 'KUBECODER_VSCODE_WINDOW_ID';
+
+// The single window-title variable this extension contributes (D175), the context key
+// its value is plumbed through, and the workbench command that ties the two together.
+// The registered name is exactly what the operator writes between ${ and } — no prefix
+// is added — and it is a complete replacement for the built-in ${rootName}.
+const TITLE_VARIABLE = 'kubecoderRootName';
+const TITLE_CONTEXT_KEY = 'kubecoder.rootName';
+const REGISTER_TITLE_VARIABLE_COMMAND = 'registerWindowTitleVariable';
+
+// The env var carrying this pod's env-id. Read once: it is baked into the pod spec, so it
+// cannot change without a new pod — and a new pod is a new extension host.
+const ENV_ID_ENV_VAR = 'KUBECODER_ENVIRONMENT_ID';
 
 let output = null;
 
@@ -86,6 +104,80 @@ function establishWindowId(context) {
     );
     return '';
   }
+}
+
+// Contribute the ${kubecoderRootName} window-title variable (slice 071, R4 / D175), so
+// the operator's own window.title template can put the environment's identity in the
+// title bar. The extension contributes the variable and nothing else: it writes no VS
+// Code settings and owns no title format string.
+//
+// The value is plumbed through a context key rather than passed to the command: the
+// command binds a variable NAME to a context KEY, and the workbench resolves the key on
+// every render. That indirection is what makes live tracking work — re-setting the key
+// re-renders the title with no window reload, which is how a `kc env rename` shows up.
+//
+// The registerWindowTitleVariable call is deliberately UNGUARDED (qa_log.md Q5). It is an
+// undocumented workbench command with no API stability contract, first shipped in VS Code
+// 1.93.0 (hence the engines floor), and the operator accepted that knowingly: if a future
+// VS Code drops or renames it, activation must fail loudly rather than silently degrade
+// to a default title. That is the one deliberate exception to this file's never-throw-on-
+// activation posture, which is why this runs last and its promise is what activate
+// returns — everything else is already wired by the time it can fail.
+function establishWindowTitle(context) {
+  // The window's shape is captured once, at activation; only the display name is re-read
+  // on a change. VS Code has no channel that would change the env-id under a running
+  // extension host, and the folder/workspace a window was opened on is its identity.
+  const workspaceFile = vscode.workspace.workspaceFile;
+  const folders = vscode.workspace.workspaceFolders;
+  const shape = {
+    // `undefined` — not `[]` — in an empty window with nothing open.
+    folderName: folders && folders.length > 0 ? folders[0].name : '',
+    // `undefined` on a plain folder open; a Uri when a .code-workspace is open. Reduced
+    // to plain data here so the composition stays vscode-free and unit-testable.
+    workspaceFile: workspaceFile
+      ? { scheme: workspaceFile.scheme, path: workspaceFile.path }
+      : null,
+    envId: process.env[ENV_ID_ENV_VAR],
+  };
+
+  function applyTitle() {
+    const value = composeWindowTitle({
+      // Re-read on every change: /run/kubecoder/env-name is the only live source for the
+      // display name, and KUBECODER_ENVIRONMENT_NAME goes stale the moment it is renamed.
+      displayName: readEnvName(ENV_NAME_DIR),
+      folderName: shape.folderName,
+      workspaceFile: shape.workspaceFile,
+      envId: shape.envId,
+    });
+    log('window title ${' + TITLE_VARIABLE + '} = ' + value);
+    return vscode.commands.executeCommand('setContext', TITLE_CONTEXT_KEY, value);
+  }
+
+  // Track a live `kc env rename`. There is no push channel for a rename, so the signal is
+  // a watch on the directory holding the name file. Registered as a disposable so a
+  // window reload does not leak the watcher, exactly like the output channel and the SSE
+  // consumer.
+  const watcher = watchEnvName(ENV_NAME_DIR, applyTitle);
+  context.subscriptions.push({
+    dispose() {
+      watcher.close();
+    },
+  });
+
+  // Set the key BEFORE registering the variable: an unset context key resolves to the
+  // empty string rather than to a fallback, so registering first would render an empty
+  // title segment until the first value landed.
+  //
+  // Registration is idempotent but permanent — the workbench dedupes by context key and
+  // offers no unregister — so a re-activation is safe and there is deliberately no
+  // teardown here pretending otherwise.
+  return Promise.resolve(applyTitle()).then(() =>
+    vscode.commands.executeCommand(
+      REGISTER_TITLE_VARIABLE_COMMAND,
+      TITLE_VARIABLE,
+      TITLE_CONTEXT_KEY
+    )
+  );
 }
 
 // The single create/attach/transient + name-dedup path, shared by the restore
@@ -239,6 +331,10 @@ function activate(context) {
       }
     },
   });
+
+  // Last, and returned: the only part of activation allowed to fail it (see
+  // establishWindowTitle). Everything above is wired by the time this can reject.
+  return establishWindowTitle(context);
 }
 
 function deactivate() {

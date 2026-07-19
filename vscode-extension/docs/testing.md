@@ -20,10 +20,15 @@ npm test     # node --test  (runs test/*.test.js)
 - `test/window.test.js` — covers `lib/window.js`: the minted token is non-empty and
   collision-free, and the subscribe path declares it (percent-encoded) or declares nothing at
   all when the window has no id.
+- `test/title.test.js` — covers the pure `lib/title.js` composition of
+  `${kubecoderRootName}`: the operator's four-row rendering table plus the edges it does not
+  reach.
+- `test/envname.test.js` — covers `lib/envname.js`: the display-name read semantics and the
+  directory watch, driven against a real temporary directory.
 
 Each test uses `node:test` (`test()`) and `node:assert`.
 
-## Pure-module pattern (`lib/plan.js`, `lib/terminal.js`)
+## Pure-module pattern (`lib/plan.js`, `lib/terminal.js`, `lib/title.js`)
 
 The planner takes plain data — a SessionView array, workspace-folder path strings, and
 already-open terminal names — and returns the ordered panel descriptors. Tests feed plain
@@ -62,6 +67,18 @@ silently opening nothing.
 `lib/terminal.js` follows the same pattern: `buildTerminalOptions(panel, iconPath)` takes
 plain inputs and returns the plain options object, asserted for `isTransient: true`, the
 passed-through `iconPath`, no injected `env` block (EX-10), and the exact shape.
+
+`lib/title.js` follows it too, which is the whole reason the window shape is reduced to plain
+data (`folderName`, `{scheme, path}`) in `extension.js` before it crosses the seam. The four
+rows of the operator's rendering table are asserted as **exact strings** — the bracketed
+env-id suffix included — so a stray space or a doubled indicator fails rather than passing a
+looser `match`. The load-bearing negative is *workspace open **with** a display name*: the
+`" (Workspace)"` indicator must not survive, which is the one thing the table was written to
+settle. Around them sit the edges the table does not cover: an empty window renders the suffix
+alone (no leading space), a whitespace-only display name falls back rather than blanking the
+label, a missing env-id drops the suffix instead of rendering `undefined`, a name's own spaces
+and brackets survive verbatim, and an untitled workspace renders `Untitled (Workspace)` rather
+than its timestamp.
 
 ## Localhost-http fixture pattern (`lib/sessions.js`)
 
@@ -106,6 +123,30 @@ throws on `emit`, so a regression that detaches it fails loudly instead of passi
 them sit end-to-end tests that each teardown entry point — clean stream `end`, non-200, abrupt
 mid-stream drop — schedules **exactly one** reconnect, plus `stop()` racing a teardown-in-flight.
 
+## Real-directory fixture pattern (`lib/envname.js`)
+
+The env-name layer is driven against a real `fs.mkdtempSync` directory per test, removed in a
+`finally`. The helper that writes the name does it **the way the worker does** — write
+`env-name.tmp`, then rename over `env-name` — so the tests exercise the real event sequence
+rather than a simplified single write; a filter that only worked against one-shot writes would
+pass a simpler fixture and fail in the pod. `console.warn` is captured around the deliberate
+failure paths, which both keeps the output clean and makes "did it log the cause" assertable.
+
+Coverage — the read: an absent file returns `''` **and stays silent** (it is the state every
+unnamed environment is in, so a warning there would fire on every read); the trailing newline
+is trimmed, and exactly one, so a name ending in a blank line keeps it; spaces and brackets
+survive verbatim; an absent *directory* degrades like an absent file; and a non-`ENOENT`
+failure (an `EISDIR`, which needs no permission games to provoke) degrades identically **and**
+logs its cause once.
+
+Coverage — the watch: `isEnvNameEvent` is asserted as a table, with `env-name.tmp` rejected —
+that is the filter that stops the title re-rendering off the half-written temp file the atomic
+write exists to hide — and a null filename accepted, since a platform that cannot say which
+entry changed should re-read rather than miss a rename. End to end, a real tmp-then-rename
+write fires the callback and a re-read from inside it sees the new name (twice, so a
+one-shot watcher fails), clearing the name fires too, and a watch that cannot be established
+logs and returns a closeable no-op whose `close()` is idempotent instead of throwing.
+
 ## What "covered" means
 
 A change is covered when each new branch of decision logic has a test (success **and** the
@@ -117,6 +158,23 @@ The VS Code-host-bound behaviour — real `createTerminal`, the sparkle icon, fo
 tunnel, `sendText` execution, and the serialization/re-read idempotency under a live reload —
 **cannot** be validated under `node --test`. It is live-verification only (LV-03) and
 requires the operator's live-cluster validation. Do not claim it as sandbox-verified.
+
+The **window title has a residual in the same class.** `lib/title.js` pins every rendered
+string and `lib/envname.js` pins the read and the watch, but three things sit entirely inside
+the VS Code host and **cannot** be asserted under `node --test`:
+
+- that the workbench **accepts** `registerWindowTitleVariable` at all — it is an undocumented
+  workbench command with no stability contract, so its continued existence is checked by
+  running it, not by a type or a test;
+- that `${kubecoderRootName}` **resolves** inside a real `window.title` template, rendering the
+  composed value rather than an empty segment or the literal `${kubecoderRootName}`;
+- that a live `kc env rename` **re-renders the title with no window reload** — the reactive
+  half of the context-key mechanism. The unit tests prove the watch fires and the re-read sees
+  the new name; that the workbench then repaints the title bar is the host's behaviour.
+
+The operator's live check is one pass: open a window on a named env and on an unnamed one and
+compare the titles against the rendering table, then `kc env rename` the live env and watch the
+title change without touching the window.
 
 The **window-id routing has its own residual (LV-01)**: the unit tests cover the predicate, the
 frame projection and the declaration, but **not** the premises underneath them — that each window

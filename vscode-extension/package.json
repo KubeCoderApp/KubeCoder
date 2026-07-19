@@ -11,7 +11,7 @@
     "directory": "vscode-extension"
   },
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.93.0"
   },
   "extensionKind": [
     "workspace"
@@ -41,7 +41,7 @@
     "package": "vsce package"
   },
   "devDependencies": {
-    "@types/vscode": "~1.75",
+    "@types/vscode": "~1.93",
     "@vscode/vsce": "^3.0.0"
   }
 }

@@ -12,6 +12,9 @@ at one focused area.
   the live open-session SSE consumer (`lib/events.js` + `planOpen`, no-focus/no-folder-scope,
   reconnect resilience, teardown), and the window-id routing that decides which window opens
   an incoming panel.
+- [window-title.md](window-title.md) — the single `${kubecoderRootName}` window-title variable
+  (D175): what it renders, its two inputs, the context-key + directory-watch mechanism behind
+  live rename tracking, and why the `registerWindowTitleVariable` call is unguarded.
 - [packaging.md](packaging.md) — `npm run package` → `.vsix`, the zero-runtime-dep / devDep-pin
   rules, and the worker-owned embed → `--install-extension` → `exec kc session attach` contract this
   artifact plugs into.
