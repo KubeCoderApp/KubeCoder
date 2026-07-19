@@ -19,6 +19,15 @@ per env, each advancing its remembered value only when it actually emits:
   `running`→`running` env) → a re-render of the env detail (D097/D092). A status-transition event on the
   same pass already carries the fresh setup, so a redundant setup event is suppressed within the pass.
 
+Every envelope's `data` is the **full `Environment`** the store projects, so anything the projection
+assembles rides into surface ② for free — including the [issues channel and
+`cleanupPending`](../state/status-derivation.md), with no event-side assembly step and no second
+definition of the channel to keep in sync. The channel adds **no trigger of its own**: an envelope
+carries whatever it held the moment an existing trigger fired. A bring-up failure and an involuntary
+restart each already move one (the status transition and the restart fingerprint respectively), but a
+change confined to live dead-weight detection moves none, so it reaches a consumer on the next event
+rather than announcing itself.
+
 `environment.deleted` is emitted directly (the folder is gone, so it can't be re-derived). On startup
 the reconciler **baselines** current statuses and fingerprints **without** emitting, so a controller
 restart doesn't re-announce every running env. `agent.notification` events are re-emitted from the

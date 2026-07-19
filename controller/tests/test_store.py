@@ -1198,3 +1198,283 @@ def test_a_stored_error_still_explains_a_stopped_or_deleting_env(
         env = store.get(env_id)
         assert env.status == expected  # the op wins — the entry does NOT hold it in `error`…
         assert env.status_reason == "the explanation the operator keeps"  # …and still explains it
+
+
+# --- the issue channel (slice 103, D165) -----------------------------------------------
+#
+# `Environment.issues` is assembled per read from THREE families — the stored list, live dead-weight
+# detection and the live pod restart reason — plus a FOURTH producer, the failed-phase error entry
+# that closes CT-11. These tests are the projection's own gate; the stored list's clear lifecycle is
+# task 02's and is pinned above.
+
+_SHARED_REPO = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
+
+
+def _manifest_sharing_thing() -> dict:
+    return {**SAMPLE_MANIFEST, "repos": [_SHARED_REPO]}
+
+
+def _leave_shadowed_copy(metadata_store: MetadataStore, env_id: str) -> None:
+    """Leave the on-disk dead weight the detector reports as a `shadowed` copy: a leftover
+    ``work/<path>/.git`` for a repo the env's manifest now marks `shared` (dead_weight.py)."""
+    (metadata_store.env_dir(env_id) / "work" / "libs" / "thing" / ".git").mkdir(parents=True)
+
+
+def test_a_stored_error_projects_onto_the_channel_as_recorded(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Family 1: the stored list reaches the wire AS RECORDED — severity and `time` included, since a
+    # stored entry knows when its failure actually happened (unlike the live-derived ones below).
+    env_id = "e-stored-error"
+    recorded_at = datetime(2026, 7, 18, 10, 0, tzinfo=UTC)
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(
+            severity=IssueSeverity.error,
+            title="Bring-up failed",
+            detail="image pull backoff",
+            time=recorded_at,
+        ),
+    )
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert len(env.issues) == 1
+    assert env.issues[0].severity == IssueSeverity.error
+    assert env.issues[0].title == "Bring-up failed"
+    assert env.issues[0].detail == "image pull backoff"
+    assert env.issues[0].time == recorded_at  # CT-20: a stored time is PRESERVED, not restamped
+
+
+def test_a_stored_warning_reaches_the_wire_as_a_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The projection half of the substrate task 02 built for slice 099, exercised from a STORED
+    # FIXTURE because 103 ships no warning producer (sliceBoundary). A warning must reach the wire
+    # as a warning AND must not be mistaken for a failure: the env still derives its healthy status
+    # (`has_error` is an error-severity question, never "the list is non-empty").
+    env_id = "e-stored-warning"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(
+            severity=IssueSeverity.warning,
+            title="Service degraded",
+            detail="minio was skipped",
+        ),
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running  # a warning does NOT make the env errored
+    assert [(i.severity, i.title) for i in env.issues] == [
+        (IssueSeverity.warning, "Service degraded")
+    ]
+
+
+def test_a_restarted_pod_projects_a_live_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Family 3: the live restart reason, mirrored onto the channel as a WARNING (the env is running,
+    # so by the demarcation it cannot be an error). Live-derived → no `time` (CT-20).
+    env_id = "e-restart-issue"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            restart_count=1,
+            restart_reason="OOMKilled",
+            restart_exit_code=137,
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert len(env.issues) == 1
+    assert env.issues[0].severity == IssueSeverity.warning
+    assert env.issues[0].detail == "OOMKilled (exit 137)"
+    assert env.issues[0].time is None
+
+
+def test_a_restart_reason_without_an_exit_code_still_projects(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An involuntary reason with NO exit code is normal (live.py treats a non-`Completed` reason as
+    # involuntary even without one), so the entry must render rather than be skipped or say "None".
+    env_id = "e-crashloop-issue"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id, LivePod(phase="Running", ready=False, restart_reason="CrashLoopBackOff")
+    )
+
+    env = store.get(env_id)
+    assert [i.detail for i in env.issues] == ["CrashLoopBackOff"]
+
+
+def test_dead_weight_projects_a_warning_and_sets_cleanup_pending(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Family 2 + the flag that carries its actionability. The entry itself has no action, so its
+    # PROSE is the operator's only route to the function — it must name the copy AND name Clean up.
+    env_id = "proj-a1b2c3"
+    write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
+    _leave_shadowed_copy(metadata_store, env_id)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True))
+
+    env = store.get(env_id)
+    assert env.cleanup_pending is True
+    assert len(env.issues) == 1
+    assert env.issues[0].severity == IssueSeverity.warning
+    assert env.issues[0].time is None  # live re-derived, so no timestamp (CT-20)
+    assert "netide/Thing" in env.issues[0].detail  # names the copy…
+    assert "Clean up" in env.issues[0].detail  # …and points at the function (qa_log A2)
+
+
+def test_dead_weight_is_re_derived_per_read_not_latched(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The explicit bound on the amendment: families 2 and 3 are LIVE, never tied to startup. A copy
+    # the operator has just cleaned up stops being reported on the NEXT READ — not at the next
+    # bring-up — and `cleanup_pending` falls with it.
+    env_id = "proj-b4c5d6"
+    write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
+    _leave_shadowed_copy(metadata_store, env_id)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+    assert store.get(env_id).cleanup_pending is True
+
+    (metadata_store.env_dir(env_id) / "work" / "libs" / "thing" / ".git").rmdir()
+
+    env = store.get(env_id)
+    assert env.cleanup_pending is False
+    assert env.issues == []
+
+
+def test_a_failed_phase_pod_explains_itself(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # THE INVARIANT (CT-11): `status == error` must imply an error-severity entry. This is the path
+    # that recorded NOTHING before — the pod reached a Failed phase, so the table derived `error`
+    # off the phase while the stored list stayed empty and the card explained nothing. The FOURTH
+    # producer closes it, live-derived (no `time`) and without echoing the raw `Failed` token.
+    env_id = "e-failed-phase"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Failed", ready=False))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert env.status_reason is None  # nothing recorded it, so the rider is still silent…
+    errors = [i for i in env.issues if i.severity == IssueSeverity.error]
+    assert len(errors) == 1  # …and the channel is what explains the env instead
+    assert errors[0].time is None
+    assert "Failed" not in errors[0].title  # operator's terms, not the raw k8s phase token
+    assert "Failed" not in (errors[0].detail or "")
+
+
+def test_a_failed_phase_pod_does_not_double_up_with_a_stored_error(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The two error producers cannot both fire: `derive_status` short-circuits on the recorded error
+    # BEFORE it reads the phase, so a stored error is the reason this env is `error` and the
+    # failed-phase entry must stand down rather than append a second, redundant explanation.
+    env_id = "e-failed-and-recorded"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(severity=IssueSeverity.error, title="Bring-up failed", detail="clone failed"),
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Failed", ready=False))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert [i.title for i in env.issues if i.severity == IssueSeverity.error] == ["Bring-up failed"]
+
+
+def test_a_stopped_env_still_carries_its_error_entry(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # THE INVARIANT IS ONE-DIRECTIONAL, and this is its ONLY guard. `status == error` implies
+    # an error entry; the converse is deliberately NOT required. `derive_status` reads the op before
+    # `errored`, so a killed env carrying a stored error derives `stopped` WHILE KEEPING the entry —
+    # which is exactly what manual/docs/behavior/lifecycle.md promises about Kill ("the environment
+    # keeps the error text it last recorded"). "Completing" the invariant into a symmetric one would
+    # need a status-dependent filter: MORE code, to DELETE a documented feature. Asserting the
+    # status alone would pass on that bug, so assert the ENTRY.
+    #
+    # `stopped`, not `deleting`: stop and kill only record an op and never touch the stored issues,
+    # whereas a `deleting` env whose teardown is EXECUTING has legitimately cleared its list
+    # (clear rule 2 — storage-and-metadata.md).
+    env_id = "e-killed-with-error"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(
+            severity=IssueSeverity.error,
+            title="Bring-up failed",
+            detail="the explanation the operator keeps",
+        ),
+    )
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.stopped  # the op wins — the entry does not hold it in `error`…
+    assert [(i.severity, i.title) for i in env.issues] == [
+        (IssueSeverity.error, "Bring-up failed")
+    ]  # …and the entry SURVIVES the kill, on the card, exactly as the manual promises
+
+
+def test_errors_precede_warnings_in_the_channel(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-34: the operator reads the fatal thing first. The stored list is appended warning-FIRST so
+    # a projection that merely concatenated its sources would fail this — and within a severity the
+    # order is source order, so the card cannot reshuffle between reads on identical state.
+    env_id = "proj-c7d8e9"
+    write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
+    _leave_shadowed_copy(metadata_store, env_id)
+    for issue in (
+        EnvIssue(severity=IssueSeverity.warning, title="stored warning"),
+        EnvIssue(severity=IssueSeverity.error, title="stored error"),
+    ):
+        metadata_store.append_issue(env_id, issue)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, restart_reason="Evicted"))
+
+    issues = store.get(env_id).issues
+    severities = [i.severity for i in issues]
+    assert severities == sorted(severities, key=lambda s: s != IssueSeverity.error)
+    assert issues[0].title == "stored error"
+    # Within the warnings: stored first, then the live families in a fixed derivation order.
+    assert [i.title for i in issues[1:]] == [
+        "stored warning",
+        "Pod restarted",
+        "Leftover repository copies",
+    ]
+    assert store.get(env_id).issues == issues  # stable across reads on identical state
+
+
+def test_a_clean_env_projects_an_empty_channel(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-01: `issues` is ALWAYS PRESENT — `[]`, never null and never absent — including on an env
+    # with no pod and nothing stored. Asserted on the serialized body too, since "present but
+    # empty" is a wire property a Python-side `== []` cannot tell apart from "absent".
+    env_id = "e-clean-channel"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.issues == []
+    assert env.cleanup_pending is False
+    body = json.loads(env.model_dump_json(by_alias=True))
+    assert body["issues"] == []
+    assert body["cleanupPending"] is False

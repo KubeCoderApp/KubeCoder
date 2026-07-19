@@ -33,10 +33,12 @@ from kubecoder_contracts import (
     DeadWeightCopy,
     Endpoints,
     Environment,
+    EnvIssue,
     EnvStatus,
     ExposedPort,
     GithubCapability,
     GithubLevel,
+    IssueSeverity,
     Manifest,
     PodInfo,
     PodRestart,
@@ -144,6 +146,105 @@ def _curated_status_reason(
     # ContainerCreating / PodInitializing, a pull reason with no image, or a not-ready
     # container with no informative waiting reason → the generic bring-up phrase.
     return _STARTING_POD_PHRASE
+
+
+# The issue channel's operator-facing copy (D165). Producers own their own wording: an entry is
+# pure prose, so these strings ARE the affordance — there is no `kind` a consumer could branch on.
+_DEAD_WEIGHT_TITLE = "Leftover repository copies"
+_RESTART_TITLE = "Pod restarted"
+_FAILED_POD_TITLE = "The environment's pod failed"
+# Names what happened in the operator's terms — never the raw ``Failed`` phase token. "Will not come
+# back on its own" is the meaning of the phase, not a guess: ``FAILED_PHASES`` is the set of phases
+# that mean the pod is dead for good (live.py). Starting the env again IS the route out — ``start``
+# refuses only a ``deleting`` env (environment_service.py), which is why the bot's error keyboard
+# offers Retry.
+_FAILED_POD_DETAIL = (
+    "The pod terminated and will not come back on its own. "
+    "Start the environment again to bring it back up."
+)
+
+
+def _assemble_issues(
+    meta: EnvMetadata,
+    pod: LivePod | None,
+    status: EnvStatus,
+    dead_weight_copies: list[DeadWeightCopy],
+) -> list[EnvIssue]:
+    """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
+
+    Three families feed one list, each classified by the one demarcation ``IssueSeverity`` encodes —
+    ``error`` = the env can't start, everything else = ``warning``:
+
+    1. **The stored list** (``meta.issues``) — what the env's last attempt has to say about itself,
+       projected **as recorded**: its severities and its ``time`` values pass through untouched. See
+       [storage-and-metadata](../../docs/state/storage-and-metadata.md) for its clear rules.
+    2. **Live dead-weight detection** → one ``warning``, ``time=None``.
+    3. **The live pod restart reason** → one ``warning``, ``time=None``.
+
+    Families 2 and 3 are **re-derived on every read and deliberately not tied to startup**: a copy
+    the operator has just cleaned up must stop being reported now, not at the next bring-up.
+
+    A **fourth producer** rides in family 2's shape — the failed-phase ``error`` below, the only
+    live producer that files one.
+
+    **Ordering (CT-34): every error precedes every warning**, so the operator reads the fatal thing
+    first. Within a severity the order is source order — stored entries in append order, then the
+    live ones in the fixed order they are derived above — so identical state re-reads identically
+    and the card never reshuffles under the operator.
+    """
+    live: list[EnvIssue] = []
+
+    # THE FOURTH PRODUCER, and the invariant it exists for (CT-11): `status == error` must imply at
+    # least one `error`-severity entry, so an env can never read `error` and explain nothing.
+    # `derive_status` has exactly two paths to `error` — a recorded error (family 1 already carries
+    # its entry) and a live pod in a failed phase, which records NOTHING. `not meta.has_error` is
+    # precisely "the second path is the one that fired": the recorded-error branch short-circuits
+    # ahead of the phase check (status.py), so the two can never both be the reason.
+    #
+    # It is LIVE re-derived, like the two warnings and unlike the stored list: no `time` (a
+    # timestamp of "now" on a value recomputed every read is noise, CT-20), no storage, and it is
+    # cleared by POD REPLACEMENT exactly as the restart warning is — when the pod is replaced the
+    # condition simply stops being derived. Not by an attempt, and not by /reset.
+    if status is EnvStatus.error and not meta.has_error:
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.error,
+                title=_FAILED_POD_TITLE,
+                detail=_FAILED_POD_DETAIL,
+            )
+        )
+
+    # The same gate `PodInfo.restart` is built on, mirrored onto the channel: a non-clean reason
+    # from the live pod. A reason with no exit code is normal (an involuntary termination need not
+    # report one — live.py), so the exit code is appended only when there is one.
+    if pod is not None and pod.restart_reason is not None:
+        detail = pod.restart_reason
+        if pod.restart_exit_code is not None:
+            detail = f"{detail} (exit {pod.restart_exit_code})"
+        live.append(
+            EnvIssue(severity=IssueSeverity.warning, title=_RESTART_TITLE, detail=detail)
+        )
+
+    # The entry carries no action and no payload — `cleanup_pending` carries the actionability — so
+    # the PROSE is the operator's only route to it: it names the copies AND names Clean up.
+    if dead_weight_copies:
+        names = ", ".join(copy.repo for copy in dead_weight_copies)
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.warning,
+                title=_DEAD_WEIGHT_TITLE,
+                detail=(
+                    f"Left over and no longer used: {names}. Use Clean up to remove them."
+                ),
+            )
+        )
+
+    entries = [*meta.issues, *live]
+    # A stable partition, not a sort with a comparator: both halves keep their source order, so the
+    # only thing that moves is a warning that sat ahead of an error.
+    return [i for i in entries if i.severity is IssueSeverity.error] + [
+        i for i in entries if i.severity is not IssueSeverity.error
+    ]
 
 
 class EnvironmentBuilder:
@@ -268,6 +369,13 @@ class EnvironmentBuilder:
             created_at=meta.created_at,
             updated_at=updated_at,
             status_reason=_curated_status_reason(meta, pod, status),
+            # The one error/warning channel (D165) and the actionability its entries deliberately
+            # do not carry. `issues` is ALWAYS present — `[]` when the env has none (CT-01).
+            # `cleanup_pending` is true exactly when the bulk cleanup has something to remove,
+            # derived from the SAME detection that feeds the dead-weight warning so the flag and
+            # the prose can never disagree.
+            issues=_assemble_issues(meta, pod, status, dead_weight_copies),
+            cleanup_pending=bool(dead_weight_copies),
             # Setup is presence-derived (slice 044): a cache entry → its setup blob, no entry →
             # None. A stopped/unreachable env (entry evicted) can no longer show a stale
             # "Setup succeeded" line — absence is structural, not a status-keyed suppression.

@@ -48,7 +48,11 @@ without this function learning a single new rule.
 
 When the env detail is projected (`store.py`), a curated `status_reason` is attached for the operator:
 
-- a recorded `last_error` detail always wins;
+- the **newest recorded `error`**'s detail always wins — `EnvMetadata.latest_error`, the most
+  recently appended `error`-severity entry of the [stored issue
+  list](storage-and-metadata.md#the-startup-issues-list-issues-slice-103-d165). A stored **warning**
+  does not take this branch: it is not a failure, so it neither becomes the env's `status_reason` nor
+  robs a healthily-provisioning env of the phrase below;
 - otherwise, **only** for a still-coming-up env (the derived pending statuses — not `pod.ready`, so a
   Failed-phase pod gets no misleading rider), the live pod's raw `waiting` reason + image is curated
   into a friendly phrase (`Downloading <image>`, `Image pull failed: <image>`, else `Starting pod`).
@@ -64,15 +68,92 @@ is unchanged — but the env is no longer left **without an explanation**. A `Fa
 node-pressure eviction that leaves the pod object behind) was always *loud* and always *mute*: the
 table derived `error` from the phase, which emitted `environment.error`, while nothing recorded
 **why**. The [failed-pod recorder](../lifecycle/recovery.md) now records an honest error for it, so
-the rider arrives through the **first** bullet — the recorded-`last_error` branch that already wins —
-with no new rule here. Derivation stays a pure function of `(op, pod, errored)`; what changed is that
+the rider arrives through the **first** bullet — the recorded-error branch that already wins — with
+no new rule here. Derivation stays a pure function of `(op, pod, errored)`; what changed is that
 something now writes `errored`.
 
-**The gap, stated:** a pod that reaches a failed phase **without ever having been observed alive
-under the current op** carries no pod-alive marker, so the recorder declines it and nothing explains
-it. Such an env still derives `error` off the phase and still emits exactly one loud
-`environment.error` — no worse than before — but its card carries no `status_reason`. See [the price
-of the marker](../lifecycle/recovery.md).
+**The gap, stated — and where it now stops:** a pod that reaches a failed phase **without ever having
+been observed alive under the current op** carries no pod-alive marker, so the recorder declines it
+and nothing is *recorded* about it. Such an env still derives `error` off the phase and still carries
+no `status_reason`, because the rider has nothing stored to read — see [the price of the
+marker](../lifecycle/recovery.md). What changed in slice 103 is that it is no longer **unexplained**:
+the projection files its own failed-phase entry onto the issues channel below, so the card says what
+happened even when the rider is silent.
+
+## The issues channel (D165)
+
+`Environment.issues` is the env's one error/warning channel, and — like `status` itself — it is
+**assembled per read** by the store projection (`_assemble_issues`, `store.py`), never stored whole.
+It is **always present**, `[]` when the env has nothing to say. Each entry is pure prose (a severity,
+a title, an optional detail, an optional time) with no `kind` and no id, so a consumer renders
+entries generically and can never branch on issue identity.
+
+Three families feed one list, each classified by the single demarcation `IssueSeverity` encodes —
+**`error` = the env can't start**, everything else = **`warning`**:
+
+| Family | Source | Severity | `time` |
+|---|---|---|---|
+| the [stored issue list](storage-and-metadata.md#the-startup-issues-list-issues-slice-103-d165) | `EnvMetadata.issues` — what the last attempt has to say about itself | **as recorded** (either) | **as recorded** |
+| live dead-weight detection | `DeadWeightDetector.detect`, already gathered for the projection | `warning` | null |
+| the live pod restart reason | `LivePod.restart_reason` — the same gate `PodInfo.restart` is built on | `warning` | null |
+
+The two live families are **re-derived on every read and deliberately not tied to startup**: a copy
+the operator has just cleaned up stops being reported on the next read, not at the next bring-up.
+Their `time` is null because a detection timestamp of "now" on a value recomputed every read is
+noise, not information.
+
+**Ordering: every error precedes every warning**, so the operator reads the fatal thing first. Within
+a severity the order is source order (stored entries in append order, then the live families in a
+fixed order), so identical state re-reads identically and the card never reshuffles.
+
+**`cleanup_pending`** rides alongside, carrying the actionability the entries deliberately do not: it
+is true exactly when dead weight was detected — the *same* detection that feeds the warning, so the
+flag and the prose cannot disagree. The entry itself has no action and no payload; its prose is what
+points the operator at the Clean up function.
+
+### The invariant: `status == error` always explains itself
+
+**`status == error` implies at least one `error`-severity entry.** `derive_status` has two paths to
+`error` and only one of them records anything, so the projection supplies the other: when the status
+is `error` and the record holds no error, the **failed-phase entry** is filed. `errored` is read
+*before* the phase check (the truth table above), so the two paths can never both be the reason and
+the entry can never double up with a stored one.
+
+That entry is a **fourth producer** and its rules are the live families', not the stored list's:
+
+| Property | Value |
+|---|---|
+| Family | **live re-derived** — like the two warnings, unlike the stored list |
+| Severity | **`error`** — the only live producer that files one |
+| `time` | **null** — re-derived every read |
+| Cleared by | **pod replacement**, exactly as the restart warning is. Not by an attempt, not by `/reset` |
+
+It needs no storage: the condition is recomputed from the pod on every read, so when the pod is
+replaced the entry simply stops being derived.
+
+**The invariant is one-directional — do not "complete" it.** The converse is deliberately *not*
+required: an env that is **not** in `error` may still carry an `error` entry, and that is a feature.
+`derive_status` reads `delete`/`stop` before `errored`, so an env holding a recorded error that is
+then killed derives `stopped` **while keeping its error entry** — which is precisely what [the manual
+promises about Kill](../../../manual/docs/behavior/lifecycle.md) (the environment keeps the error text
+it last recorded, and you may still see it on the card while it sits there stopped). Suppressing the
+entry on a non-`error` env would mean *adding* a status-dependent filter: more code, to delete a
+documented behaviour. The stored entry survives by construction — stop and kill only record an op and
+never touch the stored list.
+
+The one env that legitimately shows an empty channel while carrying a failure is a **`deleting`** one
+whose teardown is *executing*: a teardown clears the list as its first act (clear rule 2, [stored
+list](storage-and-metadata.md#the-startup-issues-list-issues-slice-103-d165)), so the emptiness is
+confined to that window and no durable end state changes.
+
+### Why `errored` does not read the projected channel
+
+`derive_status`'s `errored` argument is sourced from **stored** state (`EnvMetadata.has_error`) at
+every call site, and stays there. Feeding the projected channel back into it would be **circular**:
+the failed-phase entry exists *because* `derive_status` returned `error`, so using it as that
+function's input closes a loop. The two live *warning* families can never contribute an `error`, and
+the failed-phase entry is a consequence of the status rather than a cause of it, so nothing is lost
+by keeping the input stored-only.
 
 ## Worker-derived detail is presence-based (D092/D099)
 
