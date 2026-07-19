@@ -288,11 +288,17 @@ rather than read from a VS Code-native per-window variable because no such varia
 available to a window running over a remote tunnel — which is how these windows reach the env pod in
 the first place.
 
-**What this amends.** C4 (no folder scoping, above) still governs a signal carrying **no** window
-id: it opens everywhere, unscoped by folder. Routing narrows only the signals that carry one. On the
-worker side the same amendment makes D103's deliverability read routing-aware rather than a bare
-subscriber count ([localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)); D103 still
-owns the channel itself.
+**What this amends.** Routing changes *which* windows open a panel, and nothing else on this path.
+Before it, the unfiltered fan-out above meant every connected window opened every signalled panel;
+now a signal carrying a window id opens in the originating window alone, and a signal carrying none
+still opens in every window. **C1 and C4 are not amended** — the window-id check *composes* with
+them rather than replacing them (`lib/plan.js`). In particular `planOpen` is never handed
+`workspaceFolders`, so it folder-scopes nothing whether or not the signal carries an id: a matching
+signal whose cwd is outside every window folder still opens, in the carried cwd, and still never
+takes focus (asserted as an invariant by TS-01-21). On the worker side the amendment lands on D103's
+deliverability read, which becomes routing-aware rather than a bare subscriber count
+([localhost-subpath.md](../../worker/docs/api/localhost-subpath.md)); D103 still owns the channel
+itself.
 
 **Both empty cases open, and that asymmetry is deliberate** — the same fail-open reasoning as the
 `mode` filter above. A signal with **no** window id (from Telegram, or `kc` in a plain pod shell)
