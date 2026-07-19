@@ -172,15 +172,27 @@ def test_intro_is_guidance_text_with_reply_keyboard() -> None:  # TS-01-02 / BT-
     assert "KubeCoder" in msg.text
     assert msg.buttons == []  # no inline action buttons
     assert msg.reply_keyboard is render_action_keyboard_shape(msg)
-    # the body states the action bar is primary while the typed slash commands still work
+    # the body states the action bar is the primary way to act, and names its three buttons
     assert "action bar" in msg.text
-    assert "/create" in msg.text and "/ls" in msg.text and "/capacity" in msg.text
+    assert "Create" in msg.text and "Envs" in msg.text and "Capacity" in msg.text
     # The manual is reachable from the intro as an HTML anchor in the TEXT (CT-20). It must stay a
     # text anchor and never become a url_button(): the assertions above are the point — the reply
     # keyboard wins over inline buttons in send_or_edit, so a button here would be dropped and the
     # link would go dead. If someone "upgrades" it to a button, one of these three goes red.
     assert f'<a href="{render.MANUAL_URL}">' in msg.text
     assert render.MANUAL_URL == "https://kubecoder.home/help/"
+
+
+def test_intro_reads_as_an_introduction_not_a_command_reference() -> None:  # slice 085 (§4b)
+    # The intro is also what any unrecognised text gets back, so its copy is a friendly
+    # introduction rather than a defensive command list: it names /help as the way back to this
+    # screen and enumerates nothing else — least of all /start, which an operator already in the
+    # chat has no reason to learn.
+    text = render.intro().text
+    assert "/help" in text
+    assert "/start" not in text
+    assert "The typed commands still work" not in text
+    assert "/create" not in text and "/ls" not in text and "/capacity" not in text
 
 
 def render_action_keyboard_shape(msg: render.RenderedMessage):
@@ -527,24 +539,47 @@ def _maxed_env(status: EnvStatus, *, nports: int) -> Environment:
     )
 
 
-def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5
+# A deliberately PATHOLOGICAL Headlamp template (~180 chars) for the worst-case guards. The knob
+# (KUBECODER_HEADLAMP_LOGS_URL, `config.py`) is free-form operator input, so the guards must not be
+# sized to whatever prod holds today: once the chart points it at the controller's short redirect
+# the configured value is ~36 chars, and a guard calibrated to THAT would pass vacuously and
+# re-open the hole this closes (slice 085 §6). Escaped, with a max-length env id substituted, this
+# renders well past 200 chars — comfortably the worst realistic case.
+_LONG_HEADLAMP_URL = (
+    "https://headlamp.home/c/main/pods/kubecoder-prd/{env_id}"
+    "?view=logs&container=dev&tail=2000&follow=true&timestamps=true"
+    "&wrap=true&sortBy=timestamp&namespace=kubecoder-prd&since=1h"
+)
+
+
+def test_env_detail_worst_case_error_stays_under_budget() -> None:  # R5 / slice 085 (§6)
     # The adversarial ERROR branch: every per-field cap maxed + the setup section packed to its
-    # TRUE ceiling (tiny-step flood) + a many-port manifest. Port links are gated to running, so the
-    # error line renders WITHOUT the port section — the two never stack — under the 4096 limit.
-    text = render.env_detail(_maxed_env(EnvStatus.error, nports=40)).text
-    assert "<a href" not in text  # ports are not rendered on a non-running env
+    # TRUE ceiling (tiny-step flood) + a many-port manifest + the pathological Headlamp template.
+    # Port links are gated to running, so the error line renders WITHOUT the port section — the two
+    # never stack — and the Headlamp link is counted INSIDE the setup ceiling rather than appended
+    # on top of it, which is what used to push this branch past 4096.
+    text = render.env_detail(
+        _maxed_env(EnvStatus.error, nports=40), headlamp_logs_url=_LONG_HEADLAMP_URL
+    ).text
+    assert text.count("<a href") == 1  # the Headlamp link only — ports are not rendered here
+    assert "Open in Headlamp" in text  # and it IS rendered (dropping it would make this vacuous)
     assert "… and" in text and "more failed" in text  # setup IS packed to its cap (non-vacuous)
     assert len(text) < 4096
 
 
-def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5
+def test_env_detail_worst_case_running_stays_under_budget() -> None:  # R5 / slice 085 (§6)
     # The adversarial RUNNING branch: every per-field cap maxed + the setup section packed to its
-    # TRUE ceiling + the samba line + a many-port manifest (capped + clamped). No error line renders
-    # on a running env, so the bounded port section takes the error line's place; stays under 4096.
-    text = render.env_detail(_maxed_env(EnvStatus.running, nports=40)).text
-    assert text.count("<a href") == render._PORT_LINKS_CAP  # port section capped to the cap
+    # TRUE ceiling + the samba line + a many-port manifest (capped + clamped) + the pathological
+    # Headlamp template. No error line renders on a running env, so the bounded port section takes
+    # the error line's place; stays under 4096.
+    text = render.env_detail(
+        _maxed_env(EnvStatus.running, nports=40), headlamp_logs_url=_LONG_HEADLAMP_URL
+    ).text
+    # the capped port links plus the one Headlamp link
+    assert text.count("<a href") == render._PORT_LINKS_CAP + 1
+    assert "Open in Headlamp" in text
     assert "more failed" in text  # setup IS packed to its cap (non-vacuous guard)
-    assert "Files (SMB):" in text  # samba line present (running + dns_name)
+    assert "Files (SMB):" in text  # samba line present (samba enabled + running + dns_name)
     assert len(text) < 4096
 
 
@@ -562,36 +597,53 @@ def test_port_links_hidden_on_non_running_env() -> None:  # R5
         assert "<a href" not in render.env_detail(env).text
 
 
-# --- slice 069: the samba /work share line ---------------------------------------------
+# --- slice 069 / 085: the samba /work share line ----------------------------------------
 
 
-def test_env_detail_running_renders_samba_work_line() -> None:  # slice 069 (BT-01)
-    # A running env with a populated dns_name surfaces the samba /work share as a single copyable
-    # <code> body line (not a button): smb://pvginkel@<dns_name>/work, with the dns_name HTML-safe.
+def test_env_detail_running_renders_samba_work_line() -> None:  # slice 069 (BT-01) / 085 (§5)
+    # A running env of a samba-composed deployment surfaces the /work share as a single copyable
+    # <code> body line (not a button) in the Windows UNC form \\<dns_name>\work — no username, no
+    # smb:// scheme, dns_name HTML-safe.
     env = ready_env("e-1")
     assert env.endpoints.dns_name == "e-1.home"
+    assert env.capabilities.samba.enabled
     msg = render.env_detail(env)
-    assert "Files (SMB): <code>smb://pvginkel@e-1.home/work</code>" in msg.text
+    assert "Files (SMB): <code>\\\\e-1.home\\work</code>" in msg.text
+    assert "smb://" not in msg.text
+    assert "pvginkel@" not in msg.text
+
+
+def test_env_detail_samba_absent_when_capability_disabled() -> None:  # slice 085 (§5, D170)
+    # The deployment-wide signal is the first gate: when the controller composed no Samba sidecar
+    # into env pods there is nothing to mount, so a running env with a populated dns_name still
+    # shows no line at all — the line is absent, not dead.
+    env = make_env("e-1", status=EnvStatus.running, samba_enabled=False)
+    assert env.endpoints.dns_name  # the two older gates would both pass
+    msg = render.env_detail(env)
+    assert "Files (SMB)" not in msg.text
+    assert "\\\\" not in msg.text
 
 
 def test_env_detail_samba_absent_on_non_running_env() -> None:  # slice 069 (BT-01)
-    # The share is only reachable while the pod is up, so the samba line is gated on `running` —
-    # a stopped env (with a populated dns_name) shows no samba line.
+    # The share is only reachable while the pod is up, so the samba line stays gated on `running`
+    # on top of the capability signal — a stopped env (with a populated dns_name) shows no line.
     env = make_env("e-1", status=EnvStatus.stopped)
+    assert env.capabilities.samba.enabled  # the capability gate would pass
     assert env.endpoints.dns_name  # dns_name is still populated on a stopped env
     msg = render.env_detail(env)
-    assert "smb://" not in msg.text
+    assert "\\\\" not in msg.text
     assert "Files (SMB)" not in msg.text
 
 
 def test_env_detail_samba_absent_when_dns_name_empty_on_running_env() -> None:  # slice 069 (BT-01)
     # The additional guard: on a just-started running env whose dns_name is not yet populated, the
-    # block is skipped rather than rendering a broken/half string.
+    # block is skipped rather than rendering a broken/half UNC path.
     env = ready_env("e-1").model_copy(
         update={"endpoints": Endpoints(dns_name="", loadBalancerIP="10.2.1.37")}
     )
+    assert env.capabilities.samba.enabled  # the capability gate would pass
     msg = render.env_detail(env)
-    assert "smb://" not in msg.text
+    assert "\\\\" not in msg.text
     assert "Files (SMB)" not in msg.text
 
 
@@ -1643,6 +1695,21 @@ def test_headlamp_link_keeps_message_under_4096() -> None:  # TS-06-05
     assert len(msg.text) < 4096
 
 
+def test_headlamp_link_omitted_when_template_is_absurdly_long() -> None:  # slice 085 (§6)
+    # The template is free-form operator input, so it gets a ceiling like every other free string.
+    # Past it the line is dropped whole — a clamped href would be a dead link, not a shorter one —
+    # and the failed block itself still renders.
+    env = _with_setup(
+        "e-1",
+        SetupStepStatus.failed,
+        [_step("setup-1", "pip install thing", SetupStepStatus.failed, "ERR: no thing")],
+    )
+    msg = render.env_detail(env, headlamp_logs_url="https://h.home/" + "q" * 5000 + "/{env_id}")
+    assert "Open in Headlamp" not in msg.text
+    assert "Setup failed" in msg.text
+    assert len(msg.text) < 4096
+
+
 def test_headlamp_link_url_escaped() -> None:  # TS-06 — HTML safety, mirrors tunnel_login_message
     env = _with_setup(
         "e-1",
@@ -2400,6 +2467,49 @@ def test_refusal_generic_uses_title_and_detail() -> None:
     text = render.refusal(problem)
     assert "Namespace not whitelisted" in text
     assert "acme" in text
+
+
+def test_refusal_internal_never_renders_its_detail() -> None:  # slice 085 (§4c)
+    # An `internal` problem's detail says what broke INSIDE the controller, not what the operator
+    # should do — here the raw httpx failure a failed worker call used to hand straight to the
+    # chat. The refusal keeps the controller's title and swaps the detail for the retry line, so
+    # neither the exception repr nor the URL it carries reaches the operator.
+    problem = Problem(
+        type="internal",
+        title="Worker call failed",
+        status=500,
+        detail=(
+            'ConnectError("[Errno -2] Name or service not known") — '
+            "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/500"
+        ),
+    )
+    text = render.refusal(problem)
+    assert "Worker call failed" in text  # the curated title still reaches the operator
+    assert "http" not in text
+    assert "developer.mozilla.org" not in text
+    assert "ConnectError" not in text
+    assert "try again" in text.lower()
+
+
+def test_refusal_internal_without_detail_renders_cleanly() -> None:  # slice 085 (§4c)
+    # What the controller sends today (it pins detail=None on the internal outcomes): title plus
+    # the retry line, and nothing else — no blank line, no dangling separator.
+    problem = Problem(type="internal", title="Something failed", status=500)
+    text = render.refusal(problem)
+    assert text.splitlines() == ["<b>Something failed</b>", render._RETRY_LINE]
+
+
+def test_refusal_suppression_is_internal_only_not_type_blind() -> None:  # slice 085 (§4c)
+    # Only `internal` loses its detail. Every other type's detail is operator-facing copy and
+    # still renders — including a type refusal() has no special case for.
+    problem = Problem(
+        type="capability-unavailable",
+        title="Tunnel unavailable",
+        status=409,
+        detail="the code tunnel is not enabled for this environment",
+    )
+    text = render.refusal(problem)
+    assert "the code tunnel is not enabled for this environment" in text
 
 
 def test_esc_escapes_html() -> None:

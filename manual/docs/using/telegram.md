@@ -75,8 +75,8 @@ The card is the environment's home screen:
 - a status header (**Running**, **Stopped**, …), with the reason when there is one;
 - the environment's name — and, when you have renamed it, the underlying id beneath it;
 - what it is: `repository · branch · profile`;
-- on a running environment, the exposed **port links** (tap to open) and an `smb://…` line for
-  mounting its `/work` from your desktop;
+- on a running environment, the exposed **port links** (tap to open) and — where this KubeCoder
+  serves the file share at all — a `\\host\work` line for mounting its `/work` from your desktop;
 - when a build failed, which setup step failed and the tail of its output.
 
 The card is **live**: as the environment moves through its lifecycle — ready, stopped, resumed,

@@ -80,21 +80,31 @@ configured the block ends with one `<a href>` body line, **Open in Headlamp**, d
 pod's container logs. The link is pure templating (D040): the configured opaque URL with its literal
 `{env_id}` token replaced by the env id, HTML-escaped (mirroring the tunnel device-login line, see
 [tunnel.md](tunnel.md)). It is a **body line, not a button**, so the env-detail keyboard shape is
-unchanged across every status. Unset ⇒ no line, no error; the line is one short addition to the
-already budget-clamped block, so the 4096 ceiling holds (slice 041, BT-09..BT-11).
+unchanged across every status. Unset ⇒ no line, no error (slice 041, BT-09..BT-11).
+
+The configured template is free-form operator input, so the link is bounded like every other free
+string in the body (slice 085): a rendered line longer than `_HEADLAMP_LINK_BUDGET` is dropped whole
+— a clamped `href` would be a dead link, not a shorter one — and a line that does render is charged
+to the setup section's own ceiling rather than appended on top of it. See the budget section below.
 
 ## The samba /work share line
 
-Every env pod serves its `/work` over authenticated SMB (controller-composed env-pod infrastructure,
-uniform across all envs), so the env-detail body carries one copyable `<code>` line for it: `Files
-(SMB): smb://pvginkel@<dns_name>/work` (`_samba_line`, `render.py`). It is **body text, not a button**
-— `smb://` is not a tappable Telegram URL, exactly like the non-URL L4 port links. The share (`work`)
-and user (`pvginkel`) are hard-coded and the default `:445` port is omitted; the `<dns_name>` is the
-env's existing `endpoints.dns_name`, HTML-escaped (no new controller field — the bot renders it from
-the env snapshot it already holds). The line renders **only when the env is `running`** (the share is
-reachable only while the pod is up) **and `dns_name` is populated (non-empty)** — a non-running env,
-or a just-started running env whose DNS name is not yet set, shows no line rather than a broken/half
-string (slice 069).
+When the deployment composes the Samba sidecar into env pods, each pod serves its `/work` over
+authenticated SMB, and the env-detail body carries one copyable `<code>` line for it: `Files (SMB):
+\\<dns_name>\work` (`_samba_line`, `render.py`) — the Windows UNC form. It is **body text, not a
+button** — a UNC path is not a tappable Telegram URL, exactly like the non-URL L4 port links and
+like the `smb://` form it replaced (slice 085). It carries **no username**: the share is
+authenticated, but the client asks for the account, so baking one operator's name into a copyable
+path only makes it wrong for anyone else. The share name (`work`) is hard-coded and the default
+`:445` port is omitted; the `<dns_name>` is the env's existing `endpoints.dns_name`, HTML-escaped.
+
+Three gates, all required. **`capabilities.samba.enabled`** (D170) is the deployment-wide signal
+that the controller composed the sidecar at all — with samba absent fleet-wide the line is **absent
+rather than dead**. D170 has consumers apply their own gates on top of it (it means *composed*, not
+*up*), and this one keeps both of its older ones: the env must be **`running`** (the share is
+reachable only while the pod is up) **and `dns_name` populated (non-empty)** — a non-running env, or
+a just-started running env whose DNS name is not yet set, shows no line rather than a broken/half
+path (slice 069).
 
 ## The status_reason rider
 
@@ -124,12 +134,16 @@ port/samba) each close under 4096 against a setup section packed to its ceiling 
 cap maxed. For that guarantee to hold the setup section must be a *true* rendered-length ceiling, so
 its budget loop counts each step line's inter-line newline (a flood of tiny failed steps otherwise
 overshoots the ceiling by ~one char per step); so a manifest-rich env at full budget stays
-renderable (measured by
-`test_env_detail_worst_case_*`). One documented exception: on the error branch the
-operator-configurable *Open in Headlamp* deep-link (`_headlamp_link`, appended only when
-`KUBECODER_HEADLAMP_LOGS_URL` is set — unset in prod today) is *not* counted in the setup budget,
-so a long URL template can push the error card past 4096. This pre-existing gap is tracked in
-Triage, not closed by slice 072 (the worst-case tests above don't set `headlamp_logs_url`).
+renderable (measured by `test_env_detail_worst_case_*`).
+
+The *Open in Headlamp* deep-link is part of that ceiling too (slice 085). It used to be appended
+**on top of** the setup budget, so a long `KUBECODER_HEADLAMP_LOGS_URL` template took the error
+branch to 4205 rendered chars — an unrenderable message. Now `_setup_section` renders the link
+first and subtracts its cost from the step ceiling: with a long template it is the *failed steps*
+that give way, never the 4096 limit. The worst-case guards set a deliberately pathological
+~180-char template — **not** the ~36-char value the chart will hold once it points at the
+controller's short redirect, which would make the guard pass vacuously — and measure the error
+branch at 3914 and the running branch at 3839.
 
 ## Other display formatting
 

@@ -124,6 +124,18 @@ The copy is operator-facing:
 the problem title and detail, plus, for an `admission-blocked` capacity refusal, a concrete
 `Node X is at capacity (running/cap). Stop or delete an env, then try again.`
 
+With one exception: an **`internal`** problem's `detail` is never rendered (slice 085). Every other
+type's detail is copy written for the operator; `internal` is what the controller raises when
+something broke *inside* it, and that detail describes the failure — an upstream client's error
+repr, say — not anything the operator can act on. So an `internal` refusal shows the controller's
+curated title plus the same generic retry line `something_went_wrong()` uses, and nothing else. The
+controller withholds the text at the source too (its `internal` refusals carry a title and no
+detail, the raw text going to its log), but the suppression here is keyed on the **type**, so it
+holds for whatever an `internal` problem carries next; a type `refusal()` has no case for keeps
+rendering its detail. This is only the synchronous-refusal path — the env card's error line comes
+from the env snapshot's `last_error` (`ErrorInfo`), whose `internal` detail *is* curated operator
+copy and still renders in full.
+
 A second special-cased refusal is the rename **`409 name-conflict`** (slice 052, BT-09): when the
 chosen display name is already used by another environment, `refusal()` appends a concrete
 `That name is already used by another environment — try a different one.` line alongside the

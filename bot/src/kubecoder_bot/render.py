@@ -29,6 +29,7 @@ from kubecoder_contracts import (
     Environment,
     EnvStatus,
     Problem,
+    ProblemType,
     RepoItem,
     SessionView,
     SetupStatus,
@@ -244,13 +245,19 @@ def intro() -> RenderedMessage:
     :func:`url_button` — deliberately. Telegram permits one ``reply_markup`` per message, and
     ``send_or_edit`` prefers ``reply_keyboard`` over ``buttons`` when both are set, so an inline
     button here would be silently dropped while the action bar survived. The anchor keeps both:
-    one message, action bar intact, link still tappable."""
+    one message, action bar intact, link still tappable.
+
+    This is also what any unrecognised text gets (``idle_text``), so the copy reads as a friendly
+    **introduction** rather than a command reference (slice 085): it says what KubeCoder is, points
+    at the three action-bar buttons, and names ``/help`` as the way back to this screen. It
+    deliberately enumerates no other commands and does **not** name ``/start`` — the operator who
+    lands here by typing something unexpected needs an entry point, not a syntax list."""
     text = (
         "<b>KubeCoder</b>\n"
         "Per-project dev environments running in Kubernetes.\n\n"
         "Use the action bar below — <b>Create</b> a new environment, <b>Envs</b> to list the "
         "ones you have, <b>Capacity</b> to check node headroom. It is the primary way to act.\n\n"
-        "The typed commands still work: /create, /ls, /capacity, /start, /help.\n\n"
+        "/help brings this screen back whenever you want it.\n\n"
         f'Full manual: <a href="{MANUAL_URL}">{MANUAL_URL}</a>'
     )
     return RenderedMessage(text, reply_keyboard=action_keyboard())
@@ -376,17 +383,25 @@ def _port_links(env: Environment) -> list[str]:
 
 def _samba_line(env: Environment) -> str | None:
     """The samba ``/work`` share connection line (slice 069): a single copyable ``<code>`` body
-    line in the macOS/GNOME "Connect to Server" form ``smb://pvginkel@<dns_name>/work``, built from
-    the env's existing ``endpoints.dns_name`` (no new controller field). Like the non-URL L4 port
-    links it is **body text, not a button** — ``smb://`` is not a tappable Telegram URL. Samba is
-    uniform env-pod infrastructure, so the line is gated on state alone: it renders only when the
-    env is ``running`` (the share is reachable only while the pod is up) AND ``dns_name`` is
-    populated (a just-started env with no DNS name would print a broken string) — otherwise no line.
-    The ``dns_name`` is HTML-escaped like the other operator-facing strings; the share (``work``)
-    and user (``pvginkel``) are hard-coded and the default ``:445`` port is omitted."""
+    line in the Windows UNC form ``\\\\<dns_name>\\work``, built from the env's existing
+    ``endpoints.dns_name``. Like the non-URL L4 port links it is **body text, not a button** — a
+    UNC path is not a tappable Telegram URL, no more than the ``smb://`` form it replaced. It
+    carries **no username**: the share is authenticated, but the client prompts for the account,
+    so baking one into the copyable path only makes it wrong for anyone else (slice 085).
+
+    Three gates, all required. The deployment-wide ``capabilities.samba.enabled`` signal (D170)
+    says the controller composed the Samba sidecar into env pods at all — with samba absent
+    fleet-wide there is nothing to mount, so the line does not render. On top of that (D170 has
+    consumers apply their own gates) the env must be ``running`` — the share is reachable only
+    while the pod is up — AND its ``dns_name`` populated, since a just-started env with no DNS
+    name would print a broken path. The ``dns_name`` is HTML-escaped like every other
+    operator-facing string (a ``\\`` is not an HTML entity, but the host is still untrusted
+    input); the share name (``work``) is hard-coded and the default ``:445`` port is omitted."""
+    if not env.capabilities.samba.enabled:
+        return None
     if env.status != EnvStatus.running or not env.endpoints.dns_name:
         return None
-    return f"Files (SMB): <code>smb://pvginkel@{esc(env.endpoints.dns_name)}/work</code>"
+    return f"Files (SMB): <code>\\\\{esc(env.endpoints.dns_name)}\\work</code>"
 
 
 # The failed-step body's section ceiling: a hard cap on the cumulative rendered length of the
@@ -399,6 +414,15 @@ def _samba_line(env: Environment) -> str | None:
 # markup) is comfortably below this ceiling, so the section — header + body + summary + the tiny
 # surrounding lines — stays well under 4096 at ANY failure count.
 _SETUP_BUDGET = 2400
+
+# The `Open in Headlamp` deep link's own ceiling (R5 / R-024). The link belongs to the setup-failed
+# block, and its URL comes from a free-form operator-set template (KUBECODER_HEADLAMP_LOGS_URL), so
+# it is an unbounded contributor exactly like every other free string here — it used to be appended
+# on top of _SETUP_BUDGET rather than counted in it, which let a long template push the error card
+# past 4096. Two rules close that: a rendered line longer than this ceiling is dropped entirely
+# (a truncated href is a dead link — better no link than a broken one), and a line that does render
+# comes OFF the step ceiling in _setup_section, so the section total stays _SETUP_BUDGET either way.
+_HEADLAMP_LINK_BUDGET = 400
 
 # A modest fixed cap on the per-step command line's rendered length — commands are normally
 # short, but the contract puts no bound on them, so we clamp to keep the message bounded.
@@ -437,12 +461,16 @@ _NOTIFICATION_BUDGET = 3900
 # — R4's "dump on ready": the ports are reachable only while the pod is up), so it can never share a
 # message with the error line, which renders only under `env.status == error`. And _setup_section
 # now counts its own inter-line newlines, so _SETUP_BUDGET is a TRUE rendered-length ceiling (a
-# section of many tiny failed steps used to overshoot it by ~one char per step). The two
-# mutually-exclusive worst-case branches therefore both close under 4096 with real headroom —
-# measured by sweeping every setup-step shape (tiny steps pack the newline overhead hardest)
-# against every per-field cap maxed simultaneously:
-#     error branch   (error line ~600, no ports / no samba)                      max 3920  < 4096
-#     running branch (ports ≈425 + samba ≈115, no error line)                    max 3864  < 4096
+# section of many tiny failed steps used to overshoot it by ~one char per step) — and it counts the
+# `Open in Headlamp` link too (_HEADLAMP_LINK_BUDGET above): the link's cost comes off the step
+# ceiling instead of riding on top of it, which with a ~180-char configured template took this very
+# error branch to 4205 rendered chars — an unrenderable message. The two mutually-exclusive
+# worst-case branches therefore both close under 4096 with real headroom — measured by sweeping
+# every setup-step shape (tiny steps pack the newline overhead hardest) against every per-field cap
+# maxed simultaneously, with and without that pathological template (the link never raises the
+# maximum now, since the steps give way by at least what it costs):
+#     error branch   (error line ~600, no ports / no samba)                      max 3914  < 4096
+#     running branch (ports ≈425 + samba ≈95, no error line)                     max 3839  < 4096
 # See test_render.py::test_env_detail_worst_case_* for the measured, non-vacuous guards.
 _PORT_LABEL_BUDGET = 30  # each link's "{name} :{port}" label
 _PORT_URL_BUDGET = 90  # each link's url (href / <code> body)
@@ -530,9 +558,14 @@ def _setup_section(
     if setup.overall == SetupStepStatus.succeeded:
         return ["Setup succeeded"]
     failed = [s for s in setup.steps if s.status == SetupStepStatus.failed]
+    link = _headlamp_link(env_id, headlamp_logs_url)
     if not failed:
-        return ["Setup failed", *_headlamp_link(env_id, headlamp_logs_url)]
+        return ["Setup failed", *link]
     lines = ["Setup failed:"]
+    # The Headlamp link is part of this section, so its rendered cost (its line plus the "\n" the
+    # join adds) comes OFF the step ceiling instead of being appended on top of it: with a long
+    # configured template it is the failed steps that give way, never the 4096-char message limit.
+    ceiling = _SETUP_BUDGET - sum(len(one) + 1 for one in link)
     # Budget-driven cap, not a fixed step count: render full detail for as many of the FIRST
     # failed steps as fit under the section ceiling, accumulating each step's rendered cost.
     # The first step is always shown (even if alone it would overshoot — its command and tail
@@ -552,7 +585,7 @@ def _setup_section(
         # review). Counting the join makes _SETUP_BUDGET a true rendered-length ceiling that the
         # per-field, error, and port-links budgets all rely on.
         cost = sum(len(line) + 1 for line in step_lines)
-        if shown > 0 and used + cost > _SETUP_BUDGET:
+        if shown > 0 and used + cost > ceiling:
             break
         lines.extend(step_lines)
         used += cost
@@ -560,7 +593,7 @@ def _setup_section(
     remaining = len(failed) - shown
     if remaining > 0:
         lines.append(f"… and {remaining} more failed")
-    lines.extend(_headlamp_link(env_id, headlamp_logs_url))
+    lines.extend(link)
     return lines
 
 
@@ -568,12 +601,20 @@ def _headlamp_link(env_id: str, headlamp_logs_url: str | None) -> list[str]:
     """The one-line ``Open in Headlamp`` deep link for the setup-failed block, or no line when
     unconfigured (BT-09/BT-10). The opaque configured template's ``{env_id}`` token is
     substituted with the env id; the resulting URL is HTML-escaped (matching
-    ``tunnel_login_message``). The link is one short line on an already budget-clamped block,
-    so the message stays under Telegram's ~4096-char limit."""
+    ``tunnel_login_message``).
+
+    The template is free-form operator input, so the rendered line is bounded like every other
+    free string in the body: past :data:`_HEADLAMP_LINK_BUDGET` there is no line at all, since a
+    clamped href would be a dead link rather than a shorter one. Within the budget the line's
+    cost is charged to :data:`_SETUP_BUDGET` by the caller, so the section — and the message —
+    stays under Telegram's ~4096-char limit at any configured template length."""
     if headlamp_logs_url is None:
         return []
     link = headlamp_logs_url.replace("{env_id}", env_id)
-    return [f'<a href="{esc(link)}">Open in Headlamp</a>']
+    line = f'<a href="{esc(link)}">Open in Headlamp</a>'
+    if len(line) > _HEADLAMP_LINK_BUDGET:
+        return []
+    return [line]
 
 
 def _tunnel_control(env: Environment) -> InlineKeyboardButton:
@@ -1266,12 +1307,27 @@ def capacity_view(cap: CapacityView, labels: dict[str, str]) -> RenderedMessage:
 
 # --- synchronous refusals (R6) ----------------------------------------------------------
 
+# The one "that didn't land, try again" line, shared by the two places where the bot has nothing
+# operator-facing to say about a failure: the last-resort error notice and an `internal` refusal,
+# whose problem detail is deliberately not shown. One string keeps the two in one voice.
+_RETRY_LINE = "That action didn't go through. Please try again in a moment."
+
 
 def refusal(problem: Problem) -> str:
     """Render a controller problem+json refusal inline (admission 409, namespace 403,
-    validation 422, …) directly from the response — not as a separate event."""
+    validation 422, …) directly from the response — not as a separate event.
+
+    Every problem type's ``detail`` is curated operator-facing copy and renders verbatim —
+    except ``internal``, the one type whose detail describes what broke *inside* the controller
+    (an upstream client's error repr, say) rather than what the operator should do. That detail
+    is never rendered: an ``internal`` refusal shows the controller's title plus the generic
+    retry line, the same voice :func:`something_went_wrong` uses. The suppression is keyed on the
+    type, not on the shape of the text, so it holds for whatever an ``internal`` problem carries
+    next; an unrecognised type keeps rendering its detail (the default)."""
     lines = [f"<b>{esc(problem.title)}</b>"]
-    if problem.detail:
+    if problem.type == ProblemType.internal:
+        lines.append(_RETRY_LINE)
+    elif problem.detail:
         lines.append(esc(problem.detail))
     extra = problem.model_extra or {}
     if problem.type == "admission-blocked":
@@ -1294,10 +1350,7 @@ def something_went_wrong() -> str:
     unhandled exception escapes a handler, so a failed action always yields operator-visible
     feedback instead of a silently dismissed spinner. Deliberately generic — a genuine controller
     refusal renders its specific problem via :func:`refusal`; this is only the net for the rest."""
-    return (
-        "<b>Something went wrong</b>\n"
-        "That action didn't go through. Please try again in a moment."
-    )
+    return f"<b>Something went wrong</b>\n{_RETRY_LINE}"
 
 
 def view_expired() -> RenderedMessage:

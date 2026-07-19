@@ -132,9 +132,14 @@ The entry surface is a **persistent reply-keyboard action bar** plus the intro g
   by dedicated label handlers so they are never swallowed by the fuzzy-search step. (A repo literally
   named `Create`/`Envs`/`Capacity` is unsearchable mid-create — action-bar taps win; an accepted
   edge.)
-- **The intro** — `intro()` (`render.py`) is now **guidance text only**, no inline action buttons; it
-  states the action bar is primary while the typed slash commands still work. It carries the action
-  bar's reply keyboard.
+- **The intro** — `intro()` (`render.py`) is **guidance text only**, no inline action buttons; it
+  carries the action bar's reply keyboard. Its copy is a friendly **introduction**, not a command
+  reference (slice 085): it says what KubeCoder is, names the three action-bar buttons as the
+  primary way to act, and points at `/help` for getting back to this screen. It enumerates no other
+  typed commands and never mentions `/start`. That is deliberate — the same view is what any
+  unrecognised text gets back (`idle_text`, `handlers.py`), so it is read most often by an operator
+  who typed something the bot did not expect, and that operator needs an entry point rather than a
+  syntax list.
 - **The manual link** — the intro's last line points at the operator manual (`MANUAL_URL`,
   `render.py` — the literal `https://kubecoder.home/help/`, the same address `kc`'s help footer
   carries). `Settings` (`config.py`) has no key for the manual's origin, so it is a render-layer
