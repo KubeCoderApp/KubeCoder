@@ -179,10 +179,12 @@ command prints `Opening session "claude-2" in VS Code…`, and exits.
   window.
 
 When no window opens the session, the command **falls back to attaching in the terminal you ran it
-from**, so it always does something useful. That happens when nothing is connected at all — a bare
-pod shell — and also when the terminal you typed in belongs to a window that is no longer listening,
-most often after that window was reloaded. A **fresh terminal** in the window you want the panel in
-is what puts you back on the panel path; `kc session attach <name>` reaches the session either way.
+from**, so it always does something useful. That happens when **no window is connected** to the
+environment at all, and also when the terminal you typed in belongs to a window that is no longer
+listening, most often after that window was reloaded. Note it is the *windows* that decide this, not
+where you are standing: run `kc session` from a pod shell while a window is attached and you still
+get a panel, in every connected window. A **fresh terminal** in the window you want the panel in is
+what puts you back on the panel path; `kc session attach <name>` reaches the session either way.
 
 That fallback is the default, not the rule. Two flags override it, on `kc session` in every form —
 bare, `--new` and `--ui` alike:
@@ -331,8 +333,14 @@ inside it. Two things you may notice follow from that:
 - **Nothing lands in your shell history.** The attach is never typed into a shell, so it does not
   appear in `~/.bash_history`.
 
-When the attach ends, the panel's process has ended with it, and VS Code closes the tab rather than
-leaving a dead shell sitting there.
+When you leave the session the attach ends with it, and since that attach **is** the panel's whole
+process, VS Code closes the tab rather than leaving a dead shell sitting there.
+
+If the attach cannot reach the session it writes the reason into the panel and exits non-zero
+instead — a session that never came up within its ten-second wait is the one you are most likely to
+meet. Whether the tab lingers long enough to read that message is up to your VS Code. So if a panel
+appears and vanishes, run `kc session attach <name>` in a terminal: same attach, same message, in
+something that stays put.
 
 **A session created later gets a panel too — and by a different rule.** Start one from Telegram, or
 with `kc session` in a plain pod shell, and a panel for it appears on its own in **every** connected

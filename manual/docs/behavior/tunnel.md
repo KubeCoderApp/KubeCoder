@@ -46,6 +46,8 @@ signed in. A refreshed login is likewise shared: there is no per-environment cop
 
 - The **session-restore extension** is installed into the tunnel automatically and reopens a terminal
   panel per live Claude session, attached — see [what VS Code restores](sessions.md#what-vs-code-restores).
+  It declares a floor of **VS Code 1.93**, so keep your local editor at or above that: an older one
+  does not load it, and that costs the panels as well as the window title below.
 - The VS Code Remote server (the big download) is **persisted across pod restarts**, so reconnecting
   to an environment you have used before does not re-download it.
 - A **restart** — a Stop/Start, or a `full-sync` — takes the tunnel down and brings it back up. Your
