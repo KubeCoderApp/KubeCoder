@@ -74,8 +74,8 @@ the env_id) that navigates to that env's detail (slice 041, BT-06).
 
 Everything the card says is *wrong* with an env comes from one place: `Environment.issues`, the
 env's single error/warning channel, rendered by `_issues_section` (`render.py`). There is no
-per-mechanism block any more — the `Last restart: …` line and the `last_error` line it replaced are
-both gone, along with the fields behind them.
+per-mechanism block any more — the `Last restart: …` line (from `pod.restart`) and the `last_error`
+line beside it are both gone, and the bot reads neither field.
 
 An entry is **pure prose**: a severity, a title, an optional detail, an optional time. It carries no
 `kind`, no id and no machine-readable discriminator, so **the renderer never branches on issue
