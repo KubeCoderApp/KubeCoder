@@ -2473,6 +2473,117 @@ def test_manifest_repos_parse_identically_regardless_of_shared() -> None:
     assert true.repos[0].shared is True
 
 
+# --- optional repos[].path, defaulted by git-clone convention (slice 090) ----------------
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        # case is PRESERVED exactly as `git clone` preserves it — `Lib`, never `lib`
+        ("https://github.com/pvginkel/Lib", "Lib"),
+        ("https://github.com/pvginkel/Lib.git", "Lib"),
+        ("https://github.com/pvginkel/Lib/", "Lib"),
+        # an ordinary repo's url is NOT GitHub-HTTPS-constrained: the derivation is a general
+        # git-clone naming rule, not the controller's GitHub parser
+        ("git@github.com:pvginkel/Lib.git", "Lib"),
+    ],
+)
+def test_extra_repo_path_derived_from_url_by_git_clone_convention(url: str, expected: str) -> None:
+    # CT-01/CT-06: an omitted `path` derives the folder `git clone <url>` would create — the
+    # url's last path segment, trailing '/' ignored, '.git' stripped, case preserved.
+    repo = ExtraRepo.model_validate({"url": url})
+    assert repo.path == expected
+
+
+def test_extra_repo_explicit_path_is_never_overridden() -> None:
+    # CT-04: the derivation only FILLS an omitted path; it never overrides, rewrites or
+    # normalizes an authored one — including one that differs from what the url would derive.
+    repo = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "path": "vendor/x"})
+    assert repo.path == "vendor/x"
+
+
+def test_extra_repo_authored_traversal_path_still_parses() -> None:
+    # CT-07: an AUTHORED path's shape is slice 065's to validate, not 090's. The asymmetry is
+    # deliberate: 090 polices what its own derivation emits (see the underivable-url test
+    # below), not what the operator writes. Do not "unify" the two.
+    repo = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "path": ".."})
+    assert repo.path == ".."
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_extra_repo_path_derives_for_shared_and_ordinary_alike(shared: bool) -> None:
+    # CT-03: a `shared: true` entry also carries a `path` (its pod mount point) and derives it
+    # on exactly the same terms — no special case.
+    repo = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "shared": shared})
+    assert repo.path == "Lib"
+    assert repo.shared is shared
+
+
+def test_manifest_repos_resolve_independently_and_keep_order() -> None:
+    # CT-01/CT-02: a mixed list — some entries authored, some derived — resolves each entry
+    # independently, in order, and every parsed `path` is a plain str (never None), which is
+    # what leaves every consumer untouched.
+    manifest = Manifest.model_validate(
+        {
+            "repos": [
+                {"url": "https://github.com/pvginkel/Lib"},
+                {"url": "https://github.com/pvginkel/Other.git", "path": "vendor/other"},
+                {"url": "git@github.com:pvginkel/Third.git"},
+            ]
+        }
+    )
+    assert [repo.path for repo in manifest.repos] == ["Lib", "vendor/other", "Third"]
+    assert all(isinstance(repo.path, str) for repo in manifest.repos)
+
+
+def test_extra_repo_omitted_and_explicit_path_parse_equal() -> None:
+    # CT-02: an omitted `path` and an explicit one with the same effective value parse to EQUAL
+    # models — which is why dropping a redundant `path` does not churn the restart fingerprint.
+    derived = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib.git"})
+    authored = ExtraRepo.model_validate(
+        {"url": "https://github.com/pvginkel/Lib.git", "path": "Lib"}
+    )
+    assert derived == authored
+    assert derived.model_dump() == authored.model_dump()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com",  # only a host — no path to derive from
+        "https://github.com/pvginkel/.git",  # nothing left once '.git' is stripped
+        "https://github.com/pvginkel/.",  # '.' is not a usable folder name
+        "https://github.com/pvginkel/..",  # '..' — traversal out of the env work root
+    ],
+)
+def test_extra_repo_underivable_url_without_path_is_a_validation_error(url: str) -> None:
+    # CT-05: with `path` omitted, a url whose derived segment is empty / '.' / '..' is a
+    # PARSE-TIME validation error naming the offending url (the message must be actionable —
+    # the operator has to be able to tell which entry is wrong). A derivation that emitted '..'
+    # would reach the env work root unchecked.
+    with pytest.raises(ValidationError) as exc:
+        ExtraRepo.model_validate({"url": url})
+    assert url in str(exc.value)
+
+
+def test_manifest_underivable_url_error_carries_the_entry_index() -> None:
+    # CT-05: raising inside ExtraRepo lands on the existing read_manifest -> ManifestInvalid
+    # plumbing (422 on sync, async environment.error on create) with the offending entry's
+    # index in `loc` for free.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {"repos": [{"url": "https://github.com/pvginkel/Lib"}, {"url": "https://github.com"}]}
+        )
+    assert exc.value.errors()[0]["loc"][:2] == ("repos", 1)
+
+
+def test_extra_repo_underivable_url_with_explicit_path_parses() -> None:
+    # CT-04/CT-05: the underivable check constrains the DERIVATION's output only. A url the
+    # derivation could not use is irrelevant when the operator supplied the path themselves.
+    repo = ExtraRepo.model_validate({"url": "https://github.com", "path": "Lib"})
+    assert repo.path == "Lib"
+
+
 @pytest.mark.parametrize("kind", [DeadWeightKind.shadowed, DeadWeightKind.orphaned])
 def test_dead_weight_copy_round_trips_camel_case(kind: DeadWeightKind) -> None:
     # SC-02 / 103 CT-05: `DeadWeightCopy` SURVIVES the retirement of the

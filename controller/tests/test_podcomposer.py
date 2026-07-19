@@ -2592,6 +2592,25 @@ def test_validate_shared_repos_rejects_duplicate_slug_and_path() -> None:
         validate_shared_repos(dup_path, config)
 
 
+def test_validate_shared_repos_dedup_sees_derived_paths() -> None:
+    # CT-07 (slice 090): with `repos[].path` now optional, the existing shared-only `seen_path`
+    # dedup naturally operates on DERIVED paths — two shared repos from different owners whose
+    # urls both derive the folder `Lib` collide, without either entry authoring a path. The
+    # guard itself is unchanged; this pins the behaviour shift the new input shape causes.
+    manifest = Manifest.model_validate(
+        {
+            **SAMPLE_MANIFEST,
+            "repos": [
+                {"url": "https://github.com/netide/Lib", "shared": True},
+                {"url": "https://github.com/pvginkel/Lib.git", "shared": True},
+            ],
+        }
+    )
+    assert [extra.path for extra in manifest.repos] == ["Lib", "Lib"]
+    with pytest.raises(ManifestInvalid, match="mount path"):
+        validate_shared_repos(manifest, ControllerConfig.model_validate(SAMPLE_CONFIG))
+
+
 def test_shared_repo_and_tool_annotations_coexist() -> None:
     # TS-05-06 (M2): a manifest with BOTH a tool sidecar AND a shared repo carries BOTH annotation
     # keys in one merged dict — neither clobbers the other (each independently omitted when empty).

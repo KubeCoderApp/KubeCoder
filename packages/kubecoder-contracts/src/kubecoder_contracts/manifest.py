@@ -29,6 +29,43 @@ _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 # parsing the captured numeric part as a float (this pattern alone still matches `0`/`0.0`).
 _SHM_QUANTITY = re.compile(r"^(?P<value>\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|k|M|G|T)?$")
 
+# A url scheme prefix (`https://`, `ssh://`, `git://`, `file://`, ...). Used only to split the
+# authority off a url so the *path* is what the clone folder is derived from.
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
+
+# A derived segment that is not a usable folder name. `.`/`..` matter most: a url ending in
+# `/..` would otherwise derive `..` and be joined onto the env work root unchecked.
+_UNUSABLE_FOLDER_NAMES = frozenset({"", ".", ".."})
+
+
+def _derive_clone_folder(url: str) -> str | None:
+    """The folder `git clone <url>` would create, or None when the url carries no usable one.
+
+    A general git-clone naming rule — the url's last path segment, trailing `/` ignored and a
+    `.git` suffix stripped, **case preserved**. Deliberately NOT built on the controller's
+    `gitclient.repo_slug` (lowercases + DNS-slugifies to the shared-pool dedup slug, D122) or
+    `gitclient.parse_github_repo` (GitHub-HTTPS-only): an ordinary extra repo's url is
+    unconstrained, and either would respectively mangle the folder name or narrow the accepted
+    url set. Pure and cheap — the manifest is re-parsed on every reconciliation.
+    """
+    candidate = url.strip().rstrip("/")
+    scheme = _URL_SCHEME.match(candidate)
+    if scheme:
+        # scheme://[user@]host[:port]/<path> — the authority is never part of the path, so a
+        # host-only url has nothing to derive from.
+        _authority, separator, path = candidate[scheme.end() :].partition("/")
+        candidate = path if separator else ""
+    else:
+        # scp-like `[user@]host:<path>` (git's own rule: a ':' before any '/'). A plain local
+        # path is left alone.
+        host, separator, path = candidate.partition(":")
+        if separator and "/" not in host:
+            candidate = path
+    segment = candidate.rsplit("/", 1)[-1]
+    if segment.endswith(".git"):
+        segment = segment[: -len(".git")]
+    return None if segment in _UNUSABLE_FOLDER_NAMES else segment
+
 
 class ManifestBase(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -36,11 +73,36 @@ class ManifestBase(BaseModel):
 
 class ExtraRepo(ManifestBase):
     url: str
-    path: str  # cloned into /work/<path>
+    # Cloned into /work/<path>. OPTIONAL to author: an omitted `path` is derived from `url` by
+    # git-clone convention in `_default_path` below, which runs BEFORE field validation — so on
+    # the parsed model `path` is always a resolved `str`, never None, and every consumer (clone
+    # destination, sync results, repoDirs, shared mounts, the restart fingerprint) sees the
+    # effective path with no change.
+    path: str
     ref: str | None = None
     # mount from the shared clone pool instead of a per-env checkout; single word -> no alias
     # (cf. `tools`/`tty`); controller-consumed only, not projected to the worker
     shared: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_path(cls, data: Any) -> Any:
+        # `mode="before"` is load-bearing, not incidental: the default must materialize ahead of
+        # field/shape validation so a validator added later to `path` sees the EFFECTIVE
+        # (derived-or-explicit) value rather than an absent one.
+        if not isinstance(data, dict) or data.get("path") is not None:
+            return data  # an authored path always wins — never overridden, rewritten, normalized
+        url = data.get("url")
+        if not isinstance(url, str):
+            return data  # let field validation report the missing/ill-typed `url`
+        derived = _derive_clone_folder(url)
+        if derived is None:
+            raise ValueError(
+                f"repo url {url!r} has no path to derive a checkout folder from; give the entry "
+                "an explicit `path` (an omitted one defaults to the folder `git clone <url>` "
+                "would create)"
+            )
+        return {**data, "path": derived}
 
 
 class ServiceSelector(ManifestBase):

@@ -120,10 +120,10 @@ profile: <profile-name>
 # Extra repositories, cloned into /work/<path> alongside the primary one.
 repos:
   - url: https://github.com/acme/shared-lib
-    path: shared-lib
     ref: develop            # optional; only a fresh clone follows it
+                            # no `path` -> /work/shared-lib, the folder `git clone` would create
   - url: https://github.com/acme/reference-docs
-    path: reference-docs
+    path: docs              # optional; overrides the derived folder (/work/reference-docs)
     shared: true            # one clone, shared by every environment of this project, mounted in
 
 capabilities:
@@ -239,9 +239,17 @@ Extra repositories checked out alongside the primary one. A list of entries:
 | Key | Meaning |
 | --- | --- |
 | `url` | the clone URL (required) |
-| `path` | where it lands: `/work/<path>` (required) |
+| `path` | where it lands: `/work/<path>` (optional — defaults to the folder `git clone <url>` would create) |
 | `ref` | the branch to check out — **on a fresh clone only** |
 | `shared` | `true` = one clone shared by every environment of this project, *mounted* into the pod (default `false`) |
+
+**Leave `path` out and you get the obvious folder.** The default is the directory `git clone <url>`
+would create: the last segment of the URL, with a trailing `/` ignored and a `.git` suffix stripped,
+spelled exactly as the URL spells it — `https://github.com/acme/Shared-Lib` lands at
+`/work/Shared-Lib`, capitals and all. Write `path` yourself only when you want a *different* folder;
+what you write is taken verbatim. If the URL has no folder name to give (it is just a host, or it
+ends in `/.`, `/..` or `/.git`), the manifest is rejected and the message names the URL — give that
+entry an explicit `path`.
 
 - An **ordinary** entry (`shared` absent or `false`): adding one is picked up by a sync — the missing
   checkout is cloned, no restart needed (class 1: a `safe-sync` does it as long as nothing
