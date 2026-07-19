@@ -221,10 +221,13 @@ line and the footer) plus each tab's real per-row cost (a Reconnect row is two l
 separator *between* rows, so v rows cost 3v−1; a New row is one line, so v rows cost v). On any
 terminal height the frame fits and the footer stays visible, down to a viewport too short for even
 one row — which yields an **empty** window rather than forcing a row on screen, because an alternate
-screen has no scrollback and a row past the bottom edge is **lost**, not scrolled. Below the fixed
-cost itself (a viewport under seven rows) the assembled frame drops **leading** lines, so the footer
-— the line the operator needs, and the one an alternate screen would otherwise silently eat — always
-survives.
+screen has no scrollback and a row past the bottom edge is **lost**, not scrolled. Shorter still and
+the chrome alone stops fitting: the assembly never costs fewer than **five** lines — the three glued
+top lines, one filler and the footer — plus one for each scroll indicator that renders. There the
+frame drops **leading** lines, so the footer — the line the operator needs, and the one an alternate
+screen would otherwise silently eat — always survives. (The exact height at which that bites is a
+property of the frame assembled, not of the reserved fixed cost: it is lower than
+`tabFrameFixedRows`, and differs by tab and by how many indicators show.)
 
 Reserving **both** indicators unconditionally is what keeps that arithmetic non-circular (whether
 either appears depends on the very window being computed), at a deliberate one-row over-reservation:
