@@ -41,8 +41,9 @@ configured once at the workspace root (`/work/KubeCoder/pyproject.toml`) and app
   sink the whole operation — per-chat broadcast in `events.py`, the cosmetic startup chrome
   calls (`deleteMyCommands` / `setMyDescription` / `setMyShortDescription`), the startup
   reconcile in `context.py`/`app.py`, the best-effort callback-query ack (`_ack`, `handlers.py`),
-  and the last-resort PTB error handler's send (`on_error`, `handlers.py`). Each such site carries
-  a `# noqa: BLE001` with a one-line reason; do not add bare `except Exception` elsewhere.
+  the typing chat action (`_send_typing`, `typing_indicator.py`), and the last-resort PTB error
+  handler's send (`on_error`, `handlers.py`). Each such site carries a `# noqa: BLE001` with a
+  one-line reason; do not add bare `except Exception` elsewhere.
 - `send_or_edit` swallows Telegram's benign "message is not modified" `BadRequest` and
   re-raises everything else (`messaging.py`).
 

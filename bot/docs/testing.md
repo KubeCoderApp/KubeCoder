@@ -53,7 +53,33 @@ The Telegram boundary is exercised end-to-end with only the network stubbed:
 Assertion helpers on `RecordingRequest`: `.sends` (all sendMessage+editMessageText, in
 order), `.of(endpoint)`, `.answers`, `.last_text()`, `.last_callback_data()`,
 `.last_button_text()`, `.endpoints`. Assert on what the operator would see (text +
-buttons) and on which `message_id` was edited in place.
+buttons) and on which `message_id` was edited in place. Every endpoint is recorded by name, so a
+non-message call is assertable the same way — `.of("sendChatAction")` is how the typing indicator
+is pinned, with no harness change.
+
+### Observing a flow *mid*-round-trip
+
+Two hooks exist for the assertions source order cannot make. Both fire **before** the answer
+returns, so they observe the world as it was *during* the call:
+
+- **`RecordingRequest.on_request`** — an async `(endpoint, payload) -> None` awaited after a
+  Telegram call is recorded and before its canned answer. It models the one thing the
+  non-interleaved harness otherwise hides: another coroutine running while a Telegram round-trip is
+  in flight, exactly as the `/callbacks` sink's `background.add_task` lets a surface-② event
+  interleave with any handler `await`. `_interleave_event` (`test_dispatcher.py`) wraps it to
+  deliver an event from inside a chosen request, which is how the D173 send → track → consume
+  ordering is pinned.
+- **`FakeController.on_call`** — a sync observer fired with the call tuple at the instant a
+  controller call is made. Snapshotting the transport from inside it proves what had *already* gone
+  to Telegram when the controller was called — the typed-input placeholder (D173) and the typing
+  indicator both have to be up **before** the call, which final ordering alone cannot show. Every
+  fake method records through `FakeController._record`, so a per-test override (e.g. one that adds
+  an `await asyncio.sleep(...)` to fake a slow call) must call `self._record((...))` or it silently
+  bypasses the observer.
+
+A test that needs a *cadence* (the typing indicator's re-issue) shortens the module constant with
+`monkeypatch.setattr(typing_indicator, "TYPING_INTERVAL_SECONDS", 0.01)` rather than sleeping for
+real seconds.
 
 ## The controller fake vs. the contract test
 

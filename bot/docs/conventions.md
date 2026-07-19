@@ -134,6 +134,43 @@ would let a stale tap resolve to the **wrong env**. Instead (`render.cb2`):
   went wrong" for any otherwise-unhandled exception — the catch that the typed `ControllerError`
   handlers miss.
 
+### The typing indicator on long-running calls (`typing_indicator.py`)
+
+Telegram's typing chat action is held up for the duration of every operator action that can reach
+the controller — typed **and** tapped. The rule:
+
+- **One shared helper, one seam.** `with_typing` decorates the **handler entry point**, not the
+  controller call. `_controller(context)` returns a client holding neither the `Bot` nor a
+  `chat_id`, so the couple of dozen individual call sites cannot be wrapped from inside it; every function PTB
+  routes an update to has both in hand. `on_callback` and `action_hub` are chokepoints — wrapping
+  `on_callback` covers the whole `_dispatch_callback` verb table in one place — and the rest are
+  the conversation handlers and the two commands. A 22nd controller call added behind an existing
+  entry point inherits the indicator with no new wrap.
+- **Decorated:** `create_entry`, `search_repos`, `pick_repo`, `confirm_create`, `confirm_back`,
+  `rename_entry`, `rename_capture`, `rename_clear`, `rename_cancel`, `cmd_ls`, `cmd_capacity`,
+  `action_hub` (which `action_hub_abandon` delegates to), `on_callback`.
+- **Deliberately not:** `show_intro`, `idle_text`, `workflow_cancel`, `auth_gate`, `on_error` —
+  they make **no** controller call, so there is nothing to wait for. Nor `events.py`: the
+  surface-② renderer is driven by the `/callbacks` sink, not by an operator action, so nobody is
+  waiting on it.
+- **Cadence.** Telegram drops a chat action after ~5s, so the opening send is followed by a
+  re-issue every `TYPING_INTERVAL_SECONDS` (4s) until the call finishes — a 15-second search keeps
+  the animation up for the whole call, not just its first five seconds. The ticker is plain
+  `asyncio` because the `JobQueue` is disabled; tests shorten the module constant rather than
+  sleeping for real seconds.
+- **Best-effort, never load-bearing** (the `_ack` posture): a `sendChatAction` failure is swallowed
+  and logged at debug. **Always cancelled** in a `finally`, so no ticker outlives its call on any
+  path — return, `ControllerError`, or an exception that reaches `on_error`. The opening action is
+  awaited *before* the handler body, so it is already up when the first controller call goes out
+  (and, on a tap, precedes the `_ack`).
+- **Re-entrant.** `pick_repo` / `confirm_back` delegate to `create_entry` and `action_hub_abandon`
+  to `action_hub`, so a nested wrap must not stack a second ticker. A `ContextVar` set by the
+  outermost wrap makes the inner one pass straight through.
+- **`concurrent_updates` stays unset.** The ticker does not need it — the long call is `await`ed
+  inside the handler, so the loop is free and the ticker task runs normally. Enabling it would
+  change the ordering the conversation state, the `chat_data` stashes (D146) and `events.py`'s
+  per-env serialization rely on.
+
 ## The controller client (`controller_client.py`)
 
 - `ControllerClient` wraps one shared `httpx.AsyncClient` (15s timeout,

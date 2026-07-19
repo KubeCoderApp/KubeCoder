@@ -22,6 +22,13 @@ Topology (registered by :func:`register_handlers`):
 - **Idle text** — any non-command text outside the conversation re-dumps the intro (R1).
 
 Synchronous controller refusals (admission/namespace/validation) render inline (R6).
+
+Every entry point that can reach the controller — typed or tapped — carries
+:func:`~kubecoder_bot.typing_indicator.with_typing`, which holds Telegram's typing action up for
+the duration of the action (slice 085 §3). The handler entry point is the seam because it is the
+one place that has both the ``Bot`` and the ``chat_id`` in hand; ``show_intro`` / ``idle_text`` /
+``workflow_cancel`` / ``auth_gate`` / ``on_error`` make no controller call and are deliberately
+left out.
 """
 
 from __future__ import annotations
@@ -50,6 +57,7 @@ from .config import Settings
 from .controller_client import ControllerClient, ControllerError
 from .messaging import _NO_PREVIEW, send_or_edit
 from .state import BotState
+from .typing_indicator import with_typing
 
 logger = logging.getLogger(__name__)
 
@@ -264,6 +272,7 @@ async def idle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 # --- /create conversation (R3) ----------------------------------------------------------
 
 
+@with_typing
 async def create_entry(
     update: Update, context: ContextTypes.DEFAULT_TYPE, *, already_answered: bool = False
 ) -> int:
@@ -303,6 +312,7 @@ async def create_entry(
     return AWAITING_REPO
 
 
+@with_typing
 async def search_repos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Typed text during /create → controller fuzzy match (R3.2), rendered by the
     placeholder-then-edit pattern (D173): fresh-send the bar-carrying "Searching…" placeholder
@@ -343,6 +353,7 @@ def _candidate(context: ContextTypes.DEFAULT_TYPE, arg: str):
         return None
 
 
+@with_typing
 async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Tap a repo. A **recents** pick (``RepoItem``) is an explicit selection → create
     directly (R5). A **fuzzy-search** pick (``ScoredRepoItem``) is a guess → confirm the
@@ -362,6 +373,7 @@ async def pick_repo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return await _do_create(context, chat_id, message_id, repo.repo)
 
 
+@with_typing
 async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Confirm-create of a fuzzy-search match (the ``rok:`` tap): POST /environments for the
     confirmed repo, then run the same create → track → "Creating…" → end tail as a direct
@@ -377,6 +389,7 @@ async def confirm_create(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     return await _do_create(context, chat_id, message_id, repo.repo)
 
 
+@with_typing
 async def confirm_back(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Back out of the confirm (the ``rbk`` tap): re-render the search matches from the
     persisted candidate list (no new controller call), reproducing the original
@@ -446,6 +459,7 @@ async def workflow_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 # --- top-level commands -----------------------------------------------------------------
 
 
+@with_typing
 async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     try:
@@ -454,6 +468,7 @@ async def cmd_ls(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await _refuse(context, chat_id, exc)
 
 
+@with_typing
 async def cmd_capacity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     try:
@@ -465,6 +480,7 @@ async def cmd_capacity(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 # --- action-bar (reply-keyboard) routing (BT-02) ----------------------------------------
 
 
+@with_typing
 async def action_hub(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Route a top-level (idle) ``Envs`` / ``Capacity`` action-bar tap to its hub action — the
     same view as ``/ls`` / ``/capacity``. ``Create`` is not routed here: it is a conversation
@@ -495,6 +511,7 @@ async def action_hub_abandon(update: Update, context: ContextTypes.DEFAULT_TYPE)
 # --- rename capture (BT-01/02/03/05) ----------------------------------------------------
 
 
+@with_typing
 async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Enter the rename capture (the ``ren:`` tap): GET the env to label the prompt, edit the
     detail message in place into the rename prompt (a Clear control + « Back), and stash the
@@ -520,6 +537,7 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     return AWAITING_NAME
 
 
+@with_typing
 async def rename_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The typed new name (free text in AWAITING_NAME). Sent verbatim — the controller trims,
     validates, and treats whitespace-only as a clear. This is one of the bot's two typed-input
@@ -531,6 +549,7 @@ async def rename_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     return await _do_rename(update, context, env_id, update.message.text or "", typed=True)
 
 
+@with_typing
 async def rename_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The Clear control (the ``renclr:`` tap): rename with an empty name (a clear → the title
     falls back to env_id). Resolves the env_id from the callback arg, with the stash as a
@@ -545,6 +564,7 @@ async def rename_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     return await _do_rename(update, context, env_id, "", typed=False)
 
 
+@with_typing
 async def rename_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The rename prompt's « Back (the ``e:`` tap caught inside the conversation): drop the rename
     stash and re-show the env detail, then END so a later typed text is never captured as a name.
@@ -637,6 +657,7 @@ async def _do_rename(
 # --- env actions (callback buttons) -----------------------------------------------------
 
 
+@with_typing
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Every per-env detail button and the remaining menu taps. (``m:create`` / ``r:`` are
     owned by the conversation and never reach here.) Each tap is acked first to dismiss the

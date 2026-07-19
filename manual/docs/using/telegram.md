@@ -8,6 +8,11 @@ an allow-listed chat, and drops everything else without a word.
 Almost everything is a **button**. Commands take no arguments, and tapping one shows you the next
 set of choices rather than acting directly — you never type an environment id at the bot.
 
+Anything that has to ask the controller — a repository search, which can take a good many seconds,
+a session start, any button on an environment's card — puts Telegram's **typing…** line in the chat
+header and keeps it there for as long as the work is running, whether you typed or tapped. It goes
+away when the answer arrives.
+
 ## Getting around
 
 Three plain buttons sit under the message box — **Create**, **Envs**, **Capacity** — and they are
