@@ -100,8 +100,15 @@ same map to the picker.
 
 TTY detection is a **real-terminal check**: the `IsTTY` seam uses `term.IsTerminal`, not the
 `os.ModeCharDevice` idiom, so a character device that is not a terminal — notably `/dev/null` —
-reports **non-interactive** (WK-03). It gates every path that would construct the Bubble Tea program,
-so the program is never constructed without a terminal.
+reports **non-interactive** (WK-03).
+
+It gates the **two** things in this surface that need a terminal, and in both cases as a *pre*-check:
+
+- every path that would construct the **Bubble Tea program**, so the program is never constructed
+  without a terminal;
+- every path that would exec the **tmux attach**, so `--attach` refuses and the auto fallback prints
+  instead — the seam replaces the process image, so this one could not be error handling even if it
+  wanted to be (see [Transport](#transport--where-a-session-opens-d103) below).
 
 Without a TTY, bare `kc session` **creates a fresh session in the caller's cwd** (or `--cwd`),
 consulting nothing — whatever running unattached sessions sit there. Bare and `--new` are
