@@ -604,6 +604,23 @@ def test_env_detail_worst_case_with_realistically_minted_logs_link() -> None:  #
         assert len(text) < 4096
 
 
+def test_env_detail_worst_case_without_logs_link() -> None:  # R5 / slice 085 (§6)
+    # The shape that actually BOUNDS the feature: no Headlamp link at all, i.e. _maxed_env's
+    # `logs_url=None` default. The link is counted INSIDE the setup ceiling rather than appended on
+    # top, so the steps give way by at least what it costs — a link can only buy headroom, never
+    # spend it, which makes the no-link card the maximum on both branches. The three guards above
+    # each pass an explicit link, so without this one the maxima published in render.py's
+    # _PORT_LABEL_BUDGET preamble — and the tightest shape the renderer can emit — ride unpinned.
+    for status, maximum in ((EnvStatus.error, 3914), (EnvStatus.running, 3839)):
+        text = render.env_detail(_maxed_env(status, nports=40)).text
+        assert "Open in Headlamp" not in text  # the no-link shape really is the one under test
+        assert "more failed" in text  # setup IS still packed to its cap (non-vacuous)
+        # Exact, not merely `< 4096`: these ARE the maxima the budget arithmetic publishes, so a
+        # regression eating headroom in this otherwise unguarded band stays visible, not silent.
+        assert len(text) == maximum
+        assert len(text) < 4096
+
+
 def test_port_links_hidden_on_non_running_env() -> None:  # R5
     # Port links render on a running env only (R4 "dump on ready", like the samba line): a
     # non-running env that still carries ports in its snapshot shows none of them.
