@@ -226,8 +226,11 @@ the chrome alone stops fitting: the assembly never costs fewer than **five** lin
 top lines, one filler and the footer — plus one for each scroll indicator that renders. There the
 frame drops **leading** lines, so the footer — the line the operator needs, and the one an alternate
 screen would otherwise silently eat — always survives. (The exact height at which that bites is a
-property of the frame assembled, not of the reserved fixed cost: it is lower than
-`tabFrameFixedRows`, and differs by tab and by how many indicators show.)
+property of the frame assembled, not of the reserved fixed cost. The drop can only fire with an
+**empty** row block — a row appears only once the height covers `tabFrameFixedRows` plus that row's
+cost, which already exceeds the floor the drop needs — so the per-tab row costs never reach it. It is
+keyed on the indicator count alone: heights ≤4, ≤5 and ≤6 for zero, one and two indicators, the same
+on **both** tabs and always below `tabFrameFixedRows`.)
 
 Reserving **both** indicators unconditionally is what keeps that arithmetic non-circular (whether
 either appears depends on the very window being computed), at a deliberate one-row over-reservation:

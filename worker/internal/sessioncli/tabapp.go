@@ -394,12 +394,18 @@ func (m tabApp) View() string {
 
 	// tabWindow already sized the row block against the height, so this only bites below the frame's
 	// real floor: the assembly never costs fewer than five lines — the three glued top lines, one
-	// filler and the footer — plus one for each scroll indicator that renders. That floor is a
-	// property of the frame ASSEMBLED, not of the reserved tabFrameFixedRows, and only reaches that
-	// constant when both indicators show. The HEIGHT at which the drop bites therefore always sits
-	// below tabFrameFixedRows, and differs by tab and by how many indicators show. It drops LEADING
-	// lines, so the footer — the line the operator needs, and the one an alternate screen would
-	// otherwise silently eat — always survives.
+	// filler and the footer — plus one for each scroll indicator that renders, reaching the reserved
+	// tabFrameFixedRows only when both show.
+	//
+	// That floor is a property of the frame ASSEMBLED, so the drop can fire only with an EMPTY row
+	// block: tabWindow hands back a row only once the height covers tabFrameFixedRows PLUS that row's
+	// cost, which is always more than the floor the drop needs. The per-tab row costs therefore never
+	// reach this arithmetic — the biting height is keyed on the indicator count alone (h<=4, h<=5,
+	// h<=6 for zero, one and two indicators), identical on both tabs and always below
+	// tabFrameFixedRows.
+	//
+	// It drops LEADING lines, so the footer — the line the operator needs, and the one an alternate
+	// screen would otherwise silently eat — always survives.
 	if m.height > 0 && len(lines) > m.height {
 		lines = lines[len(lines)-m.height:]
 	}
