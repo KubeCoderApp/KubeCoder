@@ -340,7 +340,10 @@ class SambaConfig(ConfigModel):
     ``resources`` through verbatim (like ``ServiceConfig``/``ToolchainConfig`` raw specs). The
     ``limits.memory`` presence is enforced at startup by :func:`assert_memory_limits`."""
 
-    image: str  # the samba image ref (registry:5000/samba:latest, digest-pinned at deploy by 056)
+    # The samba image ref (registry:5000/samba:latest in the shipped chart). Like every other
+    # ``controllerConfig`` image it is NOT pinned — it floats on a mutable tag; the composer sets
+    # the sidecar's ``imagePullPolicy: Always`` (D145 as amended by slice 100).
+    image: str
     config_map: str  # authoring key configMap — chart ConfigMap: smb.conf + 00-make-users.sh
     credential_secret: str  # authoring key credentialSecret — the dedicated samba-only Secret
     # Raw k8s resources dict (D029/D030 convention); limits-only — the composer books the memory

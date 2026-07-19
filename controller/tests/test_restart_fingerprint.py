@@ -854,6 +854,42 @@ def test_stale_deployment_stamp_yields_no_restart_delta() -> None:
     assert _deltas(running, candidate) == []
 
 
+def test_image_pull_policy_change_yields_no_delta() -> None:
+    # Slice 100 / R3 (D145 as amended): declaring ``imagePullPolicy: Always`` across the catalog
+    # must restart NOTHING — it takes effect on the next pod recreate, and that is the intended
+    # behaviour, not a gap. The policy participates in no fingerprint member: the profile member is
+    # (image, resources), ``_tool_content`` reduces a tool sidecar to
+    # image/command/args/tty/workingDir/env/resources, and a catalog service reduces to
+    # (name, ports). So a fleet running pre-slice pods reports no delta against the post-slice
+    # candidate — otherwise the deploy would recreate every running env.
+    def _compose_with(config_dict: dict[str, Any], overrides: dict[str, Any]) -> ComposedEnv:
+        raw = copy.deepcopy(SAMPLE_MANIFEST)
+        raw.update(overrides)
+        return _composer(ControllerConfig.model_validate(config_dict)).compose(
+            "env-abc",
+            "pvginkel/DesignAssistant",
+            Manifest.model_validate(raw),
+            "tok",
+            "env-abc.self-tok",
+            None,
+        )
+
+    manifest_overrides = {"tools": [{"use": "esp-idf"}]}
+    running = _compose_with(SAMPLE_CONFIG, manifest_overrides)
+    with_policy = copy.deepcopy(SAMPLE_CONFIG)
+    with_policy["profiles"]["claude-dev"]["mainContainer"]["imagePullPolicy"] = "Always"
+    with_policy["services"]["postgres"]["container"]["imagePullPolicy"] = "Always"
+    with_policy["toolchains"]["esp-idf"]["container"]["imagePullPolicy"] = "Always"
+    candidate = _compose_with(with_policy, manifest_overrides)
+
+    # the two pods really do differ by the policy (guard against a vacuous pass)
+    assert "imagePullPolicy" not in running.pod["spec"]["containers"][0]
+    assert candidate.pod["spec"]["containers"][0]["imagePullPolicy"] == "Always"
+    assert running.pod != candidate.pod
+
+    assert _deltas(running, candidate) == []
+
+
 def test_fingerprint_has_exactly_eight_members() -> None:
     # TS-09-05 (CT-06): the stamp added no member — the fingerprint is still the eight of D6/D122,
     # so a controller-internal annotation the composer adds stays inert by construction.

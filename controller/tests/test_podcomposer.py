@@ -3205,3 +3205,119 @@ def test_validate_catalog_names_pure() -> None:
         validate_catalog_names(bad, config)
     with pytest.raises(ManifestInvalid):
         validate_catalog_names(bad, config)
+
+
+# --- slice 100 / R3: the interim Always-pull invariant (D145 as amended) -----------------------
+#     Every container whose image comes from ``controllerConfig`` declares
+#     ``imagePullPolicy: Always``. Most get it from the chart's raw ``container`` dict; the three
+#     composers that build their dict from scratch declare it from CONFIG_IMAGE_PULL_POLICY.
+
+
+def _config_sourced_images(config: ControllerConfig) -> set[str]:
+    """Every image reference the CONFIG hands to a composed *container* — the scope of the D145
+    amendment. Derived from the config rather than listed literally, so a catalog entry (or a whole
+    new catalog kind) added later widens the fence automatically.
+
+    The two ImageVolume references (``images.worker`` / ``images.localHome``) are deliberately
+    absent: they are volumes, not containers, and the amendment excludes them by name."""
+    images = {profile.main_container["image"] for profile in config.profiles.values()}
+    images |= {service.container["image"] for service in config.services.values()}
+    for toolchain in config.toolchains.values():
+        images.add(toolchain.container["image"])
+        if toolchain.busybox_share_image is not None:
+            images.add(toolchain.busybox_share_image)
+    if config.samba is not None:
+        images.add(config.samba.image)
+    return images
+
+
+def _always_pull_config_dict() -> dict:
+    """SAMPLE_CONFIG + the samba block + the kaniko toolchain, with ``imagePullPolicy: Always``
+    written INSIDE every raw ``container``/``mainContainer`` dict — i.e. the deployed shape, since
+    that is where the chart declares it (slice 100 task 03). The from-scratch composers get no such
+    help, which is exactly what the invariant test below isolates."""
+    config_dict = _kaniko_config_dict()
+    config_dict["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
+    for profile in config_dict["profiles"].values():
+        profile["mainContainer"]["imagePullPolicy"] = "Always"
+    for entry in (*config_dict["services"].values(), *config_dict["toolchains"].values()):
+        entry["container"]["imagePullPolicy"] = "Always"
+    return config_dict
+
+
+def test_every_config_sourced_container_declares_always_pull() -> None:
+    # The invariant, as ONE test: walk every composed container/init container and require
+    # ``imagePullPolicy: Always`` on each whose image comes from the config. Deliberately NOT an
+    # enumeration of today's three from-scratch composers — a container the composer starts
+    # emitting later fails this the moment it forgets the key.
+    config_dict = _always_pull_config_dict()
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}, {"use": "esp-idf"}]},
+        config_dict=config_dict,
+    )
+    catalog_images = _config_sourced_images(ControllerConfig.model_validate(config_dict))
+    spec = composed.pod["spec"]
+
+    checked = set()
+    for container in [*spec["containers"], *spec["initContainers"]]:
+        if container["image"] not in catalog_images:
+            continue
+        checked.add(container["name"])
+        assert container.get("imagePullPolicy") == "Always", container["name"]
+
+    # ...and the walk is not vacuous: it must have reached the three containers built FROM SCRATCH
+    # (home-seed, samba, the busybox share-init — the ones the chart cannot reach) as well as the
+    # raw-dict passthroughs, across both the parity and the isolated-build toolchain paths.
+    assert checked == {
+        "dev",
+        "home-seed",
+        "samba",
+        "kaniko",
+        "kaniko-busybox-share",
+        "esp-idf",
+        "postgres",
+        "minio",
+    }
+
+
+def test_from_scratch_composers_declare_always_pull_without_chart_help() -> None:
+    # The complement of the test above: with a config that declares NOTHING (stock SAMPLE_CONFIG +
+    # samba + kaniko, no imagePullPolicy anywhere), the three from-scratch containers still carry
+    # the policy — proving it comes from the composer, not from a raw dict the fixture supplied.
+    config_dict = _kaniko_config_dict()
+    config_dict["samba"] = copy.deepcopy(SAMBA_CONFIG_BLOCK)
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}]}, config_dict=config_dict
+    )
+    for name in ("home-seed", "samba", "kaniko-busybox-share"):
+        assert _sidecar(composed, name)["imagePullPolicy"] == "Always", name
+    # the raw-dict containers get nothing injected — the chart owns those (task 03)
+    assert "imagePullPolicy" not in composed.pod["spec"]["containers"][0]  # dev
+    assert "imagePullPolicy" not in _sidecar(composed, "kaniko")
+    assert "imagePullPolicy" not in _sidecar(composed, "postgres")
+
+
+def test_raw_container_pull_policy_reaches_service_and_toolchain_sidecars() -> None:
+    # The passthrough property task 03 depends on, pinned: ``imagePullPolicy`` declared inside a
+    # raw catalog ``container`` dict reaches the composed sidecar unchanged. This is what makes
+    # seven of R3's eight IfNotPresent images a chart-only change with no controller code.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["postgres"]["container"]["imagePullPolicy"] = "Always"
+    config_dict["toolchains"]["esp-idf"]["container"]["imagePullPolicy"] = "Always"
+    config_dict["profiles"]["claude-dev"]["mainContainer"]["imagePullPolicy"] = "Always"
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    assert composed.pod["spec"]["containers"][0]["imagePullPolicy"] == "Always"  # dev
+    assert _sidecar(composed, "postgres")["imagePullPolicy"] == "Always"
+    assert _sidecar(composed, "esp-idf")["imagePullPolicy"] == "Always"
+    # minio declares none, and the composer synthesizes none for it — passthrough, not injection
+    assert "imagePullPolicy" not in _sidecar(composed, "minio")
+
+
+def test_inline_manifest_tool_gets_no_pull_policy() -> None:
+    # CARVE-OUT, asserted as a carve-out so a later reader cannot read it as an oversight: an
+    # author-supplied inline ManifestTool image is used as the repo author specifies (D145 excludes
+    # these), and ``ManifestTool`` is extra="forbid" with no such field, so the composer adds none.
+    tool = _sidecar(_compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}), "esp-idf")
+    assert "imagePullPolicy" not in tool

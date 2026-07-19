@@ -251,6 +251,39 @@ paths treat a selector. A selector naming a toolchain absent from the catalog is
 toolchain's `expose` ports reach the env Service as `<toolchain>-<port>` exactly as a service's do
 (same collision check).
 
+### Every config-image container declares `imagePullPolicy: Always`
+
+Each container whose image comes from `controllerConfig` carries an explicit `imagePullPolicy:
+Always` — the service and toolchain sidecars, the dev container, the home-seed init that runs the dev
+image, the samba sidecar, and an isolated build tool's busybox share-init. Most get it from the raw
+`container`/`mainContainer` dict, where the chart's `controllerConfig` declares it and the composer
+copies it through wholesale — no controller code is involved for those. The three that
+build their container dict **from scratch** — `_home_seed_init`, `_samba_sidecar` and
+`_busybox_share_init` — declare it themselves from `CONFIG_IMAGE_PULL_POLICY`, because no raw dict
+reaches them (`busyboxShareImage` and `samba.image` are bare string config fields, and the home-seed
+copies only `image` out of the profile).
+
+This is D145's **interim** measure, adopted while the catalog images still float on mutable tags, and
+it is removed when version pinning lands — **D145**, as amended by slice 100, carries the grounds, the
+sunset and the removal checklist, and is not restated here. The policy is stated even
+where the kubelet's default for a `:latest` reference already yields `Always`, so that the sunset's
+sites are greppable rather than half-invisible.
+
+Two carve-outs, both deliberate:
+
+- **Author-supplied inline manifest tool images** get no policy. D145 scopes them out (they are used
+  as the repo author specifies) and `ManifestTool` is `extra="forbid"` with no such field.
+- **The two ImageVolumes** (`images.worker`, `images.localHome`) stay reference-only, with no
+  `pullPolicy` — a `pullPolicy` there would be a field of the volume's `ImageVolumeSource`, a
+  different API surface from a container's `imagePullPolicy`. Slice 011 settled the omission on two
+  grounds; the one that still stands is that both references float on `:latest`, so the kubelet's
+  default already yields `Always`. (Its other ground — that the composer set no `imagePullPolicy`
+  anywhere — is the convention this carve-out now departs from, which is why these two are stated
+  here as a carve-out rather than left to read as an oversight.)
+
+The policy is **not** in the restart fingerprint (neither the profile member nor `_tool_content`
+reads it), so declaring it restarts nothing — it takes effect on the next pod recreate.
+
 ## Tool-container parity (D117)
 
 A tool sidecar — inline `ManifestTool` **or** `{use:}` toolchain — is composed to look like the dev
