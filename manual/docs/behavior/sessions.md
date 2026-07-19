@@ -111,12 +111,18 @@ own.
 #### From a script, with no terminal
 
 `kc session --ui` **refuses**: it prints what to run instead and exits **1**, since the UI is
-precisely what you asked for. Bare `kc session` and `kc session --new` keep working, and with no
-terminal they do the **same** thing — both **create a fresh session** in the current directory (or
-`--cwd`), whatever is already running there. Two consequences to write a script around:
+precisely what you asked for. **`kc session --attach` refuses too**, and it is the one that creates
+**nothing**: `--attach` needs a terminal to attach *in*, so without one it prints a line on stderr
+and exits **1** instead of leaving behind a session the caller has nowhere to put. Bare
+`kc session` and `kc session --new` keep working, and with no terminal they do the **same** thing —
+both **create a fresh session** in the current directory (or `--cwd`), whatever is already running
+there. Three consequences to write a script around:
 
 - `kc session` no longer opens the session sitting in that folder; it starts another one beside it.
   A loop over it **accumulates** sessions.
+- **Drop `--attach` from anything that runs without a terminal** — a script, or a `tasks.json` entry
+  invoked outside one. It gets the refusal and no session at all, so a caller that carries the flag
+  and ignores the exit code ends up with nothing to work with.
 - To reach one *specific* existing session without a terminal, name it:
   `kc session attach <name>`. To see what is there, `kc session list`.
 
@@ -170,7 +176,7 @@ bare, `--new` and `--ui` alike:
 
 | Flag | Effect |
 | --- | --- |
-| `--attach` | Attach **here**, in this terminal, whatever the editor is doing. No panel is opened. |
+| `--attach` | Attach **here**, in this terminal, whatever the editor is doing. No panel is opened. It **needs a terminal**: with none it refuses (one stderr line, exit **1**) and creates nothing. |
 | `--no-attach` | Signal the editor, and **never** attach here — if nothing is listening it says so rather than grabbing your terminal. |
 
 `kc session attach <name>` is the exception: it always attaches in the calling terminal (it is what

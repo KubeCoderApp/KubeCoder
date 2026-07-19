@@ -145,18 +145,25 @@ subfolder was made, or a `reset` wiped only `work/` and `state/`.
 
 There is **no non-interactive way to observe the `kc session` connect picker** in a live pod. This
 section exists to say so plainly, because the obvious probes look like reads and are not: two of the
-three no-TTY paths **create a session**.
+four no-TTY paths **create a session**.
 
 `kc`'s TTY check is a **real-terminal** test — `term.IsTerminal`, not the `os.ModeCharDevice` idiom —
 so a pipe (a FIFO) and `/dev/null` (a character device that is not a terminal) alike report
-**non-interactive**. It gates every path that would construct the Bubble Tea program, so the program
-is never constructed without a terminal. That leaves three outcomes:
+**non-interactive**. It gates the two things in this surface that need a terminal, each as a
+*pre*-check: every path that would construct the Bubble Tea program, and every path that would exec
+the tmux attach (the seam and its rationale are the worker's, in
+[connect-cli](../../worker/docs/sessions/connect-cli.md)). That leaves four outcomes — three for the
+forms:
 
 | invocation, no TTY | what happens |
 |---|---|
 | `kc session --ui` | one stderr line naming `kc session`, `kc session --new` and `kc session attach <name>`, then **exit 1** — the operator asked for the UI by name, so it refuses rather than falling back |
 | bare `kc session` | **creates** a session in the caller's cwd (or `--cwd`), consulting nothing |
 | `kc session --new` | creates in the same target — indistinguishable from bare without a terminal |
+
+and one the transport flags add: `kc session --attach` needs a terminal to attach *in*, so without
+one it refuses ahead of any create — one stderr line, **exit 1** — and creates nothing. It is the one
+no-TTY connect invocation that is **not** a mutating probe.
 
 So `echo | kc session` and `kc session </dev/null` are **mutating probes**, not list reads; run in a
 loop they accumulate sessions. `kc session attach <name>` is the non-interactive way to reach one

@@ -71,7 +71,7 @@ neither set is bare `kc session`. `Connect` fails loudly on an **empty pwd first
 unknown pwd would mis-scope the routing count and start a session in the wrong place.
 
 - **`--new`** — create in the launch target, and nothing else: no list call, no picker, no TTY
-  requirement.
+  requirement of its own (`--attach` still imposes one).
 - **`--ui`** — always the two-tab picker, opening on **New** whatever the session counts, reusing
   nothing automatically. Without a terminal it is a **loud non-zero error**, not a silent fallback,
   because the operator asked for the UI by name: one stderr line naming the three ways forward —
