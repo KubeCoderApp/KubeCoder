@@ -61,7 +61,9 @@ let openConsumer = null;
 // near-simultaneous invocations (the onStartupFinished re-fire on a window reload
 // racing the manual kubecoder.restoreSessions command) cannot interleave their
 // window.terminals snapshot and createTerminal calls and double-open a panel
-// (VS Code does not enforce unique terminal names). REQ-18 / EX-06.
+// (every createTerminal returns a new terminal; the host coalesces nothing).
+// It serializes runs; the injected identity is what provides the compare.
+// REQ-18 / EX-06.
 let inFlight = null;
 
 function log(message) {

@@ -27,8 +27,10 @@ there costs the title, not the panels. Do not wrap it.
 
 ## Idempotency — two guards
 
-VS Code does not enforce unique terminal names, so a double-open must be prevented in code.
-Two guards do it:
+Every `createTerminal` call returns "A new Terminal" — the host never coalesces one onto a
+session that already has a panel, and offers no notion of "the terminal for session X". So a
+double-open must be prevented in code, and the guards need an identity of their own to do it.
+Two guards, one identity:
 
 - **A module-level in-flight guard** serializes `runRestore`: if a run is in flight, a second
   invocation awaits it rather than starting an interleaving run. This covers the

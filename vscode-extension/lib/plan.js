@@ -181,7 +181,7 @@ function planRestore(sessions, workspaceFolders, openSessionNames) {
 // Its second argument is the same identity list planRestore takes, from the same
 // source and with the same meaning — not a list of terminal titles.
 //
-// It reuses the well-formed check, the name-keyed dedup, and the descriptor shape
+// It reuses the well-formed check, the identity-keyed dedup, and the descriptor shape
 // from the restore flow, but deliberately differs from planRestore on two points
 // (the slice 047 clarifications):
 //   - C1: takeFocus is ALWAYS false — an async Telegram/CLI-created session must

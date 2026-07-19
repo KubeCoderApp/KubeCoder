@@ -31,8 +31,11 @@ Each test uses `node:test` (`test()`) and `node:assert`.
 
 ## Pure-module pattern (`lib/plan.js`, `lib/terminal.js`, `lib/title.js`)
 
-The planner takes plain data — a SessionView array, workspace-folder path strings, and
-already-open terminal names — and returns the ordered panel descriptors. Tests feed plain
+The planner takes plain data — a SessionView array, workspace-folder path strings, and the
+session names the already-open **panels** are attached to — and returns the ordered panel
+descriptors. That third input is an identity list, not a list of terminal names: the caller
+reads each entry off a terminal's injected env (`sessionNameOfTerminal`) and drops the
+terminals this extension did not create, so foreign terminals never enter it. Tests feed plain
 object literals and assert on the returned list: no `vscode`, no `http`, no I/O. Coverage:
 
 - running-only filter; malformed-skip (missing/empty name or cwd);
@@ -46,12 +49,16 @@ object literals and assert on the returned list: no `vscode`, no `http`, no I/O.
   prefix-but-not-path-boundary negative (`/work/a` must not own `/work/ab`), and
   no-folders-opens-all (empty array and `undefined` behave identically);
 - numeric-aware ordering (`claude` < `claude-2` < `claude-10`);
-- already-open dedupe; the `takeFocus` index-0 flag and the `exec kc session attach <name>`
-  command string; and the empty-result case.
+- already-open dedupe against the identity list, including that a session absent from it opens
+  whatever else is open, that a near-miss does not count (the compare stays verbatim), and that
+  numeric ordering and the index-0 focus rule survive a dedup skip;
+- the `takeFocus` index-0 flag and the `exec kc session attach <name>` command string; and the
+  empty-result case.
 
 `planOpen` (the live SSE decision) is covered in the same file: a well-formed signal yields a
 descriptor with the right command and `takeFocus: false`; a missing/empty `name` or `cwd`
-yields `null`; an already-open name yields `null` (name-keyed dedup); a cwd outside any folder
+yields `null`; a session already carried by an open panel yields `null` (identity-keyed dedup,
+and an empty list — every open terminal foreign — opens it); a cwd outside any folder
 still yields a descriptor (proving **no** folder scoping, C4); and `takeFocus` is false even for
 the first/only signal (no index-0 exception, C1).
 
@@ -59,8 +66,9 @@ The **window-id routing** is covered in the same file. `acceptsSignal` is assert
 absent, empty, matching, differing, both-empty, and a non-string id on either side — with the
 verbatim-compare negatives (`WIN-A` and `' win-a'` must not match `win-a`) pinning that the token
 is never normalised. `planOpen` then covers the same cases end to end and, crucially, their
-**composition**: a malformed signal addressed to this window is still `null`, an already-open name
-addressed to this window is still `null`, and a matching signal outside every folder still opens
+**composition**: a malformed signal addressed to this window is still `null`, a session already
+carried by an open panel is still `null` when addressed to this window, and a matching signal
+outside every folder still opens
 without focus. The load-bearing negative is *differing id ⇒ null*; the load-bearing fail-open is
 *no minted id ⇒ opens everything*, which is what keeps a window whose injection failed from
 silently opening nothing.
@@ -180,9 +188,15 @@ host: that a real `createTerminal` **exposes the injected `env` back through
 `Terminal.creationOptions`**, unchanged. The typings document `creationOptions` as the options
 as originally passed; that the running workbench honours that for the `env` block specifically is
 host behaviour, and no fake `Terminal` can establish it. The operator's live check is one pass:
-open a session panel, let Claude retitle the tab, then re-run `kubecoder.restoreSessions` —
-exactly one panel per session must remain, with no second panel and no second tmux client
-attached. A regression here is visible as the duplicate panel, not as an error.
+open a session panel, then re-run `kubecoder.restoreSessions` — exactly one panel per session
+must remain, with no second panel and no second tmux client attached. A regression here is
+visible as the duplicate panel, not as an error.
+
+The re-run exercises the read-back on its own, so the check does not depend on the tab having
+been retitled — which it cannot be while the extension still pins `name`. Once the panel stops
+pinning it and the tab carries Claude's live title, repeat the same pass in that state: a
+retitled tab is the case the old name-keyed guard could not survive, so it is worth re-checking,
+but it is not what makes the mechanism observable.
 
 The **window title has a residual in the same class.** `lib/title.js` pins every rendered
 string and `lib/envname.js` pins the read and the watch, but three things sit entirely inside

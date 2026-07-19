@@ -36,7 +36,7 @@ The module layout and the `vscode`-free testability split are in
   only non-secret values into its terminals — the `KUBECODER_VSCODE_WINDOW_ID` window token it
   mints at activation and sets on its `EnvironmentVariableCollection` is opaque and authorises
   nothing, and the `env` block on `createTerminal` carries only `KUBECODER_VSCODE_SESSION_NAME`,
-  the worker-chosen session name that panel is attached to and already displays.
+  the worker-chosen name of the session that panel is attached to — a label, not a credential.
 - Env vars this extension injects take the `KUBECODER_VSCODE_` prefix, which marks them as the
   extension's own and keeps them clear of the `KUBECODER_`-prefixed names the worker owns and
   reads — `KUBECODER_SESSION_NAME`, in particular, is the worker's, exported into the tmux
