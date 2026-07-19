@@ -3,10 +3,18 @@
 // Pure, vscode-free decision logic for the session-restore extension (slice 034).
 //
 // planRestore() takes plain data — the parsed SessionView array, the open
-// workspace-folder path strings, and the names of terminals already open — and
-// returns the ordered list of panel descriptors to open. It performs no I/O and
-// imports nothing, so it is fully unit-testable under `node --test` with no live
-// VS Code host (the central testability constraint, design Decision 4 / LV-03).
+// workspace-folder path strings, and the session names the already-open panels are
+// attached to — and returns the ordered list of panel descriptors to open. It
+// performs no I/O and imports nothing, so it is fully unit-testable under
+// `node --test` with no live VS Code host (the central testability constraint,
+// design Decision 4 / LV-03).
+//
+// That third argument is an identity list, NOT a list of terminal titles. The
+// caller reads it off each terminal's injected env (lib/terminal.js
+// `sessionNameOfTerminal`), and terminals this extension did not create contribute
+// nothing to it. Keying the dedup on the displayed name instead would key it on a
+// value the UI owns and Claude Code rewrites once the tab carries its live title —
+// see lib/terminal.js for why the identity is injected rather than displayed.
 //
 // A panel descriptor is a plain object (NOT a wire type):
 //   { name: string, cwd: string, command: "exec kc session attach <name>", takeFocus: boolean }
@@ -110,9 +118,9 @@ function compareNames(a, b) {
   return a.localeCompare(b, undefined, { numeric: true });
 }
 
-function planRestore(sessions, workspaceFolders, openTerminalNames) {
+function planRestore(sessions, workspaceFolders, openSessionNames) {
   const folders = Array.isArray(workspaceFolders) ? workspaceFolders : [];
-  const openNames = Array.isArray(openTerminalNames) ? openTerminalNames : [];
+  const openNames = Array.isArray(openSessionNames) ? openSessionNames : [];
   const list = Array.isArray(sessions) ? sessions : [];
 
   // 1. Keep only well-formed running INTERACTIVE sessions. Dropping headless
@@ -136,10 +144,10 @@ function planRestore(sessions, workspaceFolders, openTerminalNames) {
   //    occurrence of any name is deterministic (the first in sorted order).
   candidates.sort((a, b) => compareNames(a.name, b.name));
 
-  // 4. Dedupe by name in a single pass: seed `seen` from the already-open
-  //    terminals (REQ-12) and skip any session whose name is already seen,
-  //    folding the already-open dedupe and the within-list dedupe (a defensive
-  //    guard against two candidates sharing a name) into one step.
+  // 4. Dedupe by name in a single pass: seed `seen` from the session names the
+  //    already-open panels carry (REQ-12) and skip any session whose name is
+  //    already seen, folding the already-open dedupe and the within-list dedupe (a
+  //    defensive guard against two candidates sharing a name) into one step.
   const seen = new Set(openNames);
   const unique = [];
   for (const session of candidates) {
@@ -166,9 +174,12 @@ function planRestore(sessions, workspaceFolders, openTerminalNames) {
 
 // planOpen() is the pure decision for the live SSE open-on-event path (slice 047).
 // It takes one open-session signal ({name, cwd, windowId?}, the worker's Signal —
-// no `state` field, since it is emitted only on a genuine create/open), the names
-// of terminals already open, and THIS window's own minted id, and returns a single
-// panel descriptor or null to skip.
+// no `state` field, since it is emitted only on a genuine create/open), the session
+// names the already-open panels are attached to, and THIS window's own minted id,
+// and returns a single panel descriptor or null to skip.
+//
+// Its second argument is the same identity list planRestore takes, from the same
+// source and with the same meaning — not a list of terminal titles.
 //
 // It reuses the well-formed check, the name-keyed dedup, and the descriptor shape
 // from the restore flow, but deliberately differs from planRestore on two points
@@ -185,14 +196,14 @@ function planRestore(sessions, workspaceFolders, openTerminalNames) {
 // still deduped by name. The worker fans every signal out to every window whatever
 // it declared — routing is decided here, so a window that declines a signal can
 // say so in its own output channel rather than never seeing it.
-function planOpen(signal, openTerminalNames, windowId) {
+function planOpen(signal, openSessionNames, windowId) {
   if (!signal || !isWellFormed(signal)) {
     return null;
   }
   if (!acceptsSignal(signal, windowId)) {
     return null;
   }
-  const openNames = Array.isArray(openTerminalNames) ? openTerminalNames : [];
+  const openNames = Array.isArray(openSessionNames) ? openSessionNames : [];
   if (openNames.includes(signal.name)) {
     return null;
   }

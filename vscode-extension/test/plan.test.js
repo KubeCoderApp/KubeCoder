@@ -105,14 +105,59 @@ test('orders panels numeric-aware (claude < claude-2 < claude-10)', () => {
   );
 });
 
-// TS-01-08 — already-open dedupe.
-test('skips a session whose name is already an open terminal', () => {
+// TS-01-08 — already-open dedupe. The third argument is the list of session names
+// the already-open panels are ATTACHED to (read off their injected env by the
+// caller), not their tab titles — see lib/terminal.js.
+test('skips a session already carried by an open panel', () => {
   const sessions = [
     session({ name: 'open-one', cwd: '/work/a' }),
     session({ name: 'new-one', cwd: '/work/b' }),
   ];
   const panels = planRestore(sessions, [], ['open-one']);
   assert.deepStrictEqual(panels.map((p) => p.name), ['new-one']);
+});
+
+// CT-19/CT-20 — the dedup keys on the identity list it is GIVEN and on nothing else.
+// The caller filters terminals it did not create out of that list, so an open
+// terminal that is not one of ours reaches this layer as an absent entry and must
+// not suppress a panel. Pinned here because it is the behaviour the re-key had to
+// preserve: before it, a retitled panel produced exactly this input (its title no
+// longer matching any session) and a second panel opened onto the same tmux session.
+test('opens a session absent from the identity list, whatever else is open', () => {
+  const sessions = [session({ name: 'claude', cwd: '/work/a' })];
+
+  // Nothing of ours is open (the window holds only foreign terminals, all filtered
+  // out upstream) -> the panel opens.
+  assert.deepStrictEqual(planRestore(sessions, [], []).map((p) => p.name), ['claude']);
+
+  // A DIFFERENT session of ours is open -> the panel still opens.
+  assert.deepStrictEqual(
+    planRestore(sessions, [], ['claude-2']).map((p) => p.name),
+    ['claude']
+  );
+
+  // Its own session is open -> skipped. The identity list is what decides, and a
+  // near-miss does not count: the compare is verbatim, as it was on names.
+  assert.deepStrictEqual(planRestore(sessions, [], ['claude']), []);
+  assert.deepStrictEqual(
+    planRestore(sessions, [], ['Claude']).map((p) => p.name),
+    ['claude']
+  );
+});
+
+// CT-20 — the ordering and focus rules still hold when the identity list suppresses
+// the session that would otherwise have taken index 0. The surviving first panel
+// takes focus; this is the interaction most easily broken by a dedup change.
+test('keeps numeric ordering and the index-0 focus rule across a dedup skip', () => {
+  const sessions = [
+    session({ name: 'claude-10', cwd: '/work/10' }),
+    session({ name: 'claude', cwd: '/work/0' }),
+    session({ name: 'claude-2', cwd: '/work/2' }),
+  ];
+  const panels = planRestore(sessions, [], ['claude']);
+  assert.deepStrictEqual(panels.map((p) => p.name), ['claude-2', 'claude-10']);
+  assert.strictEqual(panels[0].takeFocus, true);
+  assert.strictEqual(panels[1].takeFocus, false);
 });
 
 // TS-01-09 — focus flag + descriptor shape.
@@ -287,15 +332,19 @@ test('planOpen returns null for a malformed signal', () => {
   assert.strictEqual(planOpen(undefined, []), null);
 });
 
-// TS-01-13 — name already open -> null (the same name-keyed dedup as restore).
-test('planOpen returns null when the name is already an open terminal', () => {
+// TS-01-13 — session already carried by an open panel -> null (the same identity
+// dedup as restore, from the same source: the panels' injected env, not their tabs).
+test('planOpen returns null when the session is already carried by an open panel', () => {
   assert.strictEqual(
     planOpen({ name: 'claude', cwd: '/work/proj' }, ['claude']),
     null
   );
-  // A different open name does not block it.
+  // A different open session does not block it.
   const panel = planOpen({ name: 'claude', cwd: '/work/proj' }, ['other']);
   assert.strictEqual(panel.name, 'claude');
+  // Nor does an empty list — the state a window is in when every open terminal is
+  // one the extension did not create and the caller filtered them all out.
+  assert.strictEqual(planOpen({ name: 'claude', cwd: '/work/proj' }, []).name, 'claude');
 });
 
 // TS-01-14 — NO folder scoping (C4): planOpen takes only (signal, openNames), so a

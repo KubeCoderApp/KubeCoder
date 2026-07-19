@@ -33,13 +33,54 @@ Two guards do it:
 - **A module-level in-flight guard** serializes `runRestore`: if a run is in flight, a second
   invocation awaits it rather than starting an interleaving run. This covers the
   `onStartupFinished` re-fire on a window reload racing the manual command (REQ-18 / EX-06).
+  It serializes; it does **not** provide identity.
 - **A per-create live re-read**: immediately before creating each panel, the loop re-checks the
-  live `vscode.window.terminals` set and skips a name already open — a cheap complement that
+  live `vscode.window.terminals` set and skips a session already open — a cheap complement that
   also catches a terminal the host opened between snapshot and create.
+
+### What the guards key on
+
+Both the per-create re-read and the two dedup steps inside `planRestore` / `planOpen` key on an
+**injected identity**, never on the terminal's displayed name. Each panel is created carrying
+`KUBECODER_VSCODE_SESSION_NAME=<session>` in its `env` block (`lib/terminal.js`,
+`buildTerminalOptions`), and the guards read it straight back off `Terminal.creationOptions`
+(`sessionNameOfTerminal`).
+
+The typings describe `creationOptions` as "The object used to initialize the terminal", useful
+"for example to detecting ... when the terminal was not launched by this extension" — the
+options **as passed**, which is exactly this use. Nothing that retitles the tab later can move
+it.
+
+`Terminal.name` is the opposite kind of value: a **display** string. The typings promise only
+"The name of the terminal" (and, on the way in, "A human-readable string which will be used to
+represent the terminal in the UI") — nothing about it staying what the extension passed. It is
+what the tab shows, and the tab is what stops being static: once the extension no longer pins
+`name`, the tab renders Claude Code's live OSC title. A guard keyed there would be keyed on a
+value the UI owns and Claude rewrites, and its correctness would rest on runtime retitling
+behaviour **this repo cannot assert**. Keyed on `creationOptions` it rests on nothing of the
+kind.
+
+The stake is why this is not cosmetic: a guard that stops matching does not fail loudly — it
+opens a **second** panel onto the same tmux session, attaching a second tmux client, on every
+later restore or open-session signal.
+
+A terminal the extension did **not** create — the operator's own shell, another extension's
+terminal — carries no injected name and reads as `''`. A panel descriptor's name is always
+non-empty, so `''` can never collide with a real session: a foreign terminal is never mistaken
+for a session panel, nor a session panel for it.
+
+The `env` block is **additive**. `strictEnv` is deliberately left unset, so the injected name
+layers over the inherited environment instead of replacing it — setting it would suppress the
+`KUBECODER_VSCODE_WINDOW_ID` that routing injects through the extension's
+`EnvironmentVariableCollection`, in precisely the terminals that carry this identity.
+
+The identity is in-memory and per-activation, and needs to be nothing more: panels are
+transient (`isTransient: true`, EX-09), so no extension-created terminal survives a window
+reload. After one there are none of ours left to recognise, and restore runs fresh.
 
 ## The planRestore pipeline
 
-`planRestore(sessions, workspaceFolders, openTerminalNames)` is a pure transform from plain
+`planRestore(sessions, workspaceFolders, openSessionNames)` is a pure transform from plain
 data to an ordered list of panel descriptors:
 
 1. **Running + well-formed + interactive filter.** Keep only sessions with `state === "running"`
@@ -54,9 +95,9 @@ data to an ordered list of panel descriptors:
    **longest-owning** folder wins, so a session under nested folders opens exactly once.
 3. **Numeric-aware ordering.** Sort by name with numeric collation, so `claude` < `claude-2` <
    `claude-10` (not the lexicographic order that would put `claude-10` first).
-4. **Dedupe seeded from open terminals.** Seed the seen-set from `openTerminalNames` and skip
-   any session whose name is already seen — folding already-open dedupe and within-list dedupe
-   into one pass.
+4. **Dedupe seeded from the open panels.** Seed the seen-set from the session names the
+   already-open panels carry — the injected identity above, not their tab titles — and skip any
+   session already seen, folding already-open dedupe and within-list dedupe into one pass.
 5. **Map to descriptors.** Each becomes `{ name, cwd, command, takeFocus }`; only index 0 takes
    focus.
 
@@ -98,8 +139,8 @@ no `mode` field by design.
 
 Both the restore loop and the live SSE handler open a panel through a **single** helper,
 `openPanel(panel)` in `extension.js` — there is literally one create/attach/transient +
-name-dedup path. It does the per-create live `vscode.window.terminals` re-read keyed by
-`panel.name` (skip + log if already open), the transient `createTerminal` via
+dedup path. It does the per-create live `vscode.window.terminals` re-read keyed by the
+injected session identity (skip + log if already open), the transient `createTerminal` via
 `buildTerminalOptions` with the sparkle icon, the `sendText(panel.command)`, and the
 `show(!panel.takeFocus)`.
 
@@ -139,10 +180,10 @@ dependency) consumes the byte stream:
   missing-name/cwd frame is dropped quietly (single `console.warn`, like `lib/sessions.js`) and
   the stream keeps running.
 
-For each well-formed signal, `extension.js` reads the live open-terminal names and calls
-`planOpen(signal, openNames)` (the pure decision), then `openPanel()` on its result. `planOpen`
-reuses the restore flow's well-formed check, name-keyed dedup, and descriptor shape, but
-deliberately differs on two points:
+For each well-formed signal, `extension.js` reads the session names the live panels are
+attached to and calls `planOpen` (the pure decision), then `openPanel()` on its result.
+`planOpen` reuses the restore flow's well-formed check, identity-keyed dedup, and descriptor
+shape, but deliberately differs on two points:
 
 - **No focus (C1).** `takeFocus` is **always** false on this path — no index-0 exception. An
   async Telegram-created session must not yank focus from whatever the operator is doing;
@@ -152,8 +193,8 @@ deliberately differs on two points:
   (whose cwd may be outside any window folder) opens in the carried cwd.
 
 The startup restore and the SSE consumer are complementary, and a session present right at boot
-is **not** double-opened: `planOpen` dedupes by name and `openPanel` re-reads the live terminal
-set before creating (EX-04).
+is **not** double-opened: `planOpen` dedupes on the injected identity and `openPanel` re-reads
+the live terminal set before creating (EX-04).
 
 ### Window-id routing — which window opens the panel
 

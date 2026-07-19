@@ -18,7 +18,7 @@ const vscode = require('vscode');
 const { fetchSessions } = require('./lib/sessions');
 const { startOpenSessionConsumer } = require('./lib/events');
 const { planRestore, planOpen, acceptsSignal, isWellFormed } = require('./lib/plan');
-const { buildTerminalOptions } = require('./lib/terminal');
+const { buildTerminalOptions, sessionNameOfTerminal } = require('./lib/terminal');
 const { mintWindowId, declaredEventsPath } = require('./lib/window');
 const { composeWindowTitle } = require('./lib/title');
 const { readEnvName, watchEnvName, ENV_NAME_DIR } = require('./lib/envname');
@@ -180,14 +180,29 @@ function establishWindowTitle(context) {
   );
 }
 
-// The single create/attach/transient + name-dedup path, shared by the restore
-// loop and the SSE open-on-event handler (C2) so there is literally one place that
-// opens a session panel. It re-reads the live terminal set immediately before the
-// create — a cheap complement to the restore loop's serialization that also covers
-// any terminal the host opened between snapshot and create.
+// The session names the panels this extension opened are attached to — the input to
+// the double-open guard at both snapshot sites. The identity is read back off each
+// terminal's injected env rather than off its displayed name, so it survives the tab
+// being retitled (lib/terminal.js sessionNameOfTerminal). Terminals this extension
+// did not create carry no injected name and drop out here, so the operator's own
+// shells can never be mistaken for session panels.
+function openSessionNames() {
+  return vscode.window.terminals
+    .map((t) => sessionNameOfTerminal(t))
+    .filter((name) => name !== '');
+}
+
+// The single create/attach/transient + dedup path, shared by the restore loop and
+// the SSE open-on-event handler (C2) so there is literally one place that opens a
+// session panel. It re-reads the live terminal set immediately before the create — a
+// cheap complement to the restore loop's serialization that also covers any terminal
+// the host opened between snapshot and create.
 function openPanel(panel) {
-  if (vscode.window.terminals.some((t) => t.name === panel.name)) {
-    log('skipping already-open terminal ' + panel.name);
+  // Keyed on the injected identity, not on t.name. A foreign terminal reads as '',
+  // and a panel descriptor's name is always non-empty, so a terminal this extension
+  // did not create can never match.
+  if (vscode.window.terminals.some((t) => sessionNameOfTerminal(t) === panel.name)) {
+    log('skipping already-open session panel ' + panel.name);
     return;
   }
 
@@ -220,8 +235,7 @@ async function runRestoreOnce() {
   const folders = (vscode.workspace.workspaceFolders ?? []).map(
     (f) => f.uri.fsPath
   );
-  const openNames = vscode.window.terminals.map((t) => t.name);
-  const panels = planRestore(sessions, folders, openNames);
+  const panels = planRestore(sessions, folders, openSessionNames());
 
   for (const panel of panels) {
     openPanel(panel);
@@ -285,12 +299,11 @@ function activate(context) {
     path: declaredEventsPath(SESSIONS_EVENTS_PATH, windowId),
     onSignal: (signal) => {
       try {
-        // Read the live open-terminal names, then decide. planOpen applies the
-        // well-formed + window-id + name-dedup checks but NO folder scoping (C4): a
-        // cross-folder reconnect opens in the signal's own cwd. takeFocus is always
-        // false on this path (C1).
-        const openNames = vscode.window.terminals.map((t) => t.name);
-        const panel = planOpen(signal, openNames, windowId);
+        // Read the live open panels' session names, then decide. planOpen applies
+        // the well-formed + window-id + name-dedup checks but NO folder scoping
+        // (C4): a cross-folder reconnect opens in the signal's own cwd. takeFocus is
+        // always false on this path (C1).
+        const panel = planOpen(signal, openSessionNames(), windowId);
         if (panel) {
           openPanel(panel);
           return;

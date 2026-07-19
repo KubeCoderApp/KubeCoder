@@ -15,8 +15,9 @@ npm test     # node --test  (runs test/*.test.js)
 - `test/plan.test.js` — covers the pure `lib/plan.js` planner (`planRestore` and `planOpen`).
 - `test/sessions.test.js` — covers the quiet-failure `lib/sessions.js` one-shot read layer.
 - `test/events.test.js` — covers the long-lived `lib/events.js` open-session SSE consumer.
-- `test/terminal.test.js` — covers the pure `lib/terminal.js` options builder (the
-  `isTransient` opt-out, no injected `env` block, the exact returned shape).
+- `test/terminal.test.js` — covers the pure `lib/terminal.js` module: the options builder (the
+  `isTransient` opt-out, the injected dedup identity, the exact returned shape) and the
+  read-back of that identity off a live terminal.
 - `test/window.test.js` — covers `lib/window.js`: the minted token is non-empty and
   collision-free, and the subscribe path declares it (percent-encoded) or declares nothing at
   all when the window has no id.
@@ -64,9 +65,23 @@ without focus. The load-bearing negative is *differing id ⇒ null*; the load-be
 *no minted id ⇒ opens everything*, which is what keeps a window whose injection failed from
 silently opening nothing.
 
-`lib/terminal.js` follows the same pattern: `buildTerminalOptions(panel, iconPath)` takes
-plain inputs and returns the plain options object, asserted for `isTransient: true`, the
-passed-through `iconPath`, no injected `env` block (EX-10), and the exact shape.
+`lib/terminal.js` follows the same pattern, and covers both halves of the panel identity.
+`buildTerminalOptions(panel, iconPath)` takes plain inputs and returns the plain options
+object, asserted for `isTransient: true`, the passed-through `iconPath`, the injected
+`KUBECODER_VSCODE_SESSION_NAME` entry, and the **exact shape** — an exact-shape assertion is
+what has caught drift in this object before, so it stays exact rather than relaxing to a subset
+check. `sessionNameOfTerminal(terminal)` is then asserted against terminal-shaped fixtures: the
+round trip (what the builder injects is what the reader recovers), and — the load-bearing one —
+a fixture whose `name` is an *already-changed* tab title while its `creationOptions` still carry
+the session, which is the exact state a panel is in once Claude's OSC title reaches the tab. Every
+foreign-terminal shape (no options, no `env`, an `env` without the key, a pty terminal, degenerate
+input) reads as `''`, and a non-string value reads as absent rather than being coerced.
+
+**On "EX-10 / no-injected-env":** an earlier revision of this doc and of `test/terminal.test.js`
+cited that as a standing prohibition on injecting terminal environment. It never was one. EX-10
+is slice 037's *scoping* constraint — "preserve all other behaviour" — and that slice injected no
+`env` because it was deliberately changing nothing else, not because injecting `env` was
+forbidden. No decision prohibits it, which is what leaves the dedup identity free to live there.
 
 `lib/title.js` follows it too, which is the whole reason the window shape is reduced to plain
 data (`folderName`, `{scheme, path}`) in `extension.js` before it crosses the seam. The four
@@ -158,6 +173,16 @@ The VS Code-host-bound behaviour — real `createTerminal`, the sparkle icon, fo
 tunnel, `sendText` execution, and the serialization/re-read idempotency under a live reload —
 **cannot** be validated under `node --test`. It is live-verification only (LV-03) and
 requires the operator's live-cluster validation. Do not claim it as sandbox-verified.
+
+The **panel identity has a residual in the same class.** The unit tests pin the builder, the
+reader and the round trip against terminal-shaped fixtures, but one link sits inside the VS Code
+host: that a real `createTerminal` **exposes the injected `env` back through
+`Terminal.creationOptions`**, unchanged. The typings document `creationOptions` as the options
+as originally passed; that the running workbench honours that for the `env` block specifically is
+host behaviour, and no fake `Terminal` can establish it. The operator's live check is one pass:
+open a session panel, let Claude retitle the tab, then re-run `kubecoder.restoreSessions` —
+exactly one panel per session must remain, with no second panel and no second tmux client
+attached. A regression here is visible as the duplicate panel, not as an error.
 
 The **window title has a residual in the same class.** `lib/title.js` pins every rendered
 string and `lib/envname.js` pins the read and the watch, but three things sit entirely inside

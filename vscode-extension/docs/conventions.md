@@ -45,7 +45,9 @@ The central constraint: decision logic must be unit-testable with **no live VS C
   ordering/scoping/dedupe logic; `planOpen`, the live open-on-event decision — well-formed +
   window-id + name-dedup + descriptor, no folder scoping, never takes focus; and
   `acceptsSignal`, the window-id routing predicate `planOpen` composes), `lib/terminal.js`
-  (`buildTerminalOptions`, the `createTerminal` options object) and `lib/title.js`
+  (`buildTerminalOptions`, the `createTerminal` options object, and `sessionNameOfTerminal`,
+  the read-back of the panel identity those options inject — the double-open guard's key) and
+  `lib/title.js`
   (`composeWindowTitle`, the rendered `${kubecoderRootName}` value). Fully unit-assertable.
 - **`vscode`-free but does Node I/O:** `lib/sessions.js` (`fetchSessions`, the quiet-failure
   one-shot HTTP read over `node:http`, never assuming a global `fetch`) and `lib/events.js`

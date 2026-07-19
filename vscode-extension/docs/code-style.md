@@ -35,7 +35,12 @@ The module layout and the `vscode`-free testability split are in
 - Never echo secrets. The extension dials only `127.0.0.1:44556`, sends no token, and injects
   only non-secret values into its terminals — the `KUBECODER_VSCODE_WINDOW_ID` window token it
   mints at activation and sets on its `EnvironmentVariableCollection` is opaque and authorises
-  nothing (no `env` block on `createTerminal`).
+  nothing, and the `env` block on `createTerminal` carries only `KUBECODER_VSCODE_SESSION_NAME`,
+  the worker-chosen session name that panel is attached to and already displays.
+- Env vars this extension injects take the `KUBECODER_VSCODE_` prefix, which marks them as the
+  extension's own and keeps them clear of the `KUBECODER_`-prefixed names the worker owns and
+  reads — `KUBECODER_SESSION_NAME`, in particular, is the worker's, exported into the tmux
+  session environment at launch and expanded into Claude's MCP session-name header.
 
 ## Error handling
 
