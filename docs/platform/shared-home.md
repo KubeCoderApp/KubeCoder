@@ -43,16 +43,30 @@ overlays on the env pod and provisions their on-share backing (see the controlle
   git-lock contention window), not an oversight. A future reader should not "fix" it. `~/.claude`
   itself stays shared too — its `settings.json`, the SessionStart hook, and `record_session.sh` live
   here — but the **per-env Claude preamble is no longer a shared-home file** (see below).
-- **Per-pod ephemeral** (`emptyDir`) — `.npm-global` (image-seeded so an image bump takes effect)
-  and `.vscode-cli-data` (the VS Code tunnel's per-pod working copy). `.local` is a Kubernetes
-  ImageVolume mounting the local-home image's root directly — distributed by the kubelet, not seeded.
+- **Per-pod ephemeral** (`emptyDir`) — `.vscode-cli-data` (the VS Code tunnel's per-pod working copy)
+  is the sole per-pod overlay, and it is **not** image-seeded: the controller's image-seeded overlay
+  list is empty since D116 moved `.npm-global` down to the per-env persistent tier. `.local` is a
+  Kubernetes ImageVolume mounting the local-home image's root directly — distributed by the kubelet,
+  not seeded.
 - **Per-env persistent** (`hostPath` under `<env-id>/home/<dir>`) — a controller system list
-  (`.cache`, `.npm`, `.vscode-cli-servers`, `.vscode-server`, `.vscode-remote-containers`) unioned and
-  deduplicated with the manifest's `homeOverlays`. Each is durable per-env host storage (like the work
-  tree), **starts empty** (never image-seeded — the dev image no longer bakes content into `.cache`/
-  `.npm`), and survives a pod restart / stop→start. A repo author extends this tier with the
-  `homeOverlays` manifest key; the controller rejects an entry that collides with a non-persistent
-  tier or whose derived volume name isn't a valid Kubernetes label.
+  (`.cache`, `.npm`, `.vscode-cli-servers`, `.vscode-server`, `.vscode-remote-containers`,
+  `.npm-global`) unioned and deduplicated with **two** author-supplied sources: the manifest's
+  `homeOverlays` and every **selected toolchain's** `homeOverlays` (D115). So a *toolchain*, not only
+  a repo, extends this tier — a toolchain that needs a durable home path declares it on its own
+  catalog entry instead of leaving that requirement to every repo that selects it. Each dir is durable
+  per-env host storage (like the work tree), **starts empty** (never image-seeded — the dev image no
+  longer bakes content into `.cache`/`.npm`), and survives a pod restart / stop→start. The union
+  order, the dedup rule, the rejections (a collision with a non-persistent tier, a clashing derived
+  volume name, an invalid Kubernetes name) and the single helper that drives both the pod mounts and
+  the host-side provisioning are in the controller's
+  [pod composition](../../controller/docs/kubernetes/pod-composition.md) doc.
+
+**An overlay masks whatever the image baked at that path.** Mounting a per-env dir at `$HOME/<dir>`
+hides the image's own content there, so a toolchain (or a repo) that declares an overlay must **not**
+also bake content into that path — the image has to populate it at runtime instead. The frontend
+toolchain is the worked example: it sets `COREPACK_HOME=/home/ubuntu/.corepack` and deliberately
+ships **no** `corepack prepare` bake, letting the first `pnpm` invocation populate the
+overlay-mounted cache.
 
 ### The per-env Claude preamble is container-local, not shared (D137)
 

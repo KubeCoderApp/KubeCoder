@@ -66,5 +66,10 @@ Samba here is a **meaningful exposure widening**, not a `/work`-only sandbox. Th
 
 The sidecar image is `registry:5000/samba:latest` — a trusted **own image** (see
 [cluster-quirks](cluster-quirks.md): `registry:5000` holds only the operator's own images) that
-keeps the tracking `:latest` tag but is **digest-pinned at deploy by slice 056**, like the
-ImageVolume images, so the kubelet does not re-pull `:latest` out from under a running env.
+tracks the `:latest` tag and is **not pinned**. Slice 056, which would have digest-pinned it, was
+cancelled, and the deploy-time digest resolution that does cover the controller + bot Deployments
+cannot reach any `controllerConfig` image — this one and the two ImageVolumes (`images.worker`,
+`images.localHome`) alike — because those are rendered into the ConfigMap wholesale rather than
+interpolated into a template's `image:` line. So the tag genuinely floats: a rebuilt `samba:latest`
+is picked up when an env pod is next created. That is the intended behaviour for an own image under
+D145's interim Always-pull measure for the catalog set, not something the deploy holds back.
