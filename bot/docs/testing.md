@@ -77,9 +77,17 @@ returns, so they observe the world as it was *during* the call:
   an `await asyncio.sleep(...)` to fake a slow call) must call `self._record((...))` or it silently
   bypasses the observer.
 
-A test that needs a *cadence* (the typing indicator's re-issue) shortens the module constant with
-`monkeypatch.setattr(typing_indicator, "TYPING_INTERVAL_SECONDS", 0.01)` rather than sleeping for
-real seconds.
+A test that needs the typing indicator's *timing* shortens its two module constants
+(`TYPING_START_DELAY_SECONDS`, `TYPING_INTERVAL_SECONDS`) with `monkeypatch.setattr` — the
+`_fast_forward` helper in `test_dispatcher.py` — rather than sleeping for real seconds.
+
+**One trap worth knowing when you slow something down deliberately:** `RecordingRequest.do_request`
+awaits nothing unless `on_request` is set, so a default-harness flow runs to completion without ever
+yielding to the event loop. Any assertion about a *background* task (does it get scheduled? does it
+fire?) is therefore vacuous by default — the task simply never runs. Give the transport an
+`on_request` that sleeps when the property under test depends on the loop actually turning; that is
+what makes `test_a_fast_action_raises_no_typing_action_at_all` discriminate the indicator's start
+delay rather than passing for free.
 
 ## The controller fake vs. the contract test
 

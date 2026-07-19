@@ -24,11 +24,12 @@ Topology (registered by :func:`register_handlers`):
 Synchronous controller refusals (admission/namespace/validation) render inline (R6).
 
 Every entry point that can reach the controller — typed or tapped — carries
-:func:`~kubecoder_bot.typing_indicator.with_typing`, which holds Telegram's typing action up for
-the duration of the action (slice 085 §3). The handler entry point is the seam because it is the
-one place that has both the ``Bot`` and the ``chat_id`` in hand; ``show_intro`` / ``idle_text`` /
-``workflow_cancel`` / ``auth_gate`` / ``on_error`` make no controller call and are deliberately
-left out.
+:func:`~kubecoder_bot.typing_indicator.with_typing`, which raises Telegram's typing action once the
+action has been running long enough to be worth signalling and holds it up for the rest of it
+(slice 085 §3 / D174 — a fast action raises none at all, deliberately). The handler entry point is
+the seam because it is the one place that has both the ``Bot`` and the ``chat_id`` in hand;
+``show_intro`` / ``idle_text`` / ``workflow_cancel`` / ``auth_gate`` / ``on_error`` make no
+controller call and are deliberately left out.
 """
 
 from __future__ import annotations

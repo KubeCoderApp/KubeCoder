@@ -9,6 +9,7 @@ state all run for real; only the network transport is stubbed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -3127,25 +3128,23 @@ def test_answer_callback_failure_does_not_abort_flow(controller) -> None:  # R4/
 
 
 # --- slice 085 §3: the typing indicator on long-running calls ---------------------------
+#
+# The indicator is deliberately NOT raised on a fast action (D174): Telegram gives a chat action a
+# ~5s life and offers no way to take it down early, and the edit that answers most taps does not
+# count as a "message arrival" that would clear it — so an action raised for a 200ms tap would
+# strand a typing… line in the header with nothing running. These tests therefore come in two
+# shapes: fast flows that must record NOTHING, and deliberately-slowed flows that must record the
+# indicator. Both delays are shortened via monkeypatch rather than slept for real.
 
 
-def _actions_when_called(d, controller, method: str) -> list[int]:
-    """Arm the controller fake to snapshot how many ``sendChatAction`` calls had already gone out
-    at the instant ``method`` is called, and return the (initially empty) list of snapshots. The
-    transport's log and the controller fake's log are separate ordered lists, so this is what makes
-    "the indicator was already up when the controller was called" assertable rather than inferred
-    from the final ordering."""
-    counts: list[int] = []
-
-    def observe(call: tuple) -> None:
-        if call[0] == method:
-            counts.append(len(d.rec.of("sendChatAction")))
-
-    controller.on_call = observe
-    return counts
+def _fast_forward(monkeypatch, *, delay: float = 0.005, interval: float = 0.01) -> None:
+    """Shrink the indicator's two timers so a test can exercise the slow path in milliseconds. The
+    module reads both inside ``_indicate``, so patching the constants genuinely takes effect."""
+    monkeypatch.setattr(typing_indicator, "TYPING_START_DELAY_SECONDS", delay)
+    monkeypatch.setattr(typing_indicator, "TYPING_INTERVAL_SECONDS", interval)
 
 
-def _slow_search(controller, delay: float = 0.05):
+def _slow_search(controller, delay: float = 0.06):
     """Replace the fake's ``search_repos`` with one that takes ``delay`` seconds — a stand-in for
     the real ~15s repo search. It records through ``_record`` like every other fake method, so
     ``on_call`` observers still fire."""
@@ -3158,50 +3157,133 @@ def _slow_search(controller, delay: float = 0.05):
     controller.search_repos = slow
 
 
-def test_typed_search_shows_the_typing_action_for_its_controller_call(controller) -> None:
-    # §3 (old #17): the ~15s repo search is the case this exists for. The action goes out BEFORE
-    # the controller call, not after it — otherwise the operator stares at nothing for the whole
-    # call and only sees the animation once the answer is already in.
-    controller.matches = [scored("pvginkel/DesignAssistant", 2)]
+def _slow_controller(controller, method: str, delay: float = 0.06):
+    """Wrap an existing fake method so it takes ``delay`` seconds, keeping its recorded call tuple
+    and return value. Used to slow a *tapped* flow, whose fakes have no bespoke override."""
+    real = getattr(controller, method)
+
+    async def slow(*a, **kw):
+        result = await real(*a, **kw)
+        await asyncio.sleep(delay)
+        return result
+
+    setattr(controller, method, slow)
+
+
+def _first_index(d, *endpoints: str) -> int:
+    """The position of the first recorded call to any of ``endpoints``, or a sentinel past the end
+    when there is none — so an ordering assertion reads the same either way."""
+    for i, ep in enumerate(d.rec.endpoints):
+        if ep in endpoints:
+            return i
+    return len(d.rec.endpoints)
+
+
+def test_a_slow_typed_search_shows_the_typing_action(controller, monkeypatch) -> None:
+    # §3 (old #17): the ~15s repo search is the case this exists for.
+    _fast_forward(monkeypatch)
+    _slow_search(controller)
 
     async def body(d) -> None:
         await d.message("/create")
         before = len(d.rec.of("sendChatAction"))
-        at_call = _actions_when_called(d, controller, "search_repos")
         await d.message("desin")
 
-        assert at_call == [before + 1]  # already up when the search was issued
+        assert len(d.rec.of("sendChatAction")) > before
         assert d.rec.of("sendChatAction")[-1]["action"] == "typing"
         assert d.rec.of("sendChatAction")[-1]["chat_id"] == CHAT_ID
 
     drive(controller, body)
 
 
-def test_a_tapped_action_shows_the_typing_action_too(controller) -> None:
-    # §3 (old #44): session start is a TAP, and a tap gets no placeholder — the indicator is the
-    # only feedback it has. This is the generalization ("always show it on long running
-    # operations"), and the guard against implementing only the two typed examples.
-    controller.session_op = _op()
-    controller.cwds = []
-    controller.sessions = [make_session("claude")]
+def test_the_typed_placeholder_goes_out_before_the_first_typing_action(
+    controller, monkeypatch
+) -> None:
+    # The D173 interaction that dictates the start delay (D174). A message from the bot CLEARS the
+    # typing status (Bot API, quoted in telegram/_bot.py), and the typed flows fresh-send their
+    # "Searching…" placeholder before the controller call — so an action raised ahead of that
+    # placeholder would be wiped by it ~100ms later, leaving the flagship 15-second search with no
+    # animation until the next tick. Ordering it the other way round is what makes it stick.
+    #
+    # This pins the OUTCOME, not the mechanism: in this harness the recorded order would hold even
+    # with the start delay deleted, because the transport records a call before it suspends and so
+    # the placeholder is logged first either way. What the delay actually buys in production — the
+    # action going out ~0.75s after the placeholder landed rather than racing its round-trip — is
+    # pinned by test_a_fast_action_raises_no_typing_action_at_all, which does discriminate it.
+    _fast_forward(monkeypatch, delay=0.03, interval=0.01)
+    _slow_search(controller, delay=0.12)
 
     async def body(d) -> None:
-        at_call = _actions_when_called(d, controller, "list_session_cwds")
-        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
+        await d.message("/create")
+        base = len(d.rec.calls)
+        await d.message("desin")
 
-        assert at_call == [1]  # up before the first controller call of the tap
-        assert d.rec.of("sendChatAction")[0]["action"] == "typing"
-        # the wrap is outside the handler, so the action precedes even the callback-query ack
-        endpoints = d.rec.endpoints
-        assert endpoints.index("sendChatAction") < endpoints.index("answerCallbackQuery")
+        endpoints = d.rec.endpoints[base:]
+        assert "sendChatAction" in endpoints  # the slow search did raise it
+        assert endpoints.index("sendMessage") < endpoints.index("sendChatAction")
+        placeholder = d.rec.of("sendMessage")[-1]
+        assert "Searching" in placeholder["text"]  # and that first send IS the placeholder
 
     drive(controller, body)
 
 
-def test_a_slow_controller_call_keeps_the_typing_action_alive(controller, monkeypatch) -> None:
+def test_a_slow_tapped_action_shows_the_typing_action_too(controller, monkeypatch) -> None:
+    # §3 (old #44): session start is a TAP, and a tap gets no placeholder (D173) — the indicator is
+    # the only feedback it has. This is the generalization ("always show it on long running
+    # operations"), and the guard against implementing only the two typed examples.
+    _fast_forward(monkeypatch)
+    controller.session_op = _op()
+    controller.cwds = []
+    controller.sessions = [make_session("claude")]
+    _slow_controller(controller, "list_session_cwds")
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SESSION_START, "e-1"), message_id=80)
+
+        assert d.rec.of("sendChatAction")
+        assert d.rec.of("sendChatAction")[0]["action"] == "typing"
+        # the ack is no longer held behind a chat-action round-trip (D174): it goes first
+        assert _first_index(d, "answerCallbackQuery") < _first_index(d, "sendChatAction")
+
+    drive(controller, body)
+
+
+def test_a_fast_action_raises_no_typing_action_at_all(controller, monkeypatch) -> None:
+    # The other half of D174, and the reason the start delay exists. Telegram offers no way to take
+    # a chat action down early, and the edit that answers a tap is not a message arrival — so an
+    # action raised for a fast tap would sit in the header for the rest of the ~5s window with
+    # nothing running. The delay is left at its production value here on purpose: this is the real
+    # timing, not a shortened one.
+    #
+    # The transport is slowed a little so this is not vacuous. RecordingRequest.do_request never
+    # awaits unless on_request is set, so a default-harness flow reaches no suspension point at all
+    # and the ticker would not be scheduled even with the delay deleted — the test would pass for
+    # the wrong reason. With a slow transport the loop yields on every Bot API call, so deleting the
+    # start delay makes this fail (verified), which is what pins the delay as the mechanism.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+    controller.matches = [scored("pvginkel/DesignAssistant", 2)]
+
+    async def slow_transport(endpoint: str, payload: dict) -> None:
+        await asyncio.sleep(0.01)
+
+    async def body(d) -> None:
+        d.rec.on_request = slow_transport
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # tapped, answered by an edit
+        await d.message("/ls")  # typed command
+        await d.message("/create")  # a controller call behind a conversation entry point
+        await d.message("desin")  # the typed search, fast this time
+
+        assert controller.calls  # the actions really did reach the controller
+        assert d.rec.of("sendChatAction") == []
+
+    drive(controller, body)
+
+
+def test_a_slow_call_keeps_the_typing_action_alive(controller, monkeypatch) -> None:
     # Telegram drops a chat action after ~5s, so one send would cover only the first third of a
     # 15-second search. The cadence is shortened here rather than sleeping for real seconds.
-    monkeypatch.setattr(typing_indicator, "TYPING_INTERVAL_SECONDS", 0.01)
+    _fast_forward(monkeypatch)
     _slow_search(controller)
 
     async def body(d) -> None:
@@ -3219,7 +3301,7 @@ def test_the_typing_action_stops_when_the_result_renders(controller, monkeypatch
     # handler has returned. The result is anchored on the last sendMessage-OR-editMessageText — the
     # search now edits its answer into a placeholder (D173), so anchoring on sendMessage alone
     # would pass vacuously on exactly the flow this exists for.
-    monkeypatch.setattr(typing_indicator, "TYPING_INTERVAL_SECONDS", 0.01)
+    _fast_forward(monkeypatch)
     _slow_search(controller)
 
     async def body(d) -> None:
@@ -3240,24 +3322,34 @@ def test_the_typing_action_stops_when_the_result_renders(controller, monkeypatch
     drive(controller, body)
 
 
-def test_a_handler_that_calls_no_controller_shows_no_typing_action(controller) -> None:
-    # The checkable half of the exclusion list: /start and idle text reach no controller, so there
-    # is nothing to wait for and no indicator.
+def test_a_handler_that_calls_no_controller_shows_no_typing_action(controller, monkeypatch) -> None:
+    # The checkable half of the exclusion list. Made non-vacuous by slowing the TRANSPORT: /start
+    # and idle text are slow enough here to clear the start delay several times over, so a decorated
+    # show_intro / idle_text would record an action. They reach no controller, so they get none.
+    _fast_forward(monkeypatch)
+
+    async def slow_transport(endpoint: str, payload: dict) -> None:
+        await asyncio.sleep(0.03)
+
     async def body(d) -> None:
+        d.rec.on_request = slow_transport
         await d.message("/start")
         await d.message("random text")
 
-        assert d.rec.of("sendChatAction") == []
         assert controller.calls == []
+        assert d.rec.of("sendChatAction") == []
 
     drive(controller, body)
 
 
-def test_a_delegating_entry_point_shows_a_single_typing_action(controller) -> None:
+def test_a_delegating_entry_point_shows_a_single_typing_action(controller, monkeypatch) -> None:
     # Some entry points delegate to each other (here confirm_back → create_entry on a lost
     # candidate stash), so the helper has to be re-entrant: the inner wrap must pass through rather
-    # than stack a second ticker and double-send.
+    # than stack a second ticker. Slowed so the indicator is actually raised — two overlapping
+    # tickers on a ~0.01s cadence would show up as roughly double the sends.
+    _fast_forward(monkeypatch, delay=0.005, interval=0.05)
     controller.recents = []  # /create stashes an empty candidate list
+    _slow_controller(controller, "recent_repos", delay=0.03)
 
     async def body(d) -> None:
         await d.message("/create")
@@ -3270,10 +3362,12 @@ def test_a_delegating_entry_point_shows_a_single_typing_action(controller) -> No
     drive(controller, body)
 
 
-def test_a_failing_chat_action_does_not_abort_the_action(controller) -> None:
+def test_a_failing_chat_action_does_not_abort_the_action(controller, monkeypatch) -> None:
     # Best-effort, never load-bearing (the _ack posture): a sendChatAction that fails at the
     # transport must not cost the operator their action.
+    _fast_forward(monkeypatch)
     controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+    _slow_controller(controller, "list_environments")
     rec = RecordingRequest(fail_endpoints=frozenset({"sendChatAction"}))
 
     async def body(d) -> None:
@@ -3289,7 +3383,7 @@ def test_a_failing_chat_action_does_not_abort_the_action(controller) -> None:
 
 def test_a_controller_refusal_still_refuses_and_leaks_no_ticker(controller, monkeypatch) -> None:
     # The indicator must not swallow, delay, or re-wrap a refusal — and the ticker still stops.
-    monkeypatch.setattr(typing_indicator, "TYPING_INTERVAL_SECONDS", 0.01)
+    _fast_forward(monkeypatch)
     controller.raise_on["list_environments"] = controller_down_error()
 
     async def body(d) -> None:
@@ -3307,7 +3401,7 @@ def test_an_unhandled_exception_still_stops_the_typing_action(controller, monkey
     # The other exception path: an unset capacity_view makes the render raise a
     # non-ControllerError, which escapes cmd_capacity's typed catch to the last-resort error
     # handler. The indicator is taken down in a finally, so it comes down here too.
-    monkeypatch.setattr(typing_indicator, "TYPING_INTERVAL_SECONDS", 0.01)
+    _fast_forward(monkeypatch)
 
     async def body(d) -> None:
         await d.message("/capacity")
@@ -3316,5 +3410,32 @@ def test_an_unhandled_exception_still_stops_the_typing_action(controller, monkey
         settled = len(d.rec.of("sendChatAction"))
         await asyncio.sleep(0.05)
         assert len(d.rec.of("sendChatAction")) == settled
+
+    drive(controller, body)
+
+
+def test_a_cancelled_action_does_not_wedge_the_re_entrancy_guard(controller, monkeypatch) -> None:
+    # _ACTIVE is NOT per-update-scoped: with concurrent_updates unset PTB awaits every update inline
+    # in one long-lived fetcher task, so they share a single contextvars.Context and the flag is
+    # narrowed to one action solely by the wrapper's `finally`. If a BaseException could escape past
+    # that reset, the flag would stay set for the life of the process and every later action would
+    # silently take the re-entrancy pass-through and get no indicator at all. Cancellation is the
+    # BaseException that can reach a handler, so drive one straight through a live action.
+    _fast_forward(monkeypatch)
+    controller.list_result = [make_env("e-1", status=EnvStatus.running)]
+
+    async def body(d) -> None:
+        async def cancel_mid_flight(endpoint: str, payload: dict) -> None:
+            raise asyncio.CancelledError
+
+        d.rec.on_request = cancel_mid_flight
+        with contextlib.suppress(asyncio.CancelledError):
+            await d.message("/ls")  # update 1 dies inside a Telegram round-trip
+
+        d.rec.on_request = None
+        _slow_controller(controller, "list_environments")
+        await d.message("/ls")  # update 2 — a fresh, slow operator action
+
+        assert d.rec.of("sendChatAction"), "the guard stayed set and disabled the indicator"
 
     drive(controller, body)

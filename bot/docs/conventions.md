@@ -137,7 +137,13 @@ would let a stale tap resolve to the **wrong env**. Instead (`render.cb2`):
 ### The typing indicator on long-running calls (`typing_indicator.py`)
 
 Telegram's typing chat action is held up for the duration of every operator action that can reach
-the controller — typed **and** tapped. The rule:
+the controller — typed **and** tapped — **once that action has been running long enough to be worth
+signalling**. Two facts from the Bot API drive the whole design (quoted verbatim in PTB's
+`Bot.send_chat_action` docstring, `telegram/_bot.py`): the status "is set for **5 seconds or less**
+(**when a message arrives from your bot, Telegram clients clear its typing status**)", and Telegram
+"only recommends using this method when a response will take a **noticeable** amount of time". So
+there is **no way to take the action down early** — and the edit that answers most taps is not a
+message arrival that would clear it. The rule:
 
 - **One shared helper, one seam.** `with_typing` decorates the **handler entry point**, not the
   controller call. `_controller(context)` returns a client holding neither the `Bot` nor a
@@ -153,19 +159,35 @@ the controller — typed **and** tapped. The rule:
   they make **no** controller call, so there is nothing to wait for. Nor `events.py`: the
   surface-② renderer is driven by the `/callbacks` sink, not by an operator action, so nobody is
   waiting on it.
-- **Cadence.** Telegram drops a chat action after ~5s, so the opening send is followed by a
-  re-issue every `TYPING_INTERVAL_SECONDS` (4s) until the call finishes — a 15-second search keeps
-  the animation up for the whole call, not just its first five seconds. The ticker is plain
-  `asyncio` because the `JobQueue` is disabled; tests shorten the module constant rather than
-  sleeping for real seconds.
+- **Nothing is sent for `TYPING_START_DELAY_SECONDS` (0.75s).** A fast action finishes first and
+  raises **no** indicator at all. This is not a nicety — since the action cannot be taken down
+  early, one raised for a 200ms tap would strand a *typing…* line in the header for the rest of the
+  ~5s window with nothing running, which is the misleading-feedback class §3 exists to remove. It
+  also settles the D173 interaction: the typed flows fresh-send their "Searching…" / "Renaming…"
+  placeholder **before** the controller call, and a message from the bot clears the status — so an
+  action raised ahead of that placeholder would be wiped by it, leaving the flagship 15-second
+  search with no animation until the next tick. The delay puts the first action well after the
+  placeholder has landed. And because nothing is awaited before the handler runs, a tap's
+  `answerCallbackQuery` is no longer held behind a chat-action round-trip.
+- **Cadence.** Once raised, the action is re-issued every `TYPING_INTERVAL_SECONDS` (4s), just
+  inside the ~5s expiry, until the call finishes — a 15-second search keeps the animation up for the
+  rest of the call rather than its first five seconds. The ticker is plain `asyncio` because the
+  `JobQueue` is disabled; tests shorten both module constants rather than sleeping for real seconds.
 - **Best-effort, never load-bearing** (the `_ack` posture): a `sendChatAction` failure is swallowed
-  and logged at debug. **Always cancelled** in a `finally`, so no ticker outlives its call on any
-  path — return, `ControllerError`, or an exception that reaches `on_error`. The opening action is
-  awaited *before* the handler body, so it is already up when the first controller call goes out
-  (and, on a tap, precedes the `_ack`).
+  and logged at debug. **Always cancelled and reaped** in a `finally`, so no ticker outlives its
+  call on any path — return, `ControllerError`, or an exception that reaches `on_error`.
 - **Re-entrant.** `pick_repo` / `confirm_back` delegate to `create_entry` and `action_hub_abandon`
-  to `action_hub`, so a nested wrap must not stack a second ticker. A `ContextVar` set by the
-  outermost wrap makes the inner one pass straight through.
+  to `action_hub`, so a nested wrap must not stack a second ticker. `_ACTIVE`, set by the outermost
+  wrap, makes the inner one pass straight through.
+- **`_ACTIVE` is a `ContextVar` but NOT per-update-scoped — do not rely on it being one.** With
+  `concurrent_updates` unset PTB awaits every update inline in its one long-lived update-fetcher
+  task (`Application.__update_fetcher`'s `else` branch), so all updates share a single
+  `contextvars.Context`; per-update isolation is what the *rejected* concurrent configuration would
+  have given. It is effectively a process-lifetime flag, narrowed to one action solely by the
+  wrapper's `finally`. **Nothing may be awaited between the `set()` and the `try`** — a
+  `BaseException` there would wedge the flag for the life of the process and silently disable the
+  indicator everywhere. Pinned by
+  `test_a_cancelled_action_does_not_wedge_the_re_entrancy_guard`.
 - **`concurrent_updates` stays unset.** The ticker does not need it — the long call is `await`ed
   inside the handler, so the loop is free and the ticker task runs normally. Enabling it would
   change the ordering the conversation state, the `chat_data` stashes (D146) and `events.py`'s

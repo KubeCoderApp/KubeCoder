@@ -8,10 +8,12 @@ an allow-listed chat, and drops everything else without a word.
 Almost everything is a **button**. Commands take no arguments, and tapping one shows you the next
 set of choices rather than acting directly — you never type an environment id at the bot.
 
-Anything that has to ask the controller — a repository search, which can take a good many seconds,
-a session start, any button on an environment's card — puts Telegram's **typing…** line in the chat
-header and keeps it there for as long as the work is running, whether you typed or tapped. It goes
-away when the answer arrives.
+When something the bot has to ask the controller for takes more than a moment — a repository search,
+which can run to a good many seconds, a session start, a button on an environment's card — it raises
+Telegram's **typing…** line in the chat header and keeps re-raising it until the answer is ready,
+whether you typed or tapped. Quick answers arrive before the line ever appears, and after a slow one
+it clears itself shortly after. Telegram gives the bot no way to switch it off on the spot, so treat
+it as "something was running", not as a live progress bar.
 
 ## Getting around
 
