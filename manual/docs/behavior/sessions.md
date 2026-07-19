@@ -209,8 +209,11 @@ kc session end "$name"
 `--cwd myrepo` is `/work/myrepo` wherever you run it from, and an absolute path is used as given.
 This is the one place the flag differs from [`kc session`'s
 `--cwd`](#which-directory-a-new-session-starts-in), which resolves against the directory you are
-standing in. Nothing checks that the folder exists, so a path that lands somewhere unintended starts
-the session there rather than failing.
+standing in. Nothing checks the folder as the session is created, so a mis-resolved path that happens
+to *exist* silently becomes the session's directory rather than failing. One that does **not** exist
+fails later instead: `create-headless` still prints you a name, and the first `send` to that name
+dies with a spawn error — so an otherwise unexplained `send` failure is worth tracing back to the
+`--cwd` the session was created with.
 
 Three rules matter:
 
