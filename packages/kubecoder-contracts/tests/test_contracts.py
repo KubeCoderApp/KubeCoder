@@ -2502,6 +2502,13 @@ def test_extra_repo_explicit_path_is_never_overridden() -> None:
     assert repo.path == "vendor/x"
 
 
+def test_extra_repo_yaml_empty_path_derives_like_an_omitted_one() -> None:
+    # CT-01: `path:` with no value parses to None from YAML, which is an omission in every
+    # sense that matters to the author — it derives rather than failing as a type error.
+    repo = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "path": None})
+    assert repo.path == "Lib"
+
+
 def test_extra_repo_authored_traversal_path_still_parses() -> None:
     # CT-07: an AUTHORED path's shape is slice 065's to validate, not 090's. The asymmetry is
     # deliberate: 090 polices what its own derivation emits (see the underivable-url test

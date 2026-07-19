@@ -9,6 +9,7 @@ from kubecoder_controller.config import DefaultManifestConfig
 from kubecoder_controller.manifest_reader import (
     ManifestInvalid,
     ManifestNotFound,
+    _format_loc,
     build_default_manifest,
     ensure_manifest,
     manifest_path,
@@ -63,6 +64,40 @@ def test_invalid_manifest_raises_invalid_with_errors(tmp_path: Path) -> None:
     with pytest.raises(ManifestInvalid) as exc:
         read_manifest(path)
     assert exc.value.errors  # pinpoints the problems
+
+
+def test_invalid_manifest_message_names_the_problem_and_where_it_sits(tmp_path: Path) -> None:
+    # CT-05 (slice 090): `str(exc)` is what BOTH seams pass as the problem `detail` — sync's
+    # ProblemException(422, …) and bring-up's recorded env error — so the per-entry validator
+    # message has to survive into it, not only into `errors`. An underivable `repos[]` url is
+    # the case this pins: the operator must be able to tell WHICH entry is wrong.
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "cwd": "App",
+                "repos": [
+                    {"url": "https://github.com/pvginkel/Lib"},  # fine — derives `Lib`
+                    {"url": "https://github.com"},  # host only — nothing to derive
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ManifestInvalid) as exc:
+        read_manifest(path)
+    detail = str(exc.value)
+    assert "https://github.com'" in detail  # the offending url, not just "failed validation"
+    assert "repos[1]" in detail  # and which entry it is
+    assert exc.value.errors  # the structural form is unchanged
+
+
+def test_format_loc_renders_indices_and_the_document_root() -> None:
+    # The authoring path an operator can find in their YAML: list indices bracketed, nested
+    # fields dotted, and a whole-model error labelled rather than rendered as an empty string.
+    assert _format_loc(("repos", 0, "url")) == "repos[0].url"
+    assert _format_loc(("cwd",)) == "cwd"
+    assert _format_loc(()) == "(document root)"
 
 
 def test_non_mapping_manifest_raises_invalid(tmp_path: Path) -> None:

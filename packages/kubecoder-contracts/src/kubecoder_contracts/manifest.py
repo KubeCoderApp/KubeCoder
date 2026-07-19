@@ -98,9 +98,9 @@ class ExtraRepo(ManifestBase):
         derived = _derive_clone_folder(url)
         if derived is None:
             raise ValueError(
-                f"repo url {url!r} has no path to derive a checkout folder from; give the entry "
-                "an explicit `path` (an omitted one defaults to the folder `git clone <url>` "
-                "would create)"
+                f"repo url {url!r} has no path to derive a checkout folder from — give the "
+                "entry an explicit `path` (an omitted one defaults to the folder "
+                "`git clone <url>` would create)"
             )
         return {**data, "path": derived}
 

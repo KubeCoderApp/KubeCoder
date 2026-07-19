@@ -32,7 +32,11 @@ class ManifestNotFound(Exception):
 class ManifestInvalid(Exception):
     """The manifest is present but malformed/invalid → ``422 validation-error``.
 
-    ``errors`` pinpoints each problem (mirrors pydantic's error list shape)."""
+    The **message** names each problem and where it sits, because ``str(exc)`` is what both
+    seams pass as the problem ``detail`` (the only part an operator ever sees): sync raises
+    ``ProblemException(422, …, detail=str(exc))`` and bring-up records the same string on the
+    env's error state. ``errors`` carries the same problems structurally (pydantic's error list
+    shape) for a caller that wants them field-by-field."""
 
     def __init__(self, message: str, errors: list[dict[str, object]] | None = None) -> None:
         super().__init__(message)
@@ -57,6 +61,19 @@ def repo_checkout_dir(work_root: Path, repo: str) -> Path:
     return work_root / repo_dir_name(repo)
 
 
+def _format_loc(loc: tuple[int | str, ...]) -> str:
+    """A pydantic error location as the authoring path an operator can find in their YAML:
+    ``("repos", 0, "url")`` -> ``repos[0].url``. An empty loc (a whole-model error) is the
+    document root."""
+    rendered = ""
+    for part in loc:
+        if isinstance(part, int):
+            rendered += f"[{part}]"
+        else:
+            rendered += f".{part}" if rendered else part
+    return rendered or "(document root)"
+
+
 def read_manifest(path: Path) -> Manifest:
     """Parse the manifest at ``path``. Raises :class:`ManifestNotFound` if it is absent,
     :class:`ManifestInvalid` if it cannot be parsed/validated."""
@@ -71,11 +88,15 @@ def read_manifest(path: Path) -> Manifest:
     try:
         return Manifest.model_validate(raw)
     except ValidationError as exc:
+        # Each model validator crafts a message naming the offending element; carry those into
+        # the exception message, not only into `errors`. `str(exc)` is the problem `detail` at
+        # both seams, so a message dropped here is a problem the operator cannot see.
+        errors = exc.errors()
         raise ManifestInvalid(
-            "manifest failed validation",
+            "manifest failed validation: "
+            + "; ".join(f"{_format_loc(e['loc'])}: {e['msg']}" for e in errors),
             errors=[
-                {"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]}
-                for e in exc.errors()
+                {"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in errors
             ],
         ) from exc
 

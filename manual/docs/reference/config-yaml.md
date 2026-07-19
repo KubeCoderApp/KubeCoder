@@ -248,8 +248,8 @@ would create: the last segment of the URL, with a trailing `/` ignored and a `.g
 spelled exactly as the URL spells it — `https://github.com/acme/Shared-Lib` lands at
 `/work/Shared-Lib`, capitals and all. Write `path` yourself only when you want a *different* folder;
 what you write is taken verbatim. If the URL has no folder name to give (it is just a host, or it
-ends in `/.`, `/..` or `/.git`), the manifest is rejected and the message names the URL — give that
-entry an explicit `path`.
+ends in `/.`, `/..` or `/.git`), the manifest is rejected; the reported detail names the URL and
+which `repos:` entry it is — give that entry an explicit `path`.
 
 - An **ordinary** entry (`shared` absent or `false`): adding one is picked up by a sync — the missing
   checkout is cloned, no restart needed (class 1: a `safe-sync` does it as long as nothing
@@ -579,7 +579,8 @@ collide inside the pod, so a file that parses can still be rejected here:
   an error (`npm-global` is not). By the same rule, two entries that reduce to the same name — yours
   `gradle` and a selected toolchain's `.gradle` — cannot coexist.
 - A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
-  shared repo's; and two shared repos claiming the same `path`.
+  shared repo's; and two shared repos landing on the same `path` — whether they each wrote it or each
+  left it out and derived it (two URLs ending in the same repository name derive the same folder).
 
 Either way, where the failure lands depends on what you were doing:
 
