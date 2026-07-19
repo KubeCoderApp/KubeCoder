@@ -17,8 +17,29 @@
 // see lib/terminal.js for why the identity is injected rather than displayed.
 //
 // A panel descriptor is a plain object (NOT a wire type):
-//   { name: string, cwd: string, command: "exec kc session attach <name>", takeFocus: boolean }
-// takeFocus is true only for index 0 of the ordered result.
+//   { name, cwd, shellPath: "kc", shellArgs: ["session", "attach", <name>], takeFocus }
+// takeFocus is true only for index 0 of the ordered result. `name` is the panel's
+// identity (the dedup key extension.js injects into the terminal), NOT its title —
+// nothing here sets a title.
+
+// The attach runs as the terminal's OWN process (slice 071, R5/R6), so a descriptor
+// carries an executable and an argument vector rather than a command string for a
+// shell to interpret.
+//
+// `kc` is deliberately a bare name resolved off PATH, not an absolute path. The
+// controller sets PATH as a pod-spec env entry on the dev container, leading with
+// `/opt/kubecoder/bin`, so the kubelet has it in place before any process in the
+// container starts and it is inherited down to the VS Code server's terminals.
+// `/opt/kubecoder` is the controller-owned WORKER_MOUNT_ROOT whose derived uses are
+// kept in one place; hard-coding it here would add a use outside that guarantee.
+const ATTACH_EXECUTABLE = 'kc';
+
+// The session name is its own argv element, never interpolated into a command
+// string: with no shell in the panel there is no word-splitting or quoting layer for
+// a name to have to survive.
+function attachArgs(name) {
+  return ['session', 'attach', name];
+}
 
 // A session is well-formed when it is running and carries a non-empty name + cwd.
 // Malformed entries (missing/empty name or cwd) are dropped one by one (REQ-15),
@@ -158,16 +179,20 @@ function planRestore(sessions, workspaceFolders, openSessionNames) {
     unique.push(session);
   }
 
-  // 5. Map to panel descriptors; only index 0 takes focus (REQ-11). The command
-  //    is `exec kc session attach ...` rather than a bare `kc session attach ...`: it is
-  //    sendText'd into the panel's login shell, so the shell runs its init (PATH,
-  //    env — kc resolves), then `exec` replaces the shell process with attach.
-  //    When attach exits there is no shell prompt to return to, so VS Code
-  //    disposes the panel instead of leaving a dead shell behind.
+  // 5. Map to panel descriptors; only index 0 takes focus (REQ-11). The attach is
+  //    carried as an executable + argv because extension.js launches it as the
+  //    terminal's own process (shellPath/shellArgs) rather than typing a line into a
+  //    shell: no shell is created, so nothing is recorded in ~/.bash_history and no
+  //    static tab title is pinned. `kc session attach` itself needs nothing a shell
+  //    would have provided — it reads no environment variables and is
+  //    cwd-independent — and it execs into `tmux attach` in the same process, so
+  //    when it exits the terminal's process has exited and VS Code disposes the
+  //    panel. That last property is what the old `exec` prefix was manufacturing.
   return unique.map((session, index) => ({
     name: session.name,
     cwd: session.cwd,
-    command: 'exec kc session attach ' + session.name,
+    shellPath: ATTACH_EXECUTABLE,
+    shellArgs: attachArgs(session.name),
     takeFocus: index === 0,
   }));
 }
@@ -210,7 +235,8 @@ function planOpen(signal, openSessionNames, windowId) {
   return {
     name: signal.name,
     cwd: signal.cwd,
-    command: 'exec kc session attach ' + signal.name,
+    shellPath: ATTACH_EXECUTABLE,
+    shellArgs: attachArgs(signal.name),
     takeFocus: false,
   };
 }

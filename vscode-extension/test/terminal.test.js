@@ -15,11 +15,17 @@ function terminal(creationOptions, name) {
   return { name: name === undefined ? 'some tab title' : name, creationOptions };
 }
 
-// A panel descriptor as produced by lib/plan.js (plain data, no vscode).
+// A panel descriptor as produced by lib/plan.js (plain data, no vscode). The argv is
+// derived from the (possibly overridden) name the way lib/plan.js derives it, so a
+// fixture cannot drift into a name/argv pair the planner would never emit.
 function panel(overrides) {
-  return Object.assign(
-    { name: 'claude', cwd: '/work/proj', command: 'exec kc session attach claude', takeFocus: true },
+  const base = Object.assign(
+    { name: 'claude', cwd: '/work/proj', takeFocus: true },
     overrides
+  );
+  return Object.assign(
+    { shellPath: 'kc', shellArgs: ['session', 'attach', base.name] },
+    base
   );
 }
 
@@ -29,15 +35,20 @@ test('builds terminal options that opt out of VS Code persistence', () => {
   assert.strictEqual(options.isTransient, true);
 });
 
-// TS-03-02 — name, cwd, and the icon pass through unchanged.
-test('passes name, cwd, and iconPath through unchanged', () => {
+// TS-03-02 / CT-22 — cwd, the launch executable + argv, and the icon pass through
+// unchanged; the descriptor's name does NOT become a tab title.
+test('passes cwd, the launch fields, and iconPath through unchanged', () => {
   const icon = { id: 'sparkle' };
-  const options = buildTerminalOptions(
-    panel({ name: 'claude-2', cwd: '/work/other' }),
-    icon
-  );
-  assert.strictEqual(options.name, 'claude-2');
+  const descriptor = panel({ name: 'claude-2', cwd: '/work/other' });
+  const options = buildTerminalOptions(descriptor, icon);
   assert.strictEqual(options.cwd, '/work/other');
+  assert.strictEqual(options.shellPath, 'kc');
+  assert.deepStrictEqual(options.shellArgs, ['session', 'attach', 'claude-2']);
+  // No static title: an API-provided name would suppress the OSC title updates the
+  // tab exists to show (R5). The name reaches the terminal as the injected identity
+  // instead, which is what the guards read.
+  assert.strictEqual('name' in options, false);
+  assert.strictEqual(options.env.KUBECODER_VSCODE_SESSION_NAME, 'claude-2');
   // The icon value is handed through by reference — it is constructed on the
   // extension.js side (the only module allowed to import `vscode`).
   assert.strictEqual(options.iconPath, icon);
@@ -55,12 +66,15 @@ test('passes name, cwd, and iconPath through unchanged', () => {
 test('produces exactly the expected options shape, carrying the dedup identity', () => {
   const icon = { id: 'sparkle' };
   const options = buildTerminalOptions(panel({ name: 'x', cwd: '/work/x' }), icon);
-  // `command` is deliberately NOT a terminal option — it is delivered via
-  // terminal.sendText(panel.command) in extension.js, so the helper intentionally
-  // omits it; this exact-shape assertion proves it is absent.
+  // `name` is deliberately absent: it is what pinned a static tab title and suppressed
+  // Claude Code's OSC title (R5). `shellPath`/`shellArgs` carry the attach, so the
+  // panel's process IS the attach — nothing is sent into a shell, and the descriptor's
+  // `takeFocus` stays on the extension.js side as a show() argument rather than
+  // becoming a terminal option. This exact-shape assertion is what proves all of it.
   assert.deepStrictEqual(options, {
-    name: 'x',
     cwd: '/work/x',
+    shellPath: 'kc',
+    shellArgs: ['session', 'attach', 'x'],
     iconPath: icon,
     isTransient: true,
     env: { KUBECODER_VSCODE_SESSION_NAME: 'x' },

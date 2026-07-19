@@ -56,11 +56,10 @@ it.
 `Terminal.name` is the opposite kind of value: a **display** string. The typings promise only
 "The name of the terminal" (and, on the way in, "A human-readable string which will be used to
 represent the terminal in the UI") — nothing about it staying what the extension passed. It is
-what the tab shows, and the tab is what stops being static: once the extension no longer pins
-`name`, the tab renders Claude Code's live OSC title. A guard keyed there would be keyed on a
-value the UI owns and Claude rewrites, and its correctness would rest on runtime retitling
-behaviour **this repo cannot assert**. Keyed on `creationOptions` it rests on nothing of the
-kind.
+what the tab shows, and the tab is not static: the extension pins no `name` (below), so the tab
+renders Claude Code's live OSC title. A guard keyed there would be keyed on a value the UI owns
+and Claude rewrites, and its correctness would rest on runtime retitling behaviour **this repo
+cannot assert**. Keyed on `creationOptions` it rests on nothing of the kind.
 
 The stake is why this is not cosmetic: a guard that stops matching does not fail loudly — it
 opens a **second** panel onto the same tmux session, attaching a second tmux client, on every
@@ -100,8 +99,9 @@ data to an ordered list of panel descriptors:
 4. **Dedupe seeded from the open panels.** Seed the seen-set from the session names the
    already-open panels carry — the injected identity above, not their tab titles — and skip any
    session already seen, folding already-open dedupe and within-list dedupe into one pass.
-5. **Map to descriptors.** Each becomes `{ name, cwd, command, takeFocus }`; only index 0 takes
-   focus.
+5. **Map to descriptors.** Each becomes `{ name, cwd, shellPath, shellArgs, takeFocus }`; only
+   index 0 takes focus. `name` is the panel's identity, not a title — see
+   [how a panel launches](#how-a-panel-launches-d169).
 
 ### Interactive-only: the `mode` filter
 
@@ -143,8 +143,9 @@ Both the restore loop and the live SSE handler open a panel through a **single**
 `openPanel(panel)` in `extension.js` — there is literally one create/attach/transient +
 dedup path. It does the per-create live `vscode.window.terminals` re-read keyed by the
 injected session identity (skip + log if already open), the transient `createTerminal` via
-`buildTerminalOptions` with the sparkle icon, the `sendText(panel.command)`, and the
-`show(!panel.takeFocus)`.
+`buildTerminalOptions` with the sparkle icon, and the `show(!panel.takeFocus)`. There is no
+step between the create and the show: the panel comes up already attached, because the attach
+**is** its process.
 
 Each panel is created **transient** — `isTransient: true` in `buildTerminalOptions`
 (`lib/terminal.js`, slice 037). This opts the terminal out of VS Code's own terminal
@@ -152,15 +153,53 @@ persistence, so VS Code does not revive it as a dead shell across a window reloa
 the extension the **sole opener** of session panels: it reopens exactly the currently-live
 sessions, freshly attached, by construction (EX-09).
 
-The command sent into each panel is **`exec kc session attach <name>`**, not a bare `kc session attach
-<name>`. It is `sendText`'d into the panel's login shell, so the shell runs its init (resolving
-PATH/env) and then `exec` **replaces** the shell process with attach; when attach exits there
-is no shell prompt to fall back to, so VS Code disposes the panel rather than leaving a dead
-shell. The worker side of `kc session attach` is documented in the worker's session docs.
-
 Focus follows the descriptor: `show(false)` focuses, `show(true)` reveals without stealing
 focus (EX-05). On the restore path only index 0 sets `takeFocus`; on the SSE path `takeFocus`
 is always false (below).
+
+### How a panel launches (D169)
+
+The attach is the terminal's **own process**. Each descriptor carries an executable and an
+argument vector — `shellPath: "kc"`, `shellArgs: ["session", "attach", "<name>"]` — and
+`buildTerminalOptions` hands both to `createTerminal`, so the panel's process is
+`kc session attach <name>` itself. **No shell is created**, and nothing is typed into one. The
+worker side of `kc session attach` is documented in the worker's session docs.
+
+Two operator-visible properties follow from that, and both were defects under the previous
+design (a `name:`-carrying terminal with the line `sendText`'d into its login shell):
+
+- **The tab shows Claude Code's live title.** The options carry no `name`.
+  `TerminalOptions.name` is documented as "A human-readable string which will be used to
+  represent the terminal in the UI" — a *static* title, which is what kept the tab showing the
+  tmux session name instead of the OSC title Claude Code sets and tmux propagates (the worker
+  sets `set-titles on` + `set-titles-string "#T"` globally, so its half was already correct).
+  The panel's identity travels in the `env` block instead, which is why the guards above had to
+  stop reading the displayed name **before** this landed.
+- **Nothing reaches `~/.bash_history`.** `sendText` writes into an interactive shell exactly as
+  if the operator typed it, and bash's `exec` builtin saves history *before* replacing the
+  process image — so even the `exec`-prefixed line was recorded. A launched process has no
+  shell to record it.
+
+`kc session attach` needs nothing a shell would have set up: it reads **no** environment
+variables, it is cwd-independent, and `kc` resolves off `PATH` — the controller sets `PATH` as
+a pod-spec env entry on the dev container, leading with `/opt/kubecoder/bin`, so the kubelet has
+it in place before any process in the container starts. The login shell's old documented
+justification, that its init is what put `kc` on `PATH`, was simply **wrong**. `kc` stays a bare
+name rather than an absolute path because `/opt/kubecoder` is the controller-owned
+`WORKER_MOUNT_ROOT`, whose derived uses are deliberately kept in one place.
+
+The `exec` prefix went with the shell and nothing was lost with it. Attach `syscall.Exec`s into
+`tmux attach`, so the panel's process becomes the tmux client either way; when it exits, the
+terminal's process has exited and VS Code disposes the panel rather than leaving a dead shell.
+`exec` existed **only** to manufacture that topology out of a shell — a launched process has it
+structurally. Attach's failure exits (`2` wrong positional count, `3` the session never appeared
+inside its 10s poll window, `1` any other failure) are likewise unchanged: `exec` had already
+replaced the shell before attach ran, so the terminal's exit status was attach's then too, and
+its stderr reaches the PTY the same way. What the panel does on a non-zero exit is host
+behaviour, checked by observation ([testing.md](testing.md), LV-03).
+
+The session name reaches the process as its **own argv element**, never interpolated into a
+command string, so no word-splitting or quoting layer sits between the planner and tmux.
 
 ## The live open-session SSE consumer
 

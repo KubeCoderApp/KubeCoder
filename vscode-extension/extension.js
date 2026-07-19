@@ -215,11 +215,13 @@ function openPanel(panel) {
   // sparkle icon is constructed here because this is the only module that may
   // import `vscode`; the options object itself is built by the vscode-free
   // helper so the opt-out is unit-testable.
+  //
+  // The attach is the terminal's own process (shellPath/shellArgs from the
+  // descriptor), so there is nothing to send: the panel comes up already attached,
+  // with no shell in it.
   const terminal = vscode.window.createTerminal(
     buildTerminalOptions(panel, new vscode.ThemeIcon('sparkle'))
   );
-  // sendText appends a newline by default so the attach line executes.
-  terminal.sendText(panel.command);
   // show(false) focuses the panel; show(true) reveals it without stealing focus.
   // On the restore path only index 0 sets takeFocus; on the SSE path takeFocus is
   // always false so an async open never yanks focus (EX-05 / C1).

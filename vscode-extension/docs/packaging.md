@@ -39,9 +39,9 @@ in the worker docs:
 2. On every `code tunnel` start the worker installs it via `code tunnel --install-extension`,
    gated on the actual write (D095). VS Code's extension scanner is authoritative, so the
    install is correct-by-construction and idempotent/version-keyed.
-3. The panels the extension opens run **`exec kc session attach <name>`** — the worker's
+3. The panels the extension opens **are** a `kc session attach <name>` process — the worker's
    non-interactive attach subcommand (exit codes 1/2/3, poll-then-attach, never creates a
-   session).
+   session), launched as the terminal's own process with no shell in between.
 
 Do not re-document the worker internals here; when the embed or attach behaviour changes, the
 owning doc is in `worker/docs/`.

@@ -161,7 +161,7 @@ test('keeps numeric ordering and the index-0 focus rule across a dedup skip', ()
 });
 
 // TS-01-09 — focus flag + descriptor shape.
-test('flags only index 0 takeFocus and carries the attach command string', () => {
+test('flags only index 0 takeFocus and carries the attach executable + argv', () => {
   const sessions = [
     session({ name: 'first', cwd: '/work/first' }),
     session({ name: 'second', cwd: '/work/second' }),
@@ -173,10 +173,45 @@ test('flags only index 0 takeFocus and carries the attach command string', () =>
   assert.deepStrictEqual(panels[0], {
     name: 'first',
     cwd: '/work/first',
-    command: 'exec kc session attach first',
+    shellPath: 'kc',
+    shellArgs: ['session', 'attach', 'first'],
     takeFocus: true,
   });
-  assert.strictEqual(panels[1].command, 'exec kc session attach second');
+  assert.deepStrictEqual(panels[1].shellArgs, ['session', 'attach', 'second']);
+});
+
+// CT-22 — the attach is an executable + argument vector, never a command string for
+// a shell to interpret. The session name is its OWN argv element, verbatim, for every
+// name shape the worker allocates (the numeric suffixes are the ones a naive split on
+// spaces would still get right, so they are asserted as elements rather than as text).
+// Each descriptor also gets its own array, so a later mutation of one panel's argv
+// cannot reach another's.
+test('carries the session name as its own argv element, never a command string', () => {
+  const sessions = [
+    session({ name: 'claude', cwd: '/work/proj' }),
+    session({ name: 'claude-2', cwd: '/work/proj' }),
+    session({ name: 'claude-10', cwd: '/work/proj' }),
+  ];
+  const panels = planRestore(sessions, [], []);
+  assert.deepStrictEqual(
+    panels.map((p) => p.shellArgs),
+    [
+      ['session', 'attach', 'claude'],
+      ['session', 'attach', 'claude-2'],
+      ['session', 'attach', 'claude-10'],
+    ]
+  );
+  for (const panel of panels) {
+    assert.strictEqual(panel.shellPath, 'kc');
+    // No command-string field survives on either path — nothing is handed to a shell.
+    assert.strictEqual('command' in panel, false);
+    assert.strictEqual(panel.shellArgs[2], panel.name);
+  }
+  assert.notStrictEqual(panels[0].shellArgs, panels[1].shellArgs);
+
+  const opened = planOpen({ name: 'claude-10', cwd: '/work/proj' }, []);
+  assert.deepStrictEqual(opened.shellArgs, ['session', 'attach', 'claude-10']);
+  assert.strictEqual('command' in opened, false);
 });
 
 // TS-01-10 — empty result, no throw.
@@ -275,13 +310,15 @@ test('is inert on an interactive-only list: output is unchanged', () => {
     {
       name: 'claude',
       cwd: '/work/proj',
-      command: 'exec kc session attach claude',
+      shellPath: 'kc',
+      shellArgs: ['session', 'attach', 'claude'],
       takeFocus: true,
     },
     {
       name: 'claude-2',
       cwd: '/work/proj/sub',
-      command: 'exec kc session attach claude-2',
+      shellPath: 'kc',
+      shellArgs: ['session', 'attach', 'claude-2'],
       takeFocus: false,
     },
   ]);
@@ -316,7 +353,8 @@ test('planOpen returns a no-focus descriptor for a well-formed signal', () => {
   assert.deepStrictEqual(panel, {
     name: 'claude',
     cwd: '/work/proj',
-    command: 'exec kc session attach claude',
+    shellPath: 'kc',
+    shellArgs: ['session', 'attach', 'claude'],
     takeFocus: false,
   });
 });
@@ -356,7 +394,8 @@ test('planOpen does not apply workspace-folder scoping', () => {
   assert.deepStrictEqual(panel, {
     name: 'cross',
     cwd: '/elsewhere/outside',
-    command: 'exec kc session attach cross',
+    shellPath: 'kc',
+    shellArgs: ['session', 'attach', 'cross'],
     takeFocus: false,
   });
 });
@@ -421,7 +460,8 @@ test('planOpen opens a matching window id and skips a differing one', () => {
   assert.deepStrictEqual(mine, {
     name: 'mine',
     cwd: '/work/m',
-    command: 'exec kc session attach mine',
+    shellPath: 'kc',
+    shellArgs: ['session', 'attach', 'mine'],
     takeFocus: false,
   });
 
@@ -486,7 +526,8 @@ test('planOpen keeps no-focus and no-folder-scoping under window-id routing', ()
   assert.deepStrictEqual(panel, {
     name: 'cross',
     cwd: '/elsewhere/outside',
-    command: 'exec kc session attach cross',
+    shellPath: 'kc',
+    shellArgs: ['session', 'attach', 'cross'],
     takeFocus: false,
   });
 });

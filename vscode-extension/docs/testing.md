@@ -52,11 +52,13 @@ object literals and assert on the returned list: no `vscode`, no `http`, no I/O.
 - already-open dedupe against the identity list, including that a session absent from it opens
   whatever else is open, that a near-miss does not count (the compare stays verbatim), and that
   numeric ordering and the index-0 focus rule survive a dedup skip;
-- the `takeFocus` index-0 flag and the `exec kc session attach <name>` command string; and the
-  empty-result case.
+- the `takeFocus` index-0 flag and the launch fields — `shellPath: "kc"` plus a
+  `["session", "attach", <name>]` argv whose third element is the session name **verbatim**, for
+  every name shape the worker allocates, each descriptor holding its own array and none carrying
+  a `command` string; and the empty-result case.
 
 `planOpen` (the live SSE decision) is covered in the same file: a well-formed signal yields a
-descriptor with the right command and `takeFocus: false`; a missing/empty `name` or `cwd`
+descriptor with the same launch fields and `takeFocus: false`; a missing/empty `name` or `cwd`
 yields `null`; a session already carried by an open panel yields `null` (identity-keyed dedup,
 and an empty list — every open terminal foreign — opens it); a cwd outside any folder
 still yields a descriptor (proving **no** folder scoping, C4); and `takeFocus` is false even for
@@ -75,10 +77,13 @@ silently opening nothing.
 
 `lib/terminal.js` follows the same pattern, and covers both halves of the panel identity.
 `buildTerminalOptions(panel, iconPath)` takes plain inputs and returns the plain options
-object, asserted for `isTransient: true`, the passed-through `iconPath`, the injected
-`KUBECODER_VSCODE_SESSION_NAME` entry, and the **exact shape** — an exact-shape assertion is
-what has caught drift in this object before, so it stays exact rather than relaxing to a subset
-check. `sessionNameOfTerminal(terminal)` is then asserted against terminal-shaped fixtures: the
+object, asserted for `isTransient: true`, the passed-through `iconPath`, the passed-through
+`shellPath` / `shellArgs`, the injected `KUBECODER_VSCODE_SESSION_NAME` entry, and the **exact
+shape** — an exact-shape assertion is what has caught drift in this object before, so it stays
+exact rather than relaxing to a subset check. Two of its members are load-bearing by their
+**absence**: no `name`, which is what would pin a static tab title and suppress Claude Code's
+OSC title, and no `strictEnv`, which would make `env` replace the inherited environment instead
+of layering over it and so suppress the injected window id. `sessionNameOfTerminal(terminal)` is then asserted against terminal-shaped fixtures: the
 round trip (what the builder injects is what the reader recovers), and — the load-bearing one —
 a fixture whose `name` is an *already-changed* tab title while its `creationOptions` still carry
 the session, which is the exact state a panel is in once Claude's OSC title reaches the tab. Every
@@ -178,9 +183,10 @@ skip/failure/fallback path) and every read-failure mode resolves to `[]` without
 ## Validation boundary (LV-03)
 
 The VS Code-host-bound behaviour — real `createTerminal`, the sparkle icon, focus over the
-tunnel, `sendText` execution, and the serialization/re-read idempotency under a live reload —
-**cannot** be validated under `node --test`. It is live-verification only (LV-03) and
-requires the operator's live-cluster validation. Do not claim it as sandbox-verified.
+tunnel, the `shellPath` launch actually starting `kc session attach`, and the
+serialization/re-read idempotency under a live reload — **cannot** be validated under
+`node --test`. It is live-verification only (LV-03) and requires the operator's live-cluster
+validation. Do not claim it as sandbox-verified.
 
 The **panel identity has a residual in the same class.** The unit tests pin the builder, the
 reader and the round trip against terminal-shaped fixtures, but one link sits inside the VS Code
@@ -193,10 +199,28 @@ must remain, with no second panel and no second tmux client attached. A regressi
 visible as the duplicate panel, not as an error.
 
 The re-run exercises the read-back on its own, so the check does not depend on the tab having
-been retitled — which it cannot be while the extension still pins `name`. Once the panel stops
-pinning it and the tab carries Claude's live title, repeat the same pass in that state: a
-retitled tab is the case the old name-keyed guard could not survive, so it is worth re-checking,
-but it is not what makes the mechanism observable.
+been retitled. It should nonetheless be run against a **retitled** tab, and that is now simply
+the normal state: the panels carry no `name`, so a live tab takes Claude's title as soon as
+Claude sets one. A retitled tab is the case the old name-keyed guard could not survive, so it is
+the state worth checking in — it just is not what makes the mechanism observable.
+
+The **panel launch model (D169) has a residual of its own.** The unit tests pin the descriptor
+and the options object; everything downstream of `createTerminal` belongs to the host. Four
+things are observation-only:
+
+- the tab **follows Claude Code's live title**, and keeps updating as Claude changes it. That a
+  nameless tab renders the OSC title at all is operator-attested on a live env, not derivable
+  from this repo;
+- opening session panels leaves **no `kc session attach` line in `~/.bash_history`** — read the
+  file after a panel opens, rather than trusting the visible scrollback;
+- what the panel does when attach exits **non-zero**. Exit `3` (the session never appeared inside
+  the 10s poll window) is the reachable one, and its stderr line must still be readable. Nothing
+  in the launch change should move this — `exec` already made attach the terminal's process, so
+  the exit status and the stderr path are what they were — so a difference from the previous
+  behaviour is a surprise to investigate, not an expected outcome;
+- that a launch failure is **visible**. `kc` not resolving off `PATH` should be unreachable (the
+  pod spec sets it), but if the executable cannot be launched the panel must say so rather than
+  sitting there empty.
 
 The **window title has a residual in the same class.** `lib/title.js` pins every rendered
 string and `lib/envname.js` pins the read and the watch, but three things sit entirely inside

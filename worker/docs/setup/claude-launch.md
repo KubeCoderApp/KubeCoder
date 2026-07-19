@@ -100,7 +100,7 @@ Because the row is persisted before the `SessionStart` hook has reported, a crea
 [../sessions/registry-and-tmux.md](../sessions/registry-and-tmux.md)).
 
 The open-session signal's one consumer — the **VS Code extension** — needs no change for any of this:
-it sends `exec kc session attach <name>`, so when attach exits with the dying tmux session there is no
-shell to fall back to and VS Code disposes the pane with its exit alert (the extension's
-[restore flow](../../../vscode-extension/docs/restore-flow.md)). Nothing lingers, nothing is
-suppressed.
+its panel *is* a `kc session attach <name>` process (no shell), so when attach exits with the dying
+tmux session there is nothing to fall back to and VS Code disposes the pane with its exit alert (the
+extension's [restore flow](../../../vscode-extension/docs/restore-flow.md)). Nothing lingers, nothing
+is suppressed.

@@ -8,7 +8,8 @@ at one focused area.
   workspace-extension kind.
 - [restore-flow.md](restore-flow.md) — activation (onStartupFinished, never-throw), the two
   idempotency guards, the `planRestore` scoping/ordering/dedupe pipeline, the shared
-  `openPanel` create path, the transient-terminal + `exec kc session attach` panel model,
+  `openPanel` create path, the transient-terminal + `kc session attach`-as-the-panel-process
+  model (D169),
   the live open-session SSE consumer (`lib/events.js` + `planOpen`, no-focus/no-folder-scope,
   reconnect resilience, teardown), and the window-id routing that decides which window opens
   an incoming panel.
@@ -16,7 +17,7 @@ at one focused area.
   (D175): what it renders, its two inputs, the context-key + directory-watch mechanism behind
   live rename tracking, and why the `registerWindowTitleVariable` call is unguarded.
 - [packaging.md](packaging.md) — `npm run package` → `.vsix`, the zero-runtime-dep / devDep-pin
-  rules, and the worker-owned embed → `--install-extension` → `exec kc session attach` contract this
+  rules, and the worker-owned embed → `--install-extension` → `kc session attach` contract this
   artifact plugs into.
 - [code-style.md](code-style.md) — the JS/Node code-style baseline: CommonJS + strictness, the
   zero-runtime-dependency rule, quiet-failure logging, error handling, and verbatim path

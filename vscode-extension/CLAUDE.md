@@ -41,7 +41,7 @@ live VS Code host:
 - `lib/envname.js` — **`vscode`-free** read + directory watch of the per-pod env-name file over
   Node's `fs`.
 - `extension.js` — the thin `vscode`-aware wiring (`activate`/`deactivate`, the command, the
-  create/send/show loop, the window-id injection, the title-variable registration). The only
+  create/show loop, the window-id injection, the title-variable registration). The only
   module that imports `vscode`.
 
 See [`docs/code-style.md`](docs/code-style.md) for the layout/style rules and

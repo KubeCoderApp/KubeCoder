@@ -24,9 +24,9 @@
 // DISPLAY string. The typings document `TerminalOptions.name` as "A human-readable
 // string which will be used to represent the terminal in the UI" and `Terminal.name`
 // as "The name of the terminal" — neither promises it stays what this extension
-// passed. It is what the tab shows, and the tab is precisely what stops being static:
-// once the extension no longer pins `name`, the tab renders Claude Code's live OSC
-// title, so a guard keyed on it is keyed on a value the UI owns and Claude rewrites.
+// passed. It is what the tab shows, and the tab is not static: this builder passes no
+// `name` at all, so the tab is free to render Claude Code's live OSC title, and a
+// guard keyed on it would be keyed on a value the UI owns and Claude rewrites.
 //
 // `Terminal.creationOptions` is the opposite by construction — the typings call it
 // "The object used to initialize the terminal", and point at this exact use: it is
@@ -50,10 +50,25 @@ const SESSION_NAME_ENV_VAR = 'KUBECODER_VSCODE_SESSION_NAME';
 // suppress the window-id that slice 071 R1 injects through the extension's
 // EnvironmentVariableCollection — silently undoing the routing for precisely the
 // terminals this identity is added to. The default composes the two.
+//
+// Two things this object deliberately does NOT do (slice 071, R5/R6):
+//
+//   - It passes NO `name`. An API-provided name is a static tab title, which is what
+//     kept the tab showing the tmux session name instead of the OSC title Claude Code
+//     sets and tmux propagates (`set-titles on` + `set-titles-string "#T"`, set
+//     globally by the worker). The panel's identity travels in `env` above, so
+//     nothing needs the title to hold still.
+//   - It launches the attach as the terminal's OWN process — shellPath + shellArgs
+//     off the descriptor — rather than leaving the panel to start a shell that a
+//     command is then typed into. No shell means nothing lands in ~/.bash_history,
+//     and `kc session attach` needs nothing a shell would set up: it reads no
+//     environment variables, is cwd-independent, and resolves off the PATH the pod
+//     spec already sets.
 function buildTerminalOptions(panel, iconPath) {
   return {
-    name: panel.name,
     cwd: panel.cwd,
+    shellPath: panel.shellPath,
+    shellArgs: panel.shellArgs,
     iconPath,
     isTransient: true,
     env: { [SESSION_NAME_ENV_VAR]: panel.name },
