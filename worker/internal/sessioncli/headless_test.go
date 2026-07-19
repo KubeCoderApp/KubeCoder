@@ -542,9 +542,9 @@ func TestEndFailure(t *testing.T) {
 
 // --- headless excluded from the reconnect/attach picker (slice 075) ---
 
-// TestHeadlessExcludedFromPicker: a headless session in the calling cwd is filtered out of the
-// smart-default running-in-cwd routing AND both picker views (cwd-scoped + all-folders); an
-// interactive sibling in the same cwd is kept.
+// TestHeadlessExcludedFromPicker: a headless session in the calling cwd is filtered out of BOTH
+// in-worker views of the list that can reach a tmux attach — the bare routing predicate and the
+// Reconnect tab's rows; an interactive sibling in the same cwd is kept.
 func TestHeadlessExcludedFromPicker(t *testing.T) {
 	pwd := "/work/proj"
 	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
@@ -556,67 +556,79 @@ func TestHeadlessExcludedFromPicker(t *testing.T) {
 	if len(running) != 1 || running[0].Name != "claude" {
 		t.Errorf("runningInCwd = %v, want only the interactive claude (headless excluded)", running)
 	}
-
-	for _, e := range buildEntries(resp, pwd, nil) {
-		if e.target == "claude-2" || e.label == "claude-2" {
-			t.Errorf("cwd-scoped picker included the headless session; entries must exclude it")
-		}
-	}
-	for _, e := range buildAllFolderEntries(resp, nil) {
-		if e.target == "claude-2" || e.label == "claude-2" {
-			t.Errorf("all-folders picker included the headless session; entries must exclude it")
-		}
+	if got := rowNames(buildSessionRows(resp, nil)); len(got) != 1 || got[0] != "claude" {
+		t.Errorf("Reconnect rows = %v, want only the interactive claude", got)
 	}
 }
 
-// TestHeadlessExcludedFromNoTTYPrintList covers the fourth in-worker view of the list (slice 087):
-// the no-TTY print fallback, which the operator reads to `tmux attach` a name by hand. A headless
-// session has no tmux to attach, so printing one would hand out a name that cannot be attached. The
-// two names are deliberately non-prefixing so a Contains assertion cannot pass on the wrong row.
-func TestHeadlessExcludedFromNoTTYPrintList(t *testing.T) {
+// TestHeadlessExcludedFromTheReconnectTabEndToEnd drives the exclusion through the real `--ui`
+// entrypoint: the tab the operator sees must not offer a name they cannot attach. The two names are
+// deliberately non-prefixing so a Contains assertion cannot pass on the wrong row.
+func TestHeadlessExcludedFromTheReconnectTabEndToEnd(t *testing.T) {
 	at := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	client := &fakeClient{listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
 		{Name: "tmux-one", Mode: contracts.SessionModeInteractive, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
 		{Name: "driven-one", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
 	}}}
 	var attached []string
-	d, out, _ := baseDeps(client, &attached, false)
-	if code := Reconnect(d); code == 0 {
-		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
+	var runs pickerRun
+	d, _, _ := baseDeps(client, &attached, true)
+	d.RunPicker = runs.runner("esc")
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
 	}
-	printed := out.String()
-	if strings.Contains(printed, "driven-one") {
-		t.Errorf("no-TTY print list %q must exclude the headless session (it has no tmux to attach)", printed)
+	got := rowNames(runs.only(t).sessions)
+	if contains(got, "driven-one") {
+		t.Errorf("Reconnect rows = %v, must exclude the headless session (it has no tmux to attach)", got)
 	}
-	if !strings.Contains(printed, "tmux-one") {
-		t.Errorf("no-TTY print list %q must keep the interactive session", printed)
+	if !contains(got, "tmux-one") {
+		t.Errorf("Reconnect rows = %v, want the interactive session kept", got)
 	}
 }
 
-// TestHeadlessOnlyPickerDoesNotDeadEnd is the case unifying the localhost list newly makes reachable
-// (slice 087): a cwd whose ONLY sessions are headless. Filtering them all out must fall through to
-// the ["Exit","Start new session"] fallback — the same no-dead-end rule the attached-set filter
-// follows — never an empty picker.
-func TestHeadlessOnlyPickerDoesNotDeadEnd(t *testing.T) {
+// TestHeadlessOnlyEnvDoesNotDeadEnd is the case unifying the localhost list makes reachable: a cwd
+// whose ONLY sessions are headless. The routing predicate sees 0, so bare `kc session` creates rather
+// than picking, and `--ui` still opens with an empty Reconnect tab beside a usable New tab — never a
+// dead end, and never an attach of a tmux-less session.
+func TestHeadlessOnlyEnvDoesNotDeadEnd(t *testing.T) {
 	at := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
 	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
 		{Name: "driven-one", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
 		{Name: "driven-two", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
 	}}
-	entries := buildEntries(resp, testPwd, nil)
-	if len(entries) != 2 || entries[0].action != actionExit || entries[1].action != actionStartnew {
-		t.Fatalf("entries = %+v, want exactly [Exit, Start new session]", entries)
-	}
 
-	// Driving the picker end-to-end: Enter on the pre-selected Exit closes doing nothing — no attach
-	// of a tmux-less headless session, no accidental create.
-	client := &fakeClient{listResp: resp}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "enter")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 0 || client.startCalls != 0 {
-		t.Fatalf("attached = %v, startCalls = %d, want none (Exit fallback, no dead-end)", attached, client.startCalls)
-	}
+	t.Run("bare creates", func(t *testing.T) {
+		client := &fakeClient{listResp: resp, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+		var attached []string
+		d, _, _ := baseDeps(client, &attached, true)
+		d.RunPicker = noPicker(t, "a headless-only cwd counts as 0 running -> create fresh")
+		if code := Connect(d, ConnectAuto); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if client.startCalls != 1 {
+			t.Errorf("Start called %d times, want 1", client.startCalls)
+		}
+	})
+
+	t.Run("--ui opens with an empty Reconnect tab", func(t *testing.T) {
+		client := &fakeClient{listResp: resp, cwds: []string{"KubeCoder"}}
+		var attached []string
+		var runs pickerRun
+		d, _, _ := baseDeps(client, &attached, true)
+		d.RunPicker = runs.runner("esc")
+		if code := Connect(d, ConnectUI); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		m := runs.only(t)
+		if len(m.sessions) != 0 {
+			t.Errorf("Reconnect rows = %v, want none", rowNames(m.sessions))
+		}
+		if len(m.folders) == 0 {
+			t.Error("New rows are empty; the tab must always offer at least the target row")
+		}
+		if len(attached) != 0 || client.startCalls != 0 {
+			t.Errorf("attached=%v startCalls=%d, want none on Esc", attached, client.startCalls)
+		}
+	})
 }

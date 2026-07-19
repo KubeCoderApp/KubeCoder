@@ -52,9 +52,9 @@ func NewDeps(transport Transport) Deps {
 
 // NewDepsWithCwd wires the production seams like NewDeps and additionally threads the `--cwd <path>`
 // override (slice 050, WK-05): cwdSet is cobra's Flags().Changed("cwd") and cwd the flag value. When
-// cwdSet is true the create funnel forces cwd and skips the launch-folder picker; the create-path
-// commands (bare `session` / `session create`) use this constructor, while `reconnect` keeps the
-// plain NewDeps (it carries no --cwd).
+// cwdSet is true every create in the invocation launches there and the picker's New tab aims at that
+// folder. `kc session` is the one command that carries the flag, so it is the one caller of this
+// constructor; `session attach` carries no --cwd and no Deps at all (AttachDeps).
 func NewDepsWithCwd(transport Transport, cwd string, cwdSet bool) Deps {
 	d := NewDeps(transport)
 	d.LaunchCwd = cwd
@@ -105,8 +105,8 @@ func NewSendDeps() DriveDeps {
 
 // isTTY reports whether stdin is a real terminal (WK-03). It uses term.IsTerminal rather than the
 // os.ModeCharDevice idiom: a character device that is not a terminal (e.g. /dev/null) must report
-// non-interactive, so `kc session create </dev/null` takes its pwd-create fallback and reconnect
-// takes its no-TTY print-list branch. Mirrors cexec's detectTerm stdin check (cexec/seams.go).
+// non-interactive, so `kc session </dev/null` creates in the caller's cwd instead of picking, and
+// `kc session --ui </dev/null` errors out. Mirrors cexec's detectTerm stdin check (cexec/seams.go).
 func isTTY() bool {
 	return fileIsTerminal(os.Stdin)
 }

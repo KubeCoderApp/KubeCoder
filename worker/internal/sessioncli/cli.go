@@ -1,28 +1,21 @@
-// Package sessioncli is the testable decision logic behind the `kc session` connect verbs: the
-// bare-`kc session` smart default, `session create`, `session reconnect` (the interactive TTY
-// views), and the non-interactive `session attach <name>` (attach.go). They are HTTP clients of the
-// worker's localhost sub-path (localclient) that then exec `tmux attach` — short-lived foreground
-// CLI processes, never part of the worker server's lifecycle, and they add no worker->controller
-// surface (BND-01/D002).
+// Package sessioncli is the testable decision logic behind the `kc session` connect verbs: the one
+// smart `kc session` and its `--new` / `--ui` overrides (this file), and the non-interactive
+// `session attach <name>` (attach.go). They are HTTP clients of the worker's localhost sub-path
+// (localclient) that then exec `tmux attach` — short-lived foreground CLI processes, never part of
+// the worker server's lifecycle, and they add no worker->controller surface (BND-01/D002).
 //
-// The interactive views are ONE alternate-screen Bubble Tea + Lipgloss program (D072, amended by
-// D163; sessionApp in app.go): Bubble Tea owns raw mode, key decoding, in-place repaint, resize,
-// and terminal cleanup, and the single program routes between the session view and the
-// launch-folder view rather than running one program per view. Every external effect is an
+// The interactive surface is ONE alternate-screen Bubble Tea + Lipgloss program (D072, amended by
+// D163; tabApp in tabapp.go) holding BOTH tabs resident — New, the launch-folder rows a session is
+// created in, and Reconnect, the cross-folder rows an existing session is opened from — so switching
+// tabs repaints rather than routing between views or fetching anything. Every external effect is an
 // injectable seam (Deps): the localhost client, the tea.Program runner, the stdout/stderr writers,
-// the tmux-attach exec, and a TTY detector — so the ordering/keymap/empty-list/Esc/no-TTY logic and
+// the tmux-attach exec, and a TTY detector — so the routing/keymap/empty-list/Esc/no-TTY logic and
 // the direct create mode are fully covered with fakes (no real terminal, no real tmux, no network).
 // The program decides but never acts: it returns an outcome, and the caller performs every effect
 // that outcome implies once the terminal is restored (applyOutcome) — it starts, opens and attaches
-// nothing itself, and writes nothing to the terminal. Its one call of its own is the read-only
-// launch-folder candidate fetch on the view transition (sessionApp, app.go). The model is
-// preferentially driven via Update/View directly in tests.
-//
-// The connect-surface rework's two-tab picker (tabApp, tabapp.go) is STAGED in this package
-// alongside sessionApp and has no caller yet. It is the program that ships; the change that points
-// the connect verbs at it deletes sessionApp and the funnel that runs it in one step, because no
-// partial rewiring can report honestly what a shipped command does. Until then sessionApp is this
-// package's only live interactive surface, and tabApp's tests are its only consumer.
+// nothing itself, and writes nothing to the terminal. It makes no external call of its own either:
+// both tabs' rows are resolved HERE, before it is constructed. The model is preferentially driven
+// via Update/View directly in tests.
 package sessioncli
 
 import (
@@ -38,12 +31,6 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/localclient"
 )
 
-// startNewLabel + exitLabel are the two synthetic picker rows (not real sessions).
-const (
-	startNewLabel = "Start new session"
-	exitLabel     = "Exit"
-)
-
 // Transport is where a selected session opens (WK-16): Auto signals the extension and falls back to
 // an in-place attach when no extension is listening; Attach forces an in-place attach AND suppresses
 // the open-session emit (no double-open); NoAttach emits but never falls back to an in-place attach.
@@ -56,12 +43,28 @@ const (
 	TransportNoAttach                  // --no-attach: emit, never attach in place
 )
 
+// ConnectMode is which of the three interactive forms of `kc session` the caller asked for. The
+// cobra --new/--ui flags resolve to these; they are mutually exclusive (enforced by cobra before
+// RunE), so at most one is set and the zero value is bare `kc session`.
+type ConnectMode int
+
+const (
+	// ConnectAuto is bare `kc session`: the automatic path. It reuses a live session in the calling
+	// cwd when there is one AND a terminal to pick it in, else creates one there.
+	ConnectAuto ConnectMode = iota
+	// ConnectNew is `--new`: always create, never reuse, never a picker.
+	ConnectNew
+	// ConnectUI is `--ui`: always the two-tab picker, opening on New, and a loud error with no TTY.
+	ConnectUI
+)
+
 // Deps are the injectable seams the modes depend on. Production wires real seams (NewDeps);
 // tests inject fakes.
 type Deps struct {
 	// Pwd is the process working directory the mode was invoked in (os.Getwd in NewDeps), used
-	// VERBATIM both as the picker's cwd filter and as the cwd a new session starts in. Empty when
-	// os.Getwd failed; the modes treat an empty Pwd as a fatal precondition (D082).
+	// VERBATIM as the bare path's routing filter, as the Reconnect tab's initial-cursor match target,
+	// and as the cwd a new session starts in when no --cwd overrides it. Empty when os.Getwd failed;
+	// the modes treat an empty Pwd as a fatal precondition (D082).
 	Pwd string
 	// Client is the localhost sub-path client.
 	Client localclient.Client
@@ -69,7 +72,7 @@ type Deps struct {
 	// --attach/--no-attach flags. The zero value is TransportAuto (the default behaviour).
 	Transport Transport
 	// RunPicker runs the Bubble Tea program to completion and returns the final model (so the
-	// caller reads the sessionApp's outcome). Production wires an alternate-screen
+	// caller reads the tabApp's outcome). Production wires an alternate-screen
 	// tea.NewProgram(..., tea.WithAltScreen()).Run() (seams.go); tests drive the model headlessly
 	// (Update/View).
 	RunPicker func(m tea.Model) (tea.Model, error)
@@ -80,24 +83,24 @@ type Deps struct {
 	// Attach execs `tmux attach -t =<name>` (replacing the process image in production; tests
 	// record the requested name instead).
 	Attach func(name string) error
-	// IsTTY reports whether a real terminal is attached. The picker prints-and-exits-non-zero
-	// when there is no TTY (and never constructs the tea.Program without a terminal).
+	// IsTTY reports whether a real terminal is attached. It gates every path that would construct
+	// the tea.Program: bare `kc session` creates instead of picking without one (PD-1) and `--ui`
+	// errors out, so the program is NEVER constructed without a terminal.
 	IsTTY func() bool
 	// AttachedNames returns the set of tmux session names that currently have a client attached
 	// (WK-01). Every entrypoint that could OPEN a session reads it ONCE per invocation and threads it
-	// down: the reconnect picker hides an already-attached session from every view (cwd-scoped,
-	// Ctrl+A all-folders, no-TTY print list), and the smart default excludes it from the
-	// running-in-cwd routing (#139) — reconnecting to, or auto-opening, a session already open in
+	// down: the Reconnect tab hides an already-attached session, and the bare path excludes it from
+	// the running-in-cwd routing (#139) — reconnecting to, or auto-opening, a session already open in
 	// another terminal is not useful. `kc session attach <name>` is the deliberate escape hatch for a
 	// second client and carries no such seam at all (AttachDeps, attach.go). Production queries the
 	// local tmux server; a query error degrades to an empty set (show all). A nil map hides nothing.
 	AttachedNames func() map[string]bool
 	// LaunchCwd / LaunchCwdSet carry the `--cwd <path>` override (slice 050, WK-05). When
-	// LaunchCwdSet is true the create funnel forces the launch cwd and skips the launch-folder picker
-	// for EVERY create in the invocation; presence is detected via cobra's Flags().Changed("cwd"), so
-	// `--cwd ""` forces "" (→ env.cwd default). LaunchCwd holds the flag value AS GIVEN — every
-	// consumer reads it through resolvedLaunchCwd, which makes a relative value absolute against Pwd.
-	// Both default to the zero value = "no override; resolve the launch cwd via the folder picker".
+	// LaunchCwdSet is true every create in the invocation launches there instead of in the pwd, and
+	// the New tab aims at that folder (see buildFolderEntries); presence is detected via cobra's
+	// Flags().Changed("cwd"), so `--cwd ""` forces "" (→ env.cwd default). LaunchCwd holds the flag
+	// value AS GIVEN — every consumer reads it through resolvedLaunchCwd, which makes a relative
+	// value absolute against Pwd. Both default to the zero value = "no override; create in the pwd".
 	LaunchCwd    string
 	LaunchCwdSet bool
 }
@@ -108,10 +111,10 @@ type Deps struct {
 //
 // Resolving here is what keeps two different relative-path semantics from colliding at one rule: the
 // worker's single normaliser (config.ResolveLaunchCwd, D091) joins a relative cwd onto /work, which is
-// RIGHT for the folder picker's candidates (they are /work-relative by design, D087/D091) and WRONG
-// for this flag, which the operator types against their own shell cwd. Sending an absolute path makes
-// the flag immune to that join; the worker-side rule is untouched, and picker-chosen launch cwds never
-// come through here.
+// RIGHT for the New tab's candidates (they are /work-relative by design, D087/D091) and WRONG for this
+// flag, which the operator types against their own shell cwd. Sending an absolute path makes the flag
+// immune to that join; the worker-side rule is untouched, and tab-chosen launch cwds never come
+// through here.
 //
 // Two values pass through unchanged:
 //   - an ABSOLUTE value, which is already unambiguous (and which ResolveLaunchCwd returns verbatim);
@@ -129,112 +132,154 @@ func (d Deps) resolvedLaunchCwd() string {
 	return filepath.Join(d.Pwd, d.LaunchCwd)
 }
 
-// entry is one selectable picker row: a session (action=actionAttach, target=name) or a
-// synthetic row (Start new session / Exit). For a session the title/cwd/lastActivityAt feed the
-// two-line render; a synthetic row carries only its label and renders a single bold line.
-type entry struct {
-	label          string // synthetic-row label / session name (the View title for synthetics)
-	summary        string // best-effort /resume-style summary (View title when non-empty)
-	cwd            string
-	lastActivityAt time.Time
-	isSynthetic    bool
-	action         action
-	target         string // the tmux session name to attach (for actionAttach)
+// launchCwdRequested reports whether `--cwd` NAMED a folder. `--cwd ""` is set but names none — it is
+// the worker-side "use the env.cwd default" form (WK-05), which the New tab can neither render nor
+// match — so it is not a request as far as that tab is concerned.
+func (d Deps) launchCwdRequested() bool {
+	return d.LaunchCwdSet && d.resolvedLaunchCwd() != ""
 }
 
-// title is the entry's display title: the summary when present, else the label (session name /
-// synthetic label).
-func (e entry) title() string {
-	if e.summary != "" {
-		return e.summary
+// launchTarget is the cwd a create on this invocation starts in: the resolved `--cwd` when the flag
+// was given, else the caller's pwd. `--cwd ""` deliberately yields "" rather than the pwd — that is
+// how the operator asks for the env's configured default.
+func (d Deps) launchTarget() string {
+	if d.LaunchCwdSet {
+		return d.resolvedLaunchCwd()
 	}
-	return e.label
+	return d.Pwd
 }
 
-type action int
+// folderTarget is the folder the New tab aims at: the resolved `--cwd` when it named one, else the
+// caller's pwd. It differs from launchTarget only on `--cwd ""`, which names no folder to show.
+func (d Deps) folderTarget() string {
+	if d.launchCwdRequested() {
+		return d.resolvedLaunchCwd()
+	}
+	return d.Pwd
+}
 
-const (
-	actionAttach   action = iota // attach to entry.target
-	actionStartnew               // POST start then attach the returned name
-	actionExit                   // close doing nothing
-)
-
-// SmartSession is the bare `kc session` smart default (WK-13): it counts the RUNNING, NOT
-// already-attached sessions in the calling cwd and routes — 0 -> create a fresh session; exactly
-// 1 -> open that one (no one-item picker); >=2 -> the reconnect picker. A lone STOPPED in-cwd
-// session counts as 0 (never auto-open a dead session, Q1), and so does a lone RUNNING one that is
-// already attached in another terminal (#139: auto-opening it would mirror it into a second tmux
-// client rather than give it an independent view — both clients share ONE window, which tmux resizes
-// to fit the newly-attached client under its default `window-size latest`, reflowing the terminal
-// already in the session. `kc session attach <name>` is the escape hatch when a second client IS
-// what the operator wants). It fails loudly on an empty
-// pwd (a new entrypoint must carry the same precondition as StartSession/Reconnect, so it never
-// mis-scopes the count). The attached-set is read ONCE here and threaded into both the routing
-// predicate and the >=2 picker, so no invocation queries tmux twice. The chosen branch applies
-// d.Transport.
-func SmartSession(d Deps) int {
+// Connect is the whole interactive `kc session` surface — bare, `--new` and `--ui` (R1). It decides
+// where the invocation goes and returns a process exit code; every effect runs through the shared
+// tail (startInCwd / openExisting / applyOutcome).
+//
+// The routing in full:
+//
+//   - `--new`: create in the launch target. No list, no picker, no TTY requirement.
+//   - `--ui`: always the two-tab picker, opening on New whatever the session counts, reusing nothing
+//     automatically (locked decision 1). Without a TTY it is a loud non-zero error rather than a
+//     silent fallback — the operator asked for the UI by name.
+//   - bare WITHOUT a TTY: create in the launch target, consulting nothing (PD-1). Bare and `--new`
+//     are indistinguishable without a terminal — there is no way to offer the reuse — so they
+//     collapse onto one behaviour rather than bare silently opening a session a script never chose.
+//   - bare WITH a TTY: route on runningInCwd (the RUNNING, not-already-attached, non-headless
+//     sessions in the CALLING cwd). 0 → create in the launch target, with no picker and no candidate
+//     fetch. ≥1 → the picker opening on Reconnect with its cursor on the most-recently-active in-cwd
+//     row, so a reflexive Enter reaches the session the operator is standing in and the rest of the
+//     environment is one arrow key away (Q2/Q2a).
+//
+// It fails loudly on an empty pwd FIRST (D082): an unknown pwd would mis-scope the routing count and
+// start a session in the wrong place. The attached-set is read ONCE per invocation and threaded down,
+// so no invocation queries tmux twice.
+func Connect(d Deps, mode ConnectMode) int {
 	if d.Pwd == "" {
 		fmt.Fprintln(d.Err, "cannot determine working directory")
 		return 1
 	}
 
-	resp, err := d.Client.List()
+	switch mode {
+	case ConnectNew:
+		return startInCwd(d, d.launchTarget())
+
+	case ConnectUI:
+		if !d.IsTTY() {
+			fmt.Fprintln(d.Err, "kc session --ui needs a terminal; run `kc session` or `kc session --new` to create one non-interactively, or `kc session attach <name>` to reach a specific session")
+			return 1
+		}
+		resp, err := d.Client.List()
+		if err != nil {
+			fmt.Fprintln(d.Err, "failed to list sessions:", err)
+			return 1
+		}
+		return runPicker(d, tabNew, resp, d.AttachedNames())
+
+	default: // ConnectAuto — bare `kc session`
+		if !d.IsTTY() {
+			return startInCwd(d, d.launchTarget())
+		}
+		resp, err := d.Client.List()
+		if err != nil {
+			fmt.Fprintln(d.Err, "failed to list sessions:", err)
+			return 1
+		}
+		attached := d.AttachedNames()
+		if len(runningInCwd(resp, d.Pwd, attached)) == 0 {
+			return startInCwd(d, d.launchTarget())
+		}
+		return runPicker(d, tabReconnect, resp, attached)
+	}
+}
+
+// runPicker resolves BOTH tabs' rows, runs the program and applies its outcome. It is the ONE
+// construction path behind both picker entries — bare-on-a-TTY with ≥1 in-cwd session, and `--ui` —
+// which differ only in the tab they open on and, through it, in the Reconnect cursor. Both must
+// supply both tabs: a tab built from nothing is resident in name only, and an operator on the bare
+// path would have no way to create from the picker at all, now that the synthetic `Start new session`
+// row is gone and New is the new-session path (locked decision 5).
+//
+// The candidate fetch lives HERE rather than under `--ui`, because it belongs to every path that
+// builds the New tab — and only to those: the bare 0-branch creates without a picker and must not pay
+// for a fetch it never uses. It never hard-fails (PD-2): a fetch error or an empty candidate list
+// still yields a usable New tab, because buildFolderEntries always offers the target row. Any warning
+// is carried INTO the program and printed once the terminal is restored — a stderr write into a live
+// alt-screen frame corrupts it.
+func runPicker(d Deps, tab tabKind, resp contracts.SessionListResponse, attached map[string]bool) int {
+	sessions := buildSessionRows(resp, attached)
+	sessionCursor := 0
+	if tab == tabReconnect {
+		sessionCursor = cwdRowCursor(sessions, d.Pwd)
+	}
+
+	warning := ""
+	cands, err := d.Client.Cwds()
 	if err != nil {
-		fmt.Fprintln(d.Err, "failed to list sessions:", err)
-		return 1
+		warning = fmt.Sprintf("warning: could not fetch launch-folder candidates: %v", err)
+		cands = nil
 	}
+	folders, folderCursor := buildFolderEntries(cands, d.folderTarget(), d.launchCwdRequested())
 
-	attached := d.AttachedNames()
-	running := runningInCwd(resp, d.Pwd, attached)
-	switch len(running) {
-	case 0:
-		return createSession(d)
-	case 1:
-		return openExisting(d, running[0].Name)
-	default:
-		return reconnectPicker(d, resp, attached)
+	final, runErr := d.RunPicker(newTabApp(tabAppInput{
+		folders:       folders,
+		folderCursor:  folderCursor,
+		sessions:      sessions,
+		sessionCursor: sessionCursor,
+		tab:           tab,
+		now:           time.Now(),
+		warning:       warning,
+	}))
+	if runErr != nil {
+		// A program construction/runtime failure (NOT a clean Esc) degrades to a create in the launch
+		// target with a visible warning rather than dead-ending (WK-04). The writes are safe here:
+		// RunPicker has returned, so no alt-screen program is holding the terminal. The carried warning
+		// is printed too — the program never got to hand it back in an outcome.
+		if warning != "" {
+			fmt.Fprintln(d.Err, warning)
+		}
+		fmt.Fprintln(d.Err, "warning: session picker failed, creating a new session in the current folder:", runErr)
+		return startInCwd(d, d.launchTarget())
 	}
-}
-
-// StartSession is the `session create` mode: always create a fresh session in the process pwd and
-// apply the transport (signal-not-attach by default). Returns a process exit code. It fails loudly
-// on an empty pwd (os.Getwd failed) — a cwd-less start would silently default to env.cwd (V-TUI).
-func StartSession(d Deps) int {
-	if d.Pwd == "" {
-		fmt.Fprintln(d.Err, "cannot determine working directory")
-		return 1
-	}
-	return createSession(d)
-}
-
-// Reconnect is the `session reconnect` mode: always show the interactive picker, scoped to the
-// process pwd. Returns a process exit code. It fails loudly on an empty pwd (os.Getwd failed) — an
-// empty pwd would match no recorded (absolute) session and would start a new session in the wrong
-// place (V-TUI).
-func Reconnect(d Deps) int {
-	if d.Pwd == "" {
-		fmt.Fprintln(d.Err, "cannot determine working directory")
-		return 1
-	}
-
-	resp, err := d.Client.List()
-	if err != nil {
-		fmt.Fprintln(d.Err, "failed to list sessions:", err)
-		return 1
-	}
-	return reconnectPicker(d, resp, d.AttachedNames())
+	return applyOutcome(d, final.(tabApp).outcome)
 }
 
 // runningInCwd returns the RUNNING sessions recorded in pwd that are NOT already client-attached: a
 // verbatim absolute-string compare on cwd, a state==running filter, the attached-set filter, and the
 // headless exclusion. `attached` is the tmux-local attached-session set; a nil map hides nothing. It
-// drives the smart-default 0/1/>=2 decision ONLY — the picker's buildEntries lists ALL states
-// (D082); only the automatic decision keys on running (Q1/WK-13).
+// drives the bare-on-a-TTY 0/≥1 decision ONLY (Q1/Q2/WK-13) — the Reconnect tab is a CROSS-FOLDER
+// list built by buildSessionRows, so this predicate's filter set is a strict subset of that tab's
+// rows.
 //
-// The attached filter mirrors the picker's (WK-01) onto the smart default with NO special case
-// (#139): when EVERY running in-cwd session is attached the count is 0 and the smart default creates
-// fresh. That is what the picker would have offered anyway — an all-attached picker holds only
-// Exit / Start new session — so the one predicate covers the 0/1/>=2 arms alike.
+// The attached filter mirrors the tab's (WK-01) onto the automatic decision with NO special case
+// (#139): when EVERY running in-cwd session is attached the count is 0 and bare `kc session` creates
+// fresh, which is what the picker would have offered anyway.
 func runningInCwd(resp contracts.SessionListResponse, pwd string, attached map[string]bool) []contracts.SessionView {
 	var out []contracts.SessionView
 	for _, v := range resp.Sessions {
@@ -246,194 +291,90 @@ func runningInCwd(resp contracts.SessionListResponse, pwd string, attached map[s
 }
 
 // isHeadless reports whether a unified list view is a headless (programmatic) session, which the
-// connect CLI's smart default + reconnect/attach picker EXCLUDE: a headless session has no tmux to
-// attach, so it is never a reconnect/open target (slice 075). It still appears on the unified wire
-// list with its mode; the exclusion is a client-side filter, so no wire contract changes.
+// connect CLI's routing and Reconnect tab EXCLUDE: a headless session has no tmux to attach, so it is
+// never a reconnect/open target (slice 075). It still appears on the unified wire list with its mode;
+// the exclusion is a client-side filter, so no wire contract changes.
 func isHeadless(v contracts.SessionView) bool {
 	return v.Mode == contracts.SessionModeHeadless
 }
 
-// reconnectPicker runs the cwd-scoped picker over an already-fetched list and routes the chosen
-// entry through the transport. Ctrl+A in the picker toggles to the all-folders view (WK-14). With no
-// TTY it keeps today's print-list-exit-1 fallback (the ≥2/picker branch, Q5).
+// buildSessionRows builds the Reconnect tab's rows: the tracked sessions across EVERY folder (locked
+// decision 2 — the tab is always the full cross-folder list, with no per-folder scoping toggle),
+// restricted to RUNNING sessions (a reconnect only makes sense for a live session — a stopped one
+// would route into an open against dead tmux) that are NOT already client-attached (WK-01 —
+// `attached` carries the tmux-local attached-session set; a nil map hides nothing) and not headless,
+// re-sorted most-recently-active first so the order never depends on the caller.
 //
-// `attached` is the CALLER's attached-set: each entrypoint reads the Deps.AttachedNames seam ONCE
-// per invocation and passes it down (Reconnect at entry; SmartSession before its routing predicate),
-// so the smart default's >=2 arm reaches the picker without a second tmux query.
-func reconnectPicker(d Deps, resp contracts.SessionListResponse, attached map[string]bool) int {
-	// The attached-set is threaded into every view (the no-TTY print list AND the program's session
-	// view, whose Ctrl+A rebuild re-applies it) so a session hidden in the cwd view never reappears
-	// in the all-folders view (WK-01).
-	entries := buildEntries(resp, d.Pwd, attached)
-
-	// No TTY: print the cwd-scoped list (name + hint) without attaching and exit non-zero so the
-	// caller can tmux attach by name itself. Bubble Tea is NEVER constructed without a terminal.
-	if !d.IsTTY() {
-		for _, e := range entries {
-			if hint := noTTYHint(e); hint != "" {
-				fmt.Fprintf(d.Out, "%s\t%s\n", e.label, hint)
-			} else {
-				fmt.Fprintln(d.Out, e.label)
-			}
-		}
-		return 1
-	}
-
-	final, err := d.RunPicker(newSessionApp(d, resp, attached))
-	if err != nil {
-		// A program construction/runtime failure (NOT a clean Esc) degrades to a pwd-create with a
-		// visible warning rather than dead-ending (WK-04). The write is safe here: RunPicker has
-		// returned, so no alt-screen program is holding the terminal. createSession re-enters the
-		// funnel; with an empty Cwds() it short-circuits to the pwd (no second program).
-		fmt.Fprintln(d.Err, "warning: session picker failed, creating a new session in the current folder:", err)
-		return createSession(d)
-	}
-	return applyOutcome(d, final.(sessionApp).outcome)
-}
-
-// applyOutcome performs the program's decision — and is the ONLY place that does. Every effect runs
-// here, after the program has returned and Bubble Tea has restored the terminal: the localhost
-// Start/Open calls, the tmux attach exec (which replaces the process image, so it must run on a
-// clean tty outside the alternate screen), and every stderr write. A warning the program raised
-// while it was running is deferred into the outcome and printed here, on the restored terminal — a
-// stderr write into a live alt-screen frame would corrupt it.
-//
-// Only outcomeCreate carries a cwd to start in, so neither Esc outcome can reach a Start.
-func applyOutcome(d Deps, o outcome) int {
-	if o.warning != "" {
-		fmt.Fprintln(d.Err, o.warning)
-	}
-	switch o.kind {
-	case outcomeExit:
-		return 0 // the Exit row, or Esc on the session view — close doing nothing
-	case outcomeCancel:
-		return 0 // Esc on the folder view — the create is abandoned, nothing is started
-	case outcomeCreate:
-		return startInCwd(d, o.cwd)
-	default: // outcomeOpen
-		// A cross-folder pick opens in the session's OWN cwd: the open-existing route carries the
-		// cwd from the registry (WK-14).
-		return openExisting(d, o.name)
-	}
-}
-
-// noTTYHint builds the one-line hint printed beside a session in the no-TTY fallback: its cwd
-// (rendered relative-under-/work, WK-12) + a relative last-activity (and the summary when
-// present). Synthetic rows have no hint.
-func noTTYHint(e entry) string {
-	if e.isSynthetic {
-		return ""
-	}
-	return fmt.Sprintf("%s  %s", displayCwd(e.cwd), humanize(e.lastActivityAt, time.Now()))
-}
-
-// buildEntries builds the cwd-scoped selectable list: the tracked sessions whose recorded Cwd EQUALS
-// pwd (a verbatim absolute-string compare, no normalisation — the client-side cwd filter, WK-07/
-// RE-01, listing ALL states per D082) and that are NOT already client-attached (WK-01 — `attached`
-// carries the tmux-local attached-session set; a nil map hides nothing), re-sorted most-recently-active
-// first so the picker order never depends on the caller, then "Start new session" ALWAYS last. With NO
-// surviving sessions the list is exactly ["Exit", "Start new session"] (Exit first so a reflexive Enter
-// closes doing nothing).
-func buildEntries(resp contracts.SessionListResponse, pwd string, attached map[string]bool) []entry {
-	views := make([]contracts.SessionView, 0, len(resp.Sessions))
-	for _, v := range resp.Sessions {
-		if v.Cwd == pwd && !attached[v.Name] && !isHeadless(v) {
-			views = append(views, v)
-		}
-	}
-	return entriesFromViews(views)
-}
-
-// buildAllFolderEntries builds the all-folders selectable list (the Ctrl+A toggle, WK-14): the
-// tracked sessions across EVERY folder, restricted to RUNNING sessions (a cross-folder reconnect
-// only makes sense for a live session) that are NOT already client-attached (WK-01 — the SAME
-// `attached` set the cwd view uses, so a hidden session never reappears here), most-recently-active
-// first, then "Start new session" last.
-func buildAllFolderEntries(resp contracts.SessionListResponse, attached map[string]bool) []entry {
+// It appends NO synthetic row: `Start new session` and `Exit` are gone (locked decision 5 — New is
+// the new-session path, Esc is exit), so an empty result is genuinely empty and the tab bar renders
+// `Reconnect (0)` rather than a fallback list.
+func buildSessionRows(resp contracts.SessionListResponse, attached map[string]bool) []sessionRow {
 	views := make([]contracts.SessionView, 0, len(resp.Sessions))
 	for _, v := range resp.Sessions {
 		if v.State == contracts.SessionStateRunning && !attached[v.Name] && !isHeadless(v) {
 			views = append(views, v)
 		}
 	}
-	return entriesFromViews(views)
-}
-
-// entriesFromViews sorts the views most-recently-active first and renders them as picker rows, then
-// appends the synthetic Start-new row (or the empty-list ["Exit","Start new"] pair). Shared by the
-// cwd-scoped and all-folders builders so both produce an identically-shaped list.
-func entriesFromViews(views []contracts.SessionView) []entry {
 	sort.SliceStable(views, func(i, j int) bool {
 		return views[i].LastActivityAt.After(views[j].LastActivityAt)
 	})
 
-	if len(views) == 0 {
-		return []entry{
-			{label: exitLabel, isSynthetic: true, action: actionExit},
-			{label: startNewLabel, isSynthetic: true, action: actionStartnew},
-		}
-	}
-
-	entries := make([]entry, 0, len(views)+1)
+	rows := make([]sessionRow, 0, len(views))
 	for _, v := range views {
-		summary := ""
-		if v.Summary != nil {
-			summary = *v.Summary
+		title := v.Name
+		if v.Summary != nil && *v.Summary != "" {
+			title = *v.Summary
 		}
-		entries = append(entries, entry{
-			label:          v.Name,
-			summary:        summary,
+		rows = append(rows, sessionRow{
+			title:          title,
 			cwd:            v.Cwd,
 			lastActivityAt: v.LastActivityAt,
-			action:         actionAttach,
-			target:         v.Name,
+			name:           v.Name,
 		})
 	}
-	entries = append(entries, entry{label: startNewLabel, isSynthetic: true, action: actionStartnew})
-	return entries
+	return rows
 }
 
-// createSession creates a fresh session on the paths that reach a create with NO session view to
-// route from: the bare-`session` 0-branch, `session create`, and the degraded picker-error path. It
-// IS the create funnel (slice 050, D104) — every fallback that decides a launch-folder view is not
-// needed at all runs HERE, before any program, so a create that needs no view never enters the
-// alternate screen and never flashes an empty one. The order:
-//   - --cwd given (Q1): force the resolved LaunchCwd and skip the view for THIS create;
-//   - fetch error (Q4): create in pwd with a VISIBLE stderr warning (never hard-fail a create);
-//   - no candidates (WK-06): create in pwd directly (no dead-end view);
-//   - no TTY (Q2): skip the view and create in pwd (a non-interactive create still works — the
-//     deliberate opposite of the reconnect picker's print-and-exit-1);
-//   - otherwise: run the program STARTING on the folder view; the chosen row's launchCwd is the
-//     create cwd (WK-02). A clean Esc/Ctrl+C cancels the create; a program RUNTIME error degrades to
-//     a pwd-create with a visible warning rather than a cancel (WK-04).
+// cwdRowCursor is the Reconnect tab's initial cursor on the BARE path: the index of the first row
+// recorded in the calling cwd. The rows are most-recently-active first, so the first match IS the
+// most recently active one — a reflexive Enter reaches the session the operator is standing in, and
+// the rest of the environment is one arrow key away (Q2a). `--ui` does not use it: that path opens on
+// New and its Reconnect cursor stays on the list's own first row (locked decision 1).
 //
-// The same funnel order is mirrored inside the program for the session view's "Start new session"
-// row (sessionApp.startNew), which cannot leave the program to reach this one without stacking a
-// second program's frame below the session list.
-func createSession(d Deps) int {
-	if d.LaunchCwdSet {
-		return startInCwd(d, d.resolvedLaunchCwd())
+// The bare path only reaches the picker when runningInCwd found at least one such session, and that
+// predicate's filter set is a subset of these rows', so a match is guaranteed there. It degrades to
+// the first row rather than to an out-of-range index if it ever is not.
+func cwdRowCursor(rows []sessionRow, pwd string) int {
+	for i, r := range rows {
+		if r.cwd == pwd {
+			return i
+		}
 	}
+	return 0
+}
 
-	cands, err := d.Client.Cwds()
-	if err != nil {
-		fmt.Fprintln(d.Err, "warning: could not fetch launch-folder candidates:", err)
-		return startInCwd(d, d.Pwd)
+// applyOutcome performs the program's decision — and is the ONLY place that does. Every effect runs
+// here, after the program has returned and Bubble Tea has restored the terminal: the localhost
+// Start/Open calls, the tmux attach exec (which replaces the process image, so it must run on a
+// clean tty outside the alternate screen), and every stderr write. A warning raised before the
+// program is carried through it in the outcome and printed here, on the restored terminal — a stderr
+// write into a live alt-screen frame would corrupt it.
+//
+// Only outcomeCreate carries a cwd to start in, so a close can never reach a Start.
+func applyOutcome(d Deps, o outcome) int {
+	if o.warning != "" {
+		fmt.Fprintln(d.Err, o.warning)
 	}
-	if len(cands) == 0 {
-		return startInCwd(d, d.Pwd)
+	switch o.kind {
+	case outcomeCancel:
+		return 0 // Esc / Ctrl+C on either tab — close doing nothing
+	case outcomeCreate:
+		return startInCwd(d, o.cwd)
+	default: // outcomeOpen
+		// A cross-folder pick opens in the session's OWN cwd: the open-existing route carries the
+		// cwd from the registry.
+		return openExisting(d, o.name)
 	}
-	if !d.IsTTY() {
-		return startInCwd(d, d.Pwd)
-	}
-
-	entries, cursor := buildFolderEntries(cands, d.Pwd)
-	final, err := d.RunPicker(newFolderApp(entries, cursor))
-	if err != nil {
-		fmt.Fprintln(d.Err, "warning: launch-folder picker failed, creating a new session in the current folder:", err)
-		return startInCwd(d, d.Pwd)
-	}
-	return applyOutcome(d, final.(sessionApp).outcome)
 }
 
 // startInCwd creates a fresh session in the resolved launch cwd and applies the transport

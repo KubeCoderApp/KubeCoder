@@ -8,7 +8,7 @@ import (
 
 // TS-03-01 (WK-03): an opened /dev/null classifies non-interactive (false). Before the
 // term.IsTerminal fix the os.ModeCharDevice idiom mis-read /dev/null (a char device) as a TTY, so
-// `kc session create </dev/null` dead-ended; now it trips the pwd-create / no-TTY fallback.
+// `kc session </dev/null` dead-ended; now it takes the no-TTY create-in-cwd arm.
 func TestFileIsTerminalDevNull(t *testing.T) {
 	f, err := os.Open(os.DevNull)
 	if err != nil {

@@ -25,24 +25,23 @@ import (
 // cobra's generic error→exit path.
 var exit = os.Exit
 
-// runServe / startSession / reconnect / attachSession / cexecRun are package-level seams over the
-// underlying implementations, so the command tree's RunE wiring is unit-testable without real
-// tmux/network/k8s: a test swaps the seam for a fake that records its inputs or returns a scripted
-// exit code.
+// runServe / connectSession / attachSession / cexecRun are package-level seams over the underlying
+// implementations, so the command tree's RunE wiring is unit-testable without real tmux/network/k8s:
+// a test swaps the seam for a fake that records its inputs or returns a scripted exit code.
 var (
-	runServe      = run
-	smartSession  = sessioncli.SmartSession
-	startSession  = sessioncli.StartSession
-	reconnect     = sessioncli.Reconnect
-	attachSession = sessioncli.Attach
-	cexecRun      = cexec.Run
-	cexecDeps     = cexec.NewDeps
-	envSync       = synccli.Sync
-	envRename     = renamecli.Rename
-	projectRun    = projectcli.RunVerb
-	projectList   = projectcli.RunList
-	projectInfo   = projectcli.RunInfo
-	projectDeps   = projectcli.NewDeps
+	runServe = run
+	// connectSession is the ONE interactive connect entrypoint: bare `kc session` plus its
+	// --new/--ui modes, which the RunE resolves into the sessioncli.ConnectMode it passes here.
+	connectSession = sessioncli.Connect
+	attachSession  = sessioncli.Attach
+	cexecRun       = cexec.Run
+	cexecDeps      = cexec.NewDeps
+	envSync        = synccli.Sync
+	envRename      = renamecli.Rename
+	projectRun     = projectcli.RunVerb
+	projectList    = projectcli.RunList
+	projectInfo    = projectcli.RunInfo
+	projectDeps    = projectcli.NewDeps
 
 	// The headless-drive subcommand seams (slice 075): each maps a `kc session` verb to its
 	// sessioncli decision function so the registration/flag-plumbing is unit-testable with a fake.
@@ -122,13 +121,36 @@ func newRootCmd() *cobra.Command {
 	return root
 }
 
-// addTransportFlags registers the mutually-exclusive --attach/--no-attach bool flags on a session
-// command (bare/create/reconnect, WK-16). MarkFlagsMutuallyExclusive makes cobra return a usage
-// error (validated BEFORE RunE) when both are set, which main maps to exit 2.
+// addTransportFlags registers the mutually-exclusive --attach/--no-attach bool flags on the `session`
+// command (WK-16). They combine with every connect mode — bare, --new and --ui alike.
+// MarkFlagsMutuallyExclusive makes cobra return a usage error (validated BEFORE RunE) when both are
+// set, which main maps to exit 2.
 func addTransportFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("attach", false, "force an in-place tmux attach and suppress the open-session signal")
 	cmd.Flags().Bool("no-attach", false, "signal the extension but never fall back to an in-place attach")
 	cmd.MarkFlagsMutuallyExclusive("attach", "no-attach")
+}
+
+// addConnectModeFlags registers the mutually-exclusive --new/--ui mode flags on `kc session`. They
+// select which of the three interactive forms runs; neither set is the bare smart default. Like the
+// transport pair, MarkFlagsMutuallyExclusive turns both-at-once into a cobra usage error raised
+// BEFORE RunE, which main maps to exit 2 — no rejection is silent.
+func addConnectModeFlags(cmd *cobra.Command) {
+	cmd.Flags().Bool("new", false, "always create a fresh session; never reuse a live one, never show the picker")
+	cmd.Flags().Bool("ui", false, "always show the two-tab picker (New | Reconnect); requires a terminal")
+	cmd.MarkFlagsMutuallyExclusive("new", "ui")
+}
+
+// connectModeOf resolves the --new/--ui flags to a sessioncli.ConnectMode. They are mutually
+// exclusive (enforced by cobra before RunE), so at most one is set; neither => the smart default.
+func connectModeOf(cmd *cobra.Command) sessioncli.ConnectMode {
+	if v, _ := cmd.Flags().GetBool("new"); v {
+		return sessioncli.ConnectNew
+	}
+	if v, _ := cmd.Flags().GetBool("ui"); v {
+		return sessioncli.ConnectUI
+	}
+	return sessioncli.ConnectAuto
 }
 
 // transportOf resolves a command's --attach/--no-attach flags to a sessioncli.Transport. The flags
@@ -143,76 +165,64 @@ func transportOf(cmd *cobra.Command) sessioncli.Transport {
 	return sessioncli.TransportAuto
 }
 
-// addLaunchCwdFlag registers the --cwd local string flag on a CREATE-path session command (bare
-// `session` and `session create` only, slice 050 / WK-05). It is NOT a persistent flag on the parent
-// and is NOT registered on `reconnect`/`attach`, so `kc session reconnect --cwd` is cobra's
-// unknown-flag usage error (exit 2).
+// addLaunchCwdFlag registers the --cwd local string flag on `kc session` (slice 050 / WK-05). It is
+// NOT a persistent flag on the parent and is NOT registered on `attach`, so `kc session attach --cwd`
+// is cobra's unknown-flag usage error (exit 2).
+//
+// Its help text is rendered verbatim into the generated CLI reference, so it states what the flag
+// actually does on each mode: it is the directory a CREATE launches in (bare's create arm and
+// `--new`), resolved against the caller's shell cwd when relative, and under `--ui` it is the folder
+// the New tab opens pre-selected on.
 func addLaunchCwdFlag(cmd *cobra.Command) {
-	cmd.Flags().String("cwd", "", "force the launch directory and skip the folder picker (no validation; an absent flag shows the picker)")
+	cmd.Flags().String("cwd", "", "launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it pre-selects that folder on the New tab")
 }
 
-// depsWithCwd builds the production Deps for a create-path command, threading the --cwd override:
-// presence is detected via Flags().Changed("cwd") (so `--cwd ""` forces "" and an absent flag shows
-// the picker), and the value is read as given. sessioncli resolves a RELATIVE value against the
-// caller's process working directory before it leaves the CLI (Deps.resolvedLaunchCwd) — the flag is
-// shell-cwd-relative, unlike the picker's /work-relative candidates. Existence is still NOT validated
-// here; the worker's ResolveLaunchCwd + launch-time fallback handle a bad path (D091).
+// depsWithCwd builds the production Deps for the `session` command, threading the --cwd override:
+// presence is detected via Flags().Changed("cwd") (so `--cwd ""` forces "" → the env.cwd default, and
+// an absent flag means "no override"), and the value is read as given. sessioncli resolves a RELATIVE
+// value against the caller's process working directory before it leaves the CLI
+// (Deps.resolvedLaunchCwd) — the flag is shell-cwd-relative, unlike the New tab's /work-relative
+// candidates. Existence is still NOT validated here; the worker's ResolveLaunchCwd + launch-time
+// fallback handle a bad path (D091).
 func depsWithCwd(cmd *cobra.Command) sessioncli.Deps {
 	cwd, _ := cmd.Flags().GetString("cwd")
 	return sessioncli.NewDepsWithCwd(transportOf(cmd), cwd, cmd.Flags().Changed("cwd"))
 }
 
-// newSessionCmd builds the `session` category: bare `kc session` runs the smart default (its own
-// RunE), while `create`/`reconnect`/`attach` are real subcommands. `Args: cobra.NoArgs` on the
-// parent is load-bearing: with a RunE present, cobra would otherwise treat an unmatched first token
-// (`kc session bogus`) as a positional arg and silently run the smart default — NoArgs trips it
-// into a usage error (exit 2) instead, matching root-level unknown-command behaviour. Bare `kc
-// session` (zero args) still hits the parent RunE → the smart default. The --attach/--no-attach
-// transport flags are on bare/create/reconnect; `session attach` carries NEITHER (WK-11).
+// newSessionCmd builds the `session` category: `kc session` itself IS the interactive connect verb
+// (its own RunE, with --new/--ui selecting the mode), while `attach`, `list` and the headless-drive
+// verbs are real subcommands. `Args: cobra.NoArgs` on the parent is load-bearing twice over: with a
+// RunE present, cobra would otherwise treat an unmatched first token as a positional arg and silently
+// connect — NoArgs trips `kc session bogus` into a usage error (exit 2) instead, matching root-level
+// unknown-command behaviour, and it is also what turns the retired `kc session create` /
+// `kc session reconnect` into that same usage error now that they are gone. Bare `kc session` (zero
+// args) still hits the parent RunE. The --attach/--no-attach transport flags and the --new/--ui mode
+// flags are on `session`; `session attach` carries NONE of them (WK-11).
 func newSessionCmd() *cobra.Command {
-	// The parent's `Args: cobra.NoArgs` (and the both-transport-flags mutual exclusion) turn a stray
-	// `kc session bogus` / `--attach --no-attach` into a cobra usage error — the error line plus the
-	// usage block — on its way to the dispatch usage→2 arm. Its bare RunE always exits through the
+	// The parent's `Args: cobra.NoArgs` (and the two mutual exclusions) turn a stray `kc session
+	// bogus` / `--attach --no-attach` / `--new --ui` into a cobra usage error — the error line plus
+	// the usage block — on its way to the dispatch usage→2 arm. Its RunE always exits through the
 	// `exit` seam and returns nil, so there is no runtime error for cobra to append usage to.
 	session := &cobra.Command{
 		Use:   "session",
-		Short: "Connect to Claude sessions (smart default / create / reconnect / attach)",
-		Long:  "session groups the connect verbs. Bare `kc session` runs the smart default (create / open / picker).",
-		Args:  cobra.NoArgs,
+		Short: "Connect to Claude sessions (smart default / --new / --ui picker / attach)",
+		Long: "session groups the connect verbs. Bare `kc session` is the smart default: on a terminal it " +
+			"opens the picker on its Reconnect tab when the current directory holds a session to reuse, " +
+			"and otherwise creates one (in --cwd when given, else here); without a terminal it always " +
+			"creates. --new always creates; --ui always opens the two-tab New | Reconnect picker and " +
+			"needs a terminal. `attach <name>` attaches to one exact live session and never creates; " +
+			"`list` prints every session of both kinds.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(smartSession(depsWithCwd(cmd)))
+			exit(connectSession(depsWithCwd(cmd), connectModeOf(cmd)))
 			return nil
 		},
 	}
 	addTransportFlags(session)
+	addConnectModeFlags(session)
 	addLaunchCwdFlag(session)
 
-	create := &cobra.Command{
-		Use:   "create",
-		Short: "Start a fresh session in the current directory and attach",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(startSession(depsWithCwd(cmd)))
-			return nil
-		},
-	}
-	addTransportFlags(create)
-	addLaunchCwdFlag(create)
-
-	reconnectCmd := &cobra.Command{
-		Use:   "reconnect",
-		Short: "Open the interactive session picker for the current directory",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			exit(reconnect(sessioncli.NewDeps(transportOf(cmd))))
-			return nil
-		},
-	}
-	addTransportFlags(reconnectCmd)
-
 	session.AddCommand(
-		create,
-		reconnectCmd,
 		&cobra.Command{
 			Use:   "attach <name>",
 			Short: "Non-interactively attach to a named live session (never creates one)",

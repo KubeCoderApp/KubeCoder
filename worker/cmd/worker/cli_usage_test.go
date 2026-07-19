@@ -36,7 +36,7 @@ import (
 func stubAllSeams(t *testing.T) *int {
 	t.Helper()
 
-	origSmart, origStart, origReconnect, origAttach := smartSession, startSession, reconnect, attachSession
+	origConnect, origAttach := connectSession, attachSession
 	origCexec := cexecRun
 	origSync, origRename := envSync, envRename
 	origRun, origList, origInfo := projectRun, projectList, projectInfo
@@ -44,7 +44,7 @@ func stubAllSeams(t *testing.T) *int {
 	origInterrupt, origStatus, origEnd := interruptSession, statusSession, endSession
 	origSessionList := listSessions
 	t.Cleanup(func() {
-		smartSession, startSession, reconnect, attachSession = origSmart, origStart, origReconnect, origAttach
+		connectSession, attachSession = origConnect, origAttach
 		cexecRun = origCexec
 		envSync, envRename = origSync, origRename
 		projectRun, projectList, projectInfo = origRun, origList, origInfo
@@ -55,9 +55,7 @@ func stubAllSeams(t *testing.T) *int {
 
 	var calls int
 	bump := func() int { calls++; return 0 }
-	smartSession = func(sessioncli.Deps) int { return bump() }
-	startSession = func(sessioncli.Deps) int { return bump() }
-	reconnect = func(sessioncli.Deps) int { return bump() }
+	connectSession = func(sessioncli.Deps, sessioncli.ConnectMode) int { return bump() }
 	attachSession = func(sessioncli.AttachDeps, []string) int { return bump() }
 	cexecRun = func(cexec.Deps, []string) int { return bump() }
 	envSync = func(synccli.Deps, string) int { return bump() }
@@ -112,10 +110,16 @@ func TestUsageRejectionsPrintDiagnostic(t *testing.T) {
 			[]string{"accepts 1 arg(s), received 2"}, "kc session send"},
 
 		// --- the rest of the newly-unsilenced session tree ---
-		{"session create bogus flag", []string{"session", "create", "--nope"},
-			[]string{"unknown flag", "--nope"}, "kc session create"},
-		{"session reconnect unknown --cwd", []string{"session", "reconnect", "--cwd", "/work/x"},
-			[]string{"unknown flag", "--cwd"}, "kc session reconnect"},
+		{"session bogus flag", []string{"session", "--nope"},
+			[]string{"unknown flag", "--nope"}, "kc session"},
+		{"session mutually-exclusive mode flags", []string{"session", "--new", "--ui"},
+			[]string{"none of the others can be", "new", "ui"}, "kc session"},
+		{"session attach unknown --cwd", []string{"session", "attach", "mysess", "--cwd", "/work/x"},
+			[]string{"unknown flag", "--cwd"}, "kc session attach"},
+		{"the retired session create verb", []string{"session", "create"},
+			[]string{"unknown command", "create"}, "kc session"},
+		{"the retired session reconnect verb", []string{"session", "reconnect"},
+			[]string{"unknown command", "reconnect"}, "kc session"},
 		{"session attach bogus flag", []string{"session", "attach", "--nope"},
 			[]string{"unknown flag", "--nope"}, "kc session attach"},
 		{"session create-headless bogus flag", []string{"session", "create-headless", "--nope"},
@@ -240,8 +244,8 @@ func TestSuccessPathsPrintNothingExtra(t *testing.T) {
 		want int
 	}{
 		{[]string{"session"}, 0},
-		{[]string{"session", "create"}, 0},
-		{[]string{"session", "reconnect"}, 0},
+		{[]string{"session", "--new"}, 0},
+		{[]string{"session", "--ui"}, 0},
 		{[]string{"session", "attach", "mysess"}, 0},
 		{[]string{"session", "create-headless", "--agent", "reviewer"}, 0},
 		{[]string{"session", "send", "claude"}, 0},

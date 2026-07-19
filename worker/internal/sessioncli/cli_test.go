@@ -19,6 +19,7 @@ import (
 type fakeClient struct {
 	listResp   contracts.SessionListResponse
 	listErr    error
+	listCalls  int
 	startResp  contracts.SessionOpResult
 	startErr   error
 	startCalls int
@@ -31,14 +32,15 @@ type fakeClient struct {
 	openErr         error
 	openCalls       []string
 
-	// cwds/cwdsErr script the launch-cwd candidate fetch (mirroring listResp/listErr); cwdsCalls
-	// counts the calls so a test can assert Cwds was NOT consulted under --cwd (WK-05).
+	// cwds/cwdsErr script the launch-folder candidate fetch (mirroring listResp/listErr); cwdsCalls
+	// counts the calls so a test can assert Cwds was NOT consulted on a path that builds no New tab.
 	cwds      []string
 	cwdsErr   error
 	cwdsCalls int
 }
 
 func (f *fakeClient) List() (contracts.SessionListResponse, error) {
+	f.listCalls++
 	return f.listResp, f.listErr
 }
 
@@ -67,14 +69,10 @@ func recordAttach(attached *[]string, err error) func(string) error {
 	}
 }
 
-// scriptedRunner drives the program headlessly through Update with the scripted key strings (no
-// real terminal): it feeds each key as a tea.KeyMsg, EXECUTES any command the model returns and
-// feeds the resulting message back — so a view transition's candidate fetch lands exactly as Bubble
-// Tea's event loop would deliver it — and stops as soon as the model quits. This is the test
-// analogue of tea.NewProgram(m).Run().
-//
-// One program owns the whole interaction, so ONE key script drives both views: the keys after the
-// "Start new session" Enter land on the launch-folder view it routed to.
+// scriptedRunner drives the program headlessly through Update with the scripted key strings (no real
+// terminal): it feeds each key as a tea.KeyMsg, executes any command the model returns and feeds the
+// resulting message back the way Bubble Tea's event loop would, and stops as soon as the model quits.
+// This is the test analogue of tea.NewProgram(m).Run().
 func scriptedRunner(keys ...string) func(tea.Model) (tea.Model, error) {
 	return func(m tea.Model) (tea.Model, error) {
 		cur := m
@@ -103,13 +101,18 @@ func pump(m tea.Model, cmd tea.Cmd) (tea.Model, bool) {
 	return m, false
 }
 
-// keyMsg builds a tea.KeyMsg for a key string ("up"/"down"/"enter"/"esc"/"k"/"j"/"ctrl+c").
+// keyMsg builds a tea.KeyMsg for a key string ("up"/"down"/"left"/"right"/"enter"/"esc"/"k"/"j"/
+// "ctrl+c"/"ctrl+a").
 func keyMsg(s string) tea.KeyMsg {
 	switch s {
 	case "up":
 		return tea.KeyMsg{Type: tea.KeyUp}
 	case "down":
 		return tea.KeyMsg{Type: tea.KeyDown}
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
 	case "enter":
 		return tea.KeyMsg{Type: tea.KeyEnter}
 	case "esc":
@@ -123,14 +126,14 @@ func keyMsg(s string) tea.KeyMsg {
 	}
 }
 
-// testPwd is the absolute pwd the same-dir twoSessions() fixture is recorded in; baseDeps injects
-// it and every buildEntries(twoSessions()) callsite passes it so both rows survive the pwd filter
-// (the rendering/ordering tests need both rows).
+// fixedNow is the reference instant the row-render tests humanize against.
+var fixedNow = time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC)
+
+// testPwd is the absolute pwd the same-dir twoSessions() fixture is recorded in.
 const testPwd = "/work/proj"
 
-// twoSessions seeds two rows in the SAME absolute dir (/work/proj): "a" (older) and "b" (newer).
-// Both survive a /work/proj pwd filter, so the ordering/preselect/render tests keep their 3-entry
-// [b, a, Start new] list. (The cross-directory filter test uses twoDirSessions().)
+// twoSessions seeds two RUNNING rows in the SAME absolute dir (/work/proj): "a" (older) and "b"
+// (newer). Both survive a /work/proj cwd filter, so the routing predicate counts two.
 func twoSessions() contracts.SessionListResponse {
 	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
@@ -140,8 +143,8 @@ func twoSessions() contracts.SessionListResponse {
 	}}
 }
 
-// twoDirSessions seeds two rows in DISTINCT absolute dirs (/work/a and /work/b) for the
-// cross-directory filter test (RE-01): a picker scoped to one dir must never offer the other.
+// twoDirSessions seeds two RUNNING rows in DISTINCT absolute dirs (/work/a and /work/b): the
+// cross-folder pair the Reconnect tab lists in full while the routing predicate counts only one.
 func twoDirSessions() contracts.SessionListResponse {
 	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
 	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
@@ -151,9 +154,18 @@ func twoDirSessions() contracts.SessionListResponse {
 	}}
 }
 
+// runningView is a RUNNING SessionView in cwd (the bare routing count keys on running-in-cwd).
+func runningView(name, cwd string, at time.Time) contracts.SessionView {
+	return contracts.SessionView{Name: name, State: contracts.SessionStateRunning, Cwd: cwd, LastActivityAt: at}
+}
+
+// stoppedView is a STOPPED SessionView in cwd (it must count as 0 for the bare routing, Q1).
+func stoppedView(name, cwd string, at time.Time) contracts.SessionView {
+	return contracts.SessionView{Name: name, State: contracts.SessionStateStopped, Cwd: cwd, LastActivityAt: at}
+}
+
 // baseDeps builds Deps with the given client + a scripted picker runner, recording attaches and
-// capturing stdout/stderr, scoped to the same-dir twoSessions() pwd (testPwd) so both rows survive
-// the filter.
+// capturing stdout/stderr, scoped to testPwd.
 func baseDeps(client *fakeClient, attached *[]string, tty bool, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	d := Deps{
@@ -169,650 +181,19 @@ func baseDeps(client *fakeClient, attached *[]string, tty bool, keys ...string) 
 	return d, &out, &errb
 }
 
-// TS-04-01/04: ordered [b,a,Start new session], first (b) pre-selected, Enter -> attach b.
-func TestPickerFirstPreselectedEnterAttaches(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "enter")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 1 || attached[0] != "b" {
-		t.Fatalf("attached = %v, want [b] (most-recent pre-selected)", attached)
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0", client.startCalls)
+// noPicker is a RunPicker seam that fails the test if the picker is ever constructed — used by the
+// arms that must create or error WITHOUT a picker (a bare scriptedRunner() with no keys would
+// silently return an unchosen model and pass).
+func noPicker(t *testing.T, why string) func(tea.Model) (tea.Model, error) {
+	return func(tea.Model) (tea.Model, error) {
+		t.Helper()
+		t.Fatalf("RunPicker must NOT be called: %s", why)
+		return nil, nil
 	}
 }
-
-// TS-04-03: Down then Enter -> attach a (cursor clamps at len-1).
-func TestPickerDownThenEnter(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "down", "enter")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 1 || attached[0] != "a" {
-		t.Fatalf("attached = %v, want [a]", attached)
-	}
-}
-
-// TS-04-05: Down to the last ("Start new session") then Enter -> Start then attach the returned name.
-func TestPickerStartNewLast(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions(), startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	// entries: [b, a, Start new session] => Down, Down lands on the last row.
-	d, _, _ := baseDeps(client, &attached, true, "down", "down", "enter")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if client.startCalls != 1 {
-		t.Fatalf("Start called %d times, want 1", client.startCalls)
-	}
-	if len(attached) != 1 || attached[0] != "claude-2" {
-		t.Fatalf("attached = %v, want [claude-2]", attached)
-	}
-}
-
-// TS-04-02/06: no sessions -> ["Exit","Start new session"], Exit pre-selected, Enter -> no-op exit 0.
-func TestPickerEmptyExitPreselected(t *testing.T) {
-	client := &fakeClient{listResp: contracts.SessionListResponse{}}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "enter")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 0 {
-		t.Fatalf("attached = %v, want none", attached)
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0", client.startCalls)
-	}
-	// The pre-selected (cursor 0) row must be Exit.
-	entries := buildEntries(client.listResp, testPwd, nil)
-	if entries[0].label != exitLabel || entries[0].action != actionExit {
-		t.Fatalf("entries[0] = %+v, want the pre-selected %q", entries[0], exitLabel)
-	}
-}
-
-// TS-04-07: Esc exits without attaching.
-func TestPickerEsc(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "esc")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 0 || client.startCalls != 0 {
-		t.Fatalf("attached = %v, startCalls = %d, want none", attached, client.startCalls)
-	}
-}
-
-// TS-04-07: ctrl+c exits without attaching (same decision as Esc).
-func TestPickerCtrlC(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "ctrl+c")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 0 || client.startCalls != 0 {
-		t.Fatalf("attached = %v, startCalls = %d, want none", attached, client.startCalls)
-	}
-}
-
-// TS-04-13: no TTY -> print the list (name + hint) and exit non-zero, no attach, no tea.Program.
-func TestPickerNoTTYPrints(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()}
-	var attached []string
-	var out, errb bytes.Buffer
-	// RunPicker is set to a runner that fails the test loudly if the no-TTY path ever calls it.
-	d := Deps{
-		Pwd:    testPwd,
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			t.Fatal("RunPicker must NOT be called without a TTY")
-			return nil, nil
-		},
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return false },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	if code := Reconnect(d); code == 0 {
-		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
-	}
-	if len(attached) != 0 {
-		t.Fatalf("attached = %v, want none", attached)
-	}
-	printed := out.String()
-	if !strings.Contains(printed, "b\t") || !strings.Contains(printed, "a\t") {
-		t.Fatalf("no-TTY output %q must list the sessions with hints", printed)
-	}
-}
-
-// TS-04-14: client.List error -> stderr + exit non-zero, no attach.
-func TestPickerListError(t *testing.T) {
-	client := &fakeClient{listErr: fmt.Errorf("worker down")}
-	var attached []string
-	d, _, errb := baseDeps(client, &attached, true)
-	if code := Reconnect(d); code == 0 {
-		t.Fatalf("exit = %d, want non-zero", code)
-	}
-	if len(attached) != 0 {
-		t.Fatalf("attached = %v, want none", attached)
-	}
-	if !strings.Contains(errb.String(), "worker down") {
-		t.Errorf("stderr = %q, want the client error", errb.String())
-	}
-}
-
-// TS-04-13: no-TTY empty list -> prints the (Exit/Start) rows, exit non-zero, no attach.
-func TestPickerNoTTYEmpty(t *testing.T) {
-	client := &fakeClient{listResp: contracts.SessionListResponse{}}
-	var attached []string
-	d, out, _ := baseDeps(client, &attached, false)
-	if code := Reconnect(d); code == 0 {
-		t.Fatalf("exit = %d, want non-zero", code)
-	}
-	if len(attached) != 0 || client.startCalls != 0 {
-		t.Fatalf("attached = %v, startCalls = %d, want none", attached, client.startCalls)
-	}
-	if !strings.Contains(out.String(), startNewLabel) {
-		t.Errorf("no-TTY empty output %q should still list the Start row", out.String())
-	}
-}
-
-// --- TS-04-16: the direct "Start a new session" mode (regression guard) ---
-
-// Start -> attach the returned name.
-func TestStartSessionAttaches(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-3"}}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true)
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 1 || attached[0] != "claude-3" {
-		t.Fatalf("attached = %v, want [claude-3]", attached)
-	}
-}
-
-// Start error -> stderr + exit non-zero, no exec.
-func TestStartSessionStartError(t *testing.T) {
-	client := &fakeClient{startErr: fmt.Errorf("did not survive")}
-	var attached []string
-	d, _, errb := baseDeps(client, &attached, true)
-	if code := StartSession(d); code == 0 {
-		t.Fatalf("exit = %d, want non-zero", code)
-	}
-	if len(attached) != 0 {
-		t.Fatalf("attached = %v, want none", attached)
-	}
-	if !strings.Contains(errb.String(), "did not survive") {
-		t.Errorf("stderr = %q, want the start error", errb.String())
-	}
-}
-
-// Start ok but exec error -> exit non-zero.
-func TestStartSessionExecError(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-3"}}
-	var out, errb bytes.Buffer
-	d := Deps{
-		Pwd:    testPwd,
-		Client: client,
-		Out:    &out,
-		Err:    &errb,
-		Attach: func(string) error { return fmt.Errorf("exec failed") },
-		IsTTY:  func() bool { return true },
-	}
-	if code := StartSession(d); code == 0 {
-		t.Fatalf("exit = %d, want non-zero", code)
-	}
-}
-
-// TS-04-17: the extracted attach-argv builder exact-matches the target (mirrors TS-01-02 for the
-// attach site — no syscall.Exec).
-func TestAttachArgvExactMatch(t *testing.T) {
-	got := attachArgv("claude")
-	want := []string{"tmux", "attach", "-t", "=claude"}
-	if len(got) != len(want) {
-		t.Fatalf("attachArgv(claude) = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("attachArgv(claude) = %v, want %v", got, want)
-		}
-	}
-}
-
-// --- slice 025: cwd-scoped picker (WK-07/08/11, RE-01/02/06, V-TUI) ---
-
-// TS-07-01 (WK-07/RE-01): the picker scoped to /work/a offers ONLY the /work/a session; the
-// /work/b session is NEVER listed (the cross-directory filter).
-func TestPickerFiltersToPwd(t *testing.T) {
-	client := &fakeClient{listResp: twoDirSessions()}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "enter")
-	d.Pwd = "/work/a"
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	// cursor 0 is the only session in /work/a -> attaches in-a; in-b is never reachable.
-	if len(attached) != 1 || attached[0] != "in-a" {
-		t.Fatalf("attached = %v, want [in-a] (only the /work/a session offered)", attached)
-	}
-	// Confirm buildEntries directly: only the in-a row + the synthetic Start-new survive.
-	entries := buildEntries(twoDirSessions(), "/work/a", nil)
-	for _, e := range entries {
-		if e.label == "in-b" || e.target == "in-b" {
-			t.Errorf("buildEntries(/work/a) offered the /work/b session: %+v", e)
-		}
-	}
-	if len(entries) != 2 || entries[0].label != "in-a" || entries[1].label != startNewLabel {
-		t.Errorf("entries = %+v, want [in-a, Start new]", entries)
-	}
-}
-
-// TS-07-02 (RE-02): /work itself is a valid, matchable cwd.
-func TestPickerMatchesWorkRoot(t *testing.T) {
-	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "at-work", State: contracts.SessionStateRunning, Cwd: "/work", LastActivityAt: time.Now()},
-	}}
-	entries := buildEntries(resp, "/work", nil)
-	if len(entries) != 2 || entries[0].label != "at-work" {
-		t.Fatalf("entries = %+v, want the /work session offered (RE-02)", entries)
-	}
-}
-
-// TS-07-03 (RE-06): a /home/me cwd matches verbatim (a cwd outside /work is offered).
-func TestPickerMatchesNonWorkCwd(t *testing.T) {
-	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
-		{Name: "at-home", State: contracts.SessionStateRunning, Cwd: "/home/me", LastActivityAt: time.Now()},
-	}}
-	entries := buildEntries(resp, "/home/me", nil)
-	if len(entries) != 2 || entries[0].label != "at-home" {
-		t.Fatalf("entries = %+v, want the /home/me session offered (RE-06)", entries)
-	}
-}
-
-// TS-07-04 (WK-08): "Start new session" starts in the TUI's pwd, then attaches the returned name.
-func TestPickerStartNewPostsPwd(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions(), startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	// entries: [b, a, Start new]; Down, Down lands on the synthetic Start-new row.
-	d, _, _ := baseDeps(client, &attached, true, "down", "down", "enter")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
-		t.Fatalf("start cwds = %v, want [%q] (start in the TUI's pwd)", client.startCwds, testPwd)
-	}
-	if len(attached) != 1 || attached[0] != "claude-2" {
-		t.Fatalf("attached = %v, want [claude-2]", attached)
-	}
-}
-
-// TS-07-05 (WK-08): the direct start-session mode starts in the TUI's pwd.
-func TestStartSessionPostsPwd(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-3"}}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true)
-	d.Pwd = "/work/DesignAssistant"
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/DesignAssistant" {
-		t.Fatalf("start cwds = %v, want [/work/DesignAssistant]", client.startCwds)
-	}
-}
-
-// TS-07-06 (WK-07/RE-01): the no-TTY fallback applies the SAME pwd filter — only the /work/a
-// session is printed.
-func TestPickerNoTTYFiltersToPwd(t *testing.T) {
-	client := &fakeClient{listResp: twoDirSessions()}
-	var attached []string
-	var out, errb bytes.Buffer
-	d := Deps{
-		Pwd:    "/work/a",
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			t.Fatal("RunPicker must NOT be called without a TTY")
-			return nil, nil
-		},
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return false },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	if code := Reconnect(d); code == 0 {
-		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
-	}
-	printed := out.String()
-	if !strings.Contains(printed, "in-a") {
-		t.Errorf("no-TTY output %q must list the /work/a session", printed)
-	}
-	if strings.Contains(printed, "in-b") {
-		t.Errorf("no-TTY output %q must NOT list the /work/b session (filtered)", printed)
-	}
-}
-
-// --- slice 067: hide already-attached sessions from the reconnect picker (Task 1 / WK-01, TS-01) ---
-
-// TS-01-01: a cwd-scoped session reported attached by the AttachedNames seam is hidden from the
-// picker — with b attached, only a survives, so a single Enter attaches a (not b).
-func TestPickerHidesAttachedSession(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()} // a (older), b (newer), both in testPwd
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "enter")
-	d.AttachedNames = func() map[string]bool { return map[string]bool{"b": true} }
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	// b is attached -> hidden; the surviving cwd list is [a, Start new], cursor 0 = a.
-	if len(attached) != 1 || attached[0] != "a" {
-		t.Fatalf("attached = %v, want [a] (b hidden as already-attached)", attached)
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0", client.startCalls)
-	}
-}
-
-// TS-01-02: the no-TTY print-list branch applies the SAME filter — the attached session is omitted
-// while the non-attached one is still printed (and the branch still exits non-zero).
-func TestPickerNoTTYHidesAttachedSession(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()}
-	var attached []string
-	var out, errb bytes.Buffer
-	d := Deps{
-		Pwd:    testPwd,
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			t.Fatal("RunPicker must NOT be called without a TTY")
-			return nil, nil
-		},
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return false },
-		AttachedNames: func() map[string]bool { return map[string]bool{"b": true} },
-	}
-	if code := Reconnect(d); code == 0 {
-		t.Fatalf("exit = %d, want non-zero (no TTY)", code)
-	}
-	printed := out.String()
-	if strings.Contains(printed, "b\t") {
-		t.Errorf("no-TTY output %q must NOT list the attached session b", printed)
-	}
-	if !strings.Contains(printed, "a\t") {
-		t.Errorf("no-TTY output %q must still list the non-attached session a", printed)
-	}
-}
-
-// TS-01-04: when every cwd-scoped session is attached the filtered list is empty and falls through
-// to the ["Exit","Start new session"] fallback (no dead-end); Exit is pre-selected so Enter is a
-// no-op exit 0 with no attach and no create.
-func TestPickerAllAttachedDoesNotDeadEnd(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()}
-	var attached []string
-	d, _, _ := baseDeps(client, &attached, true, "enter")
-	d.AttachedNames = func() map[string]bool { return map[string]bool{"a": true, "b": true} }
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 0 || client.startCalls != 0 {
-		t.Fatalf("attached=%v startCalls=%d, want none (Exit fallback, no dead-end)", attached, client.startCalls)
-	}
-}
-
-// TS-07-07 (V-TUI): an empty pwd (os.Getwd failed) fails loudly in Reconnect — exit 1, a stderr
-// message, and NO localhost start posted.
-func TestReconnectEmptyPwdFailsLoudly(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions()}
-	var attached []string
-	d, _, errb := baseDeps(client, &attached, true, "enter")
-	d.Pwd = ""
-	if code := Reconnect(d); code != 1 {
-		t.Fatalf("exit = %d, want 1 (empty pwd is fatal)", code)
-	}
-	if !strings.Contains(errb.String(), "cannot determine working directory") {
-		t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0 (never start with an empty cwd)", client.startCalls)
-	}
-	if len(attached) != 0 {
-		t.Errorf("attached = %v, want none", attached)
-	}
-}
-
-// TS-07-07 (V-TUI): the SAME guard must fire in StartSession — it is NOT protected by Reconnect's
-// guard.
-func TestStartSessionEmptyPwdFailsLoudly(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude"}}
-	var attached []string
-	d, _, errb := baseDeps(client, &attached, true)
-	d.Pwd = ""
-	if code := StartSession(d); code != 1 {
-		t.Fatalf("exit = %d, want 1 (empty pwd is fatal)", code)
-	}
-	if !strings.Contains(errb.String(), "cannot determine working directory") {
-		t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0", client.startCalls)
-	}
-}
-
-// --- slice 047: smart default (TS-08), transport branching (TS-09), overrides (TS-10) ---
-
-// runningView is a RUNNING SessionView in cwd (a smart-default count keys on running-in-cwd).
-func runningView(name, cwd string, at time.Time) contracts.SessionView {
-	return contracts.SessionView{Name: name, State: contracts.SessionStateRunning, Cwd: cwd, LastActivityAt: at}
-}
-
-// stoppedView is a STOPPED SessionView in cwd (it must count as 0 for the smart default, Q1).
-func stoppedView(name, cwd string, at time.Time) contracts.SessionView {
-	return contracts.SessionView{Name: name, State: contracts.SessionStateStopped, Cwd: cwd, LastActivityAt: at}
-}
-
-// smartDeps builds Deps for the smart-default tests (a TTY so a >=2 case can run the picker), with
-// the given transport.
-func smartDeps(client *fakeClient, attached *[]string, transport Transport, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
-	var out, errb bytes.Buffer
-	d := Deps{
-		Pwd:           testPwd,
-		Client:        client,
-		Transport:     transport,
-		RunPicker:     scriptedRunner(keys...),
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(attached, nil),
-		IsTTY:         func() bool { return true },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	return d, &out, &errb
-}
-
-// TS-08-01: 0 RUNNING in-cwd (incl. a lone STOPPED in-cwd) -> create fresh (Client.Start called).
-func TestSmartDefaultZeroRunningCreates(t *testing.T) {
-	at := time.Now()
-	client := &fakeClient{
-		listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{stoppedView("claude", testPwd, at)}},
-		startResp: contracts.SessionOpResult{Name: "claude-2"},
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if client.startCalls != 1 {
-		t.Errorf("Start called %d times, want 1 (a lone stopped in-cwd session counts as 0)", client.startCalls)
-	}
-	if len(client.openCalls) != 0 {
-		t.Errorf("OpenExisting called %v, want none (0-running -> create, never auto-open a dead session)", client.openCalls)
-	}
-}
-
-// TS-08-02: exactly 1 RUNNING in-cwd -> open that one via OpenExisting (no picker, no create).
-func TestSmartDefaultOneRunningOpens(t *testing.T) {
-	at := time.Now()
-	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
-		openDeliverable: true, // a subscriber is present -> signal-and-confirm, no attach
-	}
-	var attached []string
-	d, out, _ := smartDeps(client, &attached, TransportAuto)
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
-		t.Errorf("OpenExisting calls = %v, want [claude]", client.openCalls)
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0 (exactly-1 opens, never creates)", client.startCalls)
-	}
-	if !strings.Contains(out.String(), "Opening session \"claude\" in VS Code") {
-		t.Errorf("stdout = %q, want the VS Code confirmation", out.String())
-	}
-}
-
-// reviewer Minor 2 (Q1 / WK-05): bare `kc session --cwd <path>` with EXACTLY ONE running in-cwd
-// session OPENS that session — no create happens — so --cwd is inert. Locks that --cwd applies only
-// to a create: the existing session is opened, Start is never reached, and Cwds() is never consulted.
-func TestSmartDefaultOneRunningCwdInert(t *testing.T) {
-	at := time.Now()
-	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
-		openDeliverable: true,
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
-	d.LaunchCwdSet = true
-	d.LaunchCwd = "/some/forced/path"
-
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
-		t.Errorf("OpenExisting calls = %v, want [claude] (the single existing session is opened)", client.openCalls)
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0 (no create -> --cwd is inert on the open path)", client.startCalls)
-	}
-	if client.cwdsCalls != 0 {
-		t.Errorf("Cwds called %d times, want 0 (the open path never resolves a launch cwd)", client.cwdsCalls)
-	}
-}
-
-// TS-08-03: >=2 RUNNING in-cwd -> the reconnect picker runs (cwd-scoped).
-func TestSmartDefaultTwoOrMorePicker(t *testing.T) {
-	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
-	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
-	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("a", testPwd, older), runningView("b", testPwd, newer)}},
-		openDeliverable: true,
-	}
-	var attached []string
-	// entries: [b, a, Start new]; Enter on b -> OpenExisting(b).
-	d, _, _ := smartDeps(client, &attached, TransportAuto, "enter")
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.openCalls) != 1 || client.openCalls[0] != "b" {
-		t.Errorf("OpenExisting calls = %v, want [b] (the picker ran and Enter chose b)", client.openCalls)
-	}
-}
-
-// TS-08-04: 1 running in ANOTHER cwd + 0 in the calling cwd -> create fresh (cwd-scoped count).
-func TestSmartDefaultCrossCwdNotCounted(t *testing.T) {
-	at := time.Now()
-	client := &fakeClient{
-		listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("elsewhere", "/work/other", at)}},
-		startResp: contracts.SessionOpResult{Name: "claude"},
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if client.startCalls != 1 {
-		t.Errorf("Start called %d times, want 1 (the cross-cwd running session is not counted)", client.startCalls)
-	}
-	if len(client.openCalls) != 0 {
-		t.Errorf("OpenExisting calls = %v, want none", client.openCalls)
-	}
-}
-
-// TS-08-05: `session create` always creates regardless of in-cwd sessions.
-func TestSessionCreateAlwaysCreates(t *testing.T) {
-	at := time.Now()
-	client := &fakeClient{
-		listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at), runningView("claude-2", testPwd, at)}},
-		startResp: contracts.SessionOpResult{Name: "claude-3"},
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if client.startCalls != 1 || len(client.openCalls) != 0 {
-		t.Errorf("create: startCalls=%d openCalls=%v, want 1 start / 0 open (no smart default)", client.startCalls, client.openCalls)
-	}
-}
-
-// TS-08-06: `session reconnect` always shows the picker for 0/1/many in-cwd sessions.
-func TestSessionReconnectAlwaysPicker(t *testing.T) {
-	at := time.Now()
-	// Exactly one running in-cwd: the smart default would auto-open, but reconnect must run the
-	// picker. With the cwd-scoped picker over a single session, Enter chooses it (OpenExisting).
-	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
-		openDeliverable: true,
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto, "enter")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
-		t.Errorf("reconnect OpenExisting = %v, want [claude] (picker ran, not the 1-running auto-open)", client.openCalls)
-	}
-}
-
-// TS-08-07 (V-TUI): the smart default fails loudly on an empty Pwd — exit 1, a stderr message, and
-// NO List/Start/OpenExisting call.
-func TestSmartDefaultEmptyPwdFailsLoud(t *testing.T) {
-	client := &fakeClient{}
-	var attached []string
-	d, _, errb := smartDeps(client, &attached, TransportAuto)
-	d.Pwd = ""
-	if code := SmartSession(d); code != 1 {
-		t.Fatalf("exit = %d, want 1 (empty pwd is fatal)", code)
-	}
-	if !strings.Contains(errb.String(), "cannot determine working directory") {
-		t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
-	}
-	if client.startCalls != 0 || len(client.openCalls) != 0 {
-		t.Errorf("startCalls=%d openCalls=%v, want zero (never list/start/open with an empty pwd)", client.startCalls, client.openCalls)
-	}
-}
-
-// --- slice 087 / #139 (CT-13): the smart default EXCLUDES already-attached sessions ---
-//
-// Slice 067 hid attached sessions from the reconnect picker only; the smart default still counted
-// them and auto-opened a lone one, mirroring it into a second tmux client rather than giving it an
-// independent view: both clients share ONE window, which tmux resizes to fit the newly-attached
-// client under its default `window-size latest`, reflowing the terminal already in the session.
-// runningInCwd now applies the picker's attached filter, full stop: 0 unattached -> create fresh;
-// exactly 1 -> open it; >=2 -> the picker.
 
 // countingAttached returns an AttachedNames seam reporting `names` as attached and counting its
-// calls, so a test can assert the seam is queried exactly ONCE per invocation (the smart default
-// must not fire a second tmux query on the arm that then enters the picker).
+// calls, so a test can assert the seam is queried exactly ONCE per invocation.
 func countingAttached(calls *int, names ...string) func() map[string]bool {
 	return func() map[string]bool {
 		*calls++
@@ -824,184 +205,792 @@ func countingAttached(calls *int, names ...string) func() map[string]bool {
 	}
 }
 
-// noPicker is a RunPicker seam that fails the test if the picker is ever constructed — used by the
-// arms that must auto-open or create WITHOUT a picker (a bare scriptedRunner() with no keys would
-// silently return an unchosen model and pass).
-func noPicker(t *testing.T, why string) func(tea.Model) (tea.Model, error) {
-	return func(tea.Model) (tea.Model, error) {
-		t.Helper()
-		t.Fatalf("RunPicker must NOT be called: %s", why)
-		return nil, nil
+// pickerRun records the tabApp each RunPicker call is handed before driving it with a scripted key
+// sequence. Asserting on the RECORDED program is what gives the tab/cursor/row assertions teeth:
+// "the picker ran" says nothing about which tab it opened on or what its two tabs held.
+type pickerRun struct {
+	programs []tabApp
+}
+
+func (p *pickerRun) runner(keys ...string) func(tea.Model) (tea.Model, error) {
+	return func(m tea.Model) (tea.Model, error) {
+		p.programs = append(p.programs, m.(tabApp))
+		return scriptedRunner(keys...)(m)
 	}
 }
 
-// CT-13: a lone RUNNING in-cwd session that is NOT attached still auto-opens — the #139 filter must
-// leave today's routing alone. Covers all three "hides nothing" shapes of the seam: a nil map (the
-// documented Deps.AttachedNames contract), an EMPTY set (what the production seam degrades to on ANY
-// tmux-query error — attachedTmuxSessions, seams.go, the deliberate fail-open direction), and a
-// non-empty set naming an unrelated session.
-func TestSmartDefaultLoneUnattachedStillOpens(t *testing.T) {
-	cases := []struct {
-		name     string
-		attached map[string]bool
-	}{
-		{"nil map hides nothing", nil},
-		{"empty set (the tmux-query-error degradation)", map[string]bool{}},
-		{"only an unrelated session attached", map[string]bool{"elsewhere": true}},
+// only returns the single program the invocation ran, failing if it ran none or several.
+func (p *pickerRun) only(t *testing.T) tabApp {
+	t.Helper()
+	if len(p.programs) != 1 {
+		t.Fatalf("RunPicker ran %d programs, want exactly 1", len(p.programs))
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	return p.programs[0]
+}
+
+// rowNames returns the Reconnect rows' session names (for list-content assertions).
+func rowNames(rows []sessionRow) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.name)
+	}
+	return out
+}
+
+// folderDisplays returns the New rows' labels.
+func folderDisplays(rows []folderEntry) []string {
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.display)
+	}
+	return out
+}
+
+func contains(all []string, want string) bool {
+	for _, s := range all {
+		if s == want {
+			return true
+		}
+	}
+	return false
+}
+
+// --- the routing table (R1: bare / --new / --ui) ---
+
+// Bare WITHOUT a TTY creates in the caller's cwd and consults NOTHING: neither the session list nor
+// the candidate list is fetched, and no picker is constructed.
+func TestBareNoTTYZeroRunningCreatesInCwd(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, false)
+	d.RunPicker = noPicker(t, "no TTY means create, never pick")
+
+	if code := Connect(d, ConnectAuto); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
+		t.Fatalf("start cwds = %v, want [%q]", client.startCwds, testPwd)
+	}
+	if client.listCalls != 0 || client.cwdsCalls != 0 {
+		t.Errorf("listCalls=%d cwdsCalls=%d, want 0 and 0 (bare without a TTY consults nothing)", client.listCalls, client.cwdsCalls)
+	}
+}
+
+// PD-1 (ruled 2026-07-19, option (c)): without a TTY bare `kc session` NEVER reuses — it creates a
+// fresh session in the caller's cwd whatever running unattached sessions sit there. This is a
+// deliberate behaviour change from the pre-rework surface, where exactly one running in-cwd session
+// was opened non-interactively. `kc session attach <name>` is the non-interactive way to reach a
+// specific existing session. Do not "fix" this back.
+func TestBareNoTTYWithRunningInCwdStillCreatesPD1(t *testing.T) {
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, fixedNow)}},
+		startResp:       contracts.SessionOpResult{Name: "claude-2"},
+		openDeliverable: true,
+	}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, false)
+	d.RunPicker = noPicker(t, "no TTY means create, never pick")
+
+	if code := Connect(d, ConnectAuto); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if client.startCalls != 1 || client.startCwds[0] != testPwd {
+		t.Errorf("start cwds = %v (%d calls), want exactly one start in %q (PD-1)", client.startCwds, client.startCalls, testPwd)
+	}
+	if len(client.openCalls) != 0 {
+		t.Errorf("OpenExisting = %v, want none (PD-1: no TTY never reuses)", client.openCalls)
+	}
+}
+
+// Bare ON a TTY with 0 running-in-cwd creates in the caller's cwd, with NO picker and — the fetch
+// this arm must not pay for — no candidate fetch either. A lone STOPPED in-cwd session still counts
+// as 0 (Q1: never auto-open a dead session).
+func TestBareTTYZeroRunningCreatesWithoutPickerOrFetch(t *testing.T) {
+	client := &fakeClient{
+		listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{stoppedView("dead", testPwd, fixedNow)}},
+		cwds:      []string{"KubeCoder"},
+		startResp: contracts.SessionOpResult{Name: "claude-2"},
+	}
+	var attached []string
+	d, _, _ := baseDeps(client, &attached, true)
+	d.RunPicker = noPicker(t, "0 running in cwd creates directly")
+
+	if code := Connect(d, ConnectAuto); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
+		t.Fatalf("start cwds = %v, want [%q]", client.startCwds, testPwd)
+	}
+	if client.cwdsCalls != 0 {
+		t.Errorf("Cwds() consulted %d times, want 0 (the 0-branch builds no New tab, so it pays for no fetch)", client.cwdsCalls)
+	}
+}
+
+// Q2/Q2a: bare on a TTY with >=1 running-in-cwd opens the picker on RECONNECT, with the cursor on the
+// most-recently-active row belonging to the CALLING cwd. The list itself is the full cross-folder one
+// — a newer session in another folder sits above the in-cwd row, so the cursor is deliberately NOT
+// index 0 and the assertion has teeth. A reflexive Enter therefore opens the in-cwd session.
+func TestBareTTYRunningInCwdOpensReconnectWithCwdAwareCursor(t *testing.T) {
+	newest := time.Date(2026, 6, 19, 15, 0, 0, 0, time.UTC)
+	mid := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+	oldest := time.Date(2026, 6, 19, 9, 0, 0, 0, time.UTC)
+	client := &fakeClient{
+		listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+			runningView("elsewhere-newest", "/work/other", newest),
+			runningView("here-mid", testPwd, mid),
+			runningView("here-oldest", testPwd, oldest),
+		}},
+		cwds:            []string{"KubeCoder"},
+		openDeliverable: true,
+	}
+	var attached []string
+	var runs pickerRun
+	d, out, _ := baseDeps(client, &attached, true)
+	d.RunPicker = runs.runner("enter")
+
+	if code := Connect(d, ConnectAuto); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	m := runs.only(t)
+	if m.tab != tabReconnect {
+		t.Errorf("initial tab = %v, want tabReconnect (bare with >=1 in-cwd session opens on Reconnect)", m.tab)
+	}
+	if got := rowNames(m.sessions); len(got) != 3 || got[0] != "elsewhere-newest" {
+		t.Fatalf("Reconnect rows = %v, want the full cross-folder list most-recently-active first", got)
+	}
+	if m.sessionCursor != 1 {
+		t.Errorf("Reconnect cursor = %d, want 1 (here-mid: the most-recently-active row in the CALLING cwd, not the list's first row)", m.sessionCursor)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "here-mid" {
+		t.Errorf("OpenExisting = %v, want [here-mid] (a reflexive Enter opens the in-cwd session)", client.openCalls)
+	}
+	if !strings.Contains(out.String(), `Opening session "here-mid" in VS Code`) {
+		t.Errorf("stdout = %q, want the confirmation for here-mid", out.String())
+	}
+}
+
+// --new always creates in the caller's cwd — no list, no picker, no folder view — even with running
+// in-cwd sessions to reuse, and with no TTY requirement. It is identical to bare's no-TTY arm.
+func TestNewAlwaysCreatesInCwd(t *testing.T) {
+	for _, tty := range []bool{true, false} {
+		t.Run(fmt.Sprintf("tty=%v", tty), func(t *testing.T) {
 			client := &fakeClient{
-				listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, time.Now())}},
+				listResp:        twoSessions(),
+				cwds:            []string{"KubeCoder"},
+				startResp:       contracts.SessionOpResult{Name: "claude-3"},
 				openDeliverable: true,
 			}
 			var attached []string
-			d, _, _ := smartDeps(client, &attached, TransportAuto)
-			d.AttachedNames = func() map[string]bool { return tc.attached }
-			d.RunPicker = noPicker(t, "exactly one unattached running in-cwd session auto-opens")
+			d, _, _ := baseDeps(client, &attached, tty)
+			d.RunPicker = noPicker(t, "--new never shows a picker")
 
-			if code := SmartSession(d); code != 0 {
+			if code := Connect(d, ConnectNew); code != 0 {
 				t.Fatalf("exit = %d, want 0", code)
 			}
-			if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
-				t.Errorf("OpenExisting = %v, want [claude] (an unattached lone session still auto-opens)", client.openCalls)
+			if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
+				t.Fatalf("start cwds = %v, want [%q]", client.startCwds, testPwd)
 			}
-			if client.startCalls != 0 {
-				t.Errorf("Start called %d times, want 0 (nothing is hidden -> no create)", client.startCalls)
+			if len(client.openCalls) != 0 {
+				t.Errorf("OpenExisting = %v, want none (--new never reuses)", client.openCalls)
+			}
+			if client.listCalls != 0 || client.cwdsCalls != 0 {
+				t.Errorf("listCalls=%d cwdsCalls=%d, want 0 and 0 (--new consults nothing)", client.listCalls, client.cwdsCalls)
 			}
 		})
 	}
 }
 
-// CT-13, the #139 fix itself: a lone RUNNING in-cwd session that ALREADY has a tmux client attached
-// is excluded from the count -> 0 unattached -> create fresh. It must NOT open/attach the existing
-// session (that is the second-client mirror the card reports).
-func TestSmartDefaultLoneAttachedCreatesFresh(t *testing.T) {
+// Locked decision 1: --ui ALWAYS opens on New, whatever the session counts, and reuses nothing
+// automatically — including the count that would send bare `kc session` straight to a create (0) and
+// the one that would send it to Reconnect (>=1).
+func TestUIAlwaysOpensOnNew(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		resp contracts.SessionListResponse
+	}{
+		{"no sessions at all", contracts.SessionListResponse{}},
+		{"one running in cwd", contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, fixedNow)}}},
+		{"two running in cwd", twoSessions()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{listResp: tc.resp, cwds: []string{"KubeCoder"}, openDeliverable: true}
+			var attached []string
+			var runs pickerRun
+			d, _, _ := baseDeps(client, &attached, true)
+			d.RunPicker = runs.runner("esc")
+
+			if code := Connect(d, ConnectUI); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if m := runs.only(t); m.tab != tabNew {
+				t.Errorf("initial tab = %v, want tabNew (--ui always opens on New)", m.tab)
+			}
+			if client.startCalls != 0 || len(client.openCalls) != 0 {
+				t.Errorf("startCalls=%d openCalls=%v, want none (--ui never auto-reuses or auto-creates)", client.startCalls, client.openCalls)
+			}
+		})
+	}
+}
+
+// --ui with the environment empty still opens: the Reconnect tab simply carries no rows, and the tab
+// bar renders its count as 0 rather than looking broken.
+func TestUIWithNoSessionsOpensWithAnEmptyReconnectTab(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}}
+	var attached []string
+	var runs pickerRun
+	d, _, _ := baseDeps(client, &attached, true)
+	d.RunPicker = runs.runner("esc")
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	m := runs.only(t)
+	if len(m.sessions) != 0 {
+		t.Errorf("Reconnect rows = %v, want none", rowNames(m.sessions))
+	}
+	if !strings.Contains(plainBar(m), "Reconnect (0)") {
+		t.Errorf("tab bar = %q, want it to advertise `Reconnect (0)`", plainBar(m))
+	}
+}
+
+// plainBar renders the tab bar with its styling stripped.
+func plainBar(m tabApp) string { return plain(m.tabBar()) }
+
+// --ui without a TTY is a LOUD non-zero failure, not a silent fallback: the operator asked for the UI
+// by name. The Bubble Tea program is never constructed, and the message points at what does work.
+func TestUINoTTYErrorsAndNeverBuildsTheProgram(t *testing.T) {
+	client := &fakeClient{listResp: twoSessions(), cwds: []string{"KubeCoder"}}
+	var attached []string
+	d, _, errb := baseDeps(client, &attached, false)
+	d.RunPicker = noPicker(t, "--ui without a TTY must error out, never construct the program")
+
+	if code := Connect(d, ConnectUI); code == 0 {
+		t.Fatalf("exit = %d, want non-zero (--ui needs a terminal)", code)
+	}
+	if !strings.Contains(errb.String(), "terminal") {
+		t.Errorf("stderr = %q, want a clear message naming the missing terminal", errb.String())
+	}
+	if client.startCalls != 0 || len(client.openCalls) != 0 {
+		t.Errorf("startCalls=%d openCalls=%v, want none (--ui does not fall back to a create)", client.startCalls, client.openCalls)
+	}
+}
+
+// The empty-pwd precondition is fatal on EVERY mode (D082) — an unknown pwd would mis-scope the
+// routing count and start a session in the wrong place — and it fires before any list, fetch or
+// picker.
+func TestEmptyPwdIsFatalOnEveryMode(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		mode ConnectMode
+	}{{"bare", ConnectAuto}, {"--new", ConnectNew}, {"--ui", ConnectUI}} {
+		t.Run(mode.name, func(t *testing.T) {
+			client := &fakeClient{listResp: twoSessions(), cwds: []string{"KubeCoder"}}
+			var attached []string
+			d, _, errb := baseDeps(client, &attached, true)
+			d.Pwd = ""
+			d.RunPicker = noPicker(t, "an empty pwd is fatal before anything else")
+
+			if code := Connect(d, mode.mode); code != 1 {
+				t.Fatalf("exit = %d, want 1 (an empty pwd is fatal)", code)
+			}
+			if !strings.Contains(errb.String(), "cannot determine working directory") {
+				t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
+			}
+			if client.startCalls != 0 || client.listCalls != 0 {
+				t.Errorf("startCalls=%d listCalls=%d, want 0 and 0", client.startCalls, client.listCalls)
+			}
+		})
+	}
+}
+
+// A failed session list is a loud non-zero failure on both picker entries, with nothing started.
+func TestListErrorFailsLoudly(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		mode ConnectMode
+	}{{"bare", ConnectAuto}, {"--ui", ConnectUI}} {
+		t.Run(mode.name, func(t *testing.T) {
+			client := &fakeClient{listErr: fmt.Errorf("worker down")}
+			var attached []string
+			d, _, errb := baseDeps(client, &attached, true)
+			d.RunPicker = noPicker(t, "a failed list never reaches the picker")
+
+			if code := Connect(d, mode.mode); code == 0 {
+				t.Fatalf("exit = %d, want non-zero", code)
+			}
+			if !strings.Contains(errb.String(), "worker down") {
+				t.Errorf("stderr = %q, want the client error", errb.String())
+			}
+			if client.startCalls != 0 || len(attached) != 0 {
+				t.Errorf("startCalls=%d attached=%v, want none", client.startCalls, attached)
+			}
+		})
+	}
+}
+
+// --- both picker entries build BOTH tabs ---
+
+// The requirement that had no test before the rework: BOTH entries populate BOTH tabs. A tab built
+// from nothing is resident in name only — an operator on the bare path would have no way to create
+// from the picker (New is the only new-session path now), and one on --ui would find no sessions to
+// reconnect to. Asserted on the ROWS, not on "a program was constructed".
+func TestBothPickerEntriesPopulateBothTabs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode ConnectMode
+		tab  tabKind
+	}{
+		{"bare on a TTY with a running in-cwd session", ConnectAuto, tabReconnect},
+		{"--ui", ConnectUI, tabNew},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{
+				listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
+					runningView("here", testPwd, fixedNow),
+					runningView("elsewhere", "/work/other", fixedNow.Add(-time.Hour)),
+				}},
+				cwds: []string{"KubeCoder/worker", "KubeCoder"},
+			}
+			var attached []string
+			var runs pickerRun
+			d, _, _ := baseDeps(client, &attached, true)
+			d.RunPicker = runs.runner("esc")
+
+			if code := Connect(d, tc.mode); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			m := runs.only(t)
+			if m.tab != tc.tab {
+				t.Errorf("initial tab = %v, want %v", m.tab, tc.tab)
+			}
+			if got := rowNames(m.sessions); len(got) != 2 || !contains(got, "here") || !contains(got, "elsewhere") {
+				t.Errorf("Reconnect rows = %v, want both cross-folder sessions", got)
+			}
+			folders := folderDisplays(m.folders)
+			if !contains(folders, "KubeCoder/worker") || !contains(folders, "KubeCoder") {
+				t.Errorf("New rows = %v, want the launch-folder candidates", folders)
+			}
+		})
+	}
+}
+
+// PD-2 is not --ui-only: a candidate-fetch FAILURE still opens a usable picker on BOTH entries — on
+// the bare path the operator asked for a session, not for a folder list, so losing the picker to a
+// folder-discovery hiccup would be the worst outcome available. The New tab still offers the target
+// row, and the warning surfaces on stderr only AFTER the program has returned and the terminal is
+// restored: a stderr write into a live alt-screen frame corrupts it.
+func TestCandidateFetchErrorStillOpensAUsablePicker(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		mode ConnectMode
+	}{{"bare", ConnectAuto}, {"--ui", ConnectUI}} {
+		t.Run(mode.name, func(t *testing.T) {
+			client := &fakeClient{
+				listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("here", testPwd, fixedNow)}},
+				cwdsErr:         fmt.Errorf("discovery hiccup"),
+				openDeliverable: true,
+			}
+			var attached []string
+			var out, errb bytes.Buffer
+			var runs pickerRun
+			stderrDuringProgram := -1
+			// The Reconnect tab is one arrow key away on --ui and already selected on bare, so the same
+			// two-key script reaches the same row from either entry.
+			keys := []string{"enter"}
+			if mode.mode == ConnectUI {
+				keys = []string{"right", "enter"}
+			}
+			d := Deps{
+				Pwd:    testPwd,
+				Client: client,
+				RunPicker: func(m tea.Model) (tea.Model, error) {
+					final, err := runs.runner(keys...)(m)
+					stderrDuringProgram = errb.Len()
+					return final, err
+				},
+				Out:           &out,
+				Err:           &errb,
+				Attach:        recordAttach(&attached, nil),
+				IsTTY:         func() bool { return true },
+				AttachedNames: func() map[string]bool { return nil },
+			}
+
+			if code := Connect(d, mode.mode); code != 0 {
+				t.Fatalf("exit = %d, want 0 (a fetch error never costs the operator the picker)", code)
+			}
+			m := runs.only(t)
+			if len(m.folders) != 1 || !m.folders[0].isTarget || m.folders[0].launchCwd != testPwd {
+				t.Errorf("New rows = %+v, want exactly the target row launching %q", m.folders, testPwd)
+			}
+			if stderrDuringProgram != 0 {
+				t.Errorf("stderr held %d bytes while the program was running, want 0 (the warning must ride out in the outcome)", stderrDuringProgram)
+			}
+			if !strings.Contains(errb.String(), "discovery hiccup") || !strings.Contains(errb.String(), "warning") {
+				t.Errorf("stderr = %q, want the deferred fetch warning once the program returned", errb.String())
+			}
+			if len(client.openCalls) != 1 || client.openCalls[0] != "here" {
+				t.Errorf("OpenExisting = %v, want [here] (the Reconnect tab still works)", client.openCalls)
+			}
+		})
+	}
+}
+
+// An EMPTY candidate list is normal, not a fault: the picker still opens on both entries with a
+// usable New tab (the target row) and NO warning, and Enter there creates in the target folder.
+func TestEmptyCandidateListStillOpensAUsablePicker(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		mode ConnectMode
+		keys []string
+	}{
+		// bare opens on Reconnect, so it needs one left to reach New; --ui is already there.
+		{"bare", ConnectAuto, []string{"left", "enter"}},
+		{"--ui", ConnectUI, []string{"enter"}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			client := &fakeClient{
+				listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("here", testPwd, fixedNow)}},
+				cwds:      nil,
+				startResp: contracts.SessionOpResult{Name: "claude-2"},
+			}
+			var attached []string
+			var runs pickerRun
+			d, _, errb := baseDeps(client, &attached, true)
+			d.RunPicker = runs.runner(mode.keys...)
+
+			if code := Connect(d, mode.mode); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			m := runs.only(t)
+			if len(m.folders) != 1 || m.folders[0].launchCwd != testPwd {
+				t.Errorf("New rows = %+v, want exactly the target row launching %q", m.folders, testPwd)
+			}
+			if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
+				t.Errorf("start cwds = %v, want [%q] from the New tab's target row", client.startCwds, testPwd)
+			}
+			if errb.String() != "" {
+				t.Errorf("stderr = %q, want none (an empty candidate list is normal, not a fault)", errb.String())
+			}
+		})
+	}
+}
+
+// The invariant that bounds --cwd's caller-relative resolution: a launch cwd chosen on the NEW TAB is
+// a /work-relative candidate string BY DESIGN (D087/D091) and must reach Start unresolved, so the
+// worker re-roots it onto /work. Joining it onto the caller's pwd would send
+// /work/KubeCoderTestRepo/KubeCoder. (Re-homed from task 01, where it necessarily targeted the
+// create-path folder picker this rework deletes.)
+func TestNewTabCandidateIsNotResolvedAgainstPwd(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var attached []string
+	var runs pickerRun
+	d, _, _ := baseDeps(client, &attached, true)
+	d.Pwd = "/work/KubeCoderTestRepo"
+	d.RunPicker = runs.runner("enter") // --ui opens on New, cursor 0 = the KubeCoder candidate
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
+		t.Fatalf("start cwds = %v, want [KubeCoder] (a New-tab candidate stays /work-relative; only --cwd is resolved)", client.startCwds)
+	}
+}
+
+// --- CT-09: --cwd under --ui aims the New tab, and never skips the picker ---
+
+// uiCwdDeps builds Deps for a `--ui --cwd` run: a TTY, the recording picker runner, and the flag set.
+func uiCwdDeps(client *fakeClient, runs *pickerRun, pwd, cwd string, keys ...string) Deps {
+	var attached []string
+	return Deps{
+		Pwd:           pwd,
+		Client:        client,
+		RunPicker:     runs.runner(keys...),
+		Out:           &bytes.Buffer{},
+		Err:           &bytes.Buffer{},
+		Attach:        recordAttach(&attached, nil),
+		IsTTY:         func() bool { return true },
+		AttachedNames: func() map[string]bool { return nil },
+		LaunchCwd:     cwd,
+		LaunchCwdSet:  true,
+	}
+}
+
+// CT-09: --cwd naming a folder that IS a candidate pre-highlights that candidate — the unchanged
+// behaviour when the target happens to be the pwd — and Enter launches the candidate string.
+func TestUICwdMatchingACandidatePreHighlightsIt(t *testing.T) {
 	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, time.Now())}},
+		cwds:      []string{"KubeCoder/worker", "KubeCoder", "DesignAssistant"},
+		startResp: contracts.SessionOpResult{Name: "claude-2"},
+	}
+	var runs pickerRun
+	d := uiCwdDeps(client, &runs, "/work/Elsewhere", "/work/KubeCoder", "enter")
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	m := runs.only(t)
+	if m.folderCursor != 1 {
+		t.Errorf("New cursor = %d, want 1 (the matching KubeCoder candidate)", m.folderCursor)
+	}
+	if len(m.folders) != 3 {
+		t.Errorf("New rows = %v, want no target row when --cwd matches a candidate", folderDisplays(m.folders))
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
+		t.Errorf("start cwds = %v, want [KubeCoder]", client.startCwds)
+	}
+}
+
+// CT-09: --cwd naming a folder OUTSIDE /work can match no candidate (workpath.Display returns it
+// verbatim), so it becomes the target row — labelled `Requested folder (…)`, NOT `Current folder
+// (…)`, because the operator is standing somewhere else — pre-selected, and launching the path
+// verbatim. Without this the flag would be silently inert under --ui.
+func TestUICwdOutsideWorkYieldsAPreSelectedRequestedFolderRow(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var runs pickerRun
+	d := uiCwdDeps(client, &runs, "/work/Elsewhere", "/home/me/scratch", "enter")
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	m := runs.only(t)
+	if len(m.folders) != 2 || m.folderCursor != 1 {
+		t.Fatalf("New rows = %v at cursor %d, want the target row appended AND pre-selected", folderDisplays(m.folders), m.folderCursor)
+	}
+	row := m.folders[1]
+	if !row.isTarget {
+		t.Errorf("row %+v is not marked as the target row", row)
+	}
+	if row.display != "Requested folder (/home/me/scratch)" {
+		t.Errorf("target row label = %q, want %q — a --cwd row must not claim to be the current folder", row.display, "Requested folder (/home/me/scratch)")
+	}
+	if len(client.startCwds) != 1 || client.startCwds[0] != "/home/me/scratch" {
+		t.Errorf("start cwds = %v, want [/home/me/scratch] (launched verbatim)", client.startCwds)
+	}
+}
+
+// With NO --cwd an unmatched pwd still yields the UNSELECTED `Current folder (…)` row at cursor 0 —
+// today's behaviour, unchanged. Pre-selection keys on where the target came from, not on the fact
+// that it did not match.
+func TestUIWithoutCwdKeepsTheUnselectedCurrentFolderRow(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}}
+	var attached []string
+	var runs pickerRun
+	d, _, _ := baseDeps(client, &attached, true)
+	d.Pwd = "/work/Other"
+	d.RunPicker = runs.runner("esc")
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	m := runs.only(t)
+	if m.folderCursor != 0 {
+		t.Errorf("New cursor = %d, want 0 (the first candidate, never the current-folder row)", m.folderCursor)
+	}
+	if len(m.folders) != 2 || m.folders[1].display != "Current folder (Other)" {
+		t.Errorf("New rows = %v, want the unselected `Current folder (Other)` row appended", folderDisplays(m.folders))
+	}
+}
+
+// `--cwd ""` is SET but names no folder — it is the worker-side "use the env.cwd default" form
+// (CT-27), which the New tab can neither render nor match. Under --ui it therefore behaves as if no
+// --cwd were given: the target falls back to the pwd and its row is the unselected current-folder one.
+func TestUICwdEmptyBehavesAsNoCwd(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}}
+	var runs pickerRun
+	d := uiCwdDeps(client, &runs, "/work/Other", "", "esc")
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	m := runs.only(t)
+	if m.folderCursor != 0 {
+		t.Errorf("New cursor = %d, want 0 (--cwd \"\" names no folder to pre-select)", m.folderCursor)
+	}
+	if len(m.folders) != 2 || m.folders[1].display != "Current folder (Other)" {
+		t.Errorf("New rows = %v, want the unselected current-folder row", folderDisplays(m.folders))
+	}
+}
+
+// --ui must NOT skip the picker when --cwd is given: the flag aims the New tab, it does not replace it.
+func TestUICwdNeverSkipsThePicker(t *testing.T) {
+	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+	var runs pickerRun
+	d := uiCwdDeps(client, &runs, "/work/Other", "/work/picked", "esc")
+
+	if code := Connect(d, ConnectUI); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	runs.only(t) // the picker RAN
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (Esc cancelled; --cwd must not turn --ui into a create)", client.startCalls)
+	}
+}
+
+// --- the create paths' --cwd (#244): a RELATIVE value resolves against the CALLER's shell cwd ---
+//
+// The flag is caller-cwd-relative, but the worker's single normaliser joins a relative cwd onto /work
+// (config.ResolveLaunchCwd, D091) — correct for the New tab's /work-relative candidates and wrong for
+// this flag. The CLI therefore makes a relative --cwd absolute against Deps.Pwd before it is sent.
+
+// The full flag-form table, asserted on the cwd reaching Client.Start through BARE `kc session`'s
+// create arm. The caller's pwd is /work/KubeCoderTestRepo — the card's own reproduction — so every
+// relative row lands under it and NOT under /work.
+func TestCwdFlagResolution(t *testing.T) {
+	const pwd = "/work/KubeCoderTestRepo"
+	for _, tc := range []struct {
+		name string
+		flag string
+		want string
+		why  string
+	}{
+		{"absolute stays verbatim", "/home/me/elsewhere", "/home/me/elsewhere", "an absolute --cwd is already unambiguous"},
+		{"dot is the caller's pwd", ".", pwd, "`kc session --cwd .` must launch HERE, not in /work"},
+		{"bare relative lands under the caller's pwd", "sub", pwd + "/sub", "the card's repro: /work/KubeCoderTestRepo/sub, not /work/sub"},
+		{"dotted relative lands under the caller's pwd", "./sub/deep", pwd + "/sub/deep", "a leading ./ resolves the same way"},
+		{"parent relative resolves upward from the caller's pwd", "..", "/work", "`..` is the caller's parent, not /work/.."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
+			var attached []string
+			d, _, _ := baseDeps(client, &attached, true)
+			d.Pwd = pwd
+			d.LaunchCwd, d.LaunchCwdSet = tc.flag, true
+			d.RunPicker = noPicker(t, "0 running in cwd creates directly")
+
+			if code := Connect(d, ConnectAuto); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if len(client.startCwds) != 1 || client.startCwds[0] != tc.want {
+				t.Fatalf("--cwd %q: start cwds = %v, want [%q] (%s)", tc.flag, client.startCwds, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// The regression the resolution is most likely to introduce: a naive "make every --cwd absolute"
+// would rewrite the EMPTY string to the caller's pwd and silently break the documented `--cwd ""`
+// contract (presence via Flags().Changed("cwd"), value "" -> the worker applies the env.cwd default).
+// It must stay empty on every create path.
+func TestCwdFlagEmptyStaysEmptySoTheWorkerAppliesEnvCwd(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		mode ConnectMode
+	}{{"bare", ConnectAuto}, {"--new", ConnectNew}} {
+		t.Run(mode.name, func(t *testing.T) {
+			client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
+			var attached []string
+			d, _, _ := baseDeps(client, &attached, true)
+			d.Pwd = "/work/KubeCoderTestRepo"
+			d.LaunchCwd, d.LaunchCwdSet = "", true
+			d.RunPicker = noPicker(t, "a create needs no picker")
+
+			if code := Connect(d, mode.mode); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if len(client.startCwds) != 1 || client.startCwds[0] != "" {
+				t.Fatalf("start cwds = %v, want [\"\"] (--cwd \"\" keeps meaning `use the env.cwd default`)", client.startCwds)
+			}
+		})
+	}
+}
+
+// --cwd is a CREATE override: on the reuse path no create happens, so it is inert. The picker still
+// runs and the chosen session opens, and Start is never reached.
+func TestCwdFlagIsInertOnTheReusePath(t *testing.T) {
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, fixedNow)}},
+		cwds:            []string{"KubeCoder"},
+		openDeliverable: true,
+	}
+	var attached []string
+	var runs pickerRun
+	d, _, _ := baseDeps(client, &attached, true)
+	d.LaunchCwd, d.LaunchCwdSet = "/some/forced/path", true
+	d.RunPicker = runs.runner("enter")
+
+	if code := Connect(d, ConnectAuto); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
+		t.Errorf("OpenExisting = %v, want [claude]", client.openCalls)
+	}
+	if client.startCalls != 0 {
+		t.Errorf("Start called %d times, want 0 (no create -> --cwd is inert)", client.startCalls)
+	}
+}
+
+// --- the attached-set: hidden once, hidden everywhere, queried once ---
+
+// #139: a lone RUNNING in-cwd session that already has a tmux client attached is excluded from the
+// routing count -> 0 -> create fresh; it is never mirrored into a second client.
+func TestBareLoneAttachedSessionCreatesFresh(t *testing.T) {
+	client := &fakeClient{
+		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, fixedNow)}},
 		startResp:       contracts.SessionOpResult{Name: "claude-2"},
 		openDeliverable: true,
 	}
 	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
+	d, _, _ := baseDeps(client, &attached, true)
 	d.AttachedNames = func() map[string]bool { return map[string]bool{"claude": true} }
-	d.RunPicker = noPicker(t, "0 unattached in-cwd sessions creates fresh, it does not pick")
+	d.RunPicker = noPicker(t, "the lone in-cwd session is attached -> 0 unattached -> create fresh")
 
-	if code := SmartSession(d); code != 0 {
+	if code := Connect(d, ConnectAuto); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
 	if client.startCalls != 1 {
-		t.Errorf("Start called %d times, want 1 (the lone in-cwd session is attached -> create fresh)", client.startCalls)
+		t.Errorf("Start called %d times, want 1", client.startCalls)
 	}
 	if len(client.openCalls) != 0 {
-		t.Errorf("OpenExisting = %v, want none (#139: never mirror an attached session into a second client)", client.openCalls)
-	}
-	if len(attached) != 0 && attached[0] == "claude" {
-		t.Errorf("attached = %v, want no in-place attach of the already-attached claude", attached)
+		t.Errorf("OpenExisting = %v, want none (#139)", client.openCalls)
 	}
 }
 
-// CT-13: 2 running in-cwd with 1 attached leaves EXACTLY ONE unattached -> auto-open THAT one, not
-// the picker. This is the arm a partial fix (special-casing only the 1-session count) gets wrong.
-func TestSmartDefaultOneOfTwoAttachedOpensTheUnattached(t *testing.T) {
-	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
-	newer := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
-	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("a", testPwd, older), runningView("b", testPwd, newer)}},
-		openDeliverable: true,
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
-	d.AttachedNames = func() map[string]bool { return map[string]bool{"b": true} }
-	d.RunPicker = noPicker(t, "filtering the attached b leaves exactly one unattached session to auto-open")
-
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.openCalls) != 1 || client.openCalls[0] != "a" {
-		t.Errorf("OpenExisting = %v, want [a] (b is attached -> a is the lone unattached session)", client.openCalls)
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0 (one unattached session -> open, never create)", client.startCalls)
-	}
-}
-
-// CT-13, the qa_log A3 full-mirror case: when EVERY running in-cwd session is attached the filtered
-// count is 0 and the smart default creates fresh — no picker. Intended, and exactly what the picker
-// would have offered anyway (an all-attached picker holds only Exit / Start new session).
-func TestSmartDefaultAllAttachedCreatesFresh(t *testing.T) {
-	client := &fakeClient{
-		listResp:  twoSessions(), // a + b, both RUNNING in testPwd
-		startResp: contracts.SessionOpResult{Name: "claude-3"},
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
-	d.AttachedNames = func() map[string]bool { return map[string]bool{"a": true, "b": true} }
-	d.RunPicker = noPicker(t, "every running in-cwd session is attached -> 0 unattached -> create fresh")
-
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if client.startCalls != 1 {
-		t.Errorf("Start called %d times, want 1 (all attached -> filtered count 0 -> create fresh)", client.startCalls)
-	}
-	if len(client.openCalls) != 0 {
-		t.Errorf("OpenExisting = %v, want none", client.openCalls)
-	}
-}
-
-// CT-13: 3 running in-cwd with 1 attached leaves >=2 unattached -> the reconnect picker. The picker
-// receives the SAME attached set, so the hidden session is absent from its list too: the entries are
-// [mid, old, Start new] (most-recent-first among the survivors) and Enter picks mid, never the
-// newer-but-attached one.
-func TestSmartDefaultTwoUnattachedRunsPicker(t *testing.T) {
-	old := time.Date(2026, 6, 19, 8, 0, 0, 0, time.UTC)
-	mid := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
-	recent := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+// The attached-set filter is ADDITIVE to the state and headless filters, never a replacement: a
+// STOPPED in-cwd session still counts as 0 whether or not it is attached (Q1 — never auto-open a dead
+// session), and a headless one never counts at all.
+func TestBareRoutingFiltersAreAdditive(t *testing.T) {
 	client := &fakeClient{
 		listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
-			runningView("old", testPwd, old),
-			runningView("mid", testPwd, mid),
-			runningView("recent", testPwd, recent),
+			stoppedView("dead", testPwd, fixedNow),
+			{Name: "driven", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: fixedNow},
 		}},
-		openDeliverable: true,
+		startResp: contracts.SessionOpResult{Name: "claude-2"},
 	}
 	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto, "enter")
-	d.AttachedNames = func() map[string]bool { return map[string]bool{"recent": true} }
+	d, _, _ := baseDeps(client, &attached, true)
+	d.AttachedNames = func() map[string]bool { return map[string]bool{"dead": true} }
+	d.RunPicker = noPicker(t, "a stopped + a headless row never count -> 0 -> create fresh")
 
-	if code := SmartSession(d); code != 0 {
+	if code := Connect(d, ConnectAuto); code != 0 {
 		t.Fatalf("exit = %d, want 0", code)
 	}
-	if len(client.openCalls) != 1 || client.openCalls[0] != "mid" {
-		t.Errorf("OpenExisting = %v, want [mid] (>=2 unattached -> picker; the attached `recent` is hidden from it too)", client.openCalls)
+	if client.startCalls != 1 || len(client.openCalls) != 0 {
+		t.Errorf("startCalls=%d openCalls=%v, want 1 start / 0 open", client.startCalls, client.openCalls)
 	}
 }
 
-// CT-13 / requirement 3: the attached-set is queried EXACTLY ONCE per invocation on every arm —
-// including the >=2 arm that then enters the picker, which reads the caller's set rather than
-// re-querying tmux itself.
-func TestSmartDefaultQueriesAttachedNamesOnce(t *testing.T) {
-	at := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
-	older := time.Date(2026, 6, 19, 10, 0, 0, 0, time.UTC)
+// The attached-set is queried EXACTLY ONCE per invocation on every arm that reads it — including the
+// picker arm, which takes the caller's set rather than re-querying tmux itself.
+func TestAttachedNamesQueriedOncePerInvocation(t *testing.T) {
 	cases := []struct {
 		arm  string
+		mode ConnectMode
 		resp contracts.SessionListResponse
 		keys []string
 	}{
-		{"0 unattached -> create", contracts.SessionListResponse{Sessions: []contracts.SessionView{stoppedView("claude", testPwd, at)}}, nil},
-		{"exactly 1 -> open", contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}}, nil},
-		{">=2 -> picker", contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("a", testPwd, older), runningView("b", testPwd, at)}}, []string{"enter"}},
+		{"bare, 0 running -> create", ConnectAuto, contracts.SessionListResponse{Sessions: []contracts.SessionView{stoppedView("dead", testPwd, fixedNow)}}, nil},
+		{"bare, >=1 running -> picker", ConnectAuto, twoSessions(), []string{"esc"}},
+		{"--ui -> picker", ConnectUI, twoSessions(), []string{"esc"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.arm, func(t *testing.T) {
-			client := &fakeClient{listResp: tc.resp, startResp: contracts.SessionOpResult{Name: "claude-2"}, openDeliverable: true}
+			client := &fakeClient{listResp: tc.resp, cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
 			var attached []string
 			var calls int
-			d, _, _ := smartDeps(client, &attached, TransportAuto, tc.keys...)
+			d, _, _ := baseDeps(client, &attached, true, tc.keys...)
 			d.AttachedNames = countingAttached(&calls)
 
-			if code := SmartSession(d); code != 0 {
+			if code := Connect(d, tc.mode); code != 0 {
 				t.Fatalf("exit = %d, want 0", code)
 			}
 			if calls != 1 {
@@ -1011,526 +1000,142 @@ func TestSmartDefaultQueriesAttachedNamesOnce(t *testing.T) {
 	}
 }
 
-// CT-13 / requirement 4: the attached filter is ADDITIONAL to the pre-existing filters, never a
-// replacement. A STOPPED in-cwd session still counts as 0 whether or not it is attached (Q1/D082 —
-// never auto-open a dead session), and a headless in-cwd session stays excluded (isHeadless), so the
-// lone RUNNING unattached interactive session is what the routing sees.
-func TestSmartDefaultAttachedFilterIsAdditive(t *testing.T) {
-	at := time.Date(2026, 6, 19, 12, 0, 0, 0, time.UTC)
+// --- buildSessionRows: the Reconnect tab's row set (locked decision 2) ---
 
-	t.Run("a stopped attached session + a headless one are ignored; the lone running one opens", func(t *testing.T) {
-		client := &fakeClient{
-			listResp: contracts.SessionListResponse{Sessions: []contracts.SessionView{
-				stoppedView("dead", testPwd, at),
-				{Name: "driven", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: testPwd, LastActivityAt: at},
-				runningView("claude", testPwd, at),
-			}},
-			openDeliverable: true,
+// The tab is the FULL cross-folder list of running, unattached, non-headless sessions, sorted
+// most-recently-active first — and it appends NO synthetic row, so an empty result is genuinely empty
+// (locked decision 5).
+func TestBuildSessionRowsCrossFolderRunningUnattached(t *testing.T) {
+	at := fixedNow
+	summary := "fix the bug"
+	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
+		{Name: "old-in-a", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at.Add(-2 * time.Hour)},
+		{Name: "new-in-b", State: contracts.SessionStateRunning, Cwd: "/work/b", LastActivityAt: at, Summary: &summary},
+		{Name: "stopped", State: contracts.SessionStateStopped, Cwd: "/work/a", LastActivityAt: at},
+		{Name: "attached", State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at},
+		{Name: "driven", Mode: contracts.SessionModeHeadless, State: contracts.SessionStateRunning, Cwd: "/work/a", LastActivityAt: at},
+	}}
+
+	rows := buildSessionRows(resp, map[string]bool{"attached": true})
+	if got := rowNames(rows); len(got) != 2 || got[0] != "new-in-b" || got[1] != "old-in-a" {
+		t.Fatalf("rows = %v, want [new-in-b old-in-a] (cross-folder, running + unattached + interactive, newest first)", got)
+	}
+	if rows[0].title != summary {
+		t.Errorf("row title = %q, want the summary %q", rows[0].title, summary)
+	}
+	if rows[1].title != "old-in-a" {
+		t.Errorf("row title = %q, want the session name when there is no summary", rows[1].title)
+	}
+	if rows[0].cwd != "/work/b" {
+		t.Errorf("row cwd = %q, want the session's OWN absolute cwd (a cross-folder pick opens there)", rows[0].cwd)
+	}
+}
+
+// An environment with nothing to reconnect to yields an EMPTY row set — no `Exit` / `Start new
+// session` fallback pair, because those rows are gone.
+func TestBuildSessionRowsEmptyIsEmpty(t *testing.T) {
+	if rows := buildSessionRows(contracts.SessionListResponse{}, nil); len(rows) != 0 {
+		t.Errorf("rows = %v, want none (the synthetic rows are gone)", rowNames(rows))
+	}
+}
+
+// cwdRowCursor picks the FIRST row in the calling cwd (the rows are newest-first, so that is the
+// most-recently-active one) and degrades to the first row when nothing matches, rather than to an
+// out-of-range index.
+func TestCwdRowCursor(t *testing.T) {
+	rows := []sessionRow{
+		{name: "elsewhere", cwd: "/work/other"},
+		{name: "here-new", cwd: testPwd},
+		{name: "here-old", cwd: testPwd},
+	}
+	if got := cwdRowCursor(rows, testPwd); got != 1 {
+		t.Errorf("cursor = %d, want 1 (the most-recently-active in-cwd row)", got)
+	}
+	if got := cwdRowCursor(rows, "/work/nowhere"); got != 0 {
+		t.Errorf("cursor = %d, want 0 (degrade to the first row, never out of range)", got)
+	}
+	if got := cwdRowCursor(nil, testPwd); got != 0 {
+		t.Errorf("cursor = %d, want 0 on an empty list", got)
+	}
+}
+
+// runningInCwd's filter set is a strict SUBSET of the Reconnect tab's rows — the guarantee that makes
+// bare's cwd-aware cursor always resolvable. A cross-folder session the tab lists is invisible to the
+// routing predicate.
+func TestRunningInCwdIsASubsetOfTheReconnectRows(t *testing.T) {
+	resp := twoDirSessions()
+	running := runningInCwd(resp, "/work/a", nil)
+	if len(running) != 1 || running[0].Name != "in-a" {
+		t.Fatalf("runningInCwd(/work/a) = %v, want only in-a", running)
+	}
+	rows := rowNames(buildSessionRows(resp, nil))
+	for _, v := range running {
+		if !contains(rows, v.Name) {
+			t.Errorf("routing counted %q, which the Reconnect tab does not list %v", v.Name, rows)
 		}
-		var attached []string
-		d, _, _ := smartDeps(client, &attached, TransportAuto)
-		// Both the dead and the headless row are reported attached: neither may re-enter the count,
-		// and neither may displace the lone running unattached session's auto-open.
-		d.AttachedNames = func() map[string]bool { return map[string]bool{"dead": true, "driven": true} }
-		d.RunPicker = noPicker(t, "stopped + headless rows never count -> exactly one running unattached session")
-
-		if code := SmartSession(d); code != 0 {
-			t.Fatalf("exit = %d, want 0", code)
-		}
-		if len(client.openCalls) != 1 || client.openCalls[0] != "claude" {
-			t.Errorf("OpenExisting = %v, want [claude] (only the running interactive unattached session counts)", client.openCalls)
-		}
-	})
-
-	t.Run("a stopped attached session alone still counts as 0 -> create fresh", func(t *testing.T) {
-		client := &fakeClient{
-			listResp:  contracts.SessionListResponse{Sessions: []contracts.SessionView{stoppedView("dead", testPwd, at)}},
-			startResp: contracts.SessionOpResult{Name: "claude-2"},
-		}
-		var attached []string
-		d, _, _ := smartDeps(client, &attached, TransportAuto)
-		d.AttachedNames = func() map[string]bool { return map[string]bool{"dead": true} }
-		d.RunPicker = noPicker(t, "a lone stopped session counts as 0 -> create fresh")
-
-		if code := SmartSession(d); code != 0 {
-			t.Fatalf("exit = %d, want 0", code)
-		}
-		if client.startCalls != 1 || len(client.openCalls) != 0 {
-			t.Errorf("startCalls=%d openCalls=%v, want 1 start / 0 open (never auto-open a dead session)", client.startCalls, client.openCalls)
-		}
-	})
-}
-
-// --- TS-09: transport branching (signal vs fallback) ---
-
-// TS-09-01: create, deliverable=true -> confirm, return 0, no attach.
-func TestCreateDeliverableConfirmsNoAttach(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
-	var attached []string
-	d, out, _ := smartDeps(client, &attached, TransportAuto)
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
 	}
-	if !strings.Contains(out.String(), "Opening session \"claude-2\" in VS Code") {
-		t.Errorf("stdout = %q, want the confirmation", out.String())
-	}
-	if len(attached) != 0 {
-		t.Errorf("attached = %v, want none (deliverable -> no in-place attach)", attached)
+	if !contains(rows, "in-b") {
+		t.Errorf("Reconnect rows = %v, want the cross-folder in-b listed (the tab is not cwd-scoped)", rows)
 	}
 }
 
-// TS-09-02: create, deliverable=false -> tmux attach in place, NO confirmation.
-func TestCreateNotDeliverableFallsBackAttach(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: false}
-	var attached []string
-	d, out, _ := smartDeps(client, &attached, TransportAuto)
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 1 || attached[0] != "claude-2" {
-		t.Errorf("attached = %v, want [claude-2] (no subscriber -> fall back to attach)", attached)
-	}
-	if strings.Contains(out.String(), "Opening session") {
-		t.Errorf("stdout = %q, want NO confirmation on the attach fallback", out.String())
+// --- the picker's outcomes and their effects ---
+
+// Esc/Ctrl+C close the program doing nothing on either tab: nothing started, nothing opened, exit 0.
+func TestPickerEscAndCtrlCDoNothing(t *testing.T) {
+	for _, key := range []string{"esc", "ctrl+c"} {
+		t.Run(key, func(t *testing.T) {
+			client := &fakeClient{listResp: twoSessions(), cwds: []string{"KubeCoder"}, openDeliverable: true}
+			var attached []string
+			d, _, _ := baseDeps(client, &attached, true, key)
+
+			if code := Connect(d, ConnectAuto); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if len(attached) != 0 || client.startCalls != 0 || len(client.openCalls) != 0 {
+				t.Errorf("attached=%v startCalls=%d openCalls=%v, want all empty", attached, client.startCalls, client.openCalls)
+			}
+		})
 	}
 }
 
-// TS-09-03: open-existing, deliverable=true -> confirm, return 0, no attach.
-func TestOpenExistingDeliverableConfirmsNoAttach(t *testing.T) {
-	at := time.Now()
-	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
-		openDeliverable: true,
-	}
-	var attached []string
-	d, out, _ := smartDeps(client, &attached, TransportAuto)
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if !strings.Contains(out.String(), "Opening session \"claude\" in VS Code") {
-		t.Errorf("stdout = %q, want the confirmation", out.String())
-	}
-	if len(attached) != 0 {
-		t.Errorf("attached = %v, want none", attached)
+// WK-04: a RunPicker construction/runtime failure (NOT a clean Esc) degrades to a create in the
+// launch target with a VISIBLE stderr warning rather than dead-ending — on both entries.
+func TestPickerRunnerErrorDegradesToACreate(t *testing.T) {
+	for _, mode := range []struct {
+		name string
+		mode ConnectMode
+	}{{"bare", ConnectAuto}, {"--ui", ConnectUI}} {
+		t.Run(mode.name, func(t *testing.T) {
+			client := &fakeClient{
+				listResp:  twoSessions(),
+				cwds:      []string{"KubeCoder"},
+				startResp: contracts.SessionOpResult{Name: "claude-9"},
+			}
+			var attached []string
+			d, _, errb := baseDeps(client, &attached, true)
+			d.RunPicker = func(tea.Model) (tea.Model, error) { return nil, fmt.Errorf("tty exploded") }
+
+			if code := Connect(d, mode.mode); code != 0 {
+				t.Fatalf("exit = %d, want 0 (a picker error degrades to a create)", code)
+			}
+			if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
+				t.Fatalf("start cwds = %v, want [%q]", client.startCwds, testPwd)
+			}
+			if !strings.Contains(errb.String(), "warning") || !strings.Contains(errb.String(), "tty exploded") {
+				t.Errorf("stderr = %q, want a visible warning naming the picker error", errb.String())
+			}
+		})
 	}
 }
 
-// TS-09-04: open-existing, deliverable=false -> tmux attach fallback.
-func TestOpenExistingNotDeliverableFallsBackAttach(t *testing.T) {
-	at := time.Now()
-	client := &fakeClient{
-		listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
-		openDeliverable: false,
-	}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto)
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 1 || attached[0] != "claude" {
-		t.Errorf("attached = %v, want [claude] (no subscriber -> fall back to attach)", attached)
-	}
-}
-
-// TS-09-05: the picker, Exit/Esc chosen -> does nothing (no attach, no emit, return 0).
-func TestPickerExitDoesNothing(t *testing.T) {
-	client := &fakeClient{listResp: twoSessions(), openDeliverable: true}
-	var attached []string
-	d, _, _ := smartDeps(client, &attached, TransportAuto, "esc")
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(attached) != 0 || client.startCalls != 0 || len(client.openCalls) != 0 {
-		t.Errorf("attached=%v startCalls=%d openCalls=%v, want all empty on Esc", attached, client.startCalls, client.openCalls)
-	}
-}
-
-// --- TS-10: transport overrides (--attach / --no-attach) ---
-
-// --- slice 050: the launch-folder picker funnel (TS-03) ---
-
-// folderDeps builds Deps for the create-funnel tests: a TTY, the scripted runner, and the given pwd
-// (which decides pre-highlight vs the current-folder row). These tests enter through the create
-// paths, so the program starts DIRECTLY on the launch-folder view and the script drives that view
-// from its first key.
-func folderDeps(client *fakeClient, attached *[]string, pwd string, keys ...string) (Deps, *bytes.Buffer, *bytes.Buffer) {
-	var out, errb bytes.Buffer
-	d := Deps{
-		Pwd:           pwd,
-		Client:        client,
-		RunPicker:     scriptedRunner(keys...),
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(attached, nil),
-		IsTTY:         func() bool { return true },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	return d, &out, &errb
-}
-
-// TS-03-01 (WK-02): a TTY create with candidates, Down to a candidate + Enter -> Start receives the
-// chosen candidate string verbatim, then attaches the returned name (no subscriber -> fallback).
-func TestCreateFolderPickerChosenCandidateReachesStart(t *testing.T) {
-	client := &fakeClient{
-		cwds:      []string{"KubeCoder/worker", "KubeCoder"},
-		startResp: contracts.SessionOpResult{Name: "claude-2"},
-	}
-	var attached []string
-	// pwd not a candidate -> entries [KubeCoder/worker, KubeCoder, Current folder]; Down picks KubeCoder.
-	d, _, _ := folderDeps(client, &attached, "/work/Other", "down", "enter")
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
-		t.Fatalf("start cwds = %v, want [KubeCoder] (the chosen candidate string verbatim)", client.startCwds)
-	}
-	if len(attached) != 1 || attached[0] != "claude-2" {
-		t.Fatalf("attached = %v, want [claude-2]", attached)
-	}
-}
-
-// TS-03-02 (WK-03): a single Enter on a pre-highlighted candidate (the pwd is a candidate) starts in
-// that matching candidate string.
-func TestCreateFolderPickerPreHighlightSingleEnter(t *testing.T) {
-	client := &fakeClient{
-		cwds:      []string{"KubeCoder/worker", "KubeCoder"},
-		startResp: contracts.SessionOpResult{Name: "claude-2"},
-	}
-	var attached []string
-	d, _, _ := folderDeps(client, &attached, "/work/KubeCoder/worker", "enter")
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder/worker" {
-		t.Fatalf("start cwds = %v, want [KubeCoder/worker] (the pre-highlighted candidate)", client.startCwds)
-	}
-}
-
-// TS-03-03 (WK-04): selecting the "Current folder" row starts in the ABSOLUTE pwd, not the display
-// string.
-func TestCreateFolderPickerCurrentFolderSendsAbsolutePwd(t *testing.T) {
-	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	// entries [KubeCoder, Current folder (Other)]; cursor 0 -> Down lands on the current-folder row.
-	d, _, _ := folderDeps(client, &attached, "/work/Other", "down", "enter")
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Other" {
-		t.Fatalf("start cwds = %v, want [/work/Other] (the ABSOLUTE pwd, not the display string)", client.startCwds)
-	}
-}
-
-// TS-03-04 (WK-06): empty candidates, no --cwd -> the picker is NOT run and Start receives d.Pwd.
-func TestCreateEmptyCandidatesFallsBackToPwd(t *testing.T) {
-	client := &fakeClient{cwds: nil, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	d := Deps{
-		Pwd:    "/work/Here",
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			t.Fatal("RunPicker must NOT be called with no candidates")
-			return nil, nil
-		},
-		Out:    &bytes.Buffer{},
-		Err:    &bytes.Buffer{},
-		Attach: recordAttach(&attached, nil),
-		IsTTY:  func() bool { return true },
-	}
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Here" {
-		t.Fatalf("start cwds = %v, want [/work/Here] (pwd fallback on empty candidates)", client.startCwds)
-	}
-}
-
-// TS-03-05 (Q4): a candidate-fetch error -> Start receives d.Pwd, exit 0, a VISIBLE stderr warning,
-// the picker not run.
-func TestCreateFetchErrorWarnsAndFallsBackToPwd(t *testing.T) {
-	client := &fakeClient{cwdsErr: fmt.Errorf("discovery hiccup"), startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	var out, errb bytes.Buffer
-	d := Deps{
-		Pwd:    "/work/Here",
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			t.Fatal("RunPicker must NOT be called on a fetch error")
-			return nil, nil
-		},
-		Out:    &out,
-		Err:    &errb,
-		Attach: recordAttach(&attached, nil),
-		IsTTY:  func() bool { return true },
-	}
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Here" {
-		t.Fatalf("start cwds = %v, want [/work/Here] (pwd fallback on a fetch error)", client.startCwds)
-	}
-	if !strings.Contains(errb.String(), "discovery hiccup") || !strings.Contains(errb.String(), "warning") {
-		t.Errorf("stderr = %q, want a visible warning naming the fetch error (Q4)", errb.String())
-	}
-}
-
-// TS-03-06 (Q2): no TTY with candidates -> the picker is NOT run and Start receives d.Pwd.
-func TestCreateNoTTYSkipsPickerCreatesInPwd(t *testing.T) {
-	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	d := Deps{
-		Pwd:    "/work/Here",
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			t.Fatal("RunPicker must NOT be called without a TTY")
-			return nil, nil
-		},
-		Out:    &bytes.Buffer{},
-		Err:    &bytes.Buffer{},
-		Attach: recordAttach(&attached, nil),
-		IsTTY:  func() bool { return false },
-	}
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Here" {
-		t.Fatalf("start cwds = %v, want [/work/Here] (no-TTY create still works, in pwd)", client.startCwds)
-	}
-}
-
-// TS-03-07 (Q3): Esc in the folder picker cancels the create — no Start, exit 0.
-func TestCreateFolderPickerCancel(t *testing.T) {
-	client := &fakeClient{cwds: []string{"KubeCoder"}}
-	var attached []string
-	d, _, _ := folderDeps(client, &attached, "/work/Other", "esc")
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0 (cancel)", code)
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0 (Esc cancels the create)", client.startCalls)
-	}
-	if len(attached) != 0 {
-		t.Errorf("attached = %v, want none on cancel", attached)
-	}
-}
-
-// TS-04-01 (WK-04): a RunPicker ERROR in the launch-folder picker degrades to a pwd-create with a
-// VISIBLE stderr warning (replaces the old treat-as-cancel behaviour) — Start IS called with d.Pwd,
-// exit 0.
-func TestCreateFolderPickerRunnerErrorDegradesToPwdCreate(t *testing.T) {
-	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	var out, errb bytes.Buffer
-	d := Deps{
-		Pwd:    "/work/Other",
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			return nil, fmt.Errorf("tty exploded")
-		},
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return true },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0 (a picker error degrades to a pwd-create)", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/Other" {
-		t.Fatalf("start cwds = %v, want [/work/Other] (pwd-create on a picker runtime error)", client.startCwds)
-	}
-	if len(attached) != 1 || attached[0] != "claude-2" {
-		t.Fatalf("attached = %v, want [claude-2] (the degraded create still attaches)", attached)
-	}
-	if !strings.Contains(errb.String(), "warning") {
-		t.Errorf("stderr = %q, want a visible warning on the picker runtime error (WK-04)", errb.String())
-	}
-}
-
-// TS-04-03 (WK-04): a RunPicker ERROR in the reconnect picker degrades through createSession to a
-// pwd-create with a VISIBLE stderr warning (no `return 1`). Cwds() is seeded EMPTY so the create
-// funnel short-circuits to d.Pwd without constructing a second picker.
-func TestReconnectPickerRunnerErrorDegradesToPwdCreate(t *testing.T) {
-	client := &fakeClient{
-		listResp:  twoSessions(), // >=1 cwd session so the picker branch is taken
-		cwds:      nil,           // empty -> createSession short-circuits to d.Pwd (no second picker)
-		startResp: contracts.SessionOpResult{Name: "claude-9"},
-	}
-	var attached []string
-	var out, errb bytes.Buffer
-	d := Deps{
-		Pwd:    testPwd,
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			return nil, fmt.Errorf("tty exploded")
-		},
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return true },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0 (the reconnect picker error degrades to a pwd-create)", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
-		t.Fatalf("start cwds = %v, want [%q] (pwd-create through the create funnel)", client.startCwds, testPwd)
-	}
-	if len(attached) != 1 || attached[0] != "claude-9" {
-		t.Fatalf("attached = %v, want [claude-9]", attached)
-	}
-	if !strings.Contains(errb.String(), "warning") {
-		t.Errorf("stderr = %q, want a visible warning on the reconnect picker error (WK-04)", errb.String())
-	}
-}
-
-// TS-03-08 (WK-05): --cwd forces the value and skips the picker; Cwds() is NOT consulted.
-func TestCreateLaunchCwdForcesAndSkipsPicker(t *testing.T) {
-	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	d := Deps{
-		Pwd:    "/work/Other",
-		Client: client,
-		RunPicker: func(tea.Model) (tea.Model, error) {
-			t.Fatal("RunPicker must NOT be called under --cwd")
-			return nil, nil
-		},
-		Out:          &bytes.Buffer{},
-		Err:          &bytes.Buffer{},
-		Attach:       recordAttach(&attached, nil),
-		IsTTY:        func() bool { return true },
-		LaunchCwd:    "/work/picked",
-		LaunchCwdSet: true,
-	}
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "/work/picked" {
-		t.Fatalf("start cwds = %v, want [/work/picked] (--cwd forced verbatim)", client.startCwds)
-	}
-	if client.cwdsCalls != 0 {
-		t.Errorf("Cwds() consulted %d times under --cwd, want 0", client.cwdsCalls)
-	}
-}
-
-// TS-03-09 (WK-05): --cwd "" (LaunchCwdSet, empty value) forces "" verbatim, picker skipped.
-func TestCreateLaunchCwdEmptyForced(t *testing.T) {
-	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	var attached []string
-	d := Deps{
-		Pwd:          "/work/Other",
-		Client:       client,
-		RunPicker:    func(tea.Model) (tea.Model, error) { t.Fatal("picker must not run under --cwd"); return nil, nil },
-		Out:          &bytes.Buffer{},
-		Err:          &bytes.Buffer{},
-		Attach:       recordAttach(&attached, nil),
-		IsTTY:        func() bool { return true },
-		LaunchCwd:    "",
-		LaunchCwdSet: true,
-	}
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "" {
-		t.Fatalf("start cwds = %v, want [\"\"] (the worker re-roots it to env.cwd)", client.startCwds)
-	}
-	if client.cwdsCalls != 0 {
-		t.Errorf("Cwds() consulted %d times under --cwd \"\", want 0", client.cwdsCalls)
-	}
-}
-
-// TS-03-10 (WK-02) + CT-18: the launch-folder view fronts the session view's "Start new session"
-// path too, and it does so inside the SAME program — RunPicker is called exactly ONCE for the whole
-// interaction. That is finding (b) structurally: two frames cannot stack in the scrollback if only
-// one program ever runs, whereas the pre-rework shape ran a SECOND tea.Program for the folder picker
-// after the first had already quit, which is what appended the second frame below the session list.
-func TestReconnectStartNewRunsOneProgramToTheFolderView(t *testing.T) {
-	client := &fakeClient{
-		listResp:  twoSessions(), // [b, a, Start new]; the synthetic Start-new row is last
-		cwds:      []string{"KubeCoder/worker", "KubeCoder"},
-		startResp: contracts.SessionOpResult{Name: "claude-9"},
-	}
-	var attached []string
-	var out, errb bytes.Buffer
-	programs := 0
-	d := Deps{
-		Pwd:    testPwd, // testPwd=/work/proj is not in cwds, so a current-folder row appears too
-		Client: client,
-		RunPicker: func(m tea.Model) (tea.Model, error) {
-			programs++
-			// ONE key script for both views: Down,Down,Enter lands on "Start new session" and routes
-			// the program to the folder view in place; Down,Enter then picks KubeCoder there.
-			return scriptedRunner("down", "down", "enter", "down", "enter")(m)
-		},
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return true },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if programs != 1 {
-		t.Errorf("RunPicker ran %d programs, want exactly 1 (one program routes between the views in place; a second program stacks its frame below the first)", programs)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
-		t.Fatalf("start cwds = %v, want [KubeCoder] (the folder view ran inside the same program)", client.startCwds)
-	}
-	if len(attached) != 1 || attached[0] != "claude-9" {
-		t.Fatalf("attached = %v, want [claude-9]", attached)
-	}
-}
-
-// CT-23: a warning raised INSIDE the program — here the candidate fetch failing on the "Start new
-// session" path — reaches the Err seam only AFTER the program returned. A stderr write while an
-// alt-screen program holds the terminal corrupts its frame, so the warning must travel out in the
-// outcome. The runner samples stderr as it hands the model back: it must still be empty there, and
-// carry the warning once the call has returned.
-func TestInProgramFetchErrorWarningDeferredUntilAfterTheProgram(t *testing.T) {
-	client := &fakeClient{
-		listResp:  twoSessions(),
-		cwdsErr:   fmt.Errorf("discovery hiccup"),
-		startResp: contracts.SessionOpResult{Name: "claude-9"},
-	}
-	var attached []string
-	var out, errb bytes.Buffer
-	stderrDuringProgram := -1
-	d := Deps{
-		Pwd:    testPwd,
-		Client: client,
-		RunPicker: func(m tea.Model) (tea.Model, error) {
-			final, err := scriptedRunner("down", "down", "enter")(m) // Start new -> fetch -> error
-			stderrDuringProgram = errb.Len()
-			return final, err
-		},
-		Out:           &out,
-		Err:           &errb,
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return true },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	if code := Reconnect(d); code != 0 {
-		t.Fatalf("exit = %d, want 0 (a fetch error never hard-fails a create)", code)
-	}
-	if stderrDuringProgram != 0 {
-		t.Errorf("stderr held %d bytes while the program was still running, want 0 (the warning must be carried out in the outcome, not written into a live frame)", stderrDuringProgram)
-	}
-	if !strings.Contains(errb.String(), "discovery hiccup") || !strings.Contains(errb.String(), "warning") {
-		t.Errorf("stderr = %q, want the deferred fetch warning once the program returned", errb.String())
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != testPwd {
-		t.Fatalf("start cwds = %v, want [%q] (a fetch error still creates in the pwd)", client.startCwds, testPwd)
-	}
-}
-
-// CT-24: every external effect happens only AFTER the program has quit and restored the terminal —
-// the attach exec replaces the process image, so it must never run inside the alternate screen. The
-// runner samples the Start and Attach seams as it hands the model back; both must still be untouched
-// there and have run by the time the mode returns.
+// Every external effect happens only AFTER the program has quit and restored the terminal — the
+// attach exec replaces the process image, so it must never run inside the alternate screen. The
+// runner samples the Start/Open/Attach seams as it hands the model back; all must still be untouched
+// there and have run by the time Connect returns.
 func TestEffectsRunOnlyAfterTheProgramReturned(t *testing.T) {
 	t.Run("open an existing session", func(t *testing.T) {
-		client := &fakeClient{listResp: twoSessions()} // [b, a, Start new]; Enter picks b
+		client := &fakeClient{listResp: twoSessions(), cwds: []string{"KubeCoder"}}
 		var attached []string
 		var out, errb bytes.Buffer
 		opensDuring, attachesDuring := -1, -1
@@ -1548,25 +1153,22 @@ func TestEffectsRunOnlyAfterTheProgramReturned(t *testing.T) {
 			IsTTY:         func() bool { return true },
 			AttachedNames: func() map[string]bool { return nil },
 		}
-		if code := Reconnect(d); code != 0 {
+		if code := Connect(d, ConnectAuto); code != 0 {
 			t.Fatalf("exit = %d, want 0", code)
 		}
 		if opensDuring != 0 || attachesDuring != 0 {
-			t.Errorf("while the program was running: %d opens, %d attaches; want 0 and 0 (the attach exec must run on a restored tty)", opensDuring, attachesDuring)
+			t.Errorf("while the program was running: %d opens, %d attaches; want 0 and 0", opensDuring, attachesDuring)
 		}
 		if len(attached) != 1 || attached[0] != "b" {
 			t.Errorf("attached = %v, want [b] once the program returned", attached)
 		}
 	})
 
-	t.Run("create through the folder view", func(t *testing.T) {
-		client := &fakeClient{
-			cwds:      []string{"KubeCoder"},
-			startResp: contracts.SessionOpResult{Name: "claude-2"},
-		}
+	t.Run("create through the New tab", func(t *testing.T) {
+		client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
 		var attached []string
-		startsDuring, attachesDuring := -1, -1
 		var out, errb bytes.Buffer
+		startsDuring, attachesDuring := -1, -1
 		d := Deps{
 			Pwd:    "/work/Other",
 			Client: client,
@@ -1581,7 +1183,7 @@ func TestEffectsRunOnlyAfterTheProgramReturned(t *testing.T) {
 			IsTTY:         func() bool { return true },
 			AttachedNames: func() map[string]bool { return nil },
 		}
-		if code := StartSession(d); code != 0 {
+		if code := Connect(d, ConnectUI); code != 0 {
 			t.Fatalf("exit = %d, want 0", code)
 		}
 		if startsDuring != 0 || attachesDuring != 0 {
@@ -1593,253 +1195,166 @@ func TestEffectsRunOnlyAfterTheProgramReturned(t *testing.T) {
 	})
 }
 
-// TS-10-01: --attach with a subscriber present forces an in-place attach AND suppresses the emit
-// (create posts suppressEmit=true; open-existing skips the signal entirely); no confirmation.
-func TestAttachForcesInPlaceSuppressesEmit(t *testing.T) {
-	t.Run("create", func(t *testing.T) {
+// --- the create/open tails (unchanged by the rework) ---
+
+// A Start failure is a loud non-zero exit with nothing attached.
+func TestStartErrorFailsLoudly(t *testing.T) {
+	client := &fakeClient{startErr: fmt.Errorf("did not survive")}
+	var attached []string
+	d, _, errb := baseDeps(client, &attached, false)
+	if code := Connect(d, ConnectNew); code == 0 {
+		t.Fatalf("exit = %d, want non-zero", code)
+	}
+	if len(attached) != 0 {
+		t.Fatalf("attached = %v, want none", attached)
+	}
+	if !strings.Contains(errb.String(), "did not survive") {
+		t.Errorf("stderr = %q, want the start error", errb.String())
+	}
+}
+
+// A Start that succeeds but whose attach exec fails is still a non-zero exit.
+func TestStartExecErrorFailsLoudly(t *testing.T) {
+	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-3"}}
+	var out, errb bytes.Buffer
+	d := Deps{
+		Pwd:    testPwd,
+		Client: client,
+		Out:    &out,
+		Err:    &errb,
+		Attach: func(string) error { return fmt.Errorf("exec failed") },
+		IsTTY:  func() bool { return false },
+	}
+	if code := Connect(d, ConnectNew); code == 0 {
+		t.Fatalf("exit = %d, want non-zero", code)
+	}
+}
+
+// TS-09-01/02: create with a subscriber present confirms and does NOT attach; with none it falls
+// back to an in-place attach and prints no confirmation.
+func TestCreateTransportBranching(t *testing.T) {
+	t.Run("deliverable confirms, no attach", func(t *testing.T) {
 		client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
 		var attached []string
-		d, out, _ := smartDeps(client, &attached, TransportAttach)
-		if code := StartSession(d); code != 0 {
+		d, out, _ := baseDeps(client, &attached, false)
+		if code := Connect(d, ConnectNew); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if !strings.Contains(out.String(), `Opening session "claude-2" in VS Code`) {
+			t.Errorf("stdout = %q, want the confirmation", out.String())
+		}
+		if len(attached) != 0 {
+			t.Errorf("attached = %v, want none", attached)
+		}
+	})
+	t.Run("not deliverable falls back to attach", func(t *testing.T) {
+		client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
+		var attached []string
+		d, out, _ := baseDeps(client, &attached, false)
+		if code := Connect(d, ConnectNew); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if len(attached) != 1 || attached[0] != "claude-2" {
+			t.Errorf("attached = %v, want [claude-2]", attached)
+		}
+		if strings.Contains(out.String(), "Opening session") {
+			t.Errorf("stdout = %q, want NO confirmation on the attach fallback", out.String())
+		}
+	})
+}
+
+// TS-10-01: --attach forces an in-place attach AND suppresses the emit, on every mode — a create
+// posts suppressEmit=true, and an open-existing skips the signal entirely.
+func TestAttachTransportOnEveryMode(t *testing.T) {
+	t.Run("--new create", func(t *testing.T) {
+		client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
+		var attached []string
+		d, out, _ := baseDeps(client, &attached, false)
+		d.Transport = TransportAttach
+		if code := Connect(d, ConnectNew); code != 0 {
 			t.Fatalf("exit = %d, want 0", code)
 		}
 		if len(client.startSuppress) != 1 || !client.startSuppress[0] {
-			t.Errorf("startSuppress = %v, want [true] (--attach create must suppress the emit)", client.startSuppress)
+			t.Errorf("startSuppress = %v, want [true]", client.startSuppress)
 		}
-		if len(attached) != 1 || attached[0] != "claude-2" {
-			t.Errorf("attached = %v, want [claude-2] (in-place attach)", attached)
-		}
-		if strings.Contains(out.String(), "Opening session") {
-			t.Errorf("stdout = %q, want NO confirmation under --attach", out.String())
+		if len(attached) != 1 || attached[0] != "claude-2" || strings.Contains(out.String(), "Opening session") {
+			t.Errorf("attached=%v stdout=%q, want an in-place attach with no confirmation", attached, out.String())
 		}
 	})
-	t.Run("open-existing", func(t *testing.T) {
-		at := time.Now()
+
+	t.Run("--ui open-existing (CT-21: the global entry point)", func(t *testing.T) {
 		client := &fakeClient{
-			listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", testPwd, at)}},
+			listResp:        contracts.SessionListResponse{Sessions: []contracts.SessionView{runningView("claude", "/work/elsewhere", fixedNow)}},
+			cwds:            []string{"KubeCoder"},
 			openDeliverable: true,
 		}
 		var attached []string
-		d, out, _ := smartDeps(client, &attached, TransportAttach)
-		if code := SmartSession(d); code != 0 {
+		// --ui opens on New; right switches to Reconnect, Enter opens the only session — from a folder
+		// that holds none of its own, which is the "one global entry point from any folder" case.
+		d, out, _ := baseDeps(client, &attached, true, "right", "enter")
+		d.Pwd = "/work/SomewhereElse"
+		d.Transport = TransportAttach
+		if code := Connect(d, ConnectUI); code != 0 {
 			t.Fatalf("exit = %d, want 0", code)
 		}
 		if len(client.openCalls) != 0 {
-			t.Errorf("OpenExisting calls = %v, want none (--attach skips the signal entirely)", client.openCalls)
+			t.Errorf("OpenExisting = %v, want none (--attach skips the signal entirely)", client.openCalls)
 		}
-		if len(attached) != 1 || attached[0] != "claude" {
-			t.Errorf("attached = %v, want [claude] (in-place attach)", attached)
-		}
-		if strings.Contains(out.String(), "Opening session") {
-			t.Errorf("stdout = %q, want NO confirmation under --attach", out.String())
+		if len(attached) != 1 || attached[0] != "claude" || strings.Contains(out.String(), "Opening session") {
+			t.Errorf("attached=%v stdout=%q, want an in-place attach with no confirmation", attached, out.String())
 		}
 	})
 }
 
-// TS-10-02: --no-attach with a subscriber present (deliverable) emits, confirms, returns 0, never
-// attaches.
-func TestNoAttachDeliverableConfirmsNoFallback(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
-	var attached []string
-	d, out, _ := smartDeps(client, &attached, TransportNoAttach)
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startSuppress) != 1 || client.startSuppress[0] {
-		t.Errorf("startSuppress = %v, want [false] (--no-attach still emits)", client.startSuppress)
-	}
-	if !strings.Contains(out.String(), "Opening session \"claude-2\" in VS Code") {
-		t.Errorf("stdout = %q, want the confirmation", out.String())
-	}
-	if len(attached) != 0 {
-		t.Errorf("attached = %v, want none (--no-attach never attaches)", attached)
-	}
+// TS-10-02/03: --no-attach emits and confirms with a subscriber, and with none prints a DISTINCT
+// honest line (never the false "Opening…" line, never silent) without attaching.
+func TestNoAttachTransport(t *testing.T) {
+	t.Run("deliverable confirms", func(t *testing.T) {
+		client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
+		var attached []string
+		d, out, _ := baseDeps(client, &attached, false)
+		d.Transport = TransportNoAttach
+		if code := Connect(d, ConnectNew); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if len(client.startSuppress) != 1 || client.startSuppress[0] {
+			t.Errorf("startSuppress = %v, want [false] (--no-attach still emits)", client.startSuppress)
+		}
+		if !strings.Contains(out.String(), `Opening session "claude-2" in VS Code`) || len(attached) != 0 {
+			t.Errorf("stdout=%q attached=%v, want the confirmation and no attach", out.String(), attached)
+		}
+	})
+	t.Run("no subscriber prints the honest line", func(t *testing.T) {
+		client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
+		var attached []string
+		d, out, _ := baseDeps(client, &attached, false)
+		d.Transport = TransportNoAttach
+		if code := Connect(d, ConnectNew); code != 0 {
+			t.Fatalf("exit = %d, want 0", code)
+		}
+		if len(attached) != 0 {
+			t.Errorf("attached = %v, want none (--no-attach never falls back)", attached)
+		}
+		printed := out.String()
+		if strings.Contains(printed, "Opening session") {
+			t.Errorf("stdout = %q, must NOT be the false `Opening…` line", printed)
+		}
+		if !strings.Contains(printed, "no VS Code window is listening") || !strings.Contains(printed, "Re-run") {
+			t.Errorf("stdout = %q, want the distinct honest line", printed)
+		}
+	})
 }
 
-// TS-10-03 (Q2): --no-attach with NO subscriber emits, does NOT attach, prints a DISTINCT honest
-// line (NOT the "Opening…" line, NOT silent), returns 0.
-func TestNoAttachNoSubscriberHonestLineNoFallback(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: false}
-	var attached []string
-	d, out, _ := smartDeps(client, &attached, TransportNoAttach)
-	if code := StartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
+// TS-04-17: the extracted attach-argv builder exact-matches the target (no syscall.Exec).
+func TestAttachArgvExactMatch(t *testing.T) {
+	got := attachArgv("claude")
+	want := []string{"tmux", "attach", "-t", "=claude"}
+	if len(got) != len(want) {
+		t.Fatalf("attachArgv(claude) = %v, want %v", got, want)
 	}
-	if len(attached) != 0 {
-		t.Errorf("attached = %v, want none (--no-attach never falls back to attach)", attached)
-	}
-	printed := out.String()
-	if printed == "" {
-		t.Fatal("stdout is empty; want a distinct honest line (Q2 — never silent)")
-	}
-	if strings.Contains(printed, "Opening session") {
-		t.Errorf("stdout = %q, must NOT be the false `Opening…` line (Q2)", printed)
-	}
-	if !strings.Contains(printed, "no VS Code window is listening") || !strings.Contains(printed, "Re-run") {
-		t.Errorf("stdout = %q, want the distinct honest line telling the operator to re-run", printed)
-	}
-}
-
-// --- slice 097 R3 (#244): `--cwd` resolves a RELATIVE value against the CALLER's shell cwd ---
-//
-// The flag is caller-cwd-relative, but the worker's single normaliser joins a relative cwd onto
-// /work (config.ResolveLaunchCwd, D091) — which is correct for the folder picker's /work-relative
-// candidates and wrong for this flag. The CLI therefore makes a relative --cwd absolute against
-// Deps.Pwd before it is sent, so the worker's rule (untouched) returns it verbatim.
-//
-// Coverage targets BARE `kc session` (SmartSession) — the entry point that survives the connect-verb
-// collapse — and asserts the value that reaches Client.Start.
-
-// cwdFlagDeps builds Deps for a bare-`kc session` create under `--cwd`: a pwd distinct from /work so
-// a caller-relative resolution is visibly different from a /work-relative one, an empty session list
-// (0 running in cwd -> the smart default creates), and a RunPicker that fails the test if the create
-// funnel ever reaches the folder view.
-func cwdFlagDeps(t *testing.T, client *fakeClient, pwd, cwd string, cwdSet bool) Deps {
-	t.Helper()
-	var attached []string
-	return Deps{
-		Pwd:           pwd,
-		Client:        client,
-		RunPicker:     noPicker(t, "--cwd skips the launch-folder view"),
-		Out:           &bytes.Buffer{},
-		Err:           &bytes.Buffer{},
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return true },
-		AttachedNames: func() map[string]bool { return nil },
-		LaunchCwd:     cwd,
-		LaunchCwdSet:  cwdSet,
-	}
-}
-
-// The full flag-form table, asserted on the cwd reaching Client.Start. The caller's pwd is
-// /work/KubeCoderTestRepo — the card's own reproduction — so every relative row lands under it and
-// NOT under /work.
-func TestSmartSessionCwdFlagResolution(t *testing.T) {
-	const pwd = "/work/KubeCoderTestRepo"
-	for _, tc := range []struct {
-		name string
-		flag string
-		want string
-		why  string
-	}{
-		{"absolute stays verbatim", "/home/me/elsewhere", "/home/me/elsewhere", "an absolute --cwd is already unambiguous"},
-		{"dot is the caller's pwd", ".", pwd, "`kc session --cwd .` must launch HERE, not in /work"},
-		{"bare relative lands under the caller's pwd", "sub", pwd + "/sub", "the card's repro: /work/KubeCoderTestRepo/sub, not /work/sub"},
-		{"dotted relative lands under the caller's pwd", "./sub/deep", pwd + "/sub/deep", "a leading ./ resolves the same way"},
-		{"parent relative resolves upward from the caller's pwd", "..", "/work", "`..` is the caller's parent, not /work/.."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-			d := cwdFlagDeps(t, client, pwd, tc.flag, true)
-			if code := SmartSession(d); code != 0 {
-				t.Fatalf("exit = %d, want 0", code)
-			}
-			if len(client.startCwds) != 1 || client.startCwds[0] != tc.want {
-				t.Fatalf("--cwd %q: start cwds = %v, want [%q] (%s)", tc.flag, client.startCwds, tc.want, tc.why)
-			}
-			if client.cwdsCalls != 0 {
-				t.Errorf("Cwds() consulted %d times under --cwd, want 0 (the flag skips the picker)", client.cwdsCalls)
-			}
-		})
-	}
-}
-
-// The regression the resolution is most likely to introduce: a naive "make every --cwd absolute"
-// would rewrite the EMPTY string to the caller's pwd and silently break the documented `--cwd ""`
-// contract (presence via Flags().Changed("cwd"), value "" -> the worker applies the env.cwd default).
-// The empty string must stay empty.
-func TestSmartSessionCwdFlagEmptyStaysEmptySoTheWorkerAppliesEnvCwd(t *testing.T) {
-	client := &fakeClient{cwds: []string{"KubeCoder"}, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	d := cwdFlagDeps(t, client, "/work/KubeCoderTestRepo", "", true)
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "" {
-		t.Fatalf("start cwds = %v, want [\"\"] (--cwd \"\" keeps meaning `use the env.cwd default`, NOT the caller's pwd)", client.startCwds)
-	}
-}
-
-// An ABSENT --cwd is no override at all: the create funnel runs unchanged (here: no candidates ->
-// create in pwd), and nothing is resolved.
-func TestSmartSessionCwdFlagAbsentIsNoOverride(t *testing.T) {
-	const pwd = "/work/KubeCoderTestRepo"
-	client := &fakeClient{cwds: nil, startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	d := cwdFlagDeps(t, client, pwd, "", false)
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != pwd {
-		t.Fatalf("start cwds = %v, want [%q] (no --cwd -> the funnel's own pwd fallback, unchanged)", client.startCwds, pwd)
-	}
-	if client.cwdsCalls != 1 {
-		t.Errorf("Cwds() consulted %d times, want 1 (an absent --cwd still resolves via the funnel)", client.cwdsCalls)
-	}
-}
-
-// The invariant that bounds the resolution: it applies to the FLAG value and nothing else. A launch
-// cwd chosen in the folder picker is a /work-relative candidate string BY DESIGN (D087/D091) and must
-// reach Start unresolved, so the worker re-roots it onto /work. Joining it onto the caller's pwd
-// would send /work/KubeCoderTestRepo/KubeCoder.
-//
-// Slice 097 task 03 re-homes this assertion onto the --ui New tab when it deletes the create-path
-// folder picker; it is written here because that is where the picker lives today.
-func TestPickerChosenCandidateIsNotResolvedAgainstPwd(t *testing.T) {
-	client := &fakeClient{
-		cwds:      []string{"KubeCoder"},
-		startResp: contracts.SessionOpResult{Name: "claude-2"},
-	}
-	var attached []string
-	d := Deps{
-		Pwd:           "/work/KubeCoderTestRepo",
-		Client:        client,
-		RunPicker:     scriptedRunner("enter"), // the single candidate row
-		Out:           &bytes.Buffer{},
-		Err:           &bytes.Buffer{},
-		Attach:        recordAttach(&attached, nil),
-		IsTTY:         func() bool { return true },
-		AttachedNames: func() map[string]bool { return nil },
-	}
-	if code := SmartSession(d); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if len(client.startCwds) != 1 || client.startCwds[0] != "KubeCoder" {
-		t.Fatalf("start cwds = %v, want [KubeCoder] (a picker candidate stays /work-relative; only --cwd is resolved)", client.startCwds)
-	}
-}
-
-// The empty-pwd precondition still fires FIRST on bare `kc session`, including under a relative
-// --cwd: an unknown pwd must stay a loud failure, never a silent "resolve against nothing" that
-// would send the bare relative string and let the worker re-root it onto /work.
-func TestSmartSessionEmptyPwdFailsLoudlyUnderRelativeCwdFlag(t *testing.T) {
-	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
-	d := cwdFlagDeps(t, client, "", "sub", true)
-	var errb bytes.Buffer
-	d.Err = &errb
-	if code := SmartSession(d); code != 1 {
-		t.Fatalf("exit = %d, want 1 (an empty pwd is fatal before any resolution)", code)
-	}
-	if !strings.Contains(errb.String(), "cannot determine working directory") {
-		t.Errorf("stderr = %q, want the empty-pwd message", errb.String())
-	}
-	if client.startCalls != 0 {
-		t.Errorf("Start called %d times, want 0 (never resolve --cwd against an unknown pwd)", client.startCalls)
-	}
-}
-
-// The SAME resolved value must reach the create the session view's "Start new session" row performs
-// (sessionApp.startNew, app.go), which is the second consumer of the flag: newSessionApp carries the
-// resolved launch cwd, so an operator who reaches a create through the picker forces the identical
-// directory as one who does not. Without this, `--cwd sub` would mean two different folders
-// depending on which route the create took.
-func TestSessionAppCarriesTheResolvedCwdFlag(t *testing.T) {
-	const pwd = "/work/KubeCoderTestRepo"
-	client := &fakeClient{}
-	d := cwdFlagDeps(t, client, pwd, "sub", true)
-	m := newSessionApp(d, twoSessions(), nil)
-	if m.launchCwd != pwd+"/sub" {
-		t.Fatalf("sessionApp.launchCwd = %q, want %q (the in-program create forces the same resolved folder)", m.launchCwd, pwd+"/sub")
-	}
-	if !m.launchCwdSet {
-		t.Error("sessionApp.launchCwdSet = false, want true (presence is carried through unchanged)")
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("attachArgv(claude) = %v, want %v", got, want)
+		}
 	}
 }

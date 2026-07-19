@@ -27,13 +27,11 @@ rather than from KubeCoder — they behave as they do in any such tool, and have
 | [`kc project list`](kc-project-list.md) | List the repo's components (name, cwd, description) from .kubecoder/project.yaml; --output=json emits a JSON array |
 | [`kc project setup`](kc-project-setup.md) | Run each selected component's setup statements |
 | [`kc project test`](kc-project-test.md) | Run each selected component's test statements |
-| [`kc session`](kc-session.md) | Connect to Claude sessions (smart default / create / reconnect / attach) |
+| [`kc session`](kc-session.md) | Connect to Claude sessions (smart default / --new / --ui picker / attach) |
 | [`kc session attach`](kc-session-attach.md) | Non-interactively attach to a named live session (never creates one) |
-| [`kc session create`](kc-session-create.md) | Start a fresh session in the current directory and attach |
 | [`kc session create-headless`](kc-session-create-headless.md) | Create a headless (programmatic) Claude session and print its assigned name |
 | [`kc session end`](kc-session-end.md) | End a session (both kinds); idempotent |
 | [`kc session interrupt`](kc-session-interrupt.md) | Interrupt a headless session's in-flight turn |
 | [`kc session list`](kc-session-list.md) | List every session, both kinds (name, mode, state, directory, last activity); --output=json emits a JSON array |
-| [`kc session reconnect`](kc-session-reconnect.md) | Open the interactive session picker for the current directory |
 | [`kc session send`](kc-session-send.md) | Send a prompt to a headless session and stream its response synchronously |
 | [`kc session status`](kc-session-status.md) | Show a session's status (both kinds); --output=json emits the raw snapshot |

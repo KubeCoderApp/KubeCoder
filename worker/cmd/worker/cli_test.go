@@ -83,47 +83,46 @@ func TestTopLevelCommandSet(t *testing.T) {
 	}
 }
 
-// TS-01-02: the session category lists create/reconnect/attach and carries no --create/--reconnect
-// flags.
+// The session category lists `attach`, `list` and the five headless-drive verbs — and NOT the retired
+// `create` / `reconnect`, which the connect-verb collapse replaced with the --new / --ui flags. They
+// are gone outright: not hidden, not aliased, no deprecated stubs.
 func TestSessionSubcommands(t *testing.T) {
 	session := findCmd(t, newRootCmd(), "session")
 	got := map[string]bool{}
 	for _, c := range session.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"create", "reconnect", "attach"} {
+	for _, want := range []string{"attach", "list", "create-headless", "send", "interrupt", "status", "end"} {
 		if !got[want] {
 			t.Errorf("session subcommand %q missing; have %v", want, names(session.Commands()))
 		}
 	}
-	for _, flag := range []string{"create", "reconnect"} {
-		if session.Flags().Lookup(flag) != nil {
-			t.Errorf("session must NOT carry a --%s flag (selection is by subcommand, not flag)", flag)
+	for _, gone := range []string{"create", "reconnect"} {
+		if got[gone] {
+			t.Errorf("session subcommand %q must NOT exist (collapsed into --new / --ui); have %v", gone, names(session.Commands()))
 		}
 	}
 }
 
-// TS-12-02: bare/create/reconnect carry --attach AND --no-attach; `session attach` carries NEITHER.
-func TestSessionTransportFlagsPresence(t *testing.T) {
+// TS-12-02: `kc session` carries the transport pair AND the --new/--ui mode pair; `session attach`
+// carries NEITHER transport flag (WK-11 — it is unchanged, the VS Code extension runs it).
+func TestSessionFlagPresence(t *testing.T) {
 	session := findCmd(t, newRootCmd(), "session")
-	for _, flag := range []string{"attach", "no-attach"} {
+	for _, flag := range []string{"attach", "no-attach", "new", "ui", "cwd"} {
 		if session.Flags().Lookup(flag) == nil {
-			t.Errorf("bare session must carry the --%s flag", flag)
+			t.Errorf("kc session must carry the --%s flag", flag)
 		}
 	}
-	for _, name := range []string{"create", "reconnect"} {
-		sub := findCmd(t, session, name)
-		for _, flag := range []string{"attach", "no-attach"} {
-			if sub.Flags().Lookup(flag) == nil {
-				t.Errorf("session %s must carry the --%s flag", name, flag)
-			}
-		}
-	}
-	// `session attach` carries NEITHER transport flag (WK-11 — it is unchanged).
 	attach := findCmd(t, session, "attach")
-	for _, flag := range []string{"attach", "no-attach"} {
+	for _, flag := range []string{"attach", "no-attach", "new", "ui", "cwd"} {
 		if attach.Flags().Lookup(flag) != nil {
 			t.Errorf("session attach must NOT carry the --%s flag (unchanged, WK-11)", flag)
+		}
+	}
+	// None of them is PERSISTENT on the parent, or they would leak onto attach/list/the drive verbs.
+	for _, flag := range []string{"attach", "no-attach", "new", "ui", "cwd"} {
+		if session.PersistentFlags().Lookup(flag) != nil {
+			t.Errorf("session must not carry a persistent --%s flag", flag)
 		}
 	}
 }
@@ -219,15 +218,22 @@ func TestHelpVariantsExitZero(t *testing.T) {
 	}
 }
 
-// TS-02-03: `session --help` lists create/reconnect/attach to stdout, exit 0.
-func TestSessionHelpListsSubcommands(t *testing.T) {
+// TS-02-03: `session --help` renders the surviving surface to stdout, exit 0 — the subcommands plus
+// the --new/--ui mode flags that replaced the two retired verbs. The help text is also what the
+// generated CLI reference renders verbatim, so a stale Short/Long shows up here first.
+func TestSessionHelpListsTheSurface(t *testing.T) {
 	code, stdout, _ := runCLI(t, []string{"session", "--help"})
 	if code != 0 {
 		t.Fatalf("session --help exit = %d, want 0", code)
 	}
-	for _, want := range []string{"create", "reconnect", "attach"} {
+	for _, want := range []string{"attach", "list", "--new", "--ui", "--cwd"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("session --help missing %q; got:\n%s", want, stdout)
+		}
+	}
+	for _, gone := range []string{"\n  create ", "\n  reconnect "} {
+		if strings.Contains(stdout, gone) {
+			t.Errorf("session --help still lists a retired verb (%q); got:\n%s", gone, stdout)
 		}
 	}
 }
@@ -252,12 +258,35 @@ func TestUnknownCommandExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-02-05: a bad flag on a parsed command is a usage error (exit 2). `serve` is gone, so this
-// targets a still-parsed command (`session create`); the assertion is unchanged.
+// TS-02-05: a bad flag on a parsed command is a usage error (exit 2).
 func TestBadFlagExitsTwo(t *testing.T) {
-	code, _, _ := runCLI(t, []string{"session", "create", "--nope"})
+	code, _, _ := runCLI(t, []string{"session", "--nope"})
 	if code != 2 {
-		t.Fatalf("session create --nope exit = %d, want 2 (usage error)", code)
+		t.Fatalf("session --nope exit = %d, want 2 (usage error)", code)
+	}
+}
+
+// The retired verbs are stray positionals now, so the session parent's `Args: cobra.NoArgs` turns
+// each into the same usage error a typo gets — exit 2 with a diagnostic, never a silent connect.
+func TestRetiredSessionVerbsAreUsageErrors(t *testing.T) {
+	for _, verb := range []string{"create", "reconnect"} {
+		t.Run(verb, func(t *testing.T) {
+			origConnect := connectSession
+			t.Cleanup(func() { connectSession = origConnect })
+			calls := 0
+			connectSession = func(sessioncli.Deps, sessioncli.ConnectMode) int { calls++; return 0 }
+
+			code, _, stderr := runCLI(t, []string{"session", verb})
+			if code != 2 {
+				t.Fatalf("session %s exit = %d, want 2 (the verb is gone; it is a stray positional)", verb, code)
+			}
+			if calls != 0 {
+				t.Errorf("session %s ran the connect seam %d times, want 0", verb, calls)
+			}
+			if !strings.Contains(stderr, verb) {
+				t.Errorf("session %s must print a diagnostic naming the token; got:\n%s", verb, stderr)
+			}
+		})
 	}
 }
 
@@ -300,10 +329,10 @@ func TestSessionAttachHelpExitsZero(t *testing.T) {
 // TS-02-08: `session bogus` trips the session parent's Args: cobra.NoArgs → usage error to stderr,
 // exit 2 (consistent with `kc bogus`); the smart default must NOT run for a stray token.
 func TestSessionBogusExitsTwo(t *testing.T) {
-	origSmart := smartSession
-	t.Cleanup(func() { smartSession = origSmart })
+	origConnect := connectSession
+	t.Cleanup(func() { connectSession = origConnect })
 	smartCalls := 0
-	smartSession = func(sessioncli.Deps) int { smartCalls++; return 0 }
+	connectSession = func(sessioncli.Deps, sessioncli.ConnectMode) int { smartCalls++; return 0 }
 
 	code, _, stderr := runCLI(t, []string{"session", "bogus"})
 	if code != 2 {
@@ -319,49 +348,67 @@ func TestSessionBogusExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-12-01: bare `kc session` (zero args) routes to the smartSession seam (NOT reconnect), exit
-// code surfaced verbatim.
-func TestBareSessionRoutesSmartDefault(t *testing.T) {
-	origSmart, origReconnect := smartSession, reconnect
-	t.Cleanup(func() { smartSession, reconnect = origSmart, origReconnect })
-	smartCalls, reconnectCalls := 0, 0
-	smartSession = func(sessioncli.Deps) int { smartCalls++; return 0 }
-	reconnect = func(sessioncli.Deps) int { reconnectCalls++; return 0 }
+// TS-12-01: `kc session` and its two mode flags all route to the ONE connect seam, each resolving to
+// its own ConnectMode; the exit code is surfaced verbatim.
+func TestSessionRoutesEveryModeToTheConnectSeam(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want sessioncli.ConnectMode
+	}{
+		{[]string{"session"}, sessioncli.ConnectAuto},
+		{[]string{"session", "--new"}, sessioncli.ConnectNew},
+		{[]string{"session", "--ui"}, sessioncli.ConnectUI},
+	} {
+		t.Run(strings.Join(tc.argv, " "), func(t *testing.T) {
+			origConnect := connectSession
+			t.Cleanup(func() { connectSession = origConnect })
+			calls := 0
+			var got sessioncli.ConnectMode
+			connectSession = func(_ sessioncli.Deps, m sessioncli.ConnectMode) int { calls++; got = m; return 0 }
 
-	code, _, _ := runCLI(t, []string{"session"})
-	if code != 0 {
-		t.Fatalf("bare session exit = %d, want 0 (smartSession's code)", code)
-	}
-	if smartCalls != 1 {
-		t.Errorf("bare session ran smartSession %d times, want exactly 1", smartCalls)
-	}
-	if reconnectCalls != 0 {
-		t.Errorf("bare session ran reconnect %d times, want 0 (bare routes to the smart default)", reconnectCalls)
+			if code, _, _ := runCLI(t, tc.argv); code != 0 {
+				t.Fatalf("%v exit = %d, want 0 (the seam's code)", tc.argv, code)
+			}
+			if calls != 1 {
+				t.Errorf("%v ran the connect seam %d times, want exactly 1", tc.argv, calls)
+			}
+			if got != tc.want {
+				t.Errorf("%v threaded ConnectMode = %v, want %v", tc.argv, got, tc.want)
+			}
+		})
 	}
 }
 
-// TS-12-03: `kc session --attach --no-attach` (and on create/reconnect) is a usage error → exit
-// 2, and the action seam is NOT invoked.
-func TestSessionBothTransportFlagsExitsTwo(t *testing.T) {
+// TS-12-03: the two mutually-exclusive flag pairs — --attach/--no-attach and --new/--ui — are each a
+// cobra usage error (exit 2) raised BEFORE RunE, so the connect seam never runs. Nothing is ever
+// rejected silently: the error line plus a usage block reach stderr.
+func TestSessionMutuallyExclusiveFlagsExitTwo(t *testing.T) {
 	for _, argv := range [][]string{
 		{"session", "--attach", "--no-attach"},
-		{"session", "create", "--attach", "--no-attach"},
-		{"session", "reconnect", "--attach", "--no-attach"},
+		{"session", "--new", "--ui"},
+		{"session", "--new", "--ui", "--attach"},
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
-			origSmart, origStart, origReconnect := smartSession, startSession, reconnect
-			t.Cleanup(func() { smartSession, startSession, reconnect = origSmart, origStart, origReconnect })
+			origConnect := connectSession
+			t.Cleanup(func() { connectSession = origConnect })
 			var calls int
-			smartSession = func(sessioncli.Deps) int { calls++; return 0 }
-			startSession = func(sessioncli.Deps) int { calls++; return 0 }
-			reconnect = func(sessioncli.Deps) int { calls++; return 0 }
+			connectSession = func(sessioncli.Deps, sessioncli.ConnectMode) int { calls++; return 0 }
 
-			code, _, _ := runCLI(t, argv)
+			// NOTE the writers: cobra's error line goes to stderr, while the usage block rides the ROOT's
+			// OUT writer, which this harness binds to the stdout buffer (production binds neither, so
+			// both land on os.Stderr — see the newRootCmd doc comment).
+			code, stdout, stderr := runCLI(t, argv)
 			if code != 2 {
 				t.Fatalf("%v exit = %d, want 2 (mutually-exclusive flags)", argv, code)
 			}
 			if calls != 0 {
-				t.Errorf("%v invoked the action seam %d times, want 0 (the flag conflict is a usage error)", argv, calls)
+				t.Errorf("%v invoked the connect seam %d times, want 0 (the conflict is a usage error)", argv, calls)
+			}
+			if !strings.Contains(stderr, "Error:") {
+				t.Errorf("%v must print an error line naming the conflict; got stderr:\n%s", argv, stderr)
+			}
+			if !strings.Contains(stdout, "Usage:") {
+				t.Errorf("%v must print the usage block too — no rejection is silent; got stdout:\n%s", argv, stdout)
 			}
 		})
 	}
@@ -394,26 +441,27 @@ func TestSessionAttachUnchanged(t *testing.T) {
 	}
 }
 
-// TS-12-05: a single --attach (or --no-attach) threads the resolved Transport into the action seam's
-// Deps.
-func TestSessionSingleTransportFlagThreaded(t *testing.T) {
+// TS-12-05: --attach/--no-attach resolve to a Transport and combine with EVERY connect mode — bare,
+// --new and --ui alike (the flag rules make the two pairs orthogonal).
+func TestSessionTransportFlagThreadedOnEveryMode(t *testing.T) {
 	cases := []struct {
 		argv []string
 		want sessioncli.Transport
 	}{
+		{[]string{"session"}, sessioncli.TransportAuto},
 		{[]string{"session", "--attach"}, sessioncli.TransportAttach},
 		{[]string{"session", "--no-attach"}, sessioncli.TransportNoAttach},
-		{[]string{"session"}, sessioncli.TransportAuto},
-		{[]string{"session", "create", "--attach"}, sessioncli.TransportAttach},
-		{[]string{"session", "reconnect", "--no-attach"}, sessioncli.TransportNoAttach},
+		{[]string{"session", "--new", "--attach"}, sessioncli.TransportAttach},
+		{[]string{"session", "--new", "--no-attach"}, sessioncli.TransportNoAttach},
+		{[]string{"session", "--ui", "--attach"}, sessioncli.TransportAttach},
+		{[]string{"session", "--ui", "--no-attach"}, sessioncli.TransportNoAttach},
 	}
 	for _, c := range cases {
 		t.Run(strings.Join(c.argv, " "), func(t *testing.T) {
-			origSmart, origStart, origReconnect := smartSession, startSession, reconnect
-			t.Cleanup(func() { smartSession, startSession, reconnect = origSmart, origStart, origReconnect })
+			origConnect := connectSession
+			t.Cleanup(func() { connectSession = origConnect })
 			var got sessioncli.Transport
-			capture := func(d sessioncli.Deps) int { got = d.Transport; return 0 }
-			smartSession, startSession, reconnect = capture, capture, capture
+			connectSession = func(d sessioncli.Deps, _ sessioncli.ConnectMode) int { got = d.Transport; return 0 }
 
 			if code, _, _ := runCLI(t, c.argv); code != 0 {
 				t.Fatalf("%v exit = %d, want 0", c.argv, code)
@@ -427,104 +475,52 @@ func TestSessionSingleTransportFlagThreaded(t *testing.T) {
 
 // --- slice 050: the --cwd launch-folder override flag (TS-04) ---
 
-// TS-04-01: --cwd is a flag on bare `session` AND `session create`; reconnect/attach carry NONE, and
-// the session parent has no persistent --cwd.
-func TestLaunchCwdFlagPresence(t *testing.T) {
-	session := findCmd(t, newRootCmd(), "session")
-	if session.Flags().Lookup("cwd") == nil {
-		t.Error("bare session must carry the --cwd flag (a create path)")
-	}
-	create := findCmd(t, session, "create")
-	if create.Flags().Lookup("cwd") == nil {
-		t.Error("session create must carry the --cwd flag")
-	}
-	for _, name := range []string{"reconnect", "attach"} {
-		sub := findCmd(t, session, name)
-		if sub.Flags().Lookup("cwd") != nil {
-			t.Errorf("session %s must NOT carry the --cwd flag (create-only, WK-05)", name)
-		}
-	}
-	// Not a PERSISTENT flag on the parent (else it would leak to reconnect/attach).
-	if session.PersistentFlags().Lookup("cwd") != nil {
-		t.Error("session must not carry a persistent --cwd flag")
+// TS-04-02/03/04/06: --cwd threads onto the connect seam's Deps on EVERY mode, with presence carried
+// via Flags().Changed rather than emptiness — so `--cwd ""` is set-with-an-empty-value (the env.cwd
+// default) and an absent flag is no override at all.
+func TestLaunchCwdThreadedOnEveryMode(t *testing.T) {
+	for _, tc := range []struct {
+		argv    []string
+		wantSet bool
+		wantVal string
+	}{
+		{[]string{"session", "--cwd", "/work/x"}, true, "/work/x"},
+		{[]string{"session", "--new", "--cwd", "/work/picked"}, true, "/work/picked"},
+		{[]string{"session", "--ui", "--cwd", "/work/picked"}, true, "/work/picked"},
+		{[]string{"session", "--cwd", ""}, true, ""},
+		{[]string{"session"}, false, ""},
+		{[]string{"session", "--new"}, false, ""},
+	} {
+		t.Run(strings.Join(tc.argv, " "), func(t *testing.T) {
+			origConnect := connectSession
+			t.Cleanup(func() { connectSession = origConnect })
+			var got sessioncli.Deps
+			connectSession = func(d sessioncli.Deps, _ sessioncli.ConnectMode) int { got = d; return 0 }
+
+			if code, _, _ := runCLI(t, tc.argv); code != 0 {
+				t.Fatalf("exit = %d, want 0", code)
+			}
+			if got.LaunchCwdSet != tc.wantSet || got.LaunchCwd != tc.wantVal {
+				t.Errorf("%v threaded LaunchCwdSet=%v LaunchCwd=%q, want %v %q", tc.argv, got.LaunchCwdSet, got.LaunchCwd, tc.wantSet, tc.wantVal)
+			}
+		})
 	}
 }
 
-// TS-04-02: `session create --cwd /work/picked` threads LaunchCwdSet=true, LaunchCwd=/work/picked.
-func TestLaunchCwdThreadedOnCreate(t *testing.T) {
-	origStart := startSession
-	t.Cleanup(func() { startSession = origStart })
-	var got sessioncli.Deps
-	startSession = func(d sessioncli.Deps) int { got = d; return 0 }
-
-	if code, _, _ := runCLI(t, []string{"session", "create", "--cwd", "/work/picked"}); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if !got.LaunchCwdSet || got.LaunchCwd != "/work/picked" {
-		t.Errorf("create threaded LaunchCwdSet=%v LaunchCwd=%q, want true /work/picked", got.LaunchCwdSet, got.LaunchCwd)
-	}
-}
-
-// TS-04-03: bare `session --cwd /work/x` threads the override into the smart-default seam's Deps.
-func TestLaunchCwdThreadedOnBareSession(t *testing.T) {
-	origSmart := smartSession
-	t.Cleanup(func() { smartSession = origSmart })
-	var got sessioncli.Deps
-	smartSession = func(d sessioncli.Deps) int { got = d; return 0 }
-
-	if code, _, _ := runCLI(t, []string{"session", "--cwd", "/work/x"}); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if !got.LaunchCwdSet || got.LaunchCwd != "/work/x" {
-		t.Errorf("bare session threaded LaunchCwdSet=%v LaunchCwd=%q, want true /work/x", got.LaunchCwdSet, got.LaunchCwd)
-	}
-}
-
-// TS-04-04: `session create` with NO --cwd => LaunchCwdSet=false (absent flag shows the picker).
-func TestLaunchCwdAbsentDefaultsUnset(t *testing.T) {
-	origStart := startSession
-	t.Cleanup(func() { startSession = origStart })
-	var got sessioncli.Deps
-	startSession = func(d sessioncli.Deps) int { got = d; return 0 }
-
-	if code, _, _ := runCLI(t, []string{"session", "create"}); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if got.LaunchCwdSet {
-		t.Errorf("create with no --cwd threaded LaunchCwdSet=true, want false (show the picker)")
-	}
-}
-
-// TS-04-05: `session reconnect --cwd /work/x` is an unknown-flag usage error -> exit 2, and the
-// reconnect seam is NOT invoked.
-func TestLaunchCwdRejectedOnReconnect(t *testing.T) {
-	origReconnect := reconnect
-	t.Cleanup(func() { reconnect = origReconnect })
+// TS-04-05: `session attach --cwd /work/x` is an unknown-flag usage error -> exit 2, and Attach is
+// NOT invoked (the flag is on `session` only, WK-05/WK-11).
+func TestLaunchCwdRejectedOnAttach(t *testing.T) {
+	origAttach := attachSession
+	t.Cleanup(func() { attachSession = origAttach })
 	calls := 0
-	reconnect = func(sessioncli.Deps) int { calls++; return 0 }
+	attachSession = func(sessioncli.AttachDeps, []string) int { calls++; return 0 }
 
-	code, _, _ := runCLI(t, []string{"session", "reconnect", "--cwd", "/work/x"})
+	code, _, _ := runCLI(t, []string{"session", "attach", "mysess", "--cwd", "/work/x"})
 	if code != 2 {
-		t.Fatalf("session reconnect --cwd exit = %d, want 2 (unknown-flag usage error)", code)
+		t.Fatalf("session attach --cwd exit = %d, want 2 (unknown-flag usage error)", code)
 	}
 	if calls != 0 {
-		t.Errorf("reconnect seam invoked %d times, want 0 (the bad flag is rejected before RunE)", calls)
-	}
-}
-
-// TS-04-06: `session create --cwd ""` (empty value present) threads LaunchCwdSet=true, LaunchCwd=""
-// (presence via Flags().Changed, not emptiness).
-func TestLaunchCwdEmptyValueStillSet(t *testing.T) {
-	origStart := startSession
-	t.Cleanup(func() { startSession = origStart })
-	var got sessioncli.Deps
-	startSession = func(d sessioncli.Deps) int { got = d; return 0 }
-
-	if code, _, _ := runCLI(t, []string{"session", "create", "--cwd", ""}); code != 0 {
-		t.Fatalf("exit = %d, want 0", code)
-	}
-	if !got.LaunchCwdSet || got.LaunchCwd != "" {
-		t.Errorf("--cwd \"\" threaded LaunchCwdSet=%v LaunchCwd=%q, want true \"\"", got.LaunchCwdSet, got.LaunchCwd)
+		t.Errorf("attach seam invoked %d times, want 0 (the bad flag is rejected before RunE)", calls)
 	}
 }
 
@@ -976,36 +972,23 @@ func TestSymlinkShortCircuitArgOffset(t *testing.T) {
 
 // --- TS-06: session command wiring ---
 
-// TS-06-01: create → StartSession, reconnect → Reconnect, bare session → SmartSession; the returned
-// code is surfaced verbatim.
+// TS-06-01: `kc session` routes to Connect and surfaces its code verbatim, whichever mode flag it
+// carries — there is one interactive entrypoint now, so there is one seam to surface.
 func TestSessionWiring(t *testing.T) {
-	origSmart, origStart, origReconnect := smartSession, startSession, reconnect
-	t.Cleanup(func() { smartSession, startSession, reconnect = origSmart, origStart, origReconnect })
+	for _, argv := range [][]string{{"session"}, {"session", "--new"}, {"session", "--ui"}} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			origConnect := connectSession
+			t.Cleanup(func() { connectSession = origConnect })
+			var calls int
+			connectSession = func(sessioncli.Deps, sessioncli.ConnectMode) int { calls++; return 5 }
 
-	var smartCalls, startCalls, reconnectCalls int
-	smartSession = func(sessioncli.Deps) int { smartCalls++; return 5 }
-	startSession = func(sessioncli.Deps) int { startCalls++; return 7 }
-	reconnect = func(sessioncli.Deps) int { reconnectCalls++; return 9 }
-
-	if code, _, _ := runCLI(t, []string{"session", "create"}); code != 7 {
-		t.Errorf("session create exit = %d, want 7 (StartSession's code)", code)
-	}
-	if startCalls != 1 {
-		t.Errorf("StartSession called %d times, want 1", startCalls)
-	}
-
-	if code, _, _ := runCLI(t, []string{"session", "reconnect"}); code != 9 {
-		t.Errorf("session reconnect exit = %d, want 9 (Reconnect's code)", code)
-	}
-	if reconnectCalls != 1 {
-		t.Errorf("Reconnect called %d times, want 1 (the reconnect subcommand only)", reconnectCalls)
-	}
-
-	if code, _, _ := runCLI(t, []string{"session"}); code != 5 {
-		t.Errorf("bare session exit = %d, want 5 (SmartSession's code)", code)
-	}
-	if smartCalls != 1 {
-		t.Errorf("SmartSession called %d times, want 1 (bare session routes to the smart default)", smartCalls)
+			if code, _, _ := runCLI(t, argv); code != 5 {
+				t.Errorf("%v exit = %d, want 5 (Connect's code)", argv, code)
+			}
+			if calls != 1 {
+				t.Errorf("Connect called %d times, want 1", calls)
+			}
+		})
 	}
 }
 
@@ -1298,7 +1281,7 @@ func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 		{"-h"},                               // its shorthand
 		{"session"},                          // a category with a RunE… (see below)
 		{"session", "--help"},                // …and its explicit help
-		{"session", "create", "--help"},      // a leaf, one level down
+		{"session", "attach", "--help"},      // a leaf, one level down
 		{"session", "create-headless", "-h"}, // a leaf's shorthand
 		{"env"},                              // a bare (plain-parent) category
 		{"env", "sync", "--help"},            // a leaf under it
@@ -1307,18 +1290,18 @@ func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 		{"help", "cexec"},                    // cexec's cobra help (its Long)
 	} {
 		t.Run(strings.Join(argv, " "), func(t *testing.T) {
-			// Bare `kc session` runs the smart default rather than rendering help — stub the seam so the
-			// test never reaches tmux, and assert on the help it prints for the OTHER surfaces.
-			origSmart := smartSession
-			t.Cleanup(func() { smartSession = origSmart })
-			smartSession = func(sessioncli.Deps) int { return 0 }
+			// Bare `kc session` connects rather than rendering help — stub the seam so the test never
+			// reaches tmux, and assert on the help it prints for the OTHER surfaces.
+			origConnect := connectSession
+			t.Cleanup(func() { connectSession = origConnect })
+			connectSession = func(sessioncli.Deps, sessioncli.ConnectMode) int { return 0 }
 
 			code, stdout, _ := runCLI(t, argv)
 			if code != 0 {
 				t.Fatalf("%v exit = %d, want 0", argv, code)
 			}
 			if len(argv) == 1 && argv[0] == "session" {
-				return // the smart default, not a help render — it has no footer to carry.
+				return // the connect verb ran, not a help render — it has no footer to carry.
 			}
 			if n := strings.Count(stdout, "Full manual: "+manual.URL); n != 1 {
 				t.Errorf("%v printed the manual footer %d times, want exactly 1; got:\n%s", argv, n, stdout)
@@ -1332,9 +1315,9 @@ func TestManualFooterOnEveryHelpSurface(t *testing.T) {
 // the ROOT's OUT writer, which this harness binds to the stdout buffer (production binds none, so it
 // falls back to os.Stderr — see the newRootCmd doc comment); the error line goes to stderr either way.
 func TestManualFooterOnUsageErrorBlock(t *testing.T) {
-	code, stdout, stderr := runCLI(t, []string{"session", "create", "--nope"})
+	code, stdout, stderr := runCLI(t, []string{"session", "--nope"})
 	if code != 2 {
-		t.Fatalf("session create --nope exit = %d, want 2 (usage error)", code)
+		t.Fatalf("session --nope exit = %d, want 2 (usage error)", code)
 	}
 	if !strings.Contains(stderr, "unknown flag") {
 		t.Errorf("the usage error must print its diagnostic to stderr; got:\n%s", stderr)

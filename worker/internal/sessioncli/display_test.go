@@ -1,7 +1,6 @@
 package sessioncli
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -27,31 +26,27 @@ func TestDisplayCwd(t *testing.T) {
 	}
 }
 
-// TS-08-03 (WK-12): the no-TTY hint renders the cwd through displayCwd (relative-under-/work).
-func TestNoTTYHintDisplaysRelativeCwd(t *testing.T) {
-	e := entry{cwd: "/work/DesignAssistant", lastActivityAt: time.Now()}
-	hint := noTTYHint(e)
-	if !strings.Contains(hint, "DesignAssistant") {
-		t.Errorf("hint = %q, want the transformed DesignAssistant", hint)
-	}
-	if strings.Contains(hint, "/work/DesignAssistant") {
-		t.Errorf("hint = %q, must NOT carry the absolute /work/DesignAssistant", hint)
-	}
-}
-
-// TS-08-04 (WK-12): the display transform NEVER feeds back into matching — the filter still matches
-// on the absolute cwd, so a /work/proj session is offered for a /work/proj pwd even though it
-// renders as "proj".
-func TestDisplayTransformDoesNotAffectFilter(t *testing.T) {
+// TS-08-04 (WK-12): the display transform NEVER feeds back into matching. The routing predicate and
+// the Reconnect tab's cwd-aware cursor both compare ABSOLUTE cwds, so a /work/proj session matches a
+// /work/proj pwd even though it renders as "proj" — and never matches the rendered form itself.
+func TestDisplayTransformDoesNotAffectMatching(t *testing.T) {
 	resp := contracts.SessionListResponse{Sessions: []contracts.SessionView{
 		{Name: "claude", State: contracts.SessionStateRunning, Cwd: "/work/proj", LastActivityAt: time.Now()},
 	}}
-	// The filter matches on the absolute pwd, not the displayed "proj".
-	if entries := buildEntries(resp, "/work/proj", nil); len(entries) != 2 || entries[0].label != "claude" {
-		t.Errorf("buildEntries(/work/proj) = %+v, want the session offered (filter uses the absolute cwd)", entries)
+	if running := runningInCwd(resp, "/work/proj", nil); len(running) != 1 || running[0].Name != "claude" {
+		t.Errorf("runningInCwd(/work/proj) = %v, want the session counted (matching uses the absolute cwd)", running)
 	}
-	// The displayed (relative) form must NOT match as a pwd.
-	if entries := buildEntries(resp, "proj", nil); len(entries) != 2 || entries[0].action != actionExit {
-		t.Errorf("buildEntries(\"proj\") must NOT match the absolute /work/proj session; got %+v", entries)
+	if running := runningInCwd(resp, "proj", nil); len(running) != 0 {
+		t.Errorf("runningInCwd(\"proj\") = %v, must NOT match the absolute /work/proj session", running)
+	}
+
+	// The row STORES the absolute cwd — the display transform is applied at render time only, so the
+	// cursor's cwd compare and a cross-folder open both keep the canonical form.
+	rows := buildSessionRows(resp, nil)
+	if len(rows) != 1 || rows[0].cwd != "/work/proj" {
+		t.Fatalf("rows = %+v, want the absolute cwd stored", rows)
+	}
+	if cwdRowCursor(rows, "proj") != 0 || cwdRowCursor(rows, "/work/proj") != 0 {
+		t.Error("the cwd cursor must compare absolute cwds, never the rendered form")
 	}
 }

@@ -15,7 +15,7 @@ Available Commands:
   env         Per-env operations (sync / rename)
   help        Help about any command
   project     Run a repo's curated build/test/lint/setup automation (reads .kubecoder/project.yaml)
-  session     Connect to Claude sessions (smart default / create / reconnect / attach)
+  session     Connect to Claude sessions (smart default / --new / --ui picker / attach)
 
 Flags:
   -h, --help   help for kc

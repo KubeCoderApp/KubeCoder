@@ -4,7 +4,7 @@
 # kc session
 
 ```text
-session groups the connect verbs. Bare `kc session` runs the smart default (create / open / picker).
+session groups the connect verbs. Bare `kc session` is the smart default: on a terminal it opens the picker on its Reconnect tab when the current directory holds a session to reuse, and otherwise creates one (in --cwd when given, else here); without a terminal it always creates. --new always creates; --ui always opens the two-tab New | Reconnect picker and needs a terminal. `attach <name>` attaches to one exact live session and never creates; `list` prints every session of both kinds.
 
 Usage:
   kc session [flags]
@@ -12,20 +12,20 @@ Usage:
 
 Available Commands:
   attach          Non-interactively attach to a named live session (never creates one)
-  create          Start a fresh session in the current directory and attach
   create-headless Create a headless (programmatic) Claude session and print its assigned name
   end             End a session (both kinds); idempotent
   interrupt       Interrupt a headless session's in-flight turn
   list            List every session, both kinds (name, mode, state, directory, last activity); --output=json emits a JSON array
-  reconnect       Open the interactive session picker for the current directory
   send            Send a prompt to a headless session and stream its response synchronously
   status          Show a session's status (both kinds); --output=json emits the raw snapshot
 
 Flags:
       --attach       force an in-place tmux attach and suppress the open-session signal
-      --cwd string   force the launch directory and skip the folder picker (no validation; an absent flag shows the picker)
+      --cwd string   launch a new session in this directory instead of the current one (a relative path resolves against the current directory; not validated); under --ui it pre-selects that folder on the New tab
   -h, --help         help for session
+      --new          always create a fresh session; never reuse a live one, never show the picker
       --no-attach    signal the extension but never fall back to an in-place attach
+      --ui           always show the two-tab picker (New | Reconnect); requires a terminal
 
 Use "kc session [command] --help" for more information about a command.
 

@@ -2,6 +2,7 @@ package sessioncli
 
 import (
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/exp/teatest"
 	"github.com/muesli/termenv"
 )
 
@@ -557,7 +559,7 @@ func TestTabEmptyReconnectTab(t *testing.T) {
 // branch inside the program: the launch-folder builder yields at least the target row even when the
 // candidate list is empty.
 func TestFolderRowsAreNeverEmpty(t *testing.T) {
-	entries, cursor := buildFolderEntries(nil, "/work/Other")
+	entries, cursor := buildFolderEntries(nil, "/work/Other", false)
 	if len(entries) != 1 || cursor != 0 {
 		t.Fatalf("buildFolderEntries(nil) = %d rows at cursor %d, want exactly 1 row at cursor 0", len(entries), cursor)
 	}
@@ -610,5 +612,34 @@ func TestTabHeightCrossesTabSwitch(t *testing.T) {
 	}
 	if lines := strings.Split(switched.View(), "\n"); len(lines) != height {
 		t.Errorf("Reconnect frame after the switch is %d lines, want %d (30 rows must be windowed, not dumped)", len(lines), height)
+	}
+}
+
+// Drive the program through the REAL Bubble Tea event loop (teatest) headlessly — a tab switch, a
+// move and Enter — and assert it finishes with the expected outcome and that the renderer emitted
+// both tabs' chrome. The teatest harness builds its own program with the standard in-place renderer,
+// so this proves the model integrates with a real program runner; alt-screen entry and the restored
+// scrollback are a program option and are operator-verified live (LV-01), never asserted here.
+//
+// Re-homed from the program this one replaces, which carried the same proof.
+func TestTabProgramTeatest(t *testing.T) {
+	m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tabNew)
+	tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(80, 24))
+
+	tm.Send(tea.KeyMsg{Type: tea.KeyRight}) // New -> Reconnect
+	tm.Send(tea.KeyMsg{Type: tea.KeyDown})
+	tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+
+	final := tm.FinalModel(t, teatest.WithFinalTimeout(3*time.Second)).(tabApp)
+	if final.outcome.kind != outcomeOpen || final.outcome.name != "claude-01" {
+		t.Fatalf("final outcome = %+v, want an open of claude-01 (right, down, enter)", final.outcome)
+	}
+
+	out, err := io.ReadAll(tm.FinalOutput(t, teatest.WithFinalTimeout(3*time.Second)))
+	if err != nil {
+		t.Fatalf("read final output: %v", err)
+	}
+	if !strings.Contains(plain(string(out)), tabLabelNew) || !strings.Contains(plain(string(out)), tabLabelReconnect) {
+		t.Errorf("program output must have rendered the tab bar; got %q", out)
 	}
 }

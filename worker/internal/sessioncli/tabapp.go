@@ -13,25 +13,16 @@ import (
 // a session is created in, and Reconnect, the cross-folder session rows an existing session is
 // opened from — with the left/right arrows switching between them and no view routing in between.
 //
-// STAGING, true only for this one change: the package currently holds TWO programs. tabApp is the
-// one that ships and sessionApp (app.go) is the one it replaces, but tabApp has no caller yet. That
-// is deliberate and it is not a tombstone — nothing here is replaced-but-left, and the change that
-// points the connect verbs at tabApp deletes sessionApp whole in the same step. The boundary sits
-// here because no PARTIAL rewiring can report honestly what a shipped command does: the create
-// funnel (createSession, cli.go) never fetches a session list, so a create pointed at this program
-// today would show `Reconnect (0)` on a machine full of live sessions. Until it is wired, this
-// program's tests are its only consumer.
-//
-// It keeps sessionApp's load-bearing contract: the program DECIDES, and never acts. It records an
+// It is the package's ONE interactive program, and it DECIDES without ever acting. It records an
 // outcome and quits, and the CALLER performs every effect that outcome implies once the terminal is
 // restored (applyOutcome, cli.go) — the localhost Start / open-existing calls, the tmux attach exec
 // (which replaces the process image, so it must run on a clean, non-alt-screen tty), and every
 // stderr write, a warning raised before the program among them.
 //
-// It goes one step further than sessionApp, which fetched the launch-folder candidates itself: this
-// program makes NO external call at all. Both tabs' rows, both cursors and the reference instant the
-// relative last-activity renders against are supplied by the caller, so nothing inside it reads the
-// clock, the network or the terminal.
+// It makes NO external call at all. Both tabs' rows, both cursors and the reference instant the
+// relative last-activity renders against are supplied by the caller (runPicker, cli.go), so nothing
+// inside it reads the clock, the network or the terminal — and neither tab can be caught mid-fetch,
+// because there is no fetch to catch.
 type tabApp struct {
 	// tab is the tab on screen. Both tabs are resident, so switching only changes what the frame
 	// renders — no rows are rebuilt and nothing is fetched.
@@ -78,6 +69,31 @@ const (
 
 // tabCount is how many tabs the bar holds, and the bound the left/right selection is clamped into.
 const tabCount = 2
+
+// outcomeKind is the decision the program quit with. The caller switches on it and performs the
+// effect (applyOutcome, cli.go); nothing else may.
+type outcomeKind int
+
+const (
+	// outcomeCancel closes doing nothing: Esc/Ctrl+C on either tab. It is the ZERO value, so a
+	// program that quit without deciding anything closes rather than acting — and it is the kind
+	// that carries no cwd, which is what keeps a close from ever reaching a Start.
+	outcomeCancel outcomeKind = iota
+	// outcomeOpen opens the named existing session (the Reconnect tab).
+	outcomeOpen
+	// outcomeCreate creates a fresh session in cwd (the New tab).
+	outcomeCreate
+)
+
+// outcome is what the program decided, carried out to the caller so every effect runs on a restored
+// terminal: the action, its target, and any warning raised before the program started (which the
+// caller prints to stderr only AFTER the restore).
+type outcome struct {
+	kind    outcomeKind
+	name    string // outcomeOpen: the tmux session name to open
+	cwd     string // outcomeCreate: the resolved launch cwd
+	warning string // a deferred stderr line, printed by the caller after the terminal is restored
+}
 
 // sessionRow is one Reconnect-tab row: exactly what the two-line render and the open need, and
 // nothing else.
@@ -184,6 +200,18 @@ func (m tabApp) move(delta int) tabApp {
 	return m
 }
 
+// clampCursor clamps i into [0, n-1] (0 for an empty list). Shared by the row cursors and the tab
+// selection, so both arrow pairs behave identically at their edges.
+func clampCursor(i, n int) int {
+	if i < 0 || n == 0 {
+		return 0
+	}
+	if i >= n {
+		return n - 1
+	}
+	return i
+}
+
 // choose is Enter: it turns the highlighted row into an outcome and quits — a create in the New
 // tab's highlighted launch cwd, an open of the Reconnect tab's highlighted session.
 //
@@ -207,11 +235,11 @@ func (m tabApp) choose() (tea.Model, tea.Cmd) {
 // finish records the decision, attaches the deferred warning and quits. The effect it implies runs
 // in the caller, after the program has returned and restored the terminal.
 //
-// Esc means the SAME thing on both tabs now — close, having started and opened nothing — so the two
-// tabs need only one closing outcome between them, and the exit-vs-cancel pair sessionApp kept apart
-// collapses to one kind here. The survivor is outcomeCancel, the kind that carries no cwd: only a
-// create outcome carries one, so a close still cannot reach a Start. That guarantee is what the
-// split existed to protect, and it survives the collapse.
+// Esc means the SAME thing on both tabs — close, having started and opened nothing — so the two tabs
+// need only ONE closing outcome between them, where the surface this replaces kept an exit kind and a
+// cancel kind apart. The survivor is outcomeCancel, the kind that carries no cwd: only a create
+// outcome carries one, so a close still cannot reach a Start. That guarantee is what the split
+// existed to protect, and it survives the collapse.
 func (m tabApp) finish(o outcome) (tea.Model, tea.Cmd) {
 	o.warning = m.warning
 	m.outcome = o
@@ -269,6 +297,16 @@ func (m tabApp) tabBar() string {
 // There is always at least one blank line between the last row and the footer: the footer is the
 // frame's last line, never the line directly under a row.
 
+// The per-row cost of each tab, matching what its renderer actually emits. A Reconnect row is two
+// lines (title + metadata) with a blank separator BETWEEN rows, so v rows cost 3v-1 lines; a New row
+// is one line with no separator, so v rows cost v.
+const (
+	sessionRowsPer = 3
+	sessionRowGap  = 1
+	folderRowsPer  = 1
+	folderRowGap   = 0
+)
+
 // tabFrameFixedRows is the frame's non-row cost: the three glued top lines (blank, tab bar, blank),
 // the two scroll indicators, one filler line and the footer. The budget reserves BOTH indicators
 // unconditionally — whether either actually appears depends on the very window the budget is
@@ -290,8 +328,8 @@ const tabFrameFixedRows = 7
 
 // tabWindow returns the [top, bottom) row slice the frame shows for n rows at the given cursor and
 // viewport height. rowsPer is what ONE row costs in display lines and gap what only appears BETWEEN
-// rows (sessionRowsPer/sessionRowGap and folderRowsPer/folderRowGap, app.go — the per-row costs are
-// unchanged by the rework), so the row block costs rowsPer*v - gap and the budget solves
+// rows (sessionRowsPer/sessionRowGap and folderRowsPer/folderRowGap above), so the row block costs
+// rowsPer*v - gap and the budget solves
 // rowsPer*v - gap + tabFrameFixedRows <= height for v.
 //
 // A height of 0 is "no viewport known" (see tabApp.height) and shows every row: there is no bound to
@@ -389,7 +427,7 @@ func (m tabApp) rowLines() ([]string, bool, bool) {
 	return rows, top > 0, bottom < n
 }
 
-// renderFolderRow renders New-tab row i as its ONE display line (folderRowsPer, app.go): a bold
+// renderFolderRow renders New-tab row i as its ONE display line (folderRowsPer): a bold
 // title carrying the accent chevron on the selected row, and a chevron-width indent otherwise so the
 // titles line up.
 func (m tabApp) renderFolderRow(i int) string {
@@ -400,7 +438,7 @@ func (m tabApp) renderFolderRow(i int) string {
 	return chevronBlank + m.styles.unselectedTitle.Render(e.display)
 }
 
-// renderSessionRow renders Reconnect-tab row i as its TWO display lines (sessionRowsPer, app.go): a
+// renderSessionRow renders Reconnect-tab row i as its TWO display lines (sessionRowsPer): a
 // bold title — accented and chevroned when selected, indented to align otherwise — over a muted
 // ` · `-joined metadata line of the relative last activity and the row's cwd (rendered
 // relative-under-/work; the stored cwd keeps its absolute form). The relative time is measured
