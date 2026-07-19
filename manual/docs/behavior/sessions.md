@@ -174,17 +174,23 @@ command prints `Opening session "claude-2" in VS Code…`, and exits.
 **Which** window gets that panel depends on where you ran the command:
 
 - **From a terminal inside a VS Code window** — the panel opens in **that window only**. Other
-  windows connected to the same environment are left alone.
+  windows connected to the same environment are left alone. One exception, below: a terminal that
+  outlived a reload of its own window.
 - **From anywhere else** — Telegram, or a plain pod shell — the panel opens in **every** connected
   window.
 
 When no window opens the session, the command **falls back to attaching in the terminal you ran it
 from**, so it always does something useful. That happens when **no window is connected** to the
 environment at all, and also when the terminal you typed in belongs to a window that is no longer
-listening, most often after that window was reloaded. Note it is the *windows* that decide this, not
-where you are standing: run `kc session` from a pod shell while a window is attached and you still
-get a panel, in every connected window. A **fresh terminal** in the window you want the panel in is
-what puts you back on the panel path; `kc session attach <name>` reaches the session either way.
+listening. Note it is the *windows* that decide this, not where you are standing: run `kc session`
+from a pod shell while a window is attached and you still get a panel, in every connected window.
+
+**A terminal that outlived a reload of its own window is the awkward one**, and it goes one of two
+ways. It may still point at the window it was created in — which no longer answers to that identity,
+so the command falls back and attaches right here. Or it may have lost the pointer altogether, in
+which case the panel opens in **every** connected window, exactly as it would from a pod shell.
+Neither does any harm, and both are obvious once you see them. A **fresh terminal** in the window
+you want the panel in ends the ambiguity; `kc session attach <name>` reaches the session either way.
 
 That fallback is the default, not the rule. Two flags override it, on `kc session` in every form —
 bare, `--new` and `--ui` alike:
