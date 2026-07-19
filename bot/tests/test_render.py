@@ -1179,8 +1179,8 @@ def test_issues_notification_renders_issues_with_one_cleanup_button() -> None:  
     # the body heads with the display label and carries the SAME generic issue lines as the card
     assert msg.text.splitlines()[0] == "<b>My Env</b>"
     assert _issue_lines(msg.text) == [
-        "<b>Warning:</b> Leftover repository copies — "
-        "Left over and no longer used: pvginkel/A, pvginkel/B. Use Clean up to remove them."
+        "<b>Warning:</b> Leftover repository copies — Left over and no longer used: "
+        "pvginkel/A, pvginkel/B. Cleaning up this environment removes them."
     ]
 
 

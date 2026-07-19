@@ -408,13 +408,14 @@ def env_issue(
 
 def dead_weight_issue(repos: str = "pvginkel/Shared") -> EnvIssue:
     """The dead-weight warning as the controller words it (``store.py``'s ``_DEAD_WEIGHT_TITLE`` +
-    its ``Use Clean up to remove them.`` prose). It is the entry the proactive broadcast is about,
-    but nothing in the bot recognises it as such — it renders through the same generic path as
-    every other entry, and the ``cleanup_pending`` flag beside it is what carries the action."""
+    its surface-neutral prose). It is the entry the proactive broadcast is about, but nothing in the
+    bot recognises it as such — it renders through the same generic path as every other entry, and
+    the ``cleanup_pending`` flag beside it is what carries the action. The prose names no control
+    precisely because this path also renders on the env card, which carries no Clean up button."""
     return env_issue(
         IssueSeverity.warning,
         "Leftover repository copies",
-        f"Left over and no longer used: {repos}. Use Clean up to remove them.",
+        f"Left over and no longer used: {repos}. Cleaning up this environment removes them.",
     )
 
 

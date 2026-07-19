@@ -1322,7 +1322,8 @@ def test_dead_weight_projects_a_warning_and_sets_cleanup_pending(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # Family 2 + the flag that carries its actionability. The entry itself has no action, so its
-    # PROSE is the operator's only route to the function — it must name the copy AND name Clean up.
+    # PROSE is the operator's only route to the function — it must name the copy and convey that an
+    # operation removes it, while naming NO control (see below).
     env_id = "proj-a1b2c3"
     write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
     _leave_shadowed_copy(metadata_store, env_id)
@@ -1334,8 +1335,14 @@ def test_dead_weight_projects_a_warning_and_sets_cleanup_pending(
     assert len(env.issues) == 1
     assert env.issues[0].severity == IssueSeverity.warning
     assert env.issues[0].time is None  # live re-derived, so no timestamp (CT-20)
-    assert "netide/Thing" in env.issues[0].detail  # names the copy…
-    assert "Clean up" in env.issues[0].detail  # …and points at the function (qa_log A2)
+    # Pinned as TEXT, not just presence: one producer feeds two bot surfaces, so the exact wording
+    # is the contract. It names the copy and points at the function (qa_log A2)…
+    assert env.issues[0].detail == (
+        "Left over and no longer used: netide/Thing. Cleaning up this environment removes them."
+    )
+    # …but names no CONTROL: the same string renders on the env card, which carries no Clean up
+    # button (only the proactive notification does), so an imperative naming one would be a lie.
+    assert "Clean up" not in env.issues[0].detail
 
 
 def test_dead_weight_is_re_derived_per_read_not_latched(

@@ -226,7 +226,11 @@ def _assemble_issues(
         )
 
     # The entry carries no action and no payload — `cleanup_pending` carries the actionability — so
-    # the PROSE is the operator's only route to it: it names the copies AND names Clean up.
+    # the PROSE is the operator's only route to it: it names the copies, and says they go away by an
+    # operation rather than by hand (nothing removes them automatically — repo_cleanup_service is
+    # the only path, CT-13). It names NO control on purpose: this one producer feeds two bot
+    # surfaces through the same generic renderer, and only the proactive notification carries a
+    # Clean up button — the env card never has — so an imperative naming one would lie on the card.
     if dead_weight_copies:
         names = ", ".join(copy.repo for copy in dead_weight_copies)
         live.append(
@@ -234,7 +238,8 @@ def _assemble_issues(
                 severity=IssueSeverity.warning,
                 title=_DEAD_WEIGHT_TITLE,
                 detail=(
-                    f"Left over and no longer used: {names}. Use Clean up to remove them."
+                    f"Left over and no longer used: {names}. "
+                    f"Cleaning up this environment removes them."
                 ),
             )
         )

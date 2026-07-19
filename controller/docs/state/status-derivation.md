@@ -109,7 +109,10 @@ fixed order), so identical state re-reads identically and the card never reshuff
 **`cleanup_pending`** rides alongside, carrying the actionability the entries deliberately do not: it
 is true exactly when dead weight was detected — the *same* detection that feeds the warning, so the
 flag and the prose cannot disagree. The entry itself has no action and no payload; its prose is what
-points the operator at the Clean up function.
+points the operator at the cleanup function. That prose is deliberately **surface-neutral** — it says
+the copies go away by an operation, and names no control: one producer feeds every consumer through
+one generic renderer, and the bot renders the same entry on both the env-detail card and the
+proactive notification, only the latter of which carries a Clean up button.
 
 ### The invariant: `status == error` always explains itself
 
