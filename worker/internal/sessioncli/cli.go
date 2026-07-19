@@ -17,6 +17,12 @@
 // nothing itself, and writes nothing to the terminal. Its one call of its own is the read-only
 // launch-folder candidate fetch on the view transition (sessionApp, app.go). The model is
 // preferentially driven via Update/View directly in tests.
+//
+// The connect-surface rework's two-tab picker (tabApp, tabapp.go) is STAGED in this package
+// alongside sessionApp and has no caller yet. It is the program that ships; the change that points
+// the connect verbs at it deletes sessionApp and the funnel that runs it in one step, because no
+// partial rewiring can report honestly what a shipped command does. Until then sessionApp is this
+// package's only live interactive surface, and tabApp's tests are its only consumer.
 package sessioncli
 
 import (

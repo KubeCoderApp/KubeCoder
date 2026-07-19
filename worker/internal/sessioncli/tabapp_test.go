@@ -1,0 +1,614 @@
+package sessioncli
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
+)
+
+// --- harness ---
+
+// tabKey extends the package's key helper with the two arrow keys the tab switch uses (the shared
+// keyMsg would encode them as literal runes, which is not the key a terminal sends).
+func tabKey(s string) tea.KeyMsg {
+	switch s {
+	case "left":
+		return tea.KeyMsg{Type: tea.KeyLeft}
+	case "right":
+		return tea.KeyMsg{Type: tea.KeyRight}
+	default:
+		return keyMsg(s)
+	}
+}
+
+// pressTab feeds ONE key and returns the resulting model together with the command it issued, so a
+// test can tell "the key was ignored" (a nil command, the model unchanged) from "the key ended the
+// program" (a tea.Quit).
+func pressTab(m tabApp, key string) (tabApp, tea.Cmd) {
+	next, cmd := m.Update(tabKey(key))
+	return next.(tabApp), cmd
+}
+
+// driveTab feeds the scripted keys into the program and stops at the first quit. The program issues
+// no command but tea.Quit, so there is nothing else to pump.
+func driveTab(m tabApp, keys ...string) tabApp {
+	cur := tea.Model(m)
+	for _, k := range keys {
+		next, cmd := cur.Update(tabKey(k))
+		cur = next
+		if cmd != nil {
+			if _, quit := cmd().(tea.QuitMsg); quit {
+				break
+			}
+		}
+	}
+	return cur.(tabApp)
+}
+
+// ansi strips the SGR escape sequences Lipgloss wraps styled text in, so a test can assert on the
+// TEXT of a line independently of the colour profile the run happens to pick up.
+var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func plain(s string) string { return ansi.ReplaceAllString(s, "") }
+
+// plainLines splits a frame into its lines with the styling stripped.
+func plainLines(frame string) []string {
+	out := strings.Split(frame, "\n")
+	for i, l := range out {
+		out[i] = plain(l)
+	}
+	return out
+}
+
+// tabFolderRows seeds n launch-folder rows whose display label and launch cwd differ, so a test can
+// tell which of the two an outcome carried.
+func tabFolderRows(n int) []folderEntry {
+	rows := make([]folderEntry, 0, n)
+	for i := 0; i < n; i++ {
+		rows = append(rows, folderEntry{
+			display:   fmt.Sprintf("folder%02d", i),
+			launchCwd: fmt.Sprintf("Cand%02d", i),
+		})
+	}
+	return rows
+}
+
+// tabSessionRows seeds n Reconnect rows, each an hour older than the last relative to fixedNow, with
+// a display title distinct from the tmux name so a test can tell which one an open carried.
+func tabSessionRows(n int) []sessionRow {
+	rows := make([]sessionRow, 0, n)
+	for i := 0; i < n; i++ {
+		rows = append(rows, sessionRow{
+			title:          fmt.Sprintf("session%02d", i),
+			cwd:            fmt.Sprintf("/work/proj%02d", i),
+			lastActivityAt: fixedNow.Add(-time.Duration(i+1) * time.Hour),
+			name:           fmt.Sprintf("claude-%02d", i),
+		})
+	}
+	return rows
+}
+
+// tabAppWith builds the program over the given rows, opening on tab, with the humanizer pinned to
+// fixedNow.
+func tabAppWith(folders []folderEntry, sessions []sessionRow, tab tabKind) tabApp {
+	return newTabApp(tabAppInput{folders: folders, sessions: sessions, tab: tab, now: fixedNow})
+}
+
+// --- keys: tabs, cursors, choosing, closing ---
+
+// The left/right arrows switch tabs and CLAMP at both ends of the tab list (Left on the leftmost tab
+// and Right on the rightmost stay put rather than wrapping around).
+func TestTabSwitchingClampsAtBothEnds(t *testing.T) {
+	m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tabNew)
+
+	if got := driveTab(m, "right").tab; got != tabReconnect {
+		t.Errorf("tab after right = %v, want the Reconnect tab", got)
+	}
+	if got := driveTab(m, "right", "left").tab; got != tabNew {
+		t.Errorf("tab after right,left = %v, want back on New", got)
+	}
+	// Left on the leftmost tab and Right on the rightmost do not wrap.
+	if got := driveTab(m, "left").tab; got != tabNew {
+		t.Errorf("tab after left from New = %v, want New (clamped, no wrap)", got)
+	}
+	if got := driveTab(m, "right", "right", "right").tab; got != tabReconnect {
+		t.Errorf("tab after three rights = %v, want Reconnect (clamped, no wrap)", got)
+	}
+}
+
+// Each tab owns its own cursor: moving on one tab, switching away and coming back must leave the
+// other tab's highlight exactly where it was.
+func TestTabCursorsAreIndependent(t *testing.T) {
+	m := driveTab(tabAppWith(tabFolderRows(5), tabSessionRows(5), tabNew),
+		"down", "down", // New -> row 2
+		"right",         // Reconnect
+		"down",          // Reconnect -> row 1
+		"left", "right", // away and back
+	)
+
+	if m.folderCursor != 2 {
+		t.Errorf("New cursor = %d, want 2 (untouched by the moves on the other tab)", m.folderCursor)
+	}
+	if m.sessionCursor != 1 {
+		t.Errorf("Reconnect cursor = %d, want 1 (untouched by leaving and returning)", m.sessionCursor)
+	}
+}
+
+// Enter on the New tab creates in the highlighted folder's LAUNCH CWD (not its display label);
+// Enter on the Reconnect tab opens the highlighted session by its TMUX NAME (not its title).
+func TestTabEnterChoosesPerTab(t *testing.T) {
+	created := driveTab(tabAppWith(tabFolderRows(3), tabSessionRows(3), tabNew), "down", "enter")
+	if created.outcome.kind != outcomeCreate || created.outcome.cwd != "Cand01" {
+		t.Errorf("outcome = %+v, want a create in the highlighted folder's launch cwd Cand01", created.outcome)
+	}
+	if created.outcome.name != "" {
+		t.Errorf("create outcome names session %q, want none", created.outcome.name)
+	}
+
+	opened := driveTab(tabAppWith(tabFolderRows(3), tabSessionRows(3), tabReconnect), "down", "down", "enter")
+	if opened.outcome.kind != outcomeOpen || opened.outcome.name != "claude-02" {
+		t.Errorf("outcome = %+v, want an open of the highlighted session claude-02", opened.outcome)
+	}
+	if opened.outcome.cwd != "" {
+		t.Errorf("open outcome carries cwd %q, want none — only a create carries a cwd to start in", opened.outcome.cwd)
+	}
+}
+
+// Esc and Ctrl+C close the whole program from EITHER tab, having started and opened nothing. The
+// outcome carries neither a cwd nor a name, so a close can never reach a Start or an open.
+func TestTabEscAndCtrlCCloseFromEitherTab(t *testing.T) {
+	for _, tab := range []tabKind{tabNew, tabReconnect} {
+		for _, key := range []string{"esc", "ctrl+c"} {
+			m := driveTab(tabAppWith(tabFolderRows(3), tabSessionRows(3), tab), key)
+			if m.outcome.kind != outcomeCancel {
+				t.Errorf("tab %v, %s: outcome = %+v, want the closing outcome", tab, key, m.outcome)
+			}
+			if m.outcome.cwd != "" || m.outcome.name != "" {
+				t.Errorf("tab %v, %s: outcome = %+v, want nothing to start and nothing to open", tab, key, m.outcome)
+			}
+		}
+	}
+}
+
+// Ctrl+A is inert on both tabs — the scoping toggle it drove on the surface this replaces is gone,
+// and the key must not move a cursor, switch a tab or end the program.
+func TestTabCtrlAIsInert(t *testing.T) {
+	for _, tab := range []tabKind{tabNew, tabReconnect} {
+		before := tabAppWith(tabFolderRows(3), tabSessionRows(3), tab)
+		after, cmd := pressTab(before, "ctrl+a")
+		if after.tab != before.tab || after.folderCursor != before.folderCursor || after.sessionCursor != before.sessionCursor {
+			t.Errorf("tab %v: Ctrl+A changed the model (tab=%v folder=%d session=%d), want it ignored",
+				tab, after.tab, after.folderCursor, after.sessionCursor)
+		}
+		if cmd != nil {
+			t.Errorf("tab %v: Ctrl+A issued a command, want the key ignored (it must not end the program)", tab)
+		}
+	}
+}
+
+// The warning a caller raised BEFORE the program started rides out with whatever the operator
+// decided, so it is printed on a restored terminal rather than into the live frame.
+func TestTabWarningRidesOutWithEveryOutcome(t *testing.T) {
+	const warning = "warning: could not fetch launch-folder candidates: boom"
+	build := func(tab tabKind) tabApp {
+		return newTabApp(tabAppInput{
+			folders:  tabFolderRows(2),
+			sessions: tabSessionRows(2),
+			tab:      tab,
+			now:      fixedNow,
+			warning:  warning,
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		m    tabApp
+	}{
+		{"create", driveTab(build(tabNew), "enter")},
+		{"open", driveTab(build(tabReconnect), "enter")},
+		{"close", driveTab(build(tabNew), "esc")},
+	} {
+		if tc.m.outcome.warning != warning {
+			t.Errorf("%s outcome.warning = %q, want the pre-program warning carried out", tc.name, tc.m.outcome.warning)
+		}
+	}
+}
+
+// --- the frame: glued edges, footer, chrome ---
+
+// The footer line is EXACTLY `Esc to cancel` — no key legend, no second shortcut.
+func TestTabFooterIsExactlyEscToCancel(t *testing.T) {
+	for _, tab := range []tabKind{tabNew, tabReconnect} {
+		m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tab)
+		m.height = 20
+		lines := plainLines(m.View())
+		if got := lines[len(lines)-1]; got != tabFooter {
+			t.Errorf("tab %v: last line = %q, want exactly %q (no key legend beside it)", tab, got, tabFooter)
+		}
+		if strings.Contains(m.View(), "ctrl+a") {
+			t.Errorf("tab %v: frame = %q, want no Ctrl+A hint anywhere", tab, m.View())
+		}
+	}
+}
+
+// The frame's shape at a known height: a blank line, the tab bar, a blank line — glued to the top —
+// then the rows, filler, and the footer on the viewport's LAST line. The blank line above the footer
+// (the requirement slice 087 inverted) is asserted directly.
+func TestTabFrameShapeIsGluedAtBothEdges(t *testing.T) {
+	for _, tab := range []tabKind{tabNew, tabReconnect} {
+		for _, height := range []int{10, 15, 24, 40} {
+			m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tab)
+			m.height = height
+			lines := plainLines(m.View())
+
+			if len(lines) != height {
+				t.Fatalf("tab %v at height %d: frame is %d lines, want exactly %d (both edges are glued)", tab, height, len(lines), height)
+			}
+			if lines[0] != "" {
+				t.Errorf("tab %v at height %d: line 0 = %q, want a blank line above the tab bar", tab, height, lines[0])
+			}
+			if !strings.Contains(lines[1], tabLabelNew) || !strings.Contains(lines[1], tabLabelReconnect) {
+				t.Errorf("tab %v at height %d: line 1 = %q, want the tab bar glued to the top", tab, height, lines[1])
+			}
+			if lines[2] != "" {
+				t.Errorf("tab %v at height %d: line 2 = %q, want a blank line under the tab bar", tab, height, lines[2])
+			}
+			if got := lines[height-1]; got != tabFooter {
+				t.Errorf("tab %v at height %d: last line = %q, want the footer glued to the bottom", tab, height, got)
+			}
+			if got := lines[height-2]; got != "" {
+				t.Errorf("tab %v at height %d: line above the footer = %q, want a blank line (the shortcuts line is NOT flush against the rows)", tab, height, got)
+			}
+			// The rows sit between the glued edges, not at either of them.
+			if !strings.Contains(m.View(), "folder00") && !strings.Contains(m.View(), "session00") {
+				t.Errorf("tab %v at height %d: frame = %q, want its rows rendered between the glued edges", tab, height, m.View())
+			}
+		}
+	}
+}
+
+// Tab chrome: New leftmost then Reconnect, each label space-padded to ` Label `, a single space
+// between the two cells, the selected tab in the selected style and the other in the idle one.
+func TestTabChrome(t *testing.T) {
+	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
+	lipgloss.SetColorProfile(termenv.TrueColor)
+
+	m := tabAppWith(tabFolderRows(2), tabSessionRows(3), tabNew)
+	bar := m.tabBar()
+
+	// The text of the bar is the two padded labels with one space between them.
+	want := " New   Reconnect (3) " // " New " + " " + " Reconnect (3) "
+	if got := plain(bar); got != want {
+		t.Errorf("tab bar text = %q, want %q (space-padded labels, one space between the tabs)", got, want)
+	}
+	if idx := strings.Index(plain(bar), tabLabelNew); idx > strings.Index(plain(bar), tabLabelReconnect) {
+		t.Errorf("tab bar = %q, want New before Reconnect", plain(bar))
+	}
+
+	styles := newStyleSet()
+	wantSelected := styles.tabSelected.Render(" " + tabLabelNew + " ")
+	wantIdle := styles.tabIdle.Render(" " + fmt.Sprintf("%s (%d)", tabLabelReconnect, 3) + " ")
+	if !strings.Contains(bar, wantSelected) {
+		t.Errorf("tab bar = %q, want the selected New tab rendered with the selected style (%q)", bar, wantSelected)
+	}
+	if !strings.Contains(bar, wantIdle) {
+		t.Errorf("tab bar = %q, want the idle Reconnect tab rendered with the idle style (%q)", bar, wantIdle)
+	}
+
+	// Switching the selection swaps which cell carries which style.
+	switched := driveTab(m, "right").tabBar()
+	if !strings.Contains(switched, styles.tabSelected.Render(" "+fmt.Sprintf("%s (%d)", tabLabelReconnect, 3)+" ")) {
+		t.Errorf("tab bar after switching = %q, want Reconnect selected", switched)
+	}
+	if !strings.Contains(switched, styles.tabIdle.Render(" "+tabLabelNew+" ")) {
+		t.Errorf("tab bar after switching = %q, want New idle", switched)
+	}
+}
+
+// The Reconnect label carries its row count — including 0, which is now a reachable list length.
+func TestTabReconnectLabelCarriesItsCount(t *testing.T) {
+	for _, n := range []int{0, 1, 7} {
+		m := tabAppWith(tabFolderRows(1), tabSessionRows(n), tabNew)
+		want := fmt.Sprintf("%s (%d)", tabLabelReconnect, n)
+		if got := plain(m.tabBar()); !strings.Contains(got, want) {
+			t.Errorf("tab bar = %q, want the Reconnect label to read %q", got, want)
+		}
+	}
+}
+
+// --- CT-25: the frame fits ANY terminal height, on both tabs ---
+
+// On every height from 1 up, both tabs render a frame that fits the viewport and still shows the
+// footer. Inline that would merely scroll; inside an alternate screen there is no scrollback, so an
+// overflow line — the footer among them — is LOST.
+func TestTabFrameFitsEveryTerminalHeight(t *testing.T) {
+	for _, tab := range []tabKind{tabNew, tabReconnect} {
+		for height := 1; height <= 40; height++ {
+			for _, cursor := range []int{0, 15, 29} {
+				m := tabAppWith(tabFolderRows(30), tabSessionRows(30), tab)
+				m.height = height
+				m.folderCursor, m.sessionCursor = cursor, cursor
+
+				frame := m.View()
+				lines := strings.Split(frame, "\n")
+				if len(lines) > height {
+					t.Errorf("tab %v at height %d cursor %d: frame is %d lines, want <= %d (an alternate screen has no scrollback — the overflow is LOST, not scrolled)",
+						tab, height, cursor, len(lines), height)
+				}
+				if !strings.Contains(plain(frame), tabFooter) {
+					t.Errorf("tab %v at height %d cursor %d: frame %q lost its footer, which must always be visible",
+						tab, height, cursor, frame)
+				}
+			}
+		}
+	}
+}
+
+// The re-derived scroll budget at the new fixed-row cost: seven fixed lines (three glued at the top,
+// two reserved indicators, one filler, the footer), a folder row costing one display line and a
+// session row three less the one-line separator credit. These are the degeneration heights the frame
+// comment names.
+func TestTabWindowBudgetEdges(t *testing.T) {
+	// Height 0 => no viewport known => every row.
+	if top, bottom := tabWindow(10, 0, 0, folderRowsPer, folderRowGap); top != 0 || bottom != 10 {
+		t.Errorf("tabWindow at height 0 = [%d,%d), want [0,10) (no size yet shows every row)", top, bottom)
+	}
+	// The New tab shows zero rows at heights 1-7 and its first row at 8.
+	for height := 1; height <= 7; height++ {
+		if top, bottom := tabWindow(10, 5, height, folderRowsPer, folderRowGap); bottom-top != 0 {
+			t.Errorf("New window at height %d = [%d,%d), want an EMPTY window (7 fixed rows leave nothing)", height, top, bottom)
+		}
+	}
+	if _, bottom := tabWindow(10, 0, 8, folderRowsPer, folderRowGap); bottom != 1 {
+		t.Errorf("New window at height 8 shows %d rows, want 1", bottom)
+	}
+	if _, bottom := tabWindow(10, 0, 12, folderRowsPer, folderRowGap); bottom != 5 {
+		t.Errorf("New window at height 12 shows %d rows, want 5", bottom)
+	}
+	// The Reconnect tab shows zero rows at heights 1-8 and its first row at 9; a second row costs
+	// three more lines.
+	for height := 1; height <= 8; height++ {
+		if top, bottom := tabWindow(10, 5, height, sessionRowsPer, sessionRowGap); bottom-top != 0 {
+			t.Errorf("Reconnect window at height %d = [%d,%d), want an EMPTY window (a session row costs %d display lines)", height, top, bottom, sessionRowsPer)
+		}
+	}
+	if _, bottom := tabWindow(10, 0, 9, sessionRowsPer, sessionRowGap); bottom != 1 {
+		t.Errorf("Reconnect window at height 9 shows %d rows, want 1", bottom)
+	}
+	if _, bottom := tabWindow(10, 0, 12, sessionRowsPer, sessionRowGap); bottom != 2 {
+		t.Errorf("Reconnect window at height 12 shows %d rows, want 2", bottom)
+	}
+}
+
+// The scroll indicators appear exactly when rows are hidden, and sit INSIDE the glued edges:
+// the ↑ immediately above the first rendered row (line 3, right under the tab bar's blank line) and
+// the ↓ immediately below the last, above the filler.
+func TestTabScrollIndicatorsMarkTheRowBlock(t *testing.T) {
+	// A tall list in a short viewport with the cursor in the middle hides rows on both sides.
+	m := tabAppWith(tabFolderRows(30), nil, tabNew)
+	m.height = 14
+	m.folderCursor = 15
+	lines := plainLines(m.View())
+
+	if lines[3] != "↑" {
+		t.Errorf("line 3 = %q, want the ↑ indicator immediately above the first row", lines[3])
+	}
+	first, last := 4, 0
+	for i, l := range lines {
+		if strings.Contains(l, "folder") {
+			last = i
+		}
+	}
+	if !strings.Contains(lines[first], "folder") {
+		t.Errorf("line %d = %q, want the first rendered row directly under the ↑ indicator", first, lines[first])
+	}
+	if lines[last+1] != "↓" {
+		t.Errorf("line %d = %q, want the ↓ indicator immediately below the last row", last+1, lines[last+1])
+	}
+	if lines[last+2] != "" {
+		t.Errorf("line %d = %q, want the filler to start below the ↓ indicator", last+2, lines[last+2])
+	}
+
+	// A list that fits shows neither indicator.
+	fits := tabAppWith(tabFolderRows(3), nil, tabNew)
+	fits.height = 24
+	if frame := plain(fits.View()); strings.Contains(frame, "↑") || strings.Contains(frame, "↓") {
+		t.Errorf("frame = %q, want no scroll indicator when every row fits", frame)
+	}
+
+	// The Reconnect tab windows the same way, and the selected row stays inside the window.
+	rec := tabAppWith(nil, tabSessionRows(30), tabReconnect)
+	rec.height = 16
+	rec.sessionCursor = 20
+	frame := plain(rec.View())
+	if !strings.Contains(frame, "session20") {
+		t.Errorf("frame = %q, want the selected row session20 inside the window", frame)
+	}
+	if !strings.Contains(frame, "↑") || !strings.Contains(frame, "↓") {
+		t.Errorf("frame = %q, want both scroll indicators with 30 rows in a 16-row viewport", frame)
+	}
+	if strings.Contains(frame, "session00") {
+		t.Errorf("frame = %q, want the rows above the window scrolled out", frame)
+	}
+}
+
+// --- rows ---
+
+// A Reconnect row renders as a bold title over a muted ` · `-joined metadata line built from the
+// INJECTED reference instant (not the wall clock) and the cwd rendered relative-under-/work. The
+// selected row carries the accent chevron; an unselected one indents to align.
+func TestTabSessionRowRender(t *testing.T) {
+	defer lipgloss.SetColorProfile(lipgloss.ColorProfile())
+	lipgloss.SetColorProfile(termenv.TrueColor)
+
+	rows := []sessionRow{
+		{title: "fix the bug", cwd: "/work/proj", lastActivityAt: fixedNow.Add(-2 * time.Hour), name: "claude"},
+		{title: "claude-2", cwd: "/work/other", lastActivityAt: fixedNow.Add(-25 * time.Hour), name: "claude-2"},
+	}
+	m := tabAppWith(nil, rows, tabReconnect)
+	m.height = 24
+	lines := m.View()
+	plainL := plainLines(lines)
+
+	// Rows start on line 3 (blank, tab bar, blank), two lines each with a blank separator between.
+	title, meta := plainL[3], plainL[4]
+	if !strings.Contains(title, chevron) || !strings.Contains(title, "fix the bug") {
+		t.Errorf("selected title line = %q, want the chevron + the row's title", title)
+	}
+	if !strings.Contains(strings.Split(lines, "\n")[3], "\x1b[") {
+		t.Errorf("selected title line = %q, want the accent/bold styling", strings.Split(lines, "\n")[3])
+	}
+	if meta != chevronBlank+"2 hours ago · proj" {
+		t.Errorf("metadata line = %q, want %q (relative to the INJECTED now, cwd rendered under /work)", meta, chevronBlank+"2 hours ago · proj")
+	}
+	if plainL[5] != "" {
+		t.Errorf("line 5 = %q, want the blank separator BETWEEN rows", plainL[5])
+	}
+	// The unselected row indents by the chevron width and carries no chevron rune.
+	unselected := plainL[6]
+	if strings.Contains(unselected, strings.TrimSpace(chevron)) {
+		t.Errorf("unselected title line = %q, must NOT carry the chevron rune", unselected)
+	}
+	if !strings.HasPrefix(unselected, chevronBlank) {
+		t.Errorf("unselected title line = %q, want it indented by the chevron width", unselected)
+	}
+	if plainL[7] != chevronBlank+"1 day ago · other" {
+		t.Errorf("second metadata line = %q, want the humanized 1-day-old activity", plainL[7])
+	}
+}
+
+// The injected reference instant is what the metadata is measured against: the SAME rows rendered
+// against a `now` a day later read a day older. A render that reached for the wall clock could not
+// tell these two apart.
+func TestTabSessionRowUsesTheInjectedInstant(t *testing.T) {
+	rows := []sessionRow{{title: "s", cwd: "/work/proj", lastActivityAt: fixedNow.Add(-time.Hour), name: "s"}}
+
+	early := newTabApp(tabAppInput{sessions: rows, tab: tabReconnect, now: fixedNow})
+	late := newTabApp(tabAppInput{sessions: rows, tab: tabReconnect, now: fixedNow.Add(48 * time.Hour)})
+	early.height, late.height = 24, 24
+
+	if got := plain(early.View()); !strings.Contains(got, "1 hour ago") {
+		t.Errorf("frame = %q, want `1 hour ago` against the injected now", got)
+	}
+	if got := plain(late.View()); !strings.Contains(got, "2 days ago") {
+		t.Errorf("frame = %q, want `2 days ago` against an injected now two days later", got)
+	}
+}
+
+// A New row renders as ONE bold line — the folder's display label, chevroned when selected and
+// indented otherwise. The launch cwd is not rendered; it is what Enter carries.
+func TestTabFolderRowRender(t *testing.T) {
+	m := tabAppWith(tabFolderRows(3), nil, tabNew)
+	m.height = 24
+	lines := plainLines(m.View())
+
+	if lines[3] != chevron+"folder00" {
+		t.Errorf("line 3 = %q, want the selected folder row %q", lines[3], chevron+"folder00")
+	}
+	if lines[4] != chevronBlank+"folder01" {
+		t.Errorf("line 4 = %q, want the next folder row indented by the chevron width (one line per row, no separator)", lines[4])
+	}
+	if strings.Contains(strings.Join(lines, "\n"), "Cand00") {
+		t.Errorf("frame = %q, want the display label rendered, not the launch cwd", strings.Join(lines, "\n"))
+	}
+}
+
+// --- edges ---
+
+// An empty Reconnect tab is a real state now that the synthetic rows are gone: it renders (with a
+// count of 0), Enter does nothing, and the arrows are inert.
+func TestTabEmptyReconnectTab(t *testing.T) {
+	m := tabAppWith(tabFolderRows(2), nil, tabReconnect)
+	m.height = 20
+
+	frame := plain(m.View())
+	if !strings.Contains(frame, "Reconnect (0)") {
+		t.Errorf("frame = %q, want the Reconnect label to show a count of 0", frame)
+	}
+	if !strings.Contains(frame, tabFooter) {
+		t.Errorf("frame = %q, want the footer on an empty tab", frame)
+	}
+	if lines := plainLines(m.View()); len(lines) != 20 {
+		t.Errorf("empty tab frame is %d lines, want the viewport's 20 (still glued at both edges)", len(lines))
+	}
+
+	// Enter does nothing: the program issues no command (so it does not quit) and records no
+	// decision — and it does not index off the end of an empty list to find that out.
+	entered, cmd := pressTab(m, "enter")
+	if cmd != nil {
+		t.Errorf("Enter on an empty list issued a command, want the program still running")
+	}
+	if entered.outcome != (outcome{}) {
+		t.Errorf("Enter on an empty list recorded outcome %+v, want none", entered.outcome)
+	}
+	// The arrows are inert.
+	moved := driveTab(m, "down", "down", "up")
+	if moved.sessionCursor != 0 {
+		t.Errorf("cursor after moving on an empty list = %d, want 0", moved.sessionCursor)
+	}
+}
+
+// The New tab is never empty in practice, and this is the invariant that makes it so rather than a
+// branch inside the program: the launch-folder builder yields at least the target row even when the
+// candidate list is empty.
+func TestFolderRowsAreNeverEmpty(t *testing.T) {
+	entries, cursor := buildFolderEntries(nil, "/work/Other")
+	if len(entries) != 1 || cursor != 0 {
+		t.Fatalf("buildFolderEntries(nil) = %d rows at cursor %d, want exactly 1 row at cursor 0", len(entries), cursor)
+	}
+	if entries[0].launchCwd != "/work/Other" {
+		t.Errorf("the single row launches %q, want the target folder /work/Other", entries[0].launchCwd)
+	}
+}
+
+// Height 0 means "no viewport known": the frame renders every row unbounded and is NOT padded down
+// to a glued bottom, because there is no bottom to glue to. The single blank line above the footer
+// stays.
+func TestTabHeightZeroRendersUnboundedAndUnpadded(t *testing.T) {
+	m := tabAppWith(tabFolderRows(12), nil, tabNew) // height stays 0
+	lines := plainLines(m.View())
+
+	// blank + tab bar + blank + 12 rows + blank + footer = 17 lines, with no filler beyond the one.
+	if len(lines) != 17 {
+		t.Fatalf("height-0 frame is %d lines (%q), want 17 (every row, one blank above the footer, no padding)", len(lines), lines)
+	}
+	for i := 0; i < 12; i++ {
+		if !strings.Contains(lines[3+i], fmt.Sprintf("folder%02d", i)) {
+			t.Errorf("line %d = %q, want row folder%02d (height 0 shows every row)", 3+i, lines[3+i], i)
+		}
+	}
+	if lines[15] != "" || lines[16] != tabFooter {
+		t.Errorf("frame tail = %q, want a single blank line then the footer", lines[15:])
+	}
+}
+
+// Two renders of the same state are identical full frames — the model never emits cumulative
+// history, which is what lets Bubble Tea repaint in place.
+func TestTabViewIndependentFrames(t *testing.T) {
+	m := tabAppWith(tabFolderRows(3), tabSessionRows(3), tabReconnect)
+	m.height = 20
+	if first, second := m.View(), m.View(); first != second {
+		t.Errorf("two renders of the same state must be identical full frames:\n%q\n%q", first, second)
+	}
+}
+
+// The viewport height is recorded from tea.WindowSizeMsg and crosses a tab switch — one height for
+// the whole program, so a tab reached by switching never renders as though it had no size.
+func TestTabHeightCrossesTabSwitch(t *testing.T) {
+	const height = 18
+	m := tabAppWith(tabFolderRows(30), tabSessionRows(30), tabNew)
+	sized, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+	switched := driveTab(sized.(tabApp), "right")
+
+	if switched.height != height {
+		t.Errorf("height after the tab switch = %d, want %d", switched.height, height)
+	}
+	if lines := strings.Split(switched.View(), "\n"); len(lines) != height {
+		t.Errorf("Reconnect frame after the switch is %d lines, want %d (30 rows must be windowed, not dumped)", len(lines), height)
+	}
+}
