@@ -35,6 +35,10 @@ import (
 // an in-place attach when no extension is listening; Attach forces an in-place attach AND suppresses
 // the open-session emit (no double-open); NoAttach emits but never falls back to an in-place attach.
 // The cobra --attach/--no-attach flags resolve to these (the zero value is TransportAuto).
+//
+// Both attaching transports need a TERMINAL to attach in, and neither pretends otherwise: without
+// one Attach refuses up front (in Connect, before any client call) and Auto prints instead of
+// falling back (finishSignalPath). NoAttach never attaches, so a terminal is irrelevant to it.
 type Transport int
 
 const (
@@ -83,9 +87,21 @@ type Deps struct {
 	// Attach execs `tmux attach -t =<name>` (replacing the process image in production; tests
 	// record the requested name instead).
 	Attach func(name string) error
-	// IsTTY reports whether a real terminal is attached. It gates every path that would construct
-	// the tea.Program: bare `kc session` creates instead of picking without one (PD-1) and `--ui`
-	// errors out, so the program is NEVER constructed without a terminal.
+	// IsTTY reports whether a real terminal is attached. It gates BOTH of the things in this surface
+	// that need one, and in both cases as a PRE-check:
+	//
+	//   - every path that would construct the tea.Program — bare `kc session` creates instead of
+	//     picking without one (PD-1) and `--ui` errors out, so the program is NEVER constructed
+	//     without a terminal;
+	//   - every path that would exec the tmux attach — `--attach` refuses in Connect and the auto
+	//     no-subscriber fallback prints instead (finishSignalPath), so Attach is NEVER called
+	//     without a terminal.
+	//
+	// The second one has to be a pre-check rather than error handling around Attach: the production
+	// seam is a syscall.Exec (attachTmux, seams.go), which SUCCEEDS here — tmux starts, and it is
+	// tmux, after this process image is gone, that discovers there is no terminal, prints its own
+	// `open terminal failed: not a terminal` and owns the exit code. Nothing downstream of the seam
+	// can recover that.
 	IsTTY func() bool
 	// AttachedNames returns the set of tmux session names that currently have a client attached
 	// (WK-01). Every entrypoint that could OPEN a session reads it ONCE per invocation and threads it
@@ -163,7 +179,7 @@ func (d Deps) folderTarget() string {
 //
 // The routing in full:
 //
-//   - `--new`: create in the launch target. No list, no picker, no TTY requirement.
+//   - `--new`: create in the launch target. No list, no picker, no TTY requirement of its own.
 //   - `--ui`: always the two-tab picker, opening on New whatever the session counts, reusing nothing
 //     automatically (locked decision 1). Without a TTY it is a loud non-zero error rather than a
 //     silent fallback — the operator asked for the UI by name.
@@ -179,10 +195,29 @@ func (d Deps) folderTarget() string {
 // It fails loudly on an empty pwd FIRST (D082): an unknown pwd would mis-scope the routing count and
 // start a session in the wrong place. The attached-set is read ONCE per invocation and threaded down,
 // so no invocation queries tmux twice.
+//
+// Both no-terminal REFUSALS — `--ui` and `--attach` — are hoisted here, ahead of the routing, and
+// that placement is the point: each is a precondition on the whole invocation, so a refusal exits
+// non-zero having created NOTHING. A `--attach` check pushed down to where the attach actually
+// happens (startInCwd's arm) would fire only after Client.Start had already created a session,
+// which is the same false-failure-with-a-side-effect this guard exists to remove. `--ui` is tested
+// first because it names the mode the invocation IS where the transport only modifies it, so
+// `kc session --ui --attach` without a terminal keeps reporting the `--ui` failure (CT-10).
 func Connect(d Deps, mode ConnectMode) int {
 	if d.Pwd == "" {
 		fmt.Fprintln(d.Err, "cannot determine working directory")
 		return 1
+	}
+
+	if !d.IsTTY() {
+		if mode == ConnectUI {
+			fmt.Fprintln(d.Err, "kc session --ui needs a terminal; run `kc session` or `kc session --new` to create one non-interactively, or `kc session attach <name>` to reach a specific session")
+			return 1
+		}
+		if d.Transport == TransportAttach {
+			fmt.Fprintln(d.Err, "kc session --attach needs a terminal to attach in; drop --attach to create a session non-interactively")
+			return 1
+		}
 	}
 
 	switch mode {
@@ -190,10 +225,6 @@ func Connect(d Deps, mode ConnectMode) int {
 		return startInCwd(d, d.launchTarget())
 
 	case ConnectUI:
-		if !d.IsTTY() {
-			fmt.Fprintln(d.Err, "kc session --ui needs a terminal; run `kc session` or `kc session --new` to create one non-interactively, or `kc session attach <name>` to reach a specific session")
-			return 1
-		}
 		resp, err := d.Client.List()
 		if err != nil {
 			fmt.Fprintln(d.Err, "failed to list sessions:", err)
@@ -378,9 +409,9 @@ func applyOutcome(d Deps, o outcome) int {
 
 // startInCwd creates a fresh session in the resolved launch cwd and applies the transport
 // (WK-08/10/16):
-//   - --attach: create WITHOUT emitting (no double-open) and attach in place, no confirmation;
-//   - auto/--no-attach: create emitting; if deliverable -> confirm + exit; else auto falls back to
-//     an in-place attach, no-attach prints the distinct honest line and exits.
+//   - --attach: create WITHOUT emitting (no double-open) and attach in place, no confirmation. It is
+//     reached only on a terminal — Connect refuses `--attach` without one before any create;
+//   - auto/--no-attach: create emitting, then hand the transport decision to finishSignalPath.
 func startInCwd(d Deps, cwd string) int {
 	if d.Transport == TransportAttach {
 		op, _, err := d.Client.Start(cwd, true) // suppress emit (no double-open)
@@ -400,8 +431,11 @@ func startInCwd(d Deps, cwd string) int {
 
 // openExisting opens an EXISTING session by name and applies the transport (WK-09/10/16):
 //   - --attach: skip the signal entirely and attach in place (no emit, no confirmation);
-//   - auto/--no-attach: hit the open-existing route; if deliverable -> confirm + exit; else auto
-//     falls back to an in-place attach (cwd-agnostic via tmux), no-attach prints the honest line.
+//   - auto/--no-attach: hit the open-existing route, then hand the transport decision to
+//     finishSignalPath (the in-place attach it may choose is cwd-agnostic via tmux).
+//
+// It runs only on a terminal: its one caller chain is applyOutcome <- runPicker, and the picker is
+// never constructed without one.
 func openExisting(d Deps, name string) int {
 	if d.Transport == TransportAttach {
 		return attachInPlace(d, name)
@@ -416,9 +450,22 @@ func openExisting(d Deps, name string) int {
 
 // finishSignalPath is the shared transport tail for the emitting create / open-existing paths:
 //   - deliverable -> print the VS Code confirmation and exit 0 (no in-place attach), WK-08/09/15;
-//   - not deliverable + auto -> fall back to an in-place tmux attach, no message, WK-10;
 //   - not deliverable + no-attach -> print the distinct honest line and exit 0 (never the
-//     "Opening…" line, never silent), Q2/WK-16.
+//     "Opening…" line, never silent), Q2/WK-16;
+//   - not deliverable + auto ON A TERMINAL -> fall back to an in-place tmux attach, no message, WK-10;
+//   - not deliverable + auto with NO terminal -> print and exit 0.
+//
+// That last arm is what keeps PD-1 whole. Without a terminal there is no attach to fall back to, and
+// execing one anyway is not a degraded attempt — it is tmux emitting `open terminal failed: not a
+// terminal` and exiting 1 out of an invocation whose create fully SUCCEEDED, which is exactly the
+// scripted caller PD-1 was ruled for. The create is reported, on this process's own message and its
+// own exit code.
+//
+// It gets its OWN line rather than reusing --no-attach's, because the two callers differ in the one
+// thing the line is for — the advice. --no-attach's "Re-run `kc session`" is sound for an operator
+// who declined the attach and can run it again; pointed at a caller with no terminal it would loop
+// them straight back here. So the shared half (the create succeeded, nothing is listening) is worded
+// the same and the advice diverges: name the session and the one command that reaches it.
 func finishSignalPath(d Deps, name string, deliverable bool) int {
 	if deliverable {
 		fmt.Fprintf(d.Out, "Opening session %q in VS Code…\n", name)
@@ -428,11 +475,22 @@ func finishSignalPath(d Deps, name string, deliverable bool) int {
 		fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening. Re-run `kc session` to open it.\n", name)
 		return 0
 	}
+	if !d.IsTTY() {
+		fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening and there is no terminal to attach in. Run `kc session attach %s` from a terminal to reach it.\n", name, name)
+		return 0
+	}
 	return attachInPlace(d, name)
 }
 
 // attachInPlace execs `tmux attach` for the named session in the calling terminal (the no-subscriber
 // fallback / --attach path). It prints no confirmation — the session is right there.
+//
+// Every caller has already established that a terminal exists, and that is a precondition of calling
+// it rather than something it re-checks: the --attach arms of startInCwd/openExisting sit behind
+// Connect's up-front refusal, finishSignalPath's fallback behind its own IsTTY test, and
+// openExisting is reachable only through applyOutcome <- runPicker, which only ever runs on a
+// terminal. Its error branch therefore covers a genuine exec failure (no tmux on PATH), never a
+// missing terminal — see Deps.IsTTY for why the latter could not be caught here anyway.
 func attachInPlace(d Deps, name string) int {
 	if err := d.Attach(name); err != nil {
 		fmt.Fprintln(d.Err, "failed to attach:", err)

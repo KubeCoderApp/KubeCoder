@@ -274,6 +274,9 @@ func TestBareNoTTYZeroRunningCreatesInCwd(t *testing.T) {
 	if client.listCalls != 0 || client.cwdsCalls != 0 {
 		t.Errorf("listCalls=%d cwdsCalls=%d, want 0 and 0 (bare without a TTY consults nothing)", client.listCalls, client.cwdsCalls)
 	}
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none (there is no terminal to attach in)", attached)
+	}
 }
 
 // PD-1 (ruled 2026-07-19, option (c)): without a TTY bare `kc session` NEVER reuses — it creates a
@@ -300,6 +303,107 @@ func TestBareNoTTYWithRunningInCwdStillCreatesPD1(t *testing.T) {
 	if len(client.openCalls) != 0 {
 		t.Errorf("OpenExisting = %v, want none (PD-1: no TTY never reuses)", client.openCalls)
 	}
+	if len(attached) != 0 {
+		t.Errorf("attached = %v, want none (there is no terminal to attach in)", attached)
+	}
+}
+
+// The no-TTY create paths must NEVER exec an attach — the defect this closes (live verification of
+// slice 097 against prd, finding 2). The load-bearing assertion is that Attach is not INVOKED: the
+// production seam is a syscall.Exec that succeeds, so the failure comes from tmux after this process
+// image is gone, and the recording fake's always-nil error means an exit-code assertion alone would
+// pass against the broken code just as it does against the fixed one.
+func TestNoTTYCreateNeverAttaches(t *testing.T) {
+	// Auto transport (bare `kc session` and `--new`): the create SUCCEEDED, so it exits 0 saying so.
+	// It reports honestly — no VS Code window was listening and there was no terminal — and names the
+	// session plus the one command that reaches it.
+	for _, mode := range []struct {
+		name string
+		mode ConnectMode
+	}{{"bare", ConnectAuto}, {"--new", ConnectNew}} {
+		t.Run("auto/"+mode.name, func(t *testing.T) {
+			client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
+			var attached []string
+			d, out, errb := baseDeps(client, &attached, false)
+			d.RunPicker = noPicker(t, "no TTY means create, never pick")
+
+			if code := Connect(d, mode.mode); code != 0 {
+				t.Fatalf("exit = %d, want 0 (the create succeeded)", code)
+			}
+			if len(attached) != 0 {
+				t.Fatalf("attached = %v, want none: tmux attach cannot succeed without a terminal", attached)
+			}
+			if client.startCalls != 1 {
+				t.Errorf("startCalls = %d, want 1 (the create still happens — PD-1)", client.startCalls)
+			}
+			printed := out.String()
+			if !strings.Contains(printed, `Started session "claude-2"`) {
+				t.Errorf("stdout = %q, want it to name the created session", printed)
+			}
+			if !strings.Contains(printed, "kc session attach claude-2") {
+				t.Errorf("stdout = %q, want it to point at the command that reaches the session", printed)
+			}
+			if strings.Contains(printed, "Opening session") {
+				t.Errorf("stdout = %q, must NOT claim a VS Code window was involved", printed)
+			}
+			if errb.Len() != 0 {
+				t.Errorf("stderr = %q, want nothing (a successful create is not a failure)", errb.String())
+			}
+		})
+	}
+
+	// --attach names the attach explicitly, so without a terminal it REFUSES rather than degrading —
+	// and refuses as a precondition, before any client call, so it never exits non-zero having created
+	// a session anyway (which would reproduce the very defect this test guards).
+	for _, mode := range []struct {
+		name string
+		mode ConnectMode
+	}{{"bare", ConnectAuto}, {"--new", ConnectNew}} {
+		t.Run("--attach/"+mode.name, func(t *testing.T) {
+			client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
+			var attached []string
+			d, out, errb := baseDeps(client, &attached, false)
+			d.Transport = TransportAttach
+			d.RunPicker = noPicker(t, "--attach without a terminal refuses; it never picks")
+
+			if code := Connect(d, mode.mode); code != 1 {
+				t.Fatalf("exit = %d, want 1 (--attach was asked for by name and cannot be honoured)", code)
+			}
+			if client.startCalls != 0 || len(client.openCalls) != 0 {
+				t.Errorf("startCalls=%d openCalls=%v, want none: the refusal must not leave a session behind", client.startCalls, client.openCalls)
+			}
+			if len(attached) != 0 {
+				t.Errorf("attached = %v, want none", attached)
+			}
+			if !strings.Contains(errb.String(), "--attach needs a terminal") {
+				t.Errorf("stderr = %q, want a clear message naming the missing terminal", errb.String())
+			}
+			if out.Len() != 0 {
+				t.Errorf("stdout = %q, want nothing (the refusal goes to stderr)", out.String())
+			}
+		})
+	}
+
+	// `--ui --attach` without a terminal fails on --ui: both refusals are true, and the one reported
+	// names the mode the invocation IS rather than the transport modifying it (CT-10's exact line,
+	// which live verification matched, does not move).
+	t.Run("--ui --attach reports the --ui refusal", func(t *testing.T) {
+		client := &fakeClient{listResp: twoSessions(), cwds: []string{"KubeCoder"}}
+		var attached []string
+		d, _, errb := baseDeps(client, &attached, false)
+		d.Transport = TransportAttach
+		d.RunPicker = noPicker(t, "--ui without a TTY must error out, never construct the program")
+
+		if code := Connect(d, ConnectUI); code != 1 {
+			t.Fatalf("exit = %d, want 1", code)
+		}
+		if !strings.Contains(errb.String(), "--ui needs a terminal") {
+			t.Errorf("stderr = %q, want the --ui refusal", errb.String())
+		}
+		if client.startCalls != 0 || len(attached) != 0 {
+			t.Errorf("startCalls=%d attached=%v, want neither", client.startCalls, attached)
+		}
+	})
 }
 
 // Bare ON a TTY with 0 running-in-cwd creates in the caller's cwd, with NO picker and — the fetch
@@ -1252,7 +1356,9 @@ func TestStartErrorFailsLoudly(t *testing.T) {
 	}
 }
 
-// A Start that succeeds but whose attach exec fails is still a non-zero exit.
+// A Start that succeeds but whose attach exec fails is still a non-zero exit. Scoped to a TERMINAL:
+// the attach seam is only ever reached with one, so this is where a genuine exec failure (tmux not on
+// PATH) lives. Without a terminal there is no exec to fail — see TestNoTTYCreateNeverAttaches.
 func TestStartExecErrorFailsLoudly(t *testing.T) {
 	client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-3"}}
 	var out, errb bytes.Buffer
@@ -1262,7 +1368,7 @@ func TestStartExecErrorFailsLoudly(t *testing.T) {
 		Out:    &out,
 		Err:    &errb,
 		Attach: func(string) error { return fmt.Errorf("exec failed") },
-		IsTTY:  func() bool { return false },
+		IsTTY:  func() bool { return true },
 	}
 	if code := Connect(d, ConnectNew); code == 0 {
 		t.Fatalf("exit = %d, want non-zero", code)
@@ -1286,10 +1392,12 @@ func TestCreateTransportBranching(t *testing.T) {
 			t.Errorf("attached = %v, want none", attached)
 		}
 	})
+	// The fallback is a TERMINAL behaviour: it execs a tmux attach into the calling terminal, so it
+	// only fires where there is one. The no-terminal half of this arm is TestNoTTYCreateNeverAttaches.
 	t.Run("not deliverable falls back to attach", func(t *testing.T) {
 		client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}}
 		var attached []string
-		d, out, _ := baseDeps(client, &attached, false)
+		d, out, _ := baseDeps(client, &attached, true)
 		if code := Connect(d, ConnectNew); code != 0 {
 			t.Fatalf("exit = %d, want 0", code)
 		}
@@ -1305,10 +1413,11 @@ func TestCreateTransportBranching(t *testing.T) {
 // TS-10-01: --attach forces an in-place attach AND suppresses the emit, on every mode — a create
 // posts suppressEmit=true, and an open-existing skips the signal entirely.
 func TestAttachTransportOnEveryMode(t *testing.T) {
+	// On a TERMINAL — `--attach` without one refuses before the create (TestNoTTYCreateNeverAttaches).
 	t.Run("--new create", func(t *testing.T) {
 		client := &fakeClient{startResp: contracts.SessionOpResult{Name: "claude-2"}, startDeliverable: true}
 		var attached []string
-		d, out, _ := baseDeps(client, &attached, false)
+		d, out, _ := baseDeps(client, &attached, true)
 		d.Transport = TransportAttach
 		if code := Connect(d, ConnectNew); code != 0 {
 			t.Fatalf("exit = %d, want 0", code)

@@ -119,6 +119,13 @@ Three consequences were put to the operator and accepted:
 - a script calling bare `kc session` **in a loop accumulates sessions**;
 - **`kc session attach <name>`** is the non-interactive way to reach a specific existing session.
 
+**What that create reports.** It exits **0**, on the CLI's own message. With no VS Code subscriber
+there is nothing to signal and no terminal to fall back into, so it prints one line naming the created
+session and the command that reaches it (`kc session attach <name>`, from a terminal). It
+deliberately does **not** reuse `--no-attach`'s line: that one advises re-running `kc session`, which
+is sound for an operator who declined the attach and would loop a caller with no terminal straight
+back to where it started. `--attach` in the same no-terminal setup **refuses** instead (below).
+
 ## Transport — where a session opens (D103)
 
 Transport is **orthogonal** to which form ran: `--attach` / `--no-attach` combine with bare, `--new`
@@ -130,15 +137,30 @@ hits `POST /local/sessions/{name}/open` (see
 [../api/localhost-subpath.md](../api/localhost-subpath.md)). If the signal is **deliverable** (a
 subscriber is connected) it prints a short confirmation (`Opening session "<name>" in VS Code…`) and
 exits 0 without attaching; if **not** deliverable it falls back to attaching in the calling terminal
-(a bare pod shell with no extension still works).
+(a bare pod shell with no extension still works) — **when there is a terminal to attach in**. With
+none, there is nothing to fall back into, so it prints and exits 0 instead (above).
 
 - `--attach` forces an in-place attach **and** suppresses the emit entirely (no double-open),
-  regardless of subscriber, with no confirmation.
+  regardless of subscriber, with no confirmation. It **needs a terminal**: without one it is a loud
+  non-zero refusal naming what to drop, on the `--ui` precedent — the operator asked for the attach
+  by name, so it is not silently degraded into something else.
 - `--no-attach` still emits but **never** falls back to an in-place attach: deliverable → the
   confirmation; no subscriber → a **distinct honest line** telling the operator to re-run
   `kc session` (never the false "Opening…" line, never silent).
 - The two are **mutually exclusive** (both set is a cobra usage error: the `Error:` line plus the
   usage block on stderr, exit 2). They live on `session`; `session attach` carries neither.
+
+**No path calls the tmux-attach seam without a terminal, and the check is always a *pre*-check.** The
+production seam replaces the process image (`syscall.Exec`), so attaching without a terminal is not a
+failure this process can catch and report: the exec *succeeds*, tmux starts, and it is tmux — after
+the CLI's image is gone — that discovers the missing terminal, emits its own
+`open terminal failed: not a terminal` and owns the exit code. Nothing downstream of the seam can
+recover that. So both no-terminal rules are decided ahead of it: `--attach` refuses in `Connect`,
+before the routing and before any create, and the auto fallback tests for a terminal in the shared
+tail. Refusing `--attach` **up front** rather than where the attach happens is what keeps it from
+exiting non-zero having already created a session — the same false-failure-with-a-side-effect the
+auto path's rule removes. The picker's own attach paths need no rule of their own: the program is
+never constructed without a terminal, so everything reachable through it already has one.
 
 ## The two-tab picker
 
