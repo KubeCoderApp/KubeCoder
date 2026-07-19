@@ -470,12 +470,15 @@ _NOTIFICATION_BUDGET = 3900
 # now counts its own inter-line newlines, so _SETUP_BUDGET is a TRUE rendered-length ceiling (a
 # section of many tiny failed steps used to overshoot it by ~one char per step) — and it counts the
 # `Open in Headlamp` link too (_HEADLAMP_LINK_BUDGET above): the link's cost comes off the step
-# ceiling instead of riding on top of it, which with a ~180-char configured template took this very
+# ceiling instead of riding on top of it. Back when it rode on top, a long link took this very
 # error branch to 4205 rendered chars — an unrenderable message. The two mutually-exclusive
 # worst-case branches therefore both close under 4096 with real headroom — measured by sweeping
 # every setup-step shape (tiny steps pack the newline overhead hardest) against every per-field cap
-# maxed simultaneously, with and without that pathological template (the link never raises the
-# maximum now, since the steps give way by at least what it costs):
+# maxed simultaneously, across every link shape the renderer can produce: one sized exactly at
+# _HEADLAMP_LINK_BUDGET (the longest _headlamp_link can emit, since anything past it is dropped
+# whole), the realistic ~85-char link the controller mints (`<externalBaseUrl>/logs/<envId>`, D171 —
+# the bot holds no template of its own), and no link at all. The maxima below fall on that last
+# shape — the link never raises the maximum, since the steps give way by at least what it costs:
 #     error branch   (error line ~600, no ports / no samba)                      max 3914  < 4096
 #     running branch (ports ≈425 + samba ≈95, no error line)                     max 3839  < 4096
 # See test_render.py::test_env_detail_worst_case_* for the measured, non-vacuous guards.
