@@ -15,6 +15,13 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/session"
 )
 
+// windowIdEnvVar is the environment variable the VS Code extension injects into the terminals a
+// given window creates, carrying that window's own opaque id (KUBECODER_ prefix per D106 — it is a
+// KubeCoder-owned variable, so no upstream-name exemption applies). `kc` reads it once per
+// invocation and sends it on whichever emitting route the invocation takes, so the open-session
+// signal names the window that asked. Unset is the normal case, not an error.
+const windowIdEnvVar = "KUBECODER_VSCODE_WINDOW_ID"
+
 // NewDeps wires the production seams: the real localhost client, the Bubble Tea program runner
 // over os.Stdin/os.Stdout, the stdout/stderr writers, the tmux-attach exec (replacing the process
 // image), and the TTY detector. The transport (auto/attach/no-attach) is threaded from the cobra
@@ -27,9 +34,14 @@ func NewDeps(transport Transport) Deps {
 	// silently mis-scoping the picker or starting in env.cwd.
 	pwd, _ := os.Getwd()
 	return Deps{
-		Pwd:       pwd,
-		Client:    localclient.New(),
-		Transport: transport,
+		Pwd: pwd,
+		// Observe the originating VS Code window ONCE, here, on the Pwd precedent — a value read from
+		// the process inside the production constructor, so every mode gets it without a second read
+		// and every test drives it through the Deps field instead of the real environment. An unset
+		// variable yields "" (no originating window), which is the ordinary plain-shell case.
+		VSCodeWindowId: os.Getenv(windowIdEnvVar),
+		Client:         localclient.New(),
+		Transport:      transport,
 		RunPicker: func(m tea.Model) (tea.Model, error) {
 			// The interactive views are an alternate-screen TUI application (D163): the program
 			// takes the whole screen for its lifetime and leaves the operator's scrollback

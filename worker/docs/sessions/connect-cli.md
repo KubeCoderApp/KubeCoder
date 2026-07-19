@@ -126,12 +126,14 @@ Three consequences were put to the operator and accepted:
 - a script calling bare `kc session` **in a loop accumulates sessions**;
 - **`kc session attach <name>`** is the non-interactive way to reach a specific existing session.
 
-**What that create reports.** It exits **0**, on the CLI's own message. With no VS Code subscriber
-there is nothing to signal and no terminal to fall back into, so it prints one line naming the created
+**What that create reports.** It exits **0**, on the CLI's own message. With nothing that would open
+the signal and no terminal to fall back into, it prints one line naming the created
 session and the command that reaches it (`kc session attach <name>`, from a terminal). It
 deliberately does **not** reuse `--no-attach`'s line: that one advises re-running `kc session`, which
 is sound for an operator who declined the attach and would loop a caller with no terminal straight
-back to where it started. `--attach` in the same no-terminal setup **refuses** instead (below).
+back to where it started. Like `--no-attach`'s, this line branches on whether `kc` sent a window id
+(see [Transport](#transport--where-a-session-opens-d103)); the `kc session attach` remedy is the same
+either way. `--attach` in the same no-terminal setup **refuses** instead (below).
 
 ## Transport — where a session opens (D103)
 
@@ -141,19 +143,46 @@ and `--ui` alike, and both a create and an open-existing end in the same tail.
 By default the CLI **signals** the extension rather than attaching in the calling terminal: on create
 it emits the open-session signal (via the localhost create route), on opening an existing session it
 hits `POST /local/sessions/{name}/open` (see
-[../api/localhost-subpath.md](../api/localhost-subpath.md)). If the signal is **deliverable** (a
-subscriber is connected) it prints a short confirmation (`Opening session "<name>" in VS Code…`) and
+[../api/localhost-subpath.md](../api/localhost-subpath.md)). If the signal is **deliverable** it
+prints a short confirmation (`Opening session "<name>" in VS Code…`) and
 exits 0 without attaching; if **not** deliverable it falls back to attaching in the calling terminal
-(a bare pod shell with no extension still works) — **when there is a terminal to attach in**. With
+— **when there is a terminal to attach in**. With
 none, there is nothing to fall back into, so it prints and exits 0 instead (above).
+
+**Deliverable means "some connected subscriber would ACCEPT this signal"**, not "a subscriber is
+connected". Both routes carry the **originating VS Code window id** — read once per invocation from
+`KUBECODER_VSCODE_WINDOW_ID` into `Deps.VSCodeWindowId` (the `Pwd` constructor-observation
+precedent), so one read serves both — and a subscriber declares the window it speaks for when it
+subscribes. A subscriber accepts iff the signal carries no window id, or the subscriber declared
+none, or the two are equal; the worker counts only those. See
+[the deliverability rule](../api/localhost-subpath.md#deliverability-is-routing-aware).
+
+So there are **two** ways a signal is not deliverable, and only the first used to exist:
+
+1. **nothing is subscribed** — a bare pod shell with no extension. Still works: the fallback attaches.
+2. **subscribers are connected and none accepts** — the calling terminal carries a window id no live
+   window declared. The ordinary way in is a **window reload**: terminals restored across one keep
+   the previous activation's `KUBECODER_VSCODE_WINDOW_ID`.
 
 - `--attach` forces an in-place attach **and** suppresses the emit entirely (no double-open),
   regardless of subscriber, with no confirmation. It **needs a terminal**: without one it is a loud
   non-zero refusal naming what to drop, on the `--ui` precedent — the operator asked for the attach
   by name, so it is not silently degraded into something else.
 - `--no-attach` still emits but **never** falls back to an in-place attach: deliverable → the
-  confirmation; no subscriber → a **distinct honest line** telling the operator to re-run
-  `kc session` (never the false "Opening…" line, never silent).
+  confirmation; not deliverable → a **distinct honest line** (never the false "Opening…" line, never
+  silent). That line **branches on the window id `kc` itself sent**, because that is the only
+  discriminator it holds — the worker returns one deliverability bool and no cause, and none of the
+  carriers (`StartResponse`, `OpenResponse`, both `Client` methods, `finishSignalPath`) widens to add
+  one:
+  - **no window id sent** → every subscriber would have accepted, so not-deliverable is *certainly*
+    cause (1). The line says outright that no VS Code window is listening and to re-run `kc session`.
+  - **a window id sent** → causes (1) and (2) are indistinguishable locally. The line does **not**
+    claim nothing is listening, and its remedy is not "re-run here" — this terminal's environment
+    still carries the same id, so that reproduces the outcome. It points at a fresh terminal in the
+    wanted window, or `kc session attach <name>`, which works under either cause.
+
+  The **no-terminal** line (the auto path with nowhere to attach) branches the same way for the same
+  reason; its `kc session attach` remedy already held under both causes, so only the claim changes.
 - The two are **mutually exclusive** (both set is a cobra usage error: the `Error:` line plus the
   usage block on stderr, exit 2). They live on `session`; `session attach` carries neither.
 

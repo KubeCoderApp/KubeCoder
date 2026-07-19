@@ -237,7 +237,7 @@ func TestStartLowestFreeAndRunning(t *testing.T) { // TS-01-01 (WK-01/WK-05/RE-0
 	l := newFakeLauncher()
 	m, cfg, _ := newManager(t, l)
 
-	out, err := m.Start("", false)
+	out, err := m.Start("", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestStartAllocatesOverHeadlessReservation(t *testing.T) {
 	// Create does through the same shared instance in production).
 	m.authority.Allocate(contracts.SessionModeHeadless)
 
-	out, err := m.Start("", false)
+	out, err := m.Start("", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestStartChosenCwdVerbatim(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 
-	out, err := m.Start("/work/DesignAssistant", false)
+	out, err := m.Start("/work/DesignAssistant", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestStartCwdOutsideWorkNotReRooted(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 
-	if _, err := m.Start("/home/me", false); err != nil {
+	if _, err := m.Start("/home/me", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := ReadRegistry().Sessions[0].Cwd; got != "/home/me" {
@@ -336,7 +336,7 @@ func TestStartCwdIsWorkRoot(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 
-	if _, err := m.Start("/work", false); err != nil {
+	if _, err := m.Start("/work", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := ReadRegistry().Sessions[0].Cwd; got != "/work" {
@@ -362,7 +362,7 @@ func TestStartFoldsReportWaitingInHolder(t *testing.T) { // TS-06-04
 	// via PATH 2c.
 	l.reportOnLaunch["claude"] = Report{SessionId: "folded-id", LastActivityAt: "2026-06-19T13:00:00Z"}
 
-	out, err := m.Start("", false)
+	out, err := m.Start("", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -381,7 +381,7 @@ func TestStartNoReportYieldsDefinedEmptyId(t *testing.T) { // TS-06-05
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
 
-	out, err := m.Start("", false)
+	out, err := m.Start("", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestStartSpawnFailurePersistsNothing(t *testing.T) {
 	m, _, _ := newManager(t, l)
 	m.dispatchWatch = func(func()) { t.Error("a failed spawn must not dispatch a survival watch") }
 
-	if _, err := m.Start("", false); err == nil {
+	if _, err := m.Start("", "", false); err == nil {
 		t.Fatalf("expected Start to error when the tmux spawn itself fails")
 	}
 	if got := ReadRegistry().Sessions; len(got) != 0 {
@@ -420,13 +420,13 @@ func TestStartSpawnFailurePersistsNothing(t *testing.T) {
 func TestStartOptimisticPersistsAndEmitsBeforeSurvival(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{subs: 1}
+	sig := &fakeOpenSignaler{declared: []string{""}}
 	m.openSignaler = sig
 	l.dies["claude"] = true // the fresh Claude collapses inside the launch-settle window
 	var watch func()
 	m.dispatchWatch = func(w func()) { watch = w } // hold it: Start must not depend on it
 
-	out, err := m.Start("", false)
+	out, err := m.Start("", "", false)
 	if err != nil {
 		t.Fatalf("Start must succeed on a spawned-then-dying Claude (optimistic create): %v", err)
 	}
@@ -469,7 +469,7 @@ func TestStartSurvivingLaunchWatchIsNoOp(t *testing.T) {
 	m, _, _ := newManager(t, l) // the helper runs the watch synchronously inside Start
 	h := captureLogs(t)
 
-	if _, err := m.Start("", false); err != nil {
+	if _, err := m.Start("", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := ReadRegistry().Sessions; len(got) != 1 {
@@ -492,7 +492,7 @@ func TestStartWatchNeverReapsWasRunningRow(t *testing.T) {
 	var watch func()
 	m.dispatchWatch = func(w func()) { watch = w }
 
-	if _, err := m.Start("", false); err != nil {
+	if _, err := m.Start("", "", false); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	// SIGTERM lands before the watch's poll returns.
@@ -524,7 +524,7 @@ func TestStartWatchNoDeathLogOnDeliberateTeardown(t *testing.T) {
 		var watch func()
 		m.dispatchWatch = func(w func()) { watch = w } // hold the watch: the teardown lands first
 
-		if _, err := m.Start("", false); err != nil {
+		if _, err := m.Start("", "", false); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if err := m.Stop("claude"); err != nil { // kills tmux and removes the row
@@ -547,7 +547,7 @@ func TestStartWatchNoDeathLogOnDeliberateTeardown(t *testing.T) {
 		var watch func()
 		m.dispatchWatch = func(w func()) { watch = w }
 
-		if _, err := m.Start("", false); err != nil {
+		if _, err := m.Start("", "", false); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if _, err := m.Clear("claude"); err != nil { // kills and relaunches fresh in the same slot
@@ -585,7 +585,7 @@ func TestStartProductionDispatchIsAsync(t *testing.T) {
 	m.statusSignal = func() { persists <- struct{}{} } // write() fires this on every successful persist
 
 	started := make(chan error, 1)
-	go func() { _, err := m.Start("", false); started <- err }()
+	go func() { _, err := m.Start("", "", false); started <- err }()
 
 	// THE assertion: Start returns while the survival poll is still parked — the watch is off the
 	// request path. A synchronous dispatch would park here until the timeout.
@@ -1214,7 +1214,7 @@ func TestStateMachineRaceFree(t *testing.T) { // TS-04-06 (run under -race)
 		for i := 0; i < 50; i++ {
 			m.List()
 			_ = m.Stop("claude-2")
-			_, _ = m.Start("", false)
+			_, _ = m.Start("", "", false)
 		}
 	}()
 	// SIGTERM-style flip.

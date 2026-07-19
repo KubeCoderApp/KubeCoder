@@ -53,11 +53,14 @@ type killSessionFunc func(name string) error
 // correct for the boot RestoreAll path (no emit on restore anyway).
 type noopSignaler struct{}
 
-func (noopSignaler) Forward(opensession.Signal)             {}
-func (noopSignaler) Subscribe() chan opensession.Signal     { return make(chan opensession.Signal) }
-func (noopSignaler) Unsubscribe(ch chan opensession.Signal) {}
-func (noopSignaler) SubscriberCount() int                   { return 0 }
-func (noopSignaler) ShutdownC() <-chan struct{}             { return nil }
+func (noopSignaler) Forward(opensession.Signal) {}
+func (noopSignaler) Subscribe(string) chan opensession.Signal {
+	return make(chan opensession.Signal)
+}
+func (noopSignaler) Unsubscribe(ch chan opensession.Signal)    {}
+func (noopSignaler) DeliverableCount(s opensession.Signal) int { return 0 }
+func (noopSignaler) SubscriberCount() int                      { return 0 }
+func (noopSignaler) ShutdownC() <-chan struct{}                { return nil }
 
 // Manager is the single reusable seam over the per-env session registry. It owns the registry
 // file IO, the running<->was-running status machine, the monitor (reaper), and the SIGTERM
@@ -87,7 +90,7 @@ type Manager struct {
 	// m.mu (WK-08) and is overridable in tests so they never read a real transcript.
 	activity lastActivityDeriver
 	// openSignaler is the open-session hub the manager Forwards a signal to on a genuine create
-	// (Start) and on an open-existing request (OpenExisting), and reads SubscriberCount from for
+	// (Start) and on an open-existing request (OpenExisting), and reads DeliverableCount from for
 	// deliverability (D103). It is field-injected (the kill/now/summarizer idiom): NewManager
 	// defaults it to a no-op so the signature stays stable; production wires the real
 	// opensession.Hub via SetOpenSignaler; in-package tests set it directly (like m.kill).
@@ -262,16 +265,18 @@ func (m *Manager) resolveCwd(requested string) string {
 // (WK-04). A Claude that spawns and then dies instantly now returns SUCCESS — the accepted
 // consequence — and the watch removes the row.
 //
-// On success it emits ONE open-session signal (WK-03) carrying the assigned name + the RECORDED
+// On success it emits ONE open-session signal (WK-03) carrying the assigned name, the RECORDED
 // entry cwd (what the persist step wrote, after any FoldReport overwrite — NOT a recomputed
 // resolveCwd(cwd), so the emitted cwd can never diverge from the registry cwd a later open-existing
-// carries, WK-02), and reports whether it was deliverable (a subscriber connected at emit time).
+// carries, WK-02) and windowId, and reports whether it was deliverable (a connected subscriber would
+// have ACCEPTED it at emit time). windowId is the VS Code window the request originated in, empty
+// when there is none — it describes the REQUEST and is never persisted onto the session row.
 // suppressEmit (the --attach path) skips the Forward and leaves deliverable=false. The emit runs
 // under the manager lock; Forward is non-blocking so it cannot stall the lock. The row is persisted
 // BEFORE the SessionStart hook has reported, so the result's sessionId is typically empty; it
 // converges when ReportStarted folds the real id into the existing row (PATH 1b).
-func (m *Manager) Start(cwd string, suppressEmit bool) (runtime.StartOutcome, error) {
-	out, name, err := m.startLocked(cwd, suppressEmit)
+func (m *Manager) Start(cwd, windowId string, suppressEmit bool) (runtime.StartOutcome, error) {
+	out, name, err := m.startLocked(cwd, windowId, suppressEmit)
 	if err != nil {
 		return runtime.StartOutcome{}, err
 	}
@@ -286,7 +291,7 @@ func (m *Manager) Start(cwd string, suppressEmit bool) (runtime.StartOutcome, er
 // allocated name alongside the outcome so Start can dispatch the survival watch for it once the lock
 // is released. Everything it does is unchanged from the blocking era EXCEPT that the persist no longer
 // waits for survival.
-func (m *Manager) startLocked(cwd string, suppressEmit bool) (runtime.StartOutcome, string, error) {
+func (m *Manager) startLocked(cwd, windowId string, suppressEmit bool) (runtime.StartOutcome, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -303,7 +308,7 @@ func (m *Manager) startLocked(cwd string, suppressEmit bool) (runtime.StartOutco
 	}
 	deliverable := false
 	if !suppressEmit {
-		deliverable = m.emitOpenSignal(result.Name, recordedCwd)
+		deliverable = m.emitOpenSignal(result.Name, recordedCwd, windowId)
 	}
 	return runtime.StartOutcome{Result: result, Deliverable: deliverable}, name, nil
 }
@@ -343,10 +348,12 @@ func (m *Manager) watchLaunch(name string) {
 
 // OpenExisting requests the extension open an EXISTING session by name (signal-only — it creates no
 // session). It looks the name up under the manager lock, returns ErrUnknownSession (mapped to 404)
-// with NO emit for an unknown name, else emits ONE open-session signal carrying the name + the
+// with NO emit for an unknown name — with or without a window id, the name error is decided before
+// the body's contribution is used — else emits ONE open-session signal carrying the name, the
 // registry's recorded cwd (so a cross-folder reconnect opens in the session's own dir, WK-14) and
-// reports deliverability (WK-06/07).
-func (m *Manager) OpenExisting(name string) (bool, error) {
+// windowId, and reports deliverability (WK-06/07). This is the SAME signal shape Start emits: the
+// extension cannot tell the two emitters apart and does not need to.
+func (m *Manager) OpenExisting(name, windowId string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -355,7 +362,7 @@ func (m *Manager) OpenExisting(name string) (bool, error) {
 	if idx < 0 {
 		return false, ErrUnknownSession // NO emit (WK-06)
 	}
-	return m.emitOpenSignal(name, state.Sessions[idx].Cwd), nil
+	return m.emitOpenSignal(name, state.Sessions[idx].Cwd, windowId), nil
 }
 
 // ReportStarted folds a started-session report (the SessionStart hook's loopback POST) into the
@@ -396,13 +403,16 @@ func (m *Manager) ReportStarted(report runtime.SessionReport) {
 	slog.Info("folded session report", "name", report.Name, "sessionId", entry.SessionId)
 }
 
-// emitOpenSignal reads the open-session hub's subscriber count (deliverability at emit time, a
-// non-atomic read — the accepted caveat, D103) then Forwards exactly one Signal. Caller holds the
-// lock; Forward is non-blocking.
-func (m *Manager) emitOpenSignal(name, cwd string) bool {
-	deliverable := m.openSignaler.SubscriberCount() > 0
-	m.openSignaler.Forward(opensession.Signal{Name: name, Cwd: cwd})
-	slog.Info("open-session signal emitted", "name", name, "cwd", cwd, "deliverable", deliverable)
+// emitOpenSignal builds the one Signal both emitters send, reads how many connected subscribers
+// would ACCEPT it (deliverability at emit time — a single non-blocking read, still non-atomic with
+// the fan-out, the accepted caveat D103) then Forwards it. Deliverability is routing-aware: a
+// windowId no live subscriber declared counts zero, so `kc` falls back to attaching in place rather
+// than confirming an open no window will perform. Caller holds the lock; Forward is non-blocking.
+func (m *Manager) emitOpenSignal(name, cwd, windowId string) bool {
+	sig := opensession.Signal{Name: name, Cwd: cwd, WindowId: windowId}
+	deliverable := m.openSignaler.DeliverableCount(sig) > 0
+	m.openSignaler.Forward(sig)
+	slog.Info("open-session signal emitted", "name", name, "cwd", cwd, "windowId", windowId, "deliverable", deliverable)
 	return deliverable
 }
 

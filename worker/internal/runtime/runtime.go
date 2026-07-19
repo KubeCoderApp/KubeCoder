@@ -57,13 +57,22 @@ type Notifier interface {
 // registry, via Subscribe/Unsubscribe). It is DELIBERATELY DISTINCT from Notifier (WK-05) — a
 // separate typed hub so an open-session signal never reaches a /notifications subscriber and a
 // controller forward never reaches an open-session subscriber. Forward is best-effort (drops with no
-// subscriber, never blocks); SubscriberCount reports deliverability at emit time (a non-atomic read,
-// the accepted caveat). Exposed as an interface so the HTTP layer stays decoupled from the concrete
-// hub and tests inject a fake.
+// subscriber, never blocks) and BROADCASTS — it applies no routing. Deliverability at emit time is
+// DeliverableCount, which counts only the subscribers that would ACCEPT the signal being emitted
+// (opensession.Accepts); it is still a single non-blocking read, and still non-atomic with the
+// fan-out (the accepted caveat, D103). Exposed as an interface so the HTTP layer stays decoupled
+// from the concrete hub and tests inject a fake.
 type OpenSignaler interface {
 	Forward(s opensession.Signal)
-	Subscribe() chan opensession.Signal
+	// Subscribe registers a subscriber DECLARING the VS Code window it speaks for (empty declares
+	// none, i.e. accepts everything) and returns its channel.
+	Subscribe(windowId string) chan opensession.Signal
 	Unsubscribe(ch chan opensession.Signal)
+	// DeliverableCount reports how many connected subscribers would accept s — the emit-time
+	// deliverability read.
+	DeliverableCount(s opensession.Signal) int
+	// SubscriberCount reports how many subscribers are connected, whatever they declared. It is an
+	// observability read (the SSE connect log) and is NOT deliverability.
 	SubscriberCount() int
 	// ShutdownC returns the hub's shutdown-broadcast channel: the open-events SSE handler selects on
 	// it so a worker shutdown ends the parked stream promptly (parity with Notifier). A nil channel
@@ -100,8 +109,9 @@ type CwdLister interface {
 
 // StartOutcome is the worker-internal result of a session create (Sessions.Start): the wire
 // SessionOpResult the surface-③ POST /sessions returns verbatim, PLUS whether the open-session
-// signal was deliverable (a subscriber connected at emit time) so the localhost create handler can
-// report it to the CLI. Deliverable never reaches the controller — surface ③ writes only Result.
+// signal was deliverable (a connected subscriber would have ACCEPTED it at emit time) so the
+// localhost create handler can report it to the CLI. Deliverable never reaches the controller —
+// surface ③ writes only Result.
 type StartOutcome struct {
 	Result      contracts.SessionOpResult
 	Deliverable bool
@@ -143,17 +153,20 @@ type Sessions interface {
 	// the headless engine does not own.
 	Status(name string) (contracts.StatusSnapshot, error)
 	// Start creates a fresh session in cwd. It emits ONE open-session signal on success (unless
-	// suppressEmit is set, the --attach path) carrying the assigned name + the recorded entry cwd,
-	// and returns the wire result PLUS whether that signal was deliverable (D103). A non-surviving
-	// launch returns a plain error (surface ③ / localhost map it to 500) with no emit.
-	Start(cwd string, suppressEmit bool) (StartOutcome, error)
+	// suppressEmit is set, the --attach path) carrying the assigned name, the recorded entry cwd and
+	// windowId — the VS Code window the request originated in, empty when there is none (the bot's
+	// surface-③ path, or `kc` from a plain pod shell) — and returns the wire result PLUS whether that
+	// signal was deliverable (D103). A non-surviving launch returns a plain error (surface ③ /
+	// localhost map it to 500) with no emit.
+	Start(cwd, windowId string, suppressEmit bool) (StartOutcome, error)
 	Stop(name string) error
 	Clear(name string) (contracts.SessionOpResult, error)
 	// OpenExisting requests the extension open an EXISTING session by name (signal-only — creates no
-	// session): it emits one open-session signal carrying the name + the registry's recorded cwd and
-	// returns whether the signal was deliverable. An unknown name returns the unknown-session
-	// sentinel (session.IsUnknownSession) which the server maps to 404, and emits NO signal.
-	OpenExisting(name string) (deliverable bool, err error)
+	// session): it emits one open-session signal carrying the name, the registry's recorded cwd and
+	// windowId (the originating VS Code window, empty when there is none) and returns whether the
+	// signal was deliverable. An unknown name returns the unknown-session sentinel
+	// (session.IsUnknownSession) which the server maps to 404, and emits NO signal.
+	OpenExisting(name, windowId string) (deliverable bool, err error)
 	// ReportStarted folds a started-session report (the SessionStart hook's loopback POST) into the
 	// registry / report holder under the manager mutex, arrival-order-independently: it stores the
 	// report (incl. resumedFrom for the status derivation) and, if the named registry entry already

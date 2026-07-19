@@ -38,9 +38,11 @@ func toolOK(msg string) *mcpsdk.CallToolResult {
 // local action and sends no Telegram message — the controller acts on the forward. It unmarshals
 // and validates message itself (the served schema is not auto-enforced on this path); a
 // missing/empty/whitespace-only message returns a tool error and forwards nothing. It does NOT
-// require the session header. After validation it reads whether a subscriber is connected
-// (SubscriberCount() > 0 at emit time, mirroring session.emitOpenSignal's accepted non-atomic read,
-// D103), forwards best-effort regardless, then returns toolOK when delivered / toolError("…retry")
+// require the session header. After validation it reads whether a subscriber is connected on the
+// NOTIFY hub (SubscriberCount() > 0 at emit time — the same accepted non-atomic timing as
+// session.emitOpenSignal, though not the same rule: that one counts only subscribers whose declared
+// window accepts the signal, D103), forwards best-effort regardless, then returns toolOK when
+// delivered / toolError("…retry")
 // when the forward could not be delivered (no controller subscriber) so the agent knows to retry.
 func notificationHandler(rt *runtime.Runtime) mcpsdk.ToolHandler {
 	return func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {

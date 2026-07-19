@@ -89,13 +89,17 @@ func New(rt *runtime.Runtime) http.Handler {
 		// path opens a terminal with no controller change), but the controller does NOT need
 		// deliverability: surface ③ writes a PURE contracts.SessionOpResult and never exposes the
 		// StartOutcome.Deliverable flag.
+		//
+		// It passes an EMPTY window id, and the wire SessionStartRequest gains no field for one: the
+		// bot has no VS Code window, and an empty id is accepted by every subscriber — so a Telegram
+		// create keeps opening a panel in every connected window, exactly as before.
 		var req contracts.SessionStartRequest
 		_ = json.NewDecoder(r.Body).Decode(&req) // forgiving: a decode error leaves cwd ""
 		cwd := ""
 		if req.Cwd != nil {
 			cwd = *req.Cwd
 		}
-		outcome, err := rt.Sessions.Start(cwd, false)
+		outcome, err := rt.Sessions.Start(cwd, "", false)
 		if err != nil {
 			writeInternal(w, "failed to start session")
 			return

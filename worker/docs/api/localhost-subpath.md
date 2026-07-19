@@ -47,15 +47,19 @@ no second registry/tmux implementation.
   The in-pod VS Code session-restore extension filters the same way for its own restore plan.
 - `POST /local/sessions` — start a fresh session in the request body's **cwd** (the connect CLI's
   resolved launch cwd) and return its identity **plus `deliverable`**. The body is decoded
-  **forgivingly**: an empty/absent/malformed body yields cwd `""` (default to the env cwd), never a
-  4xx — the localhost surface is the CLI's own trusted in-pod client (`StartRequest` is a
-  worker-local, non-contract shape, D082, so carrying that cwd needs no wire change). The body also
-  carries an optional
+  **forgivingly**: an empty/absent/malformed body yields cwd `""` (default to the env cwd) and
+  `windowId` `""`, never a 4xx — the localhost surface is the CLI's own trusted in-pod client
+  (`StartRequest` is a worker-local, non-contract shape, D082, so carrying these fields needs no wire
+  change). The body also carries an optional
   `suppressEmit` boolean: `true` (the CLI's `--attach` path) creates **without** emitting an
-  open-session signal, so a connected extension does not *also* open a transient terminal. On a
-  normal create the worker emits one open-session signal (see below); the response is the worker-local
-  `StartResponse` = the wire `SessionOpResult` fields **plus** `deliverable` (a subscriber was
-  connected at emit time).
+  open-session signal, so a connected extension does not *also* open a transient terminal — and an
+  optional **`windowId`**, the id of the VS Code window whose terminal ran `kc`
+  (`KUBECODER_VSCODE_WINDOW_ID`, read once per invocation). It is **omitted when empty**, which means
+  "no originating window" and opens in every window. On a
+  normal create the worker emits one open-session signal carrying that window id (see below); the
+  response is the worker-local `StartResponse` = the wire `SessionOpResult` fields **plus**
+  `deliverable` (a connected subscriber would have **accepted** the emitted signal — see the
+  deliverability rule below).
 - `POST /local/sessions/started` — the Claude `SessionStart` hook's **started-session report** (the
   hook's loopback POST; see [../setup/claude-launch.md](../setup/claude-launch.md)). The body is a
   worker-local, **non-contract** shape `{ name, sessionId, cwd, source, resumedFrom, lastActivityAt }`
@@ -66,15 +70,35 @@ no second registry/tmux implementation.
   mux is 404 (the bind is the boundary). It is a literal segment distinct from `GET /local/sessions/{name}`;
   the methods differ.
 - `POST /local/sessions/{name}/open` — ask the extension to **open an existing session** by name,
-  **signal-only** (it creates no session, D103). A known name emits one open-session signal carrying
-  the name + the **registry's recorded cwd** (so a cross-folder reconnect opens in the session's own
-  directory) and returns the worker-local `OpenResponse` = `{ "deliverable": <bool> }`. An **unknown
-  name → 404 `not-found`** (mirroring `GET /local/sessions/{name}`'s mapping) and emits **no** signal.
+  **signal-only** (it creates no session, D103). The **name stays in the path**; the body is the
+  worker-local `OpenRequest`, carrying only the optional **`windowId`** on exactly the terms
+  `StartRequest` does, and decoded just as **forgivingly** — an empty/absent/malformed body yields
+  `windowId` `""` and still opens the session, never a 4xx. (The route posted a `nil` body before
+  slice 071; it gained one because it emits the **same** signal a create does, so leaving it bodiless
+  would fan every reconnect out to every window.) A known name emits one open-session signal carrying
+  the name, the **registry's recorded cwd** (so a cross-folder reconnect opens in the session's own
+  directory) and that window id, and returns the worker-local `OpenResponse` =
+  `{ "deliverable": <bool> }` — deliverability only, with no reason for an undeliverable signal. An
+  **unknown name → 404 `not-found`** (mirroring `GET /local/sessions/{name}`'s mapping) and emits
+  **no** signal, with or without a window id: adding a body never turns a name error into a body
+  error.
 - `GET /local/sessions/events` — the **open-session SSE stream** the in-pod VS Code session-restore
   extension subscribes to (D103). Response `Content-Type: text/event-stream`, long-lived, with
   `: keepalive` comment lines every 20s (like `/notifications`). Each open-session event is one bare
-  frame `data: {"name":"…","cwd":"…"}\n\n` — a JSON object with **exactly** the field names `name`
-  and `cwd` (the session name + its resolved absolute cwd). Unauthenticated like every `/local/*`
+  frame `data: {"name":"…","cwd":"…","windowId":"…"}\n\n` — a JSON object with **exactly** the field
+  names `name`, `cwd` and `windowId` (the session name, its resolved absolute cwd, and the VS Code
+  window the request originated in). **`windowId` is omitted when empty**, so a signal with no
+  originating window is byte-identical to the pre-071 frame. One frame shape serves **both**
+  emitters — a create and an open-existing are indistinguishable to the consumer, deliberately.
+
+  The subscriber **declares the window it speaks for** with an optional **`?windowId=`** query
+  parameter carrying that window's own id. It is a query parameter rather than a header or a body
+  because the route is a GET the extension already builds from a `path` option, so the declaration
+  rides along on every reconnect for free. Absent, empty or unparseable means "declared none", which
+  accepts every signal; a declaration is **never** validated and a subscription is **never** refused
+  over one — a window that cannot subscribe is a total regression of session restore.
+
+  Unauthenticated like every `/local/*`
   route (the bind is the boundary), so a request against the surface-③ pod-IP mux is 404. The stream
   is **best-effort with no replay** (parity with `/notifications`); on a no-flusher writer it is 500,
   a client disconnect (request ctx done) makes the handler return and unsubscribe, and a **worker
@@ -110,17 +134,39 @@ A session **create** (`POST /local/sessions`, and the surface-③ `POST /session
 both funnel through `session.Manager.Start`) and an **open-existing** request emit exactly **one**
 open-session signal so a connected extension opens its terminal panel; relaunch-in-place (`clear`)
 and boot-restore (`RestoreAll`) emit **none** (they are not new sessions). The signal carries the
-session's name + the **recorded** registry cwd, so the terminal opens in the right directory.
+session's name, the **recorded** registry cwd (so the terminal opens in the right directory) and the
+**originating window id**. The Telegram path passes **none** — the bot has no VS Code window, so its
+signal is unscoped and opens everywhere, and `contracts.SessionStartRequest` gains no field.
 
 This channel is a **separate hub instance + dedicated type** from the controller's `/notifications`
 channel (the `opensession` package vs `notify`): an open-session signal is **never** delivered to a
 `/notifications` subscriber and a controller forward is **never** delivered to an open-session
 subscriber. The type difference makes cross-delivery impossible to even compile.
 
-`deliverable` is the open-session hub's `SubscriberCount() > 0` read **at emit time**. The read and
-the actual fan-out are **not atomic** — a subscriber connecting in the gap can cause a rare
+#### Deliverability is routing-aware
+
+A subscriber **accepts** a signal iff the **signal** carries no window id, **or** the **subscriber**
+declared none, **or** the two are equal (verbatim compare on an opaque token — no trimming, no case
+folding). Both empty cases accept, which is what keeps the bot and plain-pod-shell paths opening in
+every window, and what makes a window whose id-mint failed keep opening everything rather than
+nothing. The rule lives in one place, `opensession.Accepts`, and the extension applies the **same**
+predicate client-side — the two sides must agree, or `kc` reports an open that never happens.
+
+`deliverable` is the hub's `DeliverableCount(signal) > 0` read **at emit time**: how many connected
+subscribers would **accept** this particular signal. It is deliberately **not** a subscriber count —
+a window id no live window declared reports **not deliverable** even with windows connected, so `kc`
+falls back to attaching in the calling terminal instead of confirming a panel nobody will open.
+`SubscriberCount()` survives as the SSE connect log's observability read **only**.
+
+The **fan-out is not filtered**: `Forward` still broadcasts every signal to every subscriber, and the
+extension decides for itself (and logs the skip — a panel that silently never appears is
+undiagnosable). Routing governs what `kc` is *told*, not what is *sent*.
+
+It is still **one non-blocking read under the same lock** — no round-trip and no wait for
+confirmation — so the latency property the design was chosen for is unchanged. And the read and the
+actual fan-out are still **not atomic**: a subscriber connecting in the gap can cause a rare
 double-open (the extension's name-keyed dedup catches it) or a rare no-open (re-run `kc session`).
-This is an accepted caveat, not a defect to engineer away.
+This is an accepted caveat, not a defect to engineer away; routing-awareness does **not** fix it.
 
 The CLI side that drives these is the connect CLI ([../sessions/connect-cli.md](../sessions/connect-cli.md)),
 reached through the `localclient` HTTP client — the only caller (no worker→controller surface, D002).

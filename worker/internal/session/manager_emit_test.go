@@ -9,14 +9,17 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/opensession"
 )
 
-// fakeOpenSignaler is an in-package recording open-session hub: it records every Forward and reports
-// a scripted SubscriberCount so the manager's deliverability read is drivable. (It is defined here
-// rather than reusing internaltest.FakeOpenSignaler to avoid an import cycle — internaltest imports
-// this package.)
+// fakeOpenSignaler is an in-package recording open-session hub: it records every Forward and holds a
+// scripted subscriber registry — one `declared` entry per connected subscriber, carrying the window
+// id that subscriber declared ("" = declared none) — so the manager's routing-aware deliverability
+// read is drivable. DeliverableCount applies the REAL opensession.Accepts rather than restating it,
+// so a divergence in the predicate cannot hide behind the fake. (It is defined here rather than
+// reusing internaltest.FakeOpenSignaler to avoid an import cycle — internaltest imports this
+// package.)
 type fakeOpenSignaler struct {
 	mu       sync.Mutex
 	forwards []opensession.Signal
-	subs     int
+	declared []string
 }
 
 func (f *fakeOpenSignaler) Forward(s opensession.Signal) {
@@ -25,14 +28,28 @@ func (f *fakeOpenSignaler) Forward(s opensession.Signal) {
 	f.forwards = append(f.forwards, s)
 }
 
-func (f *fakeOpenSignaler) Subscribe() chan opensession.Signal     { return make(chan opensession.Signal) }
+func (f *fakeOpenSignaler) Subscribe(string) chan opensession.Signal {
+	return make(chan opensession.Signal)
+}
 func (f *fakeOpenSignaler) Unsubscribe(ch chan opensession.Signal) {}
 func (f *fakeOpenSignaler) ShutdownC() <-chan struct{}             { return nil }
+
+func (f *fakeOpenSignaler) DeliverableCount(s opensession.Signal) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, windowId := range f.declared {
+		if opensession.Accepts(s, windowId) {
+			n++
+		}
+	}
+	return n
+}
 
 func (f *fakeOpenSignaler) SubscriberCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.subs
+	return len(f.declared)
 }
 
 func (f *fakeOpenSignaler) snapshot() []opensession.Signal {
@@ -48,10 +65,10 @@ func (f *fakeOpenSignaler) snapshot() []opensession.Signal {
 func TestManagerStartEmitsOneResolvedSignal(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{subs: 1} // a subscriber is connected -> deliverable
+	sig := &fakeOpenSignaler{declared: []string{""}} // a subscriber is connected -> deliverable
 	m.openSignaler = sig
 
-	out, err := m.Start("/work/DesignAssistant", false)
+	out, err := m.Start("/work/DesignAssistant", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -79,10 +96,10 @@ func TestManagerStartEmitsOneResolvedSignal(t *testing.T) {
 func TestManagerStartEmitsNotDeliverableNoSubscriber(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{subs: 0}
+	sig := &fakeOpenSignaler{}
 	m.openSignaler = sig
 
-	out, err := m.Start("", false)
+	out, err := m.Start("", "", false)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -99,10 +116,10 @@ func TestManagerStartEmitsNotDeliverableNoSubscriber(t *testing.T) {
 func TestManagerStartSuppressEmitsNoSignal(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{subs: 1} // a subscriber IS connected, but suppress must win
+	sig := &fakeOpenSignaler{declared: []string{""}} // a subscriber IS connected, but suppress must win
 	m.openSignaler = sig
 
-	out, err := m.Start("", true)
+	out, err := m.Start("", "", true)
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -118,7 +135,7 @@ func TestManagerStartSuppressEmitsNoSignal(t *testing.T) {
 func TestManagerClearEmitsNoSignal(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{subs: 1}
+	sig := &fakeOpenSignaler{declared: []string{""}}
 	m.openSignaler = sig
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude", SessionId: "old-id", Cwd: "/work/proj", Status: contracts.SessionRegistryStatusRunning},
@@ -139,7 +156,7 @@ func TestManagerRestoreAllEmitsNoSignal(t *testing.T) {
 	t.Run("empty registry seeds one without emitting", func(t *testing.T) {
 		l := newFakeLauncher()
 		m, _, _ := newManager(t, l)
-		sig := &fakeOpenSignaler{subs: 1}
+		sig := &fakeOpenSignaler{declared: []string{""}}
 		m.openSignaler = sig
 
 		if err := m.RestoreAll(); err != nil {
@@ -153,7 +170,7 @@ func TestManagerRestoreAllEmitsNoSignal(t *testing.T) {
 	t.Run("seeded entries restore without emitting", func(t *testing.T) {
 		l := newFakeLauncher()
 		m, _, _ := newManager(t, l)
-		sig := &fakeOpenSignaler{subs: 1}
+		sig := &fakeOpenSignaler{declared: []string{""}}
 		m.openSignaler = sig
 		seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 			{Name: "claude", SessionId: "a", Status: contracts.SessionRegistryStatusWasRunning},
@@ -176,10 +193,10 @@ func TestManagerStartSpawnFailureEmitsNoSignal(t *testing.T) {
 	l := newFakeLauncher()
 	l.spawnErr["claude"] = fmt.Errorf("tmux new-session failed")
 	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{subs: 1}
+	sig := &fakeOpenSignaler{declared: []string{""}}
 	m.openSignaler = sig
 
-	if _, err := m.Start("", false); err == nil {
+	if _, err := m.Start("", "", false); err == nil {
 		t.Fatalf("expected Start to error when the tmux spawn fails")
 	}
 	if got := len(sig.snapshot()); got != 0 {
@@ -196,10 +213,10 @@ func TestManagerStartDeathAfterSpawnStillEmits(t *testing.T) {
 	l := newFakeLauncher()
 	l.dies["claude"] = true // spawns fine, collapses inside the launch-settle window
 	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{subs: 1}
+	sig := &fakeOpenSignaler{declared: []string{""}}
 	m.openSignaler = sig
 
-	out, err := m.Start("", false)
+	out, err := m.Start("", "", false)
 	if err != nil {
 		t.Fatalf("Start must succeed on a spawned-then-dying Claude: %v", err)
 	}
@@ -218,13 +235,13 @@ func TestManagerStartDeathAfterSpawnStillEmits(t *testing.T) {
 func TestManagerOpenExisting(t *testing.T) {
 	l := newFakeLauncher()
 	m, _, _ := newManager(t, l)
-	sig := &fakeOpenSignaler{subs: 1}
+	sig := &fakeOpenSignaler{declared: []string{""}}
 	m.openSignaler = sig
 	seedRegistry(t, contracts.RuntimeState{Sessions: []contracts.SessionEntry{
 		{Name: "claude-2", SessionId: "id", Cwd: "/work/other", Status: contracts.SessionRegistryStatusRunning},
 	}})
 
-	deliverable, err := m.OpenExisting("claude-2")
+	deliverable, err := m.OpenExisting("claude-2", "")
 	if err != nil {
 		t.Fatalf("OpenExisting: %v", err)
 	}
@@ -237,7 +254,7 @@ func TestManagerOpenExisting(t *testing.T) {
 	}
 
 	// Unknown name: the unknown-session sentinel and NO further emit.
-	_, err = m.OpenExisting("nope")
+	_, err = m.OpenExisting("nope", "")
 	if !IsUnknownSession(err) {
 		t.Errorf("OpenExisting(unknown) err = %v, want unknown-session sentinel", err)
 	}

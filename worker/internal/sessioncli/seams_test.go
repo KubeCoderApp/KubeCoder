@@ -75,3 +75,28 @@ func TestParseAttachedClientsEmptyIsNonNilEmpty(t *testing.T) {
 		t.Errorf("parseAttachedClients(\"\") = %v, want an empty set", got)
 	}
 }
+
+// CT-04: NewDeps observes the originating VS Code window from KUBECODER_VSCODE_WINDOW_ID — the
+// KUBECODER_ prefix the naming rule requires (D106; the variable is KubeCoder-owned, so no
+// upstream-name exemption applies). This is the ONE place the environment is read; every mode takes
+// the value off Deps, which is why the routing logic is testable without touching the process
+// environment at all.
+func TestNewDepsReadsWindowIdEnvVar(t *testing.T) {
+	t.Setenv(windowIdEnvVar, "win-a")
+	if got := NewDeps(TransportAuto).VSCodeWindowId; got != "win-a" {
+		t.Errorf("VSCodeWindowId = %q, want win-a (read from %s)", got, windowIdEnvVar)
+	}
+	// The --cwd constructor layers on top of NewDeps, so it inherits the same read.
+	if got := NewDepsWithCwd(TransportAuto, "sub", true).VSCodeWindowId; got != "win-a" {
+		t.Errorf("NewDepsWithCwd VSCodeWindowId = %q, want win-a", got)
+	}
+}
+
+// An UNSET variable is the normal case, not an error: it yields an empty id, which every subscriber
+// accepts (open in every window — the pre-window-id behaviour).
+func TestNewDepsWindowIdUnsetIsEmpty(t *testing.T) {
+	t.Setenv(windowIdEnvVar, "")
+	if got := NewDeps(TransportAuto).VSCodeWindowId; got != "" {
+		t.Errorf("VSCodeWindowId = %q, want empty when %s is unset", got, windowIdEnvVar)
+	}
+}

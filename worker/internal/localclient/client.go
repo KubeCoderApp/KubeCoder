@@ -23,28 +23,42 @@ const LocalAddr = "127.0.0.1:44556"
 // BaseURL is the fixed base URL the production binary modes talk to.
 const BaseURL = "http://" + LocalAddr
 
-// StartRequest is the internal localhost POST /local/sessions body: the TUI's pwd plus the
-// suppress-emit control (the --attach path creates WITHOUT emitting an open-session signal, so the
-// extension does not ALSO open a transient terminal — no double-open, WK-16). It is a worker-local
-// shape (NOT a kubecoder-contracts wire type, D082) so carrying the extra field needs no
-// contract/drift-gate change. An absent/empty cwd means "default to env.cwd" (the surface-③ path
-// posts none).
+// StartRequest is the internal localhost POST /local/sessions body: the TUI's pwd, the suppress-emit
+// control (the --attach path creates WITHOUT emitting an open-session signal, so the extension does
+// not ALSO open a transient terminal — no double-open, WK-16), and the id of the VS Code window the
+// invocation originated in. It is a worker-local shape (NOT a kubecoder-contracts wire type, D082)
+// so carrying the extra fields needs no contract/drift-gate change. An absent/empty cwd means
+// "default to env.cwd" (the surface-③ path posts none).
 type StartRequest struct {
 	Cwd          string `json:"cwd"`                    // absolute pwd; "" => env.cwd default
 	SuppressEmit bool   `json:"suppressEmit,omitempty"` // true => create but do NOT emit an open-session signal
+	// WindowId is KUBECODER_VSCODE_WINDOW_ID as read by `kc`: the VS Code window whose terminal ran
+	// it. Omitted when empty (a plain pod shell, or a window whose extension has not activated), which
+	// every subscriber accepts — the pre-window-id behaviour.
+	WindowId string `json:"windowId,omitempty"`
+}
+
+// OpenRequest is the internal localhost POST /local/sessions/{name}/open body. The session NAME
+// stays in the path; the body carries only the originating VS Code window id, on exactly the terms
+// StartRequest does — the open-existing route emits the SAME open-session signal a create does, so
+// leaving it bodiless would fan every reconnect out to every window. Worker-local (D082), so it adds
+// no contract change and no Go regeneration.
+type OpenRequest struct {
+	WindowId string `json:"windowId,omitempty"`
 }
 
 // StartResponse is the worker-local POST /local/sessions response: the wire SessionOpResult fields
-// PLUS deliverability (a subscriber connected at emit time). It is a worker-local shape (not a
-// contract) so adding deliverable needs no contract change; the surface-③ POST /sessions stays a
-// pure SessionOpResult and never carries it.
+// PLUS deliverability (a connected subscriber would have ACCEPTED the emitted signal). It is a
+// worker-local shape (not a contract) so adding deliverable needs no contract change; the surface-③
+// POST /sessions stays a pure SessionOpResult and never carries it.
 type StartResponse struct {
 	contracts.SessionOpResult
 	Deliverable bool `json:"deliverable"`
 }
 
 // OpenResponse is the worker-local POST /local/sessions/{name}/open response: deliverability only
-// (the route creates no session, so there is no SessionOpResult to return).
+// (the route creates no session, so there is no SessionOpResult to return). It carries NO reason for
+// an undeliverable signal — `kc` distinguishes the causes it can from the window id it itself sent.
 type OpenResponse struct {
 	Deliverable bool `json:"deliverable"`
 }
@@ -62,14 +76,16 @@ type Client interface {
 	// CLAUDE.md across the configured repos, in discovery order (GET /local/sessions/cwds). The
 	// in-pod folder picker offers these as launch directories (D104, slice 050).
 	Cwds() ([]string, error)
-	// Start starts a fresh session in cwd (an empty cwd defaults to env.cwd). suppressEmit=true
-	// creates without emitting an open-session signal (--attach). It returns the wire identity PLUS
-	// whether the emitted signal was deliverable (POST /local/sessions).
-	Start(cwd string, suppressEmit bool) (result contracts.SessionOpResult, deliverable bool, err error)
-	// OpenExisting requests the extension open an EXISTING session by name (signal-only). It returns
-	// whether the signal was deliverable; an unknown name yields ErrNotFound (POST
-	// /local/sessions/{name}/open).
-	OpenExisting(name string) (deliverable bool, err error)
+	// Start starts a fresh session in cwd (an empty cwd defaults to env.cwd), carrying windowId — the
+	// VS Code window this invocation ran in, empty when there is none. suppressEmit=true creates
+	// without emitting an open-session signal (--attach). It returns the wire identity PLUS whether
+	// the emitted signal was deliverable — whether a connected subscriber would have ACCEPTED it, so
+	// a windowId no live window declared reports false (POST /local/sessions).
+	Start(cwd, windowId string, suppressEmit bool) (result contracts.SessionOpResult, deliverable bool, err error)
+	// OpenExisting requests the extension open an EXISTING session by name (signal-only), carrying
+	// windowId on the same terms as Start. It returns whether the signal was deliverable under the
+	// same accept rule; an unknown name yields ErrNotFound (POST /local/sessions/{name}/open).
+	OpenExisting(name, windowId string) (deliverable bool, err error)
 }
 
 // HTTPClient is the production Client + DriveClient over net/http against a fixed base URL. The
@@ -139,9 +155,9 @@ func (c *HTTPClient) Cwds() ([]string, error) {
 	return out.Cwds, nil
 }
 
-func (c *HTTPClient) Start(cwd string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {
+func (c *HTTPClient) Start(cwd, windowId string, suppressEmit bool) (contracts.SessionOpResult, bool, error) {
 	var out StartResponse
-	body, err := json.Marshal(StartRequest{Cwd: cwd, SuppressEmit: suppressEmit})
+	body, err := json.Marshal(StartRequest{Cwd: cwd, SuppressEmit: suppressEmit, WindowId: windowId})
 	if err != nil {
 		return contracts.SessionOpResult{}, false, err
 	}
@@ -159,11 +175,16 @@ func (c *HTTPClient) Start(cwd string, suppressEmit bool) (contracts.SessionOpRe
 	return out.SessionOpResult, out.Deliverable, nil
 }
 
-// OpenExisting POSTs /local/sessions/{name}/open to ask the extension to open an existing session.
-// A 404 maps to ErrNotFound (so the CLI distinguishes an unknown name from a transport failure); a
-// 200 decodes the deliverability flag.
-func (c *HTTPClient) OpenExisting(name string) (bool, error) {
-	resp, err := c.http.Post(c.baseURL+"/local/sessions/"+name+"/open", "application/json", nil)
+// OpenExisting POSTs /local/sessions/{name}/open to ask the extension to open an existing session,
+// carrying the originating window id in an OpenRequest body (the name stays in the path). A 404 maps
+// to ErrNotFound (so the CLI distinguishes an unknown name from a transport failure) — adding a body
+// does not turn a name error into a body error; a 200 decodes the deliverability flag.
+func (c *HTTPClient) OpenExisting(name, windowId string) (bool, error) {
+	body, err := json.Marshal(OpenRequest{WindowId: windowId})
+	if err != nil {
+		return false, err
+	}
+	resp, err := c.http.Post(c.baseURL+"/local/sessions/"+name+"/open", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return false, err
 	}

@@ -154,7 +154,7 @@ func TestNotificationForwardNeverReachesOpenSubscriber(t *testing.T) {
 	rt := internaltest.MakeRuntimeWithHubs(defaultOpts(), &internaltest.FakeSessions{}, notifyHub, openHub)
 	rt = readyWith(rt)
 
-	openSub := openHub.Subscribe()
+	openSub := openHub.Subscribe("")
 	defer openHub.Unsubscribe(openSub)
 	notifySub := notifyHub.Subscribe()
 	defer notifyHub.Unsubscribe(notifySub)
@@ -184,7 +184,7 @@ func TestOpenSignalNeverReachesNotificationSubscriber(t *testing.T) {
 	rt := internaltest.MakeRuntimeWithHubs(defaultOpts(), &internaltest.FakeSessions{}, notifyHub, openHub)
 	rt = readyWith(rt)
 
-	openSub := openHub.Subscribe()
+	openSub := openHub.Subscribe("")
 	defer openHub.Unsubscribe(openSub)
 	notifySub := notifyHub.Subscribe()
 	defer notifyHub.Unsubscribe(notifySub)

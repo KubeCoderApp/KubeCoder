@@ -159,13 +159,19 @@ type FakeSessions struct {
 	StartCwds []string
 	// StartSuppress records the suppressEmit flag each Start call received (the --attach path).
 	StartSuppress []bool
+	// StartWindowIds records the originating VS Code window id each Start call received, so a route
+	// test asserts the decoded windowId reached the manager seam (empty = no originating window).
+	StartWindowIds []string
 	// StartDeliverable is the deliverability the StartOutcome carries (server deliverability tests).
 	StartDeliverable bool
 	// OpenDeliverable is the deliverability OpenExisting returns; OpenErr forces an error (e.g. the
-	// unknown-session sentinel); OpenCalls records the names OpenExisting was asked to open.
+	// unknown-session sentinel); OpenCalls records the names OpenExisting was asked to open and
+	// OpenWindowIds the window id each call carried (the StartCwds/StartSuppress shape, one slice per
+	// argument, index-aligned).
 	OpenDeliverable bool
 	OpenErr         error
 	OpenCalls       []string
+	OpenWindowIds   []string
 	// ReportStartedCalls records every started-session report ReportStarted received (so the
 	// localhost report-endpoint test asserts the decoded fields reached the manager seam).
 	ReportStartedCalls []runtime.SessionReport
@@ -181,17 +187,19 @@ func (f *FakeSessions) Status(name string) (contracts.StatusSnapshot, error) {
 	return f.StatusView, nil
 }
 
-func (f *FakeSessions) Start(cwd string, suppressEmit bool) (runtime.StartOutcome, error) {
+func (f *FakeSessions) Start(cwd, windowId string, suppressEmit bool) (runtime.StartOutcome, error) {
 	f.StartCwds = append(f.StartCwds, cwd)
 	f.StartSuppress = append(f.StartSuppress, suppressEmit)
+	f.StartWindowIds = append(f.StartWindowIds, windowId)
 	if f.StartErr != nil {
 		return runtime.StartOutcome{}, f.StartErr
 	}
 	return runtime.StartOutcome{Result: f.OpResult, Deliverable: f.StartDeliverable}, nil
 }
 
-func (f *FakeSessions) OpenExisting(name string) (bool, error) {
+func (f *FakeSessions) OpenExisting(name, windowId string) (bool, error) {
 	f.OpenCalls = append(f.OpenCalls, name)
+	f.OpenWindowIds = append(f.OpenWindowIds, windowId)
 	if f.OpenErr != nil {
 		return false, f.OpenErr
 	}
@@ -406,18 +414,20 @@ func (f *FakeNotifier) ForwardsSnapshot() []contracts.AgentNotificationForward {
 
 // FakeOpenSignaler is a scripted runtime.OpenSignaler for the open-session SSE / isolation tests. It
 // mirrors FakeNotifier: it records every forwarded Signal (Forwards) and maintains an in-memory
-// subscriber registry like the real opensession.Hub, so tests inspect Forwards for the emitted
-// shapes and read a subscribed channel to assert delivery (and isolation from /notifications, WK-05).
-// Safe for concurrent use.
+// subscriber registry like the real opensession.Hub — including each subscriber's DECLARED window
+// id, so DeliverableCount answers under the same opensession.Accepts rule the hub applies — so tests
+// inspect Forwards for the emitted shapes and read a subscribed channel to assert delivery (and
+// isolation from /notifications, WK-05). Safe for concurrent use.
 type FakeOpenSignaler struct {
-	mu          sync.Mutex
-	Forwards    []opensession.Signal
-	subscribers map[chan opensession.Signal]struct{}
+	mu       sync.Mutex
+	Forwards []opensession.Signal
+	// subscribers maps each subscriber channel to the window id it declared (empty = declared none).
+	subscribers map[chan opensession.Signal]string
 }
 
 // NewFakeOpenSignaler builds an empty FakeOpenSignaler.
 func NewFakeOpenSignaler() *FakeOpenSignaler {
-	return &FakeOpenSignaler{subscribers: map[chan opensession.Signal]struct{}{}}
+	return &FakeOpenSignaler{subscribers: map[chan opensession.Signal]string{}}
 }
 
 func (f *FakeOpenSignaler) Forward(s opensession.Signal) {
@@ -432,13 +442,13 @@ func (f *FakeOpenSignaler) Forward(s opensession.Signal) {
 	}
 }
 
-func (f *FakeOpenSignaler) Subscribe() chan opensession.Signal {
+func (f *FakeOpenSignaler) Subscribe(windowId string) chan opensession.Signal {
 	ch := make(chan opensession.Signal, 8)
 	f.mu.Lock()
 	if f.subscribers == nil {
-		f.subscribers = map[chan opensession.Signal]struct{}{}
+		f.subscribers = map[chan opensession.Signal]string{}
 	}
-	f.subscribers[ch] = struct{}{}
+	f.subscribers[ch] = windowId
 	f.mu.Unlock()
 	return ch
 }
@@ -447,6 +457,20 @@ func (f *FakeOpenSignaler) Unsubscribe(ch chan opensession.Signal) {
 	f.mu.Lock()
 	delete(f.subscribers, ch)
 	f.mu.Unlock()
+}
+
+// DeliverableCount mirrors the real hub: only subscribers that would ACCEPT s are counted, so a
+// manager test can drive the routing-aware deliverability read through the fake.
+func (f *FakeOpenSignaler) DeliverableCount(s opensession.Signal) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, windowId := range f.subscribers {
+		if opensession.Accepts(s, windowId) {
+			n++
+		}
+	}
+	return n
 }
 
 func (f *FakeOpenSignaler) SubscriberCount() int {

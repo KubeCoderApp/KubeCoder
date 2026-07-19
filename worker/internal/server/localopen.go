@@ -12,13 +12,22 @@ import (
 
 // openEventsHandler is the localhost open-session SSE endpoint (GET /local/sessions/events,
 // server→client): the in-pod VS Code session-restore extension dials in as a long-lived subscriber
-// and the worker pushes each open-session signal as one `data:` frame carrying {name,cwd} (D103).
-// It mirrors notifyHandler exactly (flusher check, text/event-stream headers, Subscribe/defer
+// and the worker pushes each open-session signal as one `data:` frame carrying {name,cwd} plus
+// windowId where the request had an originating window (D103).
+// It mirrors notifyHandler (flusher check, text/event-stream headers, Subscribe/defer
 // Unsubscribe, a 20s keepalive ticker, ctx.Done unsubscribe), but reads runtime.OpenSignaler and
 // marshals opensession.Signal — and is UNAUTHENTICATED (mounted only on the localhost mux, the bind
 // is the boundary, D071). It is a DISTINCT channel from /notifications (WK-05): the open-session hub
 // is a separate typed instance, so a controller forward never appears here and an open-session
 // signal never appears on /notifications.
+//
+// It diverges from notifyHandler in one way: the subscriber DECLARES the VS Code window it speaks
+// for, via an optional ?windowId= query parameter, and that declaration is what the emit-time
+// deliverability read counts against (opensession.Accepts). The declaration is never validated and
+// never rejected — an absent or unparseable query degrades to "declared none", which accepts every
+// signal, because a subscription refused is a total regression of session restore. Every frame is
+// still delivered to every subscriber; the extension applies the same predicate itself to decide
+// whether to open a panel.
 func openEventsHandler(rt *runtime.Runtime) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
@@ -33,9 +42,10 @@ func openEventsHandler(rt *runtime.Runtime) http.HandlerFunc {
 		w.WriteHeader(http.StatusOK)
 		flusher.Flush()
 
-		sub := rt.OpenSession.Subscribe()
+		windowId := r.URL.Query().Get("windowId")
+		sub := rt.OpenSession.Subscribe(windowId)
 		defer rt.OpenSession.Unsubscribe(sub)
-		slog.Info("open-session subscriber connected", "subscribers", rt.OpenSession.SubscriberCount())
+		slog.Info("open-session subscriber connected", "subscribers", rt.OpenSession.SubscriberCount(), "windowId", windowId)
 
 		ticker := time.NewTicker(sseKeepaliveInterval)
 		defer ticker.Stop()

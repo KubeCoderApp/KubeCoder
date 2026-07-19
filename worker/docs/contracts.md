@@ -16,7 +16,10 @@ projection of the Python `kubecoder-contracts` package (D067) — the executable
 
 The worker's **own** structs — `config.Config`, `runtime.Runtime`, `claudemd.Context`,
 `setupstate.Step`, the `session.Report` (the SessionStart-hook started-session report) and its
-`runtime.SessionReport` interface form, the `localclient.StartRequest` — are *in-process* state, not
-wire types, and stay local. Some are deliberately non-wire shapes precisely so they need no contract
-change (e.g. the localhost `StartRequest` and the started-session report, D082). Never redefine a wire
-shape or hand-roll its JSON.
+`runtime.SessionReport` interface form, the `localclient.StartRequest` / `OpenRequest` — are
+*in-process* state, not wire types, and stay local. Some are deliberately non-wire shapes precisely
+so they need no contract change (e.g. the localhost `StartRequest` and the started-session report,
+D082). That is what let the VS Code window id be threaded onto both localhost create/open bodies and
+onto the open-session signal with **no** contract change and **no** Go regeneration — while the
+surface-③ `contracts.SessionStartRequest` gained nothing, because the bot has no window to name.
+Never redefine a wire shape or hand-roll its JSON.

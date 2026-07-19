@@ -32,7 +32,8 @@ import (
 )
 
 // Transport is where a selected session opens (WK-16): Auto signals the extension and falls back to
-// an in-place attach when no extension is listening; Attach forces an in-place attach AND suppresses
+// an in-place attach when no connected window would act on the signal (nothing subscribed, or
+// nothing whose declared window id accepts it); Attach forces an in-place attach AND suppresses
 // the open-session emit (no double-open); NoAttach emits but never falls back to an in-place attach.
 // The cobra --attach/--no-attach flags resolve to these (the zero value is TransportAuto).
 //
@@ -70,6 +71,22 @@ type Deps struct {
 	// and as the cwd a new session starts in when no --cwd overrides it. Empty when os.Getwd failed;
 	// the modes treat an empty Pwd as a fatal precondition (D082).
 	Pwd string
+	// VSCodeWindowId identifies the VS Code window whose terminal this invocation was run in, read
+	// ONCE per invocation from KUBECODER_VSCODE_WINDOW_ID in NewDeps (the Pwd precedent — a value
+	// observed from the process inside the production constructor, so the modes stay testable without
+	// touching the real environment). The extension mints it per window and injects it into the
+	// terminals that window creates.
+	//
+	// It travels on BOTH emitting routes — the create and the open-existing — so the open-session
+	// signal names the window that asked, and only that window opens a panel. Empty is the NORMAL
+	// case, not an error: a plain pod shell, or a window whose extension has not activated yet. An
+	// empty id is accepted by every subscriber, i.e. it opens everywhere, which is the pre-R1
+	// behaviour.
+	//
+	// It is also the discriminator finishSignalPath keys its not-deliverable message on: `kc` cannot
+	// tell "nothing is listening" from "a window is listening but declined" — but it always knows
+	// whether it sent an id, and that is enough to keep the line true either way.
+	VSCodeWindowId string
 	// Client is the localhost sub-path client.
 	Client localclient.Client
 	// Transport is where a selected session opens (auto/attach/no-attach), resolved from the cobra
@@ -94,7 +111,7 @@ type Deps struct {
 	//     picking without one (PD-1) and `--ui` errors out, so the program is NEVER constructed
 	//     without a terminal;
 	//   - every path that would exec the tmux attach — `--attach` refuses in Connect and the auto
-	//     no-subscriber fallback prints instead (finishSignalPath), so Attach is NEVER called
+	//     not-deliverable fallback prints instead (finishSignalPath), so Attach is NEVER called
 	//     without a terminal.
 	//
 	// The second one has to be a pre-check rather than error handling around Attach: the production
@@ -414,14 +431,14 @@ func applyOutcome(d Deps, o outcome) int {
 //   - auto/--no-attach: create emitting, then hand the transport decision to finishSignalPath.
 func startInCwd(d Deps, cwd string) int {
 	if d.Transport == TransportAttach {
-		op, _, err := d.Client.Start(cwd, true) // suppress emit (no double-open)
+		op, _, err := d.Client.Start(cwd, d.VSCodeWindowId, true) // suppress emit (no double-open)
 		if err != nil {
 			fmt.Fprintln(d.Err, "failed to start session:", err)
 			return 1
 		}
 		return attachInPlace(d, op.Name)
 	}
-	op, deliverable, err := d.Client.Start(cwd, false)
+	op, deliverable, err := d.Client.Start(cwd, d.VSCodeWindowId, false)
 	if err != nil {
 		fmt.Fprintln(d.Err, "failed to start session:", err)
 		return 1
@@ -440,7 +457,7 @@ func openExisting(d Deps, name string) int {
 	if d.Transport == TransportAttach {
 		return attachInPlace(d, name)
 	}
-	deliverable, err := d.Client.OpenExisting(name)
+	deliverable, err := d.Client.OpenExisting(name, d.VSCodeWindowId)
 	if err != nil {
 		fmt.Fprintln(d.Err, "failed to open session:", err)
 		return 1
@@ -450,8 +467,8 @@ func openExisting(d Deps, name string) int {
 
 // finishSignalPath is the shared transport tail for the emitting create / open-existing paths:
 //   - deliverable -> print the VS Code confirmation and exit 0 (no in-place attach), WK-08/09/15;
-//   - not deliverable + no-attach -> print the distinct honest line and exit 0 (never the
-//     "Opening…" line, never silent), Q2/WK-16;
+//   - not deliverable + no-attach -> print the honest line for what `kc` actually knows and exit 0
+//     (never the "Opening…" line, never silent), Q2/WK-16;
 //   - not deliverable + auto ON A TERMINAL -> fall back to an in-place tmux attach, no message, WK-10;
 //   - not deliverable + auto with NO terminal -> print and exit 0.
 //
@@ -464,26 +481,57 @@ func openExisting(d Deps, name string) int {
 // It gets its OWN line rather than reusing --no-attach's, because the two callers differ in the one
 // thing the line is for — the advice. --no-attach's "Re-run `kc session`" is sound for an operator
 // who declined the attach and can run it again; pointed at a caller with no terminal it would loop
-// them straight back here. So the shared half (the create succeeded, nothing is listening) is worded
+// them straight back here. So the shared half (the create succeeded, no panel appeared) is worded
 // the same and the advice diverges: name the session and the one command that reaches it.
+//
+// # Both printing arms branch on the window id `kc` itself sent
+//
+// Deliverability is routing-aware, so not-deliverable now has TWO causes and they are
+// indistinguishable from here: (1) nothing is subscribed at all — a bare pod shell; (2) subscribers
+// ARE connected and none accepted this signal, because the calling terminal carries a window id no
+// live window declared. Cause (2) is ordinary rather than exotic: a terminal restored across a VS
+// Code window reload keeps the PREVIOUS activation's KUBECODER_VSCODE_WINDOW_ID.
+//
+// The worker reports one bool and no cause, and none of the carriers widens to add one. But `kc`
+// holds the discriminator that matters locally, for free — whether IT sent a window id:
+//
+//   - sent none  -> every subscriber accepts, so not-deliverable is EXACTLY cause (1). Say outright
+//     that nothing is listening; it is certain.
+//   - sent one   -> the causes are indistinguishable. Do not claim nothing is listening, and do not
+//     advise re-running from this terminal — its environment still carries the same
+//     stale id, so that reproduces the outcome. Point at a fresh terminal in the
+//     wanted window, or the attach that works regardless.
+//
+// The D103 non-atomic caveat applies to every line here: the count and the fan-out are not atomic
+// with a concurrent subscribe, so a rare no-open is still possible under either branch.
 func finishSignalPath(d Deps, name string, deliverable bool) int {
 	if deliverable {
 		fmt.Fprintf(d.Out, "Opening session %q in VS Code…\n", name)
 		return 0
 	}
 	if d.Transport == TransportNoAttach {
-		fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening. Re-run `kc session` to open it.\n", name)
+		if d.VSCodeWindowId == "" {
+			fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening. Re-run `kc session` to open it.\n", name)
+			return 0
+		}
+		fmt.Fprintf(d.Out, "Started session %q, but no listening VS Code window matched this terminal's window id. Re-run `kc session` from a fresh terminal in the window you want it in, or run `kc session attach %s`.\n", name, name)
 		return 0
 	}
 	if !d.IsTTY() {
-		fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening and there is no terminal to attach in. Run `kc session attach %s` from a terminal to reach it.\n", name, name)
+		if d.VSCodeWindowId == "" {
+			fmt.Fprintf(d.Out, "Started session %q, but no VS Code window is listening and there is no terminal to attach in. Run `kc session attach %s` from a terminal to reach it.\n", name, name)
+			return 0
+		}
+		fmt.Fprintf(d.Out, "Started session %q, but no listening VS Code window matched this terminal's window id, and there is no terminal to attach in. Run `kc session attach %s` from a terminal to reach it.\n", name, name)
 		return 0
 	}
 	return attachInPlace(d, name)
 }
 
-// attachInPlace execs `tmux attach` for the named session in the calling terminal (the no-subscriber
-// fallback / --attach path). It prints no confirmation — the session is right there.
+// attachInPlace execs `tmux attach` for the named session in the calling terminal (the
+// signal-not-accepted fallback / --attach path). It prints no confirmation — the session is right
+// there. "Not accepted" covers both not-deliverable causes: no subscriber at all, and subscribers
+// none of which would act on this signal's window id.
 //
 // Every caller has already established that a terminal exists, and that is a precondition of calling
 // it rather than something it re-checks: the --attach arms of startInCwd/openExisting sit behind

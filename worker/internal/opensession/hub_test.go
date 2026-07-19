@@ -31,7 +31,7 @@ func TestOpenHubForwardNoSubscriberDrops(t *testing.T) {
 // TS-01-02: Forward with one subscriber delivers exactly the signal to it.
 func TestOpenHubForwardOneSubscriberDelivers(t *testing.T) {
 	h := New()
-	sub := h.Subscribe()
+	sub := h.Subscribe("")
 	defer h.Unsubscribe(sub)
 	if h.SubscriberCount() != 1 {
 		t.Fatalf("SubscriberCount = %d, want 1", h.SubscriberCount())
@@ -53,8 +53,8 @@ func TestOpenHubForwardOneSubscriberDelivers(t *testing.T) {
 // TS-01-03: Forward with two subscribers fans out to both.
 func TestOpenHubForwardFanOut(t *testing.T) {
 	h := New()
-	a := h.Subscribe()
-	b := h.Subscribe()
+	a := h.Subscribe("")
+	b := h.Subscribe("")
 	defer h.Unsubscribe(a)
 	defer h.Unsubscribe(b)
 
@@ -77,8 +77,8 @@ func TestOpenHubForwardFanOut(t *testing.T) {
 // subscriber still receives, and SubscriberCount drops.
 func TestOpenHubForwardAfterUnsubscribe(t *testing.T) {
 	h := New()
-	gone := h.Subscribe()
-	stay := h.Subscribe()
+	gone := h.Subscribe("")
+	stay := h.Subscribe("")
 	defer h.Unsubscribe(stay)
 
 	h.Unsubscribe(gone)
@@ -124,7 +124,7 @@ func TestOpenHubShutdownBroadcastIdempotent(t *testing.T) {
 	// Idempotent: a second Shutdown must not panic on a double close.
 	h.Shutdown()
 
-	sub := h.Subscribe()
+	sub := h.Subscribe("")
 	defer h.Unsubscribe(sub)
 	if h.SubscriberCount() != 1 {
 		t.Fatalf("SubscriberCount = %d, want 1", h.SubscriberCount())
@@ -156,7 +156,7 @@ func TestOpenHubConcurrentRaceClean(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 100; j++ {
-				ch := h.Subscribe()
+				ch := h.Subscribe("")
 				go func() {
 					for range ch {
 					}
