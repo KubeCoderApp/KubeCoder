@@ -128,6 +128,14 @@ class RecordingRequest(BaseRequest):
         # send (malformed HTML entities, over-length body) for the R2 degrade path. The call is
         # still recorded first, so a test can assert the rejected attempt was made.
         self.bad_request = bad_request
+        # An optional async hook ``(endpoint, payload) -> None`` awaited MID-CALL — after the call
+        # is recorded, before its canned answer returns. It exists to model the one thing source
+        # order cannot: another coroutine running while a Telegram round-trip is in flight. The
+        # ``/callbacks`` sink dispatches surface-② events with ``background.add_task`` onto this
+        # same loop, so an event genuinely interleaves with any ``await`` inside a handler — and a
+        # flow whose message bookkeeping is only correct between awaits (a consume racing the
+        # tracking, D173) is a bug the non-interleaved harness cannot see.
+        self.on_request: Callable[[str, dict], Any] | None = None
 
     @property
     def read_timeout(self) -> float | None:
@@ -149,6 +157,8 @@ class RecordingRequest(BaseRequest):
             raise RuntimeError(f"simulated {endpoint} failure")
         if self.bad_request is not None and self.bad_request(endpoint, payload):
             raise BadRequest(f"simulated {endpoint} bad request")
+        if self.on_request is not None:
+            await self.on_request(endpoint, payload)
         body = {"ok": True, "result": self._canned(endpoint, payload)}
         return 200, json.dumps(body).encode()
 

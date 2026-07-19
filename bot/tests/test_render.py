@@ -224,15 +224,28 @@ def test_searching_placeholder_names_and_escapes_the_query() -> None:  # slice 0
     assert msg.text != render.repo_picker([], title="<b>Matches</b> for “arch”").text
 
 
-def test_consumed_lines_carry_no_buttons() -> None:  # slice 085 / D173
-    # A consumed superseded message must have NO control: no dead button, and nothing that routes
-    # to _show_env and re-captures the env's message tracking.
-    for msg in (render.renamed_line("My Env"), render.rename_not_applied()):
-        assert msg.text
-        assert msg.buttons == []
-        assert msg.reply_keyboard is None
-    assert "My Env" in render.renamed_line("My Env").text
+def test_consumed_line_carries_no_buttons() -> None:  # slice 085 / D173
+    # A CONSUMED superseded message must have NO control: the live card has moved below it, so a
+    # surviving « Back would route to _show_env and re-capture the env's message tracking.
+    msg = render.renamed_line("My Env")
+    assert "My Env" in msg.text
+    assert msg.buttons == []
+    assert msg.reply_keyboard is None
     assert "&lt;script&gt;" in render.renamed_line("<script>").text  # escaped like any label
+
+
+def test_rename_not_applied_keeps_navigation() -> None:  # slice 085 / D173
+    # The counterpart, and the distinction that matters: a terminal refusal creates NO card, so
+    # this message is still the env's only, tracked view. Only the dead Clear is retired — the
+    # « Back stays, because there is no stale-card hazard to close and dropping it would strand
+    # the operator with no route back to the env.
+    msg = render.rename_not_applied("e-1")
+    assert msg.text
+    assert msg.reply_keyboard is None
+    assert [[b.callback_data for b in row] for row in msg.buttons] == [[cb(render.CB_ENV, "e-1")]]
+    assert cb(render.CB_RENAME_CLEAR, "e-1") not in [
+        b.callback_data for row in msg.buttons for b in row
+    ]
 
 
 def test_action_keyboard_shape_persistence_no_emoji_no_help() -> None:  # TS-01-01 / BT-01
@@ -1689,6 +1702,7 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.stop_confirm("e-1", "e-1"),  # stop-confirm cancel
         render.kill_confirm("e-1", "e-1"),  # kill-confirm cancel
         render.rename_prompt("e-1", "e-1"),  # rename-prompt « Back (slice 052)
+        render.rename_not_applied("e-1"),  # retired rename prompt « Back (slice 085)
         render.sessions_view("e-1", [make_session("claude")], now=_NOW),  # sessions-list back
         render.sessions_view("e-1", [], now=_NOW),  # empty sessions-list back
         render.session_stop_confirm("e-1", "0", "claude"),  # session stop-confirm cancel
@@ -1730,6 +1744,8 @@ def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
         (render.stop_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.kill_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.rename_prompt("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail (slice 052)
+        # the retired prompt keeps the SAME target — it is still that env's tracked view (slice 085)
+        (render.rename_not_applied("e-1"), cb(render.CB_ENV, "e-1")),
         (render.sessions_view("e-1", [make_session("claude")], now=_NOW), cb(render.CB_ENV, "e-1")),
         (render.session_stop_confirm("e-1", "0", "claude"), cb(render.CB_SESSIONS, "e-1")),
         (render.session_clear_confirm("e-1", "0", "claude"), cb(render.CB_SESSIONS, "e-1")),

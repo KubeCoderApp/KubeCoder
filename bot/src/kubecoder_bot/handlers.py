@@ -198,13 +198,37 @@ async def _consume(
     message_id: int | None,
     rendered: render.RenderedMessage,
 ) -> None:
-    """Consume a superseded prompt/dialog: edit it into ``rendered``, which must be **button-less**
-    (D173). Once the live view has moved to another message, every control left on the old one is
-    either dead (``renclr:`` outside AWAITING_NAME acks and does nothing) or harmful (``e:`` routes
-    to ``_show_env``, whose ``track_message`` re-points the env's tracking at the stale message —
-    latest-wins per chat — so one tap would send every later lifecycle edit to the wrong message).
-    A missing ``message_id`` (a lost stash after a restart mid-capture) degrades to doing nothing:
-    there is no message to retire."""
+    """Consume a **superseded** prompt/dialog — one the live view has moved off — by editing it
+    into ``rendered``, which must be **button-less** (D173). Every control left on such a message
+    is either dead (``renclr:`` outside AWAITING_NAME acks and does nothing) or harmful (``e:``
+    routes to ``_show_env``, whose ``track_message`` re-points the env's tracking at the stale
+    message — latest-wins per chat — so one tap would send every later lifecycle edit to the wrong
+    message). A missing ``message_id`` (a lost stash after a restart mid-capture) degrades to doing
+    nothing: there is no message to retire.
+
+    **Call this only after the tracking has moved off ``message_id``.** This edit is a full
+    Telegram round-trip, and a lifecycle event landing inside it renders to whatever
+    ``messages_for`` returns — so while this message is still the tracked one, the event would edit
+    it back into a live env card *after* the consume, resurrecting exactly the stale-live-card the
+    consume exists to remove. Moving the tracking first makes this edit the guaranteed last write
+    to the message. The sibling :func:`_retire_prompt` is for a message nothing superseded."""
+    if message_id is None:
+        return
+    await send_or_edit(context.bot, chat_id, rendered, message_id)
+
+
+async def _retire_prompt(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: int,
+    message_id: int | None,
+    rendered: render.RenderedMessage,
+) -> None:
+    """Replace a spent prompt that **nothing superseded** — the terminal-rename-refusal path, where
+    no env card was created and this message therefore stays the env's only, tracked view (D173).
+    Deliberately NOT :func:`_consume`: the tracking never moved, so there is no stale-card hazard to
+    close and no reason to demand a button-less replacement. Only the prompt's dead ``Clear`` has to
+    go; its ``« Back`` re-tracks the id it already holds (a no-op) and re-renders the detail, so
+    ``rendered`` keeps it rather than leaving the operator on a dead end. Same ``None`` degrade."""
     if message_id is None:
         return
     await send_or_edit(context.bot, chat_id, rendered, message_id)
@@ -558,10 +582,11 @@ async def _do_rename(
       consumed.
 
     A ``name-conflict`` refusal stays in AWAITING_NAME so the next typed text is a retry: the
-    prompt is still live, so it is NOT consumed, and the next attempt sends its own placeholder.
-    Any OTHER refusal ENDs, which kills the prompt's controls — so the prompt is consumed there
-    too, even though no rename happened. Consuming (rather than re-rendering the env detail into
-    the prompt) needs no controller call, and the terminal refusals reaching here include
+    prompt is still live, so it is left alone entirely, and the next attempt sends its own
+    placeholder. Any OTHER refusal ENDs, which kills the prompt's ``Clear`` — but creates no card,
+    so the prompt remains the env's tracked view and keeps its ``« Back`` (:func:`_retire_prompt`,
+    not :func:`_consume`). Retiring it in place rather than re-rendering the env detail into it
+    needs no controller call, and the terminal refusals reaching here include
     ``controller-unreachable`` and 5xx — precisely the cases where a second GET would also fail
     and dump a spurious "Something went wrong" on top of the real reason."""
     chat_id = update.effective_chat.id
@@ -575,21 +600,29 @@ async def _do_rename(
         await _refuse_into(context, chat_id, exc, placeholder_id)
         if exc.problem.type == "name-conflict":
             return AWAITING_NAME
-        await _consume(context, chat_id, prompt_id, render.rename_not_applied())
+        # No card was created, so the prompt stays the env's tracked view: retire its dead Clear
+        # but keep its « Back (see _retire_prompt). The tracking is deliberately left alone.
+        await _retire_prompt(context, chat_id, prompt_id, render.rename_not_applied(env_id))
         context.chat_data.pop(_RENAME_ENV, None)
         context.chat_data.pop(_RENAME_MSG, None)
         return ConversationHandler.END
-    if typed:
-        await _consume(context, chat_id, prompt_id, render.renamed_line(render.display_label(env)))
     # The message the env card lands on: the placeholder on the typed path, the tapped prompt on
     # the Clear path. Track only a real message id — a lost stash (a bot restart mid-capture)
     # leaves the tapped path's target None, in which case send_or_edit degrades to a fresh send;
     # tracking None would wrongly route the next lifecycle event to the fresh-broadcast path (M-1).
     # The fresh send is then left untracked; the next event broadcasts fresh, the existing harmless
     # behaviour for an untracked env.
+    #
+    # Tracking moves BEFORE the consume, not after: the consume is a Telegram round-trip, and while
+    # the prompt is still the tracked message a lifecycle event landing inside it would edit the
+    # prompt back into a live env card on top of the consumed line — leaving two live cards, the
+    # stale one carrying the « Back that re-captures the tracking. Ordering it this way makes the
+    # consume the last write to the prompt.
     target_id = placeholder_id if typed else prompt_id
     if target_id is not None:
         _state(context).track_message(env_id, chat_id, target_id)
+    if typed:
+        await _consume(context, chat_id, prompt_id, render.renamed_line(render.display_label(env)))
     await send_or_edit(
         context.bot,
         chat_id,
@@ -982,38 +1015,47 @@ async def _sync_restart(
     """Sync + restart → full-sync (which restarts the pod), then GET the env, following the op →
     GET → render flow; the existing lifecycle events (stopping/starting → running) land the detail.
 
-    The two messages are ordered so the live card is the bottom-most one (D173). The tapped dialog
-    is **consumed into** the per-repo outcomes report — an edit in place, so a no-clobber skip is
-    visible (BT-05) and the dialog's three now-answered buttons are gone; the report is button-less
-    by construction, so it can never re-track. The refreshed env card is then **re-sent below it**
-    and becomes the tracked message, so every later lifecycle edit — and its own ``« Back`` — acts
-    on the bottom-most message. Exactly one env card exists either way: the dialog becomes the
-    report, not a second card. This is a **button** flow, so there is no placeholder.
+    The two messages are ordered so the live card is the bottom-most one (D173). The refreshed env
+    card is **re-sent below** the tapped dialog and becomes the tracked message, so every later
+    lifecycle edit — and its own ``« Back`` — acts on the bottom-most message; the dialog is then
+    **consumed into** the per-repo outcomes report, so a no-clobber skip is visible (BT-05) and its
+    three now-answered buttons are gone. The report is button-less by construction, so it can never
+    re-track. Exactly one env card exists: the dialog becomes the report, not a second card. This
+    is a **button** flow, so there is no placeholder.
 
-    The lifecycle race here is real, benign, and not closable: the window opens at the full-sync
-    (which restarts the pod, hence starts the event stream) and closes when the new card is
-    tracked, and throughout it the still-tracked dialog message is what ``events.py`` edits — so it
-    can absorb a ``stopping`` / ``starting`` edit and then be consumed into the report on top of
-    it. Self-correcting: the re-sent card is tracked and takes every subsequent edit.
+    **The send → track → consume order is load-bearing, not stylistic.** This flow restarts the pod
+    at the full-sync, so ``stopping`` / ``starting`` / ``ready`` events are *guaranteed* to be in
+    flight, and the ``/callbacks`` sink dispatches them with ``background.add_task`` onto this same
+    loop — they interleave with every ``await`` here. ``EventRenderer._render_event`` edits whatever
+    ``messages_for`` returns, so while the dialog is still tracked an event edits *it*. Consuming
+    first would leave a window (the card's whole ``sendMessage`` round-trip) in which such an event
+    lands on the dialog **after** the report: it would overwrite the report with a full env card,
+    yielding two live cards — the upper one untracked but still carrying a ``« Back`` that
+    re-captures the tracking, i.e. the exact bug this task closes — and losing BT-05's outcomes
+    entirely. Sending and tracking the card first makes the consume the guaranteed last write to
+    the dialog, which is what makes the race genuinely self-correcting: an event absorbed while the
+    card send is in flight is simply overwritten by the report, and the transient is a status the
+    operator was about to see anyway.
 
     A ``ControllerError`` here propagates to the outer ``_refuse`` (a genuine refusal)."""
     controller = _controller(context)
     result = await controller.sync_environment(env_id, SyncMode.full_sync)
     env = await controller.get_environment(env_id)
-    # The outcomes report's label comes from the single existing post-full-sync GET above — no new
-    # GET is added here (M2), so the exact sync_environment→get_environment call sequence holds.
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.sync_outcomes_report(env_id, render.display_label(env), result),
-        message_id,
-    )
     card_id = await send_or_edit(
         context.bot,
         chat_id,
         render.env_detail(env, headlamp_logs_url=_settings(context).headlamp_logs_url),
     )
     _state(context).track_message(env_id, chat_id, card_id)
+    # Only now is the dialog safe to retire — see the docstring. The outcomes report's label comes
+    # from the single existing post-full-sync GET above; no new GET is added here (M2), so the
+    # exact sync_environment→get_environment call sequence holds.
+    await send_or_edit(
+        context.bot,
+        chat_id,
+        render.sync_outcomes_report(env_id, render.display_label(env), result),
+        message_id,
+    )
 
 
 async def _sync_only(

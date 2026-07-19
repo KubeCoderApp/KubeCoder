@@ -71,6 +71,48 @@ def _callback_data(payload: dict) -> list[str]:
     return [b["callback_data"] for b in buttons if "callback_data" in b]
 
 
+def _final_state(d) -> dict[int, dict]:
+    """The **last** payload written to each message id — what the operator is actually looking at
+    once the flow settles. A flow that writes a message more than once (a lifecycle event landing
+    mid-round-trip, later overwritten by a consume) can only be judged on its final state; counting
+    payloads would call a correctly self-correcting sequence a duplicate."""
+    state: dict[int, dict] = {}
+    for endpoint, payload in d.rec.calls:
+        if endpoint == "sendMessage":
+            state[SENT_MESSAGE_ID] = payload
+        elif endpoint == "editMessageText":
+            state[payload["message_id"]] = payload
+    return state
+
+
+def _live_cards(d, env_id: str) -> list[int]:
+    """The message ids whose FINAL content is a live env card for ``env_id`` — identified by the
+    detail keyboard's per-env Rename control, which no other view carries. More than one means a
+    stale card is still on screen with working controls."""
+    return [
+        mid
+        for mid, payload in _final_state(d).items()
+        if cb(render.CB_RENAME, env_id) in _callback_data(payload)
+    ]
+
+
+def _interleave_event(d, envelope, *, when) -> list[bool]:
+    """Deliver ``envelope`` through the surface-② renderer from **inside** the first Telegram call
+    matching ``when(endpoint, payload)`` — i.e. while that request is in flight, exactly as the
+    ``/callbacks`` sink's ``background.add_task`` lets a real event interleave with a handler's
+    ``await``. Returns a one-shot list that is truthy once the event has actually been delivered,
+    so a test can assert it did not silently no-op."""
+    fired: list[bool] = []
+
+    async def hook(endpoint: str, payload: dict) -> None:
+        if not fired and when(endpoint, payload):
+            fired.append(True)
+            await d.event(envelope)
+
+    d.rec.on_request = hook
+    return fired
+
+
 def _sends_when_called(d, controller, method: str) -> list[list[dict]]:
     """Arm the controller fake to snapshot the sendMessage payloads already recorded at the instant
     ``method`` is called, and return the (initially empty) list of snapshots. The controller fake's
@@ -1290,11 +1332,13 @@ def test_sync_restart_consumes_the_dialog_into_the_report(controller) -> None:  
         assert "cloned" in report["text"]
         assert RecordingRequest.buttons_of(report) == []  # button-less: nothing left to re-track
 
-        # exactly one env card, and it is the last message — a fresh send, not a placeholder
-        cards = [s for s in d.rec.sends if cb(render.CB_RENAME, "e-1") in str(s)]
-        assert len(cards) == 1
-        assert cards[0] is d.rec.sends[-1]
-        assert len(d.rec.of("sendMessage")) == 1  # a button flow: no placeholder either
+        assert _live_cards(d, "e-1") == [SENT_MESSAGE_ID]  # exactly one env card
+        # ...and it is the bottom-most MESSAGE: chat position is fixed by the fresh send, not by
+        # which API call came last (the report is an edit of the dialog that was already above it).
+        # This flow's only sendMessage is that card — a button flow gets no placeholder either.
+        sent = d.rec.of("sendMessage")
+        assert len(sent) == 1
+        assert cb(render.CB_RENAME, "e-1") in _callback_data(sent[0])
 
     drive(controller, body)
 
@@ -1335,6 +1379,78 @@ def test_sync_restart_lifecycle_event_lands_the_resent_card(controller) -> None:
         assert "Ready" in d.rec.last_text()  # the ready-event header word
         # it landed on a running env — the running-only Sync button is back
         assert cb(render.CB_SYNC, "e-1") in d.rec.last_callback_data()
+
+    drive(controller, body)
+
+
+def test_sync_restart_event_during_the_card_send_leaves_one_card(controller) -> None:  # CT-11
+    # The ordering regression guard. This flow restarts the pod, so lifecycle events are guaranteed
+    # to be in flight, and the /callbacks sink dispatches them onto this same loop — they interleave
+    # with the handler's awaits. While the dialog is still the TRACKED message, an event edits it;
+    # if the dialog were consumed into the report before the tracking moved, that event would land
+    # on it afterwards and turn it back into a full env card — two live cards, the upper one
+    # untracked but still carrying a « Back that re-captures the tracking, and the outcomes report
+    # gone. Sending + tracking the card first makes the consume the last write to the dialog.
+    controller.sync_result = make_sync_result(
+        mode=SyncMode.full_sync,
+        repos=[synced_repo("DesignAssistant")],
+        restart_performed=True,
+    )
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.starting)}
+
+    async def body(d) -> None:
+        # Reach the dialog the way the operator does — via `e:`, which is what TRACKS message 80.
+        # Without this the env is untracked, the interleaved event takes the fresh-broadcast branch
+        # instead of editing 80, and the test would pass no matter how the handler is ordered.
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
+        # deliver a `stopping` event while the env card's sendMessage is in flight
+        fired = _interleave_event(
+            d,
+            event(EventType.stopping, make_env("e-1", status=EnvStatus.stopping)),
+            when=lambda endpoint, _payload: endpoint == "sendMessage",
+        )
+        await d.tap(cb(render.CB_SYNC_RESTART, "e-1"), message_id=80)
+        assert fired  # the event really did land mid-round-trip
+
+        final = _final_state(d)
+        assert _live_cards(d, "e-1") == [SENT_MESSAGE_ID]  # exactly one, and it is the re-sent card
+        # the dialog ended up as the outcomes report, not resurrected as a second card
+        assert "DesignAssistant" in final[80]["text"]
+        assert "cloned" in final[80]["text"]
+        assert RecordingRequest.buttons_of(final[80]) == []
+        assert d.state.messages_for("e-1") == [(CHAT_ID, SENT_MESSAGE_ID)]
+
+    drive(controller, body)
+
+
+def test_rename_typed_event_during_the_consume_leaves_one_card(controller) -> None:  # CT-10
+    # The same shape, narrower window: the consume of the rename prompt is itself a round-trip. If
+    # the tracking still pointed at the prompt during it, a concurrent event would edit the prompt
+    # back into a live env card on top of the consumed line.
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # tracks 80 (see the sync test's note)
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        fired = _interleave_event(
+            d,
+            event(EventType.stopped, make_env("e-1", status=EnvStatus.stopped)),
+            when=lambda endpoint, payload: (
+                endpoint == "editMessageText"
+                and payload["message_id"] == 80
+                and "Renamed to" in payload["text"]
+            ),
+        )
+        await d.message("My Env")
+        assert fired
+
+        final = _final_state(d)
+        assert _live_cards(d, "e-1") == [SENT_MESSAGE_ID]  # the placeholder, edited into the card
+        assert RecordingRequest.buttons_of(final[80]) == []  # the consumed prompt stayed consumed
+        assert "My Env" in final[80]["text"]
+        assert d.state.messages_for("e-1") == [(CHAT_ID, SENT_MESSAGE_ID)]
 
     drive(controller, body)
 
@@ -2350,27 +2466,52 @@ def test_rename_flow_posts_no_action_bar_workaround_message(controller) -> None:
     drive(controller, body)
 
 
-def test_rename_terminal_refusal_leaves_no_stale_placeholder_and_retires_the_prompt(
-    controller,
-) -> None:
+def test_rename_terminal_refusal_retires_clear_but_keeps_navigation(controller) -> None:
     # A terminal (non-conflict) refusal ENDs the conversation, so BOTH messages must be resolved:
-    # the placeholder must stop claiming work is in flight (it becomes the refusal), and the prompt
-    # — whose controls are now dead — is consumed into a button-less line even though no rename
-    # happened. Consuming needs no second controller call, which matters here: the refusals that
-    # reach this path include controller-unreachable and 5xx, exactly the cases where a re-GET
-    # would fail too and dump a spurious "something went wrong" over the real reason.
+    # the placeholder must stop claiming work is in flight (it becomes the refusal), and the
+    # prompt's now-dead Clear must go. But NOTHING superseded the prompt here — no card was
+    # created, so it stays the env's tracked view — which is why it is NOT consumed button-less:
+    # its « Back re-tracks the id it already holds (a no-op) and re-renders the detail. Stripping
+    # it would leave the operator on a dead end with no route back to the env.
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
     controller.raise_on["rename_environment"] = controller_down_error()
 
     async def body(d) -> None:
+        # reach the detail the way the operator does — via `e:`, which is what tracks message 80
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
         await d.message("My Env")
 
         placeholder = _edits_on(d, SENT_MESSAGE_ID)[-1]
         assert "Renaming" not in placeholder["text"]  # no orphan claiming work in flight
-        consumed = _edits_on(d, 80)[-1]
-        assert RecordingRequest.buttons_of(consumed) == []  # the dead Clear / « Back are gone
-        assert "not applied" in consumed["text"]
+        retired = _edits_on(d, 80)[-1]
+        assert "not applied" in retired["text"]
+        assert _callback_data(retired) == [cb(render.CB_ENV, "e-1")]  # « Back kept, Clear gone
+        assert "« Back" in [b["text"] for b in RecordingRequest.buttons_of(retired)]
+        # no card was created, so the prompt is still the env's tracked message
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]
+
+    drive(controller, body)
+
+
+def test_rename_terminal_refusal_back_control_recovers_the_env(controller) -> None:
+    # ...and that « Back genuinely works: it re-renders the env detail into the same message and
+    # leaves the tracking where it already was, so the operator is never stranded.
+    controller.by_id = {"e-1": make_env("e-1", name="My Env", status=EnvStatus.running)}
+    controller.raise_on["rename_environment"] = controller_down_error()
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # tracks 80
+        await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)
+        await d.message("Doomed Name")
+        controller.raise_on.pop("rename_environment")
+
+        sends_before = len(d.rec.of("sendMessage"))
+        await d.tap(cb(render.CB_ENV, "e-1"), message_id=80)  # the « Back the retired prompt kept
+        assert len(d.rec.of("sendMessage")) == sends_before  # recovery is an edit, not a new card
+        assert _live_cards(d, "e-1") == [80]  # back on the env detail, still exactly one card
+        assert d.state.messages_for("e-1") == [(CHAT_ID, 80)]  # tracking unchanged (a no-op)
 
     drive(controller, body)
 

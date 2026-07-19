@@ -792,33 +792,45 @@ def rename_prompt(env_id: str, label: str) -> RenderedMessage:
     return RenderedMessage(text, buttons)
 
 
-# --- consumed superseded messages (D173) ------------------------------------------------
+# --- retiring a spent rename prompt (D173) ----------------------------------------------
 #
-# When a typed rename finishes, the live env card is the edited placeholder BELOW the operator's
-# typed message, which leaves the prompt stranded above it. Both of its controls are actively
-# harmful once the conversation has ended: ``renclr:`` is registered only in the conversation's
+# Both of these replace a rename prompt whose conversation has ended, and both exist because the
+# prompt's ``Clear`` is **dead** by then: ``renclr:`` is registered only in the conversation's
 # AWAITING_NAME state, so after END it reaches the catch-all callback handler, which has no
-# ``renclr`` branch — it acks and does nothing. And ``« Back`` (``e:<env_id>``) routes to the env
-# detail, which re-tracks the message it was tapped on — and tracking is latest-wins per chat, so
-# one tap would re-point every later lifecycle edit at the stale message above.
+# ``renclr`` branch — it acks and does nothing. They differ on whether the prompt's ``« Back``
+# also has to go, and that turns on **whether the live view moved off this message**:
 #
-# So the superseded message is **consumed**: edited into one of these short, button-less lines.
-# No buttons means no dead control and nothing that can re-capture the tracking, by construction.
+# - :func:`renamed_line` — a typed rename SUCCEEDED, so the live env card is now the edited
+#   placeholder BELOW the operator's typed message and this prompt is stranded above it. Here
+#   ``« Back`` (``e:<env_id>``) is not merely spare but harmful: it routes to the env detail,
+#   which re-tracks the message it was tapped on, and tracking is latest-wins per chat — one tap
+#   would re-point every later lifecycle edit at this stale message above the live card. So the
+#   superseded message is **consumed**: button-less, no dead control and nothing that can
+#   re-capture the tracking, by construction.
+# - :func:`rename_not_applied` — a terminal refusal created NO card, so this message is still the
+#   env's only and still-tracked one. Its ``« Back`` re-tracks the id it already holds (a no-op)
+#   and re-renders the detail: a working recovery control, not a hazard. Dropping it too would
+#   leave the operator on a button-less dead end with no route back to the env, so only the dead
+#   ``Clear`` is retired and the navigation is kept.
+#
 # Nothing is deleted — the bot has no delete path.
 
 
 def renamed_line(label: str) -> RenderedMessage:
-    """The consumed rename prompt after a successful typed rename: what happened, no controls.
-    ``label`` is the env's new display label (its name when set, else the env_id — so a typed
-    whitespace-only name, which the controller treats as a clear, reads as the env_id)."""
+    """The **consumed** rename prompt after a successful typed rename: what happened, and — because
+    the live card has moved below it — no controls at all (see the note above). ``label`` is the
+    env's new display label (its name when set, else the env_id — so a typed whitespace-only name,
+    which the controller treats as a clear, reads as the env_id)."""
     return RenderedMessage(f"Renamed to <b>{esc(label)}</b>.")
 
 
-def rename_not_applied() -> RenderedMessage:
-    """The consumed rename prompt after a **terminal** rename refusal (anything but the
-    ``name-conflict`` retry, which leaves the prompt live). The refusal itself is rendered
-    separately; this only retires the prompt's now-dead controls."""
-    return RenderedMessage("Rename not applied.")
+def rename_not_applied(env_id: str) -> RenderedMessage:
+    """The rename prompt after a **terminal** rename refusal (anything but the ``name-conflict``
+    retry, which leaves the prompt live). The refusal itself is rendered separately; this retires
+    the prompt's now-dead ``Clear`` while **keeping** its ``« Back`` → that env's detail. Nothing
+    superseded this message — no card was created — so it is still the env's tracked view, and
+    stripping its navigation would strand the operator (see the note above)."""
+    return RenderedMessage("Rename not applied.", [[button("« Back", cb(CB_ENV, env_id))]])
 
 
 def deleted(env_id: str, label: str, repo: str = "") -> RenderedMessage:

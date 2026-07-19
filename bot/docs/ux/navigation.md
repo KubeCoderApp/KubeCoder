@@ -57,36 +57,61 @@ routes into the same `_do_rename` (hence its `typed` flag). This replaces the ea
 (slice 072, R11 / #112), a standalone "Use the action bar below." message posted after a rename;
 `render.action_bar()` is deleted.
 
-## Consuming a superseded message (D173)
+## Retiring a spent prompt: consume vs. keep navigation (D173)
 
-When the live view moves to a **different** message, the one it superseded is **consumed**: edited
-into a short, **button-less** line. Nothing is deleted — the bot has no delete path.
+A prompt or dialog whose flow has ended must never be left holding a control that is dead or
+harmful. What replaces it turns on one question: **did the live view move to a different message?**
+Nothing is deleted either way — the bot has no delete path.
 
-| Flow | Consumed message | Becomes |
-| --- | --- | --- |
-| Typed rename (success) | the rename prompt | `render.renamed_line()` — "Renamed to *name*." |
-| Typed rename (terminal refusal) | the rename prompt | `render.rename_not_applied()` |
-| Sync + restart | the tapped sync dialog | `render.sync_outcomes_report()` |
+| Flow | Spent message | Becomes | Live view moved? |
+| --- | --- | --- | --- |
+| Typed rename (success) | the rename prompt | `render.renamed_line()` — button-less | **Yes** — the card is the placeholder below |
+| Sync + restart | the tapped sync dialog | `render.sync_outcomes_report()` — button-less | **Yes** — the card is re-sent below |
+| Typed rename (terminal refusal) | the rename prompt | `render.rename_not_applied()` — keeps `« Back` | **No** — no card was created |
 
-Button-less is the whole point, and it closes two concrete holes rather than being tidiness. A
-surviving **`Clear`** is a *dead* control: `renclr:` is registered only in the conversation's
-`AWAITING_NAME` state, so after `ConversationHandler.END` it falls through to the catch-all
-`CallbackQueryHandler`, whose `_dispatch_callback` has no `renclr` branch — it acks and does nothing.
-A surviving **`« Back`** is worse than dead: `e:<env_id>` falls to that same catch-all → `_show_env`,
-which calls `track_message`, and tracking is **latest-wins per chat** (`state.py`) — so one tap
-re-points every subsequent lifecycle edit at the stale message *above* the live card, re-creating
-the stale-ordering bug the pattern exists to fix. A message with no buttons has neither problem by
-construction.
+**When the view moved, the old message is *consumed*: button-less.** That closes two concrete holes
+rather than being tidiness. A surviving **`Clear`** is a *dead* control: `renclr:` is registered only
+in the conversation's `AWAITING_NAME` state, so after `ConversationHandler.END` it falls through to
+the catch-all `CallbackQueryHandler`, whose `_dispatch_callback` has no `renclr` branch — it acks and
+does nothing. A surviving **`« Back`** is worse than dead: `e:<env_id>` falls to that same catch-all →
+`_show_env`, which calls `track_message`, and tracking is **latest-wins per chat** (`state.py`) — so
+one tap re-points every subsequent lifecycle edit at the stale message *above* the live card,
+re-creating the stale-ordering bug the pattern exists to fix. A message with no buttons has neither
+problem by construction. Handled by `_consume` (`handlers.py`).
 
-The **name-conflict** refusal is the deliberate exception: it stays in `AWAITING_NAME`, so the prompt
-is still live and is **not** consumed — the operator's next typed name is a retry driven from it, and
-that retry sends its own placeholder. Only a terminal refusal, which ENDs the conversation and thereby
-kills the prompt's controls, consumes it.
+**When the view did *not* move, stripping the navigation would be a regression, not a fix.** On a
+terminal rename refusal no env card is created and no tracking moves, so the prompt is still the
+env's only and still-tracked message. Only its `Clear` is dead; its `« Back` re-tracks the id it
+already holds — a no-op — and re-renders the detail, i.e. it is a working recovery control. Consuming
+it button-less would trade one dead button for a dead end with no route back to the env. So that path
+retires the `Clear` and keeps the `« Back` (`_retire_prompt`, deliberately not `_consume`). Retiring
+in place also avoids re-rendering the env detail into the prompt, which would need a second
+`get_environment` — and the refusals reaching that path include `controller-unreachable` and 5xx,
+precisely the cases where the re-GET also fails, raising *after* the refusal has rendered and dumping
+a spurious "Something went wrong" over the real reason.
 
-Consuming is also why a terminal rename refusal does **not** re-render the env detail into the prompt:
-that would need a second `get_environment`, and the refusals reaching that path include
-`controller-unreachable` and 5xx — precisely the cases where the re-GET also fails, raising *after* the
-refusal has rendered and dumping a spurious "Something went wrong" over the real reason.
+The **name-conflict** refusal is a third case: it stays in `AWAITING_NAME`, so the prompt is still
+*live*, not spent, and is left untouched entirely — the operator's next typed name is a retry driven
+from it, and that retry sends its own placeholder.
+
+### Move the tracking before you consume
+
+The order is load-bearing, not stylistic. A consume is a full Telegram round-trip, and surface-②
+events interleave with it: the `/callbacks` sink dispatches them with `background.add_task`
+(`app.py`) onto the same loop, and `EventRenderer._render_event` edits whatever
+`state.messages_for()` returns. So **while the spent message is still the tracked one, an event
+edits it** — and if that lands *after* the consume, it turns the message back into a full env card,
+leaving two live cards with the stale upper one carrying the very `« Back` that re-captures the
+tracking.
+
+Both flows therefore move the tracking to the new message *before* retiring the old one —
+`_sync_restart` sends and tracks the card, then consumes the dialog; `_do_rename` tracks the
+placeholder, then consumes the prompt. That makes the consume the guaranteed **last** write to the
+spent message, which is what makes the race genuinely self-correcting: an event absorbed while the
+card send is in flight is simply overwritten, and the transient is a status the operator was about
+to see anyway. `_sync_restart` is where this bites hardest — it restarts the pod, so lifecycle
+events are *guaranteed* to be in flight. Pinned by the two `_interleave_event` tests in
+`test_dispatcher.py`, which deliver an event from inside the in-flight request.
 
 ## The entry surface
 
@@ -146,6 +171,7 @@ same `« Back` label but point at a different target. Where the back control goe
 | Repo-create confirm               | the matches list (`rbk`)  |
 | Delete / reset / stop / kill confirm | that env's detail      |
 | Rename prompt                     | that env's detail         |
+| Retired rename prompt (terminal refusal) | that env's detail  |
 | Sessions list + session confirms  | that env's detail         |
 | Launch-folder picker              | the Sessions list         |
 | Sync dialog / sync result         | that env's detail         |

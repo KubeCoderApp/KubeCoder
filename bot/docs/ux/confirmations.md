@@ -133,8 +133,11 @@ the rename flow **stays in its capture state**: the refusal renders, the rename 
 — deliberately **not** consumed, because its controls are still live — and the operator's next typed
 name is a retry (which sends its own placeholder), no need to re-tap Rename. Every other rename refusal
 (`404`, `422`, the deleting `409 conflict`) renders inline and **ends** the capture, which kills the
-prompt's controls — so those paths consume the prompt into a button-less line (D173,
-[navigation.md](navigation.md)) rather than leave a dead `Clear` and a tracking-recapturing `« Back`.
+prompt's `Clear` — so those paths retire it into a `Rename not applied.` line that **keeps** the
+prompt's `« Back`. They create no env card, so nothing supersedes the prompt and it stays the env's
+tracked view: dropping its navigation too would strand the operator, and its `« Back` re-tracks the id
+it already holds, which is a no-op rather than a hazard. That is the deliberate contrast with the
+*consumed* (button-less) success path — the full rule is in [navigation.md](navigation.md) (D173).
 
 The one exception that is *not* a refusal at all is the sync `409 restart-required`: instead of the
 generic refusal it is special-cased to the in-place needs-restart dialog above, because it is a choice
