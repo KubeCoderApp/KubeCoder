@@ -10,10 +10,10 @@ terminal states:
            unreviewed pass, verification.json seeded from the acceptance
            criteria, phase `done`.
   exit 4 — questions pending: an agent raised something only the operator can
-           rule on. The session takes the named file to the operator, logs
-           every ruling to qa_log.md (and slice.md when a requirement
-           changes), commits, then reruns this script — the loop continues
-           where it paused.
+           rule on. The session briefs the operator from the named file
+           (plan-briefer), has the rulings recorded to qa_log.md and slice.md
+           (plan-scribe), then reruns this script — the loop continues where
+           it paused.
   exit 3 — bailed (plan_bailout.json): the review budget ran out, an agent
            reported blocked, or a protocol failure. Rerunning continues once
            the cause is resolved; `--grant N` extends the review budget (an
@@ -475,9 +475,9 @@ class PlanLoop:
 
     def _exit_questions(self, questions_file: Path) -> None:
         self.log(f"QUESTIONS PENDING — {questions_file}")
-        print(f"QUESTIONS PENDING — take {questions_file} to the operator, "
-              "log the rulings to qa_log.md (and slice.md when a requirement "
-              "changes), commit, then rerun.", file=sys.stderr)
+        print(f"QUESTIONS PENDING — brief the operator from {questions_file} "
+              "(plan-briefer), record the rulings (plan-scribe), then rerun.",
+              file=sys.stderr)
         sys.exit(4)
 
     def _bail(self, bail: Bailout) -> None:
