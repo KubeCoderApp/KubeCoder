@@ -166,6 +166,44 @@ class ErrorInfo(CamelModel):
     time: datetime
 
 
+class IssueSeverity(StrEnum):
+    """How bad an `EnvIssue` is (D165). The demarcation IS the enum, not slice trivia.
+
+    Exactly two levels, and deliberately **no `info`**: a level nobody acts on gets
+    ignored, and an ignored level is worse than an absent one. Adding a third is a new
+    decision, not an omission for an implementer to correct.
+    """
+
+    error = "error"  # the environment can't start
+    warning = "warning"  # everything else
+
+
+class EnvIssue(CamelModel):
+    """One entry in the environment's single error/warning channel (D165).
+
+    An entry is **pure prose** — a severity, a title, an optional detail and an optional
+    time. There is no `kind`, no id and no machine-readable discriminator, so a consumer
+    renders entries generically and never branches on issue identity. An entry also
+    carries no action and no action payload: where an operator action exists, a separate
+    flag carries it (`Environment.cleanup_pending`), and the entry's prose is what points
+    the operator at the function.
+
+    `time` is optional by design: it is set for an issue recorded when it happened, and
+    null for one re-derived on every read, where a detection timestamp of "now" would be
+    noise. `detail` omitted is equally normal — a title-only entry is valid.
+
+    This model is deliberately **not wire-only**. It is designed for two homes — the wire
+    shape of `Environment.issues`, and the shape the controller persists as an env's
+    stored issue list — so it must round-trip through plain JSON persistence as
+    faithfully as through the API.
+    """
+
+    severity: IssueSeverity
+    title: str
+    detail: str | None = None
+    time: datetime | None = None
+
+
 class Environment(CamelModel):
     """The full environment snapshot returned by reads and embedded in events."""
 
@@ -181,6 +219,13 @@ class Environment(CamelModel):
     # advisory setup status, the SAME SetupStatus shape as WorkerStatus.setup (D-1); absent
     # when there is no setup status (a stopped env / before the worker has written it)
     setup: SetupStatus | None = None
+
+    # the one error/warning channel (D165) — ALWAYS PRESENT, `[]` when the env has none;
+    # never null, never absent
+    issues: list[EnvIssue] = Field(default_factory=list)
+    # the actionability an issue entry deliberately does not carry: true when the env has
+    # dead weight the bulk repo cleanup would remove
+    cleanup_pending: bool = False
 
     capabilities: Capabilities
     services: list[ServiceStatus] = Field(default_factory=list)

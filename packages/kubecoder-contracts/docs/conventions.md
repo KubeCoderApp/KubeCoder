@@ -42,7 +42,7 @@ Models are **not frozen** — they are mutable by design (the controller builds 
 
 - Optional scalars are `X | None = None` (e.g. `Environment.ref`, `PodInfo.node_name`).
 - Collections default via `Field(default_factory=list)` / `default_factory=dict`, never a
-  mutable literal (e.g. `Environment.services`, `Manifest.secrets`).
+  mutable literal (e.g. `Environment.services`, `Environment.issues`, `Manifest.secrets`).
 - Nested models that should always exist default via `default_factory=<Model>` (e.g.
   `ProfileItem.code_tunnel` in `controller_api.py`, `Manifest.capabilities` /
   `Manifest.preamble`).
@@ -74,6 +74,41 @@ use `exclude_none`. A surface-② event payload and a surface-① list result th
 **identical shape** for the same model, which is what lets the bot reconcile from either a
 live event or a `GET /environments` snapshot uniformly (D083). This is enforced by tests
 (`test_event_environment_serialises_present_but_null`).
+
+## The wire model leads; the projection adapts (D165)
+
+A wire model is designed for **what the operator needs to see**, and the projection that fills
+it adapts the internal sources to that shape — **never the reverse**. A field that exists on the
+wire only because some internal producer happens to be shaped that way is a **leak, not a
+contract**: it turns the API into a mirror of the controller's mechanics, and it grows a new
+field every time a new mechanic appears.
+
+`Environment`'s advisory surface is the worked example that produced the rule. It accumulated one
+field per detection mechanism, so its shape was driven by its data sources — exactly the inversion
+named above. The correction is **one generic channel** that a new problem source *files onto*
+rather than growing a fourth field beside; the per-mechanism fields it absorbs are retired with
+their last producer.
+
+- **`Environment.issues: list[EnvIssue]`** is that channel. It is **always present** and `[]` when
+  there is nothing to report — never null, never absent — so a consumer renders it unconditionally
+  instead of branching on absence.
+- **`IssueSeverity` has exactly two members.** `error` means *the environment can't start*;
+  `warning` is everything else. That demarcation is the *definition* of the members, which is why
+  it lives on the enum rather than in prose elsewhere. There is deliberately **no `info`**: a level
+  nobody acts on gets ignored, and an ignored level is worse than an absent one.
+- **An entry is pure prose** — `severity`, `title`, optional `detail`, optional `time`. There is no
+  `kind`, no id and no machine-readable discriminator, so a consumer cannot branch on issue
+  identity and producers own their own wording. `time` is optional because an entry re-derived on
+  every read has no meaningful timestamp; `detail` is optional because a title-only entry is valid.
+- **Entries carry no action and no action payload.** Where an operator action exists, a separate
+  field carries it — `Environment.cleanup_pending` — and the entry's prose is what points the
+  operator at the function.
+- **`EnvIssue` is not wire-only.** It is designed for two homes: this wire field and the
+  controller's persisted issue list. It must round-trip through plain JSON persistence as
+  faithfully as through the API, which is why it stays a plain `CamelModel` with no wire-side-only
+  behaviour hung off it.
+- **`SetupStatus` is deliberately not folded in.** It carries per-step command output and is
+  rendered differently; a generic prose channel would not serve it.
 
 ## Module → surface mapping
 

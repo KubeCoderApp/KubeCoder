@@ -22,6 +22,7 @@ from kubecoder_contracts import (
     Endpoints,
     Environment,
     EnvironmentDeletedData,
+    EnvIssue,
     EnvStatus,
     EventEnvelope,
     EventType,
@@ -33,6 +34,7 @@ from kubecoder_contracts import (
     HeadlessSendRequest,
     HeadlessStatus,
     InstructionSection,
+    IssueSeverity,
     LogEvent,
     Manifest,
     ManifestPort,
@@ -227,6 +229,101 @@ def test_samba_capability_survives_event_payload() -> None:
     parsed = EventEnvelope.model_validate(wire)
     assert isinstance(parsed.data, Environment)
     assert parsed.data.capabilities.samba.enabled is False
+
+
+def test_environment_issues_empty_by_default_on_the_wire() -> None:
+    # 103 CT-01/CT-13: the channel is ALWAYS PRESENT on the wire — an env with no issues
+    # serialises `issues` as an empty list, never null and never a dropped key, so a consumer
+    # can render it unconditionally. `cleanupPending` defaults to false alongside it. Asserted
+    # on the wire dict, not the model, because the wire shape is what is pinned.
+    env = _sample_environment()
+    wire = env.model_dump(by_alias=True)
+    assert "issues" in wire, "issues key dropped"
+    assert wire["issues"] == []
+    assert wire["cleanupPending"] is False
+    assert Environment.model_validate(wire) == env
+
+
+def test_environment_issues_default_is_not_shared_between_instances() -> None:
+    # 103 CT-01: `issues` defaults via Field(default_factory=list), so each Environment gets its
+    # OWN empty list. A shared mutable default would leak one env's issues onto every other env
+    # projected in the same process.
+    first = _sample_environment()
+    second = _sample_environment()
+    first.issues.append(EnvIssue(severity=IssueSeverity.warning, title="Pod restarted"))
+    assert second.issues == []
+
+
+def test_environment_issues_round_trip_camel_case() -> None:
+    # 103 CT-01/CT-20/CT-28: a populated channel round-trips camelCase, covering the two
+    # optional-field shapes the producers actually emit — a recorded error carrying both
+    # `detail` and `time`, and a re-derived warning carrying neither.
+    env = _sample_environment()
+    env.issues = [
+        EnvIssue(
+            severity=IssueSeverity.error,
+            title="Bring-up failed",
+            detail="image pull backoff",
+            time=datetime(2026, 7, 18, 10, 0, 0, tzinfo=UTC),
+        ),
+        EnvIssue(
+            severity=IssueSeverity.warning,
+            title="Pod restarted",
+            detail="OOMKilled (exit 137)",
+        ),
+        EnvIssue(severity=IssueSeverity.warning, title="Leftover repository copies"),
+    ]
+    env.cleanup_pending = True
+    wire = env.model_dump(by_alias=True)
+    assert wire["cleanupPending"] is True
+    assert [entry["severity"] for entry in wire["issues"]] == ["error", "warning", "warning"]
+    assert wire["issues"][1]["detail"] == "OOMKilled (exit 137)"
+    assert wire["issues"][1]["time"] is None
+    assert Environment.model_validate(wire) == env
+
+
+def test_env_issue_optionals_serialise_present_but_null() -> None:
+    # 103 CT-28 (D083): `detail` and `time` are present `null` keys when unset, never dropped —
+    # the codebase-wide present-but-null convention, applied INSIDE an entry. Key PRESENCE is
+    # what is asserted: `entry.get("detail") is None` would also pass on a dropped key and so
+    # would test nothing. The empty-`issues` default means no other assertion in this slice ever
+    # inspects an entry, and slice 099 files onto this signature, so it is pinned here.
+    env = _sample_environment()
+    env.issues = [
+        EnvIssue(severity=IssueSeverity.error, title="Bring-up failed"),
+        EnvIssue(severity=IssueSeverity.warning, title="Leftover repository copies"),
+    ]
+    wire = env.model_dump(by_alias=True)
+    for entry in wire["issues"]:
+        for key in ("detail", "time"):
+            assert key in entry, f"{key} key dropped from an issue entry"
+            assert entry[key] is None
+
+
+@pytest.mark.parametrize("value", ["error", "warning"])
+def test_issue_severity_accepts_the_two_levels(value: str) -> None:
+    # 103 CT-02/CT-03: exactly two severities, whose demarcation is `error` = the environment
+    # can't start, `warning` = everything else.
+    assert IssueSeverity(value).value == value
+    entry = EnvIssue.model_validate({"severity": value, "title": "t"})
+    assert entry.severity is IssueSeverity(value)
+
+
+@pytest.mark.parametrize("value", ["info", "debug", "critical", "Error", ""])
+def test_issue_severity_rejects_everything_else(value: str) -> None:
+    # 103 CT-02: the closure is deliberate. `info` is named explicitly: the operator's stated
+    # reason for the two-level set is that an info level would be ignored, so its ABSENCE is a
+    # decision rather than an omission for a later reader to "fix".
+    with pytest.raises(ValidationError):
+        EnvIssue.model_validate({"severity": value, "title": "t"})
+
+
+def test_env_issue_rejects_a_machine_readable_discriminator() -> None:
+    # 103 CT-20: an entry is pure prose — severity + title + optional detail + optional time.
+    # There is no `kind`, no id and no discriminator to branch on, and `extra="forbid"` means
+    # smuggling one in is rejected rather than silently carried.
+    with pytest.raises(ValidationError):
+        EnvIssue.model_validate({"severity": "warning", "title": "t", "kind": "dead-weight"})
 
 
 def test_event_data_union_picks_environment() -> None:
