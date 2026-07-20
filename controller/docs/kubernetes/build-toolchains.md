@@ -64,8 +64,10 @@ fields are:
   `/busybox` volume. It is a general upstream base image (`busybox:musl`), referenced upstream,
   never via `registry:5000`.
 
-Everything below is **gated on the toolchain being selected** by the manifest — a deployment/manifest
-that does not select it is byte-for-byte unaffected.
+Everything below is **gated on the toolchain being selected** by the manifest **and present in the
+catalog** — a deployment/manifest that does not select it is byte-for-byte unaffected, and so is one
+that selects a name the catalog does not hold (the selector is dropped with a warning,
+[admission.md](../lifecycle/admission.md)). The two cases reduce to the same composition.
 
 ### The kaniko sidecar
 
@@ -152,7 +154,9 @@ runs. This ordering is **load-bearing for native-sidecar startup**: the kaniko s
 requires each native sidecar to reach *Started* before the next init runs — emit the share-init
 *after* the sidecar and the sidecar can never start (its `sleep` isn't on PATH yet), so the share-init
 never runs either: a deadlock. The share-init(s) still precede samba/home-seed (home-seed stays
-always-last). The reserved-tool-name guard reserves
+always-last). The same constraint binds in reverse: the pair must be **emitted or omitted together**,
+so a dropped selector takes both — they come from one pass over the composed `tools` entries, which is
+what makes a half-drop unrepresentable rather than merely avoided. The reserved-tool-name guard reserves
 **only** the derived `<use>-busybox-share` name, and **only when the isolated toolchain is
 selected** (the samba reserve-when-emitted parallel); a colliding tool name is `ManifestInvalid`. The
 kaniko sidecar's own name (`= use`) is deliberately **not** reserved — its effective name *is* `use`,

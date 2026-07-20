@@ -76,24 +76,23 @@ Hence the shape every manifest check shares: a **pure, free-standing** validator
 | --- | --- |
 | `validate_home_overlays` | a `homeOverlays` / selected-toolchain overlay entry whose derived volume name is invalid or collides ([pod-composition.md](../kubernetes/pod-composition.md)) |
 | `validate_shared_repos` | a `shared: true` repo whose url won't parse, or whose derived clone folder / mount path collides |
-| `_selected_toolchains` | a `tools[].use` naming a toolchain absent from the catalog — this one checks *inside* the catalog lookup, so it is correct wherever the lookup is first reached |
 
 `_reject_reserved_tool_names` and `_reject_colliding_service_ports` reject inside composition on the
 same terms.
 
 ### The catalog-backed names degrade, they do not refuse
 
-Three of the names a manifest declares against a catalog are **not** guarded at all.
-`degrade_catalog_names`, at the head of `compose()`, resolves an unknown one away and writes down
-what it did — and the environment **starts**:
+The four names a manifest declares against a catalog are **not** guarded at all. An unknown one is
+resolved away and what that cost is written down — and the environment **starts**:
 
 | manifest name | composition does | records |
 | --- | --- | --- |
 | unknown `secrets` **value** | omits that env var | a `warning` naming the env var and the catalog key it wanted, and asking whether ESO has synced |
 | unknown `profile` | substitutes the configured default | a `warning` naming the requested profile and the substitution |
 | unknown `services` entry | drops it — sidecar, Service ports, data volume, instruction blurb and data subfolder alike | a `warning` naming the dropped service |
+| unknown `tools[].use` | drops the toolchain — sidecar, share-init, volumes, Service ports, home overlays, activation entry, instruction blurb and annotation member alike | a `warning` naming the dropped selector |
 
-One entry per problem, so three typos yield three entries the operator can fix independently. All are
+One entry per problem, so four typos yield four entries the operator can fix independently. All are
 `warning` and never `error`: `error` means the environment could not start (D165), and none of these
 stops it starting. An **absent or empty** `profile` is not a degrade — it is a legitimate request for
 the default, and the check is falsy-gated to agree with `ControllerConfig.profile`'s
@@ -101,7 +100,12 @@ the default, and the check is falsy-gated to agree with `ControllerConfig.profil
 
 The reason is the operator's own, and it is diagnosis ergonomics: one of these names is very hard to
 correct from *outside* a dead environment, and a running one is what makes the problem fixable at all.
-The fourth catalog-backed name, a `tools[].use`, still refuses (the guard table above).
+
+**A dropped toolchain disappears; it does not linger as a fault.** It contributes no reserved
+container name, no overlay dirname and no Service port, so it can no longer trigger the reserved-name
+collision, the derived-volume-name collision, the DNS-1123 overlay check or the Service-port collision
+it used to. Those refusals lose their subject rather than being suppressed — a toolchain the pod never
+receives cannot fail the environment on the strength of an artifact it never contributes.
 
 **The entries reach the environment by one route.** `compose()` returns them on `ComposedEnv.issues`
 and `_bring_up` appends them to the env's stored startup-issues list. The composer does not file them
@@ -137,6 +141,28 @@ provisions `sidecars/<subfolder>` before `compose` is ever called. It skips an u
 tolerant `.get` — the same outcome by a different mechanism. Nothing structurally couples the two
 halves, so they are pinned to agree by test; diverge, and an env gets either an orphan data directory
 or a sidecar with none.
+
+**The toolchain drop sits one layer lower, and for that reason.** It is the one catalog-backed name
+whose dereferences are not all reachable from `compose`: `_bring_up` calls `validate_home_overlays`
+and `persistent_overlay_dirs` on the raw manifest *before* composing, and the latter feeds
+`storage.ensure_env`. A drop carried only by the rebind would mkdir the `home/<dir>` overlay of a
+toolchain the pod never gets — the desync `_service_subfolders` has to be tested for, but built in.
+So `_catalog_tools` filters the `tools` entries themselves, and every walk over them is derived from
+it: the normalizer, the resolved `{use: ToolchainConfig}` map, the sidecar emission, the parity fold,
+the `tool-sidecars` annotation and the reserved-name check. That is what makes this drop's two
+halves *incapable* of disagreeing rather than pinned to agree.
+
+The hazard it closes is the same `KeyError` in a sharper form. A toolchain contributes ten-plus
+artifacts across seven call sites, and four of those index the resolved map from a loop over the
+entries; drop a name from the map while the loop still yields it and each is a raw `KeyError`. Two of
+the seven are `ComposedEnv` kwargs evaluated before `_pod`'s, so the sync path meets it as an
+unhandled 500. Deriving both the loop and the map from one filter is what removes the possibility.
+
+**The recording does not follow the drop down.** `_catalog_tools` is reached ten or more times per
+composition — a count that rises with the manifest's sidecar count, and is higher on create than on
+sync — so a warning filed there would be filed ten or more times. It is filed instead from
+`degrade_catalog_names`, which `compose` calls exactly once: one entry per dropped selector per
+attempt, whatever the manifest declares.
 
 On the create path the guards run **after the clone** (the manifest comes from the clone) and
 **before** the post-manifest `storage.ensure_env`, so a rejected manifest mkdirs no overlay/service
@@ -189,8 +215,8 @@ The demarcation is **who declares the key**, not how important any individual ke
   conditions, and that is deliberately irrelevant. A missing key is a deployment fault, so it is an
   `error` and composition fails.
 - **Manifest-declared names** (`profile`, `services`, `secrets` values, `tools[].use`) are the
-  operator's, and are **best effort**: three of the four degrade with a recorded `warning` and the
-  environment still starts (above); `tools[].use` still refuses.
+  operator's, and are **best effort**: each degrades with a recorded `warning` and the environment
+  still starts (above).
 
 The failure this closes: the kubeconfig volumes are **not** `optional`, so a key missing from the real
 Secret was already a hard pod failure — but nothing checked it in advance, and the pod sat Pending

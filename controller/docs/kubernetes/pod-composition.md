@@ -44,8 +44,9 @@ whose resolved `instructions` is non-empty. Service and toolchain text is source
 catalog (`ServiceConfig.instructions` / `ToolchainConfig.instructions`) — the same blurb renders in
 every env that uses that catalog entry — while an inline `ManifestTool` carries its own text. The
 order is pinned and load-bearing (the worker's CLAUDE.md render/goldens depend on it): **services in
-manifest order, then tools in `manifest.tools` declaration order** (inline tools and toolchain
-selectors interleaved exactly as authored). Empty (`""`) instructions contribute no section, and the
+manifest order, then tools in `tools` declaration order** (inline tools and toolchain selectors
+interleaved exactly as authored; a selector dropped for naming no catalog toolchain leaves no gap and
+shifts nothing). Empty (`""`) instructions contribute no section, and the
 whole projection stays out of the restart fingerprint (a text change re-renders CLAUDE.md but does
 not re-constitute the pod).
 
@@ -57,8 +58,9 @@ selector `.use`). Its per-tool value is an **object** `{shell, skipParityChecks,
 written for **every** inline tool / selected toolchain (not just wrapper-declaring ones): `shell` +
 `skipParityChecks` are **always** present (the run properties, defaulting to `bash` / `false`), and
 `activationWrapper` appears **only** when the tool declares a wrapper (omitted entirely otherwise —
-never `null`, never `[]`). The key is **always present** and is `{}` **only** when the manifest
-declares no tools. It is mounted (with `env.json`) at `/etc/kubecoder`, and the dev container carries
+never `null`, never `[]`). The key is **always present** and is `{}` when composition emits no tool
+sidecar at all — a manifest declaring no `tools`, or one whose every entry is a selector dropped for
+naming no catalog toolchain. It is mounted (with `env.json`) at `/etc/kubecoder`, and the dev container carries
 `KUBECODER_TOOL_ACTIVATION_JSON=/etc/kubecoder/tool-activation.json` (a plain value var paralleling
 `KUBECODER_ENV_JSON`) pointing at it. The `shell`/`skipParityChecks` run properties and the isolated
 `/work`-only build-tool shape that reuses this channel are in
@@ -279,7 +281,8 @@ layers as overlays (D096):
   `.local/bin/claude` lives — D075), not seeded. The home-seed init no longer copies any overlay.
 - **Per-env persistent** (`hostPath`) — the system list `.cache`/`.npm`/`.vscode-cli-servers`/
   `.vscode-server`/`.vscode-remote-containers`/`.npm-global` unioned-and-deduplicated with the
-  manifest's `homeOverlays` **and every selected toolchain's `home_overlays`** (D115), each backed by a
+  manifest's `homeOverlays` **and the `home_overlays` of every toolchain that is both selected and
+  present in the catalog** (D115), each backed by a
   durable per-env dir at `home/<dir>` (under the nested env root), mounted at `$HOME/<dir>`, starting
   empty and surviving a restart. The dedup is by exact dirname, in order system → manifest → toolchain.
   The same list (`persistent_overlay_dirs`) drives both the pod volumes/mounts and the host-side
@@ -289,7 +292,8 @@ layers as overlays (D096):
   (`ManifestInvalid` → sync `422` / create `environment.error`) if a different-dotting entry derives the
   same `home-<dir>` volume (a manifest-vs-toolchain collision names both sources), if it collides with a
   non-persistent tier (`.vscode-cli-data`/`.local`), or if it derives an invalid DNS-1123 volume name; an
-  exact-dirname repeat across sources is a silent dedup (one volume each).
+  exact-dirname repeat across sources is a silent dedup (one volume each). A dropped toolchain
+  contributes no entry, so none of those rejections can be reached through one.
 
 ## Sidecars
 
@@ -312,10 +316,16 @@ overwrite `name` with the catalog name, set `restartPolicy: Always` — but it i
 default (the raw dict carries the explicit keep-alive command). Everything that iterates `tools` by
 name — the reserved-name check, the `tool-sidecars` annotation the restart fingerprint reads, the
 sidecar emission — operates over the **effective** name (a selector's `use`), mirroring how the service
-paths treat a selector. A selector naming a toolchain absent from the catalog is a clean
-`ManifestInvalid` (resolved before any catalog dereference, so it is never a raw lookup failure); a
-toolchain's `expose` ports reach the env Service as `<toolchain>-<port>` exactly as a service's do
-(same collision check).
+paths treat a selector; a toolchain's `expose` ports reach the env Service as `<toolchain>-<port>`
+exactly as a service's do (same collision check).
+
+A selector naming a toolchain **absent from the catalog is dropped**, not refused
+([admission.md](../lifecycle/admission.md)) — and dropped means every one of those walks is filtered,
+so it emits no sidecar, contributes no effective name to the annotation or the reserved-name check,
+and yields no ports, volumes, overlays, activation entry or instruction section. The annotation's emit
+gate reads the composed list too, so a manifest whose only entry is a dropped selector omits the
+annotation rather than announcing a sidecar the pod does not carry. The composition it reduces to is
+byte-for-byte the one the same manifest without that entry produces.
 
 ### Every config-image container declares `imagePullPolicy: Always`
 
