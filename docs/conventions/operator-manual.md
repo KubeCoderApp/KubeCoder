@@ -26,10 +26,12 @@ you*, not why it exists.
 ## The build is the gate
 
 `manual/Dockerfile`'s builder stage runs `mkdocs build --strict`, so **CI fails the image build**
-on: a broken internal link, a nav entry pointing at a missing page, and — via
-`validation.nav.omitted_files: warn` — a page that exists but was never added to the nav. Nothing
-else checks the manual: its toolchain is the `manual` dependency group in the root
-`pyproject.toml`, deliberately outside `uv sync --all-packages`, so no ruff or pytest run sees it.
+on: a broken internal link; a nav entry pointing at a missing page; via
+`validation.nav.omitted_files: warn`, a page that exists but was never added to the nav; and via
+`validation.links.anchors: warn`, a link to a `#fragment` that no heading on the target page
+produces — which is what a renamed heading leaves behind. Nothing else checks the manual: its
+toolchain is the `manual` dependency group in the root `pyproject.toml`, deliberately outside
+`uv sync --all-packages`, so no ruff or pytest run sees it.
 
 Run the same gate locally before committing a page (from the repo root):
 

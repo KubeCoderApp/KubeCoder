@@ -116,17 +116,19 @@ that consume it.
 Two things around this are easy to get wrong:
 
 - **Part of this file is visible to a sync, and part of it is not.** The check a sync makes compares
-  a running pod against a freshly composed candidate, over eight things: the dev container's
+  a running pod against a freshly composed candidate, over nine things: the dev container's
   **image** and its **resources**, its **memory limit**, its **ports**, the projected **secrets**,
   the **GitHub grant**, which catalog **services** are selected and which of their ports are
   exposed, each **tool sidecar's own content** (image, command, args, tty, working directory,
-  environment, resources), and the set of **shared repositories**.
+  environment, resources), the merged plain **environment variables** the dev container is built
+  with — a profile's `env` and the repository's own, minus the ones the platform sets itself — and
+  the set of **shared repositories**.
 
     Some of that is authored here: a profile's `mainContainer` image, resources and memory limit,
-    and every toolchain's `container`. Some of it is not — a **service's** `container` is never
-    compared, only which services the environment selects and which of their ports it exposes, so a
-    service's image or memory limit can change without any sync noticing. `imagePullPolicy` and
-    `instructions` are in none of it.
+    a profile's `env`, and every toolchain's `container`. Some of it is not — a **service's**
+    `container` is never compared, only which services the environment selects and which of their
+    ports it exposes, so a service's image or memory limit can change without any sync noticing.
+    `imagePullPolicy` and `instructions` are in none of it.
 
     You will not normally meet this, because the deploy that delivered the change already recreated
     every running environment. It shows up when one was left behind — the roll skips an environment
@@ -167,6 +169,8 @@ profiles:
       resources:
         limits:
           memory: 4Gi                 # REQUIRED — the admission gate reads this
+    env:                              # setup-wide plain env vars for every env on this profile;
+      - { name: KEYCLOAK_REALM, value: homelab-dev }   # a repo's own `env:` overrides by name
     codeTunnel:
       autoStart: true                 # default true
     claudeCode:
@@ -327,6 +331,7 @@ build an environment anyway.
 | Key | Meaning |
 | --- | --- |
 | `mainContainer` | the dev container as a **raw Kubernetes container spec**. **Required**, and it **must** carry `resources.limits.memory` |
+| `env` | setup-wide plain, non-secret `{name, value}` environment variables for every environment on this profile. Default: empty |
 | `codeTunnel.autoStart` | whether the VS Code tunnel starts with the pod. Default `true` |
 | `claudeCode.autoStart` | whether the environment auto-starts a default Claude session. Default `false` |
 
@@ -334,6 +339,33 @@ build an environment anyway.
 mounts and environment it needs when it composes the pod. Its memory limit is not just a Kubernetes
 limit — it is the figure the [admission gate](#nodes) treats as this environment's size, which is
 why a missing one is fatal rather than defaulted.
+
+**`env`** is the deployment-wide default set of plain, non-secret environment variables — the values
+that are true for every environment on this profile, such as the Keycloak realm most projects should
+authenticate against. Each entry is a `{name, value}` pair, written in the clear; there is no
+`valueFrom`, and secret material belongs in the [secret catalog](#secretcatalog) instead.
+
+- **It is a field of the profile, a sibling of `mainContainer` — not a key inside it.** Writing the
+  variables under `mainContainer.env` looks equivalent and is not: the controller assigns the dev
+  container's whole `env` list when it composes the pod, so anything authored inside `mainContainer`
+  is discarded without a word. This is the one mistake to watch for here.
+- **A repository can override it by name.** A `.kubecoder/config.yaml` carries its own
+  [`env:`](config-yaml.md#env) block in the same shape, and the two are merged: a name declared at
+  only one level is present as declared, and on a name declared at both, **the repository's value
+  wins**. So a realm set here for the whole deployment is overridden by the one project that needs a
+  different one.
+- **The same names are off-limits as at the repository level, and here they are fatal.** A profile
+  `env` entry whose name the platform owns (the `KUBECODER_` prefix, or one of `HOME`, `PATH`, `TZ`,
+  `POD_NAME`, `GH_TOKEN` and the `VSCODE_CLI_*` set), or that is not a well-formed
+  environment-variable name (a letter or `_`, then letters, digits and `_`), or that repeats another
+  name in the same profile, makes the controller **refuse to start** — the whole deployment, not one
+  environment. Every offending entry is named in one message, so a fix does not take a redeploy per
+  mistake.
+- **Some names never reach a tool sidecar.** A variable whose name contains `_PORT` or `_SERVICE_`,
+  or starts `KUBERNETES_`, is silently dropped on its way into a `kc cexec` tool, along with a set
+  of toolchain variables — it still reaches the dev container. The rule and the full list are on the
+  repository-facing page: [the `cexec` name
+  caveat](config-yaml.md#the-cexec-name-caveat-some-names-never-reach-a-tool).
 
 A profile does not list *which* capabilities an environment has. Claude Code and the VS Code tunnel
 are features of the system rather than per-profile options: **every** environment is built with a

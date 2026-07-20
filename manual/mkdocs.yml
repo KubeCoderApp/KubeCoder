@@ -55,6 +55,10 @@ validation:
     # A link written as /help/... (or any root-absolute path) is not validated by MkDocs and breaks
     # the moment the site moves; write relative links between pages instead.
     absolute_links: warn
+    # MkDocs checks that a link's target PAGE exists, but not that its `#fragment` resolves — so a
+    # renamed heading silently orphans every link into it. As a warning that becomes a build
+    # failure, on the same page and across pages.
+    anchors: warn
 
 # The nav is the contract with the pages later slices add. Intended section order — slot new pages
 # in consistently:

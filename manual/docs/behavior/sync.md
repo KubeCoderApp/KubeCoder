@@ -37,10 +37,10 @@ A repository marked `shared: true` is not a checkout of its own — it is one cl
 environment of the project, **mounted** into the pod at the path you gave it. Sync will clone it (it
 lives outside `/work`, in a pool the environments share), and it will report it as `cloned` under
 that path — but the **mount** only appears when the pod is recreated. That is exactly why
-`shared-repos` is one of the [eight restart-forcing changes](#the-eight-changes-that-force-a-restart).
+`shared-repos` is one of the [nine restart-forcing changes](#the-nine-changes-that-force-a-restart).
 
 So a `partial-sync` that adds a shared repo tells you two true things at once: `<path> — cloned`,
-*and* a **left unapplied** line naming `shared-repos`. Look in the pod and there is nothing at
+*and* a **left unapplied** line naming *shared repos*. Look in the pod and there is nothing at
 `/work/<path>` — not an empty directory, nothing at all: that path *is* the mount, and the mount
 arrives with the new pod. The clone is done and waiting on the restart to be put in front of you. A
 `full-sync` does both in one go.
@@ -88,10 +88,10 @@ changing and offers the other two:
 Either way you get the list of repositories that were cloned (a sync that cloned nothing says so),
 and — after a `partial-sync` — the *left unapplied* line naming what still needs a restart.
 
-## The eight changes that force a restart
+## The nine changes that force a restart
 
 KubeCoder compares the running pod against a fresh composition of your current configuration, and
-reduces both to **eight** things. A difference in any of them needs the pod recreated:
+reduces both to **nine** things. A difference in any of them needs the pod recreated:
 
 | What changed | Meaning |
 | --- | --- |
@@ -103,6 +103,7 @@ reduces both to **eight** things. A difference in any of them needs the pod recr
 | `secrets` | which catalog secrets are projected into the environment |
 | `github` | the GitHub access level |
 | `shared-repos` | the set of extra repos marked `shared: true` — adding one, removing one, or flipping the flag on an existing one (a shared repo is mounted into the pod, so the pod's mounts change) |
+| `env` | the plain environment variables the dev container is built with — one added, one removed, or a value edited. Both levels count: your own [`env:`](../reference/config-yaml.md#env) block and the profile's setup-wide one are merged, and the merged set is baked into the pod's spec |
 
 Everything else is **not** compared at all, so it can never force a restart:
 

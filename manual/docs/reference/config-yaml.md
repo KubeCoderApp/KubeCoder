@@ -60,14 +60,14 @@ environment](../behavior/sync.md).
 
 ### 2. It forces a pod restart, and sync tells you so
 
-`profile`, `services`, `ports`, `secrets`, `capabilities.github`, `tools`, and any change to the set
-of `repos:` entries marked `shared: true`. These change the *composition* of the pod, so the pod has
-to be recreated.
+`profile`, `services`, `ports`, `secrets`, `capabilities.github`, `tools`, `env`, and any change to
+the set of `repos:` entries marked `shared: true`. These change the *composition* of the pod, so the
+pod has to be recreated.
 
 A `safe-sync` **refuses** and names what is waiting; `partial-sync` applies the rest and reports
 these as *left unapplied*; `full-sync` applies them and restarts the pod. Your working tree survives
-the restart. The full rules: [the eight changes that force a
-restart](../behavior/sync.md#the-eight-changes-that-force-a-restart).
+the restart. The full rules: [the nine changes that force a
+restart](../behavior/sync.md#the-nine-changes-that-force-a-restart).
 
 Two of those entries are **not wholesale** — the restart check looks at less of them than you might
 expect, and the keys it does not look at fall into class 3 below:
@@ -158,6 +158,12 @@ tools:
     shmSize: 1Gi                               # optional; bigger /dev/shm (Chromium, Playwright)
     instructions: |
       Renders and inspects PDFs. Run pdftoppm/pdftotext here via `kc cexec pdf-tools …`.
+
+# Plain, non-secret environment variables for the dev container. Your deployment's profile may
+# already declare some; a name you declare here wins over the profile's value.
+env:
+  - name: KEYCLOAK_REALM
+    value: kensho-dev
 
 # Environment variables projected from the deployment's secret catalog: ENV_VAR: <catalog key>.
 secrets:
@@ -369,6 +375,81 @@ instead: `full-sync` (*Sync + restart*), or Stop then Start.
 (Adding a *new* tool that declares them is fine: the tool itself forces the restart, and the rebuild
 brings all of its keys with it.)
 
+### `env`
+
+Plain, non-secret environment variables for the dev container — the setup-specific configuration a
+project needs that is *not* secret: which Keycloak realm to authenticate against, which endpoint to
+call, a feature flag. Every command you run in the environment sees them, and so does every tool
+sidecar you reach with [`kc cexec`](cli/kc-cexec.md) — with one caveat about *names*, below.
+
+```yaml
+env:
+  - name: KEYCLOAK_REALM      # the variable name your code reads
+    value: kensho-dev         # the value, written here in plain text
+```
+
+**Your deployment may already declare some.** An environment profile can carry a setup-wide `env`
+block in the same `{name, value}` shape, authored by whoever deployed KubeCoder (see
+[`profiles`](controller-yaml.md#profiles)). The two levels are **merged**: a name declared at only
+one of them is present as declared, and on a name declared at both, **the value you write here
+wins**. So the profile holds what is true for the whole deployment, and this file overrides it for
+the one project that differs.
+
+**Not for secrets.** The value lives in your repository in the clear. There is no `valueFrom` — it
+is not a key this block has, so a file that reaches for it is rejected as an unknown key rather than
+quietly ignored. Secret material has its own path: [`secrets`](#secrets) projects values from the
+deployment's catalog without them ever appearing in your repo.
+
+**Forces a restart.** Environment variables are baked into the pod's spec, so a running pod cannot
+absorb a change in place: adding a variable, removing one, or editing a value all force the pod to
+be recreated. [`kc env sync`](cli/kc-env-sync.md) names this class `env`; in Telegram it reads
+*environment variables*.
+
+#### Names you cannot use
+
+A name is rejected **when the file is read** — the environment does not start, or the sync fails and
+applies nothing. Two rules:
+
+- **It must be a well-formed environment-variable name**: a letter or an underscore, then any mix of
+  letters, digits and underscores. Nothing else — no dashes, no dots, no leading digit.
+- **It must not be a name the platform owns.** KubeCoder sets its own variables on that container
+  and will not let you shadow them: anything starting **`KUBECODER_`**, plus **`HOME`**, **`PATH`**,
+  **`TZ`**, **`POD_NAME`**, **`GH_TOKEN`**, and the three **`VSCODE_CLI_DATA_DIR`**,
+  **`VSCODE_CLI_USE_FILE_KEYCHAIN`** and **`VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT`**. The check is
+  case-sensitive, so a lowercase `home` is a different name and is accepted.
+
+Declaring the same name twice in one `env:` block is also an error — the file is rejected rather
+than one of the two silently winning. The same three rules apply to the profile's `env` at the
+deployment level, where a violation refuses controller startup instead.
+
+#### The `cexec` name caveat: some names never reach a tool
+
+This one has no error message, so it is worth knowing before it bites. When
+[`kc cexec`](cli/kc-cexec.md) runs a command in a tool sidecar, it mirrors the dev container's
+environment into that sidecar — but it **drops a curated set of names on the way**, silently. The
+variable is still perfectly present in the dev container; it just never arrives in the tool.
+
+Dropped **by pattern**, because they collide with Kubernetes' own service-link variables: any name
+starting **`KUBERNETES_`**, and any name containing **`_SERVICE_`** or **`_PORT`**. That last one
+over-matches ordinary names, and that is the trap:
+
+- `KEYCLOAK_REALM` and `KEYCLOAK_URL` reach everything — the dev container and every tool.
+- `KEYCLOAK_PORT` would reach the dev container **and no tool at all**, because its name contains
+  `_PORT`. Same family of names, opposite outcome, and nothing warns you.
+
+Dropped **by exact name**, so that a tool image's own toolchain wins over the dev container's:
+shell and runtime bookkeeping (`PATH`, `PWD`, `OLDPWD`, `SHLVL`, `_`, `HOSTNAME`), the loader and
+per-language module paths (`LD_LIBRARY_PATH`, `LD_PRELOAD`, `PYTHONPATH`, `PYTHONHOME`,
+`VIRTUAL_ENV`, `CONDA_PREFIX`, `NODE_OPTIONS`, `NODE_PATH`, `GEM_HOME`, `GEM_PATH`, `PERL5LIB`,
+`CLASSPATH`, `PKG_CONFIG_PATH`), and the CA-bundle overrides (`SSL_CERT_FILE`, `SSL_CERT_DIR`,
+`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`). Several of those
+are names you might legitimately want to set — nothing rejects them, they simply do not cross.
+`HOME` is deliberately kept.
+
+If a variable has to reach a tool sidecar, **avoid those names**: `_PORT` is the one people hit, and
+renaming it (`KEYCLOAK_PORT` → `KEYCLOAK_PORT_NUMBER` is still dropped; `KEYCLOAK_URL` is not) is
+the fix.
+
 ### `secrets`
 
 Environment variables projected into the dev container from the deployment's **secret catalog**:
@@ -560,6 +641,11 @@ The file is rejected in two places. Start here:
 - A tool `name` and a port `name` must be DNS labels; port names must be unique among ports; tool
   names must be unique among tools and must not collide with a service name.
 - An inline tool **must** declare `resources`, carrying `limits.memory`.
+- An [`env`](#env) entry's `name` must be a well-formed environment-variable name (a letter or `_`,
+  then letters, digits and `_`), must not be one the platform owns (the `KUBECODER_` prefix, or one
+  of `HOME`, `PATH`, `TZ`, `POD_NAME`, `GH_TOKEN` and the `VSCODE_CLI_*` set), and must not repeat
+  another `env` name. A platform-owned name is **refused**, not quietly dropped — see [names you
+  cannot use](#names-you-cannot-use).
 - `shmSize`, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
 - `sslOffload: true` is only valid on a `type: http` port.
 - `activationWrapper`, when present, must be a non-empty argv whose first element is not blank.
