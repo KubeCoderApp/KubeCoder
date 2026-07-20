@@ -1339,6 +1339,26 @@ def test_sync_restart_required_shows_dialog(controller) -> None:  # TS-02-02 / B
     drive(controller, body)
 
 
+def test_sync_restart_dialog_humanizes_the_env_and_shared_repos_classes(controller) -> None:
+    # The two classes the label map was missing, through the real 409 path — the deltas arrive as
+    # raw `str` off the problem body's `restartNeeded`, not as enum members. `shared-repos` is
+    # asserted absent to prove the humanizing happened rather than `_humanize_delta`'s raw-slug
+    # fallback silently standing in for it (the failure mode that hid the gap in the first place).
+    controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}
+    controller.raise_on["sync_environment"] = restart_required_error(
+        [RestartDeltaField.env, RestartDeltaField.shared_repos]
+    )
+
+    async def body(d) -> None:
+        await d.tap(cb(render.CB_SYNC, "e-1"), message_id=80)
+        text = d.rec.last_text()
+        assert "environment variables" in text
+        assert "shared repos" in text
+        assert "shared-repos" not in text  # the raw slug never reaches the operator
+
+    drive(controller, body)
+
+
 def test_sync_abort_does_no_sync_or_restart(controller) -> None:  # TS-02-03 / BT-02
     controller.raise_on["sync_environment"] = restart_required_error([RestartDeltaField.services])
     controller.by_id = {"e-1": make_env("e-1", status=EnvStatus.running)}

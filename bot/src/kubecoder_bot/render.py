@@ -1227,6 +1227,8 @@ _DELTA_LABEL = {
     "github": "GitHub access",
     "memory": "memory",
     "tools": "tool sidecars",
+    "shared-repos": "shared repos",
+    "env": "environment variables",
 }
 
 

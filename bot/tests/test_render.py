@@ -2414,6 +2414,16 @@ def test_sync_restart_dialog_accepts_raw_string_slugs() -> None:  # TS-01-04 / M
     assert "future-thing" in msg.text  # unknown/future slug renders as itself
 
 
+def test_every_restart_delta_field_has_a_humanized_label() -> None:
+    # `_humanize_delta`'s fallback (the test above) makes a stale map INVISIBLE: a class the
+    # controller reports but the map lacks renders as its raw slug instead of failing. That is
+    # correct for a *future* slug from a newer controller (REQ-12), but it also let
+    # `shared-repos` ship unlabelled from the slice that added it to the enum. Pin the classes
+    # this bot's own contracts declare, so the next addition fails here and not in Telegram.
+    unlabelled = [f.value for f in RestartDeltaField if f.value not in render._DELTA_LABEL]
+    assert unlabelled == []
+
+
 def test_sync_result_view_lists_every_cloned_repo() -> None:  # TS-01-05 / BT-04
     result = make_sync_result(
         repos=[
