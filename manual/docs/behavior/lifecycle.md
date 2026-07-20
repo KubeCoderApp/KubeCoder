@@ -93,14 +93,17 @@ are all left alone. It is Stop with the grace period set to nothing.
 It also **records the same intent as a Stop**, and that intent wins over whatever the environment
 was doing: once the pod is gone, a killed environment reads **`stopped`** — including one that was
 in `error` when you killed it. You get the stopped controls (Start, Reset, Delete), not Retry. What
-Kill does *not* do is throw the failure away: the environment keeps the problems it last recorded,
-so you may still see that explanation on its card while it sits there stopped.
+Kill does *not* do is throw the failure away: what a failed attempt to start the environment
+recorded stays on it, so you may still see that explanation on its card while it sits there
+stopped. An explanation that was only ever a reading of the pod — that it was lost — goes when the
+pod does, since there is nothing left for it to describe.
+[Errors and warnings](#errors-and-warnings) draws that line.
 
-Those are dropped the **moment you Start it** (or Reset it) — up front, not held back until the
-build works. So a Start that fails does not leave the old explanation sitting there: you get
-whatever *that* attempt recorded instead, and a Start that works leaves no failure behind. A
-[warning](#errors-and-warnings) is a different matter: the ones you see on a healthy environment
-are read from how it is right now, not left over from an attempt.
+What an attempt recorded is dropped the **moment you Start it** (or Reset it) — up front, not held
+back until the build works. So a Start that fails does not leave the old explanation sitting there:
+you get whatever *that* attempt recorded instead, and a Start that works leaves no failure behind.
+It does not necessarily leave the card empty, though — warnings are their own matter, covered
+below.
 
 Because the pod gets no shutdown, the things the environment does *on the way out* do not happen —
 notably the tunnel's clean deregistration. That is the price of the escape hatch; it is not a reason
@@ -123,19 +126,22 @@ card in Telegram. Every entry is one of two kinds, and the line between them is 
   for good. Whenever an environment reads `error`, there is an error on that list saying why; the
   status no longer turns up with nothing behind it.
 - a **warning** is everything else. The environment is fine, and there is something about it worth
-  knowing: leftover repository copies sitting on disk (the bot offers a
-  [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own) for those), or a pod
-  that restarted without being asked to — an eviction, an out-of-memory kill. Warnings show on a
-  perfectly healthy, running environment, which is the point of having them: nothing else would
-  mention it.
+  knowing: leftover repository copies sitting on disk (the bot posts those as a message of their
+  own, with a [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own) on it), or
+  a pod that restarted without being asked to — an eviction, an out-of-memory kill. Warnings show
+  on a perfectly healthy, running environment, which is the point of having them: nothing else
+  would mention it.
 
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
 
-The two also come and go differently. What an attempt records stays until the next Start or Reset,
-as [above](#kill). What is read from the environment as it is now — the leftover copies, the
-restart — stops being reported the moment it stops being true: clean the copies up, and the warning
-is gone the next time you look.
+Those two words are about **severity**. How long an entry lasts is a separate question, and it
+turns on where the entry came from rather than on how serious it is. What an attempt to start the
+environment recorded — a build that failed, and why — stays put until the next Start or Reset
+clears it, as [above](#kill). What is instead read from the environment as it stands right now —
+the leftover copies, a restart, a pod that was lost — is worked out afresh every time you look, and
+stops being reported the moment it stops being true. Clean the copies up and the warning is gone;
+Kill an environment whose pod was lost and the error goes with the pod it was describing.
 
 ## The statuses, and where the controls live
 
@@ -155,10 +161,10 @@ depends on the status:
 **Retry is a Start.** An environment lands in `error` when a build fails (a bad
 `.kubecoder/config.yaml`, a clone that would not clone) or when its pod goes away without KubeCoder
 asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder deliberately **never recreates
-the pod for you**: it tells you, and waits — a pod lost that way says so on the card, exactly as a
-failed build does. Fix what broke, then Retry — the recorded error is dropped as the Retry starts,
-and the environment converges to `running` if the build works, or back to `error` — carrying *that*
-attempt's explanation — if it does not.
+the pod for you**: it tells you, and waits — and a pod lost that way is not a silent `error`, the
+card says what happened to it. Fix what broke, then Retry — the recorded error is dropped as the
+Retry starts, and the environment converges to `running` if the build works, or back to `error` —
+carrying *that* attempt's explanation — if it does not.
 
 **When a Retry cannot fix it.** If the build keeps failing because the *checkout itself* is wrecked —
 a malformed `.kubecoder/config.yaml` in the repository, say — the operation you want is [Reset](#reset),
