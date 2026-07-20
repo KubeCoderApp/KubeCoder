@@ -4095,7 +4095,7 @@ def _compose_with_name_and_manifest(manifest_dict, *, name, config_dict=None):
     config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
     manifest = Manifest.model_validate(manifest_dict)
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", name
