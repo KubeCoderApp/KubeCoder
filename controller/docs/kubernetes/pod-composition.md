@@ -110,6 +110,10 @@ from this side — a controller test composes real dev containers and asserts ev
 either covered by the reserved rule or one of the names its own fixture declared. A platform
 variable added here without being reserved fails that suite rather than becoming shadowable.
 
+A change to the merged set is a **restart trigger** — environment variables are baked into the pod
+spec, so a running pod cannot absorb one in place. The `env` restart-delta class and what moves it
+are described in [sync.md](../lifecycle/sync.md).
+
 The **worker** is delivered as a read-only Kubernetes **ImageVolume** mounting the worker ship image's
 root at `/opt/kubecoder` (D121, mirroring the local-home `.local` ImageVolume below — reference-only,
 explicit `readOnly: true`, no `subPath`). The image carries `bin/worker` (the daemon, launched by
