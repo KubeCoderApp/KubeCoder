@@ -1003,7 +1003,7 @@ class PodComposer:
     ) -> dict[str, Any]:
         container = dict(profile.main_container)  # the profile's k8s container spec (D030)
         container["args"] = [WORKER_BINARY]
-        container["env"] = self._dev_env(env_id, manifest, name)
+        container["env"] = self._dev_env(env_id, manifest, profile, name)
         container["ports"] = [{"containerPort": CONTROL_PORT, "name": "control"}] + [
             {"containerPort": p.port, "name": p.name} for p in manifest.ports
         ]
@@ -1017,8 +1017,15 @@ class PodComposer:
         return container
 
     def _dev_env(
-        self, env_id: str, manifest: Manifest, name: str | None
+        self, env_id: str, manifest: Manifest, profile: ProfileConfig, name: str | None
     ) -> list[dict[str, Any]]:
+        """The dev container's env list: the platform block below, then the merged
+        profile+manifest user `env` (D167), then the manifest's catalog secret refs.
+
+        The single site that builds this list — every name the platform projects onto the dev
+        container is a literal here, which is what the controller-side reserved-set drift guard
+        in ``test_podcomposer.py`` composes against.
+        """
         home = self._config.storage.home_path
         env: list[dict[str, Any]] = [
             {"name": "HOME", "value": home},
@@ -1072,7 +1079,23 @@ class PodComposer:
         catalog_key = GITHUB_CATALOG_KEY.get(manifest.capabilities.github)
         if catalog_key is not None:
             env.append(self._catalog_ref("GH_TOKEN", catalog_key))
-        # The manifest's named secrets: ENV_VAR -> catalog key (D031).
+        # The merged setup-wide + per-project plain env (D167): the profile's entries first, the
+        # manifest's overriding by name and its own names unioned in. Both inputs are already
+        # duplicate-free (the manifest by `Manifest._validate_env`, the profile by
+        # `config.assert_profile_env_names`), so the dict needs no policy beyond that precedence.
+        # A platform-owned name is refused at BOTH levels, so a user entry can never collide with
+        # a platform entry above and this is a plain concatenation — no filtering, no ordering
+        # trick. That is what breaks if either validation is ever weakened.
+        merged: dict[str, str] = {entry.name: entry.value for entry in profile.env}
+        merged.update((entry.name, entry.value) for entry in manifest.env)
+        env.extend({"name": key, "value": value} for key, value in merged.items())
+        # The manifest's named secrets: ENV_VAR -> catalog key (D031). The merged plain set is
+        # inserted ABOVE this loop deliberately. An author may legally name the same variable in
+        # both `env` and `secrets` — neither name is platform-owned and no rule forbids it (out of
+        # scope by this slice's ruling) — so both entries reach the pod spec, and this ordering is
+        # the one that leaves the `secretKeyRef` entry last rather than a plain value. Which entry
+        # a kubelet then hands the process is Kubernetes' behaviour, not something composed here;
+        # the choice made here is only about which of the two we put last.
         for env_var, catalog_name in manifest.secrets.items():
             env.append(self._catalog_ref(env_var, catalog_name))
         return env

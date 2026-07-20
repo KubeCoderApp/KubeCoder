@@ -38,7 +38,8 @@ Two authoring choices matter:
 
 ## A profile does not list capabilities (D161)
 
-A profile carries `mainContainer`, `codeTunnel` and `claudeCode` — and **no `capabilities` list**.
+A profile carries `mainContainer`, `env` (below), `codeTunnel` and `claudeCode` — and **no
+`capabilities` list**.
 Claude Code and the code tunnel are **primary features of the system**: every env has them, so a
 per-profile listing of which ones exist carried no information. It is deleted, not deprecated.
 
@@ -66,6 +67,45 @@ listing of what exists; it is the env's live capability **state**.
 Two unrelated things share the word and are untouched: the **manifest's** `capabilities` (github level
 + kube write grants, D085) and the **worker's** capability handlers and `/capabilities/code-tunnel*`
 routes.
+
+## A profile's setup-wide `env` (D167)
+
+`ProfileConfig.env` is a list of `{name, value}` pairs the operator authors in the chart — the
+setup-wide half of the two-level plain-variable surface whose merge and projection are in
+[pod-composition.md](../kubernetes/pod-composition.md). It defaults to empty, so an existing chart
+profile that declares none parses unchanged.
+
+**It is a field of the profile, a sibling of `mainContainer` — deliberately not a key inside it.**
+The composer copies the profile's raw `mainContainer` dict and then **assigns** the dev container's
+`env` over it wholesale, so anything authored under `mainContainer.env` is discarded before it can
+reach the pod. A sibling field sidesteps that entirely; it is not a stylistic preference.
+
+The pair model is the contracts one both levels share (`ManifestEnv`), so the two authoring
+surfaces are one shape. Being `extra="forbid"`, it rejects `valueFrom` as an unknown key — plain
+values only, with secret material keeping its own path through `manifest.secrets` → `secretKeyRef`
+([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)).
+
+**A third startup guard, `assert_profile_env_names`**, joins the memory-limit guard and the
+`defaultProfile` check in `load_config`. It refuses startup — one `ConfigError`, so the bad chart
+value surfaces at deploy rather than at first create — when a profile `env` entry:
+
+- names a variable **the platform owns** (the `KUBECODER_` prefix, or one of the fixed unprefixed
+  names the composer projects). Refused, never silently discarded: a dropped entry is the drift
+  class this surface exists to avoid.
+- **repeats a name** within its own profile, rather than resolving last-one-wins.
+- uses a name that is **not a valid POSIX environment-variable name** — extending D134's
+  validate-at-parse principle, since the name becomes an environment variable on the same
+  container. The pattern requires a leading letter or `_`, so the blank/empty case is subsumed.
+
+Both shared rules are **imported** from `kubecoder-contracts` (`is_platform_env_name`,
+`is_valid_env_var_name`), which is what stops this level and the manifest level from disagreeing
+about what the platform owns or what a well-formed name is. Offenders accumulate per rule across
+**all** profiles and are reported in one error, in the `assert_memory_limits` style — an operator
+fixing chart values gets every offending entry in one message, not one more per redeploy.
+
+The rule reaches **only** this field. A catalog `ServiceConfig`/`ToolchainConfig` `container` is a
+raw Kubernetes spec (D029) and its `container.env` names are untouched, so the shipped catalog's
+dotted names (`discovery.type`, `plugins.security.disabled`) keep loading.
 
 ## The toolchain catalog
 

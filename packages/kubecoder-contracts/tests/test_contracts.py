@@ -89,6 +89,7 @@ from kubecoder_contracts import (
     WorkerPreamble,
     WorkerStatus,
     is_platform_env_name,
+    is_valid_env_var_name,
     tool_definitions,
 )
 
@@ -1476,6 +1477,40 @@ def test_platform_env_names_holds_only_unprefixed_names() -> None:
     # members would go stale the moment a new one is minted).
     assert PLATFORM_ENV_NAMES
     assert not any(name.startswith(PLATFORM_ENV_PREFIX) for name in PLATFORM_ENV_NAMES)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["HOME", "_", "_LEADING_UNDERSCORE", "MY_VAR", "VAR2", "a", "lowercase_is_fine"],
+)
+def test_is_valid_env_var_name_accepts_posix_names(name: str) -> None:
+    # EN-13 (slice 102 task 02): the name-shape rule is public so BOTH authoring levels share one
+    # definition — this module's `Manifest._validate_env` and the controller's profile-level
+    # startup guard. A leading letter or '_', then letters, digits and '_'; case is irrelevant to
+    # the shape (the platform-owned rule, which IS case-sensitive, is a separate predicate).
+    assert is_valid_env_var_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "   ", "MY.VAR", "MY-VAR", "2FAST", "MY VAR", "MY$VAR", "VAR\n"],
+)
+def test_is_valid_env_var_name_rejects_non_posix_names(name: str) -> None:
+    # EN-14: the empty and whitespace-only cases are subsumed by requiring a leading character, so
+    # neither caller needs a separate blank rule to keep in step. `fullmatch` (not `match`) is
+    # what rejects a trailing newline — a `match` would accept "VAR\n" as a valid name.
+    assert not is_valid_env_var_name(name)
+
+
+def test_manifest_env_validator_uses_the_shared_name_predicate() -> None:
+    # EN-15: the tie that makes the export worth having — the manifest validator and the exported
+    # predicate agree, so the controller's guard rejects exactly what a manifest would. A second
+    # regex copied into the controller is the drift class CT-09/CT-12 exist to prevent.
+    assert not is_valid_env_var_name("MY-VAR")
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"env": [{"name": "MY-VAR", "value": "x"}]})
+    assert is_valid_env_var_name("MY_VAR")
+    assert Manifest.model_validate({"env": [{"name": "MY_VAR", "value": "x"}]}).env[0].value == "x"
 
 
 def test_manifest_kube_write_capabilities_true() -> None:

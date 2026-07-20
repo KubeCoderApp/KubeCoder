@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from kubecoder_contracts import Manifest
+from kubecoder_contracts import Manifest, is_platform_env_name
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, ToolchainConfig
 from kubecoder_controller.constants import (
@@ -3376,3 +3376,252 @@ def test_inline_manifest_tool_gets_no_pull_policy() -> None:
     # these), and ``ManifestTool`` is extra="forbid" with no such field, so the composer adds none.
     tool = _sidecar(_compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}), "esp-idf")
     assert "imagePullPolicy" not in tool
+
+
+# --- slice 102: the merged profile+manifest `env` on the dev container (D167) ------------
+#
+# CT-03 (precedence), CT-04 (projection), CT-17 (the motivating case), CT-18 (scope guard) and
+# CT-10 (the reserved-set drift guard, at the end of this block).
+
+
+def _config_with_profile_env(env: list[dict]) -> dict:
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["profiles"]["claude-dev"]["env"] = env
+    return config_dict
+
+
+def _dev_env_map(composed) -> dict[str, dict]:
+    return {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
+
+
+def _dev_env_names(composed) -> list[str]:
+    return [e["name"] for e in composed.pod["spec"]["containers"][0]["env"]]
+
+
+def test_keycloak_realm_resolves_both_ways() -> None:
+    # CT-17 (R1+R2+R3) — THE SLICE'S OWN END-TO-END CASE, both halves side by side, which is what
+    # makes this pair R2's precedence rule rather than two unrelated assertions. A project with no
+    # override gets the setup-wide default; Design Assistant, which overrides it in its manifest,
+    # gets its own realm. (Its real manifest lives in its own repo — the slice proves the
+    # mechanism.)
+    config_dict = _config_with_profile_env([{"name": "KEYCLOAK_REALM", "value": "homelab-dev"}])
+
+    no_override = _compose_manifest(SAMPLE_MANIFEST, config_dict=config_dict)
+    assert _dev_env_map(no_override)["KEYCLOAK_REALM"] == {
+        "name": "KEYCLOAK_REALM",
+        "value": "homelab-dev",
+    }
+
+    overridden = _compose_manifest(
+        {**SAMPLE_MANIFEST, "env": [{"name": "KEYCLOAK_REALM", "value": "kensho-dev"}]},
+        config_dict=config_dict,
+    )
+    assert _dev_env_map(overridden)["KEYCLOAK_REALM"] == {
+        "name": "KEYCLOAK_REALM",
+        "value": "kensho-dev",
+    }
+    # the winning name appears exactly once — the manifest REPLACES, it does not shadow
+    assert _dev_env_names(overridden).count("KEYCLOAK_REALM") == 1
+
+
+def test_merged_env_unions_names_present_at_only_one_level() -> None:
+    # CT-03 (R2, the union half): a name declared only in the profile and a name declared only in
+    # the manifest both reach the dev container, alongside the overridden one.
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "env": [
+                {"name": "KEYCLOAK_REALM", "value": "kensho-dev"},
+                {"name": "MANIFEST_ONLY", "value": "from-manifest"},
+            ],
+        },
+        config_dict=_config_with_profile_env(
+            [
+                {"name": "KEYCLOAK_REALM", "value": "homelab-dev"},
+                {"name": "PROFILE_ONLY", "value": "from-profile"},
+            ]
+        ),
+    )
+    env = _dev_env_map(composed)
+    assert env["KEYCLOAK_REALM"]["value"] == "kensho-dev"  # manifest wins
+    assert env["PROFILE_ONLY"]["value"] == "from-profile"  # profile-only, unioned in
+    assert env["MANIFEST_ONLY"]["value"] == "from-manifest"  # manifest-only, unioned in
+
+
+def test_profile_env_alone_projects() -> None:
+    # One level declaring `env` is enough — no manifest `env` needed for the setup-wide default to
+    # reach the container.
+    composed = _compose_manifest(
+        SAMPLE_MANIFEST, config_dict=_config_with_profile_env([{"name": "ONLY", "value": "p"}])
+    )
+    assert _dev_env_map(composed)["ONLY"]["value"] == "p"
+
+
+def test_manifest_env_alone_projects() -> None:
+    # ...and the same the other way round, with the shipped profile declaring nothing.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "env": [{"name": "ONLY", "value": "m"}]})
+    assert _dev_env_map(composed)["ONLY"]["value"] == "m"
+
+
+def test_projected_env_entries_are_plain_values_never_refs() -> None:
+    # CT-04: the merged set lands as plain {name, value} entries — no valueFrom at either level
+    # (secret material keeps its own path through manifest.secrets -> secretKeyRef).
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "env": [{"name": "MANIFEST_ONLY", "value": "m"}]},
+        config_dict=_config_with_profile_env([{"name": "PROFILE_ONLY", "value": "p"}]),
+    )
+    env = _dev_env_map(composed)
+    assert env["PROFILE_ONLY"] == {"name": "PROFILE_ONLY", "value": "p"}
+    assert env["MANIFEST_ONLY"] == {"name": "MANIFEST_ONLY", "value": "m"}
+
+
+def test_no_env_at_either_level_leaves_the_dev_env_block_unchanged() -> None:
+    # CT-18: with neither level declaring `env`, the dev container's env block is exactly today's
+    # — no spurious entry and NO REORDERING of the existing block. The full ordered name sequence
+    # is pinned (the values are pinned by test_dev_container_env_and_mounts), so an insertion
+    # anywhere in the platform block, not just at its end, fails here.
+    assert _dev_env_names(_compose()) == [
+        "HOME",
+        "TZ",
+        "PATH",
+        "POD_NAME",
+        "KUBECODER_ENVIRONMENT_ID",
+        "KUBECODER_ENV_JSON",
+        "KUBECODER_TOOL_ACTIVATION_JSON",
+        "KUBECODER_CONTROL_PORT",
+        "KUBECODER_WORK_ROOT",
+        "VSCODE_CLI_DATA_DIR",
+        "VSCODE_CLI_USE_FILE_KEYCHAIN",
+        "VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT",
+        "KUBECODER_CONTROL_TOKEN",
+        "KUBECODER_ENV_TOKEN",
+        "KUBECODER_CONTROLLER_URL",
+        "GH_TOKEN",  # conditional: SAMPLE_MANIFEST's github level maps to a catalog key
+        "OPENAI_API_KEY",  # the manifest's named secrets, appended last
+    ]
+
+
+def test_merged_env_lands_above_the_catalog_secret_refs() -> None:
+    # The forwarded question from task 01's review, settled and pinned. An author may legally name
+    # the same variable in both `env` and `secrets` (neither is platform-owned; no rule forbids
+    # it, by this slice's ruling), so both entries reach the pod spec. The merged plain set is
+    # inserted ABOVE the secret-ref loop, so it is the `secretKeyRef` entry that ends up last
+    # rather than a plain value shadowing secret material.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "env": [{"name": "OPENAI_API_KEY", "value": "plain"}]}
+    )
+    names = _dev_env_names(composed)
+    assert names.count("OPENAI_API_KEY") == 2
+    dev_env = composed.pod["spec"]["containers"][0]["env"]
+    entries = [e for e in dev_env if e["name"] == "OPENAI_API_KEY"]
+    assert entries[0] == {"name": "OPENAI_API_KEY", "value": "plain"}
+    assert entries[1]["valueFrom"]["secretKeyRef"]["key"] == "openai-api-key"
+    # and the plain entry sits after the platform block, not interleaved into it
+    assert names.index("OPENAI_API_KEY") > names.index("KUBECODER_CONTROLLER_URL")
+
+
+def test_merged_env_reaches_the_dev_container_only() -> None:
+    # CT-18 (R3 scope guard, operator ruling): service, toolchain and inline-tool sidecars are OUT
+    # — a catalog entry already carries its own container.env. Compose a pod carrying both service
+    # sidecars, an inline tool, a catalog toolchain and the home-seed init, and assert none of them
+    # gained the projected names.
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "env": [{"name": "MANIFEST_ONLY", "value": "m"}],
+            "tools": [_TOOL_RENAMED, {"use": "esp-idf"}],
+        },
+        config_dict=_config_with_profile_env([{"name": "PROFILE_ONLY", "value": "p"}]),
+    )
+    projected = {"PROFILE_ONLY", "MANIFEST_ONLY"}
+    assert projected <= set(_dev_env_names(composed))
+    for container in composed.pod["spec"]["initContainers"]:
+        gained = projected & {e["name"] for e in container.get("env", [])}
+        assert not gained, f"{container['name']} gained {gained}"
+
+
+# --- CT-10: the reserved-name set is mechanically tied to what _dev_env actually emits ---
+#
+# THE GOVERNING RULE, which is what keeps this guard from going vacuous: every exception allowed
+# below comes from a literal THIS TEST declares. Deriving the "user set" by subtracting the
+# reserved set from the emitted names would make the assertion true by construction for any input
+# — including a _dev_env that has grown an unreserved platform var — and would destroy exactly the
+# drift detection these two tests exist to provide, while still passing.
+
+_GUARD_PROFILE_ENV = [{"name": "PROFILE_ONLY", "value": "p"}]
+_GUARD_MANIFEST_ENV = [{"name": "MANIFEST_ONLY", "value": "m"}]
+_GUARD_SECRETS = {"OPENAI_API_KEY": "openai-api-key"}
+# The exception set, fixed HERE rather than read back out of the composer's output. Two classes:
+# the author-chosen manifest.secrets keys (the only non-platform names at HEAD) and the merged
+# profile+manifest user set, which this slice adds.
+_GUARD_DECLARED_NAMES = {"PROFILE_ONLY", "MANIFEST_ONLY", "OPENAI_API_KEY"}
+
+
+def test_every_platform_env_name_is_reserved_zero_exception_case() -> None:
+    """The drift detector proper: with no profile `env`, no manifest `env` and no `secrets`, the
+    exception set is EMPTY, so the assertion reduces to "every name the composer emits is covered
+    by the shared reserved rule" — with nothing to game.
+
+    How it fails, concretely: someone adds a new platform var to `_dev_env` — say `NEW_TOOL_HOME`
+    — without adding it to `PLATFORM_ENV_NAMES`. The composer emits it; it has no `KUBECODER_`
+    prefix and is not on the explicit list, so `is_platform_env_name` returns False and this
+    assertion fails naming it. That is the whole point of the guard, and it is why contracts'
+    reserved set can be trusted despite contracts being unable to import the controller.
+
+    (A `KUBECODER_`-prefixed addition is covered by the prefix predicate BY DESIGN and correctly
+    does not fail — D106 makes the prefix the rule. The class this catches is a NON-prefixed
+    platform var, precisely the class `GH_TOKEN` / `TZ` / `VSCODE_CLI_*` already occupy.)
+    """
+    manifest = {k: v for k, v in SAMPLE_MANIFEST.items() if k != "secrets"}
+    composed = _compose_with_name_and_manifest(manifest, name="My Env")
+    emitted = _dev_env_names(composed)
+    # both conditional emissions are exercised, so the guard cannot silently miss those branches
+    assert "KUBECODER_ENVIRONMENT_NAME" in emitted  # only when a display name is set
+    assert "GH_TOKEN" in emitted  # only at a github level that maps to a catalog key
+    unreserved = [name for name in emitted if not is_platform_env_name(name)]
+    assert unreserved == [], (
+        f"{unreserved} reach the dev container but are not covered by the shared reserved rule — "
+        "add them to kubecoder_contracts.PLATFORM_ENV_NAMES (or give them the KUBECODER_ prefix), "
+        "or an author could declare and shadow them"
+    )
+
+
+def test_every_emitted_env_name_is_reserved_or_declared_coexistence_case() -> None:
+    """The coexistence case: with a profile `env`, a manifest `env` AND `manifest.secrets` all
+    declared, every emitted name is either covered by the reserved rule or is one of the names
+    this fixture literally declared.
+
+    This proves the guard TOLERATES the user-env class this slice adds without being weakened by
+    it — the exception set grew from one class (author-chosen `secrets` keys) to two, and it is
+    still a fixed literal, so an unreserved platform var still falls through both arms.
+    """
+    config_dict = _config_with_profile_env(_GUARD_PROFILE_ENV)
+    composed = _compose_with_name_and_manifest(
+        {**SAMPLE_MANIFEST, "env": _GUARD_MANIFEST_ENV, "secrets": _GUARD_SECRETS},
+        name="My Env",
+        config_dict=config_dict,
+    )
+    emitted = _dev_env_names(composed)
+    assert "KUBECODER_ENVIRONMENT_NAME" in emitted
+    assert "GH_TOKEN" in emitted
+    assert _GUARD_DECLARED_NAMES <= set(emitted)  # the fixture's own names really are projected
+    leaked = [
+        name
+        for name in emitted
+        if not is_platform_env_name(name) and name not in _GUARD_DECLARED_NAMES
+    ]
+    assert leaked == [], (
+        f"{leaked} are neither reserved nor declared by this fixture — either a platform var was "
+        "added to _dev_env without being reserved, or the composer grew a third class of name"
+    )
+
+
+def _compose_with_name_and_manifest(manifest_dict, *, name, config_dict=None):
+    config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
+    manifest = Manifest.model_validate(manifest_dict)
+    composer = PodComposer(
+        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+    )
+    return composer.compose(
+        ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", name
+    )

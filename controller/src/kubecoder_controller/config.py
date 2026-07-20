@@ -19,7 +19,9 @@ Two layers (slices/controller.md "Config model"):
 **Startup guard (acceptance #3):** :func:`load_config` refuses to return a config whose
 profile/service container YAML omits ``resources.limits.memory`` — the admission-gate
 memory figure is sourced from that field (R7/D030), so a missing limit is a fatal config
-error, not a silent default.
+error, not a silent default. It likewise refuses a profile whose setup-wide ``env`` names a
+platform-owned variable, repeats a name, or uses a non-POSIX name (D167; see
+:func:`assert_profile_env_names`).
 """
 
 from __future__ import annotations
@@ -45,7 +47,14 @@ from pydantic import (
 )
 from pydantic.alias_generators import to_camel
 
-from kubecoder_contracts import GithubLevel, PortType
+from kubecoder_contracts import (
+    PLATFORM_ENV_PREFIX,
+    GithubLevel,
+    ManifestEnv,
+    PortType,
+    is_platform_env_name,
+    is_valid_env_var_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +111,17 @@ class ProfileConfig(ConfigModel):
     # Raw k8s container spec for the dev container (D030); the controller fills in
     # volumeMounts/env when it composes the pod. Memory limit is validated at startup.
     main_container: dict[str, Any]
+    # Setup-wide plain, non-secret env vars projected onto every env pod's dev container (D167),
+    # merged with the repo manifest's own ``env`` (the manifest wins on a name declared at both
+    # levels). A field OF THE PROFILE, a sibling of ``main_container`` and deliberately NOT a key
+    # inside it: ``podcomposer._dev_container`` assigns ``container["env"]`` wholesale over the
+    # copied ``main_container``, so anything authored under ``mainContainer.env`` is discarded.
+    # The contracts env-pair model is reused rather than twinned, so both authoring levels are one
+    # shape (and ``extra="forbid"`` there rejects ``valueFrom`` — plain values only). The three
+    # name rules are enforced at startup by :func:`assert_profile_env_names`; the model itself
+    # validates nothing beyond the pair's shape, exactly as ``ManifestEnv`` does at the other
+    # level (its rules live on the parent ``Manifest``).
+    env: list[ManifestEnv] = Field(default_factory=list)
     code_tunnel: CodeTunnelProfile = Field(default_factory=CodeTunnelProfile)
     claude_code: ClaudeCodeProfile = Field(default_factory=ClaudeCodeProfile)
 
@@ -584,8 +604,58 @@ def assert_memory_limits(config: ControllerConfig) -> None:
         raise ConfigError("; ".join(problems))
 
 
+def assert_profile_env_names(config: ControllerConfig) -> None:
+    """Startup guards: no profile ``env`` entry may name a variable the platform owns, repeat a
+    name within its own profile, or use a name that is not a valid POSIX environment-variable
+    name (D167). A violation of any of the three refuses startup with a single
+    :class:`ConfigError`.
+
+    This is R4's profile half, and it is the whole of it: the reused ``ManifestEnv`` model
+    validates only the pair's shape (the manifest level's rules live on its parent ``Manifest``),
+    so nothing is inherited by reusing it. The two shared rules are IMPORTED from
+    ``kubecoder_contracts`` rather than restated — one definition backs both authoring levels, so
+    a platform variable minted later cannot be reserved at one level and shadowable at the other.
+
+    Offenders accumulate per rule and are reported together: an operator fixing chart values wants
+    every offending entry in one message, not one more per redeploy.
+    """
+    invalid_names: list[str] = []
+    platform_names: list[str] = []
+    duplicate_names: list[str] = []
+    for name, profile in config.profiles.items():
+        seen: set[str] = set()
+        for entry in profile.env:
+            label = f"profile {name!r} env {entry.name!r}"
+            # Each rule is checked independently so one entry can report against more than one —
+            # the point of accumulating is to show the operator everything wrong in one pass.
+            if not is_valid_env_var_name(entry.name):
+                invalid_names.append(label)
+            if is_platform_env_name(entry.name):
+                platform_names.append(label)
+            if entry.name in seen:
+                duplicate_names.append(label)
+            seen.add(entry.name)
+    problems: list[str] = []
+    if invalid_names:
+        problems.append(
+            "profile env names must be valid POSIX environment-variable names (a letter or '_', "
+            "followed by letters, digits and '_'); invalid: " + ", ".join(invalid_names)
+        )
+    if platform_names:
+        problems.append(
+            "profile env names owned by the platform cannot be declared (the "
+            f"{PLATFORM_ENV_PREFIX!r} prefix is reserved by D106, and the platform sets a fixed "
+            "set of unprefixed names); offending: " + ", ".join(platform_names)
+        )
+    if duplicate_names:
+        problems.append("duplicate profile env names: " + ", ".join(duplicate_names))
+    if problems:
+        raise ConfigError("; ".join(problems))
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:
-    """Read + validate the controller config file, enforcing the memory-limit guard."""
+    """Read + validate the controller config file, enforcing the memory-limit and profile-env
+    guards."""
     config_path = Path(path or os.environ.get("KUBECODER_CONFIG", DEFAULT_CONFIG_PATH))
     try:
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -604,6 +674,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> ControllerConfig:
             f"defaultProfile {config.default_profile!r} is not defined in profiles"
         )
     assert_memory_limits(config)
+    assert_profile_env_names(config)
     return config
 
 

@@ -429,6 +429,156 @@ def test_profile_capabilities_key_refuses_start(tmp_path: Path) -> None:
         load_config(_write(tmp_path, data))
 
 
+# --- slice 102: setup-wide profile `env` + its startup guards (CT-01/CT-05/CT-12) -------
+
+
+def _config_with_profile_env(env: object, *, profile: str = "claude-dev") -> dict:
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["profiles"][profile]["env"] = env
+    return data
+
+
+def test_profile_env_parses_the_operator_authoring_shape(tmp_path: Path) -> None:
+    # CT-01 (R1): the operator's verbatim chart shape parses off a profile, through the real
+    # load_config, and lands on the snake_case field. `env` is a field OF THE PROFILE — a sibling
+    # of mainContainer, at the same indent as codeTunnel — not a key inside mainContainer, whose
+    # own env podcomposer._dev_container overwrites wholesale.
+    data = _config_with_profile_env([{"name": "KEYCLOAK_REALM", "value": "homelab-dev"}])
+    config = load_config(_write(tmp_path, data))
+    profile = config.profiles["claude-dev"]
+    assert [(e.name, e.value) for e in profile.env] == [("KEYCLOAK_REALM", "homelab-dev")]
+    # ...and the raw mainContainer dict is untouched by it (the two are siblings, not nested).
+    assert "env" not in profile.main_container
+
+
+def test_profile_env_defaults_empty_when_absent() -> None:
+    # An existing chart profile that declares no `env` parses unchanged — the field is additive,
+    # so no deployed value breaks.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.profiles["claude-dev"].env == []
+
+
+def test_profile_env_accepts_empty_string_value(tmp_path: Path) -> None:
+    # An empty-string value is a meaningful env value and is legal at both levels — only a bad
+    # NAME is refused.
+    data = _config_with_profile_env([{"name": "EMPTY_ON_PURPOSE", "value": ""}])
+    config = load_config(_write(tmp_path, data))
+    assert config.profiles["claude-dev"].env[0].value == ""
+
+
+def test_profile_env_rejects_value_from(tmp_path: Path) -> None:
+    # CT-13's profile half: `{name, value}` only. The reused contracts pair model is
+    # extra="forbid", so a valueFrom is rejected as an unknown key — secret material keeps its own
+    # path through manifest.secrets -> secretKeyRef.
+    data = _config_with_profile_env(
+        [{"name": "SECRETISH", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}}]
+    )
+    with pytest.raises(ConfigError, match="valueFrom"):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        # the explicit unprefixed list — the third-party names D106 exempts from the prefix rule
+        "HOME",
+        "TZ",
+        "PATH",
+        "POD_NAME",
+        "GH_TOKEN",
+        "VSCODE_CLI_DATA_DIR",
+        # the KUBECODER_ prefix rule — a current member ...
+        "KUBECODER_ENVIRONMENT_ID",
+        "KUBECODER_CONTROL_TOKEN",
+        # ... and one minted after this test was written, which the shared prefix predicate covers
+        # with no edit here (an enumeration of today's members would go stale — D106).
+        "KUBECODER_SOMETHING_MINTED_LATER",
+    ],
+)
+def test_profile_env_platform_owned_name_refuses_start(tmp_path: Path, bad_name: str) -> None:
+    # CT-05 (R4, profile half): a platform-owned name refuses controller startup — a ConfigError
+    # from load_config, so the bad chart value surfaces at deploy rather than at first create.
+    # Refused, never silently discarded: a dropped entry is the drift class this surface exists to
+    # avoid. The rule is IMPORTED from contracts (is_platform_env_name), so this level and the
+    # manifest level cannot disagree about what the platform owns.
+    data = _config_with_profile_env([{"name": bad_name, "value": "x"}])
+    with pytest.raises(ConfigError, match="owned by the platform") as exc:
+        load_config(_write(tmp_path, data))
+    assert repr(bad_name) in str(exc.value)  # the operator sees WHICH entry is at fault
+
+
+def test_profile_env_accepts_name_merely_containing_the_prefix(tmp_path: Path) -> None:
+    # The reserved rule is a PREFIX rule, not a substring rule — a name that contains KUBECODER_
+    # without starting with it is the operator's own name and loads cleanly.
+    data = _config_with_profile_env([{"name": "MY_KUBECODER_FLAG", "value": "1"}])
+    config = load_config(_write(tmp_path, data))
+    assert config.profiles["claude-dev"].env[0].name == "MY_KUBECODER_FLAG"
+
+
+def test_profile_env_duplicate_name_refuses_start(tmp_path: Path) -> None:
+    # A duplicate within one profile's list is refused rather than resolved last-one-wins, exactly
+    # as the manifest level refuses it. Silently keeping one of the two is the same drift class.
+    data = _config_with_profile_env(
+        [{"name": "REALM", "value": "a"}, {"name": "REALM", "value": "b"}]
+    )
+    with pytest.raises(ConfigError, match="duplicate profile env names"):
+        load_config(_write(tmp_path, data))
+
+
+@pytest.mark.parametrize("bad_name", ["", "   ", "MY.VAR", "MY-VAR", "2FAST", "MY VAR"])
+def test_profile_env_non_posix_name_refuses_start(tmp_path: Path, bad_name: str) -> None:
+    # CT-12's profile half: the name-shape rule is applied at THIS level too, using the same
+    # shipped predicate the manifest validator uses (is_valid_env_var_name) rather than a second
+    # regex. The blank/empty case is subsumed by the pattern's required leading character.
+    data = _config_with_profile_env([{"name": bad_name, "value": "x"}])
+    with pytest.raises(ConfigError, match="POSIX environment-variable names") as exc:
+        load_config(_write(tmp_path, data))
+    assert repr(bad_name) in str(exc.value)
+
+
+def test_profile_env_reports_every_offender_in_one_error(tmp_path: Path) -> None:
+    # CT-05: all offenders across ALL profiles are accumulated and reported together, in the
+    # assert_memory_limits style — an operator fixing chart values gets every offending entry in
+    # one message, not one more per redeploy. Exercises all three rules and two profiles at once.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["profiles"]["claude-dev"]["env"] = [
+        {"name": "HOME", "value": "/nope"},
+        {"name": "MY-VAR", "value": "x"},
+        {"name": "REALM", "value": "a"},
+        {"name": "REALM", "value": "b"},
+    ]
+    data["profiles"]["other-dev"] = copy.deepcopy(data["profiles"]["claude-dev"])
+    data["profiles"]["other-dev"]["env"] = [{"name": "KUBECODER_SNEAKY", "value": "x"}]
+    with pytest.raises(ConfigError) as exc:
+        load_config(_write(tmp_path, data))
+    message = str(exc.value)
+    assert "'HOME'" in message
+    assert "'MY-VAR'" in message
+    assert "duplicate profile env names" in message and "'REALM'" in message
+    assert "'KUBECODER_SNEAKY'" in message
+    # both profiles are named, so the operator knows where each offender lives
+    assert "'claude-dev'" in message and "'other-dev'" in message
+
+
+def test_catalog_container_env_is_untouched_by_the_profile_env_name_rule(tmp_path: Path) -> None:
+    # THE REGRESSION THAT WOULD BREAK EVERY DEPLOYMENT. The shipped chart's OpenSearch catalog
+    # entry declares `discovery.type` and `plugins.security.disabled` as container env names
+    # (values.yaml) — non-POSIX names that are perfectly valid here, because ServiceConfig
+    # /ToolchainConfig `container` is a RAW k8s spec (D029), a different field from the new
+    # profile `env`. The new rule must not reach them.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["services"]["postgres"]["container"]["env"] = [
+        {"name": "discovery.type", "value": "single-node"},
+        {"name": "plugins.security.disabled", "value": "true"},
+    ]
+    data["toolchains"]["esp-idf"]["container"]["env"] = [
+        {"name": "some.dotted.name", "value": "ok"},
+    ]
+    config = load_config(_write(tmp_path, data))
+    assert config.services["postgres"].container["env"][0]["name"] == "discovery.type"
+    assert config.toolchains["esp-idf"].container["env"][0]["name"] == "some.dotted.name"
+
+
 # --- slice 012: ServicePort.type default + kubeAccess block ----------------------------
 
 

@@ -82,6 +82,19 @@ def is_platform_env_name(name: str) -> bool:
     return name in PLATFORM_ENV_NAMES or name.startswith(PLATFORM_ENV_PREFIX)
 
 
+def is_valid_env_var_name(name: str) -> bool:
+    """Whether `name` is a well-formed POSIX environment-variable name.
+
+    The sibling of :func:`is_platform_env_name`, public for the same reason: the two `env`
+    authoring levels are validated in two projects (this module's `Manifest._validate_env` for
+    the manifest level, the controller's startup guard for the profile level), and a second copy
+    of the pattern in the second caller is exactly the drift the shared definition prevents.
+    Blank and empty names are subsumed — the pattern requires a leading letter or `_`, so there
+    is no separate blank rule to keep in step either.
+    """
+    return _ENV_VAR_NAME.fullmatch(name) is not None
+
+
 def _derive_clone_folder(url: str) -> str | None:
     """The folder `git clone <url>` would create, or None when the url carries no usable one.
 
@@ -432,7 +445,7 @@ class Manifest(ManifestBase):
         # `_validate_tool_names` / `_validate_port_names`.
         seen: set[str] = set()
         for entry in self.env:
-            if not _ENV_VAR_NAME.fullmatch(entry.name):
+            if not is_valid_env_var_name(entry.name):
                 raise ValueError(
                     f"env name {entry.name!r} is not a valid POSIX environment-variable name "
                     "(a letter or '_', followed by letters, digits and '_')"

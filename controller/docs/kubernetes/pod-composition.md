@@ -66,6 +66,41 @@ container's `env` includes `HOME`, the projected `TZ`, a `PATH` that leads with 
 downward-API `POD_NAME` (so `cexec` knows which pod to exec into), the env id and
 control-port/work-root pointers, and the VS Code tunnel data-dir vars.
 
+### Plain `env` at two levels, merged onto the dev container (D167)
+
+On top of that platform block the dev container carries the operator's and the repo author's own
+non-secret variables, from two levels: the profile's setup-wide `env`
+([config-model.md](../config/config-model.md)) and the manifest's per-project `env` (D038). Both are
+`{name, value}` only — no `valueFrom` at either level.
+
+The merge is **by name**: the profile's entries first, the manifest's replacing any name declared at
+both levels, and names present at only one level unioned in. Both inputs are already duplicate-free
+(the manifest by its own parse-time validator, the profile by the startup guard), so the merge needs
+no duplicate policy beyond that precedence.
+
+Because a platform-owned name is refused at **both** levels, a user entry can never collide with a
+platform entry, so the projection is a plain concatenation — no defensive filtering and no ordering
+trick. That property is exactly what breaks if either validation is ever weakened. The one ordering
+choice that *is* deliberate: the merged set is inserted **above** the `manifest.secrets` catalog
+refs, because an author may legally name the same variable in both `env` and `secrets` (neither is
+platform-owned and no rule forbids it), which puts both entries in the list — so this order leaves
+the `secretKeyRef` entry last rather than a plain value.
+
+The merged set reaches the **dev container only**. Service, toolchain and inline-tool sidecars are
+deliberately excluded: a catalog entry already carries its own raw `container.env`. Tools still see
+the values, because the worker's `cexec` mirrors the dev container's environment into the sidecar it
+execs into as an `export` prefix — but through its own denylist, which drops any name starting
+`KUBERNETES_` or containing `_SERVICE_` or `_PORT` (plus the shell-bookkeeping and toolchain-poisoner
+names it curates). So a variable named like those reaches the dev container and no tool. That filter
+is pre-existing `cexec` behaviour, unchanged by this surface.
+
+`PodComposer._dev_env` is the single site that builds this list, and every platform name in it is a
+literal there. That matters beyond tidiness: `kubecoder-contracts` defines the reserved-name set
+both levels validate against but **cannot import the controller** to check it, so the tie is enforced
+from this side — a controller test composes real dev containers and asserts every emitted name is
+either covered by the reserved rule or one of the names its own fixture declared. A platform
+variable added here without being reserved fails that suite rather than becoming shadowable.
+
 The **worker** is delivered as a read-only Kubernetes **ImageVolume** mounting the worker ship image's
 root at `/opt/kubecoder` (D121, mirroring the local-home `.local` ImageVolume below — reference-only,
 explicit `readOnly: true`, no `subPath`). The image carries `bin/worker` (the daemon, launched by
