@@ -652,9 +652,14 @@ this file and no controller restart. Two consequences worth knowing:
 - **An unreadable catalog stops environments coming up.** When that Secret is missing or cannot be
   read, the controller refuses to compose rather than proceeding as though the catalog were empty:
   a create records an error on the environment, and a sync is refused. It applies the same refusal
-  when the catalog reads but omits one of the four keys the controller projects into every
-  environment itself — `github-rw`, `kubeconfig`, `kubeconfig-dev-write` and `kubeconfig-prd-write`.
-  Either way the reported problem names the catalog, not your `.kubecoder/config.yaml`.
+  when the catalog reads but omits one of the four keys the controller **declares for itself**
+  rather than taking from a repository's `secrets:` — `github-rw`, `kubeconfig`,
+  `kubeconfig-dev-write` and `kubeconfig-prd-write`. All four are required of the catalog
+  unconditionally, and that is deliberate: *which* of them a given environment actually projects
+  depends on that environment's github level and kube-write grants, so a catalog checked only
+  against what today's environments happen to use would sit one manifest change away from a pod
+  that cannot start. They are what the **deployment** needs from ESO, not a per-environment
+  requirement. Either way the reported problem names the catalog, not your `.kubecoder/config.yaml`.
 
 This page documents the **schema**: what a catalog entry may say about itself. It cannot tell you
 which entries *your* deployment has, because those are per-deployment content — for that, read the
