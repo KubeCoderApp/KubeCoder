@@ -51,14 +51,14 @@ overlays on the env pod and provisions their on-share backing (see the controlle
 - **Per-env persistent** (`hostPath` under `<env-id>/home/<dir>`) — a controller system list
   (`.cache`, `.npm`, `.vscode-cli-servers`, `.vscode-server`, `.vscode-remote-containers`,
   `.npm-global`) unioned and deduplicated with **two** author-supplied sources: the manifest's
-  `homeOverlays` and every **selected toolchain's** `homeOverlays` (D115). So a *toolchain*, not only
-  a repo, extends this tier — a toolchain that needs a durable home path declares it on its own
-  catalog entry instead of leaving that requirement to every repo that selects it. Each dir is durable
-  per-env host storage (like the work tree), **starts empty** (never image-seeded — the dev image no
-  longer bakes content into `.cache`/`.npm`), and survives a pod restart / stop→start. The union
-  order, the dedup rule, the rejections (a collision with a non-persistent tier, a clashing derived
-  volume name, an invalid Kubernetes name) and the single helper that drives both the pod mounts and
-  the host-side provisioning are in the controller's
+  `homeOverlays` and the `homeOverlays` of every toolchain **selected and present in the catalog**
+  (D115). So a *toolchain*, not only a repo, extends this tier — a toolchain that needs a durable
+  home path declares it on its own catalog entry instead of leaving that requirement to every repo
+  that selects it. Each dir is durable per-env host storage (like the work tree), **starts empty**
+  (never image-seeded — the dev image no longer bakes content into `.cache`/`.npm`), and survives a
+  pod restart / stop→start. The union order, the dedup rule, the rejections (a collision with a
+  non-persistent tier, a clashing derived volume name, an invalid Kubernetes name) and the single
+  helper that drives both the pod mounts and the host-side provisioning are in the controller's
   [pod composition](../../controller/docs/kubernetes/pod-composition.md) doc.
 
 **An overlay masks whatever the image baked at that path.** Mounting a per-env dir at `$HOME/<dir>`
