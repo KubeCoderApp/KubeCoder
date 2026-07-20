@@ -25,6 +25,7 @@ from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
 from kubecoder_controller.podcomposer import (
     CATALOG_UNAVAILABLE_TITLE,
+    SYSTEM_PERSISTENT_OVERLAY_DIRS,
     PodComposer,
     SecretCatalog,
 )
@@ -396,9 +397,19 @@ def test_create_with_catalog_missing_an_enumerated_key_records_a_catalog_error(
     assert env.env_id not in h.core.pods_named
 
 
-def test_create_unknown_toolchain_use_records_error_no_stray_dir(tmp_path: Path) -> None:
-    # TS-ENV-02 (CT-04): a create whose selector names an unknown toolchain records a clean
-    # validation_error (ManifestInvalid, NOT a 500) BEFORE ensure_env — no stray home/ dir, no pod.
+def test_create_unknown_toolchain_use_degrades_and_provisions_no_overlay_dir(
+    tmp_path: Path,
+) -> None:
+    # TS-ENV-02 (CT-14), inverted by slice 099 (qa_log A9). The environment no longer lands in
+    # `error` with nothing applied — it STARTS with the toolchain dropped. The "no stray dir" half
+    # survives and gets STRONGER: the dir must still not appear, but now while the create succeeds,
+    # which is a claim the old refusal could not make (nothing was provisioned because nothing ran).
+    #
+    # This is the disk half of the drop, and the reason the filter sits below compose() rather than
+    # inside it: persistent_overlay_dirs feeds storage.ensure_env from _bring_up BEFORE compose is
+    # called, so a drop confined to the composer would mkdir the overlay dir of a toolchain the pod
+    # never gets. Asserted as an exact set — the mirror of test_create_provisions_toolchain_overlays
+    # — so an unexpected extra dir fails rather than passing a "the one I named is absent" check.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -411,14 +422,29 @@ def test_create_unknown_toolchain_use_records_error_no_stray_dir(tmp_path: Path)
     env_dir = h.meta.env_dir(env.env_id)
 
     refreshed = h.store.get(env.env_id)
-    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
-    assert refreshed.status == EnvStatus.error
-    assert recorded is not None
-    assert recorded.title == ".kubecoder/config.yaml is invalid"
-    assert EventType.error in h.types()
-    assert not (env_dir / "home").exists()  # validate-before-provision left no stray dir
-    assert env.env_id not in h.core.pods_named  # no pod applied
+    assert refreshed.status != EnvStatus.error
+    assert env.env_id in h.core.pods_named  # a pod WAS applied — the environment runs
+    assert _recorded(h, env.env_id) is None  # nothing error-severity was recorded
+    provisioned = {p.name for p in (env_dir / "home").iterdir()}
+    assert provisioned == set(SYSTEM_PERSISTENT_OVERLAY_DIRS)
+
+    # ...and the pod mounts exactly what was provisioned. The create path resolves the selectors
+    # BEFORE compose (for ensure_env) and again inside it (for the volumes), so it reaches the drop
+    # more times than the sync path does for the same manifest. Both halves must land on the same
+    # set: provision without mounting and the dir is orphaned, mount without provisioning and the
+    # pod references a hostPath that does not exist.
+    pod = h.core.pods_named[env.env_id]
+    mounted = {
+        v["name"]
+        for v in pod["spec"]["volumes"]
+        if v["name"].startswith("home-") and "hostPath" in v
+    }
+    assert mounted == {f"home-{d.lstrip('.')}" for d in provisioned}
+
+    texts = _issue_texts(h, env.env_id)
+    assert len(texts) == 1
+    assert "ghost" in texts[0]
 
 
 def _issue_texts(h: Harness, env_id: str) -> list[str]:
@@ -465,17 +491,18 @@ def test_create_unknown_catalog_name_degrades_and_the_env_starts(
 
 
 def test_create_degraded_name_does_not_mask_a_fatal_manifest_fault(tmp_path: Path) -> None:
-    # The successor to test_create_catalog_guard_precedes_the_toolchain_rejection, whose premise
-    # slice 099 dissolved: it pinned an ORDER between two rejections and the profile one is gone.
-    # What is still worth pinning at THIS seam is that a degradable name does not soften a fault
-    # that genuinely stops the environment. validate_home_overlays resolves the toolchain selectors
-    # before compose is ever reached, so the unknown `use` fails the attempt — and because
-    # composition never ran, its degrade recorded NOTHING. The env ends in `error`, as it must.
+    # Re-pointed by task 03a, which made this test's former fatal half (an unknown toolchain `use`)
+    # a degrade too. The fatal is now an unrealizable homeOverlays entry, which
+    # validate_home_overlays still refuses at this seam, before compose is ever reached.
+    #
+    # The claim is unchanged: a degradable name does not soften a fault that genuinely stops the
+    # environment. Because composition never ran, its degrade recorded NOTHING — the profile
+    # substitution the manifest also asks for is nowhere on the list. The env ends in `error`.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
         "profile": "ghost-profile",
-        "tools": [{"use": "ghost-toolchain"}],
+        "homeOverlays": [".Foo"],
     }
     h = _harness(tmp_path, git=WritingGit(manifest))
 
@@ -486,7 +513,8 @@ def test_create_degraded_name_does_not_mask_a_fatal_manifest_fault(tmp_path: Pat
     assert refreshed is not None and refreshed.status == EnvStatus.error
     assert recorded is not None
     assert recorded.detail is not None
-    assert "ghost-toolchain" in recorded.detail
+    assert "home-Foo" in recorded.detail
+    assert "ghost-profile" not in recorded.detail
     assert env.env_id not in h.core.pods_named
     assert _issue_texts(h, env.env_id) == [f"{recorded.title} {recorded.detail}"]
 

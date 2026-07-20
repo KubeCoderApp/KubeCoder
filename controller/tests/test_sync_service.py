@@ -529,13 +529,24 @@ def test_sync_toolchain_selector_composes_candidate(
     assert exc.value.problem.type == "restart-required"
 
 
-def test_sync_unknown_toolchain_use_is_422(
+def test_sync_unknown_toolchain_use_composes_a_degraded_candidate(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-SYN-02 (CT-04): a sync whose selector names an unknown toolchain surfaces a clean 422 (not
-    # an unhandled exception) — the compose chokepoint raises ManifestInvalid.
+    # TS-SYN-02 (CT-14), inverted by slice 099 (qa_log A9). The sync no longer refuses — but what
+    # this test is really for is the KeyError hazard the drop creates, and the sync seam is where
+    # that failure is worst. Four composition sites index the resolved {use: ToolchainConfig} map
+    # from a loop over the tools entries; if the drop reached the map but not the loop, each raises
+    # a raw KeyError, and sync_service maps only ManifestInvalid and CatalogUnavailable — so it
+    # would escape to Starlette as a plain 500, not even problem+json.
+    #
+    # The manifest mixes a SURVIVING selector with a dropped one deliberately: that is what makes
+    # the resolved map non-empty, so a loop still yielding the dropped name would really index a map
+    # that really lacks it. A manifest of nothing but dropped selectors composes to an empty map and
+    # would not exercise the mismatch at all. The running side is clean, so the surviving toolchain
+    # is a genuine fingerprint delta and the answer is 409 — reachable only by composing the
+    # candidate all the way through, which is what proves no site blew up on the way.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
-    on_disk["tools"] = [{"use": "ghost"}]
+    on_disk["tools"] = [{"use": "esp-idf"}, {"use": "ghost"}]
     context, _ = _make_running(
         config,
         settings,
@@ -547,8 +558,32 @@ def test_sync_unknown_toolchain_use_is_422(
     with pytest.raises(ProblemException) as exc:
         context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
-    assert exc.value.problem.status == 422
-    assert exc.value.problem.type == "validation-error"
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+
+
+def test_sync_records_no_toolchain_drop_on_the_environments_issue_list(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-16 on the TOOLCHAIN path, which is this task's own instance of it rather than a duplicate
+    # of the secret-based test below. That one exercises a name decided ONCE inside compose(); the
+    # toolchain is decided in _catalog_tools, reached ten or more times per composition and more
+    # often on create than on sync. "The candidate files nothing" therefore has to be asserted
+    # separately here — a seam that filed once per decision would pass the secret test and fail
+    # this one ten times over.
+    #
+    # A sentinel entry is seeded first so "unchanged" is a real claim and not `[] == []`.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["tools"] = [{"use": "ghost"}]
+    context, _ = _make_running(config, settings, metadata_store, on_disk=on_disk)
+    sentinel = EnvIssue(severity=IssueSeverity.warning, title="from the last bring-up")
+    metadata_store.append_issue(ENV_ID, sentinel)
+
+    context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    meta = metadata_store.read(ENV_ID)
+    assert meta is not None
+    assert meta.issues == [sentinel]
 
 
 def test_sync_manifest_vs_toolchain_overlay_collision_is_422(

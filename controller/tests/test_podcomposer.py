@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 from types import SimpleNamespace
 
@@ -1584,13 +1585,18 @@ def test_activation_map_omits_wrapper_key_but_keeps_defaults_object() -> None:
     }
 
 
-def test_activation_map_is_empty_object_only_when_no_tools_declared() -> None:
+def test_activation_map_is_empty_object_when_no_tool_sidecar_is_composed() -> None:
     # TS-02-04 (CT-03, semantics INVERTED): a no-wrapper TOOL now yields an object (not an empty
-    # map); the whole map is {} ONLY when the manifest declares no tools.
+    # map); the whole map is {} when composition emits no tool sidecar at all.
     with_tool = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
     assert _activation_map(with_tool) == {"esp-idf": {"shell": "bash", "skipParityChecks": False}}
     # a no-tools manifest → the key is ALWAYS present and equals {}
     assert _compose().config_map["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
+    # ...and so does a manifest whose every entry is a selector dropped for naming no catalog
+    # toolchain (slice 099): the map is keyed by the container names cexec targets, and a dropped
+    # toolchain has none. "Only when no tools are DECLARED" stopped being the condition here.
+    dropped = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "ghost"}]})
+    assert dropped.config_map["data"][TOOL_ACTIVATION_CONFIG_KEY] == "{}"
 
 
 def test_activation_map_run_properties_reach_channel() -> None:
@@ -1814,14 +1820,165 @@ def test_toolchain_exposed_port_collision_rejected() -> None:
     assert "esp-idf-8080" in str(exc.value)
 
 
-def test_unknown_toolchain_use_is_manifest_invalid() -> None:
-    # TS-POD-07 (CT-04): a {use: <name>} selector naming a toolchain absent from the catalog is a
-    # CLEAN ManifestInvalid (NOT a raw KeyError/AttributeError/500) with an 'absent from the
-    # catalog' message — the resolution chokepoint runs before any config.toolchains[...] deref.
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "ghost"}]})
-    assert "ghost" in str(exc.value)
-    assert "absent from the catalog" in str(exc.value)
+def test_unknown_toolchain_use_composes_as_if_it_had_never_been_selected() -> None:
+    # TS-POD-07 (CT-14), inverted by slice 099 (qa_log A9). THE ORACLE TEST for the drop, and the
+    # standard build-toolchains.md already sets for an unselected toolchain: "a deployment/manifest
+    # that does not select it is byte-for-byte unaffected". A dropped one must reduce to exactly
+    # that — so the assertion is the whole ComposedEnv, not a list of artifacts someone has to keep
+    # complete. A toolchain contributes ten-plus artifacts across seven call sites; any per-artifact
+    # test is a checklist that silently stops covering the next one added.
+    #
+    # The kaniko catalog is used deliberately: an isolated build tool is the richest selector there
+    # is (sidecar + share-init + two volumes), so the comparison has the most to catch. The ghost is
+    # declared BETWEEN two surviving entries, which is what makes this an ordering assertion too —
+    # a drop that left a gap, or shifted the init containers, would not compare equal.
+    clean = _compose_kaniko(
+        manifest_dict={**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}, _TOOL_RENAMED]}
+    )
+    degraded = _compose_kaniko(
+        manifest_dict={
+            **SAMPLE_MANIFEST,
+            "tools": [{"use": "kaniko"}, {"use": "ghost"}, _TOOL_RENAMED],
+        }
+    )
+
+    assert dataclasses.replace(degraded, issues=clean.issues) == clean
+    (issue,) = _warnings(degraded)
+    assert "ghost" in _issue_text(issue)
+
+
+def test_dropped_toolchain_leaves_nothing_at_any_of_the_seven_sites() -> None:
+    # The oracle above proves the composition is unaffected; this one localises a failure to a site,
+    # which the oracle cannot. Every artifact class a toolchain contributes is asserted absent for
+    # the dropped selector and PRESENT for the surviving one, so a half-drop cannot pass by
+    # emitting nothing at all.
+    #
+    # Four of these sites index the resolved {use: ToolchainConfig} map from a loop over the tools
+    # entries — instruction sections, Service ports, the sidecar emission, and the parity/activation
+    # fold. If the drop reached the map but not the loop, each is a raw KeyError, which sync_service
+    # does not map: an unhandled 500 rather than problem+json. Asserting only one of the four would
+    # pass on a partial lockstep fix.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["instructions"] = "idf.py is on PATH"
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "tools": [{"use": "esp-idf", "expose": [8080]}, {"use": "ghost", "expose": [9999]}],
+        },
+        config_dict=config_dict,
+    )
+
+    env_json = json.loads(composed.config_map["data"]["env.json"])
+    assert [s["name"] for s in env_json["instructionSections"]] == ["esp-idf"]  # site 3
+    port_names = {p["name"] for p in (composed.service or {}).get("spec", {}).get("ports", [])}
+    assert "esp-idf-8080" in port_names and "ghost-9999" not in port_names  # site 4
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "esp-idf" in init_names and "ghost" not in init_names  # site 5
+    volume_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
+    assert "home-espressif" in volume_names  # sites 1 + 6: the survivor's overlay
+    assert not any("ghost" in name for name in volume_names)
+    assert set(_activation_map(composed)) == {"esp-idf"}  # site 7
+    annotation = composed.pod["metadata"]["annotations"][TOOL_SIDECARS_ANNOTATION]
+    assert set(annotation.split(",")) == {"esp-idf"}  # the annotation walk
+
+    (issue,) = _warnings(composed)
+    assert "ghost" in _issue_text(issue)
+
+
+@pytest.mark.parametrize("inline_tools", [0, 1, 2])
+def test_one_entry_per_dropped_selector_whatever_the_sidecar_count(inline_tools: int) -> None:
+    # CT-30, the multiplicity guard, and the reason this degrade could not simply reuse the shape of
+    # the other three. They are each decided ONCE inside compose(); the toolchain's chokepoint is
+    # reached ten or more times per composition, and the count RISES with the manifest's sidecar
+    # count (persistent_overlay_dirs re-enters it once per tool sidecar via the parity mounts). A
+    # warning filed at the chokepoint would therefore be filed ten or more times, a number no fixed
+    # assertion can pin — which is why the requirement is count-INDEPENDENT and this test is
+    # parametrized over sidecar count rather than written against one fixture.
+    tools = [{"use": "ghost"}] + [
+        {**_TOOL, "name": f"inline-{i}"} for i in range(inline_tools)
+    ]
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": tools})
+
+    assert len(_warnings(composed)) == 1
+
+
+def test_a_manifest_of_only_dropped_selectors_composes_like_no_tools_block() -> None:
+    # The edge where the annotation walk and its EMIT GATE have to agree. The gate used to read the
+    # raw manifest.tools, so a manifest whose only entry is a dropped selector would emit a
+    # tool-sidecars annotation carrying one dangling name — a pod claiming a sidecar it does not
+    # have, against D6's self-identification contract. Both halves now read the composed list.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "ghost"}]})
+    baseline = _compose()  # SAMPLE_MANIFEST declares no tools at all
+
+    assert TOOL_SIDECARS_ANNOTATION not in composed.pod["metadata"]["annotations"]
+    assert _activation_map(composed) == {}
+    assert dataclasses.replace(composed, issues=baseline.issues) == baseline
+
+
+def test_dropped_toolchain_named_like_a_reserved_container_does_not_fail_the_env() -> None:
+    # The policy fork A9 resolves: "dropped" means it disappears, so a dropped toolchain contributes
+    # no reserved-name candidate either. The reserved-name CHECK walks every effective tool name, so
+    # a selector named like a controller-emitted container would otherwise still fail an environment
+    # it is no longer part of — the toolchain would be both absent and fatal at once.
+    #
+    # 'home-seed' is NOT in this catalog, so the selector is dropped rather than resolved; the
+    # sibling test_toolchain_reserved_name_collision_rejected adds it to the catalog and still
+    # rejects, which is what keeps the guard itself pinned.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "home-seed"}]})
+
+    init_names = [c["name"] for c in composed.pod["spec"]["initContainers"]]
+    assert init_names.count("home-seed") == 1  # the controller's own init, and only it
+    assert len(_warnings(composed)) == 1
+
+
+def test_dropping_the_only_port_source_yields_a_port_less_env() -> None:
+    # The knock-on: _service returns None when no ports remain, so an env whose only exposed port
+    # came from a dropped toolchain legitimately composes with NO Service. Correct, not a fault —
+    # pinned because `composed.service is None` reads like a bug to a later reader.
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "tools": [{"use": "ghost", "expose": [9999]}],
+            "ports": [],
+            "services": [],
+        }
+    )
+
+    assert composed.service is None
+    assert len(_warnings(composed)) == 1
+
+
+@pytest.mark.parametrize(
+    ("manifest_extra", "toolchain_extra"),
+    [
+        # the port-name collision (test_toolchain_exposed_port_collision_rejected's premise)
+        ({"ports": [{"name": "esp-idf-8080", "port": 5000, "type": "http"}]}, {}),
+        # the manifest-vs-toolchain derived overlay-name collision
+        ({"homeOverlays": ["gradle"]}, {"homeOverlays": [".gradle"]}),
+        # the DNS-1123-unsafe toolchain overlay
+        ({}, {"homeOverlays": [".Foo"]}),
+    ],
+)
+def test_a_dropped_toolchain_no_longer_reaches_the_rejections_it_used_to(
+    manifest_extra: dict, toolchain_extra: dict
+) -> None:
+    # Three rejections are DELIBERATELY LOST by A9, recorded here so a reviewer can tell a ruled
+    # consequence from a regression. Each case is the exact manifest+catalog pair that still refuses
+    # while the toolchain resolves (the three sibling tests above assert that) — with the catalog
+    # entry removed, and nothing else changed. A toolchain the pod never receives contributes no
+    # overlay name to collide, no unsafe name to reject, and no port to collide, so all three
+    # refusals lose their subject rather than being suppressed.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"].update(toolchain_extra)
+    manifest_dict = {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf", "expose": [8080]}]}
+    manifest_dict.update(manifest_extra)
+    with pytest.raises(ManifestInvalid):
+        _compose_manifest(manifest_dict, config_dict=config_dict)  # ...while it resolves
+
+    del config_dict["toolchains"]["esp-idf"]
+    composed = _compose_manifest(manifest_dict, config_dict=config_dict)
+
+    assert len(_warnings(composed)) == 1
 
 
 def test_toolchain_reserved_name_collision_rejected() -> None:
@@ -3296,19 +3453,43 @@ def test_each_unknown_name_files_its_own_entry() -> None:
     assert sum("ghost-key" in t for t in texts) == 1
 
 
-def test_a_degraded_profile_does_not_mask_the_toolchain_rejection() -> None:
-    # The successor to test_catalog_guard_precedes_the_toolchain_rejection, whose premise this task
-    # dissolved: it asserted an ORDER between two rejections, and the profile one is gone. What is
-    # still worth pinning is that degrading one kind does not swallow a fatal on another — the
-    # profile is substituted, composition proceeds all the way into _pod, and the unknown toolchain
-    # `use` (still a hard rejection until task 03a) raises there. The manifest names BOTH, and the
-    # fault the operator is told about is the one that actually stopped the environment.
+def test_a_degraded_name_does_not_mask_a_fatal_manifest_fault() -> None:
+    # Re-pointed by task 03a. It was written against the unknown toolchain `use` as its fatal half,
+    # which A9 has now made a degrade too — so the fatal is taken from a guard that still refuses:
+    # a homeOverlays entry deriving an invalid DNS-1123 volume name.
+    #
+    # The claim is unchanged and is the one worth keeping: degrading one kind does not swallow a
+    # fault on another. The profile is substituted, composition proceeds all the way into _pod, and
+    # the unrealizable overlay raises there — and the fault the operator is told about is the one
+    # that actually stopped the environment, not the one that was quietly worked around.
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest(
-            {**SAMPLE_MANIFEST, "profile": "ghost-profile", "tools": [{"use": "ghost-toolchain"}]}
+            {**SAMPLE_MANIFEST, "profile": "ghost-profile", "homeOverlays": [".Foo"]}
         )
-    assert "ghost-toolchain" in str(exc.value)
+    assert "home-Foo" in str(exc.value)
     assert "ghost-profile" not in str(exc.value)
+
+
+def test_all_four_catalog_backed_names_file_their_own_entry() -> None:
+    # The cross-path case, and what proves the two code paths file onto ONE list consistently. The
+    # toolchain runs on its own path — decided in _catalog_tools, ten-plus times per composition —
+    # while the other three are decided once inside degrade_catalog_names' manifest rewrite. A
+    # manifest that mistypes all four still yields exactly four independently fixable entries, and
+    # the environment composes.
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "profile": "ghost-profile",
+            "services": ["ghost-service"],
+            "secrets": {"OPENAI_API_KEY": "ghost-key"},
+            "tools": [{"use": "ghost-toolchain"}],
+        }
+    )
+
+    texts = [_issue_text(issue) for issue in _warnings(composed)]
+    assert len(texts) == 4
+    for needle in ("ghost-profile", "ghost-service", "ghost-key", "ghost-toolchain"):
+        assert sum(needle in t for t in texts) == 1
 
 
 def test_manifest_without_profile_composes_on_the_default() -> None:
