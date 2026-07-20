@@ -746,9 +746,12 @@ Two things about those warnings are worth knowing:
   **Restart the environment** to apply the correction, and the warning goes with the rebuild.
 - **The sync's own answer never mentions them.** A [`kc env sync`](cli/kc-env-sync.md) reports what
   it cloned and what needs a restart; there is no field in that answer for a dropped name, whichever
-  sync mode you use. The environment's card is where it shows. (A `full-sync` restarts the pod, so
-  it *re-files* the warnings against that new startup — but it still does not tell you so in its
-  reply.) See [errors and warnings](../behavior/lifecycle.md#errors-and-warnings).
+  sync mode you use. And the card is no substitute for a name you mistyped *since* the last startup —
+  it describes that startup, which never saw the name. A name added that way forces no restart of its
+  own either, so the sync can report a clean, successful sync and say nothing at all. **Restart the
+  environment**, and the warning appears. (A `full-sync` restarts the pod, so it files the warnings
+  against that new startup — but it still does not tell you so in its reply.) See [errors and
+  warnings](../behavior/lifecycle.md#errors-and-warnings).
 
 Fix the name — the live list is your deployment's, not this manual's — then restart the environment.
 

@@ -20,8 +20,9 @@ env pods receive only the entries they declare, projected as named environment v
 
 The **controller has no OpenBao identity of its own**. It does not read OpenBao; it only references
 the ESO-materialised catalog. It does read that Secret — but its **keys only**, to decide which
-names a manifest may use. A catalog **value** is never read into the controller: a secret reaches a
-pod as a `secretKeyRef` the kubelet resolves, and nothing on the control plane ever holds it. This
+names a manifest may use. A catalog **value** is never read into the controller: the pod spec
+references the catalog Secret by name and the kubelet resolves it, and nothing on the control plane
+ever holds it. This
 keeps the brain out of the secret store entirely — minting, rotating, and adding catalog entries are
 operator/ESO actions, not controller actions.
 
@@ -44,9 +45,10 @@ whole into the namespace Secret. **Its contents are the operator's, and are deli
 enumerated here or anywhere in the chart**: an enumeration would have no second declaration left to
 be checked against, so it could only drift. To see what the catalog holds, read the leaf.
 
-Alongside it, OpenBao holds the control plane's own secrets under `kv/eso/prd/kubecoder/prd/*`:
-`api-token`, `bot-token`, `callback-secret`, and `github-token` (the controller's clone token, field
-`token`, projected as the `kubecoder-github-token` Secret).
+Alongside it, OpenBao holds the control plane's own secrets under `kv/eso/prd/kubecoder/prd/*`, one
+leaf each; the chart's ESO entries declare them and are where to read the current set. Among them is
+`github-token`, the controller's clone token (field `token`, projected as the
+`kubecoder-github-token` Secret).
 
 **All GitHub tokens are classic PATs** (`ghp_…`) owned by the `pvginkel` user — not fine-grained.
 Because cloning is controller-side (D045), the controller's `github-token` reads **every** `pvginkel`
