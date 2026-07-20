@@ -93,13 +93,13 @@ are all left alone. It is Stop with the grace period set to nothing.
 It also **records the same intent as a Stop**, and that intent wins over whatever the environment
 was doing: once the pod is gone, a killed environment reads **`stopped`** — including one that was
 in `error` when you killed it. You get the stopped controls (Start, Reset, Delete), not Retry. What
-Kill does *not* do is throw the failure away: what a failed attempt to start the environment
-recorded stays on it, so you may still see that explanation on its card while it sits there
-stopped. An explanation that was only ever a reading of the pod — that it was lost — goes when the
-pod does, since there is nothing left for it to describe.
+Kill does *not* do is throw the failure away: what KubeCoder wrote down — a start that failed, or a
+pod it saw go away without being asked — stays on the environment, so you may still see that
+explanation on its card while it sits there stopped. What it can only read off the pod as it stands,
+like the reason for a restart, goes when the pod does.
 [Errors and warnings](#errors-and-warnings) draws that line.
 
-What an attempt recorded is dropped the **moment you Start it** (or Reset it) — up front, not held
+What KubeCoder wrote down is dropped the **moment you Start it** (or Reset it) — up front, not held
 back until the build works. So a Start that fails does not leave the old explanation sitting there:
 you get whatever *that* attempt recorded instead, and a Start that works leaves no failure behind.
 It does not necessarily leave the card empty, though — warnings are their own matter, covered
@@ -126,22 +126,28 @@ card in Telegram. Every entry is one of two kinds, and the line between them is 
   for good. Whenever an environment reads `error`, there is an error on that list saying why; the
   status no longer turns up with nothing behind it.
 - a **warning** is everything else. The environment is fine, and there is something about it worth
-  knowing: leftover repository copies sitting on disk (the bot posts those as a message of their
-  own, with a [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own) on it), or
-  a pod that restarted without being asked to — an eviction, an out-of-memory kill. Warnings show
-  on a perfectly healthy, running environment, which is the point of having them: nothing else
-  would mention it.
+  knowing: leftover repository copies sitting on disk (when an environment *starts* with copies
+  left behind, the bot also posts a message of its own about them, carrying a
+  [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), or a pod that
+  restarted without being asked to — an eviction, an out-of-memory kill. Warnings show on a
+  perfectly healthy, running environment, which is the point of having them: nothing else would
+  mention it.
 
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
 
 Those two words are about **severity**. How long an entry lasts is a separate question, and it
-turns on where the entry came from rather than on how serious it is. What an attempt to start the
-environment recorded — a build that failed, and why — stays put until the next Start or Reset
-clears it, as [above](#kill). What is instead read from the environment as it stands right now —
-the leftover copies, a restart, a pod that was lost — is worked out afresh every time you look, and
-stops being reported the moment it stops being true. Clean the copies up and the warning is gone;
-Kill an environment whose pod was lost and the error goes with the pod it was describing.
+turns on where the entry came from rather than on how serious it is.
+
+Most are **written down when they happen** — a start that failed and why, a pod that went away
+without KubeCoder asking — and those carry the time they happened. They stay until the next Start
+or Reset clears them, as [above](#kill); a Kill does not, which is why a stopped environment can
+still tell you what went wrong.
+
+The rest are **read from the environment as it stands right now** — the leftover copies, a pod
+restart — and are worked out afresh every time you look, so they stop being reported the moment
+they stop being true. Clean the copies up and that warning is gone the next time you look; a
+restart warning goes when the pod is replaced, on the next Stop and Start, or a Reset.
 
 ## The statuses, and where the controls live
 
