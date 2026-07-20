@@ -25,6 +25,7 @@ class ProblemType(StrEnum):
     restart_required = "restart-required"
     worker_unreachable = "worker-unreachable"
     github_unreachable = "github-unreachable"
+    secret_catalog_unavailable = "secret-catalog-unavailable"
     capability_unavailable = "capability-unavailable"
     session_busy = "session-busy"
     internal = "internal"

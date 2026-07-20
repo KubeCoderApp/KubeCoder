@@ -84,6 +84,7 @@ PROBLEM_TYPE_SLUGS = [
     "restart-required",
     "worker-unreachable",
     "github-unreachable",
+    "secret-catalog-unavailable",
     "capability-unavailable",
     "session-busy",
     "internal",

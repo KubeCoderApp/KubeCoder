@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -49,6 +50,7 @@ from kubecoder_contracts import (
     Port,
     PortType,
     Preamble,
+    Problem,
     ProblemType,
     ProjectCommandRequest,
     ProjectCommandResult,
@@ -2589,6 +2591,73 @@ def test_repo_sync_result_rejects_removed_outcome_value() -> None:
 
 def test_problem_type_has_restart_required_slug() -> None:
     assert ProblemType.restart_required == "restart-required"
+
+
+# --- the secret catalog problem type (slice 099) ---------------------------------------
+
+
+def test_problem_type_secret_catalog_unavailable_wire_value() -> None:
+    # CT-32/CT-33: the distinct type for a secret catalog the controller cannot read, or that
+    # is missing one of its controller-enumerated keys. The slug names the CATALOG, never
+    # `.kubecoder/config.yaml` — in both conditions the operator's manifest is fine, so
+    # `validation-error` would send them to fix a correct file (slice 099 qa_log Q10).
+    assert ProblemType.secret_catalog_unavailable == "secret-catalog-unavailable"
+    assert ProblemType("secret-catalog-unavailable") is ProblemType.secret_catalog_unavailable
+
+
+def test_problem_secret_catalog_unavailable_round_trips_as_problem_body() -> None:
+    # The type reaches the wire through a plain RFC 9457 body; `Problem.type` is `str`, so the
+    # enum serializes to its slug and parses back unchanged. One type serves both the create
+    # path's recorded error and the sync path's 503 (Q10 consequence 4).
+    problem = Problem(
+        type=ProblemType.secret_catalog_unavailable,
+        title="placeholder — the operator-facing wording is the controller's",
+        status=503,
+    )
+    wire = problem.model_dump(by_alias=True)
+    assert wire["type"] == "secret-catalog-unavailable"
+    assert Problem.model_validate(wire) == problem
+
+
+def test_problem_type_closure_is_additive() -> None:
+    # Slice 099 ADDS one member and changes no existing slug: a renamed or reordered wire value
+    # would break every surface that already emits it. Pinning the full closed set is what makes
+    # an accidental edit to a neighbouring slug fail here rather than in production.
+    assert [t.value for t in ProblemType] == [
+        "unauthenticated",
+        "forbidden",
+        "not-found",
+        "validation-error",
+        "namespace-not-whitelisted",
+        "admission-blocked",
+        "conflict",
+        "name-conflict",
+        "restart-required",
+        "worker-unreachable",
+        "github-unreachable",
+        "secret-catalog-unavailable",
+        "capability-unavailable",
+        "session-busy",
+        "internal",
+    ]
+
+
+def test_go_projection_carries_the_secret_catalog_problem_type() -> None:
+    # `ProblemType` is in the Go closure by an unusual route: no root model references it
+    # (`Problem.type` is typed `str`), so the emitter merges it in by hand — see
+    # docs/go-codegen.md. Adding a member therefore CHANGES THE GENERATED OUTPUT and engages
+    # the drift gate.
+    #
+    # This assertion reads the committed projection as text so that skipping the regen fails
+    # HERE, inside `pytest packages/kubecoder-contracts` — the only suite this package's own
+    # `tools/run_tests.py` runs. The codegen guards and the Go round-trip that would otherwise
+    # catch it live outside that gate, so without this test a missing regen reaches CI.
+    repo_root = Path(__file__).resolve().parents[3]
+    generated = (repo_root / "worker/internal/contracts/contracts_gen.go").read_text()
+    assert (
+        'const ProblemTypeSecretCatalogUnavailable ProblemType = "secret-catalog-unavailable"'
+        in generated
+    )
 
 
 # --- rename request (slice 052) --------------------------------------------------------

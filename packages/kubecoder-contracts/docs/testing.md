@@ -36,7 +36,9 @@ Run them with `uv run pytest packages/kubecoder-contracts` (this package) or `uv
   (e.g. the `github` `ro` removal, `PortType` `other` removed, the setup-vs-readiness step
   enums being distinct sets, `SessionRegistryStatus.was_running` never valid as a live
   `SessionState`), plus exact wire-value assertions for the transient `EventType`s and
-  `ProblemType.restart_required`.
+  `ProblemType.restart_required` / `ProblemType.secret_catalog_unavailable`, and the full
+  closed `ProblemType` value list — the assertion that fails if a slug is renamed or reordered
+  rather than added.
 - **MCP tool defs:** exactly two tools, no `title` leakage in the derived arg schema, and the
   empty closed object for `clear`.
 
@@ -44,8 +46,14 @@ Run them with `uv run pytest packages/kubecoder-contracts` (this package) or `uv
 
 Plain module-level `_sample_*()` factory helpers build representative instances
 (`_sample_environment`, `_sample_setup_status`, `_sample_runtime_state`, …);
-`pytest.mark.parametrize` sweeps value sets. There is **no conftest, no network, no I/O** —
-the tests are pure in-memory `validate` / `dump`. Test cases carry their slice-task tags
+`pytest.mark.parametrize` sweeps value sets. There is **no conftest and no network**, and the
+tests are pure in-memory `validate` / `dump` with **one deliberate exception**: the
+`ProblemType` Go-projection assertion reads the committed
+`worker/internal/contracts/contracts_gen.go` as text. It reaches outside the package because
+that is the only placement where a **skipped codegen regen fails inside this package's own
+gate** — `tools/run_tests.py` runs ruff plus `pytest packages/kubecoder-contracts` and nothing
+else, so the codegen guards and the Go round-trip that would otherwise catch the drift both run
+outside it (see [go-codegen.md](go-codegen.md)). Test cases carry their slice-task tags
 (`CN-xx` / `TS-xx`) in comments tying each assertion back to its requirement.
 
 The codegen emitter and Go round-trip suites — what they assert and why byte-fidelity
