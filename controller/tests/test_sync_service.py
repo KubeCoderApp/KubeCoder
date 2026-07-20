@@ -810,3 +810,107 @@ def test_safe_sync_over_a_pod_from_the_previous_deployment_does_not_409(
     assert result.restart_needed == []
     assert result.restart_performed is False
     assert ("pod", ENV_ID) not in core.deleted
+
+
+# --- slice 102: an `env` delta reaches the mode gate (R5, D167) -------------------------
+#
+# Driven through the sync service (the route body), not `compute_restart_deltas` — the point is
+# that the new member needs no gate logic of its own: it rides the three existing modes for free.
+# Both sides compose from the same config here, so these exercise the MANIFEST half of the merge;
+# the profile half is covered in test_restart_fingerprint.py.
+
+
+def _env_manifests() -> tuple[dict[str, Any], dict[str, Any]]:
+    """A (running, on-disk) manifest pair differing only in one `env` value."""
+    running = copy.deepcopy(SAMPLE_MANIFEST)
+    running["env"] = [{"name": "APP_MODE", "value": "dev"}]
+    on_disk = copy.deepcopy(running)
+    on_disk["env"] = [{"name": "APP_MODE", "value": "prod"}]
+    return running, on_disk
+
+
+def test_safe_sync_env_edit_is_409_restart_required(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # R5: env vars are baked into the pod spec, so a running pod cannot absorb an `env` edit in
+    # place — safe-sync 409s restart-required naming `env`, with zero mutation.
+    running_manifest, on_disk = _env_manifests()
+    git = RecordingGit()
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=running_manifest,
+        git=git,
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+    assert exc.value.problem.restartNeeded == [RestartDeltaField.env]
+    assert git.syncs == []  # detect-before-pull: nothing cloned
+    assert ("pod", ENV_ID) not in core.deleted
+
+
+def test_partial_sync_reports_env_delta_unapplied(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Partial-sync reports the `env` delta detected-but-unapplied and never restarts.
+    running_manifest, on_disk = _env_manifests()
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=running_manifest,
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.partial_sync)
+
+    assert result.restart_needed == [RestartDeltaField.env]
+    assert result.restart_performed is False
+    assert ("pod", ENV_ID) not in core.deleted
+
+
+def test_full_sync_env_edit_recreates(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Full-sync takes the existing stop→start path, so the recreated pod carries the new value.
+    running_manifest, on_disk = _env_manifests()
+    context, core = _make_running(
+        config,
+        settings,
+        metadata_store,
+        on_disk=on_disk,
+        running_manifest=running_manifest,
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    assert result.restart_performed is True
+    assert result.restart_needed == [RestartDeltaField.env]
+    assert ("pod", ENV_ID) in core.deleted  # stop deleted the pod
+    recreated = core.pods_named[ENV_ID]["spec"]["containers"][0]["env"]
+    assert {"name": "APP_MODE", "value": "prod"} in recreated  # start composed the new value
+
+
+def test_safe_sync_unchanged_env_does_not_409(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The steady state at the gate: an env whose `env` block is the same on both sides syncs
+    # cleanly. Pairs with the fingerprint-level steady-state test — the member must not put a
+    # running environment into a permanent restart-required loop.
+    both = copy.deepcopy(SAMPLE_MANIFEST)
+    both["env"] = [{"name": "APP_MODE", "value": "dev"}]
+    context, core = _make_running(
+        config, settings, metadata_store, on_disk=both, running_manifest=both
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.restart_needed == []
+    assert result.restart_performed is False
+    assert ("pod", ENV_ID) not in core.deleted

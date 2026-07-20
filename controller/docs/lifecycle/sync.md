@@ -21,17 +21,34 @@ been narrowed to the emittable set.
 ## What needs a restart, and the mode gate
 
 Some manifest edits (a profile/image change, a memory or port change, a service/tool/secret/github
-change, a shared-repo mount change) can only take effect by recreating the pod. Sync detects them with
-a **restart fingerprint** (`restart_fingerprint.py`): it reduces both the running pod (+Service) and a
-freshly-composed candidate to eight value-normalised, sorted members — `profile`, `memory`, `services`,
-`ports`, `secrets`, `github`, `tools`, `shared-repos` — and the deltas are the differing members.
-Everything else (repo content, `cwd`, `ref`, `setup`, `preamble`, the *ordinary* (non-`shared`)
-extra-repo list, `packages`) is deliberately **not** in the fingerprint, so a non-composition edit
-yields an empty delta by construction. A **shared** extra repo is the exception: it adds a hostPath
-overmount at `/work/<path>`, so an add/remove/toggle changes the pod's mount set and lands in the
-`shared-repos` member (D122). Resources are value-compared (so `4Gi` vs `4096Mi`, `1` vs `1000m` are
-equal); tool sidecars are told apart from catalog-service sidecars by a pod annotation the composer
-stamps.
+change, a shared-repo mount change, an `env` change) can only take effect by recreating the pod. Sync
+detects them with a **restart fingerprint** (`restart_fingerprint.py`): it reduces both the running pod
+(+Service) and a freshly-composed candidate to nine value-normalised, sorted members — `profile`,
+`memory`, `services`, `ports`, `secrets`, `github`, `tools`, `shared-repos`, `env` — and the deltas are
+the differing members. Everything else (repo content, `cwd`, `ref`, `setup`, `preamble`, the *ordinary*
+(non-`shared`) extra-repo list, `packages`) is deliberately **not** in the fingerprint, so a
+non-composition edit yields an empty delta by construction. A **shared** extra repo is the exception:
+it adds a hostPath overmount at `/work/<path>`, so an add/remove/toggle changes the pod's mount set and
+lands in the `shared-repos` member (D122). Resources are value-compared (so `4Gi` vs `4096Mi`, `1` vs
+`1000m` are equal); tool sidecars are told apart from catalog-service sidecars by a pod annotation the
+composer stamps.
+
+The `env` member is the **merged** setup-wide profile + per-project manifest plain `env` (D167), so it
+moves on a profile edit as well as a manifest one. It needs no composer annotation, unlike `tools` and
+`shared-repos`: the values are literally on the running dev container, so one extractor reads both
+sides. It carries the *user's* set only — an entry qualifies by having a plain `value` and a name the
+platform does not own, by the same `is_platform_env_name` rule both authoring levels validate against.
+The plain-`value` test is what drops `POD_NAME`'s `fieldRef` and every `secretKeyRef`: the manifest's
+named secrets and `GH_TOKEN` are covered by the `secrets` and `github` members instead, while the
+per-env control and self-action tokens are in no member at all (they target the per-env Secret, not the
+catalog, and a freshly minted self-action token must not read as a delta).
+
+`env` is in the fingerprint for the reason
+[D147's `instructions` is not](../kubernetes/pod-composition.md): an env var is baked into the pod
+spec, so a running pod cannot absorb a change to one in place, while
+the CLAUDE.md instruction projection rides `env.json` on the env ConfigMap — never the pod spec — and
+the fingerprint reads nothing from the ConfigMap. That exclusion is by construction, not by an
+exclusion rule, so adding this member does not make an instructions edit visible.
 
 The request `mode` gates the outcome:
 

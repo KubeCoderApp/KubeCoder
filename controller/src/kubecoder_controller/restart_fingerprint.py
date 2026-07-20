@@ -5,15 +5,16 @@ candidate and the running pod (+Service) to one small, fixed *restart fingerprin
 comparing member-by-member. The deltas are the set of differing field classes.
 
 One extractor (:func:`fingerprint`) runs identically over each side's ``(pod, service)`` pair,
-yielding exactly eight members (the only fields a manifest edit can change that require a pod
-restart) — the original six, a ``tools`` member for manifest tool sidecars (slice 023, D6), and a
-``shared_repos`` member for the shared-repo mount set (slice 058, D122). Everything else — repo
-content, ``cwd``, ``ref``, ``setup``, ``preamble``, the *ordinary* extra-repo list, ``packages`` —
-is **not** read, so a non-composition edit (incl. an ordinary extra add/remove) yields an empty
+yielding exactly nine members (the only fields a manifest edit can change that require a pod
+restart) — the original six, a ``tools`` member for manifest tool sidecars (slice 023, D6), a
+``shared_repos`` member for the shared-repo mount set (slice 058, D122), and an ``env`` member for
+the merged profile+manifest plain env set (slice 102, D167). Everything else — repo content,
+``cwd``, ``ref``, ``setup``, ``preamble``, the *ordinary* extra-repo list, ``packages`` — is
+**not** read, so a non-composition edit (incl. an ordinary extra add/remove) yields an empty
 delta by construction (CT-05/RE-01).
 
-**Noise discipline (D1):** only the eight explicit scalar/sorted members are compared — never a
-deep pod-dict diff. k8s-applied defaults outside the eight fields are ignored by construction;
+**Noise discipline (D1):** only the nine explicit scalar/sorted members are compared — never a
+deep pod-dict diff. k8s-applied defaults outside the nine fields are ignored by construction;
 within a field, scalars are compared (port *number*, parsed memory bytes, normalized cpu
 millicores) and every list is sorted.
 
@@ -30,6 +31,14 @@ the sorted ``"<path>=<repo-slug>"`` pairs on a second controller-internal pod an
 ``shared_repos`` member. An ordinary (non-shared) extra never touches the annotation → no delta
 (RE-01); empty==empty for a pre-slice pod (no spurious first-sync restart).
 
+**Merged plain env (slice 102, D167):** a dev-container env var is baked into the pod spec, so a
+running pod cannot absorb an ``env`` change in place — the merged profile+manifest set is the
+``env`` member and a change to it restarts (deliberately unlike D147's ``instructions``, which
+rides ``env.json`` on the ConfigMap and is therefore invisible here *by construction*, not by an
+exclusion rule). No composer annotation is needed: unlike ``tools``/``shared_repos``, the values
+are literally present on the running dev container, so one extractor reads both sides. The user's
+entries are told apart from the platform block around them by :func:`_env` — see its rationale.
+
 **Value-based resources (D2):** every resource quantity is normalized before compare — memory
 via :func:`~kubecoder_controller.quantity.parse_quantity` (bytes), cpu via
 :func:`~kubecoder_controller.quantity.parse_cpu` (millicores) — so a canonicalization-
@@ -45,7 +54,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from kubecoder_contracts import RestartDeltaField
+from kubecoder_contracts import RestartDeltaField, is_platform_env_name
 
 from .live import _get
 from .podcomposer import (
@@ -85,9 +94,10 @@ _ToolContent = tuple[
 
 @dataclass(frozen=True)
 class RestartFingerprint:
-    """The eight restart-needed members of a pod (+Service), value-normalized + sorted: the
-    original six, ``tools`` for manifest tool sidecars (slice 023, D6), and ``shared_repos`` for
-    the shared-repo mount set (slice 058, D122)."""
+    """The nine restart-needed members of a pod (+Service), value-normalized + sorted: the
+    original six, ``tools`` for manifest tool sidecars (slice 023, D6), ``shared_repos`` for
+    the shared-repo mount set (slice 058, D122), and ``env`` for the merged profile+manifest
+    plain env set (slice 102, D167)."""
 
     profile: tuple[str | None, tuple[tuple[str, tuple[tuple[str, int | str], ...]], ...]]
     memory: int | None
@@ -97,6 +107,7 @@ class RestartFingerprint:
     github: str | None
     tools: tuple[tuple[str, _ToolContent], ...]
     shared_repos: frozenset[str]
+    env: tuple[tuple[str, str], ...]
 
 
 def _as_dict(obj: Any) -> Any:
@@ -214,6 +225,40 @@ def _github(container: Any, catalog_secret_name: str) -> str | None:
         if ref is not None and _get(ref, "name") == catalog_secret_name:
             return _get(ref, "key")
     return None
+
+
+def _env(container: Any) -> tuple[tuple[str, str], ...]:
+    """Sorted ``(name, value)`` of the dev container's **user** env vars: the merged setup-wide
+    profile + per-project manifest plain ``env`` (D167). R5's member — these values are baked into
+    the pod spec, so a change to them only takes effect by recreating the pod.
+
+    The complement of :func:`_secrets`/:func:`_github`, which read the same env list for their
+    ``secretKeyRef`` entries. Two filters isolate the user's set from the platform block
+    ``PodComposer._dev_env`` composes around it:
+
+    * a plain ``value`` — which drops ``POD_NAME``'s ``fieldRef`` and every ``secretKeyRef`` (the
+      control + env-self tokens, ``GH_TOKEN``, the manifest's own named secrets) on its own, each
+      of which fingerprints through its own member or is deliberately excluded there;
+    * a name that is not platform-owned by ``is_platform_env_name`` — the SAME rule both
+      authoring levels validate against (``Manifest._validate_env`` and
+      ``config.assert_profile_env_names``), so this third consumer cannot drift from them. It is
+      what removes ``HOME``/``TZ``/``PATH``/the ``VSCODE_CLI_*`` trio and every ``KUBECODER_*``.
+
+    A sorted tuple of pairs rather than a frozenset of names (the ``shared_repos`` shape) because
+    R5 is about the *values*: an edited value must restart, not only an add/remove. Sorting
+    normalizes the composer's emission order (the profile's entries, then the manifest's), so a
+    manifest that merely reorders its ``env`` block is not a delta.
+    """
+    out: list[tuple[str, str]] = []
+    for entry in _get(container, "env") or []:
+        value = _get(entry, "value")
+        if value is None:
+            continue  # a valueFrom entry (fieldRef / secretKeyRef), never a user plain-value var
+        name = _get(entry, "name")
+        if is_platform_env_name(name):
+            continue
+        out.append((name, value))
+    return tuple(sorted(out))
 
 
 def _service_expose_ports(service: Any) -> dict[str, list[int]]:
@@ -356,7 +401,7 @@ def fingerprint(
     catalog_secret_name: str,
     dev_container_name: str | None = None,
 ) -> RestartFingerprint:
-    """Reduce a ``(pod, service)`` pair to its eight-member restart fingerprint."""
+    """Reduce a ``(pod, service)`` pair to its nine-member restart fingerprint."""
     pod = _as_dict(pod)
     service = _as_dict(service)
     container = _dev_container(pod, dev_container_name)
@@ -373,6 +418,7 @@ def fingerprint(
         github=_github(container, catalog_secret_name),
         tools=_tools(pod, tool_names),
         shared_repos=_shared_repos(pod),
+        env=_env(container),
     )
 
 
@@ -406,4 +452,6 @@ def compute_restart_deltas(
         deltas.append(RestartDeltaField.tools)
     if running.shared_repos != candidate.shared_repos:
         deltas.append(RestartDeltaField.shared_repos)
+    if running.env != candidate.env:
+        deltas.append(RestartDeltaField.env)
     return sorted(deltas)

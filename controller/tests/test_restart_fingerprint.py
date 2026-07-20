@@ -4,20 +4,22 @@ The running side is a hand-built pod/Service dict (the shapes ``PodComposer`` ap
 test can write the running resource strings verbatim, which is what makes the D2
 canonicalisation-equivalence trap expressible). The candidate side is a real
 ``PodComposer.compose`` against a constructed ``Manifest``. The extractor reduces both to the
-same eight-member fingerprint (the original six, plus ``tools`` — slice 023, D6 — and
-``shared_repos`` — slice 058, D122) and ``compute_restart_deltas`` reports the differing members.
-The count is load-bearing, not incidental: a controller-internal pod annotation the composer adds
-(the slice-083 deployment stamp) is inert only because the fingerprint reads exactly these eight
-and nothing else, so ``test_fingerprint_has_exactly_eight_members`` pins it.
+same nine-member fingerprint (the original six, plus ``tools`` — slice 023, D6 — ``shared_repos``
+— slice 058, D122 — and ``env`` — slice 102, D167) and ``compute_restart_deltas`` reports the
+differing members. The count is load-bearing, not incidental: a controller-internal pod annotation
+the composer adds (the slice-083 deployment stamp) is inert only because the fingerprint reads
+exactly these nine and nothing else, so ``test_fingerprint_has_exactly_nine_members`` pins it.
 """
 
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import fields
+from types import SimpleNamespace
 from typing import Any
 
-from kubecoder_contracts import Manifest, RestartDeltaField
+from kubecoder_contracts import Manifest, RestartDeltaField, is_platform_env_name
 from kubecoder_controller.config import ControllerConfig
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.k8s import K8sClient
@@ -25,6 +27,7 @@ from kubecoder_controller.podcomposer import ComposedEnv, PodComposer
 from kubecoder_controller.restart_fingerprint import (
     _FIXED_INITS,
     RestartFingerprint,
+    _env,
     compute_restart_deltas,
     fingerprint,
     fingerprint_from_composed,
@@ -890,9 +893,10 @@ def test_image_pull_policy_change_yields_no_delta() -> None:
     assert _deltas(running, candidate) == []
 
 
-def test_fingerprint_has_exactly_eight_members() -> None:
-    # TS-09-05 (CT-06): the stamp added no member — the fingerprint is still the eight of D6/D122,
-    # so a controller-internal annotation the composer adds stays inert by construction.
+def test_fingerprint_has_exactly_nine_members() -> None:
+    # TS-09-05 (CT-06): the stamp added no member — the fingerprint is the eight of D6/D122 plus
+    # slice 102's `env` (D167), so a controller-internal annotation the composer adds stays inert
+    # by construction.
     assert [f.name for f in fields(RestartFingerprint)] == [
         "profile",
         "memory",
@@ -902,4 +906,198 @@ def test_fingerprint_has_exactly_eight_members() -> None:
         "github",
         "tools",
         "shared_repos",
+        "env",
     ]
+
+
+# --- slice 102: the merged plain-`env` member (R5, D167) --------------------------------
+#
+# FLEET SAFETY — read before changing any of these. The post-release world does NOT rest on the
+# `shared_repos` empty==empty argument, and reusing that reasoning here would be wrong: task 05
+# puts `env` on `claude-dev`, the chart's ONLY profile and its defaultProfile, so after the release
+# no candidate composes an empty member for any environment. What makes the member safe is the
+# deploy-time invariant in `docs/operations/deploy-operations.md` ("A deploy restarts every running
+# env"): the release ships both a controller image and a chart change, the boot roll recomposes
+# every running env with the new profile before any sync can compare it, and stopped envs compose
+# fresh on their next start. So the sync-time compare is always post-slice pod vs post-slice
+# candidate — like against like.
+
+# The shipped profile block task 05 adds (the post-release configuration).
+_PROFILE_ENV = [
+    {"name": "KEYCLOAK_URL", "value": "https://keycloak.home"},
+    {"name": "KEYCLOAK_REALM", "value": "homelab"},
+]
+
+
+def _compose_env(
+    profile_env: list[dict[str, str]] | None = None,
+    manifest_overrides: dict[str, Any] | None = None,
+) -> ComposedEnv:
+    """Compose with a profile-level `env` block (the config half of the D167 merge) on top of the
+    usual manifest overrides. `profile_env=None` leaves SAMPLE_CONFIG's profile as it is — no
+    `env` at all, which is the pre-slice shape."""
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    if profile_env is not None:
+        config_dict["profiles"]["claude-dev"]["env"] = profile_env
+    raw = copy.deepcopy(SAMPLE_MANIFEST)
+    raw.update(manifest_overrides or {})
+    return _composer(ControllerConfig.model_validate(config_dict)).compose(
+        "env-abc",
+        "pvginkel/DesignAssistant",
+        Manifest.model_validate(raw),
+        "tok",
+        "env-abc.self-tok",
+        None,
+    )
+
+
+def test_post_release_steady_state_reports_no_env_delta() -> None:
+    # THE test that matters: the state every environment is in once the release's boot roll has
+    # recomposed it — a running pod composed from the SHIPPED profile `env` plus a manifest `env`,
+    # against a candidate composed from the same config and manifest → no delta, so no environment
+    # sits in a permanent restart-required loop. Deliberately NOT the empty/empty case, which is a
+    # configuration prd is never in after this slice and would prove nothing about the release.
+    overrides = {"env": [{"name": "APP_MODE", "value": "dev"}]}
+    running = _compose_env(_PROFILE_ENV, overrides)
+    candidate = _compose_env(_PROFILE_ENV, overrides)
+    # sanity: the member really carries the merged set (a vacuous empty==empty pass proves nothing)
+    assert _running_fp(running).env == (
+        ("APP_MODE", "dev"),
+        ("KEYCLOAK_REALM", "homelab"),
+        ("KEYCLOAK_URL", "https://keycloak.home"),
+    )
+    assert _deltas(running, candidate) == []
+
+
+def test_pre_slice_pod_against_shipped_profile_reports_env() -> None:
+    # The pre-slice-pod case, asserted for what it actually DOES: a pod carrying only the platform
+    # env block (SAMPLE_CONFIG's profile declares no `env`, as the chart's did before task 05)
+    # against a candidate composed from the shipped profile reports an `env` delta — empty vs two
+    # pairs. That is correct, not a bug, and it is unreachable in practice for the reason in the
+    # section header above: the deploy's boot roll recomposes every running env before any sync can
+    # observe it. Encoding the true behaviour beats encoding a comfortable one — if someone later
+    # weakens that roll, this test documents exactly what they have exposed.
+    running = _compose_env(None)
+    candidate = _compose_env(_PROFILE_ENV)
+    assert _running_fp(running).env == ()
+    assert _deltas(running, candidate) == [RestartDeltaField.env]
+
+
+def test_manifest_env_value_change_reports_env_only() -> None:
+    # R5: a manifest `env` VALUE edit → exactly the `env` delta, and no other member moves.
+    running = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_MODE", "value": "dev"}]})
+    candidate = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_MODE", "value": "prod"}]})
+    assert _deltas(running, candidate) == [RestartDeltaField.env]
+
+
+def test_manifest_env_entry_added_and_removed_reports_env() -> None:
+    # An added entry and a removed one each report `env` (membership, not only values).
+    one = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_MODE", "value": "dev"}]})
+    two = _compose_env(
+        _PROFILE_ENV,
+        {"env": [{"name": "APP_MODE", "value": "dev"}, {"name": "LOG", "value": "debug"}]},
+    )
+    assert _deltas(one, two) == [RestartDeltaField.env]  # added
+    assert _deltas(two, one) == [RestartDeltaField.env]  # removed
+
+
+def test_profile_env_change_with_unchanged_manifest_reports_env() -> None:
+    # The member necessarily moves when the PROFILE's `env` changes, not only the manifest's. That
+    # is correct: the fingerprint compares the running pod against a fresh composition, and R5's
+    # purpose is that what the config says is what the pod has. Not a fleet hazard either, for the
+    # same reason as the header — a profile edit is a controllerConfig change, hence a helm render,
+    # hence a roll that restarts every running env.
+    overrides = {"env": [{"name": "APP_MODE", "value": "dev"}]}
+    running = _compose_env(_PROFILE_ENV, overrides)
+    candidate = _compose_env(
+        [{"name": "KEYCLOAK_URL", "value": "https://keycloak.other"}, _PROFILE_ENV[1]],
+        overrides,
+    )
+    assert _deltas(running, candidate) == [RestartDeltaField.env]
+
+
+def test_reordered_manifest_env_reports_no_delta() -> None:
+    # The member is sorted, so a manifest that merely reorders its `env` block is not a delta.
+    pairs = [{"name": "APP_MODE", "value": "dev"}, {"name": "LOG", "value": "debug"}]
+    running = _compose_env(_PROFILE_ENV, {"env": pairs})
+    candidate = _compose_env(_PROFILE_ENV, {"env": list(reversed(pairs))})
+    assert _deltas(running, candidate) == []
+
+
+def test_platform_env_block_is_not_in_the_env_member() -> None:
+    # The member is the USER's merged set only. The platform block `_dev_env` composes around it is
+    # excluded by two filters: every `valueFrom` entry (POD_NAME's fieldRef, the control/env-self
+    # tokens, GH_TOKEN, the manifest's named secrets) drops out on the plain-`value` test, and the
+    # remaining platform names are caught by `is_platform_env_name` — the same rule both authoring
+    # levels validate against, which is what keeps the three consumers from drifting.
+    composed = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_MODE", "value": "dev"}]})
+    member = dict(_candidate_fp(composed).env)
+    assert set(member) == {"KEYCLOAK_URL", "KEYCLOAK_REALM", "APP_MODE"}
+    assert not any(is_platform_env_name(name) for name in member)
+    # sanity: the platform names really are on the composed container (not a vacuous pass)
+    emitted = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert {"HOME", "TZ", "PATH", "POD_NAME", "KUBECODER_ENVIRONMENT_ID"} <= emitted
+
+
+def test_name_in_both_env_and_secrets_lands_in_both_members_with_no_delta() -> None:
+    # An author may legally name the same variable in both `env` and `secrets` — neither name is
+    # platform-owned and a cross-check is out of scope by this slice's ruling — and `_dev_env`
+    # emits BOTH entries (plain first, secretKeyRef last, a deliberate ordering). So the plain one
+    # lands in the new `env` member and the ref in the existing `secrets` member: the two members
+    # overlap by name. That is consistent on both sides of the compare, so it yields no spurious
+    # delta. Asserted rather than assumed, because two members overlapping is exactly the kind of
+    # thing a later reader will "fix".
+    overrides = {
+        "env": [{"name": "OPENAI_API_KEY", "value": "plain-value"}],
+        "secrets": {"OPENAI_API_KEY": "openai-api-key"},
+    }
+    running = _compose_env(_PROFILE_ENV, overrides)
+    candidate = _compose_env(_PROFILE_ENV, overrides)
+    fp = _running_fp(running)
+    assert ("OPENAI_API_KEY", "plain-value") in fp.env
+    assert ("OPENAI_API_KEY", "openai-api-key") in fp.secrets
+    assert _deltas(running, candidate) == []
+
+
+def _to_model(value: Any) -> Any:
+    """Mirror a composed dict in the shape the real k8s client hands the running pod back:
+    attribute access with snake_case keys (`valueFrom` -> `value_from`, `secretKeyRef` ->
+    `secret_key_ref`, `fieldRef` -> `field_ref`)."""
+    if isinstance(value, list):
+        return [_to_model(item) for item in value]
+    if isinstance(value, dict):
+        return SimpleNamespace(
+            **{
+                re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower(): _to_model(item)
+                for key, item in value.items()
+            }
+        )
+    return value
+
+
+def test_env_member_reads_both_running_shapes() -> None:
+    # The running pod is a plain dict under FakeCoreV1 and a k8s MODEL OBJECT in prod — attribute
+    # access, snake_case, and an explicit `value=None` on every valueFrom entry. Both shapes must
+    # yield the identical member: a direct `[...]` read passes the first and breaks the second,
+    # which is the whole reason the module reads through `live._get`.
+    composed = _compose_env(
+        _PROFILE_ENV,
+        {
+            "env": [{"name": "APP_MODE", "value": "dev"}],
+            "secrets": {"OPENAI_API_KEY": "openai-api-key"},
+            "capabilities": {"github": "rw"},
+        },
+    )
+    dict_container = composed.pod["spec"]["containers"][0]
+    model_container = SimpleNamespace(
+        env=[_to_model({"value": None, **entry}) for entry in dict_container["env"]]
+    )
+    # sanity: the mirror really is the model shape (snake_case ref, value None on the secret entry)
+    secret_entry = next(e for e in model_container.env if e.name == "OPENAI_API_KEY")
+    assert secret_entry.value is None
+    assert secret_entry.value_from.secret_key_ref.key == "openai-api-key"
+    pod_name_entry = next(e for e in model_container.env if e.name == "POD_NAME")
+    assert pod_name_entry.value is None
+    assert pod_name_entry.value_from.field_ref.field_path == "metadata.name"
+
+    assert _env(model_container) == _env(dict_container) == _running_fp(composed).env
