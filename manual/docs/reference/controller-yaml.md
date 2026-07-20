@@ -53,7 +53,7 @@ never through this file.
 Three properties explain most of the ways an edit here goes wrong.
 
 **Keys are camelCase, and unknown keys are rejected.** Every model in the file declares its keys in
-camelCase (`defaultProfile`, `mainContainer`, `secretCatalog`, `imagePullPolicy`) and forbids extras.
+camelCase (`defaultProfile`, `mainContainer`, `zfsHostPath`, `imagePullPolicy`) and forbids extras.
 So a typo is not ignored and does not fall back to a default — it **refuses startup**, and the
 controller exits rather than coming up with a config it does not fully understand. That strictness is
 why chart and controller must move together.
@@ -83,7 +83,7 @@ start — logging the problem and exiting — when:
   inline tool in a repository's manifest, which defaults to `cat`);
 - a **mandatory top-level block** is missing: `defaultProfile`, `externalBaseUrl`,
   `internalBaseUrl`, `profiles`, `storage` (and its `zfsHostPath`) or `images` (and both of its
-  keys). Everything else has a default, and `services`, `toolchains`, `secretCatalog`, `whitelist`
+  keys). Everything else has a default, and `services`, `toolchains`, `whitelist`
   and `nodes` default to empty;
 - `defaultProfile` does not name a key of `profiles`;
 - `externalBaseUrl` or `internalBaseUrl` is not an `http`/`https` origin carrying a host;
@@ -225,9 +225,6 @@ toolchains:
     skipParityChecks: true
     buildScript: kubecoder-kaniko-build   # these two are declared TOGETHER or not at all
     busyboxShareImage: busybox:musl
-
-# THE SECRET CATALOG — the key names a repository's `secrets:` may map to.
-secretCatalog: [openai-api-key, github-rw, kubeconfig]
 
 # Which GitHub namespaces environments may be created from.
 whitelist:
@@ -481,17 +478,6 @@ wants and nothing else does.
 **`instructions`** behaves exactly as it does on a service: catalog-sourced, static, empty by
 default, rendered into every selecting environment's `CLAUDE.md`.
 
-### `secretCatalog`
-
-A flat list of the **key names** a repository's [`secrets:`](config-yaml.md#secrets) may map
-environment variables to.
-
-- Default: empty.
-- This list is what the controller **admits**. It does not create anything: the secret values are
-  materialised into a Kubernetes Secret by External Secrets Operator, configured elsewhere, and
-  nothing cross-checks the two lists. A name here that does not exist there leaves an environment
-  pod stuck waiting; a name there but not here is refused when the environment is composed.
-
 ### `whitelist`
 
 Which GitHub namespaces environments may be created from. Each entry:
@@ -640,7 +626,7 @@ kubeAccess:
 
 ## What this file defines, and what selects it
 
-Four of the names in a repository's [`.kubecoder/config.yaml`](config-yaml.md) are resolved against
+Three of the names in a repository's [`.kubecoder/config.yaml`](config-yaml.md) are resolved against
 this file, and each against a **separate** namespace:
 
 | In `.kubecoder/config.yaml` | Defined here |
@@ -648,11 +634,27 @@ this file, and each against a **separate** namespace:
 | `profile` | [`profiles`](#profiles) |
 | an entry in `services:` | [`services`](#services) |
 | a `use:` in `tools:` | [`toolchains`](#toolchains) |
-| a **value** in `secrets:` | [`secretCatalog`](#secretcatalog) |
 
 The namespaces do not overlap: a name that is a toolchain is not thereby a profile. A repository
 naming something that is not in its catalog is refused when the environment is composed — see
 [a mistyped catalog name](config-yaml.md#a-mistyped-catalog-name).
+
+The fourth such name — a **value** in `secrets:` — is **not** resolved against this file. The
+admissible secret names are the **keys of the secret-catalog Secret itself** (`kubecoder-secret-catalog`,
+overridable with the controller pod's `KUBECODER_CATALOG_SECRET` environment variable), which External
+Secrets Operator materialises from the deployment's own ExternalSecret declaration. The controller
+reads that Secret's key set — and only its keys, never a value — each time it composes an
+environment, so a key added to the catalog is usable by the next bring-up or sync with no edit to
+this file and no controller restart. Two consequences worth knowing:
+
+- **The catalog is declared once.** There is no list here to keep in step with it, so a name can no
+  longer be admitted-but-absent or present-but-unadmitted.
+- **An unreadable catalog stops environments coming up.** When that Secret is missing or cannot be
+  read, the controller refuses to compose rather than proceeding as though the catalog were empty:
+  a create records an error on the environment, and a sync is refused. It applies the same refusal
+  when the catalog reads but omits one of the four keys the controller projects into every
+  environment itself — `github-rw`, `kubeconfig`, `kubeconfig-dev-write` and `kubeconfig-prd-write`.
+  Either way the reported problem names the catalog, not your `.kubecoder/config.yaml`.
 
 This page documents the **schema**: what a catalog entry may say about itself. It cannot tell you
 which entries *your* deployment has, because those are per-deployment content — for that, read the

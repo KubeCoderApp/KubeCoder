@@ -1,11 +1,23 @@
 # Pod composition
 
-`PodComposer` (`podcomposer.py`) is the pure function from `(env-id, repo, manifest, control token)` +
-controller config to the Kubernetes objects the controller applies for an environment: the env
+`PodComposer` (`podcomposer.py`) maps `(env-id, repo, manifest, control token)` + controller config
+to the Kubernetes objects the controller applies for an environment: the env
 ConfigMap, the per-env control-token Secret, the env-tier LoadBalancer Service, the per-port
 HTTPS-offload front Services ([https-offload.md](https-offload.md)), the env Pod, and the per-env exec
 RBAC trio ([exec-rbac.md](exec-rbac.md)). Secrets and kubeconfig projection are in
 [secrets-and-kubeconfig.md](secrets-and-kubeconfig.md).
+
+**Composing is not pure, and that is the one thing to know before calling it anywhere new.**
+`compose()`'s first statement resolves the admissible secret names by reading the **live catalog
+Secret** (`SecretCatalog.names`, one `get_secret` per resolution) and raises `CatalogUnavailable`
+when that Secret cannot be read or omits one of the controller's own `REQUIRED_CATALOG_KEYS` — so a
+composition needs a reachable API server and can fail for reasons its arguments do not describe.
+That read is the module's only I/O and belongs on the **bring-up and sync paths only**. An
+environment's *projection* is assembled by `store.EnvironmentBuilder` from stored metadata plus the
+live cache — it holds no k8s client and resolves no catalog — and it must stay that way: a catalog
+read on the read path would make every env card fail whenever ESO hiccups. Why the guard sits at
+`compose()`'s head rather than deeper, and what each seam does with the refusal, are in
+[admission.md](../lifecycle/admission.md).
 
 ## The env ConfigMap is the worker input contract
 

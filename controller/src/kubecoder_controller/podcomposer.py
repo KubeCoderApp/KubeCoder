@@ -1,7 +1,7 @@
 """PodComposer — compose the per-env Kubernetes objects (R7).
 
-Pure function from (env-id, repo, manifest, profile, control token) + controller config to
-the four objects the controller applies for an environment:
+Maps (env-id, repo, manifest, profile, control token) + controller config to the four
+objects the controller applies for an environment:
 
 - the **env ConfigMap** (the worker's mounted ``env.json`` = :class:`WorkerEnvConfig`),
 - the **per-env control-token Secret** (only the control token; catalog secrets are
@@ -9,6 +9,17 @@ the four objects the controller applies for an environment:
 - the **env-tier LoadBalancer Service** (app ports + opted-in service ports; holds the
   ``.home`` DNS + LB IP),
 - the **env Pod**.
+
+**Composing is NOT pure — it reads the cluster.** :meth:`PodComposer.compose`'s first statement
+resolves the admissible secret names from the LIVE catalog Secret (:class:`SecretCatalog`, one
+``get_secret`` per resolution), and raises :class:`CatalogUnavailable` when that Secret cannot be
+read or omits one of :data:`REQUIRED_CATALOG_KEYS`. So a composition needs a reachable API server
+and can fail for reasons that have nothing to do with its arguments. That read is this module's
+ONLY I/O, and it belongs on the bring-up and sync paths alone: an environment's PROJECTION is
+assembled from stored metadata plus the live cache (``store.EnvironmentBuilder``, which holds no
+k8s client), and moving a catalog resolution onto that path would make every env card depend on
+the catalog being readable. The individual builders below stay free of it — only ``compose``
+resolves the set, and it hands the result to the pure :func:`validate_catalog_names`.
 
 The Pod mirrors the validated ``hack/phase2-worker-testpod/04-pod.yaml`` template, adapted
 for the controller model:

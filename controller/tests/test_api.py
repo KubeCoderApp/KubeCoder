@@ -913,6 +913,31 @@ def test_sync_catalog_missing_an_enumerated_key_is_503_through_the_route(
     assert "kubeconfig" in resp.json()["detail"]
 
 
+def test_the_read_path_never_resolves_the_catalog(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-18's OTHER half — the negative the two 503 tests above do not pin. The catalog read is a
+    # bring-up/sync cost by construction (only compose() and catalog_names() resolve it); an
+    # environment's PROJECTION is assembled by store.EnvironmentBuilder from stored metadata plus
+    # the live cache, which holds no k8s client. That property is what keeps one ESO hiccup from
+    # blanking every env card at once, and it is convention rather than mechanism, so pin it.
+    #
+    # Driven by DELETING the Secret rather than by counting reads: a read-path resolution would
+    # raise CatalogUnavailable, which no read route maps — these would answer 500, not 200.
+    write_env(
+        metadata_store, "pvginkel-da-abc", "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST
+    )
+    core = FakeCoreV1()
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    core.secrets.pop(CATALOG_SECRET_NAME)  # ESO has not materialised it / it was deleted
+    client = TestClient(create_app(context))
+
+    listed = client.get("/environments", headers=AUTH)
+    assert listed.status_code == 200
+    assert [item["envId"] for item in listed.json()["items"]] == ["pvginkel-da-abc"]
+    assert client.get("/environments/pvginkel-da-abc", headers=AUTH).status_code == 200
+
+
 def test_sync_safe_sync_needing_restart_is_restart_required_409(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:

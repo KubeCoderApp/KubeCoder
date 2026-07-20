@@ -3420,7 +3420,14 @@ def test_deployment_invariant_wins_over_an_unknown_manifest_name() -> None:
             {**SAMPLE_MANIFEST, "secrets": {"NOPE": "ghost-key"}},
             catalog=fake_secret_catalog(keys),
         )
-    assert "kubeconfig" in str(exc.value)
+    message = str(exc.value)
+    # ``kubeconfig`` is a PREFIX of ``kubeconfig-dev-write`` / ``kubeconfig-prd-write``, so a bare
+    # substring check would also pass on a message naming only those two. Excluding them is what
+    # makes this an assertion about the key that is actually missing.
+    assert "kubeconfig-dev-write" not in message
+    assert "kubeconfig-prd-write" not in message
+    assert "kubeconfig" in message
+    assert "ghost-key" not in message  # the manifest's own typo is NOT what surfaces
 
 
 def test_the_catalog_title_names_the_catalog_and_never_config_yaml() -> None:
