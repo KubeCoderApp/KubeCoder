@@ -11,6 +11,8 @@ import pytest
 from pydantic import ValidationError
 
 from kubecoder_contracts import (
+    PLATFORM_ENV_NAMES,
+    PLATFORM_ENV_PREFIX,
     AgentNotificationData,
     AgentNotificationForward,
     Autopatch,
@@ -38,6 +40,7 @@ from kubecoder_contracts import (
     IssueSeverity,
     LogEvent,
     Manifest,
+    ManifestEnv,
     ManifestPort,
     ManifestTool,
     McpToolDefinition,
@@ -85,6 +88,7 @@ from kubecoder_contracts import (
     WorkerEnvConfig,
     WorkerPreamble,
     WorkerStatus,
+    is_platform_env_name,
     tool_definitions,
 )
 
@@ -1310,6 +1314,170 @@ def test_manifest_home_overlays_accepts_padded_value_verbatim() -> None:
     assert manifest.home_overlays == [" foo "]
 
 
+# --- manifest `env` + the platform-owned-name rule (slice 102, R2/R4) --------------------
+
+
+def test_manifest_env_parses_the_operator_authoring_shape() -> None:
+    # EN-01 (R2): the slice.md verbatim authoring shape — a top-level `env` list of {name, value}
+    # pairs — parses into one pair. Expressed as the equivalent dict because the package has no
+    # YAML dependency and its tests are pure in-memory validate/dump (cf.
+    # _sample_project_manifest_raw). The YAML it stands for:
+    #
+    #     env:
+    #       - name: KEYCLOAK_REALM
+    #         value: homelab-dev
+    manifest = Manifest.model_validate(
+        {"env": [{"name": "KEYCLOAK_REALM", "value": "homelab-dev"}]}
+    )
+    assert manifest.env == [ManifestEnv(name="KEYCLOAK_REALM", value="homelab-dev")]
+
+
+def test_manifest_env_defaults_empty() -> None:
+    # EN-02: a manifest with no `env` key parses with an empty list — the key is purely additive,
+    # so no manifest authored before this slice breaks.
+    manifest = Manifest.model_validate({"profile": "claude-dev"})
+    assert manifest.env == []
+
+
+def test_manifest_env_round_trips() -> None:
+    # EN-03: `env` is a single-word authoring key, so it needs no alias and the wire key is `env`
+    # in both directions; the model round-trips through model_dump(by_alias=True). ManifestEnv has
+    # no multi-word field, so its camelCase and snake_case forms are identical by construction —
+    # there is no alias to diverge.
+    manifest = Manifest.model_validate(
+        {"env": [{"name": "KEYCLOAK_REALM", "value": "kensho-dev"}, {"name": "A_B2", "value": ""}]}
+    )
+    wire = manifest.model_dump(by_alias=True)
+    assert wire["env"] == [
+        {"name": "KEYCLOAK_REALM", "value": "kensho-dev"},
+        {"name": "A_B2", "value": ""},
+    ]
+    assert Manifest.model_validate(wire) == manifest
+
+
+def test_manifest_env_accepts_empty_value() -> None:
+    # EN-04: an empty-string VALUE is a meaningful env value and is legal — unlike an empty NAME,
+    # which the POSIX-shape rule rejects (EN-07).
+    manifest = Manifest.model_validate({"env": [{"name": "EMPTY_BUT_SET", "value": ""}]})
+    assert manifest.env[0].value == ""
+
+
+def test_manifest_env_rejects_value_from() -> None:
+    # EN-05: `extra="forbid"` on ManifestBase is what forbids a secret ref on this surface — the
+    # same guarantee ManifestToolEnv relies on, so no explicit prohibition is needed. Secret
+    # material keeps its own path via manifest.secrets -> secretKeyRef.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {
+                "env": [
+                    {
+                        "name": "PGPASSWORD",
+                        "value": "x",
+                        "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}},
+                    }
+                ]
+            }
+        )
+    assert "valueFrom" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        # the explicit unprefixed list — the third-party names D106 exempts from the prefix rule
+        "HOME",
+        "TZ",
+        "PATH",
+        "POD_NAME",
+        "GH_TOKEN",
+        "VSCODE_CLI_DATA_DIR",
+        "VSCODE_CLI_USE_FILE_KEYCHAIN",
+        "VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT",
+        # the KUBECODER_ prefix rule — current members ...
+        "KUBECODER_ENVIRONMENT_ID",
+        "KUBECODER_CONTROL_TOKEN",
+        "KUBECODER_ENV_TOKEN",
+        # ... and one minted after this test was written, which the prefix predicate covers
+        # without an edit here (a list of today's members would go stale — D106).
+        "KUBECODER_SOMETHING_MINTED_LATER",
+    ],
+)
+def test_manifest_env_rejects_platform_owned_name(bad_name: str) -> None:
+    # EN-06 (R4, manifest half): a platform-owned name is REFUSED, never silently discarded —
+    # silent discard is the drift class this surface exists to avoid. The ValueError names the
+    # offending value, so the operator sees which entry is at fault. A contracts ValidationError
+    # is wrapped into ManifestInvalid by the controller's read_manifest, which surfaces as 422 on
+    # /sync and a recorded environment.error on create — so this validator is R4's manifest half
+    # in full, with no controller change.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"env": [{"name": bad_name, "value": "x"}]})
+    assert repr(bad_name) in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    ["", "   ", "MY.VAR", "MY-VAR", "2FAST", "MY VAR", "MY$VAR"],
+)
+def test_manifest_env_rejects_non_posix_name(bad_name: str) -> None:
+    # EN-07: extends D134's validate-at-parse principle to this sibling surface — an ill-formed
+    # name would otherwise fail as a late k8s API-server rejection of the pod spec instead of a
+    # crisp ManifestInvalid. The pattern requires a leading letter or '_', so the empty and
+    # whitespace-only cases are subsumed rather than needing a separate blank rule.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"env": [{"name": bad_name, "value": "x"}]})
+    assert repr(bad_name) in str(exc.value)
+
+
+def test_manifest_env_rejects_duplicate_name() -> None:
+    # EN-08: a duplicate is refused rather than resolved last-one-wins, matching
+    # _validate_tool_names / _validate_port_names. A silently-dropped duplicate is the same drift
+    # class R4 rejects.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {"env": [{"name": "REALM", "value": "a"}, {"name": "REALM", "value": "b"}]}
+        )
+    assert "duplicate env name 'REALM'" in str(exc.value)
+
+
+def test_manifest_env_accepts_name_merely_containing_the_prefix() -> None:
+    # EN-09: the reserved rule is a PREFIX rule, not a substring rule — a name that contains
+    # KUBECODER_ without starting with it is an author's own name and is accepted.
+    manifest = Manifest.model_validate({"env": [{"name": "MY_KUBECODER_FLAG", "value": "1"}]})
+    assert manifest.env[0].name == "MY_KUBECODER_FLAG"
+
+
+def test_manifest_env_accepts_name_matching_one_of_its_own_secrets_keys() -> None:
+    # EN-10: an `env` name that collides with one of the author's OWN manifest.secrets keys is
+    # accepted here. Both are author-chosen names and neither is platform-owned, so the collision
+    # is not this layer's business and is not a requirement of this slice.
+    manifest = Manifest.model_validate(
+        {
+            "env": [{"name": "DB_PASSWORD", "value": "plain"}],
+            "secrets": {"DB_PASSWORD": "some-catalog-name"},
+        }
+    )
+    assert manifest.env[0].name == "DB_PASSWORD"
+    assert manifest.secrets == {"DB_PASSWORD": "some-catalog-name"}
+
+
+def test_is_platform_env_name_is_exact_case() -> None:
+    # EN-11: environment-variable names are case-sensitive, so both the explicit-list check and
+    # the prefix check are exact-case.
+    assert is_platform_env_name("HOME")
+    assert not is_platform_env_name("home")
+    assert is_platform_env_name("KUBECODER_X")
+    assert not is_platform_env_name("kubecoder_X")
+
+
+def test_platform_env_names_holds_only_unprefixed_names() -> None:
+    # EN-12: the rule has two parts that deliberately do not overlap — the explicit set holds only
+    # the third-party names D106 exempts from the prefix rule, and every KUBECODER_* name is
+    # covered by the prefix predicate instead of being enumerated (an enumeration of today's
+    # members would go stale the moment a new one is minted).
+    assert PLATFORM_ENV_NAMES
+    assert not any(name.startswith(PLATFORM_ENV_PREFIX) for name in PLATFORM_ENV_NAMES)
+
+
 def test_manifest_kube_write_capabilities_true() -> None:
     # CN-01: each per-cluster write opt-in parses to True when authored as true.
     manifest = Manifest.model_validate(
@@ -2340,6 +2508,26 @@ def test_restart_delta_field_has_shared_repos_value() -> None:
     assert wire["restartNeeded"] == ["shared-repos", "tools"]
     parsed = SyncResult.model_validate(wire)
     assert parsed.restart_needed == [RestartDeltaField.shared_repos, RestartDeltaField.tools]
+
+
+def test_restart_delta_field_has_env_value() -> None:
+    # EN-13 (slice 102, R5 wire half): the `env` restart-delta class exists with value 'env', is
+    # distinct from every other member, and round-trips through a SyncResult carrying it. This
+    # only mints the value the controller reports — DETECTING that a manifest `env` change needs
+    # a restart is the sync fingerprint's job, not the contract's.
+    assert RestartDeltaField.env == "env"
+    assert RestartDeltaField.env.value == "env"
+    assert RestartDeltaField.env is not RestartDeltaField.tools
+    values = [m.value for m in RestartDeltaField]
+    assert values.count("env") == 1
+    result = SyncResult(
+        mode=SyncMode.safe_sync,
+        restart_needed=[RestartDeltaField.env, RestartDeltaField.tools],
+    )
+    wire = result.model_dump(by_alias=True)
+    assert wire["restartNeeded"] == ["env", "tools"]
+    parsed = SyncResult.model_validate(wire)
+    assert parsed.restart_needed == [RestartDeltaField.env, RestartDeltaField.tools]
 
 
 def test_sync_result_round_trips_from_camel_case() -> None:

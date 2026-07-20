@@ -47,16 +47,20 @@ from .events import (
     EventType,
 )
 from .manifest import (
+    PLATFORM_ENV_NAMES,
+    PLATFORM_ENV_PREFIX,
     ExtraRepo,
     Manifest,
     ManifestCapabilities,
     ManifestCodeTunnel,
+    ManifestEnv,
     ManifestPort,
     ManifestTool,
     ManifestToolEnv,
     Preamble,
     ServiceSelector,
     ToolchainSelector,
+    is_platform_env_name,
 )
 from .mcp import (
     CLEAR_TOOL_NAME,
@@ -158,16 +162,20 @@ __all__ = [
     "EventEnvelope",
     "EventType",
     # manifest
+    "PLATFORM_ENV_NAMES",
+    "PLATFORM_ENV_PREFIX",
     "ExtraRepo",
     "Manifest",
     "ManifestCapabilities",
     "ManifestCodeTunnel",
+    "ManifestEnv",
     "ManifestPort",
     "ManifestTool",
     "ManifestToolEnv",
     "Preamble",
     "ServiceSelector",
     "ToolchainSelector",
+    "is_platform_env_name",
     # mcp
     "CLEAR_TOOL_NAME",
     "NOTIFICATION_TOOL_NAME",

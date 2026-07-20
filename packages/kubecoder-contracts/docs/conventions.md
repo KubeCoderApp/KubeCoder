@@ -110,6 +110,28 @@ their last producer.
 - **`SetupStatus` is deliberately not folded in.** It carries per-step command output and is
   rendered differently; a generic prose channel would not serve it.
 
+## A rule more than one layer must agree on is exported, not copied
+
+Most validation here is a `@model_validator` on the model it guards, and stays private. A rule that
+a **consuming app** must apply to its own surface is different: it is exported as a public name from
+`__init__.py` like any model, so there is one definition rather than a copy per consumer.
+
+`is_platform_env_name` (`manifest.py`, with `PLATFORM_ENV_NAMES` + `PLATFORM_ENV_PREFIX`) is the
+case in point — which env-var names the platform owns and an author therefore may not declare. The
+manifest `env` validator applies it here; the controller applies the same rule to the profile-level
+`env` it reads from its own config, and to telling a merged user env apart from the platform env.
+A second hardcoded list in any consumer is a drift bug waiting to happen.
+
+Two properties make the rule durable, and both are deliberate:
+
+- The `KUBECODER_` half is a **prefix predicate, not an enumeration** of today's members. D106 makes
+  the prefix the rule, so a variable minted later is reserved with no edit here.
+- The unprefixed half **must** be an explicit set, because those names are third-party (named by the
+  tool that reads them, per D106's exemption) and cannot be derived. Its authority is the
+  controller's `PodComposer._dev_env`. Contracts is the lower layer and cannot import the
+  controller, so that tie cannot hold by construction — a **controller-side test** is what enforces
+  it, and it is required rather than optional.
+
 ## Module → surface mapping
 
 The package is the single source of truth for the three API surfaces plus several non-HTTP

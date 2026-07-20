@@ -4,8 +4,9 @@ Topic-area docs for the shared wire-contract package. This page is a pure fan-ou
 
 - [conventions.md](conventions.md) — the package's pydantic conventions: the two base
   classes (`CamelModel` / `ManifestBase`), field naming and aliasing, optionality/defaults,
-  the enum wire-value rule, present-but-null serialization (D083), and how the API surfaces
-  and non-HTTP contracts map to modules.
+  the enum wire-value rule, present-but-null serialization (D083), when a validation rule is
+  exported for the apps to share rather than kept private, and how the API surfaces and
+  non-HTTP contracts map to modules.
 - [code-style.md](code-style.md) — the mechanical style: workspace-root ruff config, Pydantic
   v2 + modern typing, the `@model_validator` pattern, the cite-the-spec module docstring, and
   the re-export discipline.

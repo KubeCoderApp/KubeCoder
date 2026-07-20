@@ -48,6 +48,7 @@ class RestartDeltaField(StrEnum):
     memory = "memory"
     tools = "tools"  # a manifest tool-sidecar content edit / add / remove (slice 023, D5)
     shared_repos = "shared-repos"  # a change to the set of shared-repo mounts (add/remove/toggle)
+    env = "env"  # a manifest `env` change; env vars are baked into the pod spec (slice 102)
 
 
 class RepoSyncOutcome(StrEnum):

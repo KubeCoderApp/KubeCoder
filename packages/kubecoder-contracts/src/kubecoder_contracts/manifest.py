@@ -37,6 +37,50 @@ _URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
 # `/..` would otherwise derive `..` and be joined onto the env work root unchecked.
 _UNUSABLE_FOLDER_NAMES = frozenset({"", ".", ".."})
 
+# A POSIX environment-variable name: a leading letter or underscore, then letters, digits and
+# underscores. Requiring a leading character rejects the empty/blank name by construction, so
+# there is no separate blank rule.
+_ENV_VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+# The env-var name prefix KubeCoder reserves for its own variables (D106). A naming *rule*, not an
+# enumeration of today's members: a `KUBECODER_*` var minted later is reserved without editing this
+# file, which an explicit list of the current members would not achieve.
+PLATFORM_ENV_PREFIX = "KUBECODER_"
+
+# The env-var names WITHOUT the reserved prefix that the platform itself sets on an env pod's dev
+# container. These are the third-party names D106 exempts from the prefix rule — they are named by
+# the tool that reads them, not by KubeCoder — so they cannot be derived and must be listed.
+#
+# The authority this set tracks is the controller's `PodComposer._dev_env`, a closed literal of
+# everything the platform projects onto that container. Contracts is the lower layer and cannot
+# import the controller, so the tie cannot hold by construction and must be enforced by a
+# controller-side test instead. A manifest's OWN `secrets` keys are author-chosen names, NOT
+# platform-owned, and are deliberately absent.
+PLATFORM_ENV_NAMES = frozenset(
+    {
+        "HOME",
+        "TZ",
+        "PATH",
+        "POD_NAME",
+        "GH_TOKEN",
+        "VSCODE_CLI_DATA_DIR",
+        "VSCODE_CLI_USE_FILE_KEYCHAIN",
+        "VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT",
+    }
+)
+
+
+def is_platform_env_name(name: str) -> bool:
+    """Whether `name` is an env-var name the platform owns, which an author may not declare.
+
+    Exported publicly so that every layer needing the rule shares ONE definition instead of a
+    hardcoded copy — the manifest `env` validator below, the controller's profile-level `env`
+    guard, and the sync restart fingerprint that must tell the merged user env apart from the
+    platform env. Exact-case, because environment-variable names are case-sensitive: `home` is
+    not `HOME` and is accepted.
+    """
+    return name in PLATFORM_ENV_NAMES or name.startswith(PLATFORM_ENV_PREFIX)
+
 
 def _derive_clone_folder(url: str) -> str | None:
     """The folder `git clone <url>` would create, or None when the url carries no usable one.
@@ -176,6 +220,20 @@ class Preamble(ManifestBase):
     instructions: str = ""
 
 
+class ManifestEnv(ManifestBase):
+    """A plain, non-secret name/value env var for the env pod's dev container.
+
+    Same shape and same rationale as `ManifestToolEnv` below: `name`/`value` only, both required.
+    Because `ManifestBase` is `extra="forbid"`, a `valueFrom` (or any other) key is rejected as an
+    unknown key, so this surface carries no secret refs — secret material keeps its own path via
+    `manifest.secrets` -> `secretKeyRef`. An empty-string `value` is legal (a meaningful env
+    value); an empty `name` is not, and is rejected by `Manifest._validate_env`.
+    """
+
+    name: str
+    value: str
+
+
 class ManifestToolEnv(ManifestBase):
     """A plain name/value env var on a tool sidecar (D078).
 
@@ -275,6 +333,12 @@ class Manifest(ManifestBase):
     # forbidden `name`/`image`/`resources`), so the smart union needs no tag field. No bare-string
     # shorthand (unlike `services`): the inline form is a full object, so a string would be unclear.
     tools: list[ManifestTool | ToolchainSelector] = Field(default_factory=list)
+    # Plain, non-secret env vars for the env pod's dev container — the repo-authored level of the
+    # surface. Everything beyond validating THIS level is the controller's: projecting the values
+    # onto the container, and merging them with the setup-wide profile-level `env` (on a name
+    # declared at both levels, the manifest value is the one that wins). Single-word authoring
+    # key -> no alias (cf. `preamble` / `secrets` / `packages`).
+    env: list[ManifestEnv] = Field(default_factory=list)
     secrets: dict[str, str] = Field(default_factory=dict)  # ENV_VAR_NAME -> catalog name
     packages: list[str] = Field(default_factory=list)  # apt packages installed before `setup`
     setup: list[str] = Field(default_factory=list)  # hooks run after clone, in cwd
@@ -343,4 +407,43 @@ class Manifest(ManifestBase):
             if port.name in seen:
                 raise ValueError(f"duplicate port name {port.name!r}")
             seen.add(port.name)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_env(self) -> Manifest:
+        # Three rules, each raising a single ValueError naming the offending value (the
+        # `_validate_home_overlays` / `_validate_tool_names` style).
+        #
+        # NAME SHAPE extends D134's validate-at-parse principle to this sibling surface. D134
+        # rejects "a secret key that is not a valid POSIX environment-variable name"; an `env`
+        # name becomes an environment variable on the same container by the same mechanism, so
+        # validating one and not the other would leave two siblings inconsistent — and an
+        # ill-formed name would fail exactly the way D134 exists to prevent: a late k8s
+        # API-server rejection of the pod spec instead of a crisp ManifestInvalid. This rule is
+        # imposed on THIS surface independently: D134 is approved but unbuilt, so `secrets` has
+        # no validator yet (slice 065 brings it into line on the same principle, and this does
+        # not wait for it). `ManifestToolEnv` remains a third sibling with no name rule; aligning
+        # it is outside this change's scope, noted so the asymmetry reads as known, not missed.
+        #
+        # A PLATFORM-OWNED name is refused rather than silently discarded — a dropped entry is
+        # the drift class this surface exists to avoid.
+        #
+        # A DUPLICATE is refused rather than resolved last-one-wins, matching
+        # `_validate_tool_names` / `_validate_port_names`.
+        seen: set[str] = set()
+        for entry in self.env:
+            if not _ENV_VAR_NAME.fullmatch(entry.name):
+                raise ValueError(
+                    f"env name {entry.name!r} is not a valid POSIX environment-variable name "
+                    "(a letter or '_', followed by letters, digits and '_')"
+                )
+            if is_platform_env_name(entry.name):
+                raise ValueError(
+                    f"env name {entry.name!r} is owned by the platform and cannot be declared in "
+                    f"a manifest (the {PLATFORM_ENV_PREFIX!r} prefix is reserved by D106, and the "
+                    "platform sets a fixed set of unprefixed names)"
+                )
+            if entry.name in seen:
+                raise ValueError(f"duplicate env name {entry.name!r}")
+            seen.add(entry.name)
         return self
