@@ -76,7 +76,7 @@ sees it as the tool's own rejection and can react to it.
 | `reset_environment` | wipe and rebuild from the configuration ([what that destroys](../behavior/lifecycle.md#reset)) |
 | `rename_environment` | set, change, or clear the display name (the empty string clears it) |
 | `sync_environment` | sync in a chosen mode — `safe-sync` (the default), `partial-sync`, or `full-sync` ([the modes](../behavior/sync.md)) |
-| `cleanup_repo` | delete one reported dead-weight repository copy |
+| `cleanup_repo` | delete every leftover repository copy an environment reports — there is no per-copy selector |
 
 `sync_environment` in `safe-sync` behaves exactly as the bot's Sync button: a change that needs a
 restart is refused with a `restart-required` error naming the pending change classes — re-run with

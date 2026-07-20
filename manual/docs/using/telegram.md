@@ -75,6 +75,8 @@ The card is the environment's home screen:
 - a status header (**Running**, **Stopped**, …), with the reason when there is one;
 - the environment's name — and, when you have renamed it, the underlying id beneath it;
 - what it is: `repository · branch · profile`;
+- anything the environment is reporting — **errors** when it cannot start, **warnings** for
+  everything else ([what the two mean](../behavior/lifecycle.md#errors-and-warnings));
 - on a running environment, the exposed **port links** (tap to open) and — where this KubeCoder
   serves the file share at all — a `\\host\work` line for mounting its `/work` from your desktop;
 - when a build failed, which setup step failed and the tail of its output.
@@ -102,11 +104,11 @@ What Stop, Start, Kill, Reset and Delete actually do — what each destroys and 
 
 ### Destructive actions ask first
 
-Anything destructive raises a confirm dialog: **Yes, delete**, **Yes, reset**, **Yes, stop**,
-**Yes, kill** — always paired with **« Back**, which cancels. The dialog's text names precisely
-what the tap will do — Delete's enumerates what is removed and that the shared home is kept,
-Reset's warns that `/work` is wiped and uncommitted changes are lost — so the moment before an
-irreversible action is exactly the moment you are told what it means.
+Anything destructive on the card raises a confirm dialog: **Yes, delete**, **Yes, reset**,
+**Yes, stop**, **Yes, kill** — always paired with **« Back**, which cancels. The dialog's text
+names precisely what the tap will do — Delete's enumerates what is removed and that the shared home
+is kept, Reset's warns that `/work` is wiped and uncommitted changes are lost — so the moment before
+an irreversible action is exactly the moment you are told what it means.
 
 ### Sync — three buttons, three modes
 
@@ -181,7 +183,10 @@ Three kinds of message arrive without you asking:
   is no card to edit.
 - **Agent notifications** — an agent working inside an environment can ping you; its message is
   delivered to the chat as it sent it.
-- **Dead-weight repository copies** — when a starting environment reports leftover repository
-  copies (shadowed or orphaned checkouts), the bot posts a notification with one **Delete
-  `<repo>`** button per copy. Each delete confirms first, naming exactly which copy and where it
-  is on disk.
+- **An environment's problems** — when an environment starts with leftover repository copies on
+  disk (checkouts nothing uses any more), the bot posts a notification listing what that
+  environment is reporting, with a single **Clean up** button under it. One tap removes **every**
+  leftover copy the environment reports — there is no per-copy choice, and no confirm step — and
+  the message rewrites itself with whatever is still outstanding, or *No outstanding issues.* when
+  nothing is. That button lives on this message alone: the environment's card lists the copies
+  among its warnings, but acting on them happens here.
