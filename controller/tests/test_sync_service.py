@@ -656,6 +656,10 @@ def test_sync_of_an_env_brought_up_degraded_leaves_the_warning_that_names_the_ty
     # 200) while the list still carries that bring-up's warning, naming the very name the sync is
     # silent about. A `200` is therefore not evidence that the list is silent too.
     #
+    # The mode here is deliberate and load-bearing: "the sync is silent" is true of safe-sync and
+    # partial-sync, which build no pod. A FULL-sync restarts regardless and rewrites the list —
+    # test_full_sync_of_a_no_delta_typo_files_the_warning_through_its_restart, below.
+    #
     # The seeded entries are the PRODUCTION wording, taken from the same degrade_catalog_names call
     # compose() makes rather than a literal, because what they stand in for is the degraded
     # bring-up this harness does not drive. That a real _bring_up of such a manifest files exactly
@@ -680,6 +684,54 @@ def test_sync_of_an_env_brought_up_degraded_leaves_the_warning_that_names_the_ty
     assert meta is not None
     assert meta.issues == filed  # the sync neither added to the list nor cleared it...
     assert "GHOST_VAR" in meta.issues[0].title  # ...and what is on it NAMES the mistyped entry
+
+
+def test_full_sync_of_a_no_delta_typo_files_the_warning_through_its_restart(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # THE MODE DIMENSION of the two tests above, and what stops "this sync tells you nothing about
+    # this typo" being read as a rule about every sync. A full-sync restarts UNCONDITIONALLY — its
+    # branch in SyncService.sync is not gated on restart_needed, unlike the safe-sync 409 above it —
+    # and that stop -> start is a REAL bring-up: start() clears the issue list at the entry point
+    # and _bring_up's own compose re-files whatever it degrades. So on precisely the scenario the
+    # safe-sync tests leave silent — a no-delta typo added since the last bring-up — a full-sync
+    # takes the list from "nothing on it names the typo" to "the warning names it", inside the sync
+    # call rather than at some later bring-up.
+    #
+    # CT-16 is NOT at risk here: the candidate composition still files nothing (the test above pins
+    # that). What files here is the genuine _bring_up the restart initiated, which is the one route
+    # that may — the pod really was recomposed around the dropped name.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["secrets"] = {**SAMPLE_MANIFEST["secrets"], "GHOST_VAR": "ghost-key"}
+    context, _ = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
+    )
+    # An entry from the previous bring-up, so "the restart REBUILT this list" is a real claim and
+    # not an append onto an empty one.
+    stale = EnvIssue(severity=IssueSeverity.warning, title="from the last bring-up")
+    metadata_store.append_issue(ENV_ID, stale)
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.full_sync)
+
+    # Squarely the no-delta class — dropping the mistyped name lands back on what the pod runs —
+    # and the full-sync restarts regardless, which is the whole point.
+    assert result.restart_needed == []
+    assert result.restart_performed is True
+
+    expected = degrade_catalog_names(
+        Manifest.model_validate(on_disk),
+        config,
+        fake_secret_catalog().names(),
+        catalog_secret_name=CATALOG_SECRET_NAME,
+    ).issues
+    meta = metadata_store.read(ENV_ID)
+    assert meta is not None
+    # Compared on content, not identity: `time` is stamped at compose, so the entries the restart
+    # filed carry their own. The stale entry is GONE — cleared by the restart, not appended past.
+    assert [(i.severity, i.title, i.detail) for i in meta.issues] == [
+        (i.severity, i.title, i.detail) for i in expected
+    ]
+    assert "GHOST_VAR" in meta.issues[0].title
 
 
 def test_sync_of_a_newly_broken_name_reports_restart_needed_not_a_warning(
