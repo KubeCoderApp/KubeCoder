@@ -355,12 +355,14 @@ authenticate against. Each entry is a `{name, value}` pair, written in the clear
   wins**. So a realm set here for the whole deployment is overridden by the one project that needs a
   different one.
 - **The same names are off-limits as at the repository level, and here they are fatal.** A profile
-  `env` entry whose name the platform owns (the `KUBECODER_` prefix, or one of `HOME`, `PATH`, `TZ`,
-  `POD_NAME`, `GH_TOKEN` and the `VSCODE_CLI_*` set), or that is not a well-formed
-  environment-variable name (a letter or `_`, then letters, digits and `_`), or that repeats another
-  name in the same profile, makes the controller **refuse to start** — the whole deployment, not one
-  environment. Every offending entry is named in one message, so a fix does not take a redeploy per
-  mistake.
+  `env` entry whose name the platform owns — anything starting `KUBECODER_`, which is the only
+  reserved prefix, or one of the exact names `HOME`, `PATH`, `TZ`, `POD_NAME`, `GH_TOKEN`,
+  `VSCODE_CLI_DATA_DIR`, `VSCODE_CLI_USE_FILE_KEYCHAIN` and `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT` —
+  or that is not a well-formed environment-variable name (a letter or `_`, then letters, digits and
+  `_`), or that repeats another name in the same profile, makes the controller **refuse to start** —
+  the whole deployment, not one environment. The list is closed and the match is exact: a
+  `VSCODE_CLI_` name that is not one of those three is your own to use. Every offending entry is
+  named in one message, so a fix does not take a redeploy per mistake.
 - **Some names never reach a tool sidecar.** A variable whose name contains `_PORT` or `_SERVICE_`,
   or starts `KUBERNETES_`, is silently dropped on its way into a `kc cexec` tool, along with a set
   of toolchain variables — it still reaches the dev container. The rule and the full list are on the

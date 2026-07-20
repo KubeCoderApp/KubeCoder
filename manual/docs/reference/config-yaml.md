@@ -400,6 +400,12 @@ is not a key this block has, so a file that reaches for it is rejected as an unk
 quietly ignored. Secret material has its own path: [`secrets`](#secrets) projects values from the
 deployment's catalog without them ever appearing in your repo.
 
+**Do not name the same variable in both blocks.** The duplicate rule below covers one `env:` block;
+nothing checks a name across `env:` and `secrets:`. Declaring it in both is accepted, and *both*
+entries are written into the pod's spec — the `secrets:` one last. Which of the two the process then
+sees is Kubernetes' to resolve, not something KubeCoder decides, so the file no longer tells you
+what the variable holds. Pick one block per name.
+
 **Forces a restart.** Environment variables are baked into the pod's spec, so a running pod cannot
 absorb a change in place: adding a variable, removing one, or editing a value all force the pod to
 be recreated. [`kc env sync`](cli/kc-env-sync.md) names this class `env`; in Telegram it reads
@@ -408,19 +414,22 @@ be recreated. [`kc env sync`](cli/kc-env-sync.md) names this class `env`; in Tel
 #### Names you cannot use
 
 A name is rejected **when the file is read** — the environment does not start, or the sync fails and
-applies nothing. Two rules:
+applies nothing. Three rules:
 
 - **It must be a well-formed environment-variable name**: a letter or an underscore, then any mix of
   letters, digits and underscores. Nothing else — no dashes, no dots, no leading digit.
 - **It must not be a name the platform owns.** KubeCoder sets its own variables on that container
-  and will not let you shadow them: anything starting **`KUBECODER_`**, plus **`HOME`**, **`PATH`**,
-  **`TZ`**, **`POD_NAME`**, **`GH_TOKEN`**, and the three **`VSCODE_CLI_DATA_DIR`**,
-  **`VSCODE_CLI_USE_FILE_KEYCHAIN`** and **`VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT`**. The check is
-  case-sensitive, so a lowercase `home` is a different name and is accepted.
+  and will not let you shadow them: anything starting **`KUBECODER_`** — the only reserved prefix —
+  plus these exact names: **`HOME`**, **`PATH`**, **`TZ`**, **`POD_NAME`**, **`GH_TOKEN`**,
+  **`VSCODE_CLI_DATA_DIR`**, **`VSCODE_CLI_USE_FILE_KEYCHAIN`** and
+  **`VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT`**. The list is closed and matched exactly: a
+  `VSCODE_CLI_` name that is not one of those three is yours to use, and the check is case-sensitive,
+  so a lowercase `home` is a different name and is accepted.
+- **It must not repeat another name in the same `env:` block.** The file is rejected rather than one
+  of the two silently winning.
 
-Declaring the same name twice in one `env:` block is also an error — the file is rejected rather
-than one of the two silently winning. The same three rules apply to the profile's `env` at the
-deployment level, where a violation refuses controller startup instead.
+The same three rules apply to the profile's `env` at the deployment level, where a violation refuses
+controller startup instead.
 
 #### The `cexec` name caveat: some names never reach a tool
 
@@ -642,8 +651,9 @@ The file is rejected in two places. Start here:
   names must be unique among tools and must not collide with a service name.
 - An inline tool **must** declare `resources`, carrying `limits.memory`.
 - An [`env`](#env) entry's `name` must be a well-formed environment-variable name (a letter or `_`,
-  then letters, digits and `_`), must not be one the platform owns (the `KUBECODER_` prefix, or one
-  of `HOME`, `PATH`, `TZ`, `POD_NAME`, `GH_TOKEN` and the `VSCODE_CLI_*` set), and must not repeat
+  then letters, digits and `_`), must not be one the platform owns (anything starting `KUBECODER_`,
+  or one of the exact names `HOME`, `PATH`, `TZ`, `POD_NAME`, `GH_TOKEN`, `VSCODE_CLI_DATA_DIR`,
+  `VSCODE_CLI_USE_FILE_KEYCHAIN`, `VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT`), and must not repeat
   another `env` name. A platform-owned name is **refused**, not quietly dropped — see [names you
   cannot use](#names-you-cannot-use).
 - `shmSize`, when present, must be a positive Kubernetes quantity (`512Mi`, `1Gi`, `1.5Gi`, `2G`).
