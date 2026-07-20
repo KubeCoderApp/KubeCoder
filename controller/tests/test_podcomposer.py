@@ -3382,7 +3382,13 @@ def test_missing_prd_write_key_is_fatal_even_when_this_env_never_projects_it() -
     keys = [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig-prd-write"]
     with pytest.raises(CatalogUnavailable) as exc:
         _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(keys))
-    assert "kubeconfig-prd-write" in str(exc.value)
+    message = str(exc.value)
+    assert "kubeconfig-prd-write" in message
+    # The detail is what the operator reads FIRST — it is the recorded EnvIssue.detail on the create
+    # path and the sync 503's `detail`. On exactly this input it must not overclaim: this env never
+    # projects the key, so a message saying the controller composes it into every environment would
+    # send the operator to a pod that does not have it and teach the per-env model A4 rules out.
+    assert "every environment" not in message
 
 
 def test_missing_github_rw_key_is_fatal_even_without_an_rw_github_level() -> None:

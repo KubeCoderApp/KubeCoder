@@ -657,9 +657,9 @@ this file and no controller restart. Two consequences worth knowing:
   `kubeconfig-dev-write` and `kubeconfig-prd-write`. All four are required of the catalog
   unconditionally, and that is deliberate: *which* of them a given environment actually projects
   depends on that environment's github level and kube-write grants, so a catalog checked only
-  against what today's environments happen to use would sit one manifest change away from a pod
-  that cannot start. They are what the **deployment** needs from ESO, not a per-environment
-  requirement. Either way the reported problem names the catalog, not your `.kubecoder/config.yaml`.
+  against what today's environments happen to use would leave a gap unreported until some later
+  manifest change first needed the missing key. They are what the **deployment** needs from ESO,
+  not a per-environment requirement. Either way the reported problem names the catalog, not your `.kubecoder/config.yaml`.
 
 This page documents the **schema**: what a catalog entry may say about itself. It cannot tell you
 which entries *your* deployment has, because those are per-deployment content — for that, read the

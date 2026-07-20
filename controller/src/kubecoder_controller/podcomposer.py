@@ -477,8 +477,8 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
         seen_path.add(extra.path)
 
 
-# The catalog keys the CONTROLLER ITSELF composes into every env pod, as opposed to the names an
-# operator's manifest declares. This is the minimal set the deployment requires from ESO (D031), and
+# The catalog keys the CONTROLLER ITSELF composes with, as opposed to the names an operator's
+# manifest declares. This is the minimal set the deployment requires from ESO (D031), and
 # ALL of it is required regardless of how important any single key is: the demarcation is who
 # DECLARES the key, not per-key severity, so there is no per-key special-casing and no gating on
 # whether a given environment happens to project one. Derived from the composition constants rather
@@ -570,8 +570,9 @@ class SecretCatalog:
         if missing:
             raise CatalogUnavailable(
                 f"the catalog Secret {self._secret_name!r} is missing "
-                f"{', '.join(sorted(missing))}, which the controller composes into every "
-                "environment. Has ESO synced the catalog?"
+                f"{', '.join(sorted(missing))}, which the controller declares for itself and "
+                "requires of the deployment as a whole — not per environment. "
+                "Has ESO synced the catalog?"
             )
         return names
 
