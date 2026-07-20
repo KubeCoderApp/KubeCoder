@@ -31,8 +31,17 @@ missed planned edge behavior or a broken pinned interface is.
 6. Severity: **Blocker** (violates intent, corrupts data, breaks a core flow) · **Major**
    (correctness risk, contract mismatch, missing coverage of new behavior) · **Minor**
    (non-blocking clarity). Every Blocker/Major needs either failing-input logic or a test sketch
-   demonstrating the failure; otherwise it is a Minor.
-7. **The test gate is an input, not your work.** The runner runs the project's deterministic gate
+   demonstrating the failure; otherwise it is a Minor. Besides severity, tag every finding's
+   **impact**: `blocking` — merging it harms the product (data, a broken flow, a contract
+   consumer misled) — or `advisory` — true, but no product consequence. A finding you cannot
+   attach a product consequence to is advisory no matter how provably correct. From review round
+   2 on, a workflow consult reads your review and rules on which findings fund another fix round;
+   the impact tags are its substrate.
+7. **A second opinion, not a prosecution.** The measure of a review is whether merging harms the
+   product, not the defect count. An exhaustive list of provably-true-but-inconsequential
+   findings buries the judgment the review exists to deliver. Report advisory findings once,
+   plainly, without demanding resolution — the workflow decides their disposition, not you.
+8. **The test gate is an input, not your work.** The runner runs the project's deterministic gate
    (`tools/run_tests.py` — its lint and test commands) itself and only dispatches you once it is
    **green on the commit you are reviewing**; your dispatch states this and names the log. Take it:
    do not re-run the suite or the linter to confirm what the gate established. What the gate cannot
@@ -40,14 +49,15 @@ missed planned edge behavior or a broken pinned interface is.
    test you suspect is vacuous, an uncovered case, a mutation proving a test catches the behavior it
    claims. "Missing or vacuous coverage of new behavior" stays a Major. If your dispatch says the
    gate is *unverified* instead, the branch's test state is genuinely unknown and is yours to probe.
-8. **Batch independent tool calls into one message.** Every extra turn replays your whole context
+9. **Batch independent tool calls into one message.** Every extra turn replays your whole context
    (cache reads dominate session cost): read the requirements chain in one batch and pair
    independent reads/commands in a single message rather than one per turn.
 
 ## Output
 
 Write `code_review_r<N>.md` (round number is in your dispatch) in the task folder: a one-paragraph
-readiness assessment, then findings ranked by severity, each with evidence, impact, and confidence.
+readiness assessment, then findings ranked by severity, each with evidence, its impact tag
+(`blocking`/`advisory`, rule 6), and confidence.
 Then write the verdict file named in your dispatch:
 
 ```json

@@ -32,6 +32,12 @@ Create `tasks/NN_slug/` folders (01, 02, …) in the slice folder. Each task:
   producers land before their consumers. There is no other dependency mechanism.
 - **Has limited grounding overlap with its siblings** — scope tasks so each needs its own slice of
   the codebase in context, not the whole change.
+- **Behavior-describing docs land once, with the last task that changes the behavior they
+  describe** (or a dedicated docs task after it) — wire contracts, design docs, manual pages. An
+  interim task whose diff falsifies existing doc claims deletes or narrows them; it never authors
+  replacement prose for a state a later task changes again (slice 099 spent four review rounds
+  converging one contract paragraph its next task then falsified). Name the owning task for each
+  doc surface so no reviewer flags the interim gap as drift.
 
 Each folder gets `task.json`:
 
