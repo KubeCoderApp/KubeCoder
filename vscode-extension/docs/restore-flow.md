@@ -56,10 +56,13 @@ it.
 `Terminal.name` is the opposite kind of value: a **display** string. The typings promise only
 "The name of the terminal" (and, on the way in, "A human-readable string which will be used to
 represent the terminal in the UI") — nothing about it staying what the extension passed. It is
-what the tab shows, and the tab is not static: the extension pins no `name` (below), so the tab
-renders Claude Code's live OSC title. A guard keyed there would be keyed on a value the UI owns
-and Claude rewrites, and its correctness would rest on runtime retitling behaviour **this repo
-cannot assert**. Keyed on `creationOptions` it rests on nothing of the kind.
+what the tab shows, and the tab is not static: the extension pins no `name` (below), leaving the
+label to the host — intended to be Claude Code's live OSC title, though whether it lands there
+rather than in `${sequence}` alone depends on `terminal.integrated.tabs.title`, which is LV-03
+(Triage #278). A guard keyed there would be keyed on a value the UI owns and Claude rewrites, and
+its correctness would rest on runtime retitling behaviour **this repo cannot assert** — which is
+the point regardless of how that check lands. Keyed on `creationOptions` it rests on nothing of
+the kind.
 
 The stake is why this is not cosmetic: a guard that stops matching does not fail loudly — it
 opens a **second** panel onto the same tmux session, attaching a second tmux client, on every
