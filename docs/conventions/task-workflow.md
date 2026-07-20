@@ -186,8 +186,10 @@ For each task, in order:
    `gate_r<N>.log`). Green spawns nothing and exits to review. Red spawns a fresh `test-fixer`
    (Sonnet) with the gate log — its whole job is making the gate green: mechanical fixes it
    commits itself; non-trivial failures go in `test_results_r<N>.md` with outcome `issues`, and
-   the **same** writer session is resumed to fix them. The gate re-runs after every fixer/writer
-   round — a fixer's `clean` is confirmed, never trusted. A 3rd fixer round with the gate still
+   a **fresh** writer session fixes them (its inputs — the escalation, `task.json`, `plan.md`, the
+   branch diff — are all on disk; resuming the original session made fix rounds cost ~2.2× per
+   turn on accumulated context, token-usage baseline 2026-07-20 §2). The gate re-runs after every
+   fixer/writer round — a fixer's `clean` is confirmed, never trusted. A 3rd fixer round with the gate still
    red triggers a consult. The fixer never audits the change or fact-checks prose; finding
    issues is the reviewer's job.
 4. **Review loop — 3 rounds, extendable to 5.** Fresh `code-reviewer` over the branch diff
@@ -198,8 +200,13 @@ For each task, in order:
    approach**: deviating from the plan while meeting the requirements is not a finding; a missed
    planned edge behavior, a broken pinned interface, or a silent substitution against `slice.md`
    is. The reviewer is told the slice spans multiple tasks — only this task's scope is under
-   review. `signoff` → merge. `issues` → the writer session fixes, the gate re-checks (red gets
-   one fixer round), then the next review round.
+   review. `signoff` → merge. `issues` → a fresh writer session fixes (reading the review, the
+   plan, and the earlier rounds' `writeup_r*.md` from the task folder), the gate re-checks (red
+   gets one fixer round), then the next review round.
+   **Rounds 2+ are delta-scoped**: the reviewer verifies the previous round's findings against
+   the fix range (`<previously-reviewed HEAD>..HEAD`) and reviews the fix commits for new
+   problems, instead of re-reading the whole branch diff it already reviewed. An unchanged HEAD
+   (nothing committed since the last round) falls back to a full review.
    The final round without signoff triggers a consult, which chooses: `another_round` (the findings
    look fixed but **no reviewer has seen the fix** — spend a round to confirm it), `merge_flagged`
    (merge; the findings reach the operator at slice end), or `bail`.
@@ -213,7 +220,10 @@ For each task, in order:
    gate cannot merge**: unless HEAD is the commit the gate last verified green, the gate re-runs
    here, and red bails (`gate_red`). Red can stall a task; it can never ship.
 6. **Checkpoint.** Fresh consult reads the slice state and the merged result: `proceed`, `amend`
-   (it edits upcoming task folders directly — inserting or adjusting tasks), or `bail`.
+   (it edits upcoming task folders directly — inserting or adjusting tasks), or `bail`. Skipped
+   after the slice's final task — there is no remaining breakdown to judge, and all 21 final-task
+   checkpoints in the measured corpus chose `proceed`; post-slice gaps belong to final
+   verification.
 
 Commit discipline makes resets safe: the writer's work is always committed before a fixer runs, so
 "drop the fixer's changes" is a clean `git reset --hard` to the last writer commit.

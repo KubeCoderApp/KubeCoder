@@ -108,6 +108,15 @@ def _transcript_path(cwd: Path | str, session_id: str | None) -> str | None:
                / f"{session_id}.jsonl")
 
 
+def _orchestrator_record() -> dict | None:
+    """The interactive session that launched this loop (same mechanism as
+    task_runner._orchestrator_record). None when run by hand."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return None
+    return {"session": sid, "transcript": _transcript_path(Path.cwd(), sid)}
+
+
 # ---------------------------------------------------------------------------
 # Dispatch prompts. Role contracts live in the agent definitions; prompts
 # carry only instance data — pointers into the slice folder, never relayed
@@ -503,6 +512,7 @@ class PlanLoop:
             self.state = {
                 "slice": self.slice_name,
                 "created_at": _now_iso(),
+                "orchestrator": _orchestrator_record(),
                 # An existing breakdown (a reset re-plan) enters at review.
                 "phase": "reviewing" if has_tasks else "writing",
                 "writer_rounds": 0,

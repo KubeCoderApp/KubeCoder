@@ -136,6 +136,18 @@ def _transcript_path(cwd: Path | str, session_id: str | None) -> str | None:
                / f"{session_id}.jsonl")
 
 
+def _orchestrator_record() -> dict | None:
+    """The interactive session that launched this run (Claude Code exports
+    its id to Bash children), so cost attribution can count the orchestrator
+    — previously the one session class recorded nowhere. None when run by
+    hand. The transcript path assumes the orchestrator's project dir is the
+    cwd it launched us from."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return None
+    return {"session": sid, "transcript": _transcript_path(Path.cwd(), sid)}
+
+
 # ---------------------------------------------------------------------------
 # Dispatch prompts. Role contracts live in the agent definitions; prompts
 # carry only instance data. Consults run bare, so their prompt is the protocol.
@@ -159,16 +171,27 @@ the deterministic gate and the code-reviewer are the only checks after you.
 """
 
 WRITER_FIX_PROMPT = """\
-The test-fixer escalated gate failures it must not fix itself. Read
-{results_path} and fix them. Commit your fixes, update grounding.md if any
-behavioral claims changed, then write your verdict to {verdict_path}.
+You are fixing task {task_id} of slice {slice_name}.
+Task folder: {task_dir}
+
+The test-fixer escalated gate failures it must not fix itself: read
+{results_path}. task.json and plan.md in the task folder carry the task's
+intent; the branch's work so far is git diff {merge_base}..HEAD. Fix the
+escalated failures. Commit your fixes, update grounding.md if any behavioral
+claims changed, then write your verdict to {verdict_path}.
 """
 
 WRITER_REVIEW_FIX_PROMPT = """\
-The code-reviewer found issues with the task's branch. Read {review_path} and
-resolve every finding (the reviewer describes problems; the fix design is
-yours). Update the grounding.md entries your fixes touch — re-open the source
-for each. Commit your fixes, then write your verdict to {verdict_path}.
+You are resolving review findings for task {task_id} of slice {slice_name}.
+Task folder: {task_dir}
+
+The code-reviewer found issues with the task's branch (the work under review
+is git diff {merge_base}..HEAD). Read {review_path} and resolve every finding
+(the reviewer describes problems; the fix design is yours). task.json and
+plan.md carry the task's intent; the writeup_r*.md files record what earlier
+rounds considered and rejected — check them before re-deciding anything.
+Update the grounding.md entries your fixes touch — re-open the source for
+each. Commit your fixes, then write your verdict to {verdict_path}.
 """
 
 FIXER_PROMPT = """\
@@ -199,6 +222,26 @@ multiple tasks — only this task's scope is under review.
 When the task produced behavior-describing prose, {task_dir}/grounding.md is
 the writer's claim→source ledger: verify the citations rather than re-deriving
 every claim from scratch (your contract has the rule).
+
+Write your review to {task_dir}/code_review_r{round}.md and your verdict to
+{verdict_path}.
+"""
+
+REVIEWER_DELTA_PROMPT = """\
+Re-review task {task_id} of slice {slice_name} (review round {round}) on
+branch {branch}. Round {prev_round} reviewed the full branch diff and found
+issues: {prev_review}. The writer's response since then is git diff
+{fix_range} — that range is this round's subject; the rest of the branch
+(git diff {merge_base}..HEAD) was reviewed last round and is context, not
+re-review scope.
+
+Verify that every round-{prev_round} finding is actually resolved — re-open
+the code, do not take the writer's writeup on faith — and review the fix
+commits themselves for new problems, including interactions with the branch
+code they touch. The requirements are unchanged: {slice_dir}/slice.md,
+{task_dir}/task.json, {task_dir}/plan.md, and the relevant acceptance
+criteria in {slice_dir}/acceptance_criteria.json. Re-verify the grounding.md
+entries the fixes touched.
 
 Write your review to {task_dir}/code_review_r{round}.md and your verdict to
 {verdict_path}.
@@ -464,9 +507,10 @@ class Runner:
 
     def _spawn(self, role: str, prompt: str, cwd: Path, verdict_path: Path,
                task_id: str | None, round_: int,
-               agent: str | None = None,
-               resume_session: str | None = None) -> tuple[dict, str | None]:
-        """Run one session; return (verdict, session_id).
+               agent: str | None = None) -> tuple[dict, str | None]:
+        """Run one session; return (verdict, session_id). Every spawn is a
+        fresh session — the only resumed sessions are crash reattaches
+        (below) and protocol nudges.
 
         A session failure, timeout, or missing/invalid verdict raises Bailout
         via the caller's policy — here it returns outcome="blocked" with the
@@ -474,7 +518,7 @@ class Runner:
         """
         label = f"[task {task_id}] [{role}]" if task_id else f"[{role}]"
         prompt, resume_session = self._resolve_reattach(
-            role, task_id, prompt, verdict_path, resume_session, label)
+            role, task_id, prompt, verdict_path, label)
         self.log(f"{label} session starting"
                  + (" (resume)" if resume_session else ""))
         verdict_path.unlink(missing_ok=True)
@@ -556,17 +600,16 @@ class Runner:
         return verdict, session_id
 
     def _resolve_reattach(self, role: str, task_id: str | None, prompt: str,
-                          verdict_path: Path, resume_session: str | None,
+                          verdict_path: Path,
                           label: str) -> tuple[str, str | None]:
         """If this spawn matches the session a crashed run left in flight,
         resume that session with a recovery prompt instead of dispatching
         fresh. Consults never reattach (cheap, and their action vocabulary
-        may have changed); an intentional resume is never overridden."""
+        may have changed)."""
         r = self._reattach
-        if not (r and r.get("session") and resume_session is None
-                and role in VERDICTS
+        if not (r and r.get("session") and role in VERDICTS
                 and r.get("role") == role and r.get("task") == task_id):
-            return prompt, resume_session
+            return prompt, None
         self._reattach = None
         self.log(f"{label} reattaching to the interrupted session "
                  f"{r['session']}")
@@ -655,9 +698,13 @@ class Runner:
                 task_dir=task_dir, verdict_path=verdict_path,
             )
 
-        def spawn_writer(build_prompt, fresh: bool) -> dict:
+        def spawn_writer(build_prompt) -> dict:
             """build_prompt(verdict_path) → prompt; the round number is
-            allocated here so prompt and expected verdict file always agree."""
+            allocated here so prompt and expected verdict file always agree.
+            Every round is a fresh session — fix rounds read their inputs from
+            the durable task folder instead of resuming the prior round's
+            context, whose accumulated size made resumed rounds cost ~2.2×
+            round 1 per turn (token-usage baseline 2026-07-20, §2)."""
             ts["writer_rounds"] += 1
             r = ts["writer_rounds"]
             self._save_state()
@@ -665,9 +712,8 @@ class Runner:
                 "code-writer", build_prompt(writer_verdict_path(r)),
                 project_dir, writer_verdict_path(r),
                 task_id, r, agent="code-writer",
-                resume_session=None if fresh else ts["writer_session"],
             )
-            if fresh and session:
+            if session:
                 ts["writer_session"] = session
             self._ensure_committed(task_id, "code-writer",
                                    ts["writer_session"], project_dir)
@@ -693,10 +739,10 @@ class Runner:
 
         # ---- write stage ----
         if ts["stage"] == "writer":
-            verdict = spawn_writer(initial_writer_prompt, fresh=True)
+            verdict = spawn_writer(initial_writer_prompt)
             while verdict["outcome"] == "blocked":
                 handle_blocked(verdict, "code-writer")  # returns retry or raises
-                verdict = spawn_writer(initial_writer_prompt, fresh=True)
+                verdict = spawn_writer(initial_writer_prompt)
             if verdict["outcome"] == "missing-task":
                 raise Bailout("missing-task", task=task_id,
                               details=verdict.get("summary", ""))
@@ -760,12 +806,14 @@ class Runner:
                     if ts["test_rounds"] >= TEST_ROUND_CAP:
                         continue
                     fix = spawn_writer(lambda vp, _r=r: WRITER_FIX_PROMPT.format(
+                        task_id=task_id, slice_name=self.slice_name,
+                        task_dir=task_dir, merge_base=merge_base,
                         results_path=task_dir / f"test_results_r{_r}.md",
                         verdict_path=vp,
-                    ), fresh=False)
+                    ))
                     if fix["outcome"] == "blocked":
                         handle_blocked(fix, "code-writer")
-                        spawn_writer(initial_writer_prompt, fresh=True)
+                        spawn_writer(initial_writer_prompt)
                 # clean → the loop re-runs the gate to confirm
             ts["stage"] = "review"
             self._save_state()
@@ -816,15 +864,34 @@ class Runner:
                 if not reattach_pending("code-reviewer"):
                     ts["review_rounds"] += 1
                 r = ts["review_rounds"]
-                self._save_state()
-                verdict, _ = self._spawn(
-                    "code-reviewer",
-                    REVIEWER_PROMPT.format(
+                # Round 1 reviews the whole branch; later rounds verify the
+                # previous round's findings against just the fix range. Full
+                # review is the fallback whenever there is no usable range
+                # (blocked-reviewer retry on an unchanged HEAD, resumed old
+                # state without reviewed_head).
+                head = self.git("rev-parse", "HEAD")
+                prev_head = ts.get("reviewed_head")
+                if r > 1 and prev_head and prev_head != head:
+                    reviewer_prompt = REVIEWER_DELTA_PROMPT.format(
+                        task_id=task_id, slice_name=self.slice_name,
+                        round=r, prev_round=r - 1, branch=branch,
+                        merge_base=merge_base,
+                        fix_range=f"{prev_head}..HEAD",
+                        prev_review=task_dir / f"code_review_r{r - 1}.md",
+                        task_dir=task_dir, slice_dir=self.slice_dir,
+                        verdict_path=task_dir / f"review_result_r{r}.json",
+                    )
+                else:
+                    reviewer_prompt = REVIEWER_PROMPT.format(
                         task_id=task_id, slice_name=self.slice_name,
                         round=r, merge_base=merge_base, branch=branch,
                         task_dir=task_dir, slice_dir=self.slice_dir,
                         verdict_path=task_dir / f"review_result_r{r}.json",
-                    ),
+                    )
+                ts["reviewed_head"] = head
+                self._save_state()
+                verdict, _ = self._spawn(
+                    "code-reviewer", reviewer_prompt,
                     project_dir, task_dir / f"review_result_r{r}.json",
                     task_id, r, agent="code-reviewer",
                 )
@@ -837,9 +904,11 @@ class Runner:
                     continue
                 # issues / critical → writer fixes; the gate then re-checks
                 fix = spawn_writer(lambda vp, _r=r: WRITER_REVIEW_FIX_PROMPT.format(
+                    task_id=task_id, slice_name=self.slice_name,
+                    task_dir=task_dir, merge_base=merge_base,
                     review_path=task_dir / f"code_review_r{_r}.md",
                     verdict_path=vp,
-                ), fresh=False)
+                ))
                 if fix["outcome"] == "blocked":
                     handle_blocked(fix, "code-writer")
                 # Red after a review fix gets one fixer round; still red →
@@ -866,9 +935,11 @@ class Runner:
                             attempts -= 1  # the retry re-runs this round
                     elif fverdict["outcome"] == "issues":
                         spawn_writer(lambda vp, _fr=fr: WRITER_FIX_PROMPT.format(
+                            task_id=task_id, slice_name=self.slice_name,
+                            task_dir=task_dir, merge_base=merge_base,
                             results_path=task_dir / f"test_results_r{_fr}.md",
                             verdict_path=vp,
-                        ), fresh=False)
+                        ))
             ts["stage"] = "merging"
             self._save_state()
 
@@ -901,6 +972,16 @@ class Runner:
             self.log(f"[task {task_id}] merged into {base}")
 
         # ---- checkpoint ----
+        # The checkpoint judges whether the *remaining* breakdown still holds,
+        # so it has no subject once the last pending task has merged — and all
+        # 21 final-task checkpoints in the measured corpus chose `proceed`
+        # (token-usage action plan, 2026-07-20). Follow-up work discovery
+        # belongs to final verification's findings consult.
+        if not [d for d in self.discover_tasks()
+                if self._task_state(d.name)["status"] != "merged"]:
+            self.log(f"[task {task_id}] final task merged — checkpoint "
+                     "skipped")
+            return
         # The merge's file stat rides in the prompt so the consult's tier-1
         # judgment (summaries + stat) needs no git archaeology of its own.
         stat_lines = self.git(
@@ -1081,6 +1162,7 @@ class Runner:
             self.state = {
                 "slice": self.slice_name,
                 "created_at": _now_iso(),
+                "orchestrator": _orchestrator_record(),
                 "phase": "tasks",
                 "base_branch": self._current_branch(),
                 "verification_rounds": 0,
