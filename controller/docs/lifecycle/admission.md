@@ -63,15 +63,17 @@ the same things:
 - **sync** — `sync_service.sync` composes its *candidate* **first**, before it does anything: the
   repo clones, the `full_sync` stop→start, and the front-Service reconcile all come after. So a
   manifest refused at compose leaves the running env untouched. It maps `ManifestInvalid` to
-  `422 problem+json` `validation-error` — and maps **nothing else**, so anything the composer raises
-  that is not a `ManifestInvalid` escapes to Starlette as a plain 500.
+  `422 problem+json` `validation-error`, and `CatalogUnavailable` to `503`
+  `secret-catalog-unavailable` (the catalog Secret is an upstream dependency, so its failure is not
+  unprocessable *input*). It maps **nothing else**, so anything else the composer raises still
+  escapes to Starlette as a plain 500.
 
 Hence the shape every manifest check shares: a **pure, free-standing** validator in `podcomposer.py`
 (deliberately not a composer method) raising `ManifestInvalid`, callable from both seams.
 
 | guard | refuses |
 | --- | --- |
-| `validate_catalog_names` | a `profile`, a `services` entry, or a `secrets` **value** naming an entry absent from `profiles` / `services` / `secretCatalog` — every unknown name **of those three** in one message (the toolchain check below is separate, and raises on the first) |
+| `validate_catalog_names` | a `profile`, a `services` entry, or a `secrets` **value** naming an entry absent from `profiles` / `services` / the live catalog Secret's key set — every unknown name **of those three** in one message (the toolchain check below is separate, and raises on the first) |
 | `validate_home_overlays` | a `homeOverlays` / selected-toolchain overlay entry whose derived volume name is invalid or collides ([pod-composition.md](../kubernetes/pod-composition.md)) |
 | `validate_shared_repos` | a `shared: true` repo whose url won't parse, or whose derived clone folder / mount path collides |
 | `_selected_toolchains` | a `tools[].use` naming a toolchain absent from the catalog — this one checks *inside* the catalog lookup, so it is correct wherever the lookup is first reached |
@@ -95,6 +97,15 @@ On the create path the guards run **after the clone** (the manifest comes from t
 **before** the post-manifest `storage.ensure_env`, so a rejected manifest mkdirs no overlay/service
 dir and applies no pod. `compose()` then re-runs them; they are pure, so the second call is free.
 
+**Free, but its *input* is not.** `validate_catalog_names` takes the admissible secret names as a
+parameter, and obtaining them is a live read of the catalog Secret (`SecretCatalog.names`) — the one
+thing in this block that costs a cluster round trip. Each seam resolves its own, so a create pays the
+read twice: once for the explicit call here and once inside `compose()`. That is per bring-up attempt,
+not per projection, and the alternative — caching the set — would put a staleness window between an
+ESO update and what the controller admits, which is a worse thing to owe. Taking the set as a
+parameter is also what keeps the validator pure and callable from both seams; a validator that read
+the Secret itself could not be.
+
 Their **order** there is load-bearing too, for a smaller reason: `validate_catalog_names` goes first,
 because `validate_home_overlays` resolves the toolchain selectors (via `_selected_toolchains`) and
 would otherwise pre-empt it — but only on create, where it is called explicitly, and not on sync,
@@ -111,9 +122,35 @@ every waiting reason except the image-pull ones into the generic `Starting pod` 
 reports "Starting pod" indefinitely, with no error anywhere. Refusing the name is what stops that pod
 from being applied.
 
-The guard closes only the **config-authored** subset of that hole. The same silent wedge stays
+The guard closes only the **manifest-authored** subset of that hole. The same silent wedge stays
 reachable by other routes — an unsatisfiable affinity, a missing ConfigMap behind a volume, an
-image-pull failure — and via the composer's **fixed** catalog keys (`GITHUB_CATALOG_KEY`, the three
-`KUBECONFIG_*_KEY`s), which are controller-authored and are cross-checked against `secretCatalog`
-nowhere. The status model's blindness to a wedged Pending pod is a separate, larger bug, tracked in
-Triage (#211).
+image-pull failure. The status model's blindness to a wedged Pending pod is a separate, larger bug,
+tracked in Triage (#211).
+
+### The controller's own catalog keys are a deployment invariant
+
+The composer's **fixed** catalog keys — `GITHUB_CATALOG_KEY` and the three `KUBECONFIG_*_KEY`s,
+collected as `REQUIRED_CATALOG_KEYS` — are **controller-authored**, not manifest-authored. They are
+checked while the admissible name set is resolved (`SecretCatalog.names`), and a catalog missing any
+of them refuses composition with `CatalogUnavailable`.
+
+The demarcation is **who declares the key**, not how important any individual key is:
+
+- **The controller's own enumerated keys** are the minimal set the deployment requires from ESO. All
+  of them are required, with **no per-key special-casing and no gating on whether a given environment
+  happens to project one** — three of the four are projected only under some manifest/config
+  conditions, and that is deliberately irrelevant. A missing key is a deployment fault, so it is an
+  `error` and composition fails.
+- **Manifest-declared names** (`profile`, `services`, `secrets` values, `tools[].use`) are the
+  operator's, and are checked against the catalog per manifest by the guards above.
+
+The failure this closes: the kubeconfig volumes are **not** `optional`, so a key missing from the real
+Secret was already a hard pod failure — but nothing checked it in advance, and the pod sat Pending
+forever with no error. Checking at admission turns that into a refusal that says what is wrong.
+
+A catalog that **cannot be read at all** (absent, or any non-404 API error) is the *other* fatal
+condition, and it is deliberately **not** collapsed into an empty admissible set: an empty set would
+reject every `secrets:` entry in the fleet, turning one ESO hiccup into a fleet-wide admission outage
+on every running env's next sync. A Secret that reads fine but carries **no keys** is not "unreadable"
+— it is read-OK-with-no-keys, and fails the required-key check above. Neither condition is a fault in
+the operator's `.kubecoder/config.yaml`, so neither is titled as though it were.

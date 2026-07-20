@@ -222,7 +222,8 @@ SHARED_REPOS_ANNOTATION = "kubecoder.local/shared-repos"
 # (selecting exactly that key) + a subPath dev-container volumeMount that lands it as a FILE
 # at the target path under ``~/.kube`` — by reference from the ESO catalog (D031), never
 # copied. The base ``config`` is projected for EVERY env; the two write files are gated on the
-# effective grant. Fixed key→path constants (not driven by the secret_catalog list).
+# effective grant. Fixed key→path constants — controller-authored, not manifest-declared, which is
+# why all three are required of the catalog unconditionally (:data:`REQUIRED_CATALOG_KEYS`).
 KUBECONFIG_BASE_KEY = "kubeconfig"
 KUBECONFIG_DEV_WRITE_KEY = "kubeconfig-dev-write"
 KUBECONFIG_PRD_WRITE_KEY = "kubeconfig-prd-write"

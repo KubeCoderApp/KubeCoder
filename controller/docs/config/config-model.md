@@ -8,10 +8,17 @@ The controller's configuration is two layers (`config.py`), distinct from the wi
 `ControllerConfig` is parsed from a YAML ConfigMap the chart mounts (D058). It is a `ConfigModel` —
 camelCase authoring keys, snake_case fields, `extra="forbid"` (so an unknown key is a loud startup
 error, and a key the chart renders must have a matching field). It carries: the profiles, the service
-catalog, the toolchain catalog, the secret catalog (ESO key names), the namespace whitelist, env-pod
-placement (affinity/tolerations), storage roots, images, the per-node admission caps, the
-default-manifest knobs, the kube-access write defaults, the `externalBaseUrl`, the optional
-`headlampLogsUrl`, and the projected `timezone`.
+catalog, the toolchain catalog, the namespace whitelist, env-pod placement (affinity/tolerations),
+storage roots, images, the per-node admission caps, the default-manifest knobs, the kube-access write
+defaults, the `externalBaseUrl`, the optional `headlampLogsUrl`, and the projected `timezone`.
+
+It does **not** carry the secret catalog. The admissible secret names are the **key set of the live
+ESO-materialised catalog Secret**, read per composition — one declaration, not a chart-supplied copy
+of one ([secrets-and-kubeconfig.md](../kubernetes/secrets-and-kubeconfig.md)). Only the Secret's
+*name* is configured, and that is an operational setting (`Settings.catalog_secret_name`), not a
+config-file key. `extra="forbid"` is what makes the removal safe to land ahead of the chart: a
+controller still handed `secretCatalog` refuses to start, loudly, instead of booting with an empty
+admissible set and refusing every environment's secrets.
 
 Two authoring choices matter:
 
