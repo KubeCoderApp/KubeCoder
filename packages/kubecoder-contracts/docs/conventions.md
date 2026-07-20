@@ -133,6 +133,10 @@ Two properties make the rule durable, and both are deliberate:
   controller, so that tie cannot hold by construction — a **controller-side test** is what enforces
   it, and it is required rather than optional.
 
+`is_valid_env_var_name` (same module) is the second predicate under this rule: the POSIX name-shape
+check is applied to the manifest level by `Manifest._validate_env` and to the profile level by the
+controller's startup guard, from one definition rather than a copy of the pattern in each caller.
+
 ## Module → surface mapping
 
 The package is the single source of truth for the three API surfaces plus several non-HTTP

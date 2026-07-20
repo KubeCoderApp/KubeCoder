@@ -73,6 +73,15 @@ non-secret variables, from two levels: the profile's setup-wide `env`
 ([config-model.md](../config/config-model.md)) and the manifest's per-project `env` (D038). Both are
 `{name, value}` only — no `valueFrom` at either level.
 
+The symmetry with `manifest.secrets` — a fifth `controllerConfig` catalog the manifest opts into by
+name — was considered and **rejected on principle**, not overlooked. A catalog exists to allowlist
+names against a **second store**: `secretCatalog` names what the controller admits (a `secrets`
+value absent from it is refused by `validate_catalog_names`), while ESO's materialized leaf is what
+actually exists, and nothing cross-checks the two. An `env` block has no second store — it **is**
+the truth, written where it is declared — so the asymmetry between the secret and non-secret paths
+is deliberate. An opt-in-by-name indirection layer here would buy no safety and reintroduce exactly
+that drift.
+
 The merge is **by name**: the profile's entries first, the manifest's replacing any name declared at
 both levels, and names present at only one level unioned in. Both inputs are already duplicate-free
 (the manifest by its own parse-time validator, the profile by the startup guard), so the merge needs
