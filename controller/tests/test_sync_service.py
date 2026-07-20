@@ -29,7 +29,11 @@ from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import MetadataStore
-from kubecoder_controller.podcomposer import CATALOG_UNAVAILABLE_TITLE, PodComposer
+from kubecoder_controller.podcomposer import (
+    CATALOG_UNAVAILABLE_TITLE,
+    PodComposer,
+    degrade_catalog_names,
+)
 
 from .conftest import (
     CATALOG_SECRET_NAME,
@@ -640,6 +644,42 @@ def test_sync_records_nothing_on_the_environments_issue_list(
     meta = metadata_store.read(ENV_ID)
     assert meta is not None
     assert meta.issues == [sentinel]
+
+
+def test_sync_of_an_env_brought_up_degraded_leaves_the_warning_that_names_the_typo(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The other side of the test above, and the case the no-delta rule is most often read wrongly
+    # for. "A sync tells you nothing about the typo" is a claim about the SYNC, never about the
+    # list: an environment brought up with the typo ALREADY present was composed degraded around
+    # it, so re-syncing that same manifest is squarely the no-delta class (empty restartNeeded,
+    # 200) while the list still carries that bring-up's warning, naming the very name the sync is
+    # silent about. A `200` is therefore not evidence that the list is silent too.
+    #
+    # The seeded entries are the PRODUCTION wording, taken from the same degrade_catalog_names call
+    # compose() makes rather than a literal, because what they stand in for is the degraded
+    # bring-up this harness does not drive. That a real _bring_up of such a manifest files exactly
+    # these, and that they survive its success, is test_environment_service's
+    # test_a_degrade_warning_survives_a_successful_bring_up.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["secrets"] = {**SAMPLE_MANIFEST["secrets"], "GHOST_VAR": "ghost-key"}
+    context, _ = _make_running(config, settings, metadata_store, on_disk=on_disk)
+    filed = degrade_catalog_names(
+        Manifest.model_validate(on_disk),
+        config,
+        fake_secret_catalog().names(),
+        catalog_secret_name=CATALOG_SECRET_NAME,
+    ).issues
+    assert len(filed) == 1
+    metadata_store.append_issue(ENV_ID, filed[0])
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.restart_needed == []  # the no-delta class: the pod already runs the degrade
+    meta = metadata_store.read(ENV_ID)
+    assert meta is not None
+    assert meta.issues == filed  # the sync neither added to the list nor cleared it...
+    assert "GHOST_VAR" in meta.issues[0].title  # ...and what is on it NAMES the mistyped entry
 
 
 def test_sync_of_a_newly_broken_name_reports_restart_needed_not_a_warning(
