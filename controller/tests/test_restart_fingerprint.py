@@ -33,7 +33,13 @@ from kubecoder_controller.restart_fingerprint import (
     fingerprint_from_composed,
 )
 
-from .conftest import SAMPLE_CONFIG, SAMPLE_DEPLOYMENT_ID, SAMPLE_MANIFEST, FakeCoreV1
+from .conftest import (
+    SAMPLE_CONFIG,
+    SAMPLE_DEPLOYMENT_ID,
+    SAMPLE_MANIFEST,
+    FakeCoreV1,
+    fake_secret_catalog,
+)
 
 CATALOG = "kubecoder-secret-catalog"
 DEV_NAME = "dev"
@@ -44,7 +50,7 @@ def _config() -> ControllerConfig:
 
 
 def _composer(config: ControllerConfig) -> PodComposer:
-    return PodComposer(config, "kubecoder-prd", CATALOG, SAMPLE_DEPLOYMENT_ID)
+    return PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
 
 
 def _compose(manifest_overrides: dict[str, Any] | None = None) -> ComposedEnv:

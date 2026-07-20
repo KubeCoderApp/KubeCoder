@@ -59,7 +59,7 @@ from .manifest_reader import (
     repo_dir_name,
 )
 from .metadata import MetadataStore
-from .podcomposer import PodComposer
+from .podcomposer import CATALOG_UNAVAILABLE_TITLE, CatalogUnavailable, PodComposer
 from .restart_fingerprint import (
     compute_restart_deltas,
     fingerprint,
@@ -107,7 +107,9 @@ class SyncService:
         # ``compose`` can raise ``ManifestInvalid`` for a controller-reserved-name collision (a
         # tool name shadowing the dev/home-seed container); map it to 422 here as
         # ``_read_manifest`` does for the contract layer, so the sync path returns a clean
-        # validation_error, not a 500 (REQ-SYNC).
+        # validation_error, not a 500 (REQ-SYNC). It can also raise ``CatalogUnavailable`` while
+        # resolving the admissible secret names off the live catalog Secret — a different fault with
+        # a different answer, mapped separately below.
         try:
             candidate = self._composer.compose(
                 env_id,
@@ -122,6 +124,19 @@ class SyncService:
                 422,
                 ProblemType.validation_error,
                 ".kubecoder/config.yaml is invalid",
+                detail=str(exc),
+            ) from exc
+        except CatalogUnavailable as exc:
+            # 503, NOT 422, and never an unhandled 500. The catalog Secret being unreadable (or
+            # missing a controller-enumerated key) is an UPSTREAM DEPENDENCY failure — ESO has not
+            # materialised it, or the API read failed — not unprocessable input, so a 422 would keep
+            # pointing at a request that is fine. The condition is fleet-wide by construction: it
+            # hits every running env's next sync, which is why it gets a distinct type naming the
+            # CATALOG rather than riding the manifest mapping above (which stays exactly as it is).
+            raise ProblemException(
+                503,
+                ProblemType.secret_catalog_unavailable,
+                CATALOG_UNAVAILABLE_TITLE,
                 detail=str(exc),
             ) from exc
 

@@ -84,6 +84,7 @@ from . import layout, naming
 from .config import ControllerConfig, ProfileConfig, ToolchainConfig
 from .constants import DEPLOYMENT_ID_ANNOTATION, env_labels, front_service_labels
 from .gitclient import repo_slug
+from .k8s import K8sClient
 from .manifest_reader import ManifestInvalid, repo_dir_name
 
 CONTROL_PORT = 44555  # the worker's in-pod control API; high/reserved so it never collides
@@ -464,13 +465,119 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
         seen_path.add(extra.path)
 
 
-def validate_catalog_names(manifest: Manifest, config: ControllerConfig) -> None:
+# The catalog keys the CONTROLLER ITSELF composes into every env pod, as opposed to the names an
+# operator's manifest declares. This is the minimal set the deployment requires from ESO (D031), and
+# ALL of it is required regardless of how important any single key is: the demarcation is who
+# DECLARES the key, not per-key severity, so there is no per-key special-casing and no gating on
+# whether a given environment happens to project one. Derived from the composition constants rather
+# than re-listed, so a controller-authored key cannot drift out of the check.
+REQUIRED_CATALOG_KEYS: frozenset[str] = frozenset(
+    {
+        *GITHUB_CATALOG_KEY.values(),
+        KUBECONFIG_BASE_KEY,
+        KUBECONFIG_DEV_WRITE_KEY,
+        KUBECONFIG_PRD_WRITE_KEY,
+    }
+)
+
+# ONE title for both fatal catalog conditions, used at BOTH seams (the create path's recorded error
+# and the sync path's 503), settled here so the two cannot drift into separate wordings. It names
+# the CATALOG: neither condition is a fault in the operator's ``.kubecoder/config.yaml``, and a
+# title saying so would send them to fix a file that is fine.
+CATALOG_UNAVAILABLE_TITLE = "the secret catalog is unavailable"
+
+
+class CatalogUnavailable(Exception):
+    """The catalog Secret is not usable — it could not be read **at all** (absent, or the API read
+    failed), or it read fine but omits one of the controller's own :data:`REQUIRED_CATALOG_KEYS`.
+
+    Deliberately **not** a :class:`ManifestInvalid`. Nothing about the manifest is wrong, so this
+    must not reach the ``validation_error`` / ``.kubecoder/config.yaml is invalid`` mapping that
+    exception carries at either seam; it is an upstream dependency failure, which is why the sync
+    seam answers ``503`` rather than ``422``.
+
+    Kept strictly separate from "the catalog read fine but a manifest names a key it lacks", which
+    stays a ``ManifestInvalid``. Collapsing an unreadable catalog into an empty admissible set would
+    turn one ESO hiccup into a fleet-wide admission outage hitting every running env's next sync —
+    the whole reason the two branches exist."""
+
+
+class SecretCatalog:
+    """The single live source of the admissible secret names: the **key set** of the
+    ESO-materialised catalog Secret named by ``Settings.catalog_secret_name``.
+
+    Reads the Secret's ``data`` **keys only, never a value**. The controller has no business
+    decrypting catalog contents — catalog secrets reach a pod by ``secretKeyRef`` and are never read
+    into the controller (D031); see ``docs/kubernetes/secrets-and-kubeconfig.md``.
+
+    One cluster read per resolution, no cache. Resolution happens per bring-up attempt and per sync,
+    not per projection pass, so the read is cheap where it lands; a cache would instead make the
+    delay between an ESO update and the controller admitting the new key unpredictable, and that
+    staleness window would become part of the admission contract."""
+
+    def __init__(self, k8s: K8sClient, secret_name: str) -> None:
+        self._k8s = k8s
+        self._secret_name = secret_name
+
+    @property
+    def secret_name(self) -> str:
+        """The Secret's name — also what the composer emits as ``secretKeyRef.name``, so the name
+        the controller READS the catalog from and the name it REFERENCES cannot drift apart."""
+        return self._secret_name
+
+    def names(self) -> frozenset[str]:
+        """The admissible catalog key names, with the controller's own required keys asserted.
+
+        Raises :class:`CatalogUnavailable` for both fatal conditions, which the caller must not
+        collapse into an empty set:
+
+        - the Secret could not be read at all — absent (``get_secret`` returns ``None`` on 404) or
+          any other ``ApiException`` (403, 500, timeout), which ``K8sClient._get`` re-raises;
+        - the Secret read fine but omits a :data:`REQUIRED_CATALOG_KEYS` entry. A Secret with an
+          empty or absent ``data`` map is THIS case, not the one above: read-OK-with-no-keys is not
+          unreadable, and conflating them re-collapses the split."""
+        from kubernetes.client.rest import ApiException
+
+        try:
+            secret = self._k8s.get_secret(self._secret_name)
+        except ApiException as exc:
+            raise CatalogUnavailable(
+                f"the catalog Secret {self._secret_name!r} could not be read from the cluster "
+                f"(API status {exc.status})"
+            ) from exc
+        if secret is None:
+            raise CatalogUnavailable(
+                f"the catalog Secret {self._secret_name!r} does not exist in namespace "
+                f"{self._k8s.namespace!r}; no environment can be composed until it is created"
+            )
+        # KEYS only — the values are never touched. ``data`` is None on a Secret with no keys, which
+        # is read-OK-with-no-keys: it falls through to the required-key check below and fails THERE,
+        # naming what is missing, rather than being reported as an unreadable catalog.
+        names = frozenset(secret.data or {})
+        missing = REQUIRED_CATALOG_KEYS - names
+        if missing:
+            raise CatalogUnavailable(
+                f"the catalog Secret {self._secret_name!r} is missing "
+                f"{', '.join(sorted(missing))}, which the controller composes into every "
+                "environment. Has ESO synced the catalog?"
+            )
+        return names
+
+
+def validate_catalog_names(
+    manifest: Manifest, config: ControllerConfig, catalog_names: frozenset[str]
+) -> None:
     """Reject a manifest that names a catalog entry which does not exist — the three catalog-backed
     manifest names the composer would otherwise dereference blind: ``profile`` (against
     ``config.profiles``), every ``services`` entry (``config.services``), and every ``secrets``
-    **value** (``config.secret_catalog``). The fourth catalog-backed name, a ``tools`` selector's
+    **value** (against ``catalog_names``). The fourth catalog-backed name, a ``tools`` selector's
     ``use``, is rejected by :func:`_selected_toolchains` instead — that one resolves the catalog
     entry, so its check lives inside the dereference.
+
+    ``catalog_names`` is the admissible secret-name set, resolved LIVE from the catalog Secret by
+    :meth:`SecretCatalog.names`. Taking it as a parameter is what keeps this validator **pure**:
+    resolving it is a cluster read, and a validator that did its own read could not be the
+    free-standing, repeatable function both seams call.
 
     A pure, free-standing validator like :func:`validate_home_overlays` /
     :func:`validate_shared_repos`, run at BOTH seams: at the head of :meth:`PodComposer.compose` (so
@@ -501,10 +608,11 @@ def validate_catalog_names(manifest: Manifest, config: ControllerConfig) -> None
     ``config.py`` already checks at config load. Empty ``services`` / ``secrets`` blocks are valid
     too.
 
-    NOT covered: the composer's FIXED catalog keys — ``GITHUB_CATALOG_KEY`` and the three
-    ``KUBECONFIG_*_KEY`` files — are controller-authored, not manifest-authored, and are not
-    cross-checked against ``config.secret_catalog`` anywhere. A deployment whose catalog omits one
-    of them still composes a pod referencing it (and wedges the same way)."""
+    NOT covered here, and deliberately so: the composer's FIXED catalog keys
+    (:data:`REQUIRED_CATALOG_KEYS`). They are controller-authored, not manifest-authored, so a
+    missing one is a **deployment** fault, not a manifest fault — it is asserted by
+    :meth:`SecretCatalog.names` while the name set is resolved, and raises
+    :class:`CatalogUnavailable` rather than ``ManifestInvalid``."""
     problems: list[str] = []
     # FALSY, not ``is not None``: ``ControllerConfig.profile`` resolves ``name or default_profile``,
     # so an empty string is a fall-back to the default exactly as an absent key is. Gating on
@@ -515,9 +623,8 @@ def validate_catalog_names(manifest: Manifest, config: ControllerConfig) -> None
     for name, _expose in _normalized_services(manifest):
         if name not in config.services:
             problems.append(f"service {name!r} names a service absent from the catalog")
-    catalog = frozenset(config.secret_catalog)
     for env_var, key in manifest.secrets.items():
-        if key not in catalog:
+        if key not in catalog_names:
             problems.append(f"secret {env_var}={key!r} names a secret absent from the catalog")
     if problems:
         raise ManifestInvalid("; ".join(problems))
@@ -577,7 +684,7 @@ class PodComposer:
         self,
         config: ControllerConfig,
         namespace: str,
-        catalog_secret_name: str,
+        catalog: SecretCatalog,
         deployment_id: str,
     ) -> None:
         # ``deployment_id`` is this controller deployment's identity (``Settings.deployment_id``,
@@ -585,10 +692,24 @@ class PodComposer:
         # taken at construction, not per compose(). REQUIRED, deliberately: a defaulted parameter
         # would let a composition root ship an UNSTAMPED pod (→ an env the boot roll can never see
         # as fresh, restarted on every controller start) without anything failing.
+        #
+        # ``catalog`` is the live admissible-name source, injected here for the same reason: the
+        # Secret's NAME is a per-process constant, so the reader that owns it is one too. It carries
+        # that name, so the composer has a single source for both what it ADMITS (the key set, read
+        # per composition) and what it REFERENCES (``secretKeyRef.name``) — they cannot drift.
         self._config = config
         self._namespace = namespace
-        self._catalog_secret_name = catalog_secret_name
+        self._catalog = catalog
+        self._catalog_secret_name = catalog.secret_name
         self._deployment_id = deployment_id
+
+    def catalog_names(self) -> frozenset[str]:
+        """The admissible secret names, resolved LIVE — a cluster read, not a free call.
+
+        Exposed for the create seam, which must run the catalog guard before ``storage.ensure_env``
+        provisions anything and so needs the set in hand ahead of ``compose``. Raises
+        :class:`CatalogUnavailable` exactly as :meth:`SecretCatalog.names` does."""
+        return self._catalog.names()
 
     def compose(
         self,
@@ -609,8 +730,9 @@ class PodComposer:
         # This is the only placement that reaches the SYNC seam: without it, a mistyped profile or
         # service is a raw KeyError → an unhandled 500, and a mistyped secrets value is not caught
         # at all (the pod applies and wedges Pending). Pure, so the create path calling it again in
-        # ``_bring_up`` is harmless.
-        validate_catalog_names(manifest, self._config)
+        # ``_bring_up`` is harmless — but RESOLVING the name set is a live Secret read, and that is
+        # what each seam pays for separately.
+        validate_catalog_names(manifest, self._config, self._catalog.names())
         profile = self._config.profile(manifest.profile)
         return ComposedEnv(
             config_map=self._env_config_map(env_id, repo, manifest, profile),

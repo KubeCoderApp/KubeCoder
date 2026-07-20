@@ -21,7 +21,9 @@ import pytest
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.metadata import EnvMetadata, EnvOp, MetadataStore
 from kubecoder_controller.testing import (
+    CATALOG_SECRET_NAME,
     PLACEMENT_NODE_LABELS,
+    SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
@@ -34,11 +36,13 @@ from kubecoder_controller.testing import (
     RecordingGit,
     _api_exception,
     build_controller_app,
+    fake_secret_catalog,
     make_context,
     make_store,
     now,
     sample_settings,
     seed_pod,
+    seed_secret_catalog,
     seed_worker_status,
     storage_aligned_config,
     write_env,
@@ -47,8 +51,10 @@ from kubecoder_controller.testing import (
 # Re-exported so every existing ``from .conftest import …`` keeps resolving after the move into
 # ``kubecoder_controller.testing``. Listed in ``__all__`` so the re-exports are not flagged unused.
 __all__ = [
+    "CATALOG_SECRET_NAME",
     "LEAD",
     "PLACEMENT_NODE_LABELS",
+    "SAMPLE_CATALOG_KEYS",
     "SAMPLE_CONFIG",
     "SAMPLE_DEPLOYMENT_ID",
     "SAMPLE_MANIFEST",
@@ -66,12 +72,14 @@ __all__ = [
     "SlowReadStore",
     "_api_exception",
     "build_controller_app",
+    "fake_secret_catalog",
     "make_context",
     "make_store",
     "now",
     "race",
     "sample_settings",
     "seed_pod",
+    "seed_secret_catalog",
     "seed_worker_status",
     "storage_aligned_config",
     "write_env",

@@ -399,6 +399,24 @@ def test_samba_extra_key_rejected() -> None:
         ControllerConfig.model_validate(data)
 
 
+def test_secret_catalog_key_is_rejected(tmp_path: Path) -> None:
+    # CT-05 + CT-27, the LOUD HALF of the deploy coupling. `ControllerConfig.secret_catalog` is
+    # gone: the admissible names come from the live catalog Secret's key set, not a chart-supplied
+    # list. Because the model is extra=forbid, a config still carrying `secretCatalog` is a
+    # STARTUP FAILURE rather than a silently ignored key.
+    #
+    # That is the deliberate landing order (this task before the chart task): with the field gone
+    # and the chart line still present, a deploy in between fails loud at startup and no
+    # environment is harmed. The reverse order would boot a controller with an empty admissible
+    # set and take out admission fleet-wide — which is exactly what CT-07 exists to prevent.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["secretCatalog"] = ["openai-api-key", "github-rw"]
+    with pytest.raises(ValidationError):
+        ControllerConfig.model_validate(data)
+    with pytest.raises(ConfigError):
+        load_config(_write(tmp_path, data))
+
+
 def test_unknown_default_profile_refuses_start(tmp_path: Path) -> None:
     data = copy.deepcopy(SAMPLE_CONFIG)
     data["defaultProfile"] = "ghost"

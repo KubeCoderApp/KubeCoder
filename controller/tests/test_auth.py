@@ -23,6 +23,7 @@ from .conftest import (
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     FakeCoreV1,
+    fake_secret_catalog,
     make_context,
     write_env,
 )
@@ -57,7 +58,7 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
 
     config = ControllerConfig.model_validate(_sample_config())
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     composed = composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", _manifest(on_disk), "tok", _env_token(ENV_ID), None

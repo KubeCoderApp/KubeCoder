@@ -23,10 +23,16 @@ from kubecoder_controller.gitclient import GitError
 from kubecoder_controller.k8s import K8sClient
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore, new_metadata
-from kubecoder_controller.podcomposer import PodComposer
+from kubecoder_controller.podcomposer import (
+    CATALOG_UNAVAILABLE_TITLE,
+    PodComposer,
+    SecretCatalog,
+)
 from kubecoder_controller.storage import StorageManager
 
 from .conftest import (
+    CATALOG_SECRET_NAME,
+    SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     DeferredExecutor,
@@ -34,6 +40,7 @@ from .conftest import (
     FakeRbacV1,
     InlineExecutor,
     make_store,
+    seed_secret_catalog,
     storage_aligned_config,
 )
 
@@ -139,6 +146,11 @@ class Harness:
         # sleep=no-op so the teardown pod-gone wait (and any create_pod terminating-retry) runs
         # instantly against FakeCoreV1's linger mode — mirrors make_context + every test_k8s test.
         self.k8s = K8sClient("kubecoder-prd", core, self.rbac, sleep=lambda _s: None)
+        # The composer's admissible-name source rides THIS harness's cluster, exactly as production
+        # wires it off the one K8sClient — so a test can make the catalog unreadable (pop it) or
+        # incomplete (reseed it) through ``h.core`` and the composer sees the change.
+        if CATALOG_SECRET_NAME not in core.secrets:
+            seed_secret_catalog(core, name=CATALOG_SECRET_NAME)
         self.cache = LiveCache()
         self.worker_status_cache = WorkerStatusCache()
         self.meta = MetadataStore(tmp_path)
@@ -157,7 +169,10 @@ class Harness:
             metadata_store=self.meta,
             storage=StorageManager(config),
             composer=PodComposer(
-                config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+                config,
+                "kubecoder-prd",
+                SecretCatalog(self.k8s, CATALOG_SECRET_NAME),
+                SAMPLE_DEPLOYMENT_ID,
             ),
             git=git,
             capacity=CapacityService(config, settings, self.store, self.k8s),
@@ -328,6 +343,57 @@ def test_create_provisions_toolchain_overlays(tmp_path: Path) -> None:
 
     assert (env_dir / "home" / ".espressif").is_dir()  # the toolchain's home overlay
     assert (env_dir / "home" / ".cache").is_dir()  # system-list overlay still provisioned
+
+
+def test_create_with_unreadable_catalog_records_a_catalog_error(tmp_path: Path) -> None:
+    # CT-07 + CT-08 + CT-33 on the CREATE seam. The refusal rides the same recorded-error path
+    # today's rejection uses (this task adds no recording machinery), so it lands as an
+    # `error`-severity entry on slice 103's stored list and the env derives `error` status.
+    # Crucially it is titled for the CATALOG, not the manifest: the operator's config.yaml is fine
+    # and a title saying otherwise sends them to fix the wrong thing.
+    manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}}
+    core = FakeCoreV1()
+    h = _harness(tmp_path, git=WritingGit(manifest), core=core)
+    core.secrets.pop(CATALOG_SECRET_NAME)  # ESO has not materialised the catalog
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
+    assert refreshed is not None
+    assert refreshed.status == EnvStatus.error
+    assert recorded is not None
+    assert recorded.severity == IssueSeverity.error
+    # ONE wording, shared with the sync seam's 503 — asserted against the constant, not a literal
+    assert recorded.title == CATALOG_UNAVAILABLE_TITLE
+    assert "config.yaml" not in recorded.title
+    assert recorded.detail is not None and CATALOG_SECRET_NAME in recorded.detail
+    assert EventType.error in h.types()
+    assert env.env_id not in h.core.pods_named  # refused before any pod was applied
+    assert not (h.meta.env_dir(env.env_id) / "home").exists()  # and before provisioning
+
+
+def test_create_with_catalog_missing_an_enumerated_key_records_a_catalog_error(
+    tmp_path: Path,
+) -> None:
+    # CT-09 on the create seam: the deployment invariant is checked here too, and it fails the
+    # bring-up with the same catalog-naming title rather than a manifest verdict.
+    manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}}
+    core = FakeCoreV1()
+    h = _harness(tmp_path, git=WritingGit(manifest), core=core)
+    seed_secret_catalog(
+        core, [k for k in SAMPLE_CATALOG_KEYS if k != "github-rw"], name=CATALOG_SECRET_NAME
+    )
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    recorded = _recorded(h, env.env_id)
+    assert refreshed is not None and refreshed.status == EnvStatus.error
+    assert recorded is not None
+    assert recorded.title == CATALOG_UNAVAILABLE_TITLE
+    assert "github-rw" in (recorded.detail or "")
+    assert env.env_id not in h.core.pods_named
 
 
 def test_create_unknown_toolchain_use_records_error_no_stray_dir(tmp_path: Path) -> None:

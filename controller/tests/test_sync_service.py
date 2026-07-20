@@ -27,14 +27,16 @@ from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.live import LivePod
 from kubecoder_controller.metadata import MetadataStore
-from kubecoder_controller.podcomposer import PodComposer
+from kubecoder_controller.podcomposer import CATALOG_UNAVAILABLE_TITLE, PodComposer
 
 from .conftest import (
+    CATALOG_SECRET_NAME,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     FakeCoreV1,
     RecordingGit,
+    fake_secret_catalog,
     make_context,
     write_env,
 )
@@ -67,7 +69,7 @@ def _running_pod_for(
     ``deployment_id`` defaults to the one the context's composer stamps; an OLDER id models the
     post-deploy world — a pod composed by the previous deployment, still running (slice 083)."""
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    composer = PodComposer(config, "kubecoder-prd", CATALOG, deployment_id)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), deployment_id)
     composed = composer.compose(
         ENV_ID, REPO, Manifest.model_validate(manifest), "tok", f"{ENV_ID}.self-tok", None
     )
@@ -617,13 +619,57 @@ def test_sync_unknown_catalog_name_is_422(
     assert needle in exc.value.problem.detail
 
 
+# --- slice 099: the two fatal catalog conditions at the sync seam --------------------------
+
+
+def test_sync_unreadable_catalog_carries_the_shared_title_and_type(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-32 + CT-33. The title is asserted against the CONSTANT, not a string literal, because the
+    # requirement is that the create path and the sync path use ONE wording — two literals would
+    # drift apart and both tests would still pass.
+    context, core = _make_running(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    core.secrets.pop(CATALOG_SECRET_NAME)
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    problem = exc.value.problem
+    assert problem.status == 503
+    assert problem.type == "secret-catalog-unavailable"
+    assert problem.title == CATALOG_UNAVAILABLE_TITLE
+    assert problem.detail is not None
+    assert "config.yaml" not in problem.title and "config.yaml" not in problem.detail
+
+
+def test_sync_genuine_manifest_problem_is_still_422(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-34: the new 503 branch sits BESIDE the ManifestInvalid mapping, it does not replace it. A
+    # readable catalog plus a real manifest fault still answers 422 validation-error with its
+    # existing title — the regression net for "the 503 swallowed the 422".
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["profile"] = "ghost-profile"
+    context, _ = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
+    )
+
+    with pytest.raises(ProblemException) as exc:
+        context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    problem = exc.value.problem
+    assert problem.status == 422
+    assert problem.type == "validation-error"
+    assert problem.title == ".kubecoder/config.yaml is invalid"
+
+
 # --- HTTPS edge-offload front-Service convergence on non-restarting sync (slice 026; TS-06)
 
 
 def _front_services_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     """The front Services PodComposer would compose for ``manifest`` (the running side)."""
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    composer = PodComposer(config, "kubecoder-prd", CATALOG, SAMPLE_DEPLOYMENT_ID)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     composed = composer.compose(
         ENV_ID, REPO, Manifest.model_validate(manifest), "tok", f"{ENV_ID}.self-tok", None
     )

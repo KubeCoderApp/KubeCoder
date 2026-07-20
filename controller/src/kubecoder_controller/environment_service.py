@@ -66,6 +66,8 @@ from .manifest_reader import (
 )
 from .metadata import EnvOp, MetadataStore, new_metadata
 from .podcomposer import (
+    CATALOG_UNAVAILABLE_TITLE,
+    CatalogUnavailable,
     PodComposer,
     persistent_overlay_dirs,
     validate_catalog_names,
@@ -343,7 +345,13 @@ class EnvironmentService:
                 # order here keeps the two seams reporting the same fault for the same manifest.
                 # (validate_home_overlays resolves the toolchain selectors, so it would otherwise
                 # pre-empt this guard on create only.) All three are pure — compose() re-runs them.
-                validate_catalog_names(manifest, self._config)
+                #
+                # The admissible secret names are the live catalog Secret's KEY SET, so obtaining
+                # them is a cluster read rather than a config lookup. An unreadable catalog (or one
+                # missing a controller-enumerated key) raises CatalogUnavailable, NOT
+                # ManifestInvalid: the operator's manifest is fine, so it must not be titled as
+                # though it were at fault. Caught below.
+                validate_catalog_names(manifest, self._config, self._composer.catalog_names())
                 validate_home_overlays(manifest, self._config)
                 validate_shared_repos(manifest, self._config)
                 self._storage.ensure_env(
@@ -432,6 +440,15 @@ class EnvironmentService:
                 self._events.reconcile(env_id)
                 self._clear_error_on_success(env_id)
                 logger.info("env %s composed and applied", env_id)
+            except CatalogUnavailable as exc:
+                # A THIRD arm, deliberately, rather than folding into either neighbour: the
+                # manifest arm below hardcodes the title ".kubecoder/config.yaml is invalid",
+                # which would send the operator to fix a file that is fine, and the catch-all's
+                # "environment bring-up failed" names nothing they can act on. This is a
+                # deployment/ESO fault and the title says so — the SAME title the sync seam's
+                # 503 carries, taken from one constant so the two cannot drift.
+                logger.warning("env %s: %s", env_id, exc)
+                self._record_error(env_id, CATALOG_UNAVAILABLE_TITLE, str(exc))
             except ManifestInvalid as exc:
                 logger.warning("env %s has an invalid manifest: %s", env_id, exc)
                 self._record_error(env_id, ".kubecoder/config.yaml is invalid", str(exc))

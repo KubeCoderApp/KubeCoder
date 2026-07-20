@@ -8,7 +8,7 @@ Two layers (slices/controller.md "Config model"):
   versioned, controller-owned definitions. Container specs (the dev ``mainContainer`` and
   each service ``container``) are kept as raw k8s YAML dicts; the controller composes them
   into the env pod (Phase 3b). Authoring keys are camelCase to match k8s (``mainContainer``,
-  ``codeTunnel``, ``secretCatalog`` …).
+  ``codeTunnel``, ``defaultProfile`` …).
 - **Operational settings** (env vars) — the per-deployment, secret-backed bits: the
   surface ① API token, the controller's read-only GitHub token (R5), the ESO catalog
   Secret name, the event callback fan-out, the node the controller (and every env pod)
@@ -433,7 +433,6 @@ class ControllerConfig(ConfigModel):
     # The operator-curated toolchain catalog (D115), registered the same way as ``services``:
     # optional, default-empty, so an existing config without a ``toolchains`` block parses as-is.
     toolchains: dict[str, ToolchainConfig] = Field(default_factory=dict)
-    secret_catalog: list[str] = Field(default_factory=list)  # catalog key names (ESO)
     whitelist: list[WhitelistNamespace] = Field(default_factory=list)
     placement: PlacementConfig = Field(default_factory=PlacementConfig)
     storage: StorageConfig

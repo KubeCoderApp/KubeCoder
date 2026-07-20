@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,12 +20,15 @@ from kubecoder_controller.gitclient import repo_slug
 from kubecoder_controller.layout import shared_repo_rel_path
 from kubecoder_controller.manifest_reader import ManifestInvalid
 from kubecoder_controller.podcomposer import (
+    CATALOG_UNAVAILABLE_TITLE,
     DEFAULT_TOOL_SHELL,
+    REQUIRED_CATALOG_KEYS,
     RUN_USER_VOLUME,
     SHARED_REPOS_ANNOTATION,
     SHARED_TMP_VOLUME,
     TOOL_ACTIVATION_CONFIG_KEY,
     TOOL_SIDECARS_ANNOTATION,
+    CatalogUnavailable,
     PodComposer,
     persistent_overlay_dirs,
     short_tunnel_name,
@@ -39,11 +43,16 @@ from kubecoder_controller.restart_fingerprint import (
 )
 
 from .conftest import (
+    CATALOG_SECRET_NAME,
     KANIKO_TOOLCHAIN_BLOCK,
     SAMBA_CONFIG_BLOCK,
+    SAMPLE_CATALOG_KEYS,
     SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
+    FakeCoreV1,
+    _api_exception,
+    fake_secret_catalog,
 )
 
 ENV_ID = "pvginkel-designassistant-abc123"
@@ -68,18 +77,23 @@ def _compose():
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
     )
 
 
-def _compose_manifest(manifest_dict, *, config_dict=None):
+def _compose_manifest(manifest_dict, *, config_dict=None, catalog=None):
+    """Compose ``manifest_dict``. ``catalog`` overrides the live admissible-name source — pass a
+    ``fake_secret_catalog(...)`` to model a catalog that is missing a key, empty, or unreadable."""
     config = ControllerConfig.model_validate(config_dict or SAMPLE_CONFIG)
     manifest = Manifest.model_validate(manifest_dict)
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config,
+        "kubecoder-prd",
+        catalog if catalog is not None else fake_secret_catalog(),
+        SAMPLE_DEPLOYMENT_ID,
     )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
@@ -148,7 +162,7 @@ def test_env_config_map_claude_auto_start_from_profile() -> None:
     config = ControllerConfig.model_validate(config_dict)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     composed = composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", None
@@ -190,7 +204,7 @@ def test_env_config_map_carries_packages() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "packages": ["cowsay"]})
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     composed = composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", None
@@ -307,7 +321,7 @@ def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
     config = ControllerConfig.model_validate(config_dict)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
 
     def _postgres_blurb(env_id: str) -> str:
@@ -376,7 +390,7 @@ def test_service_app_port_protocol_mapping() -> None:
         }
     )
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     svc = composer.compose(
         ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
@@ -428,7 +442,7 @@ def test_service_port_protocol_mapping_for_service_ports() -> None:
         }
     )
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     svc = composer.compose(
         ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
@@ -754,7 +768,7 @@ def _compose_with_name(name):
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate(SAMPLE_MANIFEST)
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "tok", f"{ENV_ID}.self-tok", name
@@ -1164,7 +1178,7 @@ def test_no_ports_yields_no_service() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({"cwd": "Animals", "capabilities": {"github": "rw"}})
     composed = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     ).compose(
         ENV_ID, "pvginkel/Animals", manifest, "tok", f"{ENV_ID}.self-tok", None
     )
@@ -1175,7 +1189,7 @@ def test_github_none_omits_gh_token() -> None:
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": {"github": "none"}})
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     pod = composer.compose(
         ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None
@@ -2086,7 +2100,7 @@ def _compose_with_grants(
         caps["kubePrdWrite"] = manifest_prd
     manifest = Manifest.model_validate({**SAMPLE_MANIFEST, "capabilities": caps})
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(ENV_ID, "pvginkel/DA", manifest, "tok", f"{ENV_ID}.self-tok", None)
 
@@ -2371,7 +2385,7 @@ def _compose_samba(manifest_dict=None):
         manifest_dict if manifest_dict is not None else SAMPLE_MANIFEST
     )
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
@@ -2684,7 +2698,7 @@ def _compose_kaniko(manifest_dict=None, *, config_dict=None):
         if manifest_dict is not None
         else {**SAMPLE_MANIFEST, "tools": [{"use": "kaniko"}]}
     )
-    composer = PodComposer(config, "kubecoder-prd", CATALOG_SECRET, SAMPLE_DEPLOYMENT_ID)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
     return composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
     )
@@ -3116,7 +3130,7 @@ def test_compose_never_mutates_the_config() -> None:
         {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}, _TOOL_RENAMED]}
     )
     composer = PodComposer(
-        config, "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     first = composer.compose(
         ENV_ID, "pvginkel/DesignAssistant", manifest, "control-tok", f"{ENV_ID}.self-tok", None
@@ -3250,16 +3264,183 @@ def test_empty_services_and_secrets_compose() -> None:
 
 def test_validate_catalog_names_pure() -> None:
     # TS-CAT-07 (the create path calls it, then compose calls it again): the guard is a pure
-    # function of (manifest, config) — callable directly, repeatable, no side effects.
+    # function of (manifest, config, catalog_names) — callable directly, repeatable, no side
+    # effects. The admissible names are now LIVE, so they arrive as a PARAMETER: that is precisely
+    # what keeps the validator pure, since resolving them is a cluster read. A validator that did
+    # its own read could not be this function.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    names = frozenset(SAMPLE_CATALOG_KEYS)
     clean = Manifest.model_validate(SAMPLE_MANIFEST)
     bad = Manifest.model_validate({**SAMPLE_MANIFEST, "profile": "ghost"})
-    assert validate_catalog_names(clean, config) is None
-    assert validate_catalog_names(clean, config) is None  # twice — as the create path does
+    assert validate_catalog_names(clean, config, names) is None
+    assert validate_catalog_names(clean, config, names) is None  # twice — as the create path does
     with pytest.raises(ManifestInvalid):
-        validate_catalog_names(bad, config)
+        validate_catalog_names(bad, config, names)
     with pytest.raises(ManifestInvalid):
-        validate_catalog_names(bad, config)
+        validate_catalog_names(bad, config, names)
+
+
+# --- slice 099 / R1: the admissible names come from the LIVE catalog Secret -------------------
+#     Two failure branches that must never collapse into one:
+#       (a) the catalog could not be read AT ALL      -> CatalogUnavailable, composition refuses
+#       (b) the catalog read fine, a manifest name is absent -> ManifestInvalid, exactly as before
+#     Collapsing (a) into an empty admissible set would turn one ESO hiccup into a fleet-wide
+#     admission outage — every running env's next sync rejecting every `secrets:` entry.
+
+
+def test_admissible_names_come_from_the_live_secret_not_a_config_list() -> None:
+    # CT-06, the direct test that the SOURCE moved. `late-arrival-key` is in no config fixture
+    # anywhere — it exists only in the live Secret's key set — and a manifest naming it composes.
+    # Before this slice the same manifest was a hard rejection, because the admissible set was
+    # `ControllerConfig.secret_catalog`.
+    catalog = fake_secret_catalog([*SAMPLE_CATALOG_KEYS, "late-arrival-key"])
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "secrets": {"LATE": "late-arrival-key"}}, catalog=catalog
+    )
+    dev_env = {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert dev_env["LATE"]["valueFrom"]["secretKeyRef"] == {
+        "name": CATALOG_SECRET_NAME,
+        "key": "late-arrival-key",
+    }
+
+
+def test_a_config_shaped_secret_catalog_key_is_not_a_source_of_names() -> None:
+    # The other half of CT-06: the config can no longer declare admissible names at all. A config
+    # still carrying `secretCatalog` does not parse (extra=forbid — see test_config), and a name
+    # present ONLY in such a list therefore cannot be admitted by any route. Here: the live Secret
+    # is authoritative, so a manifest naming a key absent from IT is refused even though the name
+    # would have been in the old config list.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "openai-api-key"}},
+            catalog=fake_secret_catalog(REQUIRED_CATALOG_KEYS),  # required keys only, no extras
+        )
+    assert "openai-api-key" in str(exc.value)
+    assert "absent from the catalog" in str(exc.value)
+
+
+def test_unreadable_catalog_is_fatal_and_never_an_empty_set() -> None:
+    # CT-07, and THE REGRESSION THAT MATTERS MOST. A test asserting only "composition failed" would
+    # pass on the collapsed implementation (an unreadable catalog read as an empty admissible set,
+    # rejecting every manifest name). So assert WHICH failure: CatalogUnavailable, NOT
+    # ManifestInvalid — and on a manifest whose secret name IS admissible, which an empty set would
+    # have rejected as a manifest fault.
+    with pytest.raises(CatalogUnavailable) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "openai-api-key"}},
+            catalog=fake_secret_catalog(None),  # no Secret seeded -> the read 404s
+        )
+    assert CATALOG_SECRET_NAME in str(exc.value)
+    assert "does not exist" in str(exc.value)
+    # the manifest is NOT implicated: nothing in the message points at the operator's own names
+    assert "openai-api-key" not in str(exc.value)
+    assert not isinstance(exc.value, ManifestInvalid)
+
+
+def test_catalog_read_error_is_fatal_not_an_escaping_exception() -> None:
+    # CT-07's second limb: a NON-404 read failure (403/500/timeout) — which K8sClient._get re-raises
+    # rather than turning into None — is the same class of outcome as an absent Secret. It must not
+    # escape as a raw ApiException, which on the sync path is an unhandled 500.
+    class _Exploding(FakeCoreV1):
+        def read_namespaced_secret(self, name, _ns, **_kw):
+            raise _api_exception(403)
+
+    with pytest.raises(CatalogUnavailable) as exc:
+        _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(core=_Exploding()))
+    assert CATALOG_SECRET_NAME in str(exc.value)
+    assert "could not be read" in str(exc.value)
+
+
+def test_readable_catalog_missing_a_manifest_name_is_still_manifest_invalid() -> None:
+    # CT-07's split, asserted from the OTHER side — and deliberately pinned now: task 03 turns this
+    # into a non-fatal degrade, and this assertion is what makes that change visible rather than
+    # silent. A readable catalog + an unknown manifest name is a MANIFEST fault today.
+    with pytest.raises(ManifestInvalid) as exc:
+        _compose_manifest({**SAMPLE_MANIFEST, "secrets": {"NOPE": "never-declared"}})
+    assert "never-declared" in str(exc.value)
+
+
+@pytest.mark.parametrize("missing", sorted(REQUIRED_CATALOG_KEYS))
+def test_every_controller_enumerated_key_is_required(missing: str) -> None:
+    # CT-09 / qa_log A4: the controller's own four keys are the minimal set it needs from ESO — a
+    # DEPLOYMENT invariant. Parametrized over all four rather than testing one, because "no per-key
+    # special-casing" is precisely the ruling and a single-key test cannot pin it.
+    keys = [k for k in SAMPLE_CATALOG_KEYS if k != missing]
+    with pytest.raises(CatalogUnavailable) as exc:
+        _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(keys))
+    assert missing in str(exc.value)
+    assert CATALOG_SECRET_NAME in str(exc.value)
+    assert "Has ESO synced the catalog?" in str(exc.value)
+
+
+def test_missing_prd_write_key_is_fatal_even_when_this_env_never_projects_it() -> None:
+    # A4's ruling, at the point an implementation would most plausibly get it wrong: three of the
+    # four keys are only projected under some conditions, and it is exactly there that a
+    # "check what this env actually uses" implementation passes every other test in this file.
+    # SAMPLE_CONFIG's kubeAccess is {devWrite: false, prdWrite: false}, so this env would never
+    # mount config-prd-write — and the missing key is STILL fatal.
+    keys = [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig-prd-write"]
+    with pytest.raises(CatalogUnavailable) as exc:
+        _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(keys))
+    assert "kubeconfig-prd-write" in str(exc.value)
+
+
+def test_missing_github_rw_key_is_fatal_even_without_an_rw_github_level() -> None:
+    # The same ruling for the env-var-projected key: GITHUB_CATALOG_KEY is consumed only when the
+    # manifest asks for `rw`. A manifest that does not is still refused, because whether THIS env
+    # projects the key is not the question — whether the DEPLOYMENT declares it is.
+    manifest = {k: v for k, v in SAMPLE_MANIFEST.items() if k != "github"}
+    keys = [k for k in SAMPLE_CATALOG_KEYS if k != "github-rw"]
+    with pytest.raises(CatalogUnavailable) as exc:
+        _compose_manifest(manifest, catalog=fake_secret_catalog(keys))
+    assert "github-rw" in str(exc.value)
+
+
+def test_empty_catalog_is_read_ok_with_no_keys_not_unreadable() -> None:
+    # The branch that decides whether the two failure modes stayed split. A Secret that READS FINE
+    # but carries no keys is NOT "unreadable": it fails the enumerated-key check, and its message
+    # names the missing keys and asks about ESO. Conflating it with the unreadable branch (or the
+    # reverse) re-collapses exactly the distinction CT-07 exists for.
+    with pytest.raises(CatalogUnavailable) as exc:
+        _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(()))
+    message = str(exc.value)
+    assert "does not exist" not in message  # NOT the unreadable branch
+    assert "Has ESO synced the catalog?" in message
+    for key in REQUIRED_CATALOG_KEYS:
+        assert key in message
+
+
+def test_deployment_invariant_wins_over_an_unknown_manifest_name() -> None:
+    # Both faults at once. Whichever check runs first, the operator must NOT be sent to fix a
+    # config file when ESO is the problem — so the outcome is the deployment fault, and the
+    # manifest's own typo is not what surfaces.
+    keys = [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig"]
+    with pytest.raises(CatalogUnavailable) as exc:
+        _compose_manifest(
+            {**SAMPLE_MANIFEST, "secrets": {"NOPE": "ghost-key"}},
+            catalog=fake_secret_catalog(keys),
+        )
+    assert "kubeconfig" in str(exc.value)
+
+
+def test_the_catalog_title_names_the_catalog_and_never_config_yaml() -> None:
+    # CT-33. The NEGATIVE is the assertion that matters: a title saying both would pass a
+    # positive-only check while still sending the operator to fix a file that is fine.
+    assert "catalog" in CATALOG_UNAVAILABLE_TITLE
+    assert "config.yaml" not in CATALOG_UNAVAILABLE_TITLE
+    assert "manifest" not in CATALOG_UNAVAILABLE_TITLE
+
+
+def test_resolving_the_catalog_reads_keys_and_never_values() -> None:
+    # The promise in docs/kubernetes/secrets-and-kubeconfig.md: catalog secrets reach a pod by
+    # reference and are never read into the controller. The KEY set moved in-controller; the VALUES
+    # did not. Seed a Secret whose values are unreadable garbage — resolution must not care.
+    core = FakeCoreV1()
+    core.secrets[CATALOG_SECRET_NAME] = SimpleNamespace(
+        data={key: object() for key in SAMPLE_CATALOG_KEYS}  # not even base64, let alone a str
+    )
+    composed = _compose_manifest(SAMPLE_MANIFEST, catalog=fake_secret_catalog(None, core=core))
+    assert composed.pod["metadata"]["name"] == ENV_ID
 
 
 # --- slice 100 / R3: the interim Always-pull invariant (D145 as amended) -----------------------

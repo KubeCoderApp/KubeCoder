@@ -18,7 +18,13 @@ from kubecoder_controller.metadata import MetadataStore
 from kubecoder_controller.podcomposer import PodComposer
 from kubecoder_controller.watch import STALENESS_DEADLINE_SECONDS
 
-from .conftest import SAMPLE_MANIFEST, FakeCoreV1, FakeRbacV1, make_context
+from .conftest import (
+    SAMPLE_MANIFEST,
+    FakeCoreV1,
+    FakeRbacV1,
+    make_context,
+    seed_secret_catalog,
+)
 
 ENV_ID = "pvginkel-da-abc"
 
@@ -179,11 +185,13 @@ def test_build_context_wires_slice_058_services(
 def test_both_composition_roots_bind_the_settings_deployment_id(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # Slice 083 (CT-04/D156): the composer takes four same-typed strings POSITIONALLY, and the
-    # required-parameter choice only closes *omission* — nothing else rejects a mis-BIND. Bound to
-    # (say) the catalog Secret name, every env pod would carry a stamp that is identical on every
-    # deploy, so task 04's boot pass would see a "fresh" stamp everywhere and roll NOTHING, for ever
-    # — silently, with the whole suite green. So drive the REAL production root (``build_context`` —
+    # Slice 083 (CT-04/D156): the composer takes its namespace and deployment id as same-typed
+    # strings POSITIONALLY, and the required-parameter choice only closes *omission* — nothing else
+    # rejects a mis-BIND. Bound to (say) the namespace, every env pod would carry a stamp that is
+    # identical on every deploy, so task 04's boot pass would see a "fresh" stamp everywhere and
+    # roll NOTHING, for ever — silently, with the whole suite green. (Slice 099 narrowed the hazard:
+    # the catalog argument is a ``SecretCatalog`` now, not a third bare string, so it can no longer
+    # be swapped with either of these two.) So drive the REAL production root (``build_context`` —
     # the only one that composes a pod in the cluster) with a deployment id distinct from every
     # other Settings string, and read the stamp back off a composed pod. The test (``make_context``)
     # must stay equivalent, or every composer test in the suite exercises a differently-wired
@@ -204,7 +212,9 @@ def test_both_composition_roots_bind_the_settings_deployment_id(
         )
         return composed.pod["metadata"]["annotations"][DEPLOYMENT_ID_ANNOTATION]
 
-    k8s = K8sClient(settings.namespace, FakeCoreV1(), FakeRbacV1())
+    core = FakeCoreV1()
+    seed_secret_catalog(core, name=settings.catalog_secret_name)
+    k8s = K8sClient(settings.namespace, core, FakeRbacV1())
     production = build_context(settings, config, k8s)
     assert _stamp(production.env_service._composer) == settings.deployment_id
     # ONE composer serves both the create and the sync path, so a /sync candidate carries it too.

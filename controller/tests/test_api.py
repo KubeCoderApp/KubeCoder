@@ -32,10 +32,14 @@ from kubecoder_controller.testing import build_controller_app
 from kubecoder_controller.worker_client import WorkerUnreachable
 
 from .conftest import (
+    CATALOG_SECRET_NAME,
+    SAMPLE_CATALOG_KEYS,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     FakeCoreV1,
+    fake_secret_catalog,
     make_context,
+    seed_secret_catalog,
     write_env,
 )
 
@@ -777,7 +781,7 @@ def _running_pod_service(on_disk: dict[str, Any]) -> tuple[Any, Any]:
     from kubecoder_controller.podcomposer import PodComposer
 
     composer = PodComposer(
-        config_for_sync(), "kubecoder-prd", "kubecoder-secret-catalog", SAMPLE_DEPLOYMENT_ID
+        config_for_sync(), "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID
     )
     composed = composer.compose(
         "pvginkel-da-abc",
@@ -869,6 +873,44 @@ def test_sync_bodyless_and_explicit_safe_sync_return_200(
         assert body["restartNeeded"] == []
         assert body["restartPerformed"] is False
         assert body["repos"] == []  # present primary omitted (light touch)
+
+
+def test_sync_unreadable_catalog_is_503_through_the_route(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-32 / qa_log Q10, driven THROUGH THE ROUTE rather than the service, because the failure
+    # this pins is a Starlette escape: before this slice `sync_service` mapped ManifestInvalid and
+    # nothing else, so anything else the composer raised left the app as a plain 500. Assert the
+    # STATUS AND THE TYPE — a test asserting only "not 2xx" passes on exactly that 500.
+    client, core = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    core.secrets.pop(CATALOG_SECRET_NAME)  # ESO has not materialised it / it was deleted
+
+    resp = client.post("/environments/pvginkel-da-abc/sync", headers=AUTH)
+
+    assert resp.status_code == 503
+    assert resp.headers["content-type"] == "application/problem+json"
+    body = resp.json()
+    assert body["type"] == "secret-catalog-unavailable"
+    # CT-33, the negative: the operator's config file is FINE and the problem must not say otherwise
+    assert "config.yaml" not in body["title"]
+    assert CATALOG_SECRET_NAME in body["detail"]
+
+
+def test_sync_catalog_missing_an_enumerated_key_is_503_through_the_route(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The second fatal condition reaches the same 503 (CT-32): a catalog that reads fine but omits
+    # one of the controller's own four keys is a deployment fault, not unprocessable input.
+    client, core = _sync_client(config, settings, metadata_store, on_disk=SAMPLE_MANIFEST)
+    seed_secret_catalog(
+        core, [k for k in SAMPLE_CATALOG_KEYS if k != "kubeconfig"], name=CATALOG_SECRET_NAME
+    )
+
+    resp = client.post("/environments/pvginkel-da-abc/sync", headers=AUTH)
+
+    assert resp.status_code == 503
+    assert resp.json()["type"] == "secret-catalog-unavailable"
+    assert "kubeconfig" in resp.json()["detail"]
 
 
 def test_sync_safe_sync_needing_restart_is_restart_required_409(

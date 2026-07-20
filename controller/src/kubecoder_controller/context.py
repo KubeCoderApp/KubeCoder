@@ -23,7 +23,7 @@ from .live import LiveCache, WorkerStatusCache
 from .metadata import MetadataStore
 from .notifications import STREAM_TIMEOUT, NotificationSubscriptionManager
 from .pod_alive import PodAliveObserver
-from .podcomposer import PodComposer
+from .podcomposer import PodComposer, SecretCatalog
 from .projects import ProjectService
 from .recovery import RecoveryLoop, RecoveryService
 from .rename_service import RenameService
@@ -140,7 +140,10 @@ def build_context(
         max_workers=BRINGUP_WORKERS, thread_name_prefix="env-bringup"
     )
     composer = PodComposer(
-        config, settings.namespace, settings.catalog_secret_name, settings.deployment_id
+        config,
+        settings.namespace,
+        SecretCatalog(k8s, settings.catalog_secret_name),
+        settings.deployment_id,
     )
     git = GitClient(settings.github_token)
     env_service = EnvironmentService(

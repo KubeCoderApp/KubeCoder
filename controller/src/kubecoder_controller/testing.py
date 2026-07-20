@@ -112,13 +112,6 @@ SAMPLE_CONFIG: dict[str, Any] = {
             "ports": [{"port": 8080, "type": "tcp"}],
         },
     },
-    "secretCatalog": [
-        "openai-api-key",
-        "github-rw",
-        "kubeconfig",
-        "kubeconfig-dev-write",
-        "kubeconfig-prd-write",
-    ],
     "kubeAccess": {"devWrite": False, "prdWrite": False},
     "whitelist": [
         {"namespace": "pvginkel", "kind": "user"},
@@ -156,6 +149,21 @@ PLACEMENT_NODE_LABELS = {"homelab.local/storage": "zpool5", "homelab.local/perfo
 # The deployment id a sample :class:`Settings` carries — shaped like the real one (the chart's UTC
 # helm-render stamp, embedded space and all), since the id is opaque and compared verbatim.
 SAMPLE_DEPLOYMENT_ID = "2026-07-13 09:41:07Z"
+
+# The ESO-materialised catalog Secret's name — the production default of
+# ``Settings.catalog_secret_name``.
+CATALOG_SECRET_NAME = "kubecoder-secret-catalog"
+
+# The catalog a sample deployment materialises: the controller's four REQUIRED_CATALOG_KEYS plus one
+# operator-declared key a manifest can name. This is the LIVE SECRET's key set, and it is now the
+# only declaration of the admissible names — no config list mirrors it.
+SAMPLE_CATALOG_KEYS = (
+    "openai-api-key",
+    "github-rw",
+    "kubeconfig",
+    "kubeconfig-dev-write",
+    "kubeconfig-prd-write",
+)
 
 SAMPLE_MANIFEST = {
     "profile": "claude-dev",
@@ -582,6 +590,45 @@ class FakeRbacV1:
         self.role_bindings.pop(name, None)
 
 
+def seed_secret_catalog(
+    core: FakeCoreV1,
+    keys: Any = SAMPLE_CATALOG_KEYS,
+    *,
+    name: str = CATALOG_SECRET_NAME,
+) -> None:
+    """Seed the ESO-materialised catalog Secret into ``core``, in the shape
+    ``create_namespaced_secret`` writes (a ``data`` map of base64 values).
+
+    The VALUES are placeholders and deliberately so: the controller reads the key set and never a
+    value, so a test that depended on one would be asserting behaviour the controller must not
+    have."""
+    core.secrets[name] = SimpleNamespace(
+        data={key: base64.b64encode(b"placeholder").decode() for key in keys}
+    )
+
+
+def fake_secret_catalog(
+    keys: Any = SAMPLE_CATALOG_KEYS,
+    *,
+    name: str = CATALOG_SECRET_NAME,
+    namespace: str = "kubecoder-prd",
+    core: FakeCoreV1 | None = None,
+) -> Any:
+    """A :class:`~.podcomposer.SecretCatalog` over an in-memory cluster — the composer's live
+    admissible-name source, for tests that build a ``PodComposer`` directly.
+
+    ``keys=None`` seeds NO Secret, so the read 404s and the catalog is **unreadable** — the fatal
+    branch that must never be confused with an empty one. ``keys=()`` seeds a Secret with no keys,
+    which is read-OK-with-no-keys: a different fatal branch (it fails the required-key check)."""
+    from kubecoder_controller.podcomposer import SecretCatalog
+
+    core = core if core is not None else FakeCoreV1()
+    if keys is not None:
+        seed_secret_catalog(core, keys, name=name)
+    k8s = K8sClient(namespace, core, FakeRbacV1(), sleep=lambda _seconds: None)
+    return SecretCatalog(k8s, name)
+
+
 class FakeRepoFetcher:
     def __init__(self, items: list[RepoItem]) -> None:
         self._items = items
@@ -737,7 +784,7 @@ def make_context(
     from kubecoder_controller.events import EventEmitter, EventReconciler
     from kubecoder_controller.notifications import NotificationSubscriptionManager
     from kubecoder_controller.pod_alive import PodAliveObserver
-    from kubecoder_controller.podcomposer import PodComposer
+    from kubecoder_controller.podcomposer import PodComposer, SecretCatalog
     from kubecoder_controller.projects import ProjectService
     from kubecoder_controller.recovery import RecoveryLoop, RecoveryService
     from kubecoder_controller.rename_service import RenameService
@@ -756,6 +803,11 @@ def make_context(
     # The create_pod retry's inter-poll sleep is a no-op in tests (the get_pod polls themselves
     # tick the fake's lingering-delete counter down), so the retry loop runs instantly.
     k8s = K8sClient(settings.namespace, core, rbac, sleep=lambda _seconds: None)
+    # A deployment whose ESO catalog has materialised — the normal state. A test that wants the
+    # unreadable-catalog branch pops it back off ``core.secrets``. Seeded only when the caller has
+    # not already provided one, so a test can seed a narrower key set through ``core_v1``.
+    if settings.catalog_secret_name not in core.secrets:
+        seed_secret_catalog(core, name=settings.catalog_secret_name)
     cache = LiveCache()
     worker_status_cache = WorkerStatusCache()
     storage = StorageManager(config)
@@ -785,7 +837,10 @@ def make_context(
     # result); ``executor=DeferredExecutor()`` models the real queued-but-not-yet-running job.
     executor = executor or InlineExecutor()
     composer = PodComposer(
-        config, settings.namespace, settings.catalog_secret_name, settings.deployment_id
+        config,
+        settings.namespace,
+        SecretCatalog(k8s, settings.catalog_secret_name),
+        settings.deployment_id,
     )
     git_client = git or RecordingGit()
     env_service = EnvironmentService(
