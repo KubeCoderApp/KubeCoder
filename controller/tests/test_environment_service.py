@@ -421,6 +421,13 @@ def test_create_unknown_toolchain_use_records_error_no_stray_dir(tmp_path: Path)
     assert env.env_id not in h.core.pods_named  # no pod applied
 
 
+def _issue_texts(h: Harness, env_id: str) -> list[str]:
+    """Every stored issue as one searchable string, in list order."""
+    meta = h.meta.read(env_id)
+    assert meta is not None
+    return [f"{issue.title} {issue.detail or ''}" for issue in meta.issues]
+
+
 @pytest.mark.parametrize(
     ("key", "value", "needle"),
     [
@@ -429,38 +436,41 @@ def test_create_unknown_toolchain_use_records_error_no_stray_dir(tmp_path: Path)
         ("secrets", {"OPENAI_API_KEY": "ghost-key"}, "ghost-key"),
     ],
 )
-def test_create_unknown_catalog_name_records_validation_error(
+def test_create_unknown_catalog_name_degrades_and_the_env_starts(
     tmp_path: Path, key: str, value: Any, needle: str
 ) -> None:
-    # TS-ENV-05 (slice 095): a create whose manifest mistypes a catalog-backed name — the profile, a
-    # services entry, or a secrets VALUE — lands in `error` with a clean validation_error (NOT the
-    # `internal` a raw KeyError used to produce), whose message names the offending value, and
-    # applies NO pod. The secrets case is the load-bearing one: an unknown catalog key used to
-    # compose a blind secretKeyRef, and the applied pod then sat Pending — reporting "Starting pod"
-    # forever, never `error`.
+    # TS-ENV-05, inverted by slice 099 (card #252, qa_log A3/Q8). A create whose manifest mistypes a
+    # catalog-backed name — the profile, a services entry, or a secrets VALUE — no longer lands in
+    # `error` with nothing applied. The environment STARTS with the name dropped or substituted, and
+    # the operator is told what went missing on the env's own issue list. The operator's reason:
+    # correcting one of these from outside a dead environment is what they were SSHing to the node
+    # to do.
     manifest = {"cwd": "DesignAssistant", "capabilities": {"github": "rw"}, key: value}
     h = _harness(tmp_path, git=WritingGit(manifest))
 
     env = h.service.create(REPO)
 
     refreshed = h.store.get(env.env_id)
-    recorded = _recorded(h, env.env_id)
     assert refreshed is not None
-    assert refreshed.status == EnvStatus.error
-    assert recorded is not None
-    assert recorded.title == ".kubecoder/config.yaml is invalid"
-    assert recorded.detail is not None
-    assert needle in recorded.detail
-    assert refreshed.status_reason is not None and needle in refreshed.status_reason
-    assert EventType.error in h.types()
-    assert env.env_id not in h.core.pods_named  # no pod applied — nothing to wedge Pending
+    assert refreshed.status != EnvStatus.error
+    assert env.env_id in h.core.pods_named  # a pod WAS applied — the environment runs
+    assert _recorded(h, env.env_id) is None  # nothing error-severity was recorded
+
+    texts = _issue_texts(h, env.env_id)
+    assert len(texts) == 1
+    assert needle in texts[0]
+    meta = h.meta.read(env.env_id)
+    assert meta is not None
+    assert meta.issues[0].severity == IssueSeverity.warning
 
 
-def test_create_catalog_guard_precedes_the_toolchain_rejection(tmp_path: Path) -> None:
-    # TS-ENV-05: the create seam runs the catalog-name guard BEFORE validate_home_overlays (which
-    # resolves the toolchain selectors and would otherwise pre-empt it here but not on the sync
-    # path). So a manifest with both kinds of typo reports the same fault at both seams — the
-    # profile, not the toolchain.
+def test_create_degraded_name_does_not_mask_a_fatal_manifest_fault(tmp_path: Path) -> None:
+    # The successor to test_create_catalog_guard_precedes_the_toolchain_rejection, whose premise
+    # slice 099 dissolved: it pinned an ORDER between two rejections and the profile one is gone.
+    # What is still worth pinning at THIS seam is that a degradable name does not soften a fault
+    # that genuinely stops the environment. validate_home_overlays resolves the toolchain selectors
+    # before compose is ever reached, so the unknown `use` fails the attempt — and because
+    # composition never ran, its degrade recorded NOTHING. The env ends in `error`, as it must.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -473,11 +483,81 @@ def test_create_catalog_guard_precedes_the_toolchain_rejection(tmp_path: Path) -
 
     refreshed = h.store.get(env.env_id)
     recorded = _recorded(h, env.env_id)
-    assert refreshed is not None
+    assert refreshed is not None and refreshed.status == EnvStatus.error
     assert recorded is not None
     assert recorded.detail is not None
-    assert "ghost-profile" in recorded.detail
-    assert "ghost-toolchain" not in recorded.detail
+    assert "ghost-toolchain" in recorded.detail
+    assert env.env_id not in h.core.pods_named
+    assert _issue_texts(h, env.env_id) == [f"{recorded.title} {recorded.detail}"]
+
+
+def test_a_degrade_warning_survives_a_successful_bring_up(tmp_path: Path) -> None:
+    # CT-31, and the one test nothing else in this slice would catch. A degrade is BY DEFINITION
+    # filed by an attempt that then succeeds, so the whole feature rests on slice 103's clear rule 3
+    # — on success, clear only `error`-severity entries. _clear_error_on_success runs AFTER the
+    # compose that files the warning, so an unconditional clear there would wipe every warning
+    # milliseconds after writing it and leave the operator with nothing.
+    #
+    # It must drive a real _bring_up: the composer-level tests in test_podcomposer never enter it
+    # and stay green on exactly that broken implementation.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "secrets": {"GHOST": "ghost-key"},
+    }
+    h = _harness(tmp_path, git=WritingGit(manifest))
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None and refreshed.status != EnvStatus.error  # the attempt SUCCEEDED
+    texts = _issue_texts(h, env.env_id)  # ...and the warning is still there afterwards
+    assert len(texts) == 1
+    assert "GHOST" in texts[0] and "ghost-key" in texts[0]
+
+
+def test_degrade_warnings_do_not_accumulate_across_attempts(tmp_path: Path) -> None:
+    # The other half of the clear lifecycle: a second bring-up of the same broken manifest clears
+    # the list first (slice 103's rule 2), so the operator sees ONE entry per problem, not one per
+    # restart. Verified rather than assumed — this is 103's machinery, and what is being proved is
+    # that 099 files onto it rather than around it.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "secrets": {"GHOST": "ghost-key"},
+    }
+    h = _harness(tmp_path, git=WritingGit(manifest))
+
+    env = h.service.create(REPO)
+    assert len(_issue_texts(h, env.env_id)) == 1
+    h.meta.set_op(env.env_id, EnvOp.stop)
+
+    h.service.start(env.env_id)  # re-drive: a second real bring-up of the same manifest
+
+    assert len(_issue_texts(h, env.env_id)) == 1
+
+
+def test_dropped_service_gets_no_sidecar_and_no_data_directory(tmp_path: Path) -> None:
+    # CT-12's sixth site, and the desync trap. _service_subfolders re-implements the ServiceSelector
+    # unwrap OUTSIDE the composer and runs BEFORE compose, so nothing structurally couples it to the
+    # composer's drop — only its tolerant `.get`. Assert BOTH halves agree: a test that checked only
+    # "no sidecar" passes on a half-drop that leaves an orphan sidecars/<subfolder> dir behind.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "services": ["ghost-service", "postgres"],
+    }
+    h = _harness(tmp_path, git=WritingGit(manifest))
+
+    env = h.service.create(REPO)
+
+    sidecars = h.meta.env_dir(env.env_id) / "sidecars"
+    assert sorted(p.name for p in sidecars.iterdir()) == ["postgres"]
+    pod = h.core.pods_named[env.env_id]
+    init_names = {c["name"] for c in pod["spec"]["initContainers"]}
+    assert "ghost-service" not in init_names
+    assert "postgres" in init_names
+    assert "ghost-service" in _issue_texts(h, env.env_id)[0]
 
 
 # 'npm-global' is the alternate-dotting bypass (derived home-npm-global collides on the DERIVED

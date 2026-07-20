@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kubecoder_contracts import Manifest, is_platform_env_name
+from kubecoder_contracts import EnvIssue, IssueSeverity, Manifest, is_platform_env_name
 from kubecoder_controller import naming
 from kubecoder_controller.config import ControllerConfig, ToolchainConfig
 from kubecoder_controller.constants import (
@@ -30,9 +30,9 @@ from kubecoder_controller.podcomposer import (
     TOOL_SIDECARS_ANNOTATION,
     CatalogUnavailable,
     PodComposer,
+    degrade_catalog_names,
     persistent_overlay_dirs,
     short_tunnel_name,
-    validate_catalog_names,
     validate_home_overlays,
     validate_shared_repos,
 )
@@ -3154,130 +3154,224 @@ def test_compose_never_mutates_the_config() -> None:
         assert _requests(_sidecar(second, name)) == {"memory": "0"}, name
 
 
-# --- the catalog-name admission guard (slice 095: profile / services / secrets values) ---------
+# --- the catalog-backed manifest names DEGRADE (slice 099: profile / services / secrets) -------
+#     Every one of these asserted a REJECTION until slice 099. The environment now starts, the
+#     unknown name is dropped or substituted, and what was decided is carried out of compose on
+#     ComposedEnv.issues as a `warning`. A bare "it composed" assertion is not enough for any of
+#     them: the point is that the operator is TOLD what went missing.
 
 
-def test_unknown_profile_is_manifest_invalid() -> None:
-    # TS-CAT-01: a manifest naming a profile absent from config.profiles is a CLEAN ManifestInvalid
-    # (never the raw KeyError config.profile() would raise), in the same register as the
-    # unknown-toolchain rejection — the guard runs at the HEAD of compose, ahead of the profile
-    # dereference on compose's first line.
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest({**SAMPLE_MANIFEST, "profile": "ghost"})
-    assert "ghost" in str(exc.value)
-    assert "absent from the catalog" in str(exc.value)
+def _warnings(composed) -> list[EnvIssue]:
+    """The degrade entries composition recorded, asserted to be warnings — never errors. `error`
+    means the environment could not start (D165), and none of these stops it starting."""
+    assert all(issue.severity is IssueSeverity.warning for issue in composed.issues)
+    return composed.issues
+
+
+def _issue_text(issue: EnvIssue) -> str:
+    return f"{issue.title} {issue.detail or ''}"
+
+
+def test_unknown_profile_composes_on_the_default_with_a_warning() -> None:
+    # TS-CAT-01, inverted by slice 099 (qa_log A3/Q8): a manifest naming a profile absent from
+    # config.profiles no longer refuses — it composes on the CONFIGURED DEFAULT and says so. The
+    # substitution is the whole point, so assert the composed container is the default profile's,
+    # not merely that compose() returned.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "profile": "ghost"})
+
+    assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
+    (issue,) = _warnings(composed)
+    text = _issue_text(issue)
+    assert "ghost" in text  # what was asked for
+    assert "claude-dev" in text  # ...and what was composed instead
+    assert issue.time is not None  # a recorded decision, not a per-read re-derivation
 
 
 @pytest.mark.parametrize("entry", ["ghost", {"use": "ghost", "expose": [9000]}])
-def test_unknown_service_is_manifest_invalid(entry) -> None:
-    # TS-CAT-02: a services entry naming a service absent from config.services — in EITHER authoring
-    # form (a bare name or a {use, expose} selector) — is a clean ManifestInvalid, not the KeyError
-    # the ConfigMap/Service builders would raise (they run before _pod, so a _pod-top guard would
-    # miss this).
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest({**SAMPLE_MANIFEST, "services": [entry]})
-    assert "ghost" in str(exc.value)
-    assert "absent from the catalog" in str(exc.value)
+def test_unknown_service_is_dropped_from_every_composition_site(entry) -> None:
+    # TS-CAT-02, inverted. A services entry naming a service absent from config.services — in
+    # EITHER authoring form — is DROPPED, and the drop must reach every site that dereferences the
+    # catalog, not just the sidecar. A half-drop is the failure mode: the ConfigMap and Service
+    # builders read config.services[...] as kwargs that evaluate BEFORE _pod's, so a filter applied
+    # any later is still a raw KeyError (an unhandled 500 on the sync seam).
+    # postgres is given an `instructions` blurb so site 1 has something POSITIVE to assert: the
+    # known service contributes a section and the dropped one contributes none. Without it the
+    # sample catalog produces no sections at all and the assertion would pass vacuously.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["postgres"]["instructions"] = "psql is on :5432"
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "services": [entry, "postgres"]}, config_dict=config_dict
+    )
+
+    env_json = json.loads(composed.config_map["data"]["env.json"])
+    assert [s["name"] for s in env_json["instructionSections"]] == ["postgres"]  # site 1
+    port_names = {p["name"] for p in (composed.service or {}).get("spec", {}).get("ports", [])}
+    assert not any(name.startswith("ghost") for name in port_names)  # site 2
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "ghost" not in init_names  # sites 3 + 5 (the init list head IS the service sidecar)
+    assert "postgres" in init_names  # ...and the known service survived
+    volume_names = {v["name"] for v in composed.pod["spec"]["volumes"]}
+    assert "svc-ghost" not in volume_names  # site 4
+    assert "svc-postgres" in volume_names
+
+    (issue,) = _warnings(composed)
+    assert "ghost" in _issue_text(issue)
 
 
-def test_service_named_against_empty_catalog_is_manifest_invalid() -> None:
-    # TS-CAT-03: `services` defaults to {} in the config — naming any service against an EMPTY
-    # catalog is a clean rejection, not a crash.
+def test_service_named_against_empty_catalog_is_dropped_with_a_warning() -> None:
+    # TS-CAT-03, inverted: `services` defaults to {} in the config — naming any service against an
+    # EMPTY catalog drops it and warns, rather than refusing or crashing.
     config_dict = copy.deepcopy(SAMPLE_CONFIG)
     config_dict["services"] = {}
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest(
-            {**SAMPLE_MANIFEST, "services": ["postgres"]}, config_dict=config_dict
-        )
-    assert "postgres" in str(exc.value)
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "services": ["postgres"]}, config_dict=config_dict
+    )
+
+    init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
+    assert "postgres" not in init_names
+    (issue,) = _warnings(composed)
+    assert "postgres" in _issue_text(issue)
 
 
-def test_unknown_secret_value_is_manifest_invalid() -> None:
-    # TS-CAT-04: it is the secrets VALUES (the catalog keys) that are validated, not the env var
-    # names. An unknown value is a clean ManifestInvalid — so the pod carrying a blind secretKeyRef
-    # (which the kubelet cannot resolve, wedging it Pending forever) is never composed at all.
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest({**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "ghost-key"}})
-    assert "ghost-key" in str(exc.value)
-    assert "OPENAI_API_KEY" in str(exc.value)  # the offending env var is named too
-    assert "absent from the catalog" in str(exc.value)
+def test_dropping_the_only_exposed_service_yields_a_port_less_env() -> None:
+    # The edge the drop creates: _service returns None when no ports remain, so an env whose only
+    # exposed service is unknown legitimately composes with NO Service at all. Correct, not a fault
+    # — and worth pinning, because "composed.service is None" looks like a bug to a later reader.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "services": [{"use": "ghost", "expose": [9000]}], "ports": []}
+    )
+
+    assert composed.service is None
+    assert len(_warnings(composed)) == 1
 
 
-def test_catalog_guard_reports_every_unknown_name_at_once() -> None:
-    # TS-CAT-05: a manifest with a typo in all three catalog-backed names reports all three in ONE
-    # message — one round trip to fix, not three.
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest(
-            {
-                **SAMPLE_MANIFEST,
-                "profile": "ghost-profile",
-                "services": ["ghost-service"],
-                "secrets": {"OPENAI_API_KEY": "ghost-key"},
-            }
-        )
-    msg = str(exc.value)
-    assert "ghost-profile" in msg
-    assert "ghost-service" in msg
-    assert "ghost-key" in msg
+def test_unknown_secret_value_omits_the_env_var_and_asks_about_eso() -> None:
+    # TS-CAT-04, inverted, and the case the whole slice started from (card #252). It is the secrets
+    # VALUES (the catalog keys) that are checked, not the env var names. An unknown value means the
+    # env var is simply NOT INJECTED — so the blind secretKeyRef that would wedge the pod in
+    # CreateContainerConfigError/Pending is never emitted, exactly as the old refusal ensured — and
+    # the environment starts anyway. The other secrets are unaffected.
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "secrets": {"OPENAI_API_KEY": "openai-api-key", "GHOST": "ghost-key"},
+        }
+    )
+
+    dev_env = {e["name"]: e for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert "GHOST" not in dev_env
+    assert dev_env["OPENAI_API_KEY"]["valueFrom"]["secretKeyRef"] == {
+        "name": CATALOG_SECRET_NAME,
+        "key": "openai-api-key",
+    }
+
+    (issue,) = _warnings(composed)
+    text = _issue_text(issue)
+    assert "GHOST" in text  # the env var that went missing
+    assert "ghost-key" in text  # ...and the catalog key it wanted
+    # CT-21 / qa_log A1: the operator's expected cause is a key just added to OpenBao and to a
+    # manifest but not yet materialised, so the wording must send them to look at ESO.
+    assert "ESO" in text
+    assert CATALOG_SECRET_NAME in text
 
 
-def test_catalog_guard_precedes_the_toolchain_rejection() -> None:
-    # TS-CAT-05: the toolchain `use` check is a SEPARATE rejection (raising on the first unknown
-    # selector), not part of the aggregate — so a manifest with both kinds of typo reports the three
-    # names this guard owns, and the toolchain only once they are clean. Pinned because it is the
-    # rejection order the api contract states, and it must hold at BOTH seams (here: compose; the
-    # create seam's ordering is pinned in test_environment_service).
+def test_each_unknown_name_files_its_own_entry() -> None:
+    # TS-CAT-05, inverted. The old guard aggregated all three into ONE "; "-joined message because
+    # it had one exception to raise. A list has no such constraint, and one entry per problem is
+    # what lets the operator fix them independently.
+    composed = _compose_manifest(
+        {
+            **SAMPLE_MANIFEST,
+            "profile": "ghost-profile",
+            "services": ["ghost-service"],
+            "secrets": {"OPENAI_API_KEY": "ghost-key"},
+        }
+    )
+
+    issues = _warnings(composed)
+    assert len(issues) == 3
+    texts = [_issue_text(issue) for issue in issues]
+    assert sum("ghost-profile" in t for t in texts) == 1
+    assert sum("ghost-service" in t for t in texts) == 1
+    assert sum("ghost-key" in t for t in texts) == 1
+
+
+def test_a_degraded_profile_does_not_mask_the_toolchain_rejection() -> None:
+    # The successor to test_catalog_guard_precedes_the_toolchain_rejection, whose premise this task
+    # dissolved: it asserted an ORDER between two rejections, and the profile one is gone. What is
+    # still worth pinning is that degrading one kind does not swallow a fatal on another — the
+    # profile is substituted, composition proceeds all the way into _pod, and the unknown toolchain
+    # `use` (still a hard rejection until task 03a) raises there. The manifest names BOTH, and the
+    # fault the operator is told about is the one that actually stopped the environment.
     with pytest.raises(ManifestInvalid) as exc:
         _compose_manifest(
             {**SAMPLE_MANIFEST, "profile": "ghost-profile", "tools": [{"use": "ghost-toolchain"}]}
         )
-    msg = str(exc.value)
-    assert "ghost-profile" in msg
-    assert "ghost-toolchain" not in msg  # the toolchain check has not run yet
+    assert "ghost-toolchain" in str(exc.value)
+    assert "ghost-profile" not in str(exc.value)
 
 
 def test_manifest_without_profile_composes_on_the_default() -> None:
     # TS-CAT-06: `profile` is OPTIONAL — an absent one resolves to config.default_profile (whose
-    # own catalog membership is checked at config load). The guard must not narrow this.
+    # own catalog membership is checked at config load). NOT a degrade: this is the fleet-wide
+    # regression slice 099 could introduce, since most environments never name a profile at all.
     manifest_dict = {k: v for k, v in SAMPLE_MANIFEST.items() if k != "profile"}
     composed = _compose_manifest(manifest_dict)
     assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
+    assert composed.issues == []  # asking for the default is not a mistake to warn about
 
 
 def test_empty_profile_composes_on_the_default() -> None:
     # TS-CAT-06: an EMPTY profile is falsy, and ControllerConfig.profile resolves `name or
-    # default_profile` — so it means the default, exactly as an absent key does, and composed that
-    # way before the guard existed. The guard gates on the same falsiness, so it narrows nothing.
+    # default_profile` — so it means the default, exactly as an absent key does. The degrade check
+    # gates on the same falsiness, which is why `profile: ""` is a fallback and not a substitution.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "profile": ""})
     assert composed.pod["spec"]["containers"][0]["name"] == "dev"  # the default profile's container
+    assert composed.issues == []
 
 
 def test_empty_services_and_secrets_compose() -> None:
     # TS-CAT-06: empty `services` / `secrets` blocks are valid — no service sidecar, no catalog env
-    # ref, no rejection.
+    # ref, nothing dropped and so nothing to warn about.
     composed = _compose_manifest({**SAMPLE_MANIFEST, "services": [], "secrets": {}})
     init_names = {c["name"] for c in composed.pod["spec"]["initContainers"]}
     assert "postgres" not in init_names and "minio" not in init_names
     dev_env = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
     assert "OPENAI_API_KEY" not in dev_env
+    assert composed.issues == []
 
 
-def test_validate_catalog_names_pure() -> None:
-    # TS-CAT-07 (the create path calls it, then compose calls it again): the guard is a pure
-    # function of (manifest, config, catalog_names) — callable directly, repeatable, no side
-    # effects. The admissible names are now LIVE, so they arrive as a PARAMETER: that is precisely
-    # what keeps the validator pure, since resolving them is a cluster read. A validator that did
-    # its own read could not be this function.
+def test_degrade_catalog_names_is_pure() -> None:
+    # TS-CAT-07: the degrade is a pure function of (manifest, config, catalog_names) — callable
+    # directly, repeatable, and it does NOT mutate the manifest it was handed. That last part is
+    # what lets compose() rebind its parameter safely, and it is what keeps the caller's on-disk
+    # manifest (which store.py and sync_service also read) describing what the operator wrote
+    # rather than what composition settled for. The admissible names arrive as a PARAMETER: that is
+    # what keeps this pure at all, since resolving them is a cluster read.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
     names = frozenset(SAMPLE_CATALOG_KEYS)
     clean = Manifest.model_validate(SAMPLE_MANIFEST)
-    bad = Manifest.model_validate({**SAMPLE_MANIFEST, "profile": "ghost"})
-    assert validate_catalog_names(clean, config, names) is None
-    assert validate_catalog_names(clean, config, names) is None  # twice — as the create path does
-    with pytest.raises(ManifestInvalid):
-        validate_catalog_names(bad, config, names)
-    with pytest.raises(ManifestInvalid):
-        validate_catalog_names(bad, config, names)
+    bad = Manifest.model_validate(
+        {**SAMPLE_MANIFEST, "profile": "ghost", "services": ["ghost-service"]}
+    )
+
+    assert degrade_catalog_names(
+        clean, config, names, catalog_secret_name=CATALOG_SECRET_NAME
+    ).issues == []
+    # the clean manifest is passed straight through — no needless copy
+    assert (
+        degrade_catalog_names(
+            clean, config, names, catalog_secret_name=CATALOG_SECRET_NAME
+        ).manifest
+        is clean
+    )
+
+    first = degrade_catalog_names(bad, config, names, catalog_secret_name=CATALOG_SECRET_NAME)
+    second = degrade_catalog_names(bad, config, names, catalog_secret_name=CATALOG_SECRET_NAME)
+    assert len(first.issues) == len(second.issues) == 2
+    assert first.manifest.profile is None and first.manifest.services == []
+    assert bad.profile == "ghost"  # the input is untouched
+    assert bad.services == ["ghost-service"]
 
 
 # --- slice 099 / R1: the admissible names come from the LIVE catalog Secret -------------------
@@ -3308,15 +3402,18 @@ def test_a_config_shaped_secret_catalog_key_is_not_a_source_of_names() -> None:
     # The other half of CT-06: the config can no longer declare admissible names at all. A config
     # still carrying `secretCatalog` does not parse (extra=forbid — see test_config), and a name
     # present ONLY in such a list therefore cannot be admitted by any route. Here: the live Secret
-    # is authoritative, so a manifest naming a key absent from IT is refused even though the name
-    # would have been in the old config list.
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest(
-            {**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "openai-api-key"}},
-            catalog=fake_secret_catalog(REQUIRED_CATALOG_KEYS),  # required keys only, no extras
-        )
-    assert "openai-api-key" in str(exc.value)
-    assert "absent from the catalog" in str(exc.value)
+    # is authoritative, so a manifest naming a key absent from IT is NOT injected, even though the
+    # name would have been in the old config list. (Slice 099 task 03 turned the refusal this
+    # asserted into the degrade below; the source-of-truth claim is unchanged.)
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "secrets": {"OPENAI_API_KEY": "openai-api-key"}},
+        catalog=fake_secret_catalog(REQUIRED_CATALOG_KEYS),  # required keys only, no extras
+    )
+
+    dev_env = {e["name"] for e in composed.pod["spec"]["containers"][0]["env"]}
+    assert "OPENAI_API_KEY" not in dev_env
+    (issue,) = _warnings(composed)
+    assert "openai-api-key" in _issue_text(issue)
 
 
 def test_unreadable_catalog_is_fatal_and_never_an_empty_set() -> None:
@@ -3351,13 +3448,16 @@ def test_catalog_read_error_is_fatal_not_an_escaping_exception() -> None:
     assert "could not be read" in str(exc.value)
 
 
-def test_readable_catalog_missing_a_manifest_name_is_still_manifest_invalid() -> None:
-    # CT-07's split, asserted from the OTHER side — and deliberately pinned now: task 03 turns this
-    # into a non-fatal degrade, and this assertion is what makes that change visible rather than
-    # silent. A readable catalog + an unknown manifest name is a MANIFEST fault today.
-    with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest({**SAMPLE_MANIFEST, "secrets": {"NOPE": "never-declared"}})
-    assert "never-declared" in str(exc.value)
+def test_readable_catalog_missing_a_manifest_name_degrades_rather_than_failing() -> None:
+    # CT-07's split, asserted from the OTHER side, and now inverted by task 03 exactly as task 02
+    # said it would be. The split itself is what still matters: an UNREADABLE catalog fails the
+    # composition (the two tests above), while a readable catalog missing a name the operator asked
+    # for merely degrades. Collapsing the two would turn one ESO hiccup into a fleet-wide outage.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "secrets": {"NOPE": "never-declared"}})
+
+    assert composed.pod is not None  # composition SUCCEEDED — there is a pod to apply
+    (issue,) = _warnings(composed)
+    assert "never-declared" in _issue_text(issue)
 
 
 @pytest.mark.parametrize("missing", sorted(REQUIRED_CATALOG_KEYS))

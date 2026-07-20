@@ -51,10 +51,11 @@ accounting rides with the deferred honest-requests work above.
 
 ## The other half of admission: the manifest guards
 
-Capacity decides whether an env *may* run. The **manifest** decides whether the controller can build
-one at all: `.kubecoder/config.yaml` is authored in the repo, outside the controller, so everything it
-names is checked before a pod is composed out of it. Two seams read a manifest, and both must refuse
-the same things:
+Capacity decides whether an env *may* run. The **manifest** decides what the controller can build:
+`.kubecoder/config.yaml` is authored in the repo, outside the controller, so everything it names is
+checked before a pod is composed out of it. Some of those checks refuse the manifest; the
+catalog-backed names instead *decide around* the problem and record it (next section). Two seams read
+a manifest, and both must reach the same verdict on it:
 
 - **create / start / reset** — `environment_service._bring_up` reads the manifest off the clone, then
   composes and applies. A `ManifestInvalid` here is *recorded*, not raised (the bring-up is async and
@@ -73,7 +74,6 @@ Hence the shape every manifest check shares: a **pure, free-standing** validator
 
 | guard | refuses |
 | --- | --- |
-| `validate_catalog_names` | a `profile`, a `services` entry, or a `secrets` **value** naming an entry absent from `profiles` / `services` / the live catalog Secret's key set — every unknown name **of those three** in one message (the toolchain check below is separate, and raises on the first) |
 | `validate_home_overlays` | a `homeOverlays` / selected-toolchain overlay entry whose derived volume name is invalid or collides ([pod-composition.md](../kubernetes/pod-composition.md)) |
 | `validate_shared_repos` | a `shared: true` repo whose url won't parse, or whose derived clone folder / mount path collides |
 | `_selected_toolchains` | a `tools[].use` naming a toolchain absent from the catalog — this one checks *inside* the catalog lookup, so it is correct wherever the lookup is first reached |
@@ -81,48 +81,95 @@ Hence the shape every manifest check shares: a **pure, free-standing** validator
 `_reject_reserved_tool_names` and `_reject_colliding_service_ports` reject inside composition on the
 same terms.
 
-### A guard sits ahead of the dereference it guards
+### The catalog-backed names degrade, they do not refuse
 
-The rule not to "tidy" away: **a guard runs before anything dereferences the catalog it guards.**
-`validate_home_overlays` / `validate_shared_repos` sit at the top of `_pod()` because nothing upstream
-of `_pod` touches overlays or shared repos. `validate_catalog_names` **cannot** sit there:
-`compose()` resolves the profile on its first line, and the ConfigMap and Service it builds both read
-`config.services[…]` — as kwargs that evaluate before the `_pod` kwarg. It therefore sits at the
-**head of `compose()`**, the composer's single public entry point and `_pod`'s only caller, so both
-seams reach it. Moved down beside the other two it would still look fine on create, while a mistyped
-`profile` or service would again raise a bare `KeyError` out of `compose` — an unhandled **500** on
-sync, `internal` rather than `validation_error` on create.
+Three of the names a manifest declares against a catalog are **not** guarded at all.
+`degrade_catalog_names`, at the head of `compose()`, resolves an unknown one away and writes down
+what it did — and the environment **starts**:
+
+| manifest name | composition does | records |
+| --- | --- | --- |
+| unknown `secrets` **value** | omits that env var | a `warning` naming the env var and the catalog key it wanted, and asking whether ESO has synced |
+| unknown `profile` | substitutes the configured default | a `warning` naming the requested profile and the substitution |
+| unknown `services` entry | drops it — sidecar, Service ports, data volume, instruction blurb and data subfolder alike | a `warning` naming the dropped service |
+
+One entry per problem, so three typos yield three entries the operator can fix independently. All are
+`warning` and never `error`: `error` means the environment could not start (D165), and none of these
+stops it starting. An **absent or empty** `profile` is not a degrade — it is a legitimate request for
+the default, and the check is falsy-gated to agree with `ControllerConfig.profile`'s
+`name or default_profile`, so an environment that never named a profile is never warned about one.
+
+The reason is the operator's own, and it is diagnosis ergonomics: one of these names is very hard to
+correct from *outside* a dead environment, and a running one is what makes the problem fixable at all.
+The fourth catalog-backed name, a `tools[].use`, still refuses (the guard table above).
+
+**The entries reach the environment by one route.** `compose()` returns them on `ComposedEnv.issues`
+and `_bring_up` appends them to the env's stored startup-issues list. The composer does not file them
+itself because it cannot tell a real bring-up from the sync path's *candidate* composition — and a
+candidate creates no pod, so an entry filed from there would claim a startup outcome that never
+happened, on a list that is cleared at bring-up and never at sync. A sync therefore records nothing
+and answers as normal; the operator sees the omission on the env card, from the last bring-up.
+
+They also **survive a successful bring-up**: `_clear_error_on_success` drops `error`-severity entries
+only. That scoping is what makes a degrade visible at all — a degrade is by definition recorded by an
+attempt that then succeeds, so an unconditional clear there would leave a green environment with no
+record of what was silently dropped.
+
+### A decision sits ahead of the dereference it governs
+
+The rule not to "tidy" away: **whatever settles a catalog name runs before anything dereferences that
+catalog.** `validate_home_overlays` / `validate_shared_repos` sit at the top of `_pod()` because
+nothing upstream of `_pod` touches overlays or shared repos. The catalog-name degrade **cannot** sit
+there: `compose()` resolves the profile on the line after it, and the ConfigMap and Service it builds
+both read `config.services[…]` — as kwargs that evaluate before the `_pod` kwarg. It therefore runs at
+the **head of `compose()`**, the composer's single public entry point and `_pod`'s only caller, so
+both seams reach it.
+
+Degrading **sharpens** that hazard rather than retiring it. A "drop the unknown service" filter
+applied after those kwargs have already dereferenced the catalog still raises a bare `KeyError` out of
+`compose` — an unhandled **500** on sync, `internal` on create. What holds the placement structurally
+is that `degrade_catalog_names` returns a *degraded manifest* and `compose` **rebinds its parameter to
+it**: every builder below is handed the degraded manifest because there is no other one left in scope,
+so no dereference site can be forgotten.
+
+One dereference lives **outside** the composer: `environment_service._service_subfolders`, which
+provisions `sidecars/<subfolder>` before `compose` is ever called. It skips an unknown service with a
+tolerant `.get` — the same outcome by a different mechanism. Nothing structurally couples the two
+halves, so they are pinned to agree by test; diverge, and an env gets either an orphan data directory
+or a sidecar with none.
 
 On the create path the guards run **after the clone** (the manifest comes from the clone) and
 **before** the post-manifest `storage.ensure_env`, so a rejected manifest mkdirs no overlay/service
 dir and applies no pod. `compose()` then re-runs them; they are pure, so the second call is free.
 
-**Free, but its *input* is not.** `validate_catalog_names` takes the admissible secret names as a
-parameter, and obtaining them is a live read of the catalog Secret (`SecretCatalog.names`) — the one
-thing in this block that costs a cluster round trip. Each seam resolves its own, so a create pays the
-read twice: once for the explicit call here and once inside `compose()`. That is per bring-up attempt,
-not per projection, and the alternative — caching the set — would put a staleness window between an
-ESO update and what the controller admits, which is a worse thing to owe. Taking the set as a
-parameter is also what keeps the validator pure and callable from both seams; a validator that read
-the Secret itself could not be.
+**Free, but the catalog resolution is not.** Obtaining the admissible secret names is a live read of
+the catalog Secret (`SecretCatalog.names`) — the one thing in this block that costs a cluster round
+trip, and the one that raises `CatalogUnavailable` for the two fatal conditions below. `compose()`
+resolves it for its own use; the create path pays for one more, up front
+(`PodComposer.assert_catalog_usable`), so an unusable catalog fails the attempt *before*
+`storage.ensure_env` provisions anything. Only the assertion is exported there, not the name set: a
+name absent from a *usable* catalog no longer refuses anything, so the create seam has nothing left to
+check names against. Both reads are per bring-up attempt, not per projection. Caching the set would
+put a staleness window between an ESO update and what the controller admits, which is a worse thing to
+owe; taking the set as a parameter is also what keeps `degrade_catalog_names` pure.
 
-Their **order** there is load-bearing too, for a smaller reason: `validate_catalog_names` goes first,
-because `validate_home_overlays` resolves the toolchain selectors (via `_selected_toolchains`) and
-would otherwise pre-empt it — but only on create, where it is called explicitly, and not on sync,
-where the catalog guard is `compose()`'s first statement. Same order at both seams ⇒ the same manifest
-reports the same fault whichever seam refuses it.
+### Why an unknown `secrets` value is omitted rather than tolerated
 
-### Why an unknown `secrets` value has to be refused here
+It is the one name whose absence the cluster never reports, so dropping it has to be *active*. The
+composed env var is a `secretKeyRef` into the catalog Secret, emitted blind: the pod is applied, and
+only the **kubelet** discovers the key is missing (`CreateContainerConfigError`), leaving the pod
+**Pending**. A Pending pod derives no `error` (`derive_status` fails only on
+`phase ∈ FAILED_PHASES = {"Failed"}`), and `store.py` curates every waiting reason except the
+image-pull ones into the generic `Starting pod` phrase — so the env would report "Starting pod"
+indefinitely, with no error anywhere.
 
-It is the one name whose absence the cluster never reports. The composed env var is a `secretKeyRef`
-into the catalog Secret, emitted blind: the pod is applied, and only the **kubelet** discovers the key
-is missing (`CreateContainerConfigError`), leaving the pod **Pending**. A Pending pod derives no
-`error` (`derive_status` fails only on `phase ∈ FAILED_PHASES = {"Failed"}`), and `store.py` curates
-every waiting reason except the image-pull ones into the generic `Starting pod` phrase — so the env
-reports "Starting pod" indefinitely, with no error anywhere. Refusing the name is what stops that pod
-from being applied.
+Refusing the name used to be what stopped that pod from being applied. **Omitting the env var stops it
+just as completely** — the blind `secretKeyRef` is never emitted, so there is nothing for the kubelet
+to fail to resolve — and it leaves the operator with a running environment to fix the manifest from.
+The wedge analysis is why the omission is not merely a convenience: composing the reference anyway and
+warning about it would reproduce exactly the silent Pending pod this section exists to describe.
 
-The guard closes only the **manifest-authored** subset of that hole. The same silent wedge stays
+Only the **manifest-authored** subset of that hole is closed either way. The same silent wedge stays
 reachable by other routes — an unsatisfiable affinity, a missing ConfigMap behind a volume, an
 image-pull failure. The status model's blindness to a wedged Pending pod is a separate, larger bug,
 tracked in Triage (#211).
@@ -142,15 +189,19 @@ The demarcation is **who declares the key**, not how important any individual ke
   conditions, and that is deliberately irrelevant. A missing key is a deployment fault, so it is an
   `error` and composition fails.
 - **Manifest-declared names** (`profile`, `services`, `secrets` values, `tools[].use`) are the
-  operator's, and are checked against the catalog per manifest by the guards above.
+  operator's, and are **best effort**: three of the four degrade with a recorded `warning` and the
+  environment still starts (above); `tools[].use` still refuses.
 
 The failure this closes: the kubeconfig volumes are **not** `optional`, so a key missing from the real
 Secret was already a hard pod failure — but nothing checked it in advance, and the pod sat Pending
 forever with no error. Checking at admission turns that into a refusal that says what is wrong.
 
 A catalog that **cannot be read at all** (absent, or any non-404 API error) is the *other* fatal
-condition, and it is deliberately **not** collapsed into an empty admissible set: an empty set would
-reject every `secrets:` entry in the fleet, turning one ESO hiccup into a fleet-wide admission outage
-on every running env's next sync. A Secret that reads fine but carries **no keys** is not "unreadable"
+condition, and it is deliberately **not** collapsed into an empty admissible set. Now that an unknown
+`secrets` value degrades, an empty set would be worse than the outage it once threatened: every
+environment in the fleet would come up on its next bring-up with **every** secret silently omitted
+and a pile of warnings blaming ESO, from one hiccup in a single read. Failing the composition instead
+keeps the blast radius at "nothing starts until the catalog is back", which is the truth. A Secret
+that reads fine but carries **no keys** is not "unreadable"
 — it is read-OK-with-no-keys, and fails the required-key check above. Neither condition is a fault in
 the operator's `.kubecoder/config.yaml`, so neither is titled as though it were.

@@ -15,7 +15,9 @@ from typing import Any
 import pytest
 
 from kubecoder_contracts import (
+    EnvIssue,
     EnvStatus,
+    IssueSeverity,
     Manifest,
     RepoSyncOutcome,
     RestartDeltaField,
@@ -571,52 +573,101 @@ def test_sync_manifest_vs_toolchain_overlay_collision_is_422(
     assert exc.value.problem.type == "validation-error"
 
 
-# --- the catalog-name guard at the sync seam (slice 095) -------------------------------------
-# The three cases the guard exists for. These are the REGRESSION tests for its placement: the guard
-# must run at the head of compose(), ahead of the profile + services dereferences the ConfigMap and
-# Service builders do — a guard at _pod's top would let a mistyped profile/service escape as a raw
-# KeyError (an unhandled 500, not even problem+json), and would let a mistyped secrets value through
-# entirely.
+# --- the catalog-backed manifest names at the sync seam (slice 099) --------------------------
+# These asserted a 422 until slice 099. The sync now succeeds — but the REGRESSION they were
+# written for is sharper than before, not retired: the ConfigMap and Service builders dereference
+# config.services[...] as kwargs that evaluate before _pod's, so a drop applied any later than
+# compose()'s head is still a raw KeyError, and sync_service maps nothing but ManifestInvalid and
+# CatalogUnavailable — an unhandled 500, not even problem+json.
 
 
 @pytest.mark.parametrize(
-    ("key", "value", "needle"),
+    ("key", "value"),
     [
-        ("profile", "ghost-profile", "ghost-profile"),
-        ("services", ["ghost-service"], "ghost-service"),
-        ("secrets", {"OPENAI_API_KEY": "ghost-key"}, "ghost-key"),
+        ("profile", "ghost-profile"),
+        ("services", ["ghost-service"]),
+        ("secrets", {"OPENAI_API_KEY": "ghost-key"}),
     ],
 )
-def test_sync_unknown_catalog_name_is_422(
+def test_sync_unknown_catalog_name_composes_a_degraded_candidate(
     config: ControllerConfig,
     settings: Settings,
     metadata_store: MetadataStore,
     key: str,
     value: Any,
-    needle: str,
 ) -> None:
-    # TS-SYN-05 (slice 095): the running side composes from a clean manifest; the on-disk manifest
-    # now mistypes a catalog-backed name (profile / a services entry / a secrets VALUE). compose()
-    # raises ManifestInvalid at its head, which the sync wrapper maps to a clean 422
-    # validation_error whose detail names the offending value — NOT a 500, NOT a raw KeyError, and
-    # (for secrets) not a silent success.
+    # TS-SYN-05, inverted. The environment is running on the broken manifest (it was brought up
+    # degraded, which is now what happens), and syncs it. The candidate composes around the unknown
+    # name and the sync answers normally. The 200 is half the point — the other half is that this is
+    # the placement test: a 500 here means the drop landed after a dereference.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
     on_disk[key] = value
+    context, _ = _make_running(config, settings, metadata_store, on_disk=on_disk)
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.mode == SyncMode.safe_sync
+    # qa_log A6 / CT-20: SyncResult gains NOTHING from this slice. The omission is visible on the
+    # environment and nowhere else, so a `kc env sync` user has to look at the env card. Asserted
+    # against the model's field set, because "carries no hint" is only meaningful as a whole-shape
+    # claim — a per-field check would miss a field added next to the ones named here.
+    assert set(type(result).model_fields) == {
+        "mode",
+        "repos",
+        "restart_needed",
+        "restart_performed",
+    }
+
+
+def test_sync_records_nothing_on_the_environments_issue_list(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-16, THE SYNC-CANDIDATE TRAP, and the assertion no other test in this slice would fail on.
+    # A degrade that records from inside compose() records on the sync path too — where it is wrong
+    # twice over: the candidate builds no pod, so the list would claim a startup outcome that never
+    # happened, and slice 103 clears the list at BRING-UP, not at sync, so the entry would sit there
+    # describing nothing until the next actual start.
+    #
+    # A sentinel entry is seeded first so "unchanged" is a real claim and not `[] == []`.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["secrets"] = {"GHOST": "ghost-key"}
+    context, _ = _make_running(config, settings, metadata_store, on_disk=on_disk)
+    sentinel = EnvIssue(severity=IssueSeverity.warning, title="from the last bring-up")
+    metadata_store.append_issue(ENV_ID, sentinel)
+
+    context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    meta = metadata_store.read(ENV_ID)
+    assert meta is not None
+    assert meta.issues == [sentinel]
+
+
+def test_sync_of_a_newly_broken_name_reports_restart_needed_not_a_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-19, recorded so a reviewer meeting this in a test does not read it as a defect. A degrade
+    # changes the composed pod, so on an env whose RUNNING pod was composed from a clean manifest
+    # the candidate genuinely differs and the existing fingerprint machinery reports
+    # restart_required. That is sync doing its job — it is NOT one of this slice's warnings, nothing
+    # here suppresses or duplicates it, and it is emphatically not the 422 this used to be.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk["services"] = ["ghost-service"]
     context, _ = _make_running(
         config,
         settings,
         metadata_store,
         on_disk=on_disk,
-        running_manifest=SAMPLE_MANIFEST,  # clean, so the running pod composes at fixture setup
+        running_manifest=SAMPLE_MANIFEST,  # clean, so the running pod carries the real services
     )
 
     with pytest.raises(ProblemException) as exc:
         context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
 
-    assert exc.value.problem.status == 422
-    assert exc.value.problem.type == "validation-error"
-    assert exc.value.problem.detail is not None
-    assert needle in exc.value.problem.detail
+    assert exc.value.problem.status == 409
+    assert exc.value.problem.type == "restart-required"
+    assert RestartDeltaField.services in exc.value.problem.restartNeeded
+    meta = metadata_store.read(ENV_ID)
+    assert meta is not None and meta.issues == []  # and still nothing recorded from a sync
 
 
 # --- slice 099: the two fatal catalog conditions at the sync seam --------------------------
@@ -648,8 +699,12 @@ def test_sync_genuine_manifest_problem_is_still_422(
     # CT-34: the new 503 branch sits BESIDE the ManifestInvalid mapping, it does not replace it. A
     # readable catalog plus a real manifest fault still answers 422 validation-error with its
     # existing title — the regression net for "the 503 swallowed the 422".
+    #
+    # The fault is an unrealizable homeOverlays entry. It used to be an unknown `profile`, which
+    # slice 099 turned into a degrade; this one is a genuine manifest fault under any of the slice's
+    # rulings, so it does not have to be re-chosen again as the remaining refusals move.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
-    on_disk["profile"] = "ghost-profile"
+    on_disk["homeOverlays"] = ["..."]
     context, _ = _make_running(
         config, settings, metadata_store, on_disk=on_disk, running_manifest=SAMPLE_MANIFEST
     )

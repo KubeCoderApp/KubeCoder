@@ -19,7 +19,7 @@ ONLY I/O, and it belongs on the bring-up and sync paths alone: an environment's 
 assembled from stored metadata plus the live cache (``store.EnvironmentBuilder``, which holds no
 k8s client), and moving a catalog resolution onto that path would make every env card depend on
 the catalog being readable. The individual builders below stay free of it — only ``compose``
-resolves the set, and it hands the result to the pure :func:`validate_catalog_names`.
+resolves the set, and it hands the result to the pure :func:`degrade_catalog_names`.
 
 The Pod mirrors the validated ``hack/phase2-worker-testpod/04-pod.yaml`` template, adapted
 for the controller model:
@@ -74,11 +74,14 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from kubecoder_contracts import (
+    EnvIssue,
     GithubLevel,
     InstructionSection,
+    IssueSeverity,
     Manifest,
     ManifestTool,
     PortType,
@@ -318,6 +321,14 @@ class ComposedEnv:
     service_account: dict[str, Any]
     role: dict[str, Any]
     role_binding: dict[str, Any]
+    # What composition had to drop or substitute to build the objects above — one ``warning`` per
+    # unknown catalog-backed manifest name (:func:`degrade_catalog_names`), empty for a clean
+    # manifest. THE ONLY ROUTE these decisions travel: ``_bring_up`` appends them to the env's
+    # stored startup-issues list, and the sync path — which composes a CANDIDATE and creates no pod
+    # from it — simply never reads the field. A degrade that recorded itself from inside the
+    # composer would file against a startup that never happened, on a list slice 103 clears at
+    # bring-up and not at sync.
+    issues: list[EnvIssue]
 
 
 def short_tunnel_name(env_id: str) -> str:
@@ -577,70 +588,143 @@ class SecretCatalog:
         return names
 
 
-def validate_catalog_names(
-    manifest: Manifest, config: ControllerConfig, catalog_names: frozenset[str]
-) -> None:
-    """Reject a manifest that names a catalog entry which does not exist — the three catalog-backed
-    manifest names the composer would otherwise dereference blind: ``profile`` (against
-    ``config.profiles``), every ``services`` entry (``config.services``), and every ``secrets``
-    **value** (against ``catalog_names``). The fourth catalog-backed name, a ``tools`` selector's
-    ``use``, is rejected by :func:`_selected_toolchains` instead — that one resolves the catalog
-    entry, so its check lives inside the dereference.
+@dataclass(frozen=True)
+class DegradedManifest:
+    """What :func:`degrade_catalog_names` decided: the manifest composition will actually build
+    from, and one ``warning`` per name it had to drop or substitute to get there.
+
+    ``manifest`` is the input with every unknown catalog-backed name **resolved away** — an unknown
+    ``profile`` blanked (so the resolver falls back to the default), an unknown ``services`` entry
+    removed, an unknown ``secrets`` entry removed. Composition reads this one and never the
+    original, which is what makes the drop reach every dereference site at once (see
+    :meth:`PodComposer.compose`).
+
+    ``issues`` is empty for a clean manifest — the overwhelmingly common case, where the returned
+    ``manifest`` is the input object itself."""
+
+    manifest: Manifest
+    issues: list[EnvIssue]
+
+
+def _degrade_warning(title: str, detail: str) -> EnvIssue:
+    """One degrade entry for the env's startup-issues list (slice 103's channel).
+
+    Always ``warning``, never ``error``: ``error`` means the environment could not start, and none
+    of these stops it starting (D165). The ``time`` is set — this is a decision recorded when it was
+    made, not a condition re-derived on every read, so it follows the stored-entry convention rather
+    than the live producers' null."""
+    return EnvIssue(
+        severity=IssueSeverity.warning,
+        title=title,
+        detail=detail,
+        time=datetime.now(UTC),
+    )
+
+
+def degrade_catalog_names(
+    manifest: Manifest,
+    config: ControllerConfig,
+    catalog_names: frozenset[str],
+    *,
+    catalog_secret_name: str,
+) -> DegradedManifest:
+    """Resolve away the catalog-backed manifest names that do not exist, recording what that cost.
+
+    The three names the composer would otherwise dereference blind — ``profile`` (against
+    ``config.profiles``), every ``services`` entry (``config.services``) and every ``secrets``
+    **value** (against ``catalog_names``) — no longer refuse the manifest. An unknown one is
+    **decided around** and the decision written down:
+
+    ===================== ================================ ==================================
+    manifest name         composition does                 records
+    ===================== ================================ ==================================
+    unknown ``secrets``   omits that env var               a warning naming the env var + key
+    unknown ``profile``   substitutes the configured       a warning naming both
+                          default
+    unknown ``services``  drops the entry entirely         a warning naming the service
+    ===================== ================================ ==================================
+
+    The environment **starts** in every case. The operator's reason for wanting this is diagnosis
+    ergonomics: an unknown name is very hard to correct from *outside* a dead environment, and a
+    running one is what makes the problem fixable at all.
+
+    NOT a degrade, and the distinction is the one most easily broken here: an **absent or empty**
+    ``profile`` is a legitimate request for the default, not a mistake. ``ControllerConfig.profile``
+    resolves ``name or default_profile``, so the check below is FALSY-gated to agree with it. Gating
+    on ``is not None`` instead would file a warning against every environment that never named a
+    profile.
 
     ``catalog_names`` is the admissible secret-name set, resolved LIVE from the catalog Secret by
-    :meth:`SecretCatalog.names`. Taking it as a parameter is what keeps this validator **pure**:
-    resolving it is a cluster read, and a validator that did its own read could not be the
-    free-standing, repeatable function both seams call.
+    :meth:`SecretCatalog.names`; ``catalog_secret_name`` is that Secret's name, which the secret
+    warning points the operator at. Taking the set as a parameter is what keeps this function
+    **pure**: resolving it is a cluster read, and it is the caller — ``compose`` — that pays for it.
 
-    A pure, free-standing validator like :func:`validate_home_overlays` /
-    :func:`validate_shared_repos`, run at BOTH seams: at the head of :meth:`PodComposer.compose` (so
-    the sync path, which composes its candidate before it clones/restarts/reconciles anything, is
-    refused with a clean ``422`` having touched nothing) AND from ``_bring_up`` before
-    ``storage.ensure_env`` provisions the overlay dirs + service subfolders (the create path).
-    Calling it twice on the create path is harmless.
+    The two conditions that stay FATAL are not here and are not affected: a catalog that cannot be
+    read at all, and one missing a controller-enumerated key, both raise :class:`CatalogUnavailable`
+    out of :meth:`SecretCatalog.names` while ``catalog_names`` is being resolved. A manifest name
+    that is unknown *because* the catalog is unusable therefore never reaches this function — the
+    fatal branch wins and composition fails, as it must.
 
-    It sits at the head of ``compose`` — NOT at the top of ``_pod`` where the other two guards sit —
-    because ``compose`` dereferences two of these catalogs before ``_pod`` is ever entered:
-    ``self._config.profile(manifest.profile)`` on its first line, and ``config.services[...]``
-    inside the ConfigMap (``_instruction_sections``) and Service (``_service``) builders, whose
-    kwargs evaluate before ``_pod``'s. A guard at ``_pod``'s top would leave a mistyped ``profile``
-    / service raising a raw ``KeyError`` on the sync path — an unhandled 500, not a
-    ``validation_error``.
+    The fourth catalog-backed name, a ``tools`` selector's ``use``, is still rejected by
+    :func:`_selected_toolchains` inside its own dereference."""
+    issues: list[EnvIssue] = []
+    updates: dict[str, Any] = {}
 
-    Raises :class:`ManifestInvalid`, so all three land as the same clean ``validation_error`` the
-    unknown-``use`` rejection already does: sync ``422`` / create ``environment.error``. Every
-    unknown name **of the three it owns** is reported in one message, so a manifest with three typos
-    is fixed in one round trip; an unknown toolchain ``use`` is NOT aggregated with them (it is
-    raised, first-one-wins, by ``_selected_toolchains`` — which this guard precedes). An unknown
-    ``secrets`` value is the one that must not reach composition at all: the composed
-    ``secretKeyRef`` is emitted blind (``_catalog_ref``), the kubelet then cannot start the dev
-    container, and the pod sits Pending — no ``error`` status, forever.
-
-    An absent ``profile`` — or an empty one, which ``ControllerConfig.profile`` resolves the same
-    falsy way — is valid: it means ``config.default_profile``, whose catalog membership
-    ``config.py`` already checks at config load. Empty ``services`` / ``secrets`` blocks are valid
-    too.
-
-    NOT covered here, and deliberately so: the composer's FIXED catalog keys
-    (:data:`REQUIRED_CATALOG_KEYS`). They are controller-authored, not manifest-authored, so a
-    missing one is a **deployment** fault, not a manifest fault — it is asserted by
-    :meth:`SecretCatalog.names` while the name set is resolved, and raises
-    :class:`CatalogUnavailable` rather than ``ManifestInvalid``."""
-    problems: list[str] = []
-    # FALSY, not ``is not None``: ``ControllerConfig.profile`` resolves ``name or default_profile``,
-    # so an empty string is a fall-back to the default exactly as an absent key is. Gating on
-    # ``is not None`` would make the guard and the resolver disagree on what "absent" means, and
-    # would reject a manifest (``profile: ""``) that composes today.
+    # FALSY, not ``is not None`` — see the docstring: ``profile: ""`` means the default and always
+    # has. Blanking the name is how the substitution is applied: ``ControllerConfig.profile(None)``
+    # resolves ``default_profile``, whose own catalog membership ``config.py`` checks at load, so
+    # the fallback cannot itself miss.
     if manifest.profile and manifest.profile not in config.profiles:
-        problems.append(f"profile={manifest.profile!r} names a profile absent from the catalog")
-    for name, _expose in _normalized_services(manifest):
-        if name not in config.services:
-            problems.append(f"service {name!r} names a service absent from the catalog")
+        issues.append(
+            _degrade_warning(
+                f"profile {manifest.profile!r} is not in the catalog, so the environment was "
+                f"composed on the default profile {config.default_profile!r} instead",
+                "Correct the profile name in .kubecoder/config.yaml, then restart the environment "
+                "to compose it on the profile you asked for.",
+            )
+        )
+        updates["profile"] = None
+
+    # ``_normalized_services`` is the ONE place a ``services`` entry is unwrapped, and it yields one
+    # pair per entry in order — so zipping it against the raw entries drops the unknown ones while
+    # keeping each survivor in its authored form (bare name or ``{use, expose}`` selector).
+    kept_services: list[str | ServiceSelector] = []
+    for entry, (name, _expose) in zip(
+        manifest.services, _normalized_services(manifest), strict=True
+    ):
+        if name in config.services:
+            kept_services.append(entry)
+            continue
+        issues.append(
+            _degrade_warning(
+                f"service {name!r} is not in the catalog, so it was dropped from the environment",
+                "The environment is running without it — no sidecar, no data directory and no "
+                "exposed ports. Correct the service name in .kubecoder/config.yaml, then restart "
+                "the environment.",
+            )
+        )
+    if len(kept_services) != len(manifest.services):
+        updates["services"] = kept_services
+
+    kept_secrets: dict[str, str] = {}
     for env_var, key in manifest.secrets.items():
-        if key not in catalog_names:
-            problems.append(f"secret {env_var}={key!r} names a secret absent from the catalog")
-    if problems:
-        raise ManifestInvalid("; ".join(problems))
+        if key in catalog_names:
+            kept_secrets[env_var] = key
+            continue
+        issues.append(
+            _degrade_warning(
+                f"secret {env_var} was not injected: the catalog holds no key {key!r}",
+                f"The environment is running without {env_var}. Has ESO synced the catalog "
+                f"Secret {catalog_secret_name!r} yet? The variable is injected at startup, so "
+                "once the key is there the environment has to be restarted to pick it up.",
+            )
+        )
+    if len(kept_secrets) != len(manifest.secrets):
+        updates["secrets"] = kept_secrets
+
+    return DegradedManifest(
+        manifest.model_copy(update=updates) if updates else manifest, issues
+    )
 
 
 def _zero_memory_request(container: dict[str, Any]) -> None:
@@ -716,13 +800,20 @@ class PodComposer:
         self._catalog_secret_name = catalog.secret_name
         self._deployment_id = deployment_id
 
-    def catalog_names(self) -> frozenset[str]:
-        """The admissible secret names, resolved LIVE — a cluster read, not a free call.
+    def assert_catalog_usable(self) -> None:
+        """Raise :class:`CatalogUnavailable` if the catalog Secret cannot be read or omits one of
+        the controller's own :data:`REQUIRED_CATALOG_KEYS` — a cluster read, not a free call.
 
-        Exposed for the create seam, which must run the catalog guard before ``storage.ensure_env``
-        provisions anything and so needs the set in hand ahead of ``compose``. Raises
-        :class:`CatalogUnavailable` exactly as :meth:`SecretCatalog.names` does."""
-        return self._catalog.names()
+        Exposed for the create seam alone, and for one reason: those two conditions are fatal, and
+        ``_bring_up`` must hit them BEFORE ``storage.ensure_env`` provisions the overlay dirs and
+        service subfolders. ``compose`` resolves the catalog again later for its own use; on the
+        sync path, which provisions nothing ahead of composing, that single resolution is the only
+        one and this method is not called at all.
+
+        Only the assertion is exported, not the name set: a manifest name absent from a *usable*
+        catalog no longer refuses anything (:func:`degrade_catalog_names`), so the create seam has
+        nothing left to check the names against."""
+        self._catalog.names()
 
     def compose(
         self,
@@ -737,15 +828,21 @@ class PodComposer:
         # container's ``KUBECODER_ENVIRONMENT_NAME`` env var (omitted when None — never on the
         # manifest/WorkerEnvConfig, so it stays off the worker Go-codegen closure — A2a/CN-01).
         #
-        # Reject an unknown profile / service / secrets value HERE, ahead of the profile lookup on
-        # the next line and of the ``config.services[...]`` reads in the ConfigMap + Service
-        # builders below (their kwargs evaluate before ``_pod``'s, where the other two guards sit).
-        # This is the only placement that reaches the SYNC seam: without it, a mistyped profile or
-        # service is a raw KeyError → an unhandled 500, and a mistyped secrets value is not caught
-        # at all (the pod applies and wedges Pending). Pure, so the create path calling it again in
-        # ``_bring_up`` is harmless — but RESOLVING the name set is a live Secret read, and that is
-        # what each seam pays for separately.
-        validate_catalog_names(manifest, self._config, self._catalog.names())
+        # Resolve away an unknown profile / service / secrets value HERE, ahead of the profile
+        # lookup on the next line and of the ``config.services[...]`` reads in the ConfigMap +
+        # Service builders below (their kwargs evaluate before ``_pod``'s, where the other two
+        # guards sit). This is the only placement that reaches the SYNC seam AND the only one that
+        # is early enough: a filter applied after those kwargs have already dereferenced the catalog
+        # still raises a raw KeyError → an unhandled 500 on sync. REBINDING ``manifest`` is how that
+        # is enforced rather than remembered — every builder below is handed the degraded manifest
+        # because there is no other one left in scope.
+        degraded = degrade_catalog_names(
+            manifest,
+            self._config,
+            self._catalog.names(),
+            catalog_secret_name=self._catalog_secret_name,
+        )
+        manifest = degraded.manifest
         profile = self._config.profile(manifest.profile)
         return ComposedEnv(
             config_map=self._env_config_map(env_id, repo, manifest, profile),
@@ -756,6 +853,10 @@ class PodComposer:
             service_account=self._service_account(env_id),
             role=self._role(env_id),
             role_binding=self._role_binding(env_id),
+            # Carried OUT of composition rather than recorded from inside it: only a real bring-up
+            # may file against the env's startup-issues list, and the composer cannot tell which
+            # caller it has. See ``ComposedEnv.issues``.
+            issues=degraded.issues,
         )
 
     # --- env.json ConfigMap (the worker input contract) -------------------------------

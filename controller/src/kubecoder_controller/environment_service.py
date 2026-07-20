@@ -70,7 +70,6 @@ from .podcomposer import (
     CatalogUnavailable,
     PodComposer,
     persistent_overlay_dirs,
-    validate_catalog_names,
     validate_home_overlays,
     validate_shared_repos,
 )
@@ -336,22 +335,20 @@ class EnvironmentService:
                     manifest = manifest.model_copy(update={"cwd": repo_dir_name(repo)})
 
                 # Validate the manifest BEFORE provisioning, so a rejected manifest raises
-                # ManifestInvalid (→ environment.error) without ever mkdir'ing a stray dir, cloning
-                # anything, or — for a mistyped ``secrets`` value — applying a pod that would sit
-                # Pending forever on an unresolvable secretKeyRef (D096/D115/D122).
+                # ManifestInvalid (→ environment.error) without ever mkdir'ing a stray dir or
+                # cloning anything (D096/D115/D122). Both validators are pure; compose() re-runs
+                # them, which is why the create path can afford to call them twice.
                 #
-                # The catalog-name guard runs FIRST, and does so at both seams: on the sync path it
-                # is compose()'s first statement, ahead of _pod's toolchain resolution, and the same
-                # order here keeps the two seams reporting the same fault for the same manifest.
-                # (validate_home_overlays resolves the toolchain selectors, so it would otherwise
-                # pre-empt this guard on create only.) All three are pure — compose() re-runs them.
-                #
-                # The admissible secret names are the live catalog Secret's KEY SET, so obtaining
-                # them is a cluster read rather than a config lookup. An unreadable catalog (or one
-                # missing a controller-enumerated key) raises CatalogUnavailable, NOT
-                # ManifestInvalid: the operator's manifest is fine, so it must not be titled as
-                # though it were at fault. Caught below.
-                validate_catalog_names(manifest, self._config, self._composer.catalog_names())
+                # The catalog assertion comes first and is NOT a manifest check: it fails the
+                # attempt when the catalog Secret cannot be read at all, or omits one of the
+                # controller's own enumerated keys. Both are deployment/ESO faults, so they raise
+                # CatalogUnavailable, NOT ManifestInvalid — the operator's manifest is fine and must
+                # not be titled as though it were at fault. Caught below. It runs HERE, ahead of
+                # ensure_env, for the same before-provisioning reason as the validators; the
+                # manifest's OWN catalog-backed names are no longer checked at this seam at all,
+                # because an unknown one no longer refuses anything — compose() degrades around it
+                # and records a warning.
+                self._composer.assert_catalog_usable()
                 validate_home_overlays(manifest, self._config)
                 validate_shared_repos(manifest, self._config)
                 self._storage.ensure_env(
@@ -402,6 +399,21 @@ class EnvironmentService:
                     self_action_token,
                     meta.name if meta else None,
                 )
+                # THE RECORDING SEAM. Composition decides what to drop or substitute for an unknown
+                # catalog-backed name; those decisions become entries on THIS attempt's issue list,
+                # here and by no other route. The composer returns them instead of filing them
+                # itself because it cannot tell a real bring-up from the sync path's candidate — and
+                # a candidate builds no pod, so an entry filed from there would claim a startup
+                # outcome that never happened and then sit unclearable until the next bring-up.
+                #
+                # Appended BEFORE the apply, so an attempt that goes on to fail still carries what
+                # composition dropped: the list describes the attempt, not only its successes. They
+                # survive a SUCCESSFUL attempt too — _clear_error_on_success drops errors only, and
+                # that scoping is what makes a degrade visible at all (a degrade is by definition
+                # recorded by an attempt that then succeeds).
+                for issue in composed.issues:
+                    logger.warning("env %s composed with a degradation: %s", env_id, issue.title)
+                    self._meta.append_issue(env_id, issue)
                 self._k8s.apply_config_map(composed.config_map)
                 self._k8s.apply_secret(composed.secret)
                 # The per-env exec RBAC trio must exist before the pod (which references the SA by
@@ -594,6 +606,14 @@ class EnvironmentService:
     # --- helpers -----------------------------------------------------------------------
 
     def _service_subfolders(self, manifest: Manifest) -> list[str]:
+        """The data subfolder to provision per manifest-declared catalog service.
+
+        The tolerant ``.get`` is the load-bearing part: an unknown service name is SKIPPED, which is
+        exactly what ``podcomposer.degrade_catalog_names`` does to it on the other side. The two
+        halves are not structurally coupled — this walk pre-dates the composer's drop and runs
+        before ``compose`` is even called — so they are pinned to agree by test. Diverge, and the
+        env gets either an orphan ``sidecars/<subfolder>`` for a sidecar that was never composed, or
+        a composed sidecar with no data directory."""
         subfolders: list[str] = []
         for entry in manifest.services:
             name = entry.use if isinstance(entry, ServiceSelector) else entry
