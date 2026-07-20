@@ -192,7 +192,8 @@ For each task, in order:
    fixer/writer round — a fixer's `clean` is confirmed, never trusted. A 3rd fixer round with the gate still
    red triggers a consult. The fixer never audits the change or fact-checks prose; finding
    issues is the reviewer's job.
-4. **Review loop — 3 rounds, extendable to 5.** Fresh `code-reviewer` over the branch diff
+4. **Review loop — round 1's fix is automatic; later rounds are consult-funded; backstop cap
+   5.** Fresh `code-reviewer` over the branch diff
    (`merge-base..HEAD`), given the full requirements chain — `slice.md` (the authoritative ask),
    `task.json`, `plan.md` (requirement decomposition, pinned cross-task interfaces), acceptance
    criteria, and `grounding.md` (it verifies the writer's citations rather than re-deriving prose
@@ -200,9 +201,24 @@ For each task, in order:
    approach**: deviating from the plan while meeting the requirements is not a finding; a missed
    planned edge behavior, a broken pinned interface, or a silent substitution against `slice.md`
    is. The reviewer is told the slice spans multiple tasks — only this task's scope is under
-   review. `signoff` → merge. `issues` → a fresh writer session fixes (reading the review, the
+   review, and it tags every finding's **impact** — `blocking` (merging harms the product) or
+   `advisory` (true, but no product consequence) — besides its severity.
+   `signoff` → merge. `issues` in round 1 → a fresh writer session fixes (reading the review, the
    plan, and the earlier rounds' `writeup_r*.md` from the task folder), the gate re-checks (red
-   gets one fixer round), then the next review round.
+   gets one fixer round), then round 2 verifies.
+   **From round 2 on — and for any `critical` — an `issues` verdict goes to a funding consult
+   before a writer round is spent.** The runner states the funding bar, which rises a step each
+   round: round 2 funds only blocking findings; round 3 only Blocker-grade harm (data corruption,
+   a broken core flow, a wire-contract falsity a consumer would implement against); round 4+ only
+   a `critical` verdict. When the round's fix range touched no production code (tests and docs
+   only — deterministic, from the diff), the dispatch says so and the bar applies one step early.
+   The consult judges the findings against the stated bar: `fix_round` (spend a writer round; the
+   next review verifies it), `merge` (the findings do not clear the bar — merge now, every
+   unresolved finding carded for the operator at slice close-out), or `bail`. At the cap the fund
+   option is withheld: merge or bail only. Findings never vanish — a merge under open findings
+   cards all of them. Rationale: round cost is flat while the measured marginal value of rounds
+   decays hard (slice 099 task 03: rounds 1-2 caught real code Majors, rounds 3-6 converged one
+   contract paragraph — token-usage 2026-07-20).
    **Rounds 2+ are delta-scoped**: the reviewer verifies the previous round's findings against
    the fix range (`<previously-reviewed HEAD>..HEAD`) and reviews the fix commits for new
    problems, instead of re-reading the whole branch diff it already reviewed. An unchanged HEAD
@@ -214,15 +230,10 @@ For each task, in order:
    mutation still earns its turn, and vacuous coverage of new behavior stays a Major. The green
    claim is made only when the recorded green commit **is** the commit under review; if HEAD moved
    past it the dispatch says *unverified* rather than passing on a stale pass.
-   The final round without signoff triggers a consult, which chooses: `another_round` (the findings
-   look fixed but **no reviewer has seen the fix** — spend a round to confirm it), `merge_flagged`
-   (merge; the findings reach the operator at slice end), or `bail`.
-   **The cap is a budget the consult may extend, not a wall.** It exists because a finding raised in
-   the *last* round has its fix written but never re-reviewed: without `another_round` the only paths
-   are merging it unseen or killing the slice, and the consult ends up hand-verifying the writer's fix
-   in the reviewer's place (slice 082 — 4 of 11 tasks, every one a real defect). The grant is bounded
-   (2, so 5 rounds worst case) so a pair that never converges still terminates; once spent, the option
-   is withheld from the consult.
+   A funded fix always gets its next review, so no fix ever merges unreviewed; when the consult
+   chooses `merge` instead there is no unreviewed fix — only unfixed findings, carded. (This
+   dissolves the old cap+grant machinery and its "confirm the fix" round; the worst case is
+   unchanged at 5 reviews / 6 writer rounds, the typical case ends rounds earlier.)
 5. **Merge.** Fast-forward the task branch into the clone's `main`; delete the branch. **A red
    gate cannot merge**: unless HEAD is the commit the gate last verified green, the gate re-runs
    here, and red bails (`gate_red`). Red can stall a task; it can never ship.
@@ -263,8 +274,9 @@ Standard vocabularies:
   writer, original input, told to test its own work) · `fresh_writer_reset` (same, after dropping
   all fixer commits) · `proceed_to_review` (carry the red gate to review — it still cannot merge) ·
   `bail`.
-- **Review limit (round 2 not signoff):** `merge_flagged` (merge; findings surface at slice end for
-  Trello cards + operator review) · `bail`.
+- **Review funding (round ≥2 `issues`, any `critical`):** `fix_round` (the findings clear the
+  stated bar — spend a writer round) · `merge` (they do not — merge; findings surface at slice end
+  for Trello cards + operator review) · `bail`. At the backstop cap (5): `merge` · `bail` only.
 - **Agent flagged `blocked`/protocol failure:** `retry` (once) · `bail`.
 - **Checkpoint:** `proceed` · `amend` · `bail`. The prompt carries the merge's file stat and
   prescribes **two-tier judgment**: tier 1 from the history summaries, review verdict, and stat;
@@ -285,7 +297,7 @@ later session can research exactly what an agent saw and did. Slice-level: `phas
 (`tasks|final_verification|done|bailed`) and `verification_rounds`.
 
 `bailout.json`: `{"reason": "<enum>", "task": "<id|null>", "details": "...", "consult": "<path|null>"}`.
-Reasons: `missing-task`, `blocked`, `tester_limit`, `review_limit`, `test_findings`, `gate_red`
+Reasons: `missing-task`, `blocked`, `tester_limit`, `test_findings`, `gate_red`
 (a task reached merge with a red test gate), `verification_limit`, `protocol_failure`, `timeout`,
 `consult_bail`.
 

@@ -5,10 +5,11 @@ The runner is a state machine, not a judge (see
 docs/conventions/task-workflow.md — the canonical contract). Per task, in
 order: branch → code-writer → gate+fix loop (the runner runs the project's
 deterministic test gate itself; a red gate spawns a test-fixer, cap 3) →
-code-reviewer loop (cap 3, extendable) → gate-checked ff-merge → checkpoint.
-Judgment calls go to fresh consult sessions; anything neither can resolve
-becomes a bail-out (bailout.json + exit 3) for the /run-slice session to
-handle.
+code-reviewer loop (round 1's fix is automatic; from round 2 a consult funds
+each further writer round against a bar that rises per round; backstop cap 5)
+→ gate-checked ff-merge → checkpoint. Judgment calls go to fresh consult
+sessions; anything neither can resolve becomes a bail-out (bailout.json +
+exit 3) for the /run-slice session to handle.
 
 Every spawned agent must end by writing the verdict JSON file named in its
 dispatch prompt and leave the worktree committed; a session that misses either
@@ -77,15 +78,15 @@ GATE_SCRIPT = Path("tools") / "run_tests.py"
 GATE_TIMEOUT = 3600
 
 TEST_ROUND_CAP = 3  # caps test-fixer rounds (state key: test_rounds)
-# 3, not 2: at 2, a Major found in the final review round can only ever ship
-# unreviewed — the writer's fix has no round left to land in, and the cap consult
-# has no "one more round" option (slice 082: 4 of 11 tasks, every one a real
-# defect whose fix a consult then had to hand-verify in the reviewer's place).
-REVIEW_ROUND_CAP = 3
-# The cap is a budget the consult may extend, not a wall: at the cap it can spend
-# a round to CONFIRM a fix it judges close (mirroring the fix-round cap's valve).
-# Bounds the extension so a writer/reviewer that never converges still terminates.
-REVIEW_GRANT_CAP = 2
+# The review loop's runaway backstop, not its working budget. Round 1's fix is
+# automatic; from round 2 on a funding consult judges every `issues` verdict
+# against a bar that rises each round (_review_bar) BEFORE a writer round is
+# spent. The cap only bounds a consult that keeps funding: at the cap the
+# consult may merge (findings carded) or bail, never fund. Worst case matches
+# the old cap+grants ceiling (5 reviews / 6 writer rounds); the typical case
+# ends rounds earlier — measured 2026-07-20, slice 099 task 03 spent rounds
+# 3-6 converging one contract paragraph the funding bar would have carded.
+REVIEW_ROUND_CAP = 5
 VERIFICATION_ROUND_CAP = 3
 NUDGE_TIMEOUT = 900
 
@@ -190,6 +191,10 @@ is git diff {merge_base}..HEAD). Read {review_path} and resolve every finding
 (the reviewer describes problems; the fix design is yours). task.json and
 plan.md carry the task's intent; the writeup_r*.md files record what earlier
 rounds considered and rejected — check them before re-deciding anything.
+For a finding about prose (contract docs, design docs, comments) the default
+fix is deleting or narrowing the claim, not rewording it — a fix that grows
+the section is suspect, and every new sentence is new surface for the next
+review. Fix the false clause; never rewrite the paragraph around it.
 Update the grounding.md entries your fixes touch — re-open the source for
 each. Commit your fixes, then write your verdict to {verdict_path}.
 """
@@ -275,6 +280,70 @@ The deterministic test gate has no green run recorded against this commit — tr
 the branch's test and lint state as unverified, and say so in your review if it
 bears on a finding.\
 """
+
+# The review-funding bar: stated by the runner (which knows the round number
+# and what the fix range touched), judged by the consult (which reads the
+# findings). Discrete steps rather than a numeric score — each step admits
+# roughly an order of magnitude fewer findings, which is the intended
+# exponential: round cost is flat while the measured marginal value of review
+# rounds decays hard (slice 099 task 03: rounds 1-2 caught real code Majors,
+# rounds 3-6 converged one contract paragraph; token-usage 2026-07-20).
+REVIEW_BAR_BLOCKING = """\
+Fund a fix round only for findings the review shows to be blocking — merging
+them would harm the product (data corruption, a broken flow, a wire-contract
+claim a consumer would implement against). Advisory, Minor-only, or
+prose-only findings are carded, not fixed here.\
+"""
+REVIEW_BAR_BLOCKER = """\
+Only Blocker-grade harm funds another round — data corruption, a broken core
+flow, a wire-contract falsity a consumer would implement against. Ordinary
+Majors, and anything prose, merge and get carded.\
+"""
+REVIEW_BAR_CRITICAL = """\
+Only a `critical` verdict — the task's premise or the slice itself in
+question — funds another round. Everything else merges (carded) or bails.\
+"""
+
+REVIEW_PROSE_FACT = """\
+Deterministic fact from the runner: the fix commits this round reviewed
+({fix_range}) touched no production code — only tests and docs — so the bar
+below is already one step above this round's default.
+
+"""
+
+REVIEW_FUNDING_SITUATION = """\
+Review round {round} reported `{outcome}`: the findings are in {review_path},
+each tagged blocking or advisory. The writer has not yet acted on them. Decide
+whether they fund another writer fix round, or the task merges now — findings
+never vanish: on merge, every unresolved finding is carded for the operator
+(Trello rework at slice close-out).
+
+{prose_fact}This is review round {round} of at most {cap} for this task; the funding bar
+rises every round, and at this round it is:
+
+{bar}
+
+Judge the findings against that bar on the review's own evidence. A red gate
+cannot merge regardless of your choice.\
+"""
+
+REVIEW_BUDGET_SITUATION = """\
+Review round {round} reported `{outcome}` ({review_path}) and this task's
+review budget ({cap} rounds) is exhausted — no further fix round can be
+funded. Decide whether the task merges with its unresolved findings carded
+for the operator (Trello rework at slice close-out), or the slice stops.\
+"""
+
+
+def _review_bar(round_: int, prose_only: bool) -> str:
+    """The funding bar for a consulted review round. A prose-only fix range
+    (no production code touched) applies the next round's bar a step early."""
+    effective = round_ + (1 if prose_only else 0)
+    if effective <= 2:
+        return REVIEW_BAR_BLOCKING
+    if effective == 3:
+        return REVIEW_BAR_BLOCKER
+    return REVIEW_BAR_CRITICAL
 
 TEST_AGENT_PROMPT = """\
 Final verification for slice {slice_name} (round {round}). All tasks are merged
@@ -377,7 +446,7 @@ class Runner:
         defaults = {
             "status": "pending", "stage": None, "branch": None,
             "writer_session": None, "writer_rounds": 0, "test_rounds": 0,
-            "review_rounds": 0, "review_grants": 0, "last_writer_commit": None,
+            "review_rounds": 0, "last_writer_commit": None,
             "gate_runs": 0, "gate_green_commit": None, "gate_green_log": None,
         }
         ts = self.state["tasks"].setdefault(task_id, dict(defaults))
@@ -869,46 +938,6 @@ class Runner:
         # ---- review loop ----
         if ts["stage"] == "review":
             while True:
-                grants = ts.get("review_grants", 0)
-                if not reattach_pending("code-reviewer") \
-                        and ts["review_rounds"] >= REVIEW_ROUND_CAP + grants:
-                    last_r = ts["review_rounds"]
-                    actions = {
-                        "merge_flagged": "merge the task; the findings are "
-                                         "surfaced to the operator at slice "
-                                         "end for Trello cards / rework",
-                        "bail": "stop the slice for the orchestrator",
-                    }
-                    # A finding raised in the final round has had its fix written
-                    # but never re-reviewed. Let the consult buy the confirming
-                    # round rather than merge on its own say-so — verifying a
-                    # writer's fix is the reviewer's job, not the consult's.
-                    if grants < REVIEW_GRANT_CAP:
-                        actions = {
-                            "another_round": f"the round-{last_r} findings look "
-                                             "FIXED but no reviewer has seen the "
-                                             "fix; spend one more review round to "
-                                             "confirm it",
-                            **actions,
-                        }
-                    choice = self._consult(
-                        f"Review round {last_r} did not sign off "
-                        f"(see the latest code_review_r*.md).",
-                        actions,
-                        [task_dir / f"code_review_r{last_r}.md"],
-                        task_id,
-                    )
-                    if choice["outcome"] == "another_round":
-                        ts["review_grants"] = grants + 1
-                        self._save_state()
-                        continue
-                    self.state["flagged_findings"].append({
-                        "task": task_id,
-                        "review": str(task_dir / f"code_review_r{last_r}.md"),
-                        "consult_summary": choice.get("summary", ""),
-                    })
-                    self._save_state()
-                    break
                 if not reattach_pending("code-reviewer"):
                     ts["review_rounds"] += 1
                 r = ts["review_rounds"]
@@ -920,7 +949,8 @@ class Runner:
                 head = self.git("rev-parse", "HEAD")
                 prev_head = ts.get("reviewed_head")
                 gate_line = self._gate_line(ts, task_dir, head)
-                if r > 1 and prev_head and prev_head != head:
+                delta = bool(r > 1 and prev_head and prev_head != head)
+                if delta:
                     reviewer_prompt = REVIEWER_DELTA_PROMPT.format(
                         task_id=task_id, slice_name=self.slice_name,
                         round=r, prev_round=r - 1, branch=branch,
@@ -953,7 +983,17 @@ class Runner:
                         ts["review_rounds"] -= 1
                         self._save_state()
                     continue
-                # issues / critical → writer fixes; the gate then re-checks
+                # issues / critical → the funding decision. Round 1's fix is
+                # automatic (the modal healthy task is r1-issues → fix →
+                # r2-signoff; a consult there buys nothing). From round 2 on —
+                # and for any `critical` — a fresh consult judges the findings
+                # against the rising bar BEFORE a writer round is spent.
+                if r >= 2 or verdict["outcome"] == "critical":
+                    fix_range = f"{prev_head}..{head}" if delta else None
+                    choice = self._review_funding_consult(
+                        task_dir, ts, task_id, r, verdict, fix_range)
+                    if choice == "merge":
+                        break
                 fix = spawn_writer(lambda vp, _r=r: WRITER_REVIEW_FIX_PROMPT.format(
                     task_id=task_id, slice_name=self.slice_name,
                     task_dir=task_dir, merge_base=merge_base,
@@ -1054,6 +1094,62 @@ class Runner:
         )
         if choice["outcome"] == "amend":
             self.log(f"[task {task_id}] checkpoint amended the task list")
+
+    def _production_paths(self, fix_range: str) -> list[str]:
+        """Paths in the range that are production code — not tests, not docs.
+        The deterministic input to the funding consult: a fix round that
+        touched neither is prose/test convergence, which the funding bar
+        treats one step more strictly. Conservative by design — a
+        docstring-only code edit still counts as production."""
+        files = self.git("diff", "--name-only", fix_range).splitlines()
+
+        def _nonprod(path: str) -> bool:
+            parts = path.split("/")
+            return (path.endswith(".md") or path.endswith("_test.go")
+                    or "tests" in parts or "docs" in parts
+                    or "manual" in parts)
+
+        return [f for f in files if f and not _nonprod(f)]
+
+    def _review_funding_consult(self, task_dir: Path, ts: dict, task_id: str,
+                                r: int, verdict: dict,
+                                fix_range: str | None) -> str:
+        """Judge whether review round r's findings fund another writer round
+        or the task merges with them carded. Returns 'fix_round' or 'merge'
+        ('bail' raises inside _consult). The runner states the bar — it knows
+        the round number and what the fix range touched; the consult judges
+        only whether the findings clear it."""
+        review_path = task_dir / f"code_review_r{r}.md"
+        card_note = ("merge now; every unresolved finding is carded for the "
+                     "operator at slice end")
+        if r >= REVIEW_ROUND_CAP:
+            situation = REVIEW_BUDGET_SITUATION.format(
+                round=r, outcome=verdict["outcome"],
+                review_path=review_path, cap=REVIEW_ROUND_CAP)
+            actions = {"merge": card_note,
+                       "bail": "stop the slice for the orchestrator"}
+        else:
+            prose_only = bool(fix_range) and not self._production_paths(fix_range)
+            situation = REVIEW_FUNDING_SITUATION.format(
+                round=r, outcome=verdict["outcome"], review_path=review_path,
+                cap=REVIEW_ROUND_CAP,
+                prose_fact=(REVIEW_PROSE_FACT.format(fix_range=fix_range)
+                            if prose_only else ""),
+                bar=_review_bar(r, prose_only))
+            actions = {
+                "fix_round": "the findings clear the bar: spend a writer fix "
+                             "round; the next review round verifies it",
+                "merge": f"the findings do not clear the bar: {card_note}",
+                "bail": "stop the slice for the orchestrator",
+            }
+        choice = self._consult(situation, actions, [review_path], task_id)
+        if choice["outcome"] == "merge":
+            self.state["flagged_findings"].append({
+                "task": task_id, "review": str(review_path),
+                "consult_summary": choice.get("summary", ""),
+            })
+            self._save_state()
+        return choice["outcome"]
 
     def _tester_limit_consult(self, task_dir: Path, ts: dict, task_id: str,
                               branch: str, gate_log: Path) -> bool:

@@ -30,11 +30,14 @@ class FakeGit:
         self.calls = []
         self.branches = set()
         self.head = "abc123"
+        self.diff_files = ""  # what `diff --name-only` reports
 
     def __call__(self, *args, check=True):
         self.calls.append(args)
         if args[:2] == ("rev-parse", "--abbrev-ref"):
             return "main"
+        if args[0] == "diff" and "--name-only" in args:
+            return self.diff_files
         if args[0] == "rev-parse":
             return self.head
         if args[0] == "merge-base":
@@ -291,34 +294,17 @@ def test_post_review_fix_red_gate_gets_one_fixer_round():
         assert len(r.gate_calls) == 3
 
 
-def test_review_limit_merge_flagged():
+def test_review_funding_consult_merges_and_cards():
+    """From round 2 on, an `issues` verdict goes to a funding consult BEFORE
+    any writer round is spent. `merge` ends the loop with the findings carded
+    — no writer round, no further review."""
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
         script = [
             V["writer_done"],
-            *REVIEW_ISSUE_ROUND * 3,                # rounds 1-3 → the cap
-            ("consult", {"outcome": "merge_flagged", "summary": "cosmetic"}),
-            V["verify_clean"],
-        ]
-        r = ScriptedRunner(slice_dir, script)
-        assert run_to_exit(r) == 0
-        state = json.loads((slice_dir / "state.json").read_text())
-        assert len(state["flagged_findings"]) == 1
-        assert state["flagged_findings"][0]["task"] == "01_first"
-
-
-def test_review_cap_consult_can_buy_a_confirming_round():
-    """The defect slice 082 hit 4 times: a Major raised in the final review round
-    had its fix written but never re-reviewed, and the consult's only options were
-    to merge it unseen or kill the slice. The consult can now buy the round that
-    confirms the fix — and when the reviewer signs off, NOTHING is flagged."""
-    with tempfile.TemporaryDirectory() as tmp:
-        slice_dir = make_slice(tmp)
-        script = [
-            V["writer_done"],
-            *REVIEW_ISSUE_ROUND * 3,                # rounds 1-3 → the cap
-            ("consult", {"outcome": "another_round", "summary": "fix looks in"}),
-            V["review_signoff"],                    # round 4 confirms the fix
+            *REVIEW_ISSUE_ROUND,                    # round 1: fix is automatic
+            V["review_issues"],                     # round 2 → funding consult
+            ("consult", {"outcome": "merge", "summary": "advisory only"}),
             V["verify_clean"],
         ]
         r = ScriptedRunner(slice_dir, script)
@@ -327,25 +313,31 @@ def test_review_cap_consult_can_buy_a_confirming_round():
         state = json.loads((slice_dir / "state.json").read_text())
         ts = state["tasks"]["01_first"]
         assert ts["status"] == "merged"
-        assert ts["review_rounds"] == 4 and ts["review_grants"] == 1
-        # the whole point: a reviewer saw the fix, so this is NOT a flagged merge
-        assert state["flagged_findings"] == []
+        assert ts["review_rounds"] == 2 and ts["writer_rounds"] == 2
+        assert len(state["flagged_findings"]) == 1
+        flagged = state["flagged_findings"][0]
+        assert flagged["task"] == "01_first"
+        assert flagged["review"].endswith("code_review_r2.md")
+        fund = next(p for role, p in r.prompts
+                    if role == "consult" and "funding bar" in p)
+        assert "Review round 2" in fund and "fix_round" in fund
+        # round 2, no prose bump → the blocking bar, and no prose fact
+        assert "harm the product" in fund
+        assert "touched no production code" not in fund
 
 
-def test_review_grants_run_out_and_the_task_merges_flagged():
-    """The grant is bounded: a writer/reviewer pair that never converges still
-    terminates. Once the grants are spent the consult is no longer offered the
-    option, so it cannot spin the loop forever."""
+def test_review_funding_consult_can_fund_a_fix_round():
+    """`fix_round` spends a writer round; the NEXT review round verifies the
+    fix — a signoff there merges clean, nothing flagged."""
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
-        grant = ("consult", {"outcome": "another_round", "summary": "one more"})
         script = [
             V["writer_done"],
-            *REVIEW_ISSUE_ROUND * 3,                # rounds 1-3 → the cap
-            grant, *REVIEW_ISSUE_ROUND,             # grant 1 → round 4, still bad
-            grant, *REVIEW_ISSUE_ROUND,             # grant 2 → round 5, still bad
-            # grants exhausted: another_round is withheld, so merge_flagged/bail only
-            ("consult", {"outcome": "merge_flagged", "summary": "enough"}),
+            *REVIEW_ISSUE_ROUND,                    # round 1: fix is automatic
+            V["review_issues"],                     # round 2 → funding consult
+            ("consult", {"outcome": "fix_round", "summary": "real breakage"}),
+            V["writer_done"],
+            V["review_signoff"],                    # round 3 confirms the fix
             V["verify_clean"],
         ]
         r = ScriptedRunner(slice_dir, script)
@@ -353,20 +345,98 @@ def test_review_grants_run_out_and_the_task_merges_flagged():
         assert not r.script, "not every scripted verdict was consumed"
         state = json.loads((slice_dir / "state.json").read_text())
         ts = state["tasks"]["01_first"]
-        assert ts["review_rounds"] == 5 and ts["review_grants"] == 2
+        assert ts["status"] == "merged"
+        assert ts["review_rounds"] == 3 and ts["writer_rounds"] == 3
+        # a reviewer saw the funded fix, so this is NOT a flagged merge
+        assert state["flagged_findings"] == []
+
+
+def test_review_funding_bar_rises_then_budget_forces_merge():
+    """The bar the consult is handed escalates per round (blocking →
+    Blocker-grade → critical-only), and at the backstop cap the fund option
+    disappears: a consult that keeps funding still terminates."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        fund = ("consult", {"outcome": "fix_round", "summary": "keep going"})
+        script = [
+            V["writer_done"],
+            *REVIEW_ISSUE_ROUND,                     # round 1: automatic
+            V["review_issues"], fund, V["writer_done"],   # round 2
+            V["review_issues"], fund, V["writer_done"],   # round 3
+            V["review_issues"], fund, V["writer_done"],   # round 4
+            V["review_issues"],                      # round 5 = the backstop
+            ("consult", {"outcome": "merge", "summary": "budget spent"}),
+            V["verify_clean"],
+        ]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        assert not r.script, "not every scripted verdict was consumed"
+        state = json.loads((slice_dir / "state.json").read_text())
+        ts = state["tasks"]["01_first"]
+        assert ts["review_rounds"] == 5 and ts["writer_rounds"] == 5
         assert len(state["flagged_findings"]) == 1
-        # the CAP consults only — NOT the end-of-task checkpoint consult, which
-        # also has role "consult" and would make these assertions vacuous
-        caps = [p for role, p in r.prompts
-                if role == "consult" and "did not sign off" in p]
-        assert len(caps) == 3, "expected a consult at the cap and at each grant"
-        assert "another_round" in caps[0] and "another_round" in caps[1], (
-            "while grants remain, the consult must be able to buy a round"
+        # single-task slice → no checkpoint consult; all consults are funding
+        consults = [p for role, p in r.prompts if role == "consult"]
+        assert len(consults) == 4
+        assert "harm the product" in consults[0]       # round-2 bar
+        assert "Blocker-grade" in consults[1]          # round-3 bar
+        assert "`critical` verdict" in consults[2]     # round-4 bar
+        assert "exhausted" in consults[3] and "fix_round" not in consults[3], (
+            "at the backstop cap the fund option must be withheld, or the "
+            "consult could keep buying rounds forever"
         )
-        assert "another_round" not in caps[2], (
-            "grants were spent — the option must be withheld, or the consult "
-            "could keep buying rounds forever"
-        )
+
+
+def test_prose_only_fix_range_bumps_the_bar():
+    """A fix range that touched no production code (tests and docs only) is
+    stated to the consult as a deterministic fact and applies the next
+    round's bar a step early — the slice 099 task 03 shape."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+
+        class MovingHeadRunner(ScriptedRunner):
+            def _spawn(self, role, *a, **kw):
+                out = super()._spawn(role, *a, **kw)
+                if role == "code-writer":
+                    self.fake_git.head = f"h{len(self.spawned)}"
+                return out
+
+        script = [
+            V["writer_done"],
+            *REVIEW_ISSUE_ROUND,                    # round 1: fix is automatic
+            V["review_issues"],                     # round 2 → funding consult
+            ("consult", {"outcome": "merge", "summary": "prose convergence"}),
+            V["verify_clean"],
+        ]
+        r = MovingHeadRunner(slice_dir, script)
+        r.fake_git.diff_files = "controller/tests/test_x.py\ndocs/topic.md"
+        assert run_to_exit(r) == 0
+        assert not r.script, "not every scripted verdict was consumed"
+        fund = next(p for role, p in r.prompts
+                    if role == "consult" and "funding bar" in p)
+        assert "touched no production code" in fund
+        assert "Blocker-grade" in fund, "round 2 must be judged at the round-3 bar"
+
+
+def test_production_paths_classification():
+    """Tests, markdown, docs/ and manual/ trees, and Go test twins are
+    non-production; everything else — including docstring-only code edits —
+    counts as production."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        r = ScriptedRunner(slice_dir, [])
+        r.fake_git.diff_files = "\n".join([
+            "controller/src/kubecoder_controller/store.py",
+            "controller/tests/test_store.py",
+            "worker/internal/sync/sync_test.go",
+            "docs/conventions/task-workflow.md",
+            "manual/docs/reference/config-yaml.md",
+            "README.md",
+        ])
+        assert r._production_paths("a..b") == [
+            "controller/src/kubecoder_controller/store.py"]
+        r.fake_git.diff_files = "controller/tests/test_store.py"
+        assert r._production_paths("a..b") == []
 
 
 def test_missing_task_bails():
@@ -614,11 +684,11 @@ def test_resume_preserves_worktree_for_reattach():
         assert final["tasks"]["01_first"]["status"] == "merged"
 
 
-def test_reviewer_reattach_at_cap_resumes_without_consult():
+def test_reviewer_reattach_resumes_without_advancing_the_round():
     """A run killed mid-reviewer leaves that round already counted. On resume
-    the cap check must not fire a limit consult in the reattach's place, and
-    the round counter must not advance again — the interrupted reviewer
-    session resumes its own round (the slice 084 task 04 crash shape)."""
+    the round counter must not advance again and no funding consult may fire
+    in the reattach's place — the interrupted reviewer session resumes its
+    own round (the slice 084 task 04 crash shape)."""
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
         state = {
@@ -632,7 +702,7 @@ def test_reviewer_reattach_at_cap_resumes_without_consult():
                 "status": "in_progress", "stage": "review",
                 "branch": "task/074-01", "writer_session": "sess-w",
                 "writer_rounds": 6, "test_rounds": 6, "review_rounds": 4,
-                "review_grants": 1, "last_writer_commit": "abc123"}},
+                "last_writer_commit": "abc123"}},
             "history": [],
         }
         (slice_dir / "state.json").write_text(json.dumps(state))
@@ -644,8 +714,8 @@ def test_reviewer_reattach_at_cap_resumes_without_consult():
         role, task, round_, outcome, resume = r.spawned[0]
         assert role == "code-reviewer" and round_ == 4
         assert resume == "sess-crashed", "the interrupted session must resume"
-        assert not any("did not sign off" in p for prole, p in r.prompts
-                       if prole == "consult"), "no cap consult may fire"
+        assert not any(prole == "consult" for prole, p in r.prompts), (
+            "no funding consult may fire in the reattached round's place")
         final = json.loads((slice_dir / "state.json").read_text())
         ts = final["tasks"]["01_first"]
         assert ts["review_rounds"] == 4 and ts["status"] == "merged"
