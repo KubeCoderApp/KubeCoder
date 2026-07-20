@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
 
 from kubecoder_contracts import (
     EnvIssue,
@@ -1505,3 +1508,89 @@ def test_a_clean_env_projects_an_empty_channel(
     body = json.loads(env.model_dump_json(by_alias=True))
     assert body["issues"] == []
     assert body["cleanupPending"] is False
+
+
+# --- the projection of a DEGRADED manifest (slice 099) ---------------------------------
+# Slice 099 made "an env running on a substituted profile / without a dropped service" a routine,
+# supported state: before it, the catalog guard refused such a manifest at both seams, so no running
+# env could carry an unknown catalog-backed name and the projection never met one.
+#
+# The default profile here is UNLIKE the fallbacks the projection used to fall through to, in every
+# field it feeds: 4Gi (production's figure — HelmCharts values.yaml) rather than the old
+# ``DEFAULT_MEMORY_LIMIT`` "8Gi", and ``autoStart: false`` rather than the old ``auto_start = True``
+# initialiser. Under SAMPLE_CONFIG's own 8Gi/true profile every assertion below passes on the
+# pre-fix projection, which is exactly why the bug survived the suite.
+_DEGRADE_CONFIG: dict[str, Any] = {
+    **SAMPLE_CONFIG,
+    "profiles": {
+        "claude-dev": {
+            "mainContainer": {
+                "name": "dev",
+                "image": "registry:5000/kube-coder-dev:latest",
+                "resources": {"limits": {"memory": "4Gi"}},
+            },
+            "codeTunnel": {"autoStart": False},
+        }
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("authored", "expected"),
+    [
+        ("ghost-profile", "claude-dev"),  # unknown → the substitution composition made
+        ("", "claude-dev"),  # empty → asking for the default, not a degrade
+        ("claude-dev", "claude-dev"),  # known → itself, untouched
+    ],
+)
+def test_the_card_names_the_profile_the_env_is_composed_on(
+    settings: Settings, metadata_store: MetadataStore, authored: str, expected: str
+) -> None:
+    # An unknown `profile` is substituted at compose (podcomposer.degrade_catalog_names) and the
+    # substitution is recorded as a warning. The card has to agree with that warning: naming the
+    # requested-but-unknown profile would put a `profile:` field on the card contradicting the
+    # warning beside it, and — worse — hand `/capacity` a memory limit belonging to no profile at
+    # all, so a degraded env would be charged 8Gi while its pod reserves 4Gi.
+    env_id = "e-profile-projection"
+    write_env(
+        metadata_store, env_id, "pvginkel/DA", manifest={**SAMPLE_MANIFEST, "profile": authored}
+    )
+    store, cache, _wsc = _store(
+        ControllerConfig.model_validate(_DEGRADE_CONFIG), settings, metadata_store
+    )
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    env = store.get(env_id)
+    assert env is not None
+    assert env.profile == expected
+    # The substituted profile's OWN limit and tunnel default, not a constant standing in for them.
+    assert env.memory_limit == "4Gi"
+    assert env.capabilities.code_tunnel.auto_start is False
+
+
+def test_a_dropped_service_is_not_projected_as_a_running_one(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Composition drops a `services` entry naming no catalog entry outright — no sidecar, no data
+    # directory, no exposed ports — so the card must not list it. Projecting it took `state` from
+    # pod readiness and carried `expose` straight through from the selector, so a ready env's card
+    # asserted that a service which was never composed was ready and serving :9000, on the same
+    # card as the warning saying it had been dropped.
+    env_id = "e-service-projection"
+    write_env(
+        metadata_store,
+        env_id,
+        "pvginkel/DA",
+        manifest={
+            **SAMPLE_MANIFEST,
+            "services": [{"use": "ghost-service", "expose": [9000]}, "postgres"],
+        },
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    env = store.get(env_id)
+    assert env is not None
+    assert [s.name for s in env.services] == ["postgres"]
+    # The surviving entry keeps its own projection — the drop is a skip, not a truncation.
+    assert env.services[0].state == "ready"

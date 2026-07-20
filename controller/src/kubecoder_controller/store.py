@@ -67,8 +67,6 @@ from .status import derive_status
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MEMORY_LIMIT = "8Gi"
-
 # The derived statuses for which a live-pod bring-up phrase is surfaced as status_reason
 # (Concern C, #78). Gated on the derived PENDING status — NOT pod.ready — so a Failed-phase
 # pod (derived `error`) gets no misleading "Starting pod" rider.
@@ -111,6 +109,33 @@ def _normalize_services(manifest: Manifest) -> list[tuple[str, list[int]]]:
         else:
             result.append((entry, []))
     return result
+
+
+def _composed_profile_name(manifest: Manifest | None, config: ControllerConfig) -> str:
+    """The profile the environment is **composed on** — not always the one it asked for.
+
+    Since slice 099 a ``profile`` naming no catalog entry no longer refuses the manifest:
+    ``podcomposer.degrade_catalog_names`` substitutes ``config.default_profile`` and records a
+    warning naming both. So "an environment running on a profile its manifest does not name" is a
+    supported state, and the projection has to resolve the name the way composition does or the env
+    card contradicts the very warning it carries — reporting a ``profile`` the environment is
+    demonstrably not running, and with it the wrong ``memory_limit``, which is what the
+    ``/capacity`` view sums (see [admission.md](../../docs/lifecycle/admission.md)).
+
+    **This is not the read-time reconstruction Q8 rejected.** Nothing here re-derives the
+    compose-time *decision*: no warning is produced, the catalog Secret is not read, and an unknown
+    name is not diagnosed — the entry that names it was written at compose time and is projected as
+    recorded. This is the same manifest-through-``ControllerConfig`` resolution the projection
+    already performs for the ports, the services and the tunnel defaults, made to agree with the
+    composer's answer instead of falling through to a constant.
+
+    The membership test is deliberately **falsy-gated**, matching ``degrade_catalog_names`` and
+    ``ControllerConfig.profile``'s ``name or default_profile``: an absent or empty ``profile`` is a
+    legitimate request for the default, not a substitution."""
+    requested = manifest.profile if manifest else None
+    if requested and requested in config.profiles:
+        return requested
+    return config.default_profile
 
 
 def _curated_status_reason(
@@ -270,19 +295,25 @@ class EnvironmentBuilder:
         dead_weight_copies: list[DeadWeightCopy],
     ) -> Environment:
         status = derive_status(meta.op, pod, errored=meta.has_error)
-        profile_name = (manifest.profile if manifest else None) or self._config.default_profile
-        profile_cfg = self._config.profiles.get(profile_name)
+        profile_name = _composed_profile_name(manifest, self._config)
+        # Indexed, not ``.get`` — ``_composed_profile_name`` returns either a name it just found in
+        # ``profiles`` or ``default_profile``, whose membership ``load_config`` checks at startup.
+        # There is no third case, so there is no fallback to write.
+        profile_cfg = self._config.profiles[profile_name]
 
         svc_dns = service.dns_name if service else None
         dns_name = svc_dns or f"{meta.env_id}.home"
         lb_ip = service.load_balancer_ip if service else None
         ws = worker_status
 
-        auto_start = True
-        if manifest and manifest.code_tunnel is not None:
-            auto_start = manifest.code_tunnel.auto_start
-        elif profile_cfg:
-            auto_start = profile_cfg.code_tunnel.auto_start
+        # The manifest's own override wins; otherwise the profile the env is composed on decides —
+        # the SUBSTITUTED one for a degraded manifest, which is the profile whose autoStart the pod
+        # was actually built from.
+        auto_start = (
+            manifest.code_tunnel.auto_start
+            if (manifest and manifest.code_tunnel is not None)
+            else profile_cfg.code_tunnel.auto_start
+        )
 
         github_level = manifest.capabilities.github if manifest else GithubLevel.none
 
@@ -315,9 +346,7 @@ class EnvironmentBuilder:
         services = self._build_services(manifest, pod, dns_name)
         ports = self._build_ports(manifest, dns_name, meta.env_id)
 
-        memory_limit = (
-            profile_memory_limit(profile_cfg) if profile_cfg else DEFAULT_MEMORY_LIMIT
-        )
+        memory_limit = profile_memory_limit(profile_cfg)
 
         pod_info = (
             PodInfo(
@@ -380,13 +409,23 @@ class EnvironmentBuilder:
     def _build_services(
         self, manifest: Manifest | None, pod: LivePod | None, dns_name: str
     ) -> list[ServiceStatus]:
+        """The env's service sidecars, as composition built them.
+
+        A ``services`` entry naming no catalog entry is **skipped**, for the same reason
+        ``_composed_profile_name`` substitutes: since slice 099 composition drops such an entry
+        outright — no sidecar, no exposed ports, no data directory — so it is not part of this
+        environment and projecting it would put "``ghost`` is ready on :9000" on the same card as
+        the warning saying ``ghost`` was dropped. The dropped name is reported by that warning,
+        which is the channel that owns it; the services list reports what is running."""
         if manifest is None:
             return []
         state = "ready" if (pod is not None and pod.ready) else "pending"
         result: list[ServiceStatus] = []
         for name, expose in _normalize_services(manifest):
             catalog = self._config.services.get(name)
-            port_types = {p.port: p.type for p in catalog.ports} if catalog else {}
+            if catalog is None:
+                continue
+            port_types = {p.port: p.type for p in catalog.ports}
             exposed = [
                 ExposedPort(
                     port=port,

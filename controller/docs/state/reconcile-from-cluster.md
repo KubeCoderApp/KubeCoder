@@ -29,6 +29,33 @@ controller mechanics.
 itself is a pure derivation (see [status-derivation.md](status-derivation.md)), so a restart or a
 missed/duplicate watch event always re-derives the same value — there is no stored status to drift.
 
+## The manifest's catalog-backed names are resolved, not trusted
+
+Source 2 is authored outside the controller, and since slice 099 a `profile` or `services` entry
+naming no catalog entry no longer refuses the environment: `degrade_catalog_names` substitutes
+`config.default_profile` or drops the entry, records a `warning`, and composition continues
+(`podcomposer.py`; see [admission.md](../lifecycle/admission.md)). So the projection meets manifests
+whose names resolve to nothing, and it resolves them **the same way composition did**:
+
+- `profile` → `_composed_profile_name`: the authored name if `config.profiles` holds it, otherwise
+  `default_profile`. Absent and empty are the same case as unknown — all three land on the default,
+  matching `ControllerConfig.profile`'s `name or default_profile`. `memory_limit` and the tunnel's
+  `autoStart` default then come from **that** profile, so `/capacity` sums the limit the pod actually
+  reserves.
+- each `services` entry → `_build_services` skips one `config.services` does not hold.
+
+**The projection re-derives nothing else.** It produces no warning of its own and never reads the
+catalog Secret; the entries naming what was substituted or dropped were written at compose time and
+are projected from `EnvMetadata.issues` as recorded. This split is the ruling in 099's `qa_log.md`
+(Q8): the decision is recorded where it is made, and the read path only has to agree with it. A card
+that named the requested-but-unknown profile, or listed a dropped service as ready on its exposed
+port, would contradict the warning printed beside it.
+
+The usual read-model caveat still applies and is not special to degrading: the manifest is read fresh
+while the pod was composed earlier, so an edit — to `config.yaml` or to the controller catalog — moves
+the card before it moves the pod. That gap is what the restart fingerprint reports (see
+[sync.md](../lifecycle/sync.md)).
+
 ## env-id is the join key
 
 Every controller-created object carries the two managed labels — `app.kubernetes.io/managed-by:

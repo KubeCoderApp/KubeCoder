@@ -560,6 +560,44 @@ def test_dropped_service_gets_no_sidecar_and_no_data_directory(tmp_path: Path) -
     assert "ghost-service" in _issue_texts(h, env.env_id)[0]
 
 
+def test_the_env_card_agrees_with_the_degrade_warnings_it_carries(tmp_path: Path) -> None:
+    # The card is the channel this whole slice points the operator at — controller-api.md: "the
+    # omission is reported on the environment, so a `kc env sync` caller has to look at the env card
+    # to see it". So the card must not contradict the warnings printed on it. Before slice 099 no
+    # running env could carry an unknown catalog-backed name (the guard refused the manifest at both
+    # seams), and the projection was written under that guarantee: it named the requested-but-
+    # unknown profile and listed the dropped service with `state` taken from pod readiness — a card
+    # asserting a never-composed service was ready, beside a warning saying it had been dropped.
+    #
+    # Driven through a real create rather than the projection seam, so the card is checked against
+    # the pod that was actually applied.
+    manifest = {
+        "cwd": "DesignAssistant",
+        "capabilities": {"github": "rw"},
+        "profile": "ghost-profile",
+        "services": [{"use": "ghost-service", "expose": [9000]}, "postgres"],
+    }
+    h = _harness(tmp_path, git=WritingGit(manifest))
+
+    env = h.service.create(REPO)
+
+    card = h.store.get(env.env_id)
+    assert card is not None
+    assert card.profile == "claude-dev"  # what it composed on, not what it asked for
+    assert [s.name for s in card.services] == ["postgres"]
+    # The pod is the arbiter of both claims.
+    pod = h.core.pods_named[env.env_id]
+    assert "ghost-service" not in {c["name"] for c in pod["spec"]["initContainers"]}
+    assert pod["spec"]["containers"][0]["image"] == h.config.profiles["claude-dev"].main_container[
+        "image"
+    ]
+    # ...and the names the card no longer shows are exactly the ones the warnings account for.
+    texts = _issue_texts(h, env.env_id)
+    assert len(texts) == 2
+    assert any("ghost-profile" in t and "claude-dev" in t for t in texts)
+    assert any("ghost-service" in t for t in texts)
+
+
 # 'npm-global' is the alternate-dotting bypass (derived home-npm-global collides on the DERIVED
 # name even though the authored string differs from .npm-global — M1); '.local' is the ImageVolume
 # tier. '.npm-global' is NO LONGER here — now a legitimate verbatim-system dedup (F3/slice 054).
