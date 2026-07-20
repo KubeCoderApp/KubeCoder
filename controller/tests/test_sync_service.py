@@ -681,6 +681,13 @@ def test_sync_of_a_newly_broken_name_reports_restart_needed_not_a_warning(
         # A profile named for the FIRST time and mistyped, on an env already running the default:
         # substituted back to that same default, so the dev container is unchanged.
         ("profile", "ghost-profile", "profile"),
+        # The counterexample that keeps the three rows above from being read as "no delta ⟺ the
+        # name is new". Here the name is BROKEN, not added: SAMPLE_MANIFEST names the deployment
+        # default explicitly, so the running pod really was composed from the name being mistyped —
+        # and there is STILL no delta, because the substitution lands back on that same default.
+        # "Did you break a name the running pod was composed from" is therefore not a proxy for the
+        # delta rule; only "does the degrade change the composed pod" is.
+        ("profile", f"{SAMPLE_MANIFEST['profile']}-typo", None),
     ],
 )
 def test_sync_of_a_degrade_that_reproduces_the_running_pod_sees_no_delta(
@@ -692,12 +699,13 @@ def test_sync_of_a_degrade_that_reproduces_the_running_pod_sees_no_delta(
     running_edit: str | None,
 ) -> None:
     # The COMPANION to the test above, and the one that keeps its sibling from being read as the
-    # general rule. Whether a sync answers 409 or 200 turns on whether the degrade reproduces the
-    # RUNNING composition — not on whether the name is newly broken. Every case here is a manifest
-    # the operator just broke on a running env, and every one answers 200 with an EMPTY
-    # restartNeeded, because dropping/substituting the bad name lands back on what the pod already
-    # runs. So the operator gets no sync-visible signal at all in this class: no 409, no warning
-    # (the last bring-up carried none) and, per CT-16, nothing recorded on the issue list.
+    # general rule. Whether a sync answers 409 or 200 turns on ONE thing: whether the degrade
+    # reproduces the RUNNING composition. It does not turn on whether the mistyped name is newly
+    # added (rows 1-3) or was one the running pod was genuinely composed from (row 4) — the last
+    # row is squarely the latter and still answers 200, because substituting an unknown profile
+    # lands on the default the pod already runs on. Every row here asserts an EMPTY restartNeeded,
+    # so the operator gets no sync-visible signal at all in this class: no 409, no warning (these
+    # envs' last bring-up carried none) and, per CT-16, nothing recorded on the issue list.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
     on_disk[key] = value
     running = copy.deepcopy(SAMPLE_MANIFEST)
