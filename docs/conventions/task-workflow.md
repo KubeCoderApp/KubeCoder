@@ -207,6 +207,13 @@ For each task, in order:
    the fix range (`<previously-reviewed HEAD>..HEAD`) and reviews the fix commits for new
    problems, instead of re-reading the whole branch diff it already reviewed. An unchanged HEAD
    (nothing committed since the last round) falls back to a full review.
+   **Every round is told the gate is green**, naming the verified commit and its `gate_r<N>.log`,
+   so the review does not spend turns re-running the suite and linter step 3 just ran (70% of 184
+   recorded reviews did — token-usage 2026-07-20). Targeted runs stay in scope: the gate proves the
+   tests pass, never that they are *good*, so probing a suspect test, an uncovered case, or a
+   mutation still earns its turn, and vacuous coverage of new behavior stays a Major. The green
+   claim is made only when the recorded green commit **is** the commit under review; if HEAD moved
+   past it the dispatch says *unverified* rather than passing on a stale pass.
    The final round without signoff triggers a consult, which chooses: `another_round` (the findings
    look fixed but **no reviewer has seen the fix** — spend a round to confirm it), `merge_flagged`
    (merge; the findings reach the operator at slice end), or `bail`.
@@ -270,7 +277,8 @@ Standard vocabularies:
 
 `state.json` is written atomically by the runner only. It records per task: status
 (`pending|in_progress|merged|failed`), branch, rounds used, gate runs and the last gate-verified
-commit, session ids, and an append-style `history` list (one entry per agent run — plus one per
+commit plus its log (`gate_green_commit` / `gate_green_log` — what the reviewer's dispatch cites),
+session ids, and an append-style `history` list (one entry per agent run — plus one per
 gate run, role `gate` — with ts, role, round, outcome, session id, **transcript path**, duration). The transcript path points at the session's conversation JSONL under
 `~/.claude/projects/` (its sub-agents sit next to it under `<session-id>/subagents/`), so any
 later session can research exactly what an agent saw and did. Slice-level: `phase`

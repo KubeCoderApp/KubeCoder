@@ -223,6 +223,8 @@ When the task produced behavior-describing prose, {task_dir}/grounding.md is
 the writer's claim→source ledger: verify the citations rather than re-deriving
 every claim from scratch (your contract has the rule).
 
+{gate_line}
+
 Write your review to {task_dir}/code_review_r{round}.md and your verdict to
 {verdict_path}.
 """
@@ -243,8 +245,35 @@ code they touch. The requirements are unchanged: {slice_dir}/slice.md,
 criteria in {slice_dir}/acceptance_criteria.json. Re-verify the grounding.md
 entries the fixes touched.
 
+{gate_line}
+
 Write your review to {task_dir}/code_review_r{round}.md and your verdict to
 {verdict_path}.
+"""
+
+# Stated in every reviewer dispatch so the review does not spend turns re-running
+# the suite the runner already ran. Measured 2026-07-20: 70% of 184 recorded
+# code-reviewer runs re-ran the full suite or the linter that the gate had already
+# passed on that very commit. The green claim is only made when it is backed by
+# this commit (see _gate_line) — a reviewer told "green" about a different commit
+# would be worse than one told nothing.
+GATE_GREEN_LINE = """\
+The deterministic test gate ran GREEN on this exact commit ({green_at}): the
+project's {gate_script} — the lint and test commands its CLAUDE.md states — with
+full output in {gate_log}. Tests and lints pass; that is an established input to
+your review, not something to re-derive. Do not re-run the suite or the linter to
+confirm it. Targeted runs remain yours to make where they buy a finding: a single
+test you suspect is vacuous, a case the diff leaves uncovered, a mutation that
+proves a test actually catches the behavior it claims. Two limits on what the
+green means: it covers the task's own project only — work this task landed in a
+sibling repo (HelmCharts, DockerImages, Ansible) is outside it and yours to verify
+— and it says the tests pass, never that they are adequate.\
+"""
+
+GATE_UNVERIFIED_LINE = """\
+The deterministic test gate has no green run recorded against this commit — treat
+the branch's test and lint state as unverified, and say so in your review if it
+bears on a finding.\
 """
 
 TEST_AGENT_PROMPT = """\
@@ -349,7 +378,7 @@ class Runner:
             "status": "pending", "stage": None, "branch": None,
             "writer_session": None, "writer_rounds": 0, "test_rounds": 0,
             "review_rounds": 0, "review_grants": 0, "last_writer_commit": None,
-            "gate_runs": 0, "gate_green_commit": None,
+            "gate_runs": 0, "gate_green_commit": None, "gate_green_log": None,
         }
         ts = self.state["tasks"].setdefault(task_id, dict(defaults))
         for key, value in defaults.items():
@@ -475,11 +504,30 @@ class Runner:
             pass
         if green:
             ts["gate_green_commit"] = self.git("rev-parse", "HEAD")
+            # Recorded, not inferred from gate_runs: the reviewer's dispatch cites
+            # this log as the evidence that tests and lints pass (_gate_line).
+            ts["gate_green_log"] = str(log_path)
         self._record(task_id, "gate", n, "green" if green else "red",
                      tail, None, duration_s)
         self.log(f"[task {task_id}] gate #{n} → "
                  f"{'green' if green else 'RED'} ({duration_s}s) {tail[:120]}")
         return green, log_path
+
+    def _gate_line(self, ts: dict, task_dir: Path, head: str) -> str:
+        """The gate paragraph in a reviewer dispatch.
+
+        The reviewer is told tests and lints pass so it does not spend turns
+        re-running them (measured: 70% of recorded reviews did). The green claim is
+        made ONLY when the recorded green commit is the commit under review — if the
+        branch moved since, the honest answer is 'unverified', never a stale green.
+        """
+        green_at = ts.get("gate_green_commit")
+        gate_log = ts.get("gate_green_log")
+        if not (green_at and gate_log and green_at == head):
+            return GATE_UNVERIFIED_LINE
+        return GATE_GREEN_LINE.format(
+            green_at=green_at[:12], gate_script=GATE_SCRIPT, gate_log=gate_log,
+        )
 
     # -- task discovery --------------------------------------------------------
 
@@ -871,6 +919,7 @@ class Runner:
                 # state without reviewed_head).
                 head = self.git("rev-parse", "HEAD")
                 prev_head = ts.get("reviewed_head")
+                gate_line = self._gate_line(ts, task_dir, head)
                 if r > 1 and prev_head and prev_head != head:
                     reviewer_prompt = REVIEWER_DELTA_PROMPT.format(
                         task_id=task_id, slice_name=self.slice_name,
@@ -880,6 +929,7 @@ class Runner:
                         prev_review=task_dir / f"code_review_r{r - 1}.md",
                         task_dir=task_dir, slice_dir=self.slice_dir,
                         verdict_path=task_dir / f"review_result_r{r}.json",
+                        gate_line=gate_line,
                     )
                 else:
                     reviewer_prompt = REVIEWER_PROMPT.format(
@@ -887,6 +937,7 @@ class Runner:
                         round=r, merge_base=merge_base, branch=branch,
                         task_dir=task_dir, slice_dir=self.slice_dir,
                         verdict_path=task_dir / f"review_result_r{r}.json",
+                        gate_line=gate_line,
                     )
                 ts["reviewed_head"] = head
                 self._save_state()

@@ -74,11 +74,13 @@ class ScriptedRunner(Runner):
         ts["gate_runs"] += 1
         green = self.gates.pop(0) if self.gates else True
         self.gate_calls.append((task_id, green))
+        log_path = task_dir / f"gate_r{ts['gate_runs']}.log"
         if green:
             ts["gate_green_commit"] = self.git("rev-parse", "HEAD")
+            ts["gate_green_log"] = str(log_path)
         self._record(task_id, "gate", ts["gate_runs"],
                      "green" if green else "red", "", None, 0)
-        return green, task_dir / f"gate_r{ts['gate_runs']}.log"
+        return green, log_path
 
     def _spawn(self, role, prompt, cwd, verdict_path, task_id, round_,
                agent=None):
@@ -158,6 +160,42 @@ def test_happy_path_two_tasks():
         merges = r.fake_git.mutations("merge")
         assert len(merges) == 2 and all("--ff-only" in m for m in merges)
         assert not (slice_dir / "bailout.json").exists()
+
+
+def test_reviewer_dispatch_states_the_green_gate():
+    """The reviewer is told tests and lints already pass, with the commit and the
+    log backing it, so it does not re-run the suite the runner just ran."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"], V["review_signoff"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        prompt = next(p for role, p in r.prompts if role == "code-reviewer")
+        assert "ran GREEN on this exact commit" in prompt
+        assert r.fake_git.head[:12] in prompt
+        assert "gate_r1.log" in prompt
+        assert "Do not re-run the suite or the linter" in prompt
+        # but targeted probing stays explicitly open — the gate says the tests
+        # pass, never that they are any good
+        assert "vacuous" in prompt
+
+
+def test_gate_line_never_claims_a_stale_green():
+    """A green recorded against a DIFFERENT commit is not evidence about this one:
+    the dispatch says unverified rather than passing on a stale pass."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        r = ScriptedRunner(slice_dir, [])
+        task_dir = slice_dir / "tasks" / "01_first"
+
+        green = {"gate_green_commit": "deadbeefcafe0", "gate_green_log": "/g/gate_r1.log"}
+        assert "ran GREEN" in r._gate_line(green, task_dir, "deadbeefcafe0")
+        # HEAD moved past the green run
+        assert "no green run recorded" in r._gate_line(green, task_dir, "0ther000head0")
+        # gate never ran, and the pre-gate_green_log state shape
+        assert "no green run recorded" in r._gate_line({}, task_dir, "abc123")
+        assert "no green run recorded" in r._gate_line(
+            {"gate_green_commit": "abc123"}, task_dir, "abc123")
 
 
 def test_red_gate_spawns_fixer_then_confirms_green():
@@ -640,6 +678,10 @@ def test_review_round2_gets_delta_prompt():
         assert "complete branch diff" in reviews[0]
         assert "Re-review" in reviews[1] and "h1..HEAD" in reviews[1]
         assert "code_review_r1.md" in reviews[1]
+        # the re-run gate is green on the FIXED head, and the delta round is told
+        # so — a fix round is where re-running the suite is most tempting
+        assert "ran GREEN on this exact commit" in reviews[1]
+        assert "h3"[:12] in reviews[1]
         # the review-fix writer prompt is self-contained (fresh session)
         fix_prompt = r.prompts[2][1]
         assert "01_first" in fix_prompt and "code_review_r1.md" in fix_prompt

@@ -32,7 +32,15 @@ missed planned edge behavior or a broken pinned interface is.
    (correctness risk, contract mismatch, missing coverage of new behavior) · **Minor**
    (non-blocking clarity). Every Blocker/Major needs either failing-input logic or a test sketch
    demonstrating the failure; otherwise it is a Minor.
-7. **Batch independent tool calls into one message.** Every extra turn replays your whole context
+7. **The test gate is an input, not your work.** The runner runs the project's deterministic gate
+   (`tools/run_tests.py` — its lint and test commands) itself and only dispatches you once it is
+   **green on the commit you are reviewing**; your dispatch states this and names the log. Take it:
+   do not re-run the suite or the linter to confirm what the gate established. What the gate cannot
+   tell you is whether the tests are any *good* — so targeted runs still earn their turn: a single
+   test you suspect is vacuous, an uncovered case, a mutation proving a test catches the behavior it
+   claims. "Missing or vacuous coverage of new behavior" stays a Major. If your dispatch says the
+   gate is *unverified* instead, the branch's test state is genuinely unknown and is yours to probe.
+8. **Batch independent tool calls into one message.** Every extra turn replays your whole context
    (cache reads dominate session cost): read the requirements chain in one batch and pair
    independent reads/commands in a single message rather than one per turn.
 
