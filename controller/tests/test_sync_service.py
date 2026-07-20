@@ -670,6 +670,52 @@ def test_sync_of_a_newly_broken_name_reports_restart_needed_not_a_warning(
     assert meta is not None and meta.issues == []  # and still nothing recorded from a sync
 
 
+@pytest.mark.parametrize(
+    ("key", "value", "running_edit"),
+    [
+        # A secrets entry ADDED and mistyped: the var was never in the running dev container, and
+        # degrading omits it, so _secrets yields the same tuple on both sides.
+        ("secrets", {**SAMPLE_MANIFEST["secrets"], "GHOST_VAR": "ghost-key"}, None),
+        # A services entry ADDED and mistyped: dropped, so the composed sidecar set is unchanged.
+        ("services", [*SAMPLE_MANIFEST["services"], "ghost-service"], None),
+        # A profile named for the FIRST time and mistyped, on an env already running the default:
+        # substituted back to that same default, so the dev container is unchanged.
+        ("profile", "ghost-profile", "profile"),
+    ],
+)
+def test_sync_of_a_degrade_that_reproduces_the_running_pod_sees_no_delta(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    key: str,
+    value: Any,
+    running_edit: str | None,
+) -> None:
+    # The COMPANION to the test above, and the one that keeps its sibling from being read as the
+    # general rule. Whether a sync answers 409 or 200 turns on whether the degrade reproduces the
+    # RUNNING composition — not on whether the name is newly broken. Every case here is a manifest
+    # the operator just broke on a running env, and every one answers 200 with an EMPTY
+    # restartNeeded, because dropping/substituting the bad name lands back on what the pod already
+    # runs. So the operator gets no sync-visible signal at all in this class: no 409, no warning
+    # (the last bring-up carried none) and, per CT-16, nothing recorded on the issue list.
+    on_disk = copy.deepcopy(SAMPLE_MANIFEST)
+    on_disk[key] = value
+    running = copy.deepcopy(SAMPLE_MANIFEST)
+    if running_edit:
+        del running[running_edit]  # running on the default, having never named one
+
+    context, _ = _make_running(
+        config, settings, metadata_store, on_disk=on_disk, running_manifest=running
+    )
+
+    result = context.sync_service.sync(ENV_ID, SyncMode.safe_sync)
+
+    assert result.restart_needed == []  # no 409 was raised, and nothing to restart for
+    assert result.restart_performed is False
+    meta = metadata_store.read(ENV_ID)
+    assert meta is not None and meta.issues == []
+
+
 # --- slice 099: the two fatal catalog conditions at the sync seam --------------------------
 
 

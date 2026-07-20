@@ -493,8 +493,11 @@ class ControllerConfig(ConfigModel):
         unknown ``profile`` at the head of ``compose``, so what arrives here is either a known name
         or ``None``, and a mistyped profile composes on the default with a recorded warning. The
         default name itself is checked against ``profiles`` at config load, so the fallback cannot
-        miss either. Callers outside composition (the projection, the sync path's dev-container
-        lookup) read a manifest this has not passed through and handle the KeyError themselves."""
+        miss either. One caller outside composition reads a manifest this has not passed through and
+        handles the KeyError itself: ``SyncService._dev_container_name``. The projection does not
+        call this at all — it resolves the composed name for itself in
+        ``store._composed_profile_name``, then indexes ``profiles`` with a name it has just proven
+        present."""
         key = name or self.default_profile
         return self.profiles[key]
 
