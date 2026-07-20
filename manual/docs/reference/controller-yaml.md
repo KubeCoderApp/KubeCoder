@@ -340,7 +340,8 @@ why a missing one is fatal rather than defaulted.
 **`env`** is the deployment-wide default set of plain, non-secret environment variables — the values
 that are true for every environment on this profile, such as the Keycloak realm most projects should
 authenticate against. Each entry is a `{name, value}` pair, written in the clear; there is no
-`valueFrom`, and secret material belongs in the [secret catalog](#secretcatalog) instead.
+`valueFrom`, and secret material belongs in the
+[secret catalog](#what-this-file-defines-and-what-selects-it) instead.
 
 - **It is a field of the profile, a sibling of `mainContainer` — not a key inside it.** Writing the
   variables under `mainContainer.env` looks equivalent and is not: the controller assigns the dev
