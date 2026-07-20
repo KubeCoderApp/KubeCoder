@@ -48,6 +48,7 @@ from .dead_weight import DeadWeightDetector
 from .k8s import K8sClient
 from .live import LiveCache, WorkerStatusCache
 from .metadata import EnvOp, MetadataStore, new_metadata
+from .podcomposer import SecretCatalog
 from .repos import RepoService
 from .storage import StorageManager
 from .store import EnvironmentStore
@@ -613,7 +614,7 @@ def fake_secret_catalog(
     name: str = CATALOG_SECRET_NAME,
     namespace: str = "kubecoder-prd",
     core: FakeCoreV1 | None = None,
-) -> Any:
+) -> SecretCatalog:
     """A :class:`~.podcomposer.SecretCatalog` over an in-memory cluster — the composer's live
     admissible-name source, for tests that build a ``PodComposer`` directly.
 
