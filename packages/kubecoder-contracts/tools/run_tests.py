@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 GATES = [
     ("ruff", ["uv", "run", "ruff", "check", "."], REPO_ROOT),
     ("pytest kubecoder-contracts",
-     ["uv", "run", "--all-packages", "pytest", "-q",
+     ["uv", "run", "--all-packages", "pytest",
       "packages/kubecoder-contracts"], REPO_ROOT),
 ]
 

@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GATES = [
     ("ruff", ["uv", "run", "ruff", "check", "."], REPO_ROOT),
     ("pytest bot",
-     ["uv", "run", "--all-packages", "pytest", "-q", "bot"], REPO_ROOT),
+     ["uv", "run", "--all-packages", "pytest", "bot"], REPO_ROOT),
 ]
 
 

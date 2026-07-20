@@ -18,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 GATES = [
     ("ruff", ["uv", "run", "ruff", "check", "."], REPO_ROOT),
     ("pytest (workspace)",
-     ["uv", "run", "--all-packages", "pytest", "-q"], REPO_ROOT),
+     ["uv", "run", "--all-packages", "pytest"], REPO_ROOT),
     ("mkdocs --strict",
      ["uv", "run", "--all-packages", "--group", "manual",
       "mkdocs", "build", "--strict", "-f", "manual/mkdocs.yml"], REPO_ROOT),
