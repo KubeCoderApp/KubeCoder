@@ -216,6 +216,9 @@ deployment's [catalog](#names-that-come-from-the-catalog).
 - Default: the deployment's default profile.
 - The profile also decides whether Claude auto-starts, and supplies the default for whether the
   VS Code tunnel starts with the pod (see [`codeTunnel`](#codetunnel)).
+- **A name the catalog does not have does not fail the environment** — it comes up on the *default*
+  profile, which means a different image and different limits, with a warning saying so. See
+  [a mistyped catalog name](#a-mistyped-catalog-name).
 - **Forces a restart.**
 
 ### `ref`
@@ -310,7 +313,10 @@ address. Inside the pod, a service is on `localhost` whether it is exposed or no
 The names come from the deployment's [catalog](#names-that-come-from-the-catalog). Where the catalog
 gives a service a data folder, that data lives in the environment's own storage and survives a
 restart (a service the catalog declares no data folder for is ephemeral — its writes go with the
-pod). **Forces a restart** — both adding/removing a service and changing its `expose` list.
+pod). A name the catalog does not have is **dropped**: the environment starts without that sidecar,
+its data directory and its ports, and says so on its card ([a mistyped catalog
+name](#a-mistyped-catalog-name)). **Forces a restart** — both adding/removing a service and changing
+its `expose` list.
 
 ### `tools`
 
@@ -331,7 +337,10 @@ tools:
 ```
 
 The container is named after `use`, so that is what you pass to `kc cexec`. Toolchains are their own
-catalog — a name that exists there is **not** thereby a `profile` or a `services:` name.
+catalog — a name that exists there is **not** thereby a `profile` or a `services:` name. A `use:` the
+catalog does not have is **dropped**: the environment starts without that sidecar, its ports, its
+home overlays and its instructions, and says so on its card ([a mistyped catalog
+name](#a-mistyped-catalog-name)).
 
 **The inline form** — a tool this repository defines itself:
 
@@ -472,6 +481,11 @@ The key on the left is the variable name your code sees; the value on the right 
 deployment's [catalog](#names-that-come-from-the-catalog). The secret value itself never appears in
 your repository.
 
+A value the catalog does not hold means that one variable is simply **not set** — the environment
+starts without it, with a warning on its card ([a mistyped catalog
+name](#a-mistyped-catalog-name)). Code that needs the variable fails when you run it, not at
+startup.
+
 **Forces a restart.**
 
 ### `packages`
@@ -600,7 +614,9 @@ merged, not duplicated — but naming one with different dotting (`npm-global` f
 
 **A selected toolchain can contribute overlays too.** A catalog toolchain declares the persistent
 home directories it needs on its own entry, and the controller merges three lists — the built-in
-one, yours, and every toolchain your `tools:` selects — deduplicating across all three. So a
+one, yours, and every toolchain your `tools:` selects *and the catalog actually has* — deduplicating
+across all three. A selector naming a toolchain the catalog does not have is
+[dropped](#a-mistyped-catalog-name), and brings no directories with it. So a
 toolchain that needs a package-manager cache persisted already brings it, and you do not have to
 know which directory that is; see
 [`toolchains`](controller-yaml.md#toolchains). The same duplicate rules apply across the merged
@@ -620,23 +636,31 @@ catalog:
 | a `use:` in `tools:` | the deployment's **toolchains** |
 | a **value** in `secrets:` | the deployment's **secret catalog** |
 
-The four namespaces are separate: a name that is a toolchain is not thereby a profile. They are
-resolved against your KubeCoder deployment's own configuration — the **controller config**, delivered
-at deploy time by the chart — not against anything in your repository. That is what makes them
-useful: the operator curates each thing once, and every repository selects it by name.
+The four namespaces are separate: a name that is a toolchain is not thereby a profile. None of them
+is resolved against anything in your repository — they belong to your KubeCoder deployment. That is
+what makes them useful: the operator curates each thing once, and every repository selects it by
+name.
 
 **This manual cannot list the names**, because they are per-deployment and change without any code
-change. The live list is in the controller's configuration (the chart's controller-config values for
-your deployment) — that is the one place to look, and the operator who deployed KubeCoder owns it.
-The examples on this page use `<placeholder>` names for exactly that reason: substitute your
-deployment's.
+change. Where the live list lives depends on which of the four you are after, and the split matters
+if you are the one maintaining them:
+
+- **Profiles, services and toolchains** come from the **controller config** — the chart's
+  controller-config values for your deployment, delivered at deploy time.
+- **Secret catalog keys** do not. They are the keys of the deployment's catalog Secret, which
+  External Secrets Operator materialises from the operator's own secret store — so a key becomes
+  usable as soon as it is materialised, with no controller config change and no redeploy.
+
+Either way the operator who deployed KubeCoder owns it, and that is who to ask. The examples on this
+page use `<placeholder>` names for exactly that reason: substitute your deployment's.
 
 What the manual *can* tell you is what a catalog entry may say about itself — the schema those
 per-deployment names are declared with, and what each key does.
 [`controller.yaml` (Helm config)](controller-yaml.md) documents it in full.
 
 A name that is not in its catalog is **not** caught when the file is parsed — it is caught when the
-environment is composed, and all four are caught the same way — see [a mistyped catalog
+environment is composed, and all four are caught the same way: the environment still starts, without
+whatever the name was for, and says so on its card. See [a mistyped catalog
 name](#a-mistyped-catalog-name).
 
 ## Validation, and where the errors show up
@@ -665,8 +689,6 @@ The file is rejected in two places. Start here:
 **When the environment is composed** — these depend on the deployment's catalog and on how names
 collide inside the pod, so a file that parses can still be rejected here:
 
-- A **catalog name** that is not in its catalog: the `profile`, an entry in `services:`, a toolchain
-  `use:`, or a **value** in `secrets:` (see [a mistyped catalog name](#a-mistyped-catalog-name)).
 - A tool `name` that collides with a **reserved container name** — the profile's dev container, or
   KubeCoder's own `home-seed` init container.
 - A `homeOverlays` entry whose **derived volume name** (the directory minus its leading dot:
@@ -678,7 +700,12 @@ collide inside the pod, so a file that parses can still be rejected here:
   shared repo's; and two shared repos landing on the same `path` — whether they each wrote it or each
   left it out and derived it (two URLs ending in the same repository name derive the same folder).
 
-Either way, where the failure lands depends on what you were doing:
+A **[mistyped catalog name](#a-mistyped-catalog-name) is deliberately not on either list.** It is
+resolved when the environment is composed, like the rules just above — but it does not reject
+anything. The environment starts without whatever the name was for, and tells you on its card. That
+is its own section, below.
+
+Either way, where a genuine rejection lands depends on what you were doing:
 
 - **Creating, starting or resetting** an environment with a bad `config.yaml` → the environment goes
   to **error**, and the reported problem says `.kubecoder/config.yaml is invalid`, with what was
@@ -691,18 +718,43 @@ Either way, where the failure lands depends on what you were doing:
 The four [catalog names](#names-that-come-from-the-catalog) — `profile:`, an entry in `services:`, a
 `use:` in `tools:`, and a **value** in `secrets:` — are not checked when the file is parsed, because
 the catalogs are not in your repository. They are checked when the environment is **composed**, and
-all four behave the same way: a name that is not in its catalog is a clean rejection, exactly like
-every other composition rule above. Nothing is applied on the strength of a name that does not
-resolve.
+all four behave the same way: a name that is not in its catalog does **not** stop the environment.
+It is resolved away, the environment comes up, and a **warning** on its card says what that cost.
 
-| You were | What happens |
+| The name that was wrong | What the environment gets instead |
 | --- | --- |
-| creating, starting or resetting | the environment lands in **error**, reporting `.kubecoder/config.yaml is invalid` and naming the entry it could not find |
-| syncing | the sync **fails** with the same message and applies nothing — the running environment is untouched |
+| `profile` | the deployment's **default profile** — a different image, and different CPU/memory limits |
+| an entry in `services:` | the service is **dropped**: no sidecar, no data directory, none of its ports |
+| a `use:` in `tools:` | the toolchain is **dropped**: no sidecar, no ports, none of its home overlays or instructions |
+| a **value** in `secrets:` | that one environment variable is **not set**. Every other one still is |
 
-There is no exception among the four: a mistyped secret name is refused on the same terms as a
-mistyped profile, before any pod is built from it. Fix the name — the live list is your deployment's
-controller configuration, not this manual — then Retry the environment, or sync again.
+There is no exception among the four: a mistyped secret name is degraded on the same terms as a
+mistyped profile. The reason for doing it this way is that a running environment is what makes the
+problem fixable at all — correcting the name is far harder from outside an environment that refused
+to start.
+
+**The environment is up, but it is degraded, not fine.** A program that needed the missing variable
+still fails when you run it — then, not at startup. A substituted profile is a different image with
+different limits, not a cosmetic fallback. Read the warnings on the card before concluding the
+environment is healthy.
+
+Two things about those warnings are worth knowing:
+
+- **They describe the last startup, not the file as it stands now.** Correcting the name in
+  `config.yaml` does not clear the warning, and neither does the catalog gaining the key: the
+  variable is injected — and the profile chosen, the sidecars composed — when the pod is **built**.
+  **Restart the environment** to apply the correction, and the warning goes with the rebuild.
+- **The sync's own answer never mentions them.** A [`kc env sync`](cli/kc-env-sync.md) reports what
+  it cloned and what needs a restart; there is no field in that answer for a dropped name, whichever
+  sync mode you use. The environment's card is where it shows. (A `full-sync` restarts the pod, so
+  it *re-files* the warnings against that new startup — but it still does not tell you so in its
+  reply.) See [errors and warnings](../behavior/lifecycle.md#errors-and-warnings).
+
+Fix the name — the live list is your deployment's, not this manual's — then restart the environment.
+
+**Everything else on this page still refuses.** An unknown key, a bad `homeOverlays` entry, a tool
+name colliding with a service, a `shared:` repo whose URL will not parse: those still put the
+environment in **error** and still fail a sync. Degrading is specific to the four catalog names.
 
 ## Using both files together
 

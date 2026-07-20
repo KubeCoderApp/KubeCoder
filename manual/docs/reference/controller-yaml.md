@@ -439,9 +439,11 @@ must idle — `[sleep, infinity]` is the usual choice.
 **`homeOverlays`** lets a toolchain declare the persistent home directories it needs, so a
 repository selecting it does not have to know. Each entry is a single direct child of the home
 directory (`.corepack`, `.gradle`). The controller **unions** three sources — its own built-in list,
-the selecting repository's own [`homeOverlays`](config-yaml.md#homeoverlays), and every selected
-toolchain's list — and deduplicates them by **exact directory name**. So declaring a directory
-another source already declares, spelled identically, is harmless.
+the selecting repository's own [`homeOverlays`](config-yaml.md#homeoverlays), and the list of every
+toolchain that is both selected *and* present in this catalog — and deduplicates them by **exact
+directory name**. So declaring a directory another source already declares, spelled identically, is
+harmless. A selector naming a toolchain this file does not define is
+[dropped](config-yaml.md#a-mistyped-catalog-name) and contributes no directories.
 
 **Spelled differently, it is an error — and the error lands on the repository, not on you.** Each
 entry becomes a Kubernetes volume named after the directory minus its leading dot (`.gradle` →
@@ -460,8 +462,8 @@ the dotted spelling the home directory actually uses.
 Two more rules:
 
 - **There is no inheritance between entries.** An image built *from* another toolchain's image does
-  not inherit its overlays; the union reads each selected toolchain's own list, so the derived entry
-  must declare them again.
+  not inherit its overlays; the union reads the own list of each toolchain that is selected and
+  defined here, so the derived entry must declare them again.
 - **An overlay masks whatever the image baked at that path**, because the directory is mounted over
   it and starts empty. A toolchain declaring an overlay must not also bake content there.
 
@@ -636,7 +638,9 @@ this file, and each against a **separate** namespace:
 | a `use:` in `tools:` | [`toolchains`](#toolchains) |
 
 The namespaces do not overlap: a name that is a toolchain is not thereby a profile. A repository
-naming something that is not in its catalog is refused when the environment is composed — see
+naming something that is not in its catalog does not fail: the name is resolved away when the
+environment is composed — the default profile substituted, the service or toolchain dropped — the
+environment starts, and a warning on its card says so. See
 [a mistyped catalog name](config-yaml.md#a-mistyped-catalog-name).
 
 The fourth such name — a **value** in `secrets:` — is **not** resolved against this file. The
@@ -657,8 +661,9 @@ this file and no controller restart. Two consequences worth knowing:
   `kubeconfig-dev-write` and `kubeconfig-prd-write`. All four are required of the catalog
   unconditionally, and that is deliberate: *which* of them a given environment actually projects
   depends on that environment's github level and kube-write grants, so a catalog checked only
-  against what today's environments happen to use would leave a gap unreported until some later
-  manifest change first needed the missing key. They are what the **deployment** needs from ESO,
+  against what today's environments happen to use would leave a gap unreported until something —
+  a repository's edit, or a change to the defaults in this file — first needed the missing key.
+  They are what the **deployment** needs from ESO,
   not a per-environment requirement. Either way the reported problem names the catalog, not your `.kubecoder/config.yaml`.
 
 This page documents the **schema**: what a catalog entry may say about itself. It cannot tell you

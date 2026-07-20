@@ -125,12 +125,18 @@ card in Telegram. Every entry is one of two kinds, and the line between them is 
 - an **error** means the environment **cannot start** — a build that failed, a pod that terminated
   for good. Whenever an environment reads `error`, there is an error on that list saying why; the
   status no longer turns up with nothing behind it.
-- a **warning** is everything else. The environment is fine, and there is something about it worth
-  knowing: leftover repository copies sitting on disk (when an environment *starts* with copies
-  left behind, the bot also posts a message of its own about them, carrying a
-  [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), or a pod that
-  restarted without being asked to — an out-of-memory kill, say. Warnings show on a perfectly
-  healthy, running environment, which is the point of having them: nothing else would mention it.
+- a **warning** is everything else. The environment is *running*, and there is something about it
+  worth knowing: leftover repository copies sitting on disk (when an environment *starts* with
+  copies left behind, the bot also posts a message of its own about them, carrying a
+  [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), a pod that
+  restarted without being asked to — an out-of-memory kill, say — or a name in
+  `.kubecoder/config.yaml` that its catalog did not have, which the environment
+  [started without](../reference/config-yaml.md#a-mistyped-catalog-name). Warnings show on a
+  running environment, which is the point of having them: nothing else would mention it.
+
+  That last kind is worth reading rather than skimming past. "Running" is not the same as "doing
+  what you asked for": an environment that came up without a secret, on a substituted profile, or
+  minus a service is running *degraded*, and the warning is the only thing that says so.
 
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
@@ -166,13 +172,19 @@ depends on the status:
 | `deleting` | teardown under way | **Delete** (re-trigger) |
 | `error` | the last build failed, or the pod was lost | **Retry**, **Kill**, **Delete**, Rename |
 
-**Retry is a Start.** An environment lands in `error` when a build fails (a bad
-`.kubecoder/config.yaml`, a clone that would not clone) or when its pod goes away without KubeCoder
-asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder deliberately **never recreates
+**Retry is a Start.** An environment lands in `error` when a build fails (a
+`.kubecoder/config.yaml` KubeCoder cannot build from, a clone that would not clone) or when its pod
+goes away without KubeCoder asking — an eviction, a node drain, a `kubectl delete pod`. KubeCoder
+deliberately **never recreates
 the pod for you**: it tells you, and waits — and a pod lost that way is not a silent `error`, the
 card says what happened to it. Fix what broke, then Retry — the recorded error is dropped as the
 Retry starts, and the environment converges to `running` if the build works, or back to `error` —
 carrying *that* attempt's explanation — if it does not.
+
+A [mistyped catalog name](../reference/config-yaml.md#a-mistyped-catalog-name) is **not** one of the
+things that lands an environment here. It builds without whatever the name was for and comes up
+`running`, carrying a warning rather than an error — so there is nothing to Retry, and a restart is
+what applies the correction once you have made it.
 
 **When a Retry cannot fix it.** If the build keeps failing because the *checkout itself* is wrecked —
 a malformed `.kubecoder/config.yaml` in the repository, say — the operation you want is [Reset](#reset),
