@@ -36,12 +36,21 @@ composer stamps.
 The `env` member is the **merged** setup-wide profile + per-project manifest plain `env` (D167), so it
 moves on a profile edit as well as a manifest one. It needs no composer annotation, unlike `tools` and
 `shared-repos`: the values are literally on the running dev container, so one extractor reads both
-sides. It carries the *user's* set only — an entry qualifies by having a plain `value` and a name the
-platform does not own, by the same `is_platform_env_name` rule both authoring levels validate against.
-The plain-`value` test is what drops `POD_NAME`'s `fieldRef` and every `secretKeyRef`: the manifest's
-named secrets and `GH_TOKEN` are covered by the `secrets` and `github` members instead, while the
-per-env control and self-action tokens are in no member at all (they target the per-env Secret, not the
-catalog, and a freshly minted self-action token must not read as a delta).
+sides. It carries the *user's* set only — an entry qualifies by carrying no `valueFrom` and by having
+a name the platform does not own, by the same `is_platform_env_name` rule both authoring levels
+validate against. The `valueFrom` test is what drops `POD_NAME`'s `fieldRef` and every `secretKeyRef`:
+the manifest's named secrets and `GH_TOKEN` are covered by the `secrets` and `github` members instead,
+while the per-env control and self-action tokens are in no member at all (they target the per-env
+Secret, not the catalog, and a freshly minted self-action token must not read as a delta).
+
+That test is deliberately on `valueFrom` rather than on the presence of a `value` key, and a
+qualifying entry with no `value` reads as `""`. The two are equivalent on the composed candidate but
+not on the running pod: Kubernetes' `core/v1.EnvVar` declares `Value` with `json:"value,omitempty"`
+(and `ValueFrom` as a pointer), so an empty-string `env` value — which the shared `ManifestEnv` model
+declares legal at both authoring levels — is composed onto the pod but read back off the API server
+with the key absent. Keying on
+`value` would give the running and candidate sides different member values for the same configured
+variable, i.e. an `env` delta that no restart can clear.
 
 `env` is in the fingerprint for the reason
 [D147's `instructions` is not](../kubernetes/pod-composition.md): an env var is baked into the pod

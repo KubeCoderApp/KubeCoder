@@ -236,13 +236,27 @@ def _env(container: Any) -> tuple[tuple[str, str], ...]:
     ``secretKeyRef`` entries. Two filters isolate the user's set from the platform block
     ``PodComposer._dev_env`` composes around it:
 
-    * a plain ``value`` — which drops ``POD_NAME``'s ``fieldRef`` and every ``secretKeyRef`` (the
-      control + env-self tokens, ``GH_TOKEN``, the manifest's own named secrets) on its own, each
-      of which fingerprints through its own member or is deliberately excluded there;
+    * **no** ``valueFrom`` — which drops ``POD_NAME``'s ``fieldRef`` and every ``secretKeyRef``
+      (the control + env-self tokens, ``GH_TOKEN``, the manifest's own named secrets), each of
+      which fingerprints through its own member or is deliberately excluded there;
     * a name that is not platform-owned by ``is_platform_env_name`` — the SAME rule both
       authoring levels validate against (``Manifest._validate_env`` and
       ``config.assert_profile_env_names``), so this third consumer cannot drift from them. It is
       what removes ``HOME``/``TZ``/``PATH``/the ``VSCODE_CLI_*`` trio and every ``KUBECODER_*``.
+
+    **Why the test is on ``valueFrom`` and an absent ``value`` reads as ``""`` (D2 normalization).**
+    "Has a plain ``value``" and "has no ``valueFrom``" are equivalent on the *composed candidate*
+    but not on the *running pod*: ``core/v1.EnvVar.Value`` carries the struct tag
+    ``json:"value,omitempty"`` (and is documented as defaulting to the empty string), while
+    ``ValueFrom`` is a pointer.
+    An empty-string ``value`` — which ``ManifestEnv`` declares legal — is therefore composed onto
+    the pod and read back off the API server with the key **absent**, whereas an absent
+    ``valueFrom`` is genuinely absent. Selecting on ``value is not None`` would classify such an
+    entry as a user var on the candidate side and as a ``valueFrom`` entry on the running side —
+    a permanent ``env`` delta for that environment: safe-sync ``409``s and never clones,
+    full-sync restarts and the recreated pod reproduces the asymmetry. Normalizing the running
+    and candidate representations of one configured value to one member value is the same
+    discipline ``parse_quantity``/``parse_cpu`` apply to the resource members.
 
     A sorted tuple of pairs rather than a frozenset of names (the ``shared_repos`` shape) because
     R5 is about the *values*: an edited value must restart, not only an add/remove. Sorting
@@ -251,13 +265,13 @@ def _env(container: Any) -> tuple[tuple[str, str], ...]:
     """
     out: list[tuple[str, str]] = []
     for entry in _get(container, "env") or []:
-        value = _get(entry, "value")
-        if value is None:
-            continue  # a valueFrom entry (fieldRef / secretKeyRef), never a user plain-value var
+        if _get(entry, "valueFrom") is not None or _get(entry, "value_from") is not None:
+            continue  # a fieldRef / secretKeyRef entry, never a user plain-value var
         name = _get(entry, "name")
         if is_platform_env_name(name):
             continue
-        out.append((name, value))
+        value = _get(entry, "value")
+        out.append((name, value if value is not None else ""))
     return tuple(sorted(out))
 
 

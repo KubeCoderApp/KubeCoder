@@ -951,22 +951,79 @@ def _compose_env(
     )
 
 
+def _api_round_trip(pod: dict[str, Any]) -> dict[str, Any]:
+    """A composed pod as the API server hands its dev containers back. Kubernetes'
+    `core/v1.EnvVar` declares `Value` with `json:"value,omitempty"`, so an empty-string env value
+    is dropped on the wire and returned with the key absent — the one point where the running and
+    candidate representations of the same configured variable differ. The other `env` tests below
+    build both sides with `_compose_env`, i.e. they fingerprint one composed dict twice and cannot
+    see that class of drift at all; the tests that go through here can.
+
+    Scoped to `spec.containers`, which is the list the `env` member reads.
+    """
+    out = copy.deepcopy(pod)
+    for container in out["spec"]["containers"]:
+        for entry in container.get("env", []):
+            if entry.get("value") == "":
+                del entry["value"]
+    return out
+
+
+def _live_fp(composed: ComposedEnv):
+    """Fingerprint the running side as the API server returns it (see `_api_round_trip`)."""
+    return fingerprint(
+        _api_round_trip(composed.pod),
+        composed.service,
+        catalog_secret_name=CATALOG,
+        dev_container_name=DEV_NAME,
+    )
+
+
 def test_post_release_steady_state_reports_no_env_delta() -> None:
     # THE test that matters: the state every environment is in once the release's boot roll has
     # recomposed it — a running pod composed from the SHIPPED profile `env` plus a manifest `env`,
     # against a candidate composed from the same config and manifest → no delta, so no environment
     # sits in a permanent restart-required loop. Deliberately NOT the empty/empty case, which is a
     # configuration prd is never in after this slice and would prove nothing about the release.
-    overrides = {"env": [{"name": "APP_MODE", "value": "dev"}]}
+    #
+    # The running side goes through `_api_round_trip` and the manifest declares a legal
+    # empty-valued entry, because both are needed for this test to be ABLE to fail: a running pod
+    # is read back off the API server rather than being the composed dict, and an empty-string
+    # value is the one value that round trip changes. Fingerprinting the composed dict twice would
+    # only establish that `_env` is deterministic.
+    overrides = {
+        "env": [{"name": "APP_MODE", "value": "dev"}, {"name": "APP_FLAG", "value": ""}]
+    }
     running = _compose_env(_PROFILE_ENV, overrides)
     candidate = _compose_env(_PROFILE_ENV, overrides)
     # sanity: the member really carries the merged set (a vacuous empty==empty pass proves nothing)
-    assert _running_fp(running).env == (
+    assert _live_fp(running).env == (
+        ("APP_FLAG", ""),
         ("APP_MODE", "dev"),
         ("KEYCLOAK_REALM", "homelab"),
         ("KEYCLOAK_URL", "https://keycloak.home"),
     )
-    assert _deltas(running, candidate) == []
+    assert compute_restart_deltas(_live_fp(running), _candidate_fp(candidate)) == []
+
+
+def test_empty_valued_env_reads_the_same_from_composed_and_live_shapes() -> None:
+    # The mechanism behind the round trip above, pinned on its own. `ManifestEnv` declares an
+    # empty-string `value` legal ("a meaningful env value"), and `core/v1.EnvVar.Value` carries
+    # `json:"value,omitempty"` — so the composer emits `{"name": ..., "value": ""}` and the API
+    # server returns `{"name": ...}`. `_env` must reduce both to the same pair. It selects on the
+    # absence of `valueFrom` (a pointer, genuinely absent when unset) and normalises a missing
+    # `value` to `""`; selecting on the presence of `value` instead would read this entry as a
+    # user var on the candidate side and as a `valueFrom` entry on the running side — an `env`
+    # delta on every sync that no restart can clear, since the recreated pod reproduces it.
+    composed = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_FLAG", "value": ""}]})
+    composed_container = composed.pod["spec"]["containers"][0]
+    live_container = _api_round_trip(composed.pod)["spec"]["containers"][0]
+    # sanity: the round trip really dropped the key (not a vacuous pass)
+    assert {"name": "APP_FLAG", "value": ""} in composed_container["env"]
+    assert {"name": "APP_FLAG"} in live_container["env"]
+
+    assert _env(live_container) == _env(composed_container)
+    assert ("APP_FLAG", "") in _env(live_container)
 
 
 def test_pre_slice_pod_against_shipped_profile_reports_env() -> None:
@@ -1027,7 +1084,7 @@ def test_reordered_manifest_env_reports_no_delta() -> None:
 def test_platform_env_block_is_not_in_the_env_member() -> None:
     # The member is the USER's merged set only. The platform block `_dev_env` composes around it is
     # excluded by two filters: every `valueFrom` entry (POD_NAME's fieldRef, the control/env-self
-    # tokens, GH_TOKEN, the manifest's named secrets) drops out on the plain-`value` test, and the
+    # tokens, GH_TOKEN, the manifest's named secrets) drops out on the `valueFrom` test, and the
     # remaining platform names are caught by `is_platform_env_name` — the same rule both authoring
     # levels validate against, which is what keeps the three consumers from drifting.
     composed = _compose_env(_PROFILE_ENV, {"env": [{"name": "APP_MODE", "value": "dev"}]})
@@ -1077,20 +1134,29 @@ def _to_model(value: Any) -> Any:
 
 def test_env_member_reads_both_running_shapes() -> None:
     # The running pod is a plain dict under FakeCoreV1 and a k8s MODEL OBJECT in prod — attribute
-    # access, snake_case, and an explicit `value=None` on every valueFrom entry. Both shapes must
+    # access, snake_case, and an explicit `value=None` / `value_from=None` on EVERY entry, since
+    # the deserialiser fills both attributes whether or not the wire carried them. Both shapes must
     # yield the identical member: a direct `[...]` read passes the first and breaks the second,
     # which is the whole reason the module reads through `live._get`.
+    #
+    # The mirror is built from the API-server round trip, not from the composed dict, so that
+    # `value=None` means what it means in prod — "the wire carried no value" — and can therefore
+    # stand for BOTH a valueFrom entry and a legal empty-valued user entry. The two are told apart
+    # by `value_from`, which is exactly the distinction `_env` makes.
     composed = _compose_env(
         _PROFILE_ENV,
         {
-            "env": [{"name": "APP_MODE", "value": "dev"}],
+            "env": [{"name": "APP_MODE", "value": "dev"}, {"name": "APP_FLAG", "value": ""}],
             "secrets": {"OPENAI_API_KEY": "openai-api-key"},
             "capabilities": {"github": "rw"},
         },
     )
-    dict_container = composed.pod["spec"]["containers"][0]
+    live_container = _api_round_trip(composed.pod)["spec"]["containers"][0]
     model_container = SimpleNamespace(
-        env=[_to_model({"value": None, **entry}) for entry in dict_container["env"]]
+        env=[
+            _to_model({"value": None, "valueFrom": None, **entry})
+            for entry in live_container["env"]
+        ]
     )
     # sanity: the mirror really is the model shape (snake_case ref, value None on the secret entry)
     secret_entry = next(e for e in model_container.env if e.name == "OPENAI_API_KEY")
@@ -1099,5 +1165,11 @@ def test_env_member_reads_both_running_shapes() -> None:
     pod_name_entry = next(e for e in model_container.env if e.name == "POD_NAME")
     assert pod_name_entry.value is None
     assert pod_name_entry.value_from.field_ref.field_path == "metadata.name"
+    # ... and the empty-valued user entry is indistinguishable from them BY VALUE — only
+    # `value_from` separates it, which is why `_env` selects on that.
+    flag_entry = next(e for e in model_container.env if e.name == "APP_FLAG")
+    assert flag_entry.value is None
+    assert flag_entry.value_from is None
 
-    assert _env(model_container) == _env(dict_container) == _running_fp(composed).env
+    assert _env(model_container) == _env(live_container) == _running_fp(composed).env
+    assert ("APP_FLAG", "") in _env(model_container)
