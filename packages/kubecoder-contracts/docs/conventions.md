@@ -118,9 +118,10 @@ a **consuming app** must apply to its own surface is different: it is exported a
 
 `is_platform_env_name` (`manifest.py`, with `PLATFORM_ENV_NAMES` + `PLATFORM_ENV_PREFIX`) is the
 case in point — which env-var names the platform owns and an author therefore may not declare. The
-manifest `env` validator applies it here; the controller applies the same rule to the profile-level
-`env` it reads from its own config, and to telling a merged user env apart from the platform env.
-A second hardcoded list in any consumer is a drift bug waiting to happen.
+manifest `env` validator applies it here; wherever the controller needs the same rule — the
+profile-level `env` it reads from its own config, and telling a merged user env apart from the
+platform env — it **must** import this predicate rather than restate the set. A second hardcoded
+list in any consumer is a drift bug waiting to happen.
 
 Two properties make the rule durable, and both are deliberate:
 
