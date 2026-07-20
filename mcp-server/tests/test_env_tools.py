@@ -7,11 +7,20 @@ tool error (``isError``)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import Any
 
 import httpx
 
-from .conftest import call_tool, env_json, list_tool_names, make_context, tool_error_text
+from .conftest import (
+    call_tool,
+    env_json,
+    list_tool_names,
+    make_context,
+    mcp_session,
+    tool_error_text,
+)
 
 EXPECTED_ENV_TOOLS = sorted(
     [
@@ -28,6 +37,15 @@ EXPECTED_ENV_TOOLS = sorted(
         "cleanup_repo",
     ]
 )
+
+
+def _tool_input_schema(context: Any, name: str) -> dict:
+    async def _run() -> dict:
+        async with mcp_session(context) as session:
+            tools = await session.list_tools()
+            return next(t.inputSchema for t in tools.tools if t.name == name)
+
+    return asyncio.run(_run())
 
 
 def _recorder(response: httpx.Response, seen: dict) -> object:
@@ -136,21 +154,27 @@ def test_sync_defaults_to_safe_sync_and_threads_mode() -> None:
     assert json.loads(seen["body"]) == {"mode": "safe-sync"}
 
 
-def test_cleanup_repo_sends_kind_location_body() -> None:
+def test_cleanup_repo_is_a_single_arg_bulk_tool() -> None:
+    # 103: the MCP tool follows the endpoint to the bulk form — `env` is its ONLY argument, so an
+    # agent cannot aim it at one copy, and one call removes every copy the env reports. Exercised
+    # through the real MCP protocol, which is how this suite tests the tool surface.
     seen: dict = {}
-    context = make_context(
-        _recorder(httpx.Response(200, json={**env_json(), "deadWeightCopies": []}), seen)
-    )
+    context = make_context(_recorder(httpx.Response(200, json=env_json()), seen))
 
-    result = call_tool(
-        context,
-        "cleanup_repo",
-        {"env": "e-1", "kind": "shadowed", "location": "pvginkel/shared/x"},
-    )
+    result = call_tool(context, "cleanup_repo", {"env": "e-1"})
 
     assert result.isError is False
     assert seen["path"] == "/environments/e-1/repos/cleanup"
-    assert json.loads(seen["body"]) == {"kind": "shadowed", "location": "pvginkel/shared/x"}
+    assert seen["body"] == b""  # bodyless: there is no per-copy selector to send
+
+
+def test_cleanup_repo_takes_no_selector_arguments() -> None:
+    # 103: the retired (kind, location) selector is GONE from the agent-facing schema, not merely
+    # ignored by the client — an autonomous caller reads this schema to decide how to call the
+    # tool, so a lingering argument would advertise a targeting ability that no longer exists.
+    schema = _tool_input_schema(make_context(_recorder(httpx.Response(200), {})), "cleanup_repo")
+    assert set(schema["properties"]) == {"env"}
+    assert schema["required"] == ["env"]
 
 
 def test_delete_already_gone_is_success_with_no_env() -> None:

@@ -116,7 +116,8 @@ def build_context(
     metadata_store = MetadataStore(Path(config.storage.zfs_mount_path))
     storage = StorageManager(config)
     # 058 — the dead-weight detector (shared-repo model): injected into the store so every
-    # projection carries dead_weight_copies, and reused by the cleanup service (fail-safe union).
+    # projection derives its dead-weight warning and `cleanup_pending` from a fresh detection, and
+    # reused by the cleanup service (fail-safe union).
     detector = DeadWeightDetector(metadata_store, storage)
     store = EnvironmentStore(
         config, settings, metadata_store, cache, worker_status_cache, detector

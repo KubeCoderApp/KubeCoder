@@ -10,7 +10,7 @@ import json
 
 import httpx
 
-from kubecoder_contracts import DeadWeightKind, EnvStatus, SyncMode
+from kubecoder_contracts import EnvStatus, SyncMode
 from kubecoder_mcp.controller_client import ControllerError
 
 from .conftest import env_json, make_client
@@ -173,25 +173,22 @@ def test_sync_restart_required_raises() -> None:
         assert exc.problem.type == "restart-required"
 
 
-def test_cleanup_repo_posts_route_body_returns_env() -> None:
+def test_cleanup_repo_posts_route_with_no_body_returns_env() -> None:
+    # 103: the client follows the endpoint to the BODYLESS bulk form. There is no per-copy
+    # selector left to send, so the request carries no body at all (the idiom the other lifecycle
+    # POSTs on this client already use), and the response is read back through the issue channel.
     seen: dict = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen["url"] = str(request.url)
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={**env_json("e-1", "running"), "deadWeightCopies": []})
+        seen["content"] = request.content
+        return httpx.Response(200, json=env_json("e-1", "running"))
 
-    env = asyncio.run(
-        make_client(handler).cleanup_repo(
-            "e-1", DeadWeightKind.shadowed, "pvginkel/shared/envs/a3efb1/work/Shared"
-        )
-    )
+    env = asyncio.run(make_client(handler).cleanup_repo("e-1"))
     assert seen["url"] == "http://controller:8080/environments/e-1/repos/cleanup"
-    assert seen["body"] == {
-        "kind": "shadowed",
-        "location": "pvginkel/shared/envs/a3efb1/work/Shared",
-    }
-    assert env.dead_weight_copies == []
+    assert seen["content"] == b""  # no selector body, not an empty JSON object
+    assert env.cleanup_pending is False
+    assert env.issues == []
 
 
 def test_list_projects_gets_env_path_and_parses_rows() -> None:

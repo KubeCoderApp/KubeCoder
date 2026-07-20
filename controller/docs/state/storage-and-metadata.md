@@ -56,8 +56,9 @@ access) and the controller runs a **weekly, due-based** `git gc` against it from
 marker (`shared_repo_gc.py`; see [recovery](../lifecycle/recovery.md) for the daemon-loop shape).
 
 The shared-repo model can leave two kinds of **dead-weight copy** on disk, which the controller
-detects and reports on the env snapshot (`dead_weight_copies`) for the operator to clean up — never
-auto-deleted (removal is only via the `POST /environments/{envId}/repos/cleanup` action):
+detects and reports on the env snapshot as a warning issue naming them plus `cleanup_pending` — for
+the operator to clean up, never auto-deleted (removal is only via the bodyless bulk
+`POST /environments/{envId}/repos/cleanup` action, which removes every copy currently reported):
 
 - **shadowed** (per-env): a leftover checkout at `envs/<hash>/work/<path>` for a repo the env now
   marks shared (hidden under the `/work/<path>` overmount in the running pod).

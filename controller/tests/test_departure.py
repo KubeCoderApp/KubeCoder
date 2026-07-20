@@ -608,8 +608,8 @@ def test_a_pod_level_only_token_is_never_answered_with_a_claim_of_cluster_silenc
     # `None` therefore means "THIS CONTROLLER HOLDS NO CAUSE", not "the cluster reported none": the
     # module never read the pod-level field for any value but `Evicted`, so it has not established
     # the second claim and may not print it. And here it is worse than under a container token: with
-    # `env.pod.restart` empty the bot renders NO `Last restart:` line (render.py), so the false
-    # sentence would be the only thing on the card, with nothing to contradict it.
+    # no restart reason extracted there is no restart entry on the issue channel at all, so the
+    # false sentence would be the only thing on the card, with nothing to contradict it.
     #
     # (Reachability: an admission reject is created `Pending`, which the marker counts as alive — so
     # the corpse that follows IS under the marker and the failed branch does fire on it.)

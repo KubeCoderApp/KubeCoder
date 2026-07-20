@@ -95,7 +95,7 @@ Three families feed one list, each classified by the single demarcation `IssueSe
 |---|---|---|---|
 | the [stored issue list](storage-and-metadata.md#the-startup-issues-list-issues-slice-103-d165) | `EnvMetadata.issues` — what the last attempt has to say about itself | **as recorded** (either) | **as recorded** |
 | live dead-weight detection | `DeadWeightDetector.detect`, already gathered for the projection | `warning` | null |
-| the live pod restart reason | `LivePod.restart_reason` — the same gate `PodInfo.restart` is built on | `warning` | null |
+| the live pod restart reason | `LivePod.restart_reason` — the controller's own view; the retired `PodInfo.restart` advisory carried it before | `warning` | null |
 
 The two live families are **re-derived on every read and deliberately not tied to startup**: a copy
 the operator has just cleaned up stops being reported on the next read, not at the next bring-up.

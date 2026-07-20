@@ -298,10 +298,16 @@ def test_list_filters_and_sorts(
     assert [e.env_id for e in by_repo] == ["e-old"]
 
 
-# --- PodInfo.restart projection (slice 007, CT-08) -------------------------------------
+# --- restart surfacing after the PodInfo.restart advisory was retired (slice 103) -------
+#
+# Slice 007 projected the involuntary-restart reason onto `PodInfo.restart`; slice 103 retired that
+# field and re-sourced the reason onto the issue channel. What these three keep pinning is the
+# CONDITION each was written for — the status the projection lands on, and the pod block surviving
+# it — while `test_a_restarted_pod_projects_a_live_warning` and
+# `test_a_restart_reason_without_an_exit_code_still_projects` (below) pin the reason's new home.
 
 
-def test_running_pod_with_reason_projects_restart(
+def test_running_pod_with_reason_keeps_running_status(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     env_id = "e-oom"
@@ -321,12 +327,12 @@ def test_running_pod_with_reason_projects_restart(
     env = store.get(env_id)
     assert env is not None
     assert env.status == EnvStatus.running  # additive surfacing — status stays running
-    assert env.pod is not None and env.pod.restart is not None
-    assert env.pod.restart.reason == "OOMKilled"
-    assert env.pod.restart.exit_code == 137
+    # the pod block still carries the plain COUNT; the reason rides the channel instead
+    assert env.pod is not None and env.pod.restart_count == 1
+    assert [i.detail for i in env.issues] == ["OOMKilled (exit 137)"]
 
 
-def test_clean_pod_projects_no_restart(
+def test_clean_pod_projects_no_restart_issue(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     env_id = "e-clean"
@@ -335,7 +341,7 @@ def test_clean_pod_projects_no_restart(
     cache.set_pod(env_id, LivePod(phase="Running", ready=True, restart_count=0))
     env = store.get(env_id)
     assert env is not None and env.pod is not None
-    assert env.pod.restart is None
+    assert env.issues == []  # a clean pod contributes nothing to the channel
 
 
 def test_crashloop_pod_surfaces_reason_despite_non_running_status(
@@ -356,8 +362,8 @@ def test_crashloop_pod_surfaces_reason_despite_non_running_status(
     env = store.get(env_id)
     assert env is not None
     assert env.status == EnvStatus.provisioning
-    assert env.pod is not None and env.pod.restart is not None
-    assert env.pod.restart.reason == "CrashLoopBackOff"
+    # the reason surfaces regardless of the derived status — the point this test was written for
+    assert [i.detail for i in env.issues] == ["CrashLoopBackOff"]
 
 
 # --- slice 044: projection from worker-status cache presence (TS-02) --------------------
@@ -982,7 +988,12 @@ def test_code_tunnel_state_defaults_to_inactive_without_worker(
     assert dumped["capabilities"]["codeTunnel"]["state"] == "inactive"
 
 
-# --- slice 058: dead_weight_copies injection (TS-08, CT-10/CT-11/Q5, D122) --------------
+# --- slice 058: dead-weight detection injection (TS-08, CT-10/CT-11/Q5, D122) -----------
+#
+# Slice 103 retired the `dead_weight_copies` wire field, so these read the DETECTION's two surviving
+# surfaces instead: the issue entry's prose (which names the copies) and `cleanup_pending`. What
+# each test pins — which copies are detected, for which envs, and under what fault isolation — is
+# unchanged; only the field they read it through moved.
 
 _SHARED_REPO = {"url": "https://github.com/netide/Thing.git", "path": "libs/thing", "shared": True}
 
@@ -994,16 +1005,17 @@ def _project_root(metadata_store, env_id):
 def test_get_reports_shadowed_copy(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-08-01 (CT-10): store.get carries the shadowed dead-weight copy on the snapshot.
+    # TS-08-01 (CT-10): store.get reports the shadowed dead-weight copy on the snapshot — now as an
+    # issue entry naming it, plus the flag that carries the action.
     write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED_REPO]})
     (metadata_store.env_dir("proj-a1b2c3") / "work" / "libs" / "thing" / ".git").mkdir(parents=True)
     store, _c, _w = _store(config, settings, metadata_store)
 
     env = store.get("proj-a1b2c3")
 
-    assert [(c.kind.value, c.location) for c in env.dead_weight_copies] == [
-        ("shadowed", "libs/thing")
-    ]
+    assert env.cleanup_pending is True
+    assert len(env.issues) == 1
+    assert "netide/Thing" in env.issues[0].detail  # the detected copy is named to the operator
 
 
 def test_list_reports_orphaned_on_every_project_env(
@@ -1020,10 +1032,14 @@ def test_list_reports_orphaned_on_every_project_env(
 
     envs = {e.env_id: e for e in store.list()}
 
+    # the orphaned clone is reported on EVERY env of the project — the per-env attribution the
+    # field carried is now carried by each env's own channel entry + flag. An orphaned copy's
+    # display identity is the clone DIRECTORY name (there is no manifest entry left to parse an
+    # owner/Name out of), unlike the shadowed case above.
     for env_id in ("proj-a1b2c3", "proj-b4c5d6"):
-        assert [(c.kind.value, c.location) for c in envs[env_id].dead_weight_copies] == [
-            ("orphaned", "netide-thing")
-        ]
+        assert envs[env_id].cleanup_pending is True
+        assert len(envs[env_id].issues) == 1
+        assert "netide-thing" in envs[env_id].issues[0].detail
 
 
 def test_list_builds_shared_union_once(
@@ -1050,8 +1066,10 @@ def test_list_builds_shared_union_once(
 def test_list_fault_isolated_per_env(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # TS-08-04 (Q5): a corrupt on-disk manifest degrades only THAT env's dead_weight_copies to []
-    # and never blanks/crashes the list; a healthy env's shadowed copy is still reported.
+    # TS-08-04 (Q5): a corrupt on-disk manifest degrades only THAT env's dead-weight detection to
+    # nothing-reported and never blanks/crashes the list; a healthy env's shadowed copy is still
+    # reported. The fail-safe is the point: the corrupt env must not claim leftover copies it could
+    # not actually verify, and must not suppress the healthy env's real one.
     write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": [_SHARED_REPO]})
     (metadata_store.env_dir("proj-a1b2c3") / "work" / "libs" / "thing" / ".git").mkdir(parents=True)
     # A sibling env with a corrupt manifest → its manifest read fails (projected degraded).
@@ -1064,10 +1082,14 @@ def test_list_fault_isolated_per_env(
     envs = {e.env_id: e for e in store.list()}
 
     assert len(envs) == 2  # the list is intact
-    assert [c.location for c in envs["proj-b4c5d6"].dead_weight_copies] == []  # corrupt env → []
+    # the corrupt env degrades to reporting nothing — no entry, and no action offered for a
+    # detection that never ran
+    assert envs["proj-b4c5d6"].issues == []
+    assert envs["proj-b4c5d6"].cleanup_pending is False
     # NOTE: proj-b's unreadable manifest makes the project union incomplete, so orphaned is
     # suppressed project-wide — but the shadowed copy (per-env) is still reported for the healthy A.
-    assert [c.kind.value for c in envs["proj-a1b2c3"].dead_weight_copies] == ["shadowed"]
+    assert envs["proj-a1b2c3"].cleanup_pending is True
+    assert "netide/Thing" in envs["proj-a1b2c3"].issues[0].detail
 
 
 # --- slice 103: the stored issue list is read as an ERROR gate, not a presence gate -----

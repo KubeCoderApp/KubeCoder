@@ -21,7 +21,6 @@ import httpx
 
 from kubecoder_contracts import (
     CreateEnvironmentRequest,
-    DeadWeightKind,
     Environment,
     EnvStatus,
     HeadlessCreateRequest,
@@ -31,7 +30,6 @@ from kubecoder_contracts import (
     ProjectCommandResult,
     ProjectListResponse,
     RenameEnvironmentRequest,
-    RepoCleanupRequest,
     ResultEvent,
     SessionListResponse,
     SessionLogResponse,
@@ -200,13 +198,14 @@ class ControllerClient:
         resp = await self._request("POST", f"/environments/{env_id}/sync", json=body)
         return SyncResult.model_validate(resp.json())
 
-    async def cleanup_repo(self, env_id: str, kind: DeadWeightKind, location: str) -> Environment:
-        """Delete one reported dead-weight repo copy. The ``kind`` + ``location`` pair the
-        controller reported is round-tripped verbatim. Returns the updated :class:`Environment` (the
-        cleaned copy no longer reported); a ``409`` (target not dead weight / stale) is NOT
+    async def cleanup_repo(self, env_id: str) -> Environment:
+        """Delete ALL the dead-weight repo copies the env currently reports — a bodyless bulk POST
+        with no per-copy selector. The controller re-detects before removing, so nothing outside the
+        current report is touched, and having nothing to remove is a success, not an error. Returns
+        the updated :class:`Environment` (``cleanupPending`` false once the copies are gone). A
+        ``409`` — a copy the delete guard refuses, e.g. a path escaping the env tree — is NOT
         swallowed."""
-        body = RepoCleanupRequest(kind=kind, location=location).model_dump(by_alias=True)
-        resp = await self._request("POST", f"/environments/{env_id}/repos/cleanup", json=body)
+        resp = await self._request("POST", f"/environments/{env_id}/repos/cleanup")
         return Environment.model_validate(resp.json())
 
     # --- projects ----------------------------------------------------------------------

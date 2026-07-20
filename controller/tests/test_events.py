@@ -221,9 +221,10 @@ def test_new_involuntary_restart_emits_one_restarted(
     env = restarted[0].data
     assert env.env_id == "r-2"
     assert env.status == EnvStatus.running
-    assert env.pod is not None and env.pod.restart is not None
-    assert env.pod.restart.reason == "OOMKilled"
-    assert env.pod.restart.exit_code == 137
+    # the restart reason rides the event payload on the issue channel (slice 103 retired the
+    # `pod.restart` advisory it used to ride on); the pod block keeps the plain count
+    assert env.pod is not None and env.pod.restart_count == 1
+    assert [i.detail for i in env.issues] == ["OOMKilled (exit 137)"]
 
 
 def test_repeat_reconcile_of_same_restart_does_not_reemit(

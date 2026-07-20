@@ -43,7 +43,6 @@ from kubecoder_contracts import (
     McpToolDefinition,
     NotificationKind,
     PodInfo,
-    PodRestart,
     Port,
     PortType,
     Preamble,
@@ -55,7 +54,6 @@ from kubecoder_contracts import (
     ProjectManifest,
     ProjectView,
     RenameEnvironmentRequest,
-    RepoCleanupRequest,
     RepoSyncOutcome,
     RepoSyncResult,
     RestartDeltaField,
@@ -399,53 +397,28 @@ def test_environment_deleted_data_name_round_trips_from_camel_case() -> None:
     assert EnvironmentDeletedData.model_validate(wire) == data
 
 
-def test_pod_info_restart_null_when_absent() -> None:
-    # CN-01: a clean pod carries no restart reason.
-    pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=0)
-    wire = pod.model_dump(by_alias=True)
-    assert pod.restart is None
-    assert wire["restart"] is None
-
-
-def test_pod_info_restart_round_trips_camel_case() -> None:
-    # CN-01: the restart reason + exit code round-trip snake_case <-> camelCase.
-    pod = PodInfo(
-        phase="Running",
-        ready=True,
-        node_name="srvk8s4",
-        restart_count=2,
-        restart=PodRestart(reason="OOMKilled", exit_code=137),
-    )
+def test_pod_info_keeps_restart_count_after_the_restart_advisory_is_retired() -> None:
+    # 103 CT-06: `PodInfo.restart` is gone, but `restartCount` is NOT — it is a plain count, not an
+    # advisory, so it survives the retirement alongside the rest of the pod block. The restart
+    # REASON now reaches consumers only through `Environment.issues`.
+    pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=2)
     wire = pod.model_dump(by_alias=True)
     assert wire["restartCount"] == 2
-    assert wire["restart"] == {"reason": "OOMKilled", "exitCode": 137}
-    assert PodInfo.model_validate(wire) == pod
-
-
-def test_pod_info_restart_exit_code_optional() -> None:
-    # CN-01: a reason without an exit code (e.g. CrashLoopBackOff/Evicted) is valid.
-    pod = PodInfo(
-        phase="Running",
-        ready=True,
-        restart_count=5,
-        restart=PodRestart(reason="CrashLoopBackOff"),
-    )
-    wire = pod.model_dump(by_alias=True)
-    assert wire["restart"] == {"reason": "CrashLoopBackOff", "exitCode": None}
+    assert set(wire) == {"phase", "ready", "nodeName", "startedAt", "restartCount"}
     assert PodInfo.model_validate(wire) == pod
 
 
 def test_event_data_union_picks_environment_on_restarted() -> None:
-    # CN-02: an environment.restarted envelope validates with a full Environment in data,
-    # the restart reason riding on the embedded pod.
+    # CN-02: an environment.restarted envelope validates with a full Environment in data. The
+    # restart is now carried by the issue channel rather than an embedded pod advisory, but the
+    # union selection this test exists for is unchanged.
     env = _sample_environment()
-    env.pod = PodInfo(
-        phase="Running",
-        ready=True,
-        node_name="srvk8s4",
-        restart_count=1,
-        restart=PodRestart(reason="OOMKilled", exit_code=137),
-    )
+    env.pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=1)
+    env.issues = [
+        EnvIssue(
+            severity=IssueSeverity.warning, title="Pod restarted", detail="OOMKilled (exit 137)"
+        )
+    ]
     ev = EventEnvelope(
         id="r3st",
         type=EventType.restarted,
@@ -457,9 +430,8 @@ def test_event_data_union_picks_environment_on_restarted() -> None:
     assert parsed.type is EventType.restarted
     assert isinstance(parsed.data, Environment)
     assert parsed.data.pod is not None
-    assert parsed.data.pod.restart is not None
-    assert parsed.data.pod.restart.reason == "OOMKilled"
-    assert parsed.data.pod.restart.exit_code == 137
+    assert parsed.data.pod.restart_count == 1
+    assert [i.detail for i in parsed.data.issues] == ["OOMKilled (exit 137)"]
 
 
 @pytest.mark.parametrize(
@@ -499,13 +471,18 @@ def test_transient_event_type_values() -> None:
 
 
 def test_event_environment_serialises_present_but_null() -> None:
-    # CN-02: an EventEnvelope carrying an Environment with unset optionals keeps those
+    # CN-02 / 103 CT-28: an EventEnvelope carrying an Environment with unset optionals keeps those
     # optionals as present `null` keys — never dropped — matching the codebase-wide
-    # present-but-null convention (slice 007 CN-01, D083). pod is present here so the
-    # nested pod.restart null key can be asserted too.
+    # present-but-null convention (slice 007 CN-01, D083).
+    #
+    # The NESTED half of that guarantee used to ride on `pod.restart`; with the advisory retired,
+    # an `issues` ENTRY is the nested optional the envelope path most needs covered, since D083 is
+    # literally about events. So the fixture carries a populated entry with `detail` and `time`
+    # deliberately unset, and both keys must survive serialization inside the list element.
     env = _sample_environment()
     env.ref = None  # exercise an unset top-level optional
     env.pod = PodInfo(phase="Running", ready=True, node_name="srvk8s4", restart_count=0)
+    env.issues = [EnvIssue(severity=IssueSeverity.warning, title="Pod restarted")]
     ev = EventEnvelope(
         id="nul1",
         type=EventType.starting,
@@ -516,15 +493,43 @@ def test_event_environment_serialises_present_but_null() -> None:
     wire = ev.model_dump(by_alias=True)
     data = wire["data"]
     # top-level optionals: present keys, null values (not dropped)
-    for key in ("ref", "statusReason", "lastError", "setup"):
+    for key in ("ref", "statusReason", "setup"):
         assert key in data, f"{key} key dropped"
     assert data["ref"] is None
     assert data["statusReason"] is None
-    assert data["lastError"] is None
     assert data["setup"] is None
-    # nested: pod present, pod.restart present-but-null on a clean pod
-    assert "restart" in data["pod"]
-    assert data["pod"]["restart"] is None
+    # the retired advisories are absent from the payload entirely — not present-and-null
+    for key in ("lastError", "deadWeightCopies"):
+        assert key not in data, f"{key} survived on the event payload"
+    assert "restart" not in data["pod"]
+    # the channel and its actionability flag ride the envelope alongside them
+    assert data["cleanupPending"] is False
+    # nested: an issue entry's own unset optionals are present-but-null INSIDE the list element
+    entry = data["issues"][0]
+    assert entry["severity"] == "warning"
+    assert entry["title"] == "Pod restarted"
+    for key in ("detail", "time"):
+        assert key in entry, f"issues[0].{key} key dropped"
+    assert entry["detail"] is None
+    assert entry["time"] is None
+    assert EventEnvelope.model_validate(wire).data == env
+
+
+def test_event_environment_serialises_an_empty_issue_list_as_present() -> None:
+    # 103 CT-01/CT-28: the always-present guarantee on the ENVELOPE path — an env with no issues
+    # serialises `issues` as a present `[]`, never null and never dropped, so an event consumer
+    # renders the channel unconditionally exactly as a read consumer does.
+    env = _sample_environment()
+    ev = EventEnvelope(
+        id="nul2",
+        type=EventType.ready,
+        time=datetime(2026, 6, 21, 9, 0, 0, tzinfo=UTC),
+        env_id=env.env_id,
+        data=env,
+    )
+    data = ev.model_dump(by_alias=True)["data"]
+    assert data["issues"] == []
+    assert data["cleanupPending"] is False
 
 
 def test_manifest_parses_mixed_service_forms() -> None:
@@ -2470,8 +2475,10 @@ def test_manifest_repos_parse_identically_regardless_of_shared() -> None:
 
 @pytest.mark.parametrize("kind", [DeadWeightKind.shadowed, DeadWeightKind.orphaned])
 def test_dead_weight_copy_round_trips_camel_case(kind: DeadWeightKind) -> None:
-    # SC-02: a DeadWeightCopy of each kind round-trips snake_case <-> camelCase (the wire keys
-    # match the deadWeightCopies entries) and re-validates from the camelCase JSON.
+    # SC-02 / 103 CT-05: `DeadWeightCopy` SURVIVES the retirement of the
+    # `Environment.dead_weight_copies` field, as an INTERNAL type — the dead-weight detector's
+    # return element, which the store turns into an issue entry and the cleanup service consumes to
+    # remove each copy. No longer a wire shape, but still round-tripped through JSON on those paths.
     copy = DeadWeightCopy(kind=kind, repo="Lib", location="/zpool-dev/slug/work/Lib")
     wire = copy.model_dump(by_alias=True)
     assert wire == {"kind": kind.value, "repo": "Lib", "location": "/zpool-dev/slug/work/Lib"}
@@ -2479,52 +2486,75 @@ def test_dead_weight_copy_round_trips_camel_case(kind: DeadWeightKind) -> None:
 
 
 def test_dead_weight_kind_values() -> None:
-    # SC-02: the two dead-weight kinds carry their expected wire values.
+    # SC-02 / 103 CT-05: `DeadWeightKind` survives too — it is `DeadWeightCopy.kind`'s type, and the
+    # cleanup service branches on it to pick the removal it performs. The two values are unchanged.
     assert DeadWeightKind.shadowed.value == "shadowed"
     assert DeadWeightKind.orphaned.value == "orphaned"
 
 
-def test_repo_cleanup_request_round_trips_camel_case() -> None:
-    # SC-04 / EP-01: the cleanup request body carries { kind, location } and round-trips
-    # camelCase <-> snake_case (validate from camelCase JSON, dump by_alias).
-    req = RepoCleanupRequest.model_validate(
-        {"kind": "orphaned", "location": "/zpool-dev/slug/repos/lib"}
-    )
-    assert req.kind is DeadWeightKind.orphaned
-    assert req.location == "/zpool-dev/slug/repos/lib"
-    wire = req.model_dump(by_alias=True)
-    assert wire == {"kind": "orphaned", "location": "/zpool-dev/slug/repos/lib"}
-    assert RepoCleanupRequest.model_validate(wire) == req
+# --- slice 103: the advisories the issue channel replaced are RETIRED --------------------
+#
+# The channel (D165) absorbed three advisory fields, and the no-tombstones rule says they are
+# deleted rather than deprecated alongside it. These tests are the proof that the break is a real
+# deletion and not a field the models quietly ignore.
 
 
-def test_environment_dead_weight_copies_default_empty() -> None:
-    # SC-02: dead_weight_copies defaults to an empty list and serialises as a present `[]`
-    # (matching the services/ports pattern — always present, never omitted).
-    env = _sample_environment()
-    assert env.dead_weight_copies == []
-    wire = env.model_dump(by_alias=True)
-    assert wire["deadWeightCopies"] == []
-    assert Environment.model_validate(wire) == env
+def test_environment_wire_shape_drops_the_retired_advisories() -> None:
+    # 103 CT-04/CT-06/CT-09: the retired keys are ABSENT from the serialized snapshot — not present
+    # and null, which is what a half-done retirement would leave. Asserted on the wire dict because
+    # the wire shape is what consumers bind to.
+    wire = _sample_environment().model_dump(by_alias=True)
+    for key in ("lastError", "deadWeightCopies"):
+        assert key not in wire, f"{key} is still on the Environment wire shape"
+    # …and what replaced them is present in their stead
+    assert wire["issues"] == []
+    assert wire["cleanupPending"] is False
 
 
-def test_environment_dead_weight_copies_populated_round_trips() -> None:
-    # SC-02: a populated dead-weight report rides the Environment snapshot and round-trips
-    # camelCase both ways under the `deadWeightCopies` wire key.
-    env = _sample_environment()
-    env.dead_weight_copies = [
-        DeadWeightCopy(
-            kind=DeadWeightKind.shadowed, repo="Lib", location="/zpool-dev/slug/work/Lib"
-        ),
-        DeadWeightCopy(
-            kind=DeadWeightKind.orphaned, repo="lib", location="/zpool-dev/slug/repos/lib"
-        ),
-    ]
-    wire = env.model_dump(by_alias=True)
-    assert wire["deadWeightCopies"] == [
-        {"kind": "shadowed", "repo": "Lib", "location": "/zpool-dev/slug/work/Lib"},
-        {"kind": "orphaned", "repo": "lib", "location": "/zpool-dev/slug/repos/lib"},
-    ]
-    assert Environment.model_validate(wire) == env
+def test_pod_info_wire_shape_drops_the_retired_restart_advisory() -> None:
+    # 103 CT-06: same, one level down — `restart` is gone from the pod block while the plain
+    # `restartCount` stays.
+    wire = PodInfo(phase="Running", ready=True, restart_count=3).model_dump(by_alias=True)
+    assert "restart" not in wire
+    assert wire["restartCount"] == 3
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("lastError", {"type": "internal", "title": "boom", "time": "2026-06-16T18:24:55Z"}),
+        ("deadWeightCopies", [{"kind": "shadowed", "repo": "Lib", "location": "work/Lib"}]),
+    ],
+)
+def test_environment_rejects_a_retired_advisory_key(key: str, value: object) -> None:
+    # 103 CT-07: THE proof that this was a clean break. `CamelModel` is extra="forbid", so a payload
+    # from a stale producer still sending a retired key is REJECTED loudly rather than silently
+    # dropped on the floor — a silent ignore would let a half-migrated producer look healthy.
+    wire = _sample_environment().model_dump(by_alias=True)
+    wire[key] = value
+    with pytest.raises(ValidationError):
+        Environment.model_validate(wire)
+
+
+def test_pod_info_rejects_the_retired_restart_key() -> None:
+    # 103 CT-07: the same rejection for the nested advisory.
+    with pytest.raises(ValidationError):
+        PodInfo.model_validate(
+            {"phase": "Running", "ready": True, "restart": {"reason": "OOMKilled"}}
+        )
+
+
+@pytest.mark.parametrize("name", ["ErrorInfo", "PodRestart", "RepoCleanupRequest"])
+def test_the_retired_models_are_gone_from_the_package(name: str) -> None:
+    # 103 CT-05/CT-09/CT-23: the models behind the retired fields are deleted OUTRIGHT — gone from
+    # the module, from the `__init__` re-exports and from `__all__`, with nothing left at the old
+    # import path. `ErrorInfo` lost its last holder when the controller's stored error became the
+    # issue list; `PodRestart` and `RepoCleanupRequest` lost theirs with the field and the endpoint
+    # body. Contrast the two survivors pinned directly above.
+    import kubecoder_contracts
+
+    assert not hasattr(kubecoder_contracts, name)
+    assert name not in kubecoder_contracts.__all__
 
 
 # --- project.yaml build-unit manifest (slice 074, D148) ----------------------------------

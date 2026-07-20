@@ -1430,7 +1430,10 @@ def test_ep01_deletes_every_copy_and_returns_updated_env(
     resp = client.post("/environments/proj-a1b2c3/repos/cleanup", headers=AUTH)
 
     assert resp.status_code == 200
-    assert resp.json()["deadWeightCopies"] == []
+    # the wire-level half of "returns updated env": the RESPONSE reflects the removal, not just the
+    # disk. The retired `deadWeightCopies` field carried this; the channel + flag carry it now.
+    assert resp.json()["cleanupPending"] is False
+    assert resp.json()["issues"] == []
     assert not copy.exists()
     assert not clone.exists()
 
@@ -1506,4 +1509,7 @@ def test_ep01_no_dead_weight_is_200(
     client = _ep01_client(config, settings, metadata_store)
     resp = client.post("/environments/proj-a1b2c3/repos/cleanup", headers=AUTH)
     assert resp.status_code == 200
-    assert resp.json()["deadWeightCopies"] == []
+    # the only assertion beyond the status code — without it this passes on a route that does
+    # nothing. The env came back with nothing reported and nothing left to act on.
+    assert resp.json()["cleanupPending"] is False
+    assert resp.json()["issues"] == []

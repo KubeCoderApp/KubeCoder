@@ -40,6 +40,7 @@ from kubecoder_contracts import (
     SetupStatus,
 )
 
+from .live import LivePod
 from .metadata import EnvOp, MetadataStore
 from .store import EnvironmentStore
 
@@ -136,16 +137,19 @@ def _httpx_send(url: str, body: str, headers: dict[str, str]) -> int:
     return resp.status_code
 
 
-def _restart_fingerprint(env: Environment) -> tuple[int, str | None, int | None]:
+def _restart_fingerprint(pod: LivePod | None) -> tuple[int, str | None, int | None]:
     """The per-env involuntary-restart fingerprint: it advances on a ``restart_count``
     increment or a new reason/exit-code, and is stable across repeat reconciles + resync
-    replays of the same state (slice 007, #14)."""
-    pod = env.pod
+    replays of the same state (slice 007, #14).
+
+    Taken from the controller's OWN ``LivePod``, not the projected ``Environment``: slice 103
+    retired the ``PodInfo.restart`` advisory the reason used to be read off. The reason now
+    reaches consumers only as issue-channel PROSE, which deliberately carries no discriminator
+    to branch on — so the trigger reads the structured value at its source instead.
+    """
     if pod is None:
         return (0, None, None)
-    reason = pod.restart.reason if pod.restart is not None else None
-    exit_code = pod.restart.exit_code if pod.restart is not None else None
-    return (pod.restart_count, reason, exit_code)
+    return (pod.restart_count, pod.restart_reason, pod.restart_exit_code)
 
 
 def _setup_for(env: Environment) -> SetupStatus | None:
@@ -196,12 +200,15 @@ class EventReconciler:
         with self._lock:
             for env in self._store.list():
                 self._last[env.env_id] = env.status
-                self._last_restart[env.env_id] = _restart_fingerprint(env)
+                self._last_restart[env.env_id] = _restart_fingerprint(
+                    self._store.live_pod(env.env_id)
+                )
                 self._last_setup[env.env_id] = _setup_for(env)
                 self._last_status_reason[env.env_id] = _status_reason_for(env)
 
     def reconcile(self, env_id: str) -> None:
         env = self._store.get(env_id)
+        live_pod = self._store.live_pod(env_id)
         restart_event: EventEnvelope | None = None
         transition_event: EventEnvelope | None = None
         setup_event: EventEnvelope | None = None
@@ -216,15 +223,15 @@ class EventReconciler:
 
             # --- involuntary-restart trigger (runs every call, independent of the
             # status-equality early return below, because the firing case is running→running).
-            fp = _restart_fingerprint(env)
+            fp = _restart_fingerprint(live_pod)
             if env_id not in self._last_restart:
                 # First sight of an env (brand-new post-startup, never baselined): the env's
                 # first cluster observation is its baseline. Seed, do not emit.
                 self._last_restart[env_id] = fp
             elif (
                 env.status == EnvStatus.running
-                and env.pod is not None
-                and env.pod.restart is not None
+                and live_pod is not None
+                and live_pod.restart_reason is not None
                 and fp != self._last_restart[env_id]
             ):
                 # Advance the fingerprint ONLY on emit (NEW-1).
@@ -278,11 +285,12 @@ class EventReconciler:
                 status_reason_event = self._envelope(self._event_for(env_id, env.status), env)
 
         if restart_event is not None:
+            assert live_pod is not None  # the emit gate above proves it
             logger.info(
                 "environment %s restarted: %s (exit %s)",
                 env_id,
-                env.pod.restart.reason,
-                env.pod.restart.exit_code,
+                live_pod.restart_reason,
+                live_pod.restart_exit_code,
             )
             self._emitter.emit(restart_event)
         if transition_event is not None:

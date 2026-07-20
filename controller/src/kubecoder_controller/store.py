@@ -41,7 +41,6 @@ from kubecoder_contracts import (
     IssueSeverity,
     Manifest,
     PodInfo,
-    PodRestart,
     Port,
     PortType,
     SambaCapability,
@@ -214,9 +213,11 @@ def _assemble_issues(
             )
         )
 
-    # The same gate `PodInfo.restart` is built on, mirrored onto the channel: a non-clean reason
-    # from the live pod. A reason with no exit code is normal (an involuntary termination need not
-    # report one — live.py), so the exit code is appended only when there is one.
+    # A non-clean reason from the live pod, surfaced on the channel. This is now the ONLY place the
+    # restart reason reaches a consumer — the retired `PodInfo.restart` carried it before, and
+    # `PodInfo.restart_count` (a plain count, still projected) is not a substitute for it. A reason
+    # with no exit code is normal (an involuntary termination need not report one — live.py), so the
+    # exit code is appended only when there is one.
     if pod is not None and pod.restart_reason is not None:
         detail = pod.restart_reason
         if pod.restart_exit_code is not None:
@@ -328,13 +329,6 @@ class EnvironmentBuilder:
                 node_name=pod.node_name,
                 started_at=pod.started_at,
                 restart_count=pod.restart_count,
-                # Present whenever the live pod reports a non-clean reason, regardless of the
-                # derived status (additive surfacing, D046 / CT-08).
-                restart=(
-                    PodRestart(reason=pod.restart_reason, exit_code=pod.restart_exit_code)
-                    if pod.restart_reason is not None
-                    else None
-                ),
             )
             if pod is not None
             else None
@@ -370,7 +364,6 @@ class EnvironmentBuilder:
                     f"{self._config.storage.zfs_host_path}/{layout.env_rel_path(meta.env_id)}"
                 )
             ),
-            dead_weight_copies=dead_weight_copies,
             created_at=meta.created_at,
             updated_at=updated_at,
             status_reason=_curated_status_reason(meta, pod, status),
@@ -449,6 +442,18 @@ class EnvironmentStore:
         self._cache = cache
         self._worker_status_cache = worker_status_cache
         self._detector = detector
+
+    def live_pod(self, env_id: str) -> LivePod | None:
+        """The env's live pod as the controller observes it, or ``None`` when it has none.
+
+        The controller's OWN view, deliberately not the projected ``Environment.pod``: the
+        involuntary-restart reason and exit code live here and are no longer projected onto the
+        wire at all (slice 103 retired the ``PodInfo.restart`` advisory in favour of the issue
+        channel, which is prose and carries no machine-readable discriminator to branch on). A
+        controller-internal consumer that needs to *decide* on a restart — the event reconciler's
+        restart trigger — reads it from here, at the same cache the projection reads (D044).
+        """
+        return self._cache.get_pod(env_id)
 
     def _load_manifest(self, env_id: str, meta: EnvMetadata) -> Manifest | None:
         work_root = self._meta.env_dir(env_id) / "work"

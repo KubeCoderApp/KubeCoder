@@ -61,7 +61,7 @@ def test_cleanup_deletes_every_reported_copy_of_both_kinds(
     env = svc.cleanup("proj-a1b2c3")
 
     assert [p for p in shadowed + orphaned if p.exists()] == []
-    assert env.dead_weight_copies == []
+    assert env.issues == []  # nothing left to report on the channel
     assert env.cleanup_pending is False
 
 
@@ -76,7 +76,7 @@ def test_cleanup_with_no_dead_weight_is_a_success(
     env = svc.cleanup("proj-a1b2c3")
 
     assert env.env_id == "proj-a1b2c3"
-    assert env.dead_weight_copies == []
+    assert env.issues == []
     assert env.cleanup_pending is False
 
 
@@ -92,7 +92,8 @@ def test_cleanup_is_idempotent(
     env = svc.cleanup("proj-a1b2c3")
 
     assert not copy.exists()
-    assert env.dead_weight_copies == []
+    assert env.issues == []
+    assert env.cleanup_pending is False
 
 
 def test_cleanup_leaves_a_still_shared_clone(
@@ -107,7 +108,7 @@ def test_cleanup_leaves_a_still_shared_clone(
     env = svc.cleanup("proj-a1b2c3")
 
     assert clone.exists()  # nothing deleted
-    assert env.dead_weight_copies == []
+    assert env.issues == []  # …and it was never reported as dead weight
 
 
 def test_cleanup_incomplete_union_leaves_orphaned_but_still_clears_shadowed(
@@ -154,7 +155,7 @@ def test_cleanup_never_reaches_a_live_work_tree(
 
     assert (live / ".git").is_dir()  # the live extra-repo checkout survives the bulk cleanup
     assert (work / "Repo").is_dir()  # so does the primary checkout
-    assert env.dead_weight_copies == []  # and neither was ever reported as dead weight
+    assert env.issues == []  # and neither was ever reported as dead weight
 
 
 def test_cleanup_unknown_env_is_404(

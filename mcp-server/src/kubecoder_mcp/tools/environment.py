@@ -14,7 +14,7 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from kubecoder_contracts import DeadWeightKind, Environment, EnvStatus, SyncMode, SyncResult
+from kubecoder_contracts import Environment, EnvStatus, SyncMode, SyncResult
 
 from ..context import AdapterContext
 from .errors import call_controller
@@ -106,16 +106,11 @@ def register_env_tools(mcp: FastMCP, context: AdapterContext) -> None:
         return await call_controller(controller.sync_environment(env, mode))
 
     @mcp.tool()
-    async def cleanup_repo(
-        env: Env,
-        kind: Annotated[
-            DeadWeightKind,
-            Field(description="The dead-weight kind the env reported for the copy to delete."),
-        ],
-        location: Annotated[
-            str, Field(description="The reported location of the dead-weight repo copy to delete.")
-        ],
-    ) -> Environment:
-        """Delete one reported dead-weight repo copy from an environment. The (kind, location) pair
-        must match what the env reported; a stale/no-longer-dead-weight target is refused."""
-        return await call_controller(controller.cleanup_repo(env, kind, location))
+    async def cleanup_repo(env: Env) -> Environment:
+        """Delete ALL leftover repository copies an environment currently reports — there is no
+        per-copy selector, so one call removes every one of them. The controller re-detects
+        immediately before removing, so the call can only reach copies it still reports as leftover
+        and never a live working tree. Calling it on an environment with nothing to remove succeeds
+        and changes nothing. Returns the updated environment, with `cleanupPending` false once the
+        copies are gone."""
+        return await call_controller(controller.cleanup_repo(env))

@@ -1879,20 +1879,22 @@ def test_a_superseded_bringup_leaves_what_it_appended_standing(tmp_path: Path) -
     assert env_id not in h.core.pods_named  # …and it really did abort: no pod was created
 
 
-def test_the_wire_last_error_field_is_no_longer_populated(tmp_path: Path) -> None:
-    # The guard against the shim. `Environment.last_error` lost its source in this slice, and
-    # rebuilding an `ErrorInfo` from a stored `EnvIssue` to keep it alive is exactly the
-    # translation trampoline change-discipline.md forbids. Task 02a projects the stored list onto
-    # `Environment.issues`; task 05 retires this field. Until then it is simply None.
+def test_a_recorded_error_reaches_the_wire_through_the_channel_and_the_rider(
+    tmp_path: Path,
+) -> None:
+    # What used to be the guard against a `last_error` shim. That field is now DELETED outright, so
+    # "nothing reconstructs it" is enforced by the schema itself (`Environment` is extra="forbid"
+    # and has no such field) rather than by an assertion here. What still needs pinning is where a
+    # recorded error actually surfaces: the channel, and the curated `status_reason` rider that was
+    # re-sourced onto the stored list rather than removed with the field (CT-33).
     h = _harness(tmp_path, git=WritingGit(fail=True))
     env = h.service.create(REPO)
 
     projected = h.store.get(env.env_id)
     assert projected.status == EnvStatus.error  # the failure IS recorded…
     assert h.meta.read(env.env_id).has_error
-    assert projected.last_error is None  # …and nothing reconstructs the retired field from it
-    # The recorded detail still reaches the operator through the rider, which is re-sourced rather
-    # than removed (CT-33).
+    # …and it reaches a consumer on the channel, at error severity to match the status
+    assert [i.severity for i in projected.issues] == [IssueSeverity.error]
     assert projected.status_reason == h.meta.read(env.env_id).latest_error.detail
 
 

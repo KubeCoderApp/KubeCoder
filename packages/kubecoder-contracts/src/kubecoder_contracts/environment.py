@@ -58,26 +58,19 @@ class DeadWeightKind(StrEnum):
 
 
 class DeadWeightCopy(CamelModel):
-    """One dead-weight repo copy reported on the env status snapshot (operator-cleanable)."""
+    """One dead-weight repo copy the controller detected on disk — an INTERNAL type.
 
-    kind: DeadWeightKind
-    repo: str  # free-form controller-authored display identity for the copy
-    location: str  # controller-authored on-disk locator the cleanup action consumes
-
-
-class PodRestart(CamelModel):
-    """Why a running pod involuntarily restarted (slice 007, #14).
-
-    Set on `PodInfo.restart` only when the controller detects an involuntary restart
-    (eviction, OOMKilled, node drain, container `Error`/crash) from the pod's container
-    statuses; absent on a clean pod. The `reason` is the raw k8s reason string (e.g.
-    `OOMKilled`, `Error`, `CrashLoopBackOff`, `Evicted`) — a free string, not a closed
-    enum, since the kubelet/runtime set it from an open set. `exit_code` is the
-    last-terminated container `exitCode` where one applies (e.g. 137 for `OOMKilled`).
+    Deliberately not a wire shape: it is the dead-weight detector's return element
+    (`DeadWeightDetector.detect`), and the controller consumes it in two places without
+    ever putting it on the `Environment`. The store turns the detected list into one
+    `EnvIssue` warning plus `Environment.cleanup_pending`, and the repo cleanup service
+    reads `kind` + `location` to remove each copy. It stays a `CamelModel` because it is
+    still round-tripped through JSON on those paths.
     """
 
-    reason: str
-    exit_code: int | None = None
+    kind: DeadWeightKind
+    repo: str  # free-form controller-authored display identity, rendered in the issue prose
+    location: str  # controller-authored on-disk locator the cleanup service consumes
 
 
 class PodInfo(CamelModel):
@@ -86,7 +79,6 @@ class PodInfo(CamelModel):
     node_name: str | None = None
     started_at: datetime | None = None
     restart_count: int = 0
-    restart: PodRestart | None = None  # set on an involuntary restart (D046 additive surfacing)
 
 
 class ClaudeCodeCapability(CamelModel):
@@ -157,13 +149,6 @@ class Endpoints(CamelModel):
 
 class Storage(CamelModel):
     env_folder: str
-
-
-class ErrorInfo(CamelModel):
-    type: str
-    title: str
-    detail: str | None = None
-    time: datetime
 
 
 class IssueSeverity(StrEnum):
@@ -244,9 +229,5 @@ class Environment(CamelModel):
     memory_limit: str  # k8s quantity, from the main-container YAML (D030)
     storage: Storage
 
-    # dead-weight repo copies the controller detected on disk; [] when there are none
-    dead_weight_copies: list[DeadWeightCopy] = Field(default_factory=list)
-
     created_at: datetime
     updated_at: datetime
-    last_error: ErrorInfo | None = None

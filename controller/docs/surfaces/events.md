@@ -14,7 +14,10 @@ per env, each advancing its remembered value only when it actually emits:
   last emitted one → the matching event (`ready`/`started`/`stopped`/`error`/the transients). A resume
   reaching ready is `started`, a first build reaching ready is `ready`.
 - **involuntary restart** — a running env whose pod restart fingerprint (restart count + reason + exit
-  code) advanced → a `restarted` event, even though the status stayed `running`.
+  code) advanced → a `restarted` event, even though the status stayed `running`. The fingerprint is
+  taken from the controller's own `LivePod` (via `EnvironmentStore.live_pod`), **not** from the
+  projected `Environment`: the reason reaches consumers only as issue-channel prose, which carries no
+  discriminator to branch on, so a trigger that must *decide* reads the structured value at source.
 - **setup-status change** — the projected `setup` value changed (e.g. an advancing setup line on a
   `running`→`running` env) → a re-render of the env detail (D097/D092). A status-transition event on the
   same pass already carries the fresh setup, so a redundant setup event is suppressed within the pass.
