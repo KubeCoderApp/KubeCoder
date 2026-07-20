@@ -129,9 +129,8 @@ card in Telegram. Every entry is one of two kinds, and the line between them is 
   knowing: leftover repository copies sitting on disk (when an environment *starts* with copies
   left behind, the bot also posts a message of its own about them, carrying a
   [Clean up button](../using/telegram.md#messages-the-bot-sends-on-its-own)), or a pod that
-  restarted without being asked to — an eviction, an out-of-memory kill. Warnings show on a
-  perfectly healthy, running environment, which is the point of having them: nothing else would
-  mention it.
+  restarted without being asked to — an out-of-memory kill, say. Warnings show on a perfectly
+  healthy, running environment, which is the point of having them: nothing else would mention it.
 
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
@@ -148,6 +147,9 @@ The rest are **read from the environment as it stands right now** — the leftov
 restart — and are worked out afresh every time you look, so they stop being reported the moment
 they stop being true. Clean the copies up and that warning is gone the next time you look; a
 restart warning goes when the pod is replaced, on the next Stop and Start, or a Reset.
+
+Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder is working
+out as you read the card, whatever its severity — errors included.
 
 ## The statuses, and where the controls live
 
