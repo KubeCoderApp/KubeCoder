@@ -917,7 +917,7 @@ def test_the_read_path_never_resolves_the_catalog(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # CT-18's OTHER half — the negative the two 503 tests above do not pin. The catalog read is a
-    # bring-up/sync cost by construction (only compose() and catalog_names() resolve it); an
+    # bring-up/sync cost by construction (only compose() and assert_catalog_usable() resolve it); an
     # environment's PROJECTION is assembled by store.EnvironmentBuilder from stored metadata plus
     # the live cache, which holds no k8s client. That property is what keeps one ESO hiccup from
     # blanking every env card at once, and it is convention rather than mechanism, so pin it.
