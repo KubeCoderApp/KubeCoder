@@ -12,7 +12,7 @@ honour-system: there is no push path that reaches prd.
 
 ## The deploy paths (the happy path)
 
-**App changes (controller / bot / worker) — push builds `dev-*` and rolls dev.** Commit and push
+**App changes — push builds `dev-*` and rolls dev.** Commit and push
 `origin/main`; CI (`Jenkinsfile`) runs validate (`uv sync` + ruff + pytest) → the contracts drift
 gate → builds the six app images, each tagged **`dev-{build}` + `dev-latest`** → triggers the
 HelmCharts **target-state** pipeline (`cicd.helmDeploy()`), which resolves `dev-latest` to a digest and
@@ -230,8 +230,7 @@ carries it. (Pushing HelmCharts is itself a deploy trigger, so it is gated exact
 
 CLAUDE.md's canonical operator command is `poetry run deploy prd/kubecoder`, which runs
 `TF infra apply → helm upgrade --install → TF config` (`tools/deploy/deploy_cli/main.py`) and thereby
-also applies the chart's terraform-backed storage anchor. The stage it targets is the one
-`scripts/setup-env.sh <stage>` exported into the shell. Two operational notes for running it from the
+also applies the chart's terraform-backed storage anchor. Two operational notes for running it from the
 sandbox:
 
 - **The sandbox cannot run the terraform stage.** `scripts/setup-env.sh` does not export the homelab TF
@@ -279,4 +278,4 @@ operator does exactly two things when ready: create the Jenkins `KubeCoder/Deplo
 KubeCoder repo, param `source_build`; the dev deploy reuses the existing main-push webhook), and run
 the seeding script (step 2). The stale `:latest` tag is left orphaned (harmless). Manual/local
 fallback — rarely needed, the pipeline does it on push — is `source scripts/bao-login.sh` (Ansible)
-then `scripts/setup-env.sh <stage>` (HelmCharts), per those repos' CLAUDE.md.
+then `scripts/setup-env.sh prd` (HelmCharts), per those repos' CLAUDE.md.
