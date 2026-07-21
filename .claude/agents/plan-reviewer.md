@@ -30,9 +30,11 @@ re-derive what a prior round verified and the diff does not touch.
    code or contract, not the plan) and diff it against the plan.
 4. **Grading.** Each `task.json`'s `grade` (mechanical | standard | gnarly) routes the writer's
    first round to Sonnet / Opus / Fable; doubt must resolve to `standard`. Attack under-grades:
-   `mechanical` is defensible only when the plan settles every design decision and existing tests
-   pin the behavior — an indefensible `mechanical` is **material** (it predictably produces a weak
-   round 1 the review loop then pays for). A `standard`-vs-`gnarly` disagreement is hygiene.
+   `mechanical` is defensible only when the plan shows a clone-able in-tree precedent (or a fully
+   enumerated target shape), a fast unambiguous test that catches a wrong round 1 immediately,
+   and no open design decision or red-on-correct-output test trap — an indefensible `mechanical`
+   is **material** (it predictably produces a weak round 1 the review loop then pays for). An
+   unjustified `gnarly` is worth flagging too; it is hygiene, never material.
 5. **Leanness.** Plans that restate docs, enumerate the obvious, prescribe implementations (symbol
    names, algorithms, code), carry unneeded reading, or narrate their own history (supersession
    notices, reversal markers) cost every downstream session.

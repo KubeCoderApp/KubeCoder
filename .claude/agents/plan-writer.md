@@ -50,9 +50,15 @@ Each folder gets `task.json`:
 `grade` routes the code-writer's **first implementation round** to a model tier (every later
 round runs Opus regardless):
 
-- **`mechanical` → Sonnet.** Only when the task is genuinely mechanical: renames, moves,
-  pattern-following changes where the design is fully settled in the plan and existing tests pin
-  the behavior. If the writer will make any design decision, it is not mechanical.
+- **`mechanical` → Sonnet.** Sonnet only pays when round 1 is near-certain to land in one pass —
+  on complex work it burns enough extra rounds to converge on Opus cost at lower quality, so size
+  is not the selector and a small task with a trap is the worst case. Grade mechanical only when
+  all three hold: **(1)** the plan gives a clone-able in-tree precedent or a fully-enumerated
+  target shape; **(2)** a fast, unambiguous test catches a wrong round 1 on its first run;
+  **(3)** no open design decision and no test that goes red on correct output (behind such a
+  trap the weaker model predictably "fixes" the red by reverting the right change).
+  Behavior-preserving refactors — renames, moves, mechanical restructuring under a green suite —
+  pass all three by construction.
 - **`gnarly` → Fable** (Anthropic's most capable model — built for ambitious work: complex
   implementations, large migrations, long-horizon work that plans across stages and checks its
   own output). Grade gnarly when round 1 demands sustained judgment to get right: cross-cutting
