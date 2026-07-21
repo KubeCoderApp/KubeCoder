@@ -238,8 +238,8 @@ def test_fixer_escalation_routes_fix_to_fresh_writer():
 
 def test_grade_routes_initial_writer_round_only():
     """A graded task runs its FIRST writer round on the grade's model; every
-    later writer round and the reviewer stay on the default, and the fix-round
-    prompt says which model wrote round 1."""
+    later writer round and the reviewer stay on the default. A Fable round 1
+    gets no origin note — the redo license is Sonnet-specific."""
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp, grade="gnarly")
         script = [V["writer_done"], V["review_issues"], V["writer_done"],
@@ -252,17 +252,20 @@ def test_grade_routes_initial_writer_round_only():
         reviewers = [s for s in r.spawned if s[0] == "code-reviewer"]
         assert all(s[5] == "opus" for s in reviewers)
         fix_prompt = [p for role, p in r.prompts if role == "code-writer"][1]
-        assert "ran on fable (task grade: gnarly)" in fix_prompt
+        assert "Round 1 of this task" not in fix_prompt
 
 
-def test_mechanical_grade_routes_round_one_to_sonnet():
+def test_mechanical_grade_routes_round_one_to_sonnet_with_origin_note():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp, grade="mechanical")
-        script = [V["writer_done"], V["review_signoff"], V["verify_clean"]]
+        script = [V["writer_done"], V["review_issues"], V["writer_done"],
+                  V["review_signoff"], V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script)
         assert run_to_exit(r) == 0
-        writer = [s for s in r.spawned if s[0] == "code-writer"][0]
-        assert writer[5] == "sonnet"
+        writers = [s for s in r.spawned if s[0] == "code-writer"]
+        assert [w[5] for w in writers] == ["sonnet", "opus"]
+        fix_prompt = [p for role, p in r.prompts if role == "code-writer"][1]
+        assert "graded mechanical and ran on Sonnet" in fix_prompt
 
 
 def test_ungraded_task_runs_default_model_without_origin_note():
@@ -275,7 +278,7 @@ def test_ungraded_task_runs_default_model_without_origin_note():
         writers = [s for s in r.spawned if s[0] == "code-writer"]
         assert [w[5] for w in writers] == ["opus", "opus"]
         fix_prompt = [p for role, p in r.prompts if role == "code-writer"][1]
-        assert "Round 1 of this task ran on" not in fix_prompt
+        assert "Round 1 of this task" not in fix_prompt
 
 
 def test_fix_limit_consult_proceed_to_review():

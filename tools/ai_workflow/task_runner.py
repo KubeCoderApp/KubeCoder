@@ -212,10 +212,10 @@ each. Commit your fixes, then write your verdict to {verdict_path}.
 """
 
 WRITER_ORIGIN_NOTE = """\
-Round 1 of this task ran on {model} (task grade: {grade}); this round runs on
-the default model. If the findings point at a structurally weak implementation
-rather than isolated defects, redoing the implementation is a legitimate fix —
-judge that against the plan yourself.
+Round 1 of this task was graded mechanical and ran on Sonnet; this round runs
+on the default model. If the findings point at a structurally weak
+implementation rather than isolated defects, redoing the implementation is a
+legitimate fix — judge that against the plan yourself.
 """
 
 FIXER_PROMPT = """\
@@ -643,13 +643,13 @@ class Runner:
         return GRADE_MODELS.get(meta.get("grade"), MODELS["code-writer"])
 
     def _origin_note(self, meta: dict) -> str:
-        """Appended to every fix-round writer prompt when round 1 ran on a
-        graded (non-default) model — the fix-round writer owns the call
-        between patching that round's work and redoing it."""
-        model = self._grade_model(meta)
-        if model == MODELS["code-writer"]:
+        """Appended to every fix-round writer prompt when round 1 ran on
+        Sonnet — the fix-round writer owns the call between patching that
+        round's work and redoing it. A Fable round 1 gets no note: the
+        redo license is for work by the weaker model."""
+        if self._grade_model(meta) != "sonnet":
             return ""
-        return "\n" + WRITER_ORIGIN_NOTE.format(model=model, grade=meta["grade"])
+        return "\n" + WRITER_ORIGIN_NOTE
 
     # -- session spawning ------------------------------------------------------
 

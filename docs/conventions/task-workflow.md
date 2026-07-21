@@ -336,9 +336,9 @@ cleanup, timeout handling), with:
   definition; doubt resolves to Opus, because an under-graded round 1 predictably burns review
   rounds while an over-grade costs a bounded premium). **Every other writer round, the
   code-reviewer, and consults are pinned to Opus** — a misgraded round 1 is corrected by the
-  default model, never compounded — and a fix-round writer after a non-Opus round 1 is told which
-  model wrote it and may redo the implementation instead of patching. test-fixer and test-agent
-  run Sonnet. Nothing inherits the CLI's saved default model.
+  default model, never compounded — and a fix-round writer after a Sonnet round 1 is told so and
+  may redo the implementation instead of patching (a Fable round 1 gets no such note). test-fixer
+  and test-agent run Sonnet. Nothing inherits the CLI's saved default model.
 - Timeouts: code-writer/test-agent/plan-writer 7200s, fixers/reviewers 3600s, consults 1800s,
   nudges 900s; the gate subprocess 3600s. A timeout is a bail (`reason=timeout`), not a retry —
   a stuck agent is a problem to surface, not to mask.
