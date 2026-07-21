@@ -116,8 +116,8 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Build kubecoder-controller') {
             container('kaniko') {
                 helmCharts.kaniko("controller/Dockerfile", ".", [
-                    "registry:5000/kubecoder-controller:${currentBuild.number}",
-                    "registry:5000/kubecoder-controller:latest",
+                    "registry:5000/kubecoder-controller:dev-${currentBuild.number}",
+                    "registry:5000/kubecoder-controller:dev-latest",
                 ])
             }
         }
@@ -125,8 +125,8 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Build kubecoder-worker') {
             container('kaniko') {
                 helmCharts.kaniko("worker/Dockerfile", ".", [
-                    "registry:5000/kubecoder-worker:${currentBuild.number}",
-                    "registry:5000/kubecoder-worker:latest",
+                    "registry:5000/kubecoder-worker:dev-${currentBuild.number}",
+                    "registry:5000/kubecoder-worker:dev-latest",
                 ])
             }
         }
@@ -134,8 +134,8 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Build kubecoder-bot') {
             container('kaniko') {
                 helmCharts.kaniko("bot/Dockerfile", ".", [
-                    "registry:5000/kubecoder-bot:${currentBuild.number}",
-                    "registry:5000/kubecoder-bot:latest",
+                    "registry:5000/kubecoder-bot:dev-${currentBuild.number}",
+                    "registry:5000/kubecoder-bot:dev-latest",
                 ])
             }
         }
@@ -143,8 +143,8 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Build kubecoder-mcp') {
             container('kaniko') {
                 helmCharts.kaniko("mcp-server/Dockerfile", ".", [
-                    "registry:5000/kubecoder-mcp:${currentBuild.number}",
-                    "registry:5000/kubecoder-mcp:latest",
+                    "registry:5000/kubecoder-mcp:dev-${currentBuild.number}",
+                    "registry:5000/kubecoder-mcp:dev-latest",
                 ])
             }
         }
@@ -158,8 +158,8 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Build kubecoder-manual') {
             container('kaniko') {
                 helmCharts.kaniko("manual/Dockerfile", ".", [
-                    "registry:5000/kubecoder-manual:${currentBuild.number}",
-                    "registry:5000/kubecoder-manual:latest",
+                    "registry:5000/kubecoder-manual:dev-${currentBuild.number}",
+                    "registry:5000/kubecoder-manual:dev-latest",
                 ])
             }
         }
@@ -173,8 +173,8 @@ podTemplate(inheritFrom: 'jenkins-agent kaniko', containers: [
         stage('Build kubecoder-ingress') {
             container('kaniko') {
                 helmCharts.kaniko("controller/Dockerfile.ingress", ".", [
-                    "registry:5000/kubecoder-ingress:${currentBuild.number}",
-                    "registry:5000/kubecoder-ingress:latest",
+                    "registry:5000/kubecoder-ingress:dev-${currentBuild.number}",
+                    "registry:5000/kubecoder-ingress:dev-latest",
                 ])
             }
         }
