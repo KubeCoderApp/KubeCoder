@@ -42,8 +42,30 @@ Create `tasks/NN_slug/` folders (01, 02, …) in the slice folder. Each task:
 Each folder gets `task.json`:
 
 ```json
-{"id": "01", "slug": "controller_api", "project": "controller", "title": "…", "summary": "2-4 sentences: the outcome this task delivers and its boundary."}
+{"id": "01", "slug": "controller_api", "project": "controller", "title": "…", "summary": "2-4 sentences: the outcome this task delivers and its boundary.", "grade": "mechanical | standard | gnarly"}
 ```
+
+### Grading
+
+`grade` routes the code-writer's **first implementation round** to a model tier (every later
+round runs Opus regardless):
+
+- **`mechanical` → Sonnet.** Only when the task is genuinely mechanical: renames, moves,
+  pattern-following changes where the design is fully settled in the plan and existing tests pin
+  the behavior. If the writer will make any design decision, it is not mechanical.
+- **`gnarly` → Fable** (Anthropic's most capable model — built for ambitious work: complex
+  implementations, large migrations, long-horizon work that plans across stages and checks its
+  own output). Grade gnarly when round 1 demands sustained judgment to get right: cross-cutting
+  changes that must land coherently across many call sites (the slice-103 shape), subtle
+  lifecycle/reconciliation/concurrency logic, or small-but-deep changes where a shallow first
+  pass would predictably burn review rounds. Size is not the signal — a targeted change touching
+  many places qualifies; a large but rote one does not.
+- **`standard` → Opus**, everything else. **When in doubt, pick Opus.** An under-graded task
+  costs far more in review rounds than the Sonnet discount saves; an over-graded one costs a
+  bounded premium.
+
+A non-`standard` grade must be defensible from the plan alone — the plan-reviewer attacks
+under-grades.
 
 and `plan.md` — lean, implementation-ready: intent and scope; requirements (from `slice.md`,
 faithfully — see below); current state with verified `file:line` citations; data/contract shapes

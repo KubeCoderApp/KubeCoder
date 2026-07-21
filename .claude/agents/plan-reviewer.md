@@ -28,7 +28,12 @@ re-derive what a prior round verified and the diff does not touch.
    claim from scratch. An uncited load-bearing claim, or a citation that does not support its
    sentence, is a finding. Derive at least one load-bearing expectation independently (from the
    code or contract, not the plan) and diff it against the plan.
-4. **Leanness.** Plans that restate docs, enumerate the obvious, prescribe implementations (symbol
+4. **Grading.** Each `task.json`'s `grade` (mechanical | standard | gnarly) routes the writer's
+   first round to Sonnet / Opus / Fable; doubt must resolve to `standard`. Attack under-grades:
+   `mechanical` is defensible only when the plan settles every design decision and existing tests
+   pin the behavior — an indefensible `mechanical` is **material** (it predictably produces a weak
+   round 1 the review loop then pays for). A `standard`-vs-`gnarly` disagreement is hygiene.
+5. **Leanness.** Plans that restate docs, enumerate the obvious, prescribe implementations (symbol
    names, algorithms, code), carry unneeded reading, or narrate their own history (supersession
    notices, reversal markers) cost every downstream session.
 

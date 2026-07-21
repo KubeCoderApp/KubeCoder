@@ -330,7 +330,15 @@ cleanup, timeout handling), with:
   agents) — so a dev session loads its project's `CLAUDE.md` and docs.
 - `FORCE_PROMPT_CACHING_5M=1` in the environment — ephemeral sessions must not pay the 1-hour
   cache-write premium.
-- Models: test-fixer and test-agent run `--model sonnet`; everything else inherits the default.
+- Models (D177 — graded writer routing): the code-writer's **initial implementation round** runs
+  the model selected by `task.json`'s `grade` — `mechanical` → Sonnet, `standard` (or absent) →
+  Opus, `gnarly` → Fable; the planner grades at breakdown time (criteria in the plan-writer agent
+  definition; doubt resolves to Opus, because an under-graded round 1 predictably burns review
+  rounds while an over-grade costs a bounded premium). **Every other writer round, the
+  code-reviewer, and consults are pinned to Opus** — a misgraded round 1 is corrected by the
+  default model, never compounded — and a fix-round writer after a non-Opus round 1 is told which
+  model wrote it and may redo the implementation instead of patching. test-fixer and test-agent
+  run Sonnet. Nothing inherits the CLI's saved default model.
 - Timeouts: code-writer/test-agent/plan-writer 7200s, fixers/reviewers 3600s, consults 1800s,
   nudges 900s; the gate subprocess 3600s. A timeout is a bail (`reason=timeout`), not a retry —
   a stuck agent is a problem to surface, not to mask.

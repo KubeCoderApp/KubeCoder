@@ -86,7 +86,7 @@ class ScriptedRunner(Runner):
         return green, log_path
 
     def _spawn(self, role, prompt, cwd, verdict_path, task_id, round_,
-               agent=None):
+               agent=None, model=None):
         # Mirror the real _spawn's reattach consumption so resume tests
         # exercise the same record lifecycle.
         prompt, resume_session = self._resolve_reattach(
@@ -99,13 +99,14 @@ class ScriptedRunner(Runner):
             f"(task {task_id}, round {round_})"
         )
         self.spawned.append((role, task_id, round_, verdict["outcome"],
-                             resume_session))
+                             resume_session,
+                             model or task_runner.MODELS.get(role)))
         self._record(task_id, role, round_, verdict["outcome"],
                      verdict.get("summary", ""), "sess-test", 1)
         return verdict, "sess-test"
 
 
-def make_slice(tmp, tasks=("01_first",), project="controller"):
+def make_slice(tmp, tasks=("01_first",), project="controller", grade=None):
     slice_dir = Path(tmp) / "074_test_slice"
     (slice_dir / "tasks").mkdir(parents=True)
     (slice_dir / "slice.md").write_text("# test slice\n")
@@ -113,10 +114,13 @@ def make_slice(tmp, tasks=("01_first",), project="controller"):
     for name in tasks:
         tdir = slice_dir / "tasks" / name
         tdir.mkdir()
-        (tdir / "task.json").write_text(json.dumps({
+        meta = {
             "id": name.split("_")[0], "slug": name.split("_", 1)[1], "project": project,
             "title": f"task {name}", "summary": "test task",
-        }))
+        }
+        if grade:
+            meta["grade"] = grade
+        (tdir / "task.json").write_text(json.dumps(meta))
         (tdir / "plan.md").write_text("plan\n")
     return slice_dir
 
@@ -230,6 +234,48 @@ def test_fixer_escalation_routes_fix_to_fresh_writer():
         assert "01_first" in fix_prompt and "test_results_r1.md" in fix_prompt
         state = json.loads((slice_dir / "state.json").read_text())
         assert state["tasks"]["01_first"]["test_rounds"] == 1
+
+
+def test_grade_routes_initial_writer_round_only():
+    """A graded task runs its FIRST writer round on the grade's model; every
+    later writer round and the reviewer stay on the default, and the fix-round
+    prompt says which model wrote round 1."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp, grade="gnarly")
+        script = [V["writer_done"], V["review_issues"], V["writer_done"],
+                  V["review_signoff"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        writers = [s for s in r.spawned if s[0] == "code-writer"]
+        assert writers[0][5] == "fable"
+        assert writers[1][5] == "opus"
+        reviewers = [s for s in r.spawned if s[0] == "code-reviewer"]
+        assert all(s[5] == "opus" for s in reviewers)
+        fix_prompt = [p for role, p in r.prompts if role == "code-writer"][1]
+        assert "ran on fable (task grade: gnarly)" in fix_prompt
+
+
+def test_mechanical_grade_routes_round_one_to_sonnet():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp, grade="mechanical")
+        script = [V["writer_done"], V["review_signoff"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        writer = [s for s in r.spawned if s[0] == "code-writer"][0]
+        assert writer[5] == "sonnet"
+
+
+def test_ungraded_task_runs_default_model_without_origin_note():
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"], V["review_issues"], V["writer_done"],
+                  V["review_signoff"], V["verify_clean"]]
+        r = ScriptedRunner(slice_dir, script)
+        assert run_to_exit(r) == 0
+        writers = [s for s in r.spawned if s[0] == "code-writer"]
+        assert [w[5] for w in writers] == ["opus", "opus"]
+        fix_prompt = [p for role, p in r.prompts if role == "code-writer"][1]
+        assert "Round 1 of this task ran on" not in fix_prompt
 
 
 def test_fix_limit_consult_proceed_to_review():
@@ -711,7 +757,7 @@ def test_reviewer_reattach_resumes_without_advancing_the_round():
         r.fake_git.branches.add("task/074-01")
         assert run_to_exit(r) == 0
         assert not r.script
-        role, task, round_, outcome, resume = r.spawned[0]
+        role, task, round_, outcome, resume, _model = r.spawned[0]
         assert role == "code-reviewer" and round_ == 4
         assert resume == "sess-crashed", "the interrupted session must resume"
         assert not any(prole == "consult" for prole, p in r.prompts), (

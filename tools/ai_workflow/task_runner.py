@@ -60,7 +60,19 @@ PROJECT_DIRS = {
     "vscode-extension": REPO_ROOT / "vscode-extension",
 }
 
-MODELS = {"test-fixer": "sonnet", "test-agent": "sonnet", "consult": "opus"}
+MODELS = {
+    "code-writer": "opus",
+    "code-reviewer": "opus",
+    "test-fixer": "sonnet",
+    "test-agent": "sonnet",
+    "consult": "opus",
+}
+
+# task.json's `grade` routes the code-writer's initial implementation round
+# only; every later writer round runs the code-writer default, so a misgraded
+# round 1 is corrected (or redone) by the default model, never compounded by
+# the graded one. An absent or unknown grade routes to the default.
+GRADE_MODELS = {"mechanical": "sonnet", "standard": "opus", "gnarly": "fable"}
 
 TIMEOUTS = {
     "code-writer": 7200,
@@ -197,6 +209,13 @@ the section is suspect, and every new sentence is new surface for the next
 review. Fix the false clause; never rewrite the paragraph around it.
 Update the grounding.md entries your fixes touch — re-open the source for
 each. Commit your fixes, then write your verdict to {verdict_path}.
+"""
+
+WRITER_ORIGIN_NOTE = """\
+Round 1 of this task ran on {model} (task grade: {grade}); this round runs on
+the default model. If the findings point at a structurally weak implementation
+rather than isolated defects, redoing the implementation is a legitimate fix —
+judge that against the plan yourself.
 """
 
 FIXER_PROMPT = """\
@@ -620,11 +639,24 @@ class Runner:
             )
         return meta
 
+    def _grade_model(self, meta: dict) -> str:
+        return GRADE_MODELS.get(meta.get("grade"), MODELS["code-writer"])
+
+    def _origin_note(self, meta: dict) -> str:
+        """Appended to every fix-round writer prompt when round 1 ran on a
+        graded (non-default) model — the fix-round writer owns the call
+        between patching that round's work and redoing it."""
+        model = self._grade_model(meta)
+        if model == MODELS["code-writer"]:
+            return ""
+        return "\n" + WRITER_ORIGIN_NOTE.format(model=model, grade=meta["grade"])
+
     # -- session spawning ------------------------------------------------------
 
     def _spawn(self, role: str, prompt: str, cwd: Path, verdict_path: Path,
                task_id: str | None, round_: int,
-               agent: str | None = None) -> tuple[dict, str | None]:
+               agent: str | None = None,
+               model: str | None = None) -> tuple[dict, str | None]:
         """Run one session; return (verdict, session_id). Every spawn is a
         fresh session — the only resumed sessions are crash reattaches
         (below) and protocol nudges.
@@ -663,7 +695,7 @@ class Runner:
                 cwd=str(cwd),
                 timeout=TIMEOUTS[role],
                 agent=agent,
-                model=MODELS.get(role),
+                model=model or MODELS.get(role),
                 resume_session=resume_session,
                 extra_env=SPAWN_ENV,
                 progress=lambda line: self._emit(f"    {label} {line}"),
@@ -780,8 +812,11 @@ class Runner:
                   f"{meta.get('id', task_id.split('_')[0])}")
         base = self.state["base_branch"]
 
+        grade_model = self._grade_model(meta)
+        origin_note = self._origin_note(meta)
+
         self.log(f"[task {task_id}] start (project={meta['project']}, "
-                 f"branch={branch})")
+                 f"branch={branch}, writer r1 model={grade_model})")
 
         # Branch setup (fresh or resume).
         existing = self.git("branch", "--list", branch)
@@ -815,7 +850,7 @@ class Runner:
                 task_dir=task_dir, verdict_path=verdict_path,
             )
 
-        def spawn_writer(build_prompt) -> dict:
+        def spawn_writer(build_prompt, model: str | None = None) -> dict:
             """build_prompt(verdict_path) → prompt; the round number is
             allocated here so prompt and expected verdict file always agree.
             Every round is a fresh session — fix rounds read their inputs from
@@ -828,7 +863,7 @@ class Runner:
             verdict, session = self._spawn(
                 "code-writer", build_prompt(writer_verdict_path(r)),
                 project_dir, writer_verdict_path(r),
-                task_id, r, agent="code-writer",
+                task_id, r, agent="code-writer", model=model,
             )
             if session:
                 ts["writer_session"] = session
@@ -856,10 +891,10 @@ class Runner:
 
         # ---- write stage ----
         if ts["stage"] == "writer":
-            verdict = spawn_writer(initial_writer_prompt)
+            verdict = spawn_writer(initial_writer_prompt, model=grade_model)
             while verdict["outcome"] == "blocked":
                 handle_blocked(verdict, "code-writer")  # returns retry or raises
-                verdict = spawn_writer(initial_writer_prompt)
+                verdict = spawn_writer(initial_writer_prompt, model=grade_model)
             if verdict["outcome"] == "missing-task":
                 raise Bailout("missing-task", task=task_id,
                               details=verdict.get("summary", ""))
@@ -927,7 +962,7 @@ class Runner:
                         task_dir=task_dir, merge_base=merge_base,
                         results_path=task_dir / f"test_results_r{_r}.md",
                         verdict_path=vp,
-                    ))
+                    ) + origin_note)
                     if fix["outcome"] == "blocked":
                         handle_blocked(fix, "code-writer")
                         spawn_writer(initial_writer_prompt)
@@ -999,7 +1034,7 @@ class Runner:
                     task_dir=task_dir, merge_base=merge_base,
                     review_path=task_dir / f"code_review_r{_r}.md",
                     verdict_path=vp,
-                ))
+                ) + origin_note)
                 if fix["outcome"] == "blocked":
                     handle_blocked(fix, "code-writer")
                 # Red after a review fix gets one fixer round; still red →
@@ -1030,7 +1065,7 @@ class Runner:
                             task_dir=task_dir, merge_base=merge_base,
                             results_path=task_dir / f"test_results_r{_fr}.md",
                             verdict_path=vp,
-                        ))
+                        ) + origin_note)
             ts["stage"] = "merging"
             self._save_state()
 
@@ -1186,14 +1221,16 @@ class Runner:
             prior = "Its work was dropped; the branch is at its last writer commit."
         else:
             prior = "Its work is committed on the branch."
+        meta = self._load_task_meta(task_dir)
         prompt = WRITER_PROMPT.format(
             task_id=task_id, slice_name=self.slice_name, task_dir=task_dir,
             verdict_path=task_dir / f"writer_result_r{ts['writer_rounds'] + 1}.json",
-        ) + "\n" + WRITER_RETRY_NOTE.format(prior_state=prior)
+        ) + "\n" + WRITER_RETRY_NOTE.format(prior_state=prior) \
+            + self._origin_note(meta)
         ts["writer_session"] = None
         ts["writer_rounds"] += 1
         self._save_state()
-        project_dir = PROJECT_DIRS[self._load_task_meta(task_dir)["project"]]
+        project_dir = PROJECT_DIRS[meta["project"]]
         verdict, session = self._spawn(
             "code-writer", prompt, project_dir,
             task_dir / f"writer_result_r{ts['writer_rounds']}.json",
