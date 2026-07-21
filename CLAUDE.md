@@ -76,6 +76,14 @@ Every controller + env pod needs the matching toleration; placement comes from t
 `static-zfs-pv` storage anchor, not a hand-written `nodeSelector`; the bot is unpinned. Detail:
 [`docs/platform/node-placement.md`](docs/platform/node-placement.md).
 
+## Dogfooding: the dev environment + test repo
+
+- **`pvginkel/KubeCoderTestRepo` is the scratch-pad target.** Point dev/test environments at it and
+  treat it as disposable — it exists to exercise KubeCoder (throwaway envs, live verification,
+  end-to-end tests), not to hold anything you need to keep.
+- **Shut an environment down when you're done with it — do not delete it.** Stopping frees the
+  resources and leaves the env restartable; deletion throws the setup away for no gain.
+
 ## Issue tracking + notifications
 
 Work is tracked on the two shared Trello boards described in `~/.claude/CLAUDE.md` (Triage for
