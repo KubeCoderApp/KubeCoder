@@ -111,3 +111,4 @@ nav:
   - Using KubeCoder:
       - Driving environments from Telegram: using/telegram.md
       - Automation — MCP and headless sessions: using/automation.md
+      - The dev and production instances: using/instances.md

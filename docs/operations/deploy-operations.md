@@ -1,25 +1,45 @@
-# prd deploy operations & hazards
+# dev → prd deploy operations & hazards
 
 How KubeCoder deploys, and the failure modes that recur. **Pushing to a remote and deploying to
 prd ALWAYS require the operator's explicit green light** (root `CLAUDE.md` carries that hard
 rule); everything below happens only after it.
 
-## The two deploy paths (the happy path)
+KubeCoder runs **two live instances** off one `main` branch. A push to `main` builds `dev-*`
+images and rolls **`kubecoder@dev`** (namespace `kubecoder-dev`). **prd never moves on a push** — it
+rolls only through the gated, manual **`Deploy-PRD`** Jenkins job, which promotes an already-validated
+dev build without rebuilding. This makes the "prd needs a green light" rule *structural* rather than
+honour-system: there is no push path that reaches prd.
 
-**App changes (controller / bot / worker) — push to deploy.** Commit and push `origin/main`; CI
-(`Jenkinsfile`) runs validate (`uv sync` + ruff + pytest) → the contracts drift gate → builds the
-three app images → triggers the HelmCharts **target-state** pipeline, which rolls `kubecoder-prd`
-to the new digest — and with it **every running env** (see "A deploy restarts every running env"
-below). Rollback = redeploy the prior digest. Push mechanics: `gh` is not installed, so supply
-`$GIT_TOKEN` via a one-shot inline helper —
+## The deploy paths (the happy path)
+
+**App changes (controller / bot / worker) — push builds `dev-*` and rolls dev.** Commit and push
+`origin/main`; CI (`Jenkinsfile`) runs validate (`uv sync` + ruff + pytest) → the contracts drift
+gate → builds the six app images, each tagged **`dev-{build}` + `dev-latest`** → triggers the
+HelmCharts **target-state** pipeline (`cicd.helmDeploy()`), which resolves `dev-latest` to a digest and
+rolls `kubecoder@dev` to it — and with it **every running dev env** (see "A deploy restarts every
+running env" below). prd is untouched. Push mechanics: `gh` is not installed, so supply `$GIT_TOKEN`
+via a one-shot inline helper —
 `git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' push origin main`.
 Track the build with `tools/ai_workflow/track_build.py` (never hand-poll Jenkins).
 
-**Chart changes (`/work/HelmCharts`).** **Not a harmless config push: it rolls the controller pod and,
-with it, every running env** — every in-flight Claude session dies (see "A deploy restarts every
-running env" below). A one-line value tweak costs exactly as much as an app deploy. Edit the chart
-under `charts/kubecoder/` (per-stage values under `configs/prd/kubecoder/`); then, in **one** shell
-(the env doesn't persist across Bash calls):
+**Promotion to prd — the gated `Deploy-PRD` job.** prd is advanced only by running the manual
+`KubeCoder/Deploy-PRD` job (`Jenkinsfile.deploy-prd`). It takes a `source_build` parameter (a dev build
+number; empty = last successful `KubeCoder/KubeCoder` build), **rebuilds nothing**, and `crane`-retags
+each of the six images `dev-{source}` → `prd-{build}` **and** `prd-latest`, then calls
+`cicd.helmDeploy()` — which resolves `prd-latest` to a digest and rolls `kubecoder@prd`. Promotion
+therefore ships the *exact bits* validated on dev; rollback = re-run `Deploy-PRD` against an earlier
+`source_build`. Two things this job leans on are **not** provable from the KubeCoder/HelmCharts repos
+and are verified by the operator at job creation (they mirror DesignAssistant's working promotion job):
+`crane` must be present on the Deploy-PRD agent (it is *not* in the main-build podTemplate, which
+carries only kaniko/k8s/python/golang/node), and `cicd.helmDeploy()` (called with no args) must target
+the prd stage through the shared library's job context.
+
+**Chart changes (`/work/HelmCharts`).** **Not a harmless config push: it reconciles every stage to
+committed state and rolls each affected controller pod and, with it, every running env in that stage** —
+every in-flight Claude session there dies (see "A deploy restarts every running env" below). A one-line
+value tweak costs exactly as much as an app deploy. Edit the chart under `charts/kubecoder/`
+(per-stage values under `configs/prd/kubecoder/dev/` and `configs/prd/kubecoder/prd/`); then, in
+**one** shell (the env doesn't persist across Bash calls):
 
 ```bash
 export ANSIBLE_VAULT_PASSWORD_FILE=/work/Ansible/ansible/.vault_pass
@@ -36,23 +56,24 @@ rather than needing `SSL_CERT_FILE`/`BAO_CACERT` set by hand.
 
 **Inspecting the cluster.** `~/.kube/config-prd` is full prd admin; the `development`-namespace
 kubeconfig at `/home/ubuntu/claude-kubeconfig.yaml` (context `claude-code`) is writable in that
-namespace. KubeCoder is not in active use yet, so below-a-push cluster actions (recreate envs,
-inspect pods/logs/events) are free to take while debugging. The SSH key at
-`/work/Obsidian/Attachments/id_ed25519_ansible` reads prd cluster state read-only. Still
-operator-driven: OpenBao/ESO secret changes and standalone terraform / ansible-playbook runs —
-prepare, propose the exact command, wait.
+namespace. Below-a-push cluster actions (recreate envs, inspect pods/logs/events) are free to take
+while debugging. The SSH key at `/work/Obsidian/Attachments/id_ed25519_ansible` reads prd cluster
+state read-only. Still operator-driven: OpenBao/ESO secret changes and standalone terraform /
+ansible-playbook runs — prepare, propose the exact command, wait.
 
 ## A deploy restarts every running env
 
-**Every deploy restarts every *running* environment — app deploy or chart-only deploy alike.** That
-is a hard rule, not a side effect. The controller↔worker surface carries no backwards compatibility by
-policy ([change discipline](../conventions/change-discipline.md)), so an env left on the old worker
-while the controller moves on is **broken**, not merely stale — rolling it is the only correct outcome.
+**Every deploy restarts every *running* environment in the stage it rolls — app deploy or chart-only
+deploy alike.** That is a hard rule, not a side effect. The controller↔worker surface carries no
+backwards compatibility by policy ([change discipline](../conventions/change-discipline.md)), so an env
+left on the old worker while the controller moves on is **broken**, not merely stale — rolling it is the
+only correct outcome.
 
 **The trigger is any helm render, not a new image.** The controller's deploy stamp is re-rendered on
-*every* render (below), so it moves whether or not an app image changed. Both deploy paths above roll
-it: pushing app code, **and** a chart-only / values-only `poetry run deploy prd/kubecoder`. There is no
-such thing as a config-only push that leaves the envs alone.
+*every* render (below), so it moves whether or not an app image changed. Every deploy path rolls it: a
+push (rolling dev), a `Deploy-PRD` promotion (rolling prd), **and** a chart-only / values-only
+`poetry run deploy prd/kubecoder`. There is no such thing as a config-only push that leaves the envs
+alone.
 
 What a deploy does:
 
@@ -93,10 +114,11 @@ Two facts frame everything below:
 - **The controller reads its config once, at startup.** `load_config` runs in
   `controller/src/kubecoder_controller/main.py`; there is no file watcher and no hot-reload. A
   ConfigMap change takes effect only when the pod restarts.
-- **The prd rollout is target-state, not imperative.** Pushing to `origin/main` builds images
-  and fires `cicd.helmDeploy()` (Jenkinsfile, stage *Deploy Helm charts*), which drives the
-  HelmCharts pipeline to reconcile prd to the **committed** chart with **digest-pinned** images.
-  The live cluster is a projection of git, not of whatever was last applied by hand.
+- **The rollout is target-state, not imperative — for both stages.** A push builds images and fires
+  `cicd.helmDeploy()` (Jenkinsfile, stage *Deploy Helm charts*), which drives the HelmCharts pipeline
+  to reconcile **`kubecoder@dev`** to the **committed** chart with **digest-pinned** images; a
+  `Deploy-PRD` promotion does the same for **`kubecoder@prd`** after the `crane` retag. Each live
+  cluster is a projection of git, not of whatever was last applied by hand.
 
 ## A required config field and its chart value are one atomic unit
 
@@ -119,33 +141,38 @@ and the controller Deployment carries
 `checksum/config: {{ .Values.controllerConfig | toYaml | sha256sum }}`
 (`charts/kubecoder/templates/controller-deployment.yaml`). Any `controllerConfig` change rolls the
 Deployment — which means the new pod re-parses the config against whatever image it happens to be
-running. Get the pairing wrong and that fresh pod crashloops on parse.
+running. Get the pairing wrong and that fresh pod crashloops on parse. Because `controllerConfig` is
+declared per stage, a field/value pair must land in **both** the dev and prd overlays (or the chart
+default they share) so neither stage is left half-coupled.
 
 ## The two repos deploy independently — half-deploys crashloop, then self-heal
 
 App code lives here; the chart lives in `/work/HelmCharts`. They have **separate deploy triggers**:
-pushing KubeCoder builds a new image and rolls it; pushing HelmCharts deploys the chart (with the
-current `:latest` digest). When a change spans both repos, whichever lands first carries only one
-half of a coupled pair, and the controller crashloops until the second half arrives.
+pushing KubeCoder builds a new image and rolls dev to it; pushing HelmCharts reconciles the stages to
+the committed chart (with the current `dev-latest` / `prd-latest` digests). When a change spans both
+repos, whichever lands first carries only one half of a coupled pair, and the controller crashloops
+until the second half arrives.
 
 This is **not an outage**. The controller runs `replicas: 1` under a default RollingUpdate: the old
 pod keeps serving until a new pod goes Ready, and the crashlooping new pod never does. The cost is
 cosmetic — the first (half) deploy's `deploy wait` times out and paints that Jenkins build red.
 
-**Playbook:** push **KubeCoder first** (it builds the new image and moves `:latest`), then push
-**HelmCharts** — its deploy resolves the *new* `:latest` digest against the *new* chart value and
+**Playbook:** push **KubeCoder first** (it builds the new image and moves `dev-latest`), then push
+**HelmCharts** — its deploy resolves the *new* `dev-latest` digest against the *new* chart value and
 heals atomically. The HelmCharts job serializes (`disableConcurrentBuilds`) and can queue behind
 the shared IaC lock, so the heal deploy may sit for minutes; that is queueing, not a hang.
 **Verify the heal:** the new controller ReplicaSet pod is `1/1 Running`, and the live
-`kubecoder-controller-config` ConfigMap contains the new field.
+`kubecoder-controller-config` ConfigMap in `kubecoder-dev` contains the new field. (The same pairing
+reaches prd only when a later `Deploy-PRD` promotes a build that carries both halves.)
 
-## Concurrent slice sessions share prd — a lagging deploy reverts a live one
+## Concurrent slice sessions share dev — the devlock serializes them
 
-Several `/run-slice` sessions run in parallel against the same `main` and the same prd cluster.
-Because the rollout is target-state and digest-pinned, **a deploy from a slice whose code is behind
-`main` can silently revert another slice's live change**: it rolls an image built from `main` (which
-lacks the other slice's config support) against a ConfigMap that already carries the other slice's
-fields — and the pod crashloops on config it cannot parse.
+Several `/run-slice` sessions run in parallel against the same `main` and the same `kubecoder@dev`
+instance. Because the rollout is target-state and digest-pinned, **a push from a slice whose code is
+behind `main` can silently revert another slice's live dev change**: it rolls an image built from `main`
+(which lacks the other slice's config support) against a ConfigMap that already carries the other
+slice's fields — and the pod crashloops on config it cannot parse. Push no longer touches prd, so this
+hazard is confined to dev.
 
 The crash is **masked, then delayed**, because config is read only at startup. A pod that started
 *before* the ConfigMap gained the new fields keeps serving on stale in-memory config — `0` restarts,
@@ -153,15 +180,18 @@ The crash is **masked, then delayed**, because config is read only at startup. A
 config. Do not trust "0 restarts, serving 200s" immediately after a deploy if a concurrent slice may
 have touched the ConfigMap.
 
-**Before pushing/deploying, check for a concurrent slice's deploy that is ahead of `main`:** compare
-the live `kubecoder-controller-config` ConfigMap against what `main`'s `ControllerConfig` accepts. A
-field or value that `main` cannot parse is the tell.
+**This is what the devlock is for.** A session validating on dev holds
+`KubeCoderSpecs/scripts/devlock.sh` for its whole push → dev-deploy → validate cycle, so only one
+session occupies `kubecoder@dev` at a time (the convention and its mechanics live in
+[`slice-test-plan.md`](slice-test-plan.md)). Even under the lease, **fetch and rebase onto
+`origin/main` before pushing** so the image you ship is a superset of what is already live.
 
-**Fix:** do **not** ship a `main` build that lacks the other slice's already-deployed config support,
-and do not revert the other slice's config to make the older code valid (that throws away its live
-verification). Instead **rebase the lagging slice onto `main` and ship one combined build** that is a
-superset of both. Diverging contracts make this mandatory: if each slice changed a different contract
-enum, neither image is a clean superset and they cannot co-exist on prd until both are on `main`.
+**Fix a revert if it happens:** do **not** ship a `main` build that lacks the other slice's
+already-deployed config support, and do not revert the other slice's config to make the older code
+valid (that throws away its live verification). Instead **rebase the lagging slice onto `main` and ship
+one combined build** that is a superset of both. Diverging contracts make this mandatory: if each slice
+changed a different contract enum, neither image is a clean superset and they cannot co-exist on dev
+until both are on `main`.
 
 ## Worker-closure contract changes need a Go regen before the push
 
@@ -189,10 +219,10 @@ before pushing** — reproduce the gate locally first (regen → `go-jsonschema`
 
 ## A local `poetry run deploy` is transient — the pipeline reverts it
 
-Because prd is reconciled to committed HelmCharts, **an unpushed local `poetry run deploy` from
+Because each stage is reconciled to committed HelmCharts, **an unpushed local `poetry run deploy` from
 `/work/HelmCharts` is temporary.** The next target-state run — e.g. triggered by any
 `registry:5000/kubecoder-*` image build — reconciles the cluster back to the committed chart and
-re-pins images to their git-resolved digests, overwriting a hand-applied `:latest` and any local-only
+re-pins images to their git-resolved digests, overwriting a hand-applied tag and any local-only
 chart edit. To make a chart change durable it must be **committed and pushed** so the committed state
 carries it. (Pushing HelmCharts is itself a deploy trigger, so it is gated exactly like any push.)
 
@@ -200,15 +230,16 @@ carries it. (Pushing HelmCharts is itself a deploy trigger, so it is gated exact
 
 CLAUDE.md's canonical operator command is `poetry run deploy prd/kubecoder`, which runs
 `TF infra apply → helm upgrade --install → TF config` (`tools/deploy/deploy_cli/main.py`) and thereby
-also applies the chart's terraform-backed storage anchor. Two operational notes for running it from
-the sandbox:
+also applies the chart's terraform-backed storage anchor. The stage it targets is the one
+`scripts/setup-env.sh <stage>` exported into the shell. Two operational notes for running it from the
+sandbox:
 
-- **The sandbox cannot run the terraform stage.** `scripts/setup-env.sh prd` does not export the
-  homelab TF provider credentials in the sandbox, so the TF step fails before helm is reached. The
-  storage anchor is idempotent and already applied, so the workaround is to invoke **`helm upgrade`
-  directly** with the resolved image digests and the prd values file, skipping TF. (This is a
-  sandbox-only substitution for the `poetry run deploy` block; the TF anchor still runs whenever the
-  operator or CI deploys through the normal path.)
+- **The sandbox cannot run the terraform stage.** `scripts/setup-env.sh` does not export the homelab TF
+  provider credentials in the sandbox, so the TF step fails before helm is reached. The storage anchor
+  is idempotent and already applied, so the workaround is to invoke **`helm upgrade`** directly with
+  the resolved image digests and the stage's values file, skipping TF. (This is a sandbox-only
+  substitution for the `poetry run deploy` block; the TF anchor still runs whenever the operator or CI
+  deploys through the normal path.)
 - **`helm upgrade --force-conflicts` clears an SSA field-manager conflict.** If a manual
   `kubectl edit/set/rollout` touched a controller/bot Deployment during a broken window, `kubectl`
   (op=Update) co-owns fields that helm (op=Apply) wants, and the deploy fails with a server-side-apply
@@ -216,3 +247,36 @@ the sandbox:
   The deploy CLI passes unknown flags straight through to helm (`parse_known_args` → appended in
   `deploy_cli/helmops.py`), so `poetry run deploy prd/kubecoder --force-conflicts` works too. Clearing
   `managedFields` by hand does **not** help — the API server reconstructs it.
+
+## The one-time cutover: standing up dev and gating prd
+
+The dev→prd model is stood up by **committing + pushing** — the HelmCharts pipeline picks up the new
+`dev` stage automatically (its per-stage `_shared` terraform creates the `zpool5/kubecoder-dev` dataset
+at a **20G** quota, then `helm upgrade`), and DNS for `kubecoder-dev.home` registers from the
+`service.controller.serverName` annotation (`charts/kubecoder/templates/controller-service.yaml`) — no
+hand-run TF, no separate DNS step. The one hazard is that flipping the Jenkinsfile to `dev-*` **freezes
+prd's `:latest`** (nothing builds it any more), so prd's tracking tag must be seeded from the current
+live image *before* the prd repin takes effect, or prd would resolve `prd-latest` to nothing. Order:
+
+1. **Land (commit) the config.** The HelmCharts `dev` stage + the stage-derived TF dataset/quota fix +
+   the prd repin `:latest` → `:prd-latest`, and the Jenkinsfile `dev-*` flip + `Jenkinsfile.deploy-prd`.
+   (All merged as slice 106 tasks 02 and 04.)
+2. **Operator seeds the dev OpenBao leaves** (`eso/prd/kubecoder/dev/*`) — before dev first deploys —
+   by running `scripts/seed-dev-openbao.sh` against an authenticated `bao` session, supplying the dev
+   Telegram bot token and a new dev GitHub PAT.
+3. **One-time `crane` retag** of the current `kubecoder-*:latest` → `:prd-latest`, seeding prd's new
+   tracking tag from the current live digest so the prd repin is a no-op drift and prd never loses its
+   image.
+4. **Push HelmCharts + KubeCoder.** The pipeline stands up `kubecoder@dev` (dataset + deploy) and holds
+   prd on `prd-latest` (= current bits). Downtime is tolerated (prd is not yet in-env "production"); a
+   push is a shared-repo, all-charts deploy trigger — coordinate with parallel sessions.
+5. **First push to `main`** builds `dev-*` → `kubecoder@dev` redeploys with the change; validate on dev.
+6. **First `Deploy-PRD` promotion** moves `prd-latest` and prd rolls.
+
+**Division of labour.** The agent does all repo changes, the one-time `prd-latest` bootstrap retag, and
+drives the stand-up by committing + pushing (the pipeline stands up dev — no hand-run TF/deploy). The
+operator does exactly two things when ready: create the Jenkins `KubeCoder/Deploy-PRD` job (SCM = the
+KubeCoder repo, param `source_build`; the dev deploy reuses the existing main-push webhook), and run
+the seeding script (step 2). The stale `:latest` tag is left orphaned (harmless). Manual/local
+fallback — rarely needed, the pipeline does it on push — is `source scripts/bao-login.sh` (Ansible)
+then `scripts/setup-env.sh <stage>` (HelmCharts), per those repos' CLAUDE.md.
