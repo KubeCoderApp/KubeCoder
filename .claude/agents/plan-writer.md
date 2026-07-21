@@ -56,10 +56,11 @@ round runs Opus regardless):
 - **`gnarly` → Fable** (Anthropic's most capable model — built for ambitious work: complex
   implementations, large migrations, long-horizon work that plans across stages and checks its
   own output). Grade gnarly when round 1 demands sustained judgment to get right: cross-cutting
-  changes that must land coherently across many call sites (the slice-103 shape), subtle
-  lifecycle/reconciliation/concurrency logic, or small-but-deep changes where a shallow first
-  pass would predictably burn review rounds. Size is not the signal — a targeted change touching
-  many places qualifies; a large but rote one does not.
+  changes that must land coherently across many call sites (e.g. reshaping a wire-contract field
+  that every surface records, serves, and renders), subtle lifecycle/reconciliation/concurrency
+  logic, or small-but-deep changes where a shallow first pass would predictably burn review
+  rounds. Size is not the signal — a targeted change touching many places qualifies; a large but
+  rote one does not.
 - **`standard` → Opus**, everything else. **When in doubt, pick Opus.** An under-graded task
   costs far more in review rounds than the Sonnet discount saves; an over-graded one costs a
   bounded premium.
