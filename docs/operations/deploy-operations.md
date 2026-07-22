@@ -24,7 +24,7 @@ Track the build with `tools/ai_workflow/track_build.py` (never hand-poll Jenkins
 
 **Promotion to prd — the gated `Deploy-PRD` job.** prd is advanced only by running the manual
 `KubeCoder/Deploy-PRD` job (`Jenkinsfile.deploy-prd`). It takes a `source_build` parameter (a dev build
-number; empty = last successful `KubeCoder/KubeCoder` build), **rebuilds nothing**, and `crane`-retags
+number; empty = last successful `KubeCoder/Build-Main` build), **rebuilds nothing**, and `crane`-retags
 each of the six images `dev-{source}` → `prd-{build}` **and** `prd-latest`, then calls
 `cicd.helmDeploy()` — which resolves `prd-latest` to a digest and rolls `kubecoder@prd`. Promotion
 therefore ships the *exact bits* validated on dev; rollback = re-run `Deploy-PRD` against an earlier

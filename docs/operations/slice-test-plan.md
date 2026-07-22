@@ -53,7 +53,7 @@ Once approved, in this repo:
 4. **Push** with the inline credential helper (`gh` is absent; auth via `$GIT_TOKEN`):
    `git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' push origin main`.
 5. **Wait for the CI build** — track it, never hand-poll Jenkins:
-   `python3 tools/ai_workflow/track_build.py KubeCoder/KubeCoder --hash "$(git rev-parse HEAD)"`
+   `python3 tools/ai_workflow/track_build.py KubeCoder/Build-Main --hash "$(git rev-parse HEAD)"`
    (needs `$JENKINS_TOKEN`; on failure rerun with `--diagnose` for the failure tail). The green build
    rolls `kubecoder@dev`. A red build is a finding — route it per §4 before any live check.
 
