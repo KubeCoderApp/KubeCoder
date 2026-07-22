@@ -8,7 +8,21 @@ KubeCoder runs **two live instances** off one `main` branch. A push to `main` bu
 images and rolls **`kubecoder@dev`** (namespace `kubecoder-dev`). **prd never moves on a push** — it
 rolls only through the gated, manual **`Deploy-PRD`** Jenkins job, which promotes an already-validated
 dev build without rebuilding. This makes the "prd needs a green light" rule *structural* rather than
-honour-system: there is no push path that reaches prd.
+honour-system: there is no push path that reaches prd (D178).
+
+## Per-stage storage — the ZFS dataset name is stage-derived
+
+The two instances get **separate** durable storage from the one chart. The HelmCharts
+`_shared/infrastructure.tf` derives the ZFS dataset name from the stage —
+`dataset = var.stage == "prd" ? "kubecoder" : "kubecoder-${var.stage}"`, with `quota`/`size` likewise
+per stage (prd `80G`/`80Gi`; every other stage `20G`/`20Gi`) — so `kubecoder@dev` gets its own
+`zpool5/kubecoder-dev` dataset while **prd keeps the bare `kubecoder` name** (D180). Preserving prd's
+name is load-bearing: renaming the live dataset would trip the `static-zfs-pv` module's
+`prevent_destroy` guard (`terraform-modules/static-zfs-pv/main.tf`). The controller's host path is the
+node-path twin of that name and follows the same split — dev sets
+`controllerConfig.storage.zfsHostPath: /zpool5/kubecoder-dev` (the chart default `/zpool5/kubecoder`
+stays prd's) — and the two **must stay in sync**. Every durable TF name derives from the stage, so a
+third stage would get its own dataset with no further change.
 
 ## The deploy paths (the happy path)
 

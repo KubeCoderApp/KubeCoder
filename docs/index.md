@@ -65,16 +65,19 @@ doc. Read the entry for the area you're working in.
 
 ## Operations (`operations/`)
 
-- [operations/deploy-operations.md](operations/deploy-operations.md) — the recurring deploy failure
-  modes and the discipline that avoids them: config↔chart-value atomicity, the two-repo half-deploy
-  crashloop, concurrent-slice prd collisions, and the worker-closure Go regen drift gate. Companion to
-  CLAUDE.md's Deploying section.
+- [operations/deploy-operations.md](operations/deploy-operations.md) — the dev→prd staging pipeline
+  (push rolls dev; the gated `Deploy-PRD` promotes prd), stage-derived ZFS dataset naming, and the
+  recurring deploy failure modes: config↔chart-value atomicity, the two-repo half-deploy crashloop,
+  concurrent-slice dev collisions, and the worker-closure Go regen drift gate. Companion to CLAUDE.md's
+  Deploying section.
 - [operations/live-verification.md](operations/live-verification.md) — how to prove a change against
-  the live prd cluster: the controller-API spine, throwaway-pod image tests, the worker SSE channel,
-  `/zfs` on-disk inspection, and the wire-proof≠UX-proof caution.
+  a live KubeCoder instance (dev per-slice, prd for ad-hoc/promotion): the per-instance access matrix,
+  the controller-API spine, throwaway-pod image tests, the worker SSE channel, `/zfs` on-disk
+  inspection, and the wire-proof≠UX-proof caution.
 - [operations/slice-test-plan.md](operations/slice-test-plan.md) — the deploy-verification procedure
-  `/run-slice` runs at close-out: why KubeCoder verifies post-push against prd, the single push gate,
-  the fetch/rebase/push/CI/live-test steps, and how findings route (fix-in-slice vs defer).
+  `/run-slice` runs at close-out: why KubeCoder verifies post-push against `kubecoder@dev`, the single
+  push gate, the devlock lease that serializes dev occupancy, the fetch/rebase/push/CI/live-test steps,
+  and how findings route (fix-in-slice vs defer).
 
 ## Maintaining this index
 

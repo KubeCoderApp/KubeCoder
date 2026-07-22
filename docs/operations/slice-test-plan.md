@@ -37,7 +37,7 @@ Once approved, in this repo:
    **blocks until the first releases**. `devlock.sh status` reports whether dev is held and prints the
    holder's note (session, purpose, timestamp). Sessions coordinate **only** through the shared
    `KubeCoderSpecs` mount — there is no cross-process visibility, so the lease is a `flock` on a fixed
-   inode beside the script. Liveness is the kernel's: killing the holder (or a session crash) closes its
+   inode beside the script (D179). Liveness is the kernel's: killing the holder (or a session crash) closes its
    fd and releases the lease — **no TTL, no heartbeat, no stale-reclaim**. It is cooperative (nothing
    enforces it at the push boundary) and has one failure mode: a holder the harness never reaps keeps
    the lease with no auto-recovery — read the `dev-holder` note's timestamp to decide whether to break

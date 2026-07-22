@@ -1,34 +1,57 @@
-# Live verification against prd
+# Live verification against a live KubeCoder instance
 
-How to prove a KubeCoder change actually works against the **live** `kubecoder-prd` cluster —
-the reusable techniques for exercising a change end-to-end once it is deployed, without a real
-Telegram client or a hand-built env. This is the cluster/live companion to the subprojects'
-unit-test docs ([controller](../../controller/docs/testing.md),
-[worker](../../worker/docs/testing.md), [bot](../../bot/docs/testing.md)), which cover the
-sandbox suites; nothing here duplicates them. For the deploy flow and its hazards see
-[deploy-operations](deploy-operations.md); for why every pod lands on `srvk8s4` see
-[node-placement](../platform/node-placement.md).
+How to prove a KubeCoder change actually works against a **live** KubeCoder instance — the
+reusable techniques for exercising a change end-to-end once it is deployed, without a real
+Telegram client or a hand-built env. KubeCoder runs **two** live instances on the one `srvk8s4`
+cluster: a slice's per-slice checks run against **`kubecoder@dev`** (the [slice test
+plan](slice-test-plan.md) §3 target that a push rolls), and **`kubecoder@prd`** is the target for
+ad-hoc and promotion verification. The techniques are identical for both; only the per-instance
+access facts below differ. This is the cluster/live companion to the subprojects' unit-test docs
+([controller](../../controller/docs/testing.md), [worker](../../worker/docs/testing.md),
+[bot](../../bot/docs/testing.md)), which cover the sandbox suites; nothing here duplicates them.
+For the deploy flow and its hazards see [deploy-operations](deploy-operations.md); for why every
+pod lands on `srvk8s4` see [node-placement](../platform/node-placement.md).
 
-KubeCoder is not in active use yet, so the orchestrator may take disruptive *cluster* actions
-freely to verify — recreate envs, cycle pods, read logs/events — without per-action
-confirmation. A **push or a chart deploy** is the one always-gated step (see CLAUDE.md).
+The orchestrator may take disruptive *cluster* actions freely to verify — recreate envs, cycle
+pods, read logs/events — without per-action confirmation; point throwaway envs at the disposable
+`pvginkel/KubeCoderTestRepo` so a destructive check never disturbs a real env. The always-gated
+steps are the ones that move code: a **push** (rolls `kubecoder@dev`), a **`Deploy-PRD` promotion**
+(rolls prd), and a **chart deploy** (see CLAUDE.md).
 
 ## The access facts every technique builds on
 
-- **Namespace** `kubecoder-prd`; full prd admin kubeconfig at `~/.kube/config-prd`.
+One admin kubeconfig reaches both instances: **`~/.kube/config-prd`** is full admin on the one
+`srvk8s4` cluster, so it reads **both** `kubecoder-dev` and `kubecoder-prd` despite its name. (A
+same-named `~/.kube/config-dev` exists but points at a *different* homelab cluster — do **not** use
+it for KubeCoder-dev.) What varies between the two instances is only the namespace, the host path
+behind the controller's `/zfs` mount, and the ingress base URL:
+
+| fact | `kubecoder@dev` | `kubecoder@prd` |
+| --- | --- | --- |
+| Namespace | `kubecoder-dev` | `kubecoder-prd` |
+| Host path behind `/zfs` | `/zpool5/kubecoder-dev` | `/zpool5/kubecoder` |
+| Ingress base URL | `https://kubecoder-dev.home` | `https://kubecoder.home` |
+
+The rest is identical in both namespaces:
+
 - **Controller Service** `kubecoder-controller`, port `8080` (`GET /readyz`, `GET /healthz`, the
   `/environments…` REST surface). Reach it by port-forward:
-  `KUBECONFIG=~/.kube/config-prd kubectl -n kubecoder-prd port-forward svc/kubecoder-controller 18080:8080`.
+  `KUBECONFIG=~/.kube/config-prd kubectl -n <namespace> port-forward svc/kubecoder-controller 18080:8080`.
 - **Operator bearer token** — secret `kubecoder-api-token`, key `token` (base64):
-  `kubectl -n kubecoder-prd get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d`.
+  `kubectl -n <namespace> get secret kubecoder-api-token -o jsonpath='{.data.token}' | base64 -d`.
   It authorizes surface ① (`Authorization: Bearer <token>`); every `/environments…` operator
   route needs it.
-- **Env pods** live in `kubecoder-prd`, are **named after the env-id**, and carry the label
+- **Env pods** are **named after the env-id** and carry the label
   `homelab.local/env-id=<env-id>`. Each env pod has a single dev container named **`dev`**
-  (`kubectl -n kubecoder-prd exec <env-id> -c dev -- …`); catalog services and toolchains are
+  (`kubectl -n <namespace> exec <env-id> -c dev -- …`); catalog services and toolchains are
   additional sidecar containers in the same pod.
 - **Controller pod** container is named `kubecoder-controller` and mounts the ZFS env-storage
   share at `/zfs`.
+
+**The technique bodies below are written against prd** (namespace `kubecoder-prd`, host path
+`/zpool5/kubecoder`). To run a slice's checks against `kubecoder@dev`, substitute the dev column —
+the namespace, the `/zfs` host path, and the base URL — and change nothing else; `~/.kube/config-prd`
+and every command shape carry over unchanged.
 
 ## Technique 1 — the controller-API spine
 
