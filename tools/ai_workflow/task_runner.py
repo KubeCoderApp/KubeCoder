@@ -135,6 +135,29 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
+def _protocol_failure_detail(role: str, returncode: int, verdict: dict | None,
+                             verdict_name: str, valid: bool,
+                             nudged: bool) -> str:
+    """Explain why a dispatch is treated as a protocol failure.
+
+    The return code and the verdict's validity are independent axes: a session
+    can be killed (rc != 0) *after* it committed and wrote a perfectly good
+    verdict — e.g. a SIGTERM'd worker exits 143 — so the two are reported
+    separately. A valid outcome is never mislabelled 'invalid outcome' just
+    because the process died (which previously cost a consult round to diagnose)."""
+    if verdict is None:
+        vstate = "missing/unparseable"
+    elif not valid:
+        vstate = f"invalid outcome {verdict.get('outcome')!r}"
+    else:
+        vstate = f"valid outcome {verdict.get('outcome')!r}"
+    return (
+        f"{role} session ended rc={returncode}; verdict file "
+        f"{verdict_name}: {vstate}"
+        + (" (after one nudge)" if nudged else "")
+    )
+
+
 def _transcript_path(cwd: Path | str, session_id: str | None) -> str | None:
     """The Claude Code transcript file for a session spawned with this cwd:
     ~/.claude/projects/<munged-cwd>/<session-id>.jsonl (a session's sub-agents
@@ -731,13 +754,9 @@ class Runner:
             if _valid(verdict):
                 returncode = 0  # the nudge completed the protocol
         if returncode != 0 or not _valid(verdict):
-            detail = (
-                f"{role} session ended rc={returncode}; verdict file "
-                f"{verdict_path.name} "
-                + ("missing/unparseable" if verdict is None
-                   else f"invalid outcome {verdict.get('outcome')!r}")
-                + (" (after one nudge)" if nudged else "")
-            )
+            detail = _protocol_failure_detail(
+                role, returncode, verdict, verdict_path.name,
+                _valid(verdict), nudged)
             verdict = {"outcome": "blocked", "summary": detail,
                        "_protocol_failure": True}
         outcome = verdict.get("outcome", "blocked")

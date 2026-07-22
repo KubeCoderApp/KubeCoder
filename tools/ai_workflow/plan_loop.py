@@ -98,6 +98,22 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
+def _protocol_failure_detail(role: str, returncode: int, verdict: dict | None,
+                             verdict_name: str, valid: bool) -> str:
+    """Explain why a dispatch is treated as a protocol failure (twin of
+    task_runner._protocol_failure_detail — see it for the rationale). rc and
+    verdict validity are independent: a session killed after writing a valid
+    verdict must not be reported as an 'invalid outcome'."""
+    if verdict is None:
+        vstate = "missing/unparseable"
+    elif not valid:
+        vstate = f"invalid outcome {verdict.get('outcome')!r}"
+    else:
+        vstate = f"valid outcome {verdict.get('outcome')!r}"
+    return (f"{role} session ended rc={returncode}; verdict "
+            f"{verdict_name}: {vstate}")
+
+
 def _transcript_path(cwd: Path | str, session_id: str | None) -> str | None:
     """The Claude Code transcript for a session spawned with this cwd (same
     munge as the task runner's — see task_runner._transcript_path)."""
@@ -335,10 +351,9 @@ class PlanLoop:
         if returncode != 0 or not _valid(verdict):
             raise Bailout(
                 "protocol_failure",
-                details=f"{role} session ended rc={returncode}; verdict "
-                        f"{verdict_path.name} "
-                        + ("missing/unparseable" if verdict is None
-                           else f"invalid outcome {verdict.get('outcome')!r}"),
+                details=_protocol_failure_detail(
+                    role, returncode, verdict, verdict_path.name,
+                    _valid(verdict)),
             )
 
         if self._slice_dirty():

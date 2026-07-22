@@ -864,6 +864,30 @@ def test_dirty_worktree_fails_preflight():
         assert not (slice_dir / "bailout.json").exists()
 
 
+def test_protocol_failure_detail_reports_rc_and_verdict_separately():
+    detail = task_runner._protocol_failure_detail
+    # The regression: a valid verdict written before a SIGTERM (rc=143) must be
+    # reported as a killed process, never as a verdict-protocol violation.
+    msg = detail("code-writer", 143, {"outcome": "done"}, "verdict.json",
+                 valid=True, nudged=False)
+    assert "rc=143" in msg
+    assert "valid outcome 'done'" in msg
+    assert "invalid outcome" not in msg
+
+    # A genuinely bad outcome is still called out as invalid.
+    bad = detail("code-writer", 0, {"outcome": "banana"}, "verdict.json",
+                 valid=False, nudged=False)
+    assert "rc=0" in bad
+    assert "invalid outcome 'banana'" in bad
+
+    # A missing/unparseable verdict is distinct from an invalid one.
+    missing = detail("code-writer", 1, None, "verdict.json",
+                     valid=False, nudged=True)
+    assert "missing/unparseable" in missing
+    assert "invalid outcome" not in missing
+    assert "(after one nudge)" in missing
+
+
 if __name__ == "__main__":
     _tests = [v for k, v in sorted(globals().items())
               if k.startswith("test_") and callable(v)]

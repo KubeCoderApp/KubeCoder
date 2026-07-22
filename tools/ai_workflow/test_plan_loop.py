@@ -350,6 +350,25 @@ def test_loop_owned_files_pass_preflight():
         assert loop.state["phase"] == "done"
 
 
+def test_protocol_failure_detail_reports_rc_and_verdict_separately():
+    detail = plan_loop._protocol_failure_detail
+    # A valid verdict written before a SIGTERM (rc=143) must read as a killed
+    # process, not a verdict-protocol violation.
+    msg = detail("plan-writer", 143, {"outcome": "done"}, "verdict.json",
+                 valid=True)
+    assert "rc=143" in msg
+    assert "valid outcome 'done'" in msg
+    assert "invalid outcome" not in msg
+
+    bad = detail("plan-writer", 0, {"outcome": "banana"}, "verdict.json",
+                 valid=False)
+    assert "invalid outcome 'banana'" in bad
+
+    missing = detail("plan-writer", 1, None, "verdict.json", valid=False)
+    assert "missing/unparseable" in missing
+    assert "invalid outcome" not in missing
+
+
 if __name__ == "__main__":
     _tests = [v for k, v in sorted(globals().items())
               if k.startswith("test_") and callable(v)]
