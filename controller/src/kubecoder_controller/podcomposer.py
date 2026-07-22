@@ -1151,10 +1151,10 @@ class PodComposer:
                 if _is_isolated_build_tool(toolchain):
                     init_containers.append(self._busybox_share_init(entry.use, toolchain))
                 init_containers.append(
-                    self._toolchain_sidecar(manifest, entry.use, toolchain)
+                    self._toolchain_sidecar(env_id, manifest, entry.use, toolchain)
                 )
             else:
-                init_containers.append(self._tool_sidecar(manifest, entry))
+                init_containers.append(self._tool_sidecar(env_id, manifest, entry))
         # The Samba /work sidecar (D139), gated on the config block: appended AFTER the service/tool
         # sidecars and BEFORE home-seed so home-seed stays the always-last init container.
         if self._config.samba is not None:
@@ -1751,29 +1751,61 @@ class PodComposer:
             mounts.append({"name": _shm_volume(name), "mountPath": "/dev/shm"})
         return mounts
 
-    def _sidecar_env_with_home(
-        self, declared: list[dict[str, Any]]
+    def _tool_sidecar_env(
+        self, env_id: str, tool_name: str, declared: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
-        """Prepend the controller's authoritative ``HOME`` to a sidecar's declared env (D117),
-        dropping any author-supplied ``HOME`` so the controller's always wins and there is no
-        duplicate. ``declared`` is a list of raw ``{name, ...}`` env dicts — an inline
+        """The controller's authoritative env for a tool sidecar (D117, slice 088): the parity
+        ``HOME`` plus the seven-member ``KUBECODER_*`` platform block, prepended to the sidecar's
+        declared env with every same-named author entry dropped — the controller's always wins and
+        there is no duplicate. ``declared`` is a list of raw ``{name, ...}`` env dicts — an inline
         ``ManifestToolEnv`` re-emitted as ``{name, value}``, or a toolchain's raw
-        ``container['env']`` passed through VERBATIM (any ``valueFrom`` preserved)."""
-        home = self._config.storage.home_path
-        kept = [e for e in declared if e.get("name") != "HOME"]
-        return [{"name": "HOME", "value": home}, *kept]
+        ``container['env']`` passed through VERBATIM (any out-of-block ``valueFrom`` preserved).
 
-    def _tool_sidecar(self, manifest: Manifest, tool: ManifestTool) -> dict[str, Any]:
+        The block mirrors ``_dev_env``: the four plain vars carry the same values the dev container
+        gets, the two token refs are the SAME control-Secret ``secretKeyRef``s (the kubelet resolves
+        them — no value is copied anywhere and the pod's ServiceAccount gains no RBAC), and
+        ``KUBECODER_TOOL_NAME`` is the sidecar's own container name (no dev-container counterpart).
+        Every member is UNCONDITIONAL — the override set equals the emitted set for every env, so an
+        author-declared block name can never survive into the pod spec through a sometimes-absent
+        member (the slice-088 plan-review hole).
+
+        NOT projected, deliberately: ``KUBECODER_ENV_JSON`` / ``KUBECODER_TOOL_ACTIVATION_JSON``
+        (they point into ``/etc/kubecoder``, which tool sidecars do not mount) and
+        ``KUBECODER_ENVIRONMENT_NAME`` (stale by construction on a tool sidecar — it runs no worker
+        and does not mount ``/run/kubecoder``, so it can never learn a rename; its absence is also
+        what keeps a rename fingerprint-neutral). The block IS fingerprinted — only the parity
+        ``HOME`` is excluded (``restart_fingerprint.HOME_ENV_VAR``) — and that is the migration
+        mechanism: a running pod whose spec lacks the block trips a ``tools`` delta, and the restart
+        it asks for installs it."""
+        control_secret = naming.control_secret_name(env_id)
+        block: list[dict[str, Any]] = [
+            {"name": "HOME", "value": self._config.storage.home_path},
+            {"name": "KUBECODER_ENVIRONMENT_ID", "value": env_id},
+            {"name": "KUBECODER_CONTROL_PORT", "value": str(CONTROL_PORT)},
+            {"name": "KUBECODER_WORK_ROOT", "value": "/work"},
+            {"name": "KUBECODER_TOOL_NAME", "value": tool_name},
+            self._secret_ref("KUBECODER_CONTROL_TOKEN", control_secret, "controlToken"),
+            self._secret_ref("KUBECODER_ENV_TOKEN", control_secret, "selfActionToken"),
+            {"name": "KUBECODER_CONTROLLER_URL", "value": self._config.internal_base_url},
+        ]
+        owned = {entry["name"] for entry in block}
+        kept = [e for e in declared if e.get("name") not in owned]
+        return [*block, *kept]
+
+    def _tool_sidecar(
+        self, env_id: str, manifest: Manifest, tool: ManifestTool
+    ) -> dict[str, Any]:
         """A manifest-declared inline tool as a native sidecar (D078): an init container with
         ``restartPolicy: Always`` whose name is the tool name. It now mounts the full tool-container
         parity stack (D117 — ``/work`` + the dev container's home stack + shared ``/tmp`` +
-        ``/run/user`` + an optional ``/dev/shm``, via ``_sidecar_parity_mounts``) and carries an
-        authoritative ``HOME`` merged with any declared env, so a ``cexec`` into it looks like the
-        dev container. It inherits the env uid/gid/fsGroup from the pod-level securityContext (no
-        per-container ``runAsUser``). The keep-alive defaults (``command=["cat"]``, ``tty=True``)
-        and the required ``resources.limits.memory`` were already applied/enforced by the slice-016
-        contract model, so they pass through verbatim. ``workingDir`` is emitted only when present;
-        ``env`` is always present (at least ``HOME``)."""
+        ``/run/user`` + an optional ``/dev/shm``, via ``_sidecar_parity_mounts``) and carries the
+        controller's authoritative env (``HOME`` + the platform block, ``_tool_sidecar_env``) merged
+        with any declared env, so a ``cexec`` into it looks like the dev container. It inherits the
+        env uid/gid/fsGroup from the pod-level securityContext (no per-container ``runAsUser``). The
+        keep-alive defaults (``command=["cat"]``, ``tty=True``) and the required
+        ``resources.limits.memory`` were already applied/enforced by the slice-016 contract model,
+        so they pass through verbatim. ``workingDir`` is emitted only when present; ``env`` is
+        always present (at least the controller's block)."""
         container: dict[str, Any] = {
             "name": tool.name,
             "image": tool.image,
@@ -1783,8 +1815,8 @@ class PodComposer:
             "resources": tool.resources,
             "restartPolicy": "Always",  # native sidecar
             "volumeMounts": self._sidecar_parity_mounts(manifest, tool.name, tool.shm_size),
-            "env": self._sidecar_env_with_home(
-                [{"name": e.name, "value": e.value} for e in tool.env]
+            "env": self._tool_sidecar_env(
+                env_id, tool.name, [{"name": e.name, "value": e.value} for e in tool.env]
             ),
         }
         if tool.working_dir is not None:
@@ -1792,21 +1824,22 @@ class PodComposer:
         return container
 
     def _toolchain_sidecar(
-        self, manifest: Manifest, name: str, toolchain: ToolchainConfig
+        self, env_id: str, manifest: Manifest, name: str, toolchain: ToolchainConfig
     ) -> dict[str, Any]:
         """A selected catalog toolchain as a native sidecar (D115), composed like
         ``_service_sidecar`` (NOT routed through the typed ``_tool_sidecar``): copy the raw
         ``container`` dict → overwrite ``name`` with the catalog name → set ``restartPolicy:
         Always`` → PREPEND any ``volumeMounts`` the raw dict declared to the SAME tool-container
-        parity stack an inline tool gets (D117), and merge the controller's authoritative ``HOME``
-        onto the raw dict's env. The raw dict carries ``image``/``command``/``args``/``env``/
-        ``resources``/``tty`` verbatim (the explicit keep-alive ``command`` is startup-guaranteed
-        present — config.assert_memory_limits); the composer injects NO ``cat``/``tty`` default.
-        Inherits the pod-level uid (no per-container ``runAsUser``).
+        parity stack an inline tool gets (D117), and merge the controller's authoritative env
+        (``HOME`` + the platform block, ``_tool_sidecar_env``) onto the raw dict's env. The raw
+        dict carries ``image``/``command``/``args``/``env``/``resources``/``tty`` verbatim (the
+        explicit keep-alive ``command`` is startup-guaranteed present —
+        config.assert_memory_limits); the composer injects NO ``cat``/``tty`` default. Inherits
+        the pod-level uid (no per-container ``runAsUser``).
 
         An **isolated build tool** (D144 — ``build_script`` + ``busybox_share_image`` both set)
         takes the ``/work``-only kaniko path instead (``_build_tool_sidecar``): none of the D117
-        parity stack, no HOME merge."""
+        parity stack, no env merge."""
         if _is_isolated_build_tool(toolchain):
             return self._build_tool_sidecar(name, toolchain)
         container = dict(toolchain.container)
@@ -1817,7 +1850,9 @@ class PodComposer:
         container["volumeMounts"] = list(container.get("volumeMounts", [])) + (
             self._sidecar_parity_mounts(manifest, name, toolchain.shm_size)
         )
-        container["env"] = self._sidecar_env_with_home(list(container.get("env", [])))
+        container["env"] = self._tool_sidecar_env(
+            env_id, name, list(container.get("env", []))
+        )
         return container
 
     def _build_tool_sidecar(self, name: str, toolchain: ToolchainConfig) -> dict[str, Any]:
@@ -1833,7 +1868,7 @@ class PodComposer:
         - **Root** comes from the raw dict's ``securityContext.runAsUser: 0`` (chart-supplied,
           HC-01) — the composer invents NO uid field, as samba/home-seed rely on the raw dict.
         - **Env is untouched** — the catalog env passes through verbatim, with NO controller HOME
-          injection (unlike ``_sidecar_env_with_home``) — CT-05.
+          and NO platform block (unlike ``_tool_sidecar_env``) — CT-05, slice-088 CT-08.
         - **Mounts are set to EXACTLY three**, dropping any raw-declared ``volumeMounts`` (strict
           ``/work``-only isolation, the samba "mounts ONLY {work, config}" precedent): ``/work``,
           the busybox share read-only at ``/busybox``, and the ``build.sh`` ConfigMap subPath

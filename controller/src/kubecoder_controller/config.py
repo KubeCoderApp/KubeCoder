@@ -244,13 +244,14 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
                     "toolchain activationWrapper must be a non-empty argv whose first element "
                     "(the executable path in the toolchain image) is not blank"
                 )
-        # The parity composer (``podcomposer._sidecar_env_with_home``) merges the controller's
-        # authoritative HOME onto the toolchain sidecar by ITERATING the raw ``container.env`` and
-        # reading ``entry['name']`` per item (D117). Guard the exact shape it relies on — a list of
-        # mappings each carrying a non-empty string ``name`` — so a malformed catalog env fails
-        # loud at startup (ValidationError -> ConfigError, like assert_memory_limits) instead of
-        # crashing pod composition with an opaque AttributeError. Values / valueFrom are k8s'
-        # concern; this does NOT over-validate other raw-container fields.
+        # The parity composer (``podcomposer._tool_sidecar_env``) merges the controller's
+        # authoritative env block onto the toolchain sidecar by ITERATING the raw
+        # ``container.env`` and reading ``entry['name']`` per item (D117). Guard the exact shape
+        # it relies on — a list of mappings each carrying a non-empty string ``name`` — so a
+        # malformed catalog env fails loud at startup (ValidationError -> ConfigError, like
+        # assert_memory_limits) instead of crashing pod composition with an opaque AttributeError.
+        # Values / valueFrom are k8s' concern; this does NOT over-validate other raw-container
+        # fields.
         env = self.container.get("env")
         if env is not None:
             if not isinstance(env, list):

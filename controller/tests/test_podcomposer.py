@@ -1235,11 +1235,37 @@ def _home_stack(container) -> dict[str, dict]:
     return out
 
 
+def _platform_block(tool_name: str) -> list[dict]:
+    """The controller-projected tool-sidecar env (slice 088): the parity HOME plus the
+    seven-member KUBECODER_* platform block, every member unconditional. Fixed literals — never
+    derived from composer output — so a member drifting out of the block fails here."""
+    secret = f"{ENV_ID}-control"
+    return [
+        {"name": "HOME", "value": "/home/ubuntu"},
+        {"name": "KUBECODER_ENVIRONMENT_ID", "value": ENV_ID},
+        {"name": "KUBECODER_CONTROL_PORT", "value": "44555"},
+        {"name": "KUBECODER_WORK_ROOT", "value": "/work"},
+        {"name": "KUBECODER_TOOL_NAME", "value": tool_name},
+        {
+            "name": "KUBECODER_CONTROL_TOKEN",
+            "valueFrom": {"secretKeyRef": {"name": secret, "key": "controlToken"}},
+        },
+        {
+            "name": "KUBECODER_ENV_TOKEN",
+            "valueFrom": {"secretKeyRef": {"name": secret, "key": "selfActionToken"}},
+        },
+        {
+            "name": "KUBECODER_CONTROLLER_URL",
+            "value": "http://kubecoder-controller.kubecoder-prd.svc.cluster.local:8080",
+        },
+    ]
+
+
 def test_tool_sidecar_native_and_named() -> None:
     # CT-01/CT-03: a declared tool yields a native sidecar named exactly the tool name, carrying its
     # declared image/args/workingDir/resources + the slice-016 keep-alive defaults, and its env now
-    # carries the authoritative parity HOME MERGED with the declared env (HOME first, IDF_TARGET
-    # preserved — TS-02-01).
+    # carries the authoritative HOME + platform block MERGED with the declared env (block first,
+    # IDF_TARGET preserved — TS-02-01, slice 088).
     tool = {
         "name": "esp-idf",
         "image": "registry:5000/esp-idf:latest",
@@ -1259,7 +1285,7 @@ def test_tool_sidecar_native_and_named() -> None:
     assert sidecar["args"] == ["--flag"]
     assert sidecar["workingDir"] == "/work/firmware"
     assert sidecar["env"] == [
-        {"name": "HOME", "value": "/home/ubuntu"},
+        *_platform_block("esp-idf"),
         {"name": "IDF_TARGET", "value": "esp32"},
     ]
     # The declared limit passes through; the memory request is booked at 0 by composition (D124).
@@ -1269,13 +1295,13 @@ def test_tool_sidecar_native_and_named() -> None:
     }
 
 
-def test_tool_sidecar_omits_workingdir_but_env_always_has_home() -> None:
+def test_tool_sidecar_omits_workingdir_but_env_always_has_platform_block() -> None:
     # TS-07-03: the minimal tool (no workingDir, no declared env) still omits workingDir, but env is
-    # now ALWAYS present — at least the authoritative parity HOME (D117).
+    # now ALWAYS present — the authoritative parity HOME + the platform block (D117, slice 088).
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     assert "workingDir" not in sidecar
-    assert sidecar["env"] == [{"name": "HOME", "value": "/home/ubuntu"}]
+    assert sidecar["env"] == _platform_block("esp-idf")
 
 
 def test_tool_sidecar_mounts_full_parity_stack() -> None:
@@ -1352,7 +1378,8 @@ def test_toolchain_sidecar_native_and_named() -> None:
     # TS-POD-01 (CT-03): a {use: esp-idf} selector composes a native sidecar named by the CATALOG
     # name, with image/command/resources from the raw container dict, restartPolicy Always, and the
     # full parity stack (work + home stack + shared /tmp + /run/user) — and NO injected cat command
-    # or tty default (the raw dict carries them). Env now carries the authoritative parity HOME.
+    # or tty default (the raw dict carries them). Env now carries the authoritative parity HOME +
+    # the platform block (slice 088).
     composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]})
     inits = _toolchain_inits(composed)
     assert "esp-idf" in inits
@@ -1371,7 +1398,7 @@ def test_toolchain_sidecar_native_and_named() -> None:
     assert mounts["home"] == "/home/ubuntu"
     assert mounts[SHARED_TMP_VOLUME] == "/tmp"
     assert mounts[RUN_USER_VOLUME] == "/run/user/1000"
-    assert sidecar["env"] == [{"name": "HOME", "value": "/home/ubuntu"}]  # TS-02-02
+    assert sidecar["env"] == _platform_block("esp-idf")  # TS-02-02, slice 088
     assert "securityContext" not in sidecar  # inherits the pod-level uid
 
 
@@ -1427,6 +1454,122 @@ def test_toolchain_raw_declared_volume_mounts_are_prepended() -> None:
     # the parity stack still follows (home + shared runtime present after the prepended mount)
     names = {m["name"] for m in sidecar["volumeMounts"]}
     assert {"home", "home-local", SHARED_TMP_VOLUME, RUN_USER_VOLUME} <= names
+
+
+# --- slice 088: the tool-sidecar platform env block (CT-01..CT-08) ---------------------
+
+
+def test_tool_sidecar_platform_block_matches_dev_container() -> None:
+    # CT-01/CT-03/CT-04: BOTH tool forms carry the full block; the four plain vars carry the SAME
+    # values as the dev container's, and the two token refs are structurally EQUAL to the dev
+    # container's control-Secret refs (the kubelet resolves them — no value is copied anywhere and
+    # the pod's ServiceAccount gains no RBAC).
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    dev_env = _dev_env_map(composed)
+    for name in ("esp-idf-tool", "esp-idf"):
+        env = {e["name"]: e for e in _sidecar(composed, name)["env"]}
+        for var in (
+            "KUBECODER_ENVIRONMENT_ID",
+            "KUBECODER_CONTROL_PORT",
+            "KUBECODER_WORK_ROOT",
+            "KUBECODER_CONTROLLER_URL",
+        ):
+            assert env[var]["value"] == dev_env[var]["value"], (name, var)
+        for var in ("KUBECODER_CONTROL_TOKEN", "KUBECODER_ENV_TOKEN"):
+            assert env[var]["valueFrom"] == dev_env[var]["valueFrom"], (name, var)
+
+
+def test_tool_sidecar_tool_name_is_own_container_name() -> None:
+    # CT-05: KUBECODER_TOOL_NAME = the sidecar's OWN container name — two tool sidecars in one pod
+    # carry distinct values (the dev container has no such var at all).
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    for name in ("esp-idf-tool", "esp-idf"):
+        env = {e["name"]: e for e in _sidecar(composed, name)["env"]}
+        assert env["KUBECODER_TOOL_NAME"] == {"name": "KUBECODER_TOOL_NAME", "value": name}
+    assert "KUBECODER_TOOL_NAME" not in _dev_env_map(composed)
+
+
+def test_tool_sidecar_author_declared_block_name_loses() -> None:
+    # CT-02 (inline form): an inline tool declaring a block name (KUBECODER_ENVIRONMENT_ID=fake)
+    # does NOT win — the controller's entry is emitted exactly once with its own value, on an env
+    # with NO display name (the default shape: every block member is unconditional, so the override
+    # cannot depend on the display name). A sibling author var survives.
+    tool = {
+        **_TOOL,
+        "env": [
+            {"name": "KUBECODER_ENVIRONMENT_ID", "value": "fake"},
+            {"name": "K", "value": "v"},
+        ],
+    }
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [tool]}).pod
+    sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
+    ids = [e for e in sidecar["env"] if e["name"] == "KUBECODER_ENVIRONMENT_ID"]
+    assert ids == [{"name": "KUBECODER_ENVIRONMENT_ID", "value": ENV_ID}]
+    assert {"name": "K", "value": "v"} in sidecar["env"]
+
+
+def test_toolchain_author_declared_block_name_loses_including_valuefrom() -> None:
+    # CT-02 (toolchain form): a catalog toolchain's raw container.env declaring block names — one
+    # plain (KUBECODER_WORK_ROOT) and one as a valueFrom (KUBECODER_ENV_TOKEN pointing at a foreign
+    # Secret) — loses to the controller's entries, exactly once each, with no duplicate. An
+    # out-of-block raw valueFrom entry still passes through verbatim.
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["toolchains"]["esp-idf"]["container"]["env"] = [
+        {"name": "KUBECODER_WORK_ROOT", "value": "/elsewhere"},
+        {"name": "KUBECODER_ENV_TOKEN", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
+        {"name": "SECRET", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
+    ]
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [{"use": "esp-idf"}]}, config_dict=config_dict
+    )
+    sidecar = _sidecar(composed, "esp-idf")
+    roots = [e for e in sidecar["env"] if e["name"] == "KUBECODER_WORK_ROOT"]
+    assert roots == [{"name": "KUBECODER_WORK_ROOT", "value": "/work"}]
+    tokens = [e for e in sidecar["env"] if e["name"] == "KUBECODER_ENV_TOKEN"]
+    assert tokens == [
+        {
+            "name": "KUBECODER_ENV_TOKEN",
+            "valueFrom": {
+                "secretKeyRef": {"name": f"{ENV_ID}-control", "key": "selfActionToken"}
+            },
+        }
+    ]
+    assert {
+        "name": "SECRET",
+        "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}},
+    } in sidecar["env"]
+
+
+def test_tool_sidecar_excludes_dev_only_kubecoder_vars() -> None:
+    # CT-06: KUBECODER_ENV_JSON / KUBECODER_TOOL_ACTIVATION_JSON / KUBECODER_ENVIRONMENT_NAME are
+    # NOT projected onto a tool sidecar — composed WITH a display name, the one case that would
+    # leak ENVIRONMENT_NAME — while the dev container keeps all three.
+    composed = _compose_with_name_and_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}, name="My Env"
+    )
+    excluded = {
+        "KUBECODER_ENV_JSON",
+        "KUBECODER_TOOL_ACTIVATION_JSON",
+        "KUBECODER_ENVIRONMENT_NAME",
+    }
+    assert excluded <= set(_dev_env_names(composed))
+    for name in ("esp-idf-tool", "esp-idf"):
+        env_names = {e["name"] for e in _sidecar(composed, name)["env"]}
+        assert env_names.isdisjoint(excluded), name
+
+
+def test_service_sidecar_gets_no_platform_env() -> None:
+    # CT-07 (operator-confirmed, slice 088): a service sidecar is NOT routed through the tool-env
+    # seam — its pod spec carries no controller-projected KUBECODER_* at all. Load-bearing
+    # exclusion, not an incidental omission: the platform block is tools-only.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]})
+    for svc in ("minio", "postgres"):
+        env_names = {e["name"] for e in _sidecar(composed, svc).get("env", [])}
+        assert not any(n.startswith("KUBECODER_") for n in env_names), svc
 
 
 # --- shared /tmp + /run/user runtime mounts (CT-04; TS-03) -----------------------------
@@ -2905,12 +3048,14 @@ def test_kaniko_sidecar_mounts_exactly_work_busybox_build_script() -> None:
 
 
 def test_kaniko_sidecar_env_verbatim_with_path_no_home() -> None:
-    # TS-03-03 (CT-04/CT-05): the kaniko sidecar's env is the catalog env VERBATIM (carries the
-    # catalog-supplied PATH the controller does NOT synthesize), with NO controller HOME injection
-    # (unlike a parity sidecar's _sidecar_env_with_home merge).
+    # TS-03-03 (CT-04/CT-05; slice-088 CT-08): the kaniko sidecar's env is the catalog env VERBATIM
+    # (carries the catalog-supplied PATH the controller does NOT synthesize), with NO controller
+    # HOME injection and NO platform block (unlike a parity sidecar's _tool_sidecar_env merge) —
+    # the isolated build tool stays structurally outside the slice-088 projection.
     sidecar = _sidecar(_compose_kaniko(), "kaniko")
     assert sidecar["env"] == [{"name": "PATH", "value": "/usr/local/bin:/kaniko:/busybox"}]
     assert not any(e["name"] == "HOME" for e in sidecar["env"])
+    assert not any(e["name"].startswith("KUBECODER_") for e in sidecar["env"])
 
 
 def test_kaniko_sidecar_no_shm_even_when_shm_size_set() -> None:

@@ -53,13 +53,15 @@ def _composer(config: ControllerConfig) -> PodComposer:
     return PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
 
 
-def _compose(manifest_overrides: dict[str, Any] | None = None) -> ComposedEnv:
+def _compose(
+    manifest_overrides: dict[str, Any] | None = None, *, name: str | None = None
+) -> ComposedEnv:
     config = _config()
     raw = copy.deepcopy(SAMPLE_MANIFEST)
     raw.update(manifest_overrides or {})
     manifest = Manifest.model_validate(raw)
     return _composer(config).compose(
-        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", None
+        "env-abc", "pvginkel/DesignAssistant", manifest, "tok", "env-abc.self-tok", name
     )
 
 
@@ -719,6 +721,37 @@ def test_tool_parity_volume_mounts_are_not_fingerprint_members() -> None:
             init["volumeMounts"] = [m for m in init["volumeMounts"] if m["name"] == "work"]
     assert _running_fp(composed) == _running_fp(without)
     assert _deltas(composed, without) == []
+
+
+# --- slice 088: the tool-sidecar platform env block is FINGERPRINTED (CT-09) ------------
+
+
+def test_pre_block_pod_reports_tools_delta_the_migration_path() -> None:
+    # CT-09a — THE MIGRATION STORY. A pod composed before slice 088 carries a tool-sidecar env
+    # with no KUBECODER_* entry at all; against a candidate carrying the platform block that is a
+    # `tools` delta → safe_sync reports restart_required → the restart is what installs the block.
+    # The block being fingerprinted IS the migration mechanism — it must NOT gain a fingerprint
+    # exclusion (only the parity HOME is excluded), or nothing would ever ask for that restart.
+    candidate = _compose({"tools": [_tool()]})
+    running = copy.deepcopy(candidate)
+    stripped = False
+    for init in running.pod["spec"]["initContainers"]:
+        if init["name"] != "buildtool":
+            continue
+        before = len(init["env"])
+        init["env"] = [e for e in init["env"] if not e["name"].startswith("KUBECODER_")]
+        stripped = len(init["env"]) < before
+    assert stripped  # sanity: the tool sidecar really carried the block to strip
+    assert _deltas(running, candidate) == [RestartDeltaField.tools]
+
+
+def test_rename_reports_no_delta_for_env_with_tool() -> None:
+    # CT-09b — the no-restart-on-rename invariant survives for an env declaring a tool sidecar,
+    # BECAUSE KUBECODER_ENVIRONMENT_NAME is not a block member: the display name reaches only the
+    # dev container, whose KUBECODER_* env the `env` member filters out as platform-owned.
+    running = _compose({"tools": [_tool()]})
+    renamed = _compose({"tools": [_tool()]}, name="My Env")
+    assert _deltas(running, renamed) == []
 
 
 # --- _FIXED_INITS shrink + the worker-ImageVolume migration (slice 057, D121) -----------

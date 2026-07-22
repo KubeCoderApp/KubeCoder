@@ -232,7 +232,7 @@ def _config_with_toolchain_env(env: object) -> dict:
     ],
 )
 def test_toolchain_rejects_malformed_container_env(tmp_path: Path, bad_env: object) -> None:
-    # FIX 1 (slice 055 review §3): the parity composer (_sidecar_env_with_home) ITERATES the raw
+    # FIX 1 (slice 055 review §3): the parity composer (_tool_sidecar_env) ITERATES the raw
     # container.env and reads entry['name'] per item, so a malformed env must fail LOUD at startup
     # (ValidationError -> ConfigError) rather than crash pod composition with an opaque
     # AttributeError. Guarded shape: a list of mappings each carrying a non-empty string 'name'.
