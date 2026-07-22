@@ -142,8 +142,11 @@ each into the owning `docs/` topic doc and its row in the thin `DNNN` index
 Once the plan is approved and committed, move the slice from the backlog into the active set so
 `/run-slice` can pick it up:
 
-- `git mv ../KubeCoderSpecs/slices/backlog/NNN_slug ../KubeCoderSpecs/slices/NNN_slug` and commit
-  the move (stage by name).
+- `git mv ../KubeCoderSpecs/slices/backlog/NNN_slug ../KubeCoderSpecs/slices/NNN_slug`. The loop
+  writes `plan_state.json` and `plan_log.txt` into the folder but never commits them (they are
+  loop-owned working state); they ride the move untracked. Commit them now with the rename — they
+  are the plan's who-did-what record (every agent session id + transcript path) — staging by name;
+  drop a stale `plan_bailout.json` if the loop finished at GO. The slice folder MUST be clean after.
 - Move the slice's Kanban card from **To Do** to **Ready**.
 
 The slice is now Ready; running it is a separate operator instruction.
@@ -159,4 +162,5 @@ The slice is now Ready; running it is a separate operator instruction.
 - [ ] The plan loop exited 0 (latest `plan_review_r<N>.md` is GO).
 - [ ] `verification.json` seeded with `qa_correction` entries appended; `qa_log.md` holds the
       planning Q&A; `grounding.md` holds the established facts.
-- [ ] Decisions lodged in docs; everything committed to the specs repo.
+- [ ] Decisions lodged in docs; everything committed to the specs repo — including the loop-owned
+      `plan_state.json` and `plan_log.txt` (stale `plan_bailout.json` dropped); slice folder clean.
