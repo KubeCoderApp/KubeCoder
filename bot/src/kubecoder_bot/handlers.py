@@ -170,30 +170,6 @@ async def _refuse(context: ContextTypes.DEFAULT_TYPE, chat_id: int, exc: Control
     )
 
 
-async def _refuse_into(
-    context: ContextTypes.DEFAULT_TYPE,
-    chat_id: int,
-    exc: ControllerError,
-    message_id: int | None,
-) -> None:
-    """Render a refusal **into** an already-sent placeholder (D173), falling back to ``_refuse``'s
-    fresh send when there is none. A typed-input flow has put a "Renaming…" / "Searching…" message
-    on screen claiming work is in flight *before* the call; on a refusal that message must not be
-    left saying so, and a fresh refusal beneath it would orphan it. Editing the refusal into it
-    resolves both with no extra message.
-
-    Deliberately a sibling of :func:`_refuse` rather than a change to it: ``_refuse``'s eight other
-    call sites have no placeholder and must keep the view the operator acted from put, so they keep
-    fresh-sending. ``render.refusal`` returns a ``str``, so it is wrapped to reach the single
-    send/edit path."""
-    if message_id is None:
-        await _refuse(context, chat_id, exc)
-        return
-    await send_or_edit(
-        context.bot, chat_id, render.RenderedMessage(render.refusal(exc.problem)), message_id
-    )
-
-
 async def _consume(
     context: ContextTypes.DEFAULT_TYPE,
     chat_id: int,
@@ -309,26 +285,26 @@ async def create_entry(
 @with_typing
 async def search_repos(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Typed text during /create → controller fuzzy match (R3.2), rendered by the
-    placeholder-then-edit pattern (D173): fresh-send the bar-carrying "Searching…" placeholder
-    **before** the call, then edit that same message into the ranked candidates. The fresh send
-    re-summons the action bar (an edit cannot carry a reply keyboard) and puts the result below
-    the operator's typed message; the edit attaches the picker's inline keyboard. A refusal is
-    consumed into the placeholder and stays in AWAITING_REPO so the next typed text retries."""
+    placeholder-then-fresh-send pattern (D173): fresh-send the bar-carrying "Searching…"
+    placeholder **before** the call, then fresh-send the ranked-matches picker as a NEW message
+    below it. The placeholder's fresh send re-summons the action bar (only a fresh send can carry
+    a reply keyboard) and lands below the operator's typed message; it is left in place because a
+    bar-carrying message cannot be edited — Telegram rejects ``editMessageText`` on it (#301) —
+    and the picker's inline keyboard could not ride it anyway (one ``reply_markup`` per message).
+    A refusal likewise fresh-sends below the placeholder and stays in AWAITING_REPO so the next
+    typed text retries."""
     chat_id = update.effective_chat.id
     text = (update.message.text or "").strip()
-    placeholder_id = await send_or_edit(
-        context.bot, chat_id, render.searching_placeholder(text)
-    )
+    await send_or_edit(context.bot, chat_id, render.searching_placeholder(text))
     try:
         matches = await _controller(context).search_repos(text)
     except ControllerError as exc:
-        await _refuse_into(context, chat_id, exc, placeholder_id)
+        await _refuse(context, chat_id, exc)
         return AWAITING_REPO
     context.chat_data[_CANDIDATES] = list(matches)
     title = f"<b>Matches</b> for “{render.esc(text)}”"
     context.chat_data[_PICKER_TITLE] = title
-    picker = render.repo_picker(matches, title=title)
-    await send_or_edit(context.bot, chat_id, picker, placeholder_id)
+    await send_or_edit(context.bot, chat_id, render.repo_picker(matches, title=title))
     return AWAITING_REPO
 
 
@@ -501,7 +477,7 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     """Enter the rename capture (the ``ren:`` tap): GET the env to label the prompt, edit the
     detail message in place into the rename prompt (a Clear control + « Back), and stash the
     target env_id + this message_id — which is what the ``Clear`` tap edits the new env card into,
-    and what the typed path consumes once its own placeholder carries the card (D173). Only the
+    and what the typed path consumes once the fresh-sent card below is tracked (D173). Only the
     bounded env_id is stashed — never the name (BT-05). A GET failure renders the refusal inline
     and ENDs (no prompt)."""
     query = update.callback_query
@@ -526,8 +502,8 @@ async def rename_entry(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
 async def rename_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """The typed new name (free text in AWAITING_NAME). Sent verbatim — the controller trims,
     validates, and treats whitespace-only as a clear. This is one of the bot's two typed-input
-    flows, so it takes the placeholder-then-edit path (``typed=True``, D173). A lost stash (bot
-    restart) ENDs with no controller call — and therefore no placeholder either."""
+    flows, so it takes the placeholder-then-fresh-send path (``typed=True``, D173). A lost stash
+    (bot restart) ENDs with no controller call — and therefore no placeholder either."""
     env_id = context.chat_data.get(_RENAME_ENV)
     if env_id is None:
         return ConversationHandler.END
@@ -579,9 +555,11 @@ async def _do_rename(
     ``Clear`` tap. ``typed`` selects between the two shapes (D173) — it is the whole difference:
 
     - **typed** (``rename_capture``): fresh-send the bar-carrying "Renaming…" placeholder BEFORE
-      the call and edit *it* into the env card, so the bar returns on send and the card lands
-      below the operator's typed message. The prompt left above is then **consumed** into a
-      button-less line, retiring its dead ``Clear`` and its tracking-recapturing ``« Back``.
+      the call, then fresh-send the env card as a NEW message below it, so the bar returns on send
+      and the card lands below the operator's typed message. The placeholder is left in place — a
+      bar-carrying message cannot be edited (Telegram rejects ``editMessageText`` on it, #301).
+      The prompt above is then **consumed** into a button-less line, retiring its dead ``Clear``
+      and its tracking-recapturing ``« Back``.
     - **tapped** (``rename_clear``): no placeholder — a tap has a card on screen to edit in place,
       which is exactly what the prompt message becomes. Nothing is superseded, so nothing is
       consumed.
@@ -596,13 +574,12 @@ async def _do_rename(
     and dump a spurious "Something went wrong" on top of the real reason."""
     chat_id = update.effective_chat.id
     prompt_id = context.chat_data.get(_RENAME_MSG)
-    placeholder_id = (
-        await send_or_edit(context.bot, chat_id, render.renaming_placeholder()) if typed else None
-    )
+    if typed:
+        await send_or_edit(context.bot, chat_id, render.renaming_placeholder())
     try:
         env = await _controller(context).rename_environment(env_id, name)
     except ControllerError as exc:
-        await _refuse_into(context, chat_id, exc, placeholder_id)
+        await _refuse(context, chat_id, exc)
         if exc.problem.type == "name-conflict":
             return AWAITING_NAME
         # No card was created, so the prompt stays the env's tracked view: retire its dead Clear
@@ -611,29 +588,25 @@ async def _do_rename(
         context.chat_data.pop(_RENAME_ENV, None)
         context.chat_data.pop(_RENAME_MSG, None)
         return ConversationHandler.END
-    # The message the env card lands on: the placeholder on the typed path, the tapped prompt on
-    # the Clear path. Track only a real message id — a lost stash (a bot restart mid-capture)
-    # leaves the tapped path's target None, in which case send_or_edit degrades to a fresh send;
-    # tracking None would wrongly route the next lifecycle event to the fresh-broadcast path (M-1).
-    # The fresh send is then left untracked; the next event broadcasts fresh, the existing harmless
-    # behaviour for an untracked env.
-    #
-    # Tracking moves BEFORE the consume, not after: the consume is a Telegram round-trip, and while
-    # the prompt is still the tracked message a lifecycle event landing inside it would edit the
-    # prompt back into a live env card on top of the consumed line — leaving two live cards, the
-    # stale one carrying the « Back that re-captures the tracking. Ordering it this way makes the
-    # consume the last write to the prompt.
-    target_id = placeholder_id if typed else prompt_id
-    if target_id is not None:
-        _state(context).track_message(env_id, chat_id, target_id)
     if typed:
+        # Send → track → consume, in that order (the _sync_restart shape): the consume is a
+        # Telegram round-trip, and while the prompt is still the tracked message a lifecycle
+        # event landing inside it would edit the prompt back into a live env card on top of the
+        # consumed line — leaving two live cards, the stale one carrying the « Back that
+        # re-captures the tracking. Tracking the fresh-sent card first makes the consume the
+        # last write to the prompt.
+        card_id = await send_or_edit(context.bot, chat_id, render.env_detail(env))
+        _state(context).track_message(env_id, chat_id, card_id)
         await _consume(context, chat_id, prompt_id, render.renamed_line(render.display_label(env)))
-    await send_or_edit(
-        context.bot,
-        chat_id,
-        render.env_detail(env),
-        target_id,
-    )
+    else:
+        # The tapped prompt becomes the env card in place. Track only a real message id — a lost
+        # stash (a bot restart mid-capture) leaves prompt_id None, in which case send_or_edit
+        # degrades to a fresh send; tracking None would wrongly route the next lifecycle event to
+        # the fresh-broadcast path (M-1). The fresh send is then left untracked; the next event
+        # broadcasts fresh, the existing harmless behaviour for an untracked env.
+        if prompt_id is not None:
+            _state(context).track_message(env_id, chat_id, prompt_id)
+        await send_or_edit(context.bot, chat_id, render.env_detail(env), prompt_id)
     context.chat_data.pop(_RENAME_ENV, None)
     context.chat_data.pop(_RENAME_MSG, None)
     return ConversationHandler.END

@@ -81,10 +81,11 @@ from kubecoder_contracts import (
 
 CHAT_ID = 4242
 OTHER_CHAT_ID = 9999
-# The message_id the transport's canned sendMessage/editMessageText answer reports (``_canned``),
-# and therefore the id ``send_or_edit`` returns from a fresh send. A flow that keeps that id —
-# a typed-input placeholder it later edits into the result, the env card a sync-with-restart
-# re-sends, an untracked env's first event broadcast — acts on this id.
+# The message_id the transport's canned answer reports for the FIRST sendMessage: fresh sends
+# consume sequential ids starting here (the k-th *recorded* send answers SENT_MESSAGE_ID + k - 1),
+# and an editMessageText echoes the id it targeted. Sequential ids are what let a test tell a
+# flow's fresh-sent messages apart — a typed-input placeholder and the result fresh-sent below it
+# (D173) — and prove which one the tracking landed on.
 SENT_MESSAGE_ID = 1
 TOKEN = "123456:TEST-TOKEN"  # dummy; RecordingRequest intercepts the transport
 _UPDATE_IDS = itertools.count(1)
@@ -110,7 +111,9 @@ class RecordingRequest(BaseRequest):
     """A :class:`~telegram.request.BaseRequest` that records every outbound Bot API call and
     answers with the minimal canned envelope the real ``Bot`` needs to parse a result. Each
     call is ``(endpoint, payload)`` where payload is the decoded request parameters — so
-    ``reply_markup`` is already a nested dict of ``{text, callback_data}``."""
+    ``reply_markup`` is already a nested dict of ``{text, callback_data}``. A ``sendMessage``
+    answers with the next sequential message id (see ``SENT_MESSAGE_ID``); an
+    ``editMessageText`` echoes the id it targeted, as Telegram does."""
 
     def __init__(
         self,
@@ -118,6 +121,10 @@ class RecordingRequest(BaseRequest):
         bad_request: Callable[[str, dict], bool] | None = None,
     ) -> None:
         self.calls: list[tuple[str, dict]] = []
+        # Sequential ids for the canned sendMessage answers (see SENT_MESSAGE_ID). Consumed at
+        # RECORD time, not answer time, so the k-th recorded send always owns id
+        # SENT_MESSAGE_ID + k - 1 even when a later check (fail_endpoints / bad_request) raises.
+        self._send_ids = itertools.count(SENT_MESSAGE_ID)
         # Endpoints that should raise instead of answering (e.g. to prove a non-fatal startup
         # path) — the only thing stubbed is the network, so a transport raise is the faithful
         # way to simulate a Bot API call failing.
@@ -152,22 +159,30 @@ class RecordingRequest(BaseRequest):
         endpoint = url.rsplit("/", 1)[-1]
         payload = dict(request_data.parameters) if request_data else {}
         self.calls.append((endpoint, payload))
+        message_id = next(self._send_ids) if endpoint == "sendMessage" else None
         if endpoint in self.fail_endpoints:
             raise RuntimeError(f"simulated {endpoint} failure")
         if self.bad_request is not None and self.bad_request(endpoint, payload):
             raise BadRequest(f"simulated {endpoint} bad request")
         if self.on_request is not None:
             await self.on_request(endpoint, payload)
-        body = {"ok": True, "result": self._canned(endpoint, payload)}
+        body = {"ok": True, "result": self._canned(endpoint, payload, message_id)}
         return 200, json.dumps(body).encode()
 
     @staticmethod
-    def _canned(endpoint: str, payload: dict) -> Any:
+    def _canned(endpoint: str, payload: dict, message_id: int | None) -> Any:
         if endpoint == "getMe":
             return {"id": 1, "is_bot": True, "first_name": "KubeCoder", "username": "kubecoder_bot"}
-        if endpoint in ("sendMessage", "editMessageText"):
+        if endpoint == "sendMessage":
             return {
-                "message_id": SENT_MESSAGE_ID,
+                "message_id": message_id,
+                "date": 0,
+                "chat": {"id": payload.get("chat_id", 0), "type": "private"},
+                "text": payload.get("text", ""),
+            }
+        if endpoint == "editMessageText":
+            return {
+                "message_id": payload["message_id"],
                 "date": 0,
                 "chat": {"id": payload.get("chat_id", 0), "type": "private"},
                 "text": payload.get("text", ""),
@@ -650,7 +665,7 @@ class FakeController:
         # Optional observer fired with each call tuple at the instant it is made, BEFORE the canned
         # answer. It exists to make interleaving assertable: ``calls`` and the transport's ``calls``
         # are two separate ordered logs, so neither alone shows what had already been sent to
-        # Telegram when the controller was called. A test that cares (the placeholder-then-edit
+        # Telegram when the controller was called. A test that cares (the placeholder-before-call
         # ordering, D173) sets this to snapshot the transport mid-flight.
         self.on_call: Callable[[tuple], None] | None = None
 

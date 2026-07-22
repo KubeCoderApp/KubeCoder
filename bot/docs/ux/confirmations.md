@@ -115,13 +115,14 @@ prompt is a capture step, like the launch-folder picker is a selection step.
 Where that refreshed detail lands differs by how the rename was asked for, and the prompt does not
 survive the typed path (D173):
 
-- **Typed** — the detail is edited into the flow's own placeholder, **below** the operator's typed
-  name, and the prompt above is **consumed** into a button-less `Renamed to …` line.
+- **Typed** — the detail is fresh-sent as a new message below the flow's own placeholder (which
+  is left in place), **below** the operator's typed name, and the prompt above is **consumed**
+  into a button-less `Renamed to …` line.
 - **Tapped** (`Clear`) — no placeholder; the prompt message the operator tapped is edited in place
   into the detail, and stays the tracked message. Nothing is superseded, so nothing is consumed.
 
-The capture, the placeholder-then-edit shape, why a consumed message must carry no buttons, and its
-coexistence with `/create` all live in [navigation.md](navigation.md).
+The capture, the placeholder-then-fresh-send shape, why a consumed message must carry no buttons,
+and its coexistence with `/create` all live in [navigation.md](navigation.md).
 
 ## Synchronous refusals (R6)
 

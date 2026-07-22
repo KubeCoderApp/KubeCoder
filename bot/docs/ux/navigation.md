@@ -27,7 +27,7 @@ reply-keyboard routing: a `Create` / `Envs` / `Capacity` tap mid-rename is never
 `Capacity` abandon it and run that hub action), and a typed name is never mis-routed into `/create`. The
 Rename prompt's **Clear** control renames to an empty name, resetting the env back to its `env_id`.
 
-## Typed input: placeholder-then-edit (D173)
+## Typed input: placeholder-then-fresh-send (D173)
 
 The bot has exactly **two** flows that read typed operator text — the rename capture
 (`rename_capture` → `_do_rename`) and the `/create` fuzzy search (`search_repos`). Both render by
@@ -36,20 +36,21 @@ the same three-step shape:
 1. **Fresh-send a placeholder** (`render.renaming_placeholder()` / `render.searching_placeholder()`)
    **before** the controller call. It carries the reply keyboard and **no** inline buttons.
 2. **Call the controller.**
-3. **Edit that same message** into the result — the refreshed env card, or the matches picker —
-   which is what attaches the result's inline keyboard.
+3. **Fresh-send the result as a new message below the placeholder** — the refreshed env card, or
+   the matches picker — carrying the result's inline keyboard. The placeholder is **left in
+   place**; a refusal fresh-sends below it the same way.
 
-It buys two things an in-place edit cannot. The bar is back the instant the operator hits send: a
-reply keyboard can only ride a fresh send, and it survives step 3 because it is **chat-level** state
-(`is_persistent=True`), not a property of the edited message — `editMessageText` can neither carry
-*nor clear* one. And the result lands **below** the operator's typed message instead of being edited
-into a card that has scrolled above it.
+The placeholder's fresh send buys two things. The bar is back the instant the operator hits send: a
+reply keyboard can only ride a fresh send, and it is **chat-level** state (`is_persistent=True`),
+so it survives everything sent after it. And the result lands **below** the operator's typed
+message instead of in a card that has scrolled above it.
 
-Two constraints fall out and must hold. The placeholder carries no inline buttons because Telegram
-permits one `reply_markup` per message and `send_or_edit` prefers the reply keyboard, so an inline
-button there would be silently dropped. And each placeholder's text must **differ** from the text it
-is edited into — an edit to identical text is Telegram's benign "message is not modified" no-op,
-which would strand the placeholder on screen.
+The result must be a **separate message**, twice over. A message sent carrying a reply keyboard
+cannot be edited at all — Telegram rejects `editMessageText` on it with `BadRequest: Message can't
+be edited` (#301, the live failure that broke the search). And Telegram permits one `reply_markup`
+per message, so the result's inline keyboard could not share a message with the bar anyway. The
+same one-`reply_markup` rule is why the placeholder carries no inline buttons: `send_or_edit`
+prefers the reply keyboard, so an inline button there would be silently dropped.
 
 This is **typed-input-only**. A button flow already has the tapped card on screen to edit in place,
 so it gets no placeholder — including the rename prompt's own **Clear** control, which is a tap that
@@ -65,7 +66,7 @@ Nothing is deleted either way — the bot has no delete path.
 
 | Flow | Spent message | Becomes | Live view moved? |
 | --- | --- | --- | --- |
-| Typed rename (success) | the rename prompt | `render.renamed_line()` — button-less | **Yes** — the card is the placeholder below |
+| Typed rename (success) | the rename prompt | `render.renamed_line()` — button-less | **Yes** — the card is a NEW message sent below |
 | Sync + restart | the tapped sync dialog | `render.sync_outcomes_report()` — button-less | **Yes** — the card is re-sent below |
 | Typed rename (terminal refusal) | the rename prompt | `render.rename_not_applied()` — keeps `« Back` | **No** — no card was created |
 
@@ -105,8 +106,8 @@ leaving two live cards with the stale upper one carrying the very `« Back` that
 tracking.
 
 Both flows therefore move the tracking to the new message *before* retiring the old one —
-`_sync_restart` sends and tracks the card, then consumes the dialog; `_do_rename` tracks the
-placeholder, then consumes the prompt. That makes the consume the guaranteed **last** write to the
+`_sync_restart` sends and tracks the card, then consumes the dialog; `_do_rename` sends and tracks
+the card, then consumes the prompt. That makes the consume the guaranteed **last** write to the
 spent message, which is what makes the race genuinely self-correcting: an event absorbed while the
 card send is in flight is simply overwritten, and the transient is a status the operator was about
 to see anyway. `_sync_restart` is where this bites hardest — it restarts the pod, so lifecycle

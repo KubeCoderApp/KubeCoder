@@ -267,34 +267,36 @@ def intro() -> RenderedMessage:
 # --- typed-input placeholders (D173) ----------------------------------------------------
 #
 # The two flows that read **typed** operator text — the rename capture and the /create fuzzy
-# search — fresh-send one of these BEFORE the controller call, then edit that same message into
-# the result. Two things fall out of the fresh send that an in-place edit cannot give:
+# search — fresh-send one of these BEFORE the controller call, then fresh-send the result as a
+# NEW message below it; the placeholder is left in place. Two things fall out of its fresh send:
 #
 # 1. It carries the reply keyboard, so the action bar is back the moment the operator hits send
-#    (an ``editMessageText`` can neither carry nor clear one).
-# 2. It lands BELOW the operator's typed message, so the result does too — instead of being
-#    edited into a card that now sits above what the operator just wrote.
+#    (only a fresh send can carry one).
+# 2. It lands BELOW the operator's typed message, and the result sent after it lands lower
+#    still — instead of the result being edited into a card that has scrolled above what the
+#    operator just wrote.
 #
-# Both therefore carry the keyboard and **no** inline buttons: Telegram permits one
-# ``reply_markup`` per message, and ``send_or_edit`` prefers the reply keyboard, so any inline
-# button here would be silently dropped. The result's inline keyboard arrives with the edit.
+# The result cannot land ON the placeholder: a message sent carrying a reply keyboard cannot be
+# edited at all (Telegram rejects ``editMessageText`` on it, #301), and Telegram permits one
+# ``reply_markup`` per message, so the result's inline keyboard could not share a message with
+# the bar anyway. Both placeholders therefore carry the keyboard and **no** inline buttons
+# (``send_or_edit`` prefers the reply keyboard, so an inline button here would be silently
+# dropped); the result's inline keyboard arrives with the result's own fresh send.
 #
-# Each text must differ from the text it is edited into — an edit to identical text is Telegram's
-# benign "message is not modified" no-op, which would leave the placeholder on screen forever.
 # This is a **typed-input-only** pattern: a button flow has a tapped card to edit in place and
 # gets no placeholder.
 
 
 def renaming_placeholder() -> RenderedMessage:
-    """The placeholder for a typed rename, sent before ``rename_environment`` and edited into the
-    refreshed env card (or, on a refusal, into the refusal)."""
+    """The placeholder for a typed rename, sent before ``rename_environment`` and left in place;
+    the refreshed env card (or, on a refusal, the refusal) fresh-sends below it."""
     return RenderedMessage("Renaming…", reply_keyboard=action_keyboard())
 
 
 def searching_placeholder(query: str) -> RenderedMessage:
-    """The placeholder for a typed /create fuzzy search, sent before ``search_repos`` and edited
-    into the matches picker. Names the query the same way the picker's title does, so the search
-    string reads identically across the two."""
+    """The placeholder for a typed /create fuzzy search, sent before ``search_repos`` and left in
+    place; the matches picker (or the refusal) fresh-sends below it. Names the query the same way
+    the picker's title does, so the search string reads identically across the two."""
     return RenderedMessage(f"Searching for “{esc(query)}”…", reply_keyboard=action_keyboard())
 
 

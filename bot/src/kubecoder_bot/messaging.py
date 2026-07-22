@@ -11,11 +11,14 @@ nothing}: a ``RenderedMessage`` that sets ``reply_keyboard`` (the intro and the 
 placeholders) attaches that :class:`~telegram.ReplyKeyboardMarkup`; otherwise its button rows
 wrap in an :class:`~telegram.InlineKeyboardMarkup`. A reply keyboard is **invalid** on
 ``editMessageText``, so the edit path never attaches one — it always passes only the inline
-keyboard (relying on the keyboard already being persistent in the chat).
+keyboard (relying on the keyboard already being persistent in the chat). Stronger: a message
+that was *sent* carrying a reply keyboard cannot be edited at all — Telegram rejects
+``editMessageText`` on it with ``BadRequest: Message can't be edited`` (#301) — so a
+bar-carrying message must never be passed back here as ``message_id``; the typed-input flows
+fresh-send their result below the placeholder instead (D173).
 
-The returned message id is what makes the placeholder-then-edit pattern possible (D173): a
-typed-input flow fresh-sends a bar-carrying placeholder, keeps this id, and edits that same
-message into the result once the controller answers.
+The returned message id is what lets a flow track a fresh-sent result card (the typed rename's
+env card, the sync-with-restart's re-sent card) so later lifecycle events edit it in place.
 """
 
 from __future__ import annotations
