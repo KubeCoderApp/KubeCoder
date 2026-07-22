@@ -159,6 +159,29 @@ running. Get the pairing wrong and that fresh pod crashloops on parse. Because `
 declared per stage, a field/value pair must land in **both** the dev and prd overlays (or the chart
 default they share) so neither stage is left half-coupled.
 
+## A controller rollback does not roll the worker binary back (Triage #219)
+
+`cexec` and the worker daemon ship in the read-only worker **ImageVolume** (D121), whose chart
+reference is a mutable, un-pinned `registry:5000/kubecoder-worker:latest`
+(`charts/kubecoder/values.yaml`). It rides in the `controllerConfig` document — the image half D145's
+version pinning does not yet cover and that the deploy pipeline's digest resolution does not reach (it
+resolves only the template-interpolated controller/bot `image:` references, not the `controllerConfig`
+block). The binary a pod runs is therefore bound at **pull** time, not by the chart revision or the
+`source_build` a `Deploy-PRD` promotion pins — so **rolling the controller back to an earlier build
+does not roll the worker binary back with it.**
+
+This first bites with the slice-088 platform block (D181,
+[pod-composition.md](../../controller/docs/kubernetes/pod-composition.md)). A controller rolled back to
+before the block composes tool sidecars **without** it, while the worker ImageVolume already holds the
+post-088 `cexec` that has dropped its `KUBECODER_*` env mirror — so a tool sidecar ends up with **no
+`KUBECODER_*` at all**: the controller no longer projects the block and `cexec` no longer mirrors it.
+The forward direction self-heals (a pod lacking the block trips a `tools` fingerprint delta, and the
+next sync restarts it into a pod that has it — D181); the rollback direction does not.
+
+**Accepted and documented, not fixed here** (operator ruling). A controller/worker version-agreement
+guarantee waits on the estate-wide move to Argo CD with version-based image pinning (D145); until then
+this is a known residual, tracked as **Triage #219** (Later).
+
 ## The two repos deploy independently — half-deploys crashloop, then self-heal
 
 App code lives here; the chart lives in `/work/HelmCharts`. They have **separate deploy triggers**:

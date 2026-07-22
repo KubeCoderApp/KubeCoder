@@ -302,8 +302,8 @@ service with a `dataPath` hostPath-mounts its env subfolder (at `sidecars/<subfo
 nested env root — the in-container `dataPath` is unchanged, D096) so its data survives a restart, and the catalog
 ships Postgres/OpenSearch/MinIO/RabbitMQ with per-env persistence via `dataPath` (D065 — the catalog
 *shape* is [config-model.md](../config/config-model.md)). Service sidecars get **none** of the
-tool-container parity below — no home overlays, no `HOME`, no shared `/tmp` or `/run/user`, no
-`.local`, no `/dev/shm`; only `shareProcessNamespace` is pod-wide. Manifest **tool sidecars** (D078)
+tool-container parity below — no home overlays, no `HOME`, no `KUBECODER_*` platform block, no shared
+`/tmp` or `/run/user`, no `.local`, no `/dev/shm`; only `shareProcessNamespace` is pod-wide. Manifest **tool sidecars** (D078)
 are native sidecars named by the tool name, inheriting the pod-level uid; their keep-alive defaults and
 required memory limit are enforced at the contract layer and pass through verbatim. The composer
 rejects a tool name that collides with a controller-emitted container name, and rejects colliding
@@ -376,10 +376,13 @@ of the `/work` they already share:
   and D085's kubeconfig-only-on-dev scoping — the kubeconfig files are still projected **by reference**
   read-only from the ESO catalog ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), so a second
   read-only consumer changes nothing about the projection posture.
-- **`HOME`.** Every tool sidecar sets `HOME` to the dev container's home, **merged** with any env it
-  already declares — the controller's `HOME` is authoritative (an author/toolchain `HOME` never wins,
-  and there is no duplicate). An inline tool's `ManifestToolEnv` entries are re-emitted as `{name,
-  value}`; a toolchain's raw `container.env` entries pass through verbatim (any `valueFrom` preserved).
+- **`HOME` + the platform block.** Every tool sidecar's env is prepended (`_tool_sidecar_env`) with
+  the controller's authoritative set — the parity `HOME` and the `KUBECODER_*` [platform
+  block](#the-platform-env-block-d181) — **merged** with any env the tool declares: a same-named
+  author entry is dropped, so the controller's value always wins and there is no duplicate. `HOME` is
+  the dev container's home (an author/toolchain `HOME` never wins). An inline tool's `ManifestToolEnv`
+  entries are re-emitted as `{name, value}`; a toolchain's raw `container.env` entries pass through
+  verbatim (any out-of-block `valueFrom` preserved).
 - **Shared `/tmp` + `/run/user/<uid>`.** Two plain `emptyDir`s (A5 — no mode, no init chmod, since every
   container runs as the home uid under `fsGroup`) mounted into the dev container **and** every tool
   sidecar at identical paths, so a unix socket / runtime path created in one is reachable from the
@@ -400,5 +403,69 @@ construction, so no admission guard is needed.
 
 A catalog toolchain that declares both `buildScript` and `busyboxShareImage` is an **isolated build
 tool** (D144): it composes a root `/work`-only kaniko shape **instead of** this parity stack — none
-of the home stack, `HOME`, shared `/tmp`//run/user, kubeconfig, catalog secret, or `/dev/shm`. See
-[build-toolchains.md](build-toolchains.md).
+of the home stack, `HOME`, the `KUBECODER_*` platform block, shared `/tmp`//run/user, kubeconfig,
+catalog secret, or `/dev/shm`. See [build-toolchains.md](build-toolchains.md).
+
+### The platform env block (D181)
+
+Alongside the parity `HOME`, `_tool_sidecar_env` prepends a **seven-member `KUBECODER_*` platform
+block** to every tool sidecar — inline `ManifestTool` and `{use:}` toolchain alike — so a container
+reached by `cexec`, a bare `kubectl exec`, or its own entrypoint holds the same control-plane identity
+the dev container does: kubelet-set, never smuggled in through a shell. Its members and their sources:
+
+- four **plain vars** carrying the dev container's values (`_dev_env`): `KUBECODER_ENVIRONMENT_ID`,
+  `KUBECODER_CONTROL_PORT`, `KUBECODER_WORK_ROOT`, `KUBECODER_CONTROLLER_URL`;
+- `KUBECODER_TOOL_NAME` — the sidecar's **own container name** (the tool name, D078; it has no
+  dev-container counterpart);
+- two **`secretKeyRef`s** — `KUBECODER_CONTROL_TOKEN` and `KUBECODER_ENV_TOKEN`, the same refs to the
+  per-env control Secret the dev container gets. The **kubelet** resolves them in-pod, so no token
+  value is copied into a ConfigMap or the pod spec and the pod's ServiceAccount gains no RBAC.
+
+Each member **overrides** an author-declared var of the same name — the same drop the parity `HOME`
+uses — and the override is **total**: every member is emitted unconditionally, so the set the composer
+drops from the tool's declared env always equals the set it emits. An author `tool.env` entry named
+like a block member can therefore never survive into the pod spec through a member that is only
+sometimes present.
+
+Three of the dev container's `KUBECODER_*` vars are deliberately **left out**:
+
+- `KUBECODER_ENV_JSON` and `KUBECODER_TOOL_ACTIVATION_JSON` point into `/etc/kubecoder`, which a tool
+  sidecar does not mount — dev-container plumbing, not platform identity;
+- `KUBECODER_ENVIRONMENT_NAME` is **stale by construction** on a tool sidecar. The live display name
+  is not this bootstrap var but the worker-maintained `/run/kubecoder/env-name` file (D113), which a
+  rename of a running env updates without a restart ([operations.md](../lifecycle/operations.md)); a
+  tool sidecar runs no worker and does not mount `/run/kubecoder` (that mount is dev-container-only,
+  `_dev_mounts`), so it could never learn a rename. Projecting the var would put a knowingly-wrong
+  value in the one container that can never correct it — a tool that needs the live name needs the
+  file, not the var.
+
+**The block is fingerprinted, and that is load-bearing.** Unlike the parity `HOME` (excluded above as
+a deployment-wide constant), the block is **not** excluded from `_tool_content`'s tool-env comparison,
+for two reasons. First, no member changes without a change that already warrants a restart, so the
+block carries no spurious signal: `KUBECODER_ENVIRONMENT_ID` is immutable for the env's life,
+`KUBECODER_TOOL_NAME` changes only when the tool itself does (already a `tools` delta),
+`KUBECODER_WORK_ROOT`/`KUBECODER_CONTROL_PORT` are deployment constants, and each `secretKeyRef`
+fingerprints as `(name, None)` (a ref carries no `value`). Second, its presence in the fingerprint
+**is** the migration mechanism: a running pod whose spec predates the block trips a `tools` delta,
+`safe_sync` reports `restart_required` ([sync.md](../lifecycle/sync.md)), and the restart installs the
+block — an existing env picks it up that way, with no separate migration path. (A controller
+*rollback* is the reverse case and does **not** self-heal — a documented residual,
+[deploy-operations.md](../../../docs/operations/deploy-operations.md).)
+
+**One member is not a constant.** `KUBECODER_CONTROLLER_URL` is config-derived (`internal_base_url`, a
+required field). Because the block is fingerprinted, changing `internalBaseUrl` now produces a `tools`
+delta on **every env that declares a tool** — a restart trigger that does not otherwise exist. This is
+correct (a tool sidecar holding a stale controller URL should restart) and it does **not** roll the
+fleet: the delta surfaces as `restart_required` on the env's next sync — `safe_sync` 409s rather than
+acting, and only a `full_sync` restarts — never as an automatic mass restart. An operator changing
+`internalBaseUrl` should meet this here, not in the field.
+
+**The pod-internal trust boundary this draws.** The control token and the platform identity reach the
+**dev container** and **tool sidecars** natively — kubelet-set, so nothing running in a container can
+spoof them — while **service sidecars** and the **isolated build tool** receive no `KUBECODER_*` from
+the controller and are forwarded none by the worker's `cexec`, which drops the whole `KUBECODER_*`
+prefix from its env mirror. This **narrows** the boundary: before slice 088 that mirror handed the
+control token to any container `cexec` could exec into, service sidecars included. This is the
+sidecar-env half of the pod-internal trust model; the mirror's half is in
+[cexec.md](../../../worker/docs/cexec.md), and pending D136 (slice 065) will give the whole model a
+root topic.

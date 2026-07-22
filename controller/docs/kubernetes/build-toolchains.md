@@ -84,8 +84,9 @@ from parity:
   even if `shmSize` were set. This mirrors samba's "mounts ONLY {work, config}" `/work`-only
   confinement ([samba-work-share.md](../../../docs/platform/samba-work-share.md)); a root
   compromise is structurally confined to `/work`.
-- **`env` is untouched** — the catalog env passes through verbatim with **no** controller `HOME`
-  injection (unlike the parity path's `_sidecar_env_with_home` merge). `PATH` is
+- **`env` is untouched** — the catalog env passes through verbatim with **no** controller `HOME` and
+  **no** `KUBECODER_*` platform block, unlike the parity path's `_tool_sidecar_env`, which prepends
+  both ([pod-composition.md](pod-composition.md#the-platform-env-block-d181)). `PATH` is
   **catalog-supplied** (`/usr/local/bin:/kaniko:/busybox`) and passes through on the raw-dict copy;
   the controller does **not** synthesize it.
 - **The isolated path drops any raw-declared `volumeMounts`** on the catalog container. The parity
