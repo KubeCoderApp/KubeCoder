@@ -35,28 +35,53 @@ paths on both sides. A pwd under `/work` or home is `cd`-ed verbatim; a dev-cont
 back to the remote home with a stderr warning (the command degrades, never fails). The `cd` target is
 single-quote-escaped because it derives from `$PWD`.
 
-## The env mirror — a denylist
+## The env mirror — ambient minus `KUBECODER_*` minus a denylist
 
-`cexec` mirrors the dev container's **full invocation environment** into the tool image, **minus** a
-curated denylist (`forwardEnv`/`envDenied`, slice 055). The denylist is a `cexec` constant
-(operator-tunable) in three categories:
+`cexec` mirrors the dev container's **ambient environment** into the tool image, `export`ing it into
+the remote `<shell> -lc` body (`forwardEnv`/`exportPrefix`). The rule, in full:
 
-- **shell/runtime bookkeeping** — `PATH`, `PWD`, `OLDPWD`, `SHLVL`, `_`, `HOSTNAME` (so the tool
-  image's own login-shell `PATH` wins, not the dev container's);
-- **k8s service-links** — the `KUBERNETES_*` prefix and the `*_SERVICE_*` / `*_PORT` substring family
-  (moot post-slice-040's `enableServiceLinks:false`, retained for completeness — note the substring
-  rule can over-match a legitimate `MY_APP_PORT`; accepted, operator-tunable);
-- **toolchain poisoners** — `LD_LIBRARY_PATH`/`LD_PRELOAD`; the per-language module/lib paths
-  (`PYTHONPATH`/`PYTHONHOME`/`VIRTUAL_ENV`/`CONDA_PREFIX`, `NODE_OPTIONS`/`NODE_PATH`,
-  `GEM_HOME`/`GEM_PATH`, `PERL5LIB`, `CLASSPATH`, `PKG_CONFIG_PATH`); and the CA-bundle overrides
-  (`SSL_CERT_FILE`/`SSL_CERT_DIR`/`REQUESTS_CA_BUNDLE`/`CURL_CA_BUNDLE`/`NODE_EXTRA_CA_CERTS`/
-  `GIT_SSL_CAINFO`).
+> **the ambient environment, minus `KUBECODER_*`, minus the existing denylist.**
 
-`HOME` is deliberately kept (a minimal-image HOME fix). The POSIX-name guard is unchanged and runs
-**before** the denylist, so a malformed key name can never inject shell into the export clause; each
-value is still `shellSingleQuote`-escaped. The `pods/exec` subresource cannot set remote env vars, so
-the mirrored set is `export`ed into the remote `<shell> -lc` body (the per-tool login shell — see
-below).
+`envAllowed` applies three tests, **in this order** — and this order is the whole point: the two
+exclusions are separate layers, not one flat list.
+
+1. **the POSIX-name guard** (`posixEnvName`) — runs **first over every key**. It rejects any key that
+   is not a valid POSIX env name (`^[A-Za-z_][A-Za-z0-9_]*$`). This is the **anti-injection guard on
+   the `export` clause**, not a denylist rule: a malformed key written raw into `export KEY=…` would
+   inject shell. Every later test sees only keys it has already accepted (so a malformed
+   `KUBECODER_`-prefixed key is dropped here, before the prefix check).
+2. **the `KUBECODER_` prefix exclusion** — every `KUBECODER_`-prefixed key is dropped. The controller
+   projects the `KUBECODER_*` **platform block** onto every tool sidecar **natively** (slice 088), so
+   `cexec` no longer carries it: the kubelet-set value is authoritative and unspoofable, and a
+   mirrored copy would only `export`-shadow it. This is a **prefix** rule — `MY_KUBECODER_THING` still
+   crosses — and it sits **above** the denylist: the denylist applies to the *carried-over ambient*
+   layer, not to the platform layer.
+3. **the curated denylist** (`envDenied`, a `cexec` constant, operator-tunable) — unchanged, in three
+   categories:
+   - **shell/runtime bookkeeping** — `PATH`, `PWD`, `OLDPWD`, `SHLVL`, `_`, `HOSTNAME` (so the tool
+     image's own login-shell `PATH` wins, not the dev container's);
+   - **k8s service-links** — the `KUBERNETES_*` prefix and the `*_SERVICE_*` / `*_PORT` substring
+     family (moot post-slice-040's `enableServiceLinks:false`, retained for completeness — note the
+     substring rule can over-match a legitimate `MY_APP_PORT`; accepted, operator-tunable);
+   - **toolchain poisoners** — `LD_LIBRARY_PATH`/`LD_PRELOAD`; the per-language module/lib paths
+     (`PYTHONPATH`/`PYTHONHOME`/`VIRTUAL_ENV`/`CONDA_PREFIX`, `NODE_OPTIONS`/`NODE_PATH`,
+     `GEM_HOME`/`GEM_PATH`, `PERL5LIB`, `CLASSPATH`, `PKG_CONFIG_PATH`); and the CA-bundle overrides
+     (`SSL_CERT_FILE`/`SSL_CERT_DIR`/`REQUESTS_CA_BUNDLE`/`CURL_CA_BUNDLE`/`NODE_EXTRA_CA_CERTS`/
+     `GIT_SSL_CAINFO`).
+
+`HOME` is deliberately kept (a minimal-image HOME fix); each surviving value is
+`shellSingleQuote`-escaped so a value with spaces or shell metacharacters is passed literally. The
+`pods/exec` subresource cannot set remote env vars, so the mirrored set is `export`ed into the remote
+`<shell> -lc` body (the per-tool login shell — see below).
+
+**`KUBECODER_SESSION_NAME` stops crossing, deliberately (slice 088).** It is the one `KUBECODER_*`
+var that lives *only* in the ambient environment, never in a pod spec: the worker exports it into
+each Claude session's shell at launch (`session.EnvVarSessionName`), so it crossed the mirror
+whenever `cexec` ran from inside a session (the normal path). The `KUBECODER_` prefix exclusion drops
+it. Unlike the rest of the block it has **no** container-side value to shadow, and it cannot join the
+platform block — that is pod-spec env, and this var is per-session — so a tool container simply loses
+a var it never read; its only consumers are dev-container paths (the Claude session-start hook and
+the MCP calling-session header). A tool that needs it is a separate change.
 
 ## The per-tool login shell
 
@@ -71,11 +96,16 @@ today's `bash -s` into `'bash' -s` and break parity). The shell is trusted opera
 (controller-validated non-blank); `cexec` applies no allowlist and does not defend against a shell
 name with spaces/metacharacters. An empty/zero-value shell normalizes to `bash`.
 
-**Security posture (accepted, R1/D-7).** Projected secrets (`GH_TOKEN`, `KUBECODER_CONTROL_TOKEN`,
-the self-action token, catalog vars) and arbitrary user vars now **do** cross into the author-supplied
-tool sidecar. This is a deliberate ruling: the original D031 env isolation is **retired for tool
-sidecars** — a tool sidecar is a first-class part of the same env pod and is trusted with the same
-secrets the dev container holds.
+**Security posture (accepted, R1/D-7).** `GH_TOKEN`, catalog vars, and arbitrary user vars **do**
+cross into the author-supplied tool sidecar via the mirror. This is a deliberate ruling: the original
+D031 env isolation is **retired for tool sidecars** — a tool sidecar is a first-class part of the same
+env pod and is trusted with the same secrets the dev container holds. Slice 088 changed only the
+**mechanism** for the two control-Secret tokens and the reach into **service** sidecars:
+`KUBECODER_CONTROL_TOKEN` and `KUBECODER_ENV_TOKEN` (the self-action token) now reach a **tool**
+sidecar natively from the controller's pod-spec platform block, not via the mirror, so `cexec` no
+longer carries them; and a **service** sidecar — which the mirror does reach — now sees **no**
+`KUBECODER_*` at all (the controller projects the block onto tool sidecars only). The `GH_TOKEN`/
+catalog half still crosses via the mirror, so the retirement ruling stands.
 
 ## Activation wrapper
 

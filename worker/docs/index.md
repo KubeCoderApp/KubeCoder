@@ -19,8 +19,8 @@ one line per topic doc. Cross-cutting and system-level design lives in the root
 - [contracts.md](contracts.md) — the generated `internal/contracts` projection (never hand-edit) and
   the worker's own in-process structs.
 - [cexec.md](cexec.md) — exec into a sibling tool container via the k8s API; the grammar, cwd mirror,
-  the curated env allowlist (the security boundary), the per-tool login shell + skip-parity, and the
-  on-connect preflight.
+  the env mirror (ambient minus `KUBECODER_*` minus a denylist), the per-tool login shell +
+  skip-parity, and the on-connect preflight.
 - [project.md](project.md) — the pure-local `kc project` build/test/lint/setup runner over
   `.kubecoder/project.yaml`; the manifest + hand-written Go mirror, fail-fast terse output, `--project`
   selection, and the config.yaml↔project.yaml boundary.

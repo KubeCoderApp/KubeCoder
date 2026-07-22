@@ -13,11 +13,13 @@
 // (the WebSocket-preferred/SPDY-fallback executor, TerminalSizeQueue/SIGWINCH, and local raw-mode)
 // in NewDeps (seams.go — the ONLY file importing k8s.io/* and golang.org/x/term). Everything that
 // BUILDS the exec request and MAPS its result is a pure function tested with fakes — no real
-// cluster, exec, network, PTY, or raw-mode in any unit test (A6). cexec mirrors its full
-// invocation environment into the tool image minus a curated denylist (forwardEnv): shell/runtime
-// bookkeeping, k8s service-links, and toolchain-poisoning vars are dropped, HOME is kept, and
-// projected secrets (GH_TOKEN, the control token, catalog vars) now deliberately cross (accepted,
-// R1/D-7 — D031 isolation is retired for tool sidecars). The remote command runs under the tool's
+// cluster, exec, network, PTY, or raw-mode in any unit test (A6). cexec mirrors its invocation
+// environment into the tool image minus the KUBECODER_* platform block and a curated denylist
+// (forwardEnv): shell/runtime bookkeeping, k8s service-links, and toolchain-poisoning vars are
+// dropped, HOME is kept, and GH_TOKEN + catalog vars still cross (accepted, R1/D-7 — D031 isolation
+// is retired for tool sidecars). The KUBECODER_* platform vars are dropped because the controller
+// projects them onto every tool sidecar natively (slice 088), so a mirrored copy would only
+// export-shadow the container's own authoritative value. The remote command runs under the tool's
 // per-tool login shell (default `bash`; a near-scratch image such as the kaniko toolchain may declare
 // `sh`), written literally so a `bash` tool is byte-for-byte unchanged. When the target container
 // declares an activation wrapper it is prepended to the remote command, and a cheap on-connect probe
@@ -68,10 +70,11 @@ type ExecPlan struct {
 	Command   []string // always [<shell>,"-lc", <assembled body>] — <shell> is the tool's per-tool login shell (default "bash"); there is no [<shell>,"-l"] variant
 	Stdin     bool     // attach stdin (PTY, or a piped command); FALSE for -s (stdin already consumed)
 	TTY       bool     // the PTY decision result (also gates local raw mode — V15)
-	// EnvVars is the mirrored "K=V" env pairs — the full invocation environment minus the curated
-	// denylist (see forwardEnv), always including HOME and now deliberately including projected
-	// secrets (accepted, R1/D-7). The values are EXPORTED into Command's `<shell> -lc` body (the
-	// pods/exec subresource cannot set remote env vars), so the seam does not re-apply them.
+	// EnvVars is the mirrored "K=V" env pairs — the invocation environment minus the KUBECODER_*
+	// platform block and the curated denylist (see forwardEnv), always including HOME and the
+	// surviving secrets (GH_TOKEN, catalog vars — accepted, R1/D-7). The values are EXPORTED into
+	// Command's `<shell> -lc` body (the pods/exec subresource cannot set remote env vars), so the seam
+	// does not re-apply them.
 	EnvVars []string
 }
 
@@ -478,13 +481,16 @@ func underPath(p, base string) bool {
 	return strings.HasPrefix(p, strings.TrimRight(base, "/")+"/")
 }
 
-// forwardEnv mirrors the full invocation environment into the tool image MINUS a curated denylist.
-// It keeps every key that is a valid POSIX env name AND is not denied, as "K=V" pairs. HOME always
-// crosses (a minimal-image HOME fix); projected secrets (KUBECODER_CONTROL_TOKEN, GH_TOKEN, catalog
-// vars) and arbitrary user vars now cross too — accepted (R1/D-7). A malformed key name (which would
-// inject shell when written into the export clause) is still dropped by the POSIX-name guard BEFORE
-// the denylist test. It is a pure function over an INJECTED map (never a direct os.Environ() read —
-// A6) so its keep/drop guarantee is falsifiably testable. The output is sorted for determinism.
+// forwardEnv mirrors the invocation environment into the tool image, in full: ambient − KUBECODER_*
+// − the curated denylist. It keeps every key that is a valid POSIX env name, is NOT KUBECODER_*-
+// prefixed, and is not denied, as "K=V" pairs. HOME always crosses (a minimal-image HOME fix);
+// GH_TOKEN, catalog vars, and arbitrary user vars still cross — accepted (R1/D-7). The KUBECODER_*
+// platform vars are dropped because the controller projects them onto every tool sidecar natively
+// (slice 088), so a mirrored copy would only export-shadow the container's own authoritative value.
+// A malformed key name (which would inject shell when written into the export clause) is dropped by
+// the POSIX-name guard BEFORE both the prefix exclusion and the denylist. It is a pure function over
+// an INJECTED map (never a direct os.Environ() read — A6) so its keep/drop guarantee is falsifiably
+// testable. The output is sorted for determinism.
 func forwardEnv(src map[string]string) []string {
 	out := make([]string, 0, len(src))
 	for k, v := range src {
@@ -520,11 +526,22 @@ var denyEnvNames = map[string]struct{}{
 	"CURL_CA_BUNDLE": {}, "NODE_EXTRA_CA_CERTS": {}, "GIT_SSL_CAINFO": {},
 }
 
-// envAllowed reports whether an env key crosses into the tool image: a valid POSIX name that is not
-// denied. The POSIX-name guard runs FIRST — a malformed name can never be a legitimate mirror and,
-// emitted raw into an `export` statement, would inject shell (R5/D031).
+// kubecoderEnvPrefix is the KUBECODER_* platform-block namespace the controller projects onto every
+// tool sidecar natively (slice 088). cexec never mirrors a KUBECODER_* var: the kubelet-set value is
+// authoritative and unspoofable, so a mirrored copy would only export-shadow it. The exclusion is a
+// PREFIX rule (MY_KUBECODER_THING still crosses) and a layer ABOVE the denylist, not a denylist entry
+// — the denylist applies to the carried-over ambient layer, not to the platform layer.
+const kubecoderEnvPrefix = "KUBECODER_"
+
+// envAllowed reports whether an env key crosses into the tool image: a valid POSIX name that is
+// neither a KUBECODER_* platform var nor denied. The POSIX-name guard runs FIRST — a malformed name
+// can never be a legitimate mirror and, emitted raw into an `export` statement, would inject shell
+// (R5/D031) — so it gates every key ahead of the prefix exclusion and the denylist alike.
 func envAllowed(key string) bool {
 	if !posixEnvName.MatchString(key) {
+		return false
+	}
+	if strings.HasPrefix(key, kubecoderEnvPrefix) {
 		return false
 	}
 	return !envDenied(key)

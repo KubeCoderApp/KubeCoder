@@ -350,18 +350,21 @@ func TestCommandFormAttachesStdin(t *testing.T) {
 
 // --- TS-01: env denylist (FALSIFIABLE — the mirror keeps everything not denied) ---
 
-// TS-01-01 / TS-01-02: the full environment is mirrored MINUS the denylist. HOME, an arbitrary user
-// var, and previously-dropped secrets now CROSS; a representative of each denylist category is DROPPED.
+// TS-01-01 / TS-01-02 / WK-01: the mirror is ambient − KUBECODER_* − the denylist. HOME, an arbitrary
+// user var, and the surviving secret (GH_TOKEN) CROSS; every KUBECODER_* platform var (delivered
+// natively by the controller — slice 088) and a representative of each denylist category are DROPPED.
 func TestForwardEnvDenylist(t *testing.T) {
 	src := map[string]string{
-		// crossing: terminal/locale + HOME + arbitrary var + secrets (accepted, R1/D-7)
-		"TERM":                    "xterm",
-		"COLORTERM":               "truecolor",
-		"LANG":                    "en_US.UTF-8",
-		"LC_ALL":                  "en_US.UTF-8",
-		"HOME":                    "/home/coder",
-		"FOO":                     "bar",
-		"GH_TOKEN":                "ghp_x",
+		// crossing: terminal/locale + HOME + arbitrary var + the surviving secret (accepted, R1/D-7)
+		"TERM":      "xterm",
+		"COLORTERM": "truecolor",
+		"LANG":      "en_US.UTF-8",
+		"LC_ALL":    "en_US.UTF-8",
+		"HOME":      "/home/coder",
+		"FOO":       "bar",
+		"GH_TOKEN":  "ghp_x",
+		// KUBECODER_* platform block — crossed the mirror before slice 088, now dropped (the controller
+		// sets these natively, so a mirrored copy would only export-shadow the authoritative value).
 		"KUBECODER_CONTROL_TOKEN": "secret",
 		"KUBECODER_ENV_TOKEN":     "env-abc.s3cret",
 		// denylist representatives — one per category:
@@ -375,14 +378,12 @@ func TestForwardEnvDenylist(t *testing.T) {
 	got := forwardEnv(src)
 	sort.Strings(got)
 
-	// TS-01-01: the mirror keeps every non-denied key.
+	// TS-01-01: the mirror keeps every ambient key that is not KUBECODER_*-prefixed and not denied.
 	want := []string{
 		"COLORTERM=truecolor",
 		"FOO=bar",
 		"GH_TOKEN=ghp_x",
 		"HOME=/home/coder",
-		"KUBECODER_CONTROL_TOKEN=secret",
-		"KUBECODER_ENV_TOKEN=env-abc.s3cret",
 		"LANG=en_US.UTF-8",
 		"LC_ALL=en_US.UTF-8",
 		"TERM=xterm",
@@ -392,11 +393,15 @@ func TestForwardEnvDenylist(t *testing.T) {
 	}
 
 	keys := keySet(got)
-	// HOME + arbitrary var + secrets cross under the denylist.
-	for _, k := range []string{"HOME", "FOO", "GH_TOKEN", "KUBECODER_CONTROL_TOKEN", "KUBECODER_ENV_TOKEN"} {
+	// HOME + arbitrary var + the surviving secret cross.
+	for _, k := range []string{"HOME", "FOO", "GH_TOKEN"} {
 		if !keys[k] {
-			t.Errorf("%s did NOT cross — the mirror must keep everything not denied", k)
+			t.Errorf("%s did NOT cross — the mirror must keep every ambient key not KUBECODER_* and not denied", k)
 		}
+	}
+	// WK-01: the KUBECODER_* platform block is dropped — the mirror carries none of it.
+	if keys["KUBECODER_CONTROL_TOKEN"] || keys["KUBECODER_ENV_TOKEN"] {
+		t.Error("a KUBECODER_* platform var crossed — the mirror must drop the whole KUBECODER_ prefix")
 	}
 	// TS-01-02: a representative of EACH denylist category is dropped (falsifiable per-category).
 	if keys["PATH"] || keys["PWD"] {
@@ -407,6 +412,43 @@ func TestForwardEnvDenylist(t *testing.T) {
 	}
 	if keys["LD_PRELOAD"] || keys["PYTHONPATH"] {
 		t.Error("a toolchain-poisoner var crossed — LD_*/PYTHON* must be denied")
+	}
+}
+
+// WK-01/WK-02/WK-08: no KUBECODER_*-prefixed key survives the mirror — the plain platform vars, the
+// two control-Secret tokens, AND the ambient-only KUBECODER_SESSION_NAME (the tenth var a reader
+// expects to survive because it is not in the pod spec — it lives only in a session shell). A key
+// spelled EXACTLY `KUBECODER_` is dropped; a key that merely CONTAINS the prefix still crosses (this
+// is a PREFIX rule, not a substring rule).
+func TestForwardEnvDropsKubecoderPrefix(t *testing.T) {
+	got := forwardEnv(map[string]string{
+		// the platform block — now delivered natively by the controller (slice 088)
+		"KUBECODER_ENVIRONMENT_ID": "env-1",
+		"KUBECODER_CONTROL_PORT":   "8080",
+		"KUBECODER_CONTROLLER_URL": "http://c",
+		"KUBECODER_WORK_ROOT":      "/work",
+		"KUBECODER_TOOL_NAME":      "esp-idf",
+		"KUBECODER_CONTROL_TOKEN":  "ctrl_secret",
+		"KUBECODER_ENV_TOKEN":      "env-abc.s3cret",
+		// the ambient-only tenth var — crossed the mirror before slice 088, dropped now
+		"KUBECODER_SESSION_NAME": "claude-1",
+		// exactly the prefix, nothing after — a valid POSIX name, still dropped
+		"KUBECODER_": "x",
+		// survivors: an ordinary var, a secret, and a var that merely CONTAINS the prefix mid-name
+		"GH_TOKEN":          "ghp_x",
+		"TERM":              "xterm",
+		"MY_KUBECODER_HINT": "keep",
+	})
+	want := []string{"GH_TOKEN=ghp_x", "MY_KUBECODER_HINT=keep", "TERM=xterm"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("forwardEnv = %v, want EXACTLY %v (every KUBECODER_ prefix dropped; a mid-name substring kept)", got, want)
+	}
+	// Falsifiable: no surviving key is KUBECODER_*-prefixed (a mid-name substring like
+	// MY_KUBECODER_HINT is fine — the rule is a prefix, not a substring).
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "KUBECODER_") {
+			t.Errorf("forwardEnv kept a KUBECODER_*-prefixed key: %q", kv)
+		}
 	}
 }
 
@@ -463,9 +505,10 @@ func TestPlanEnvMirrored(t *testing.T) {
 	}
 }
 
-// TS-02-02: the mirrored env is exported INTO the bash -lc body (the exec subresource cannot set env
-// vars) — including HOME and the secrets now (the inverse of the old "secrets must never appear"),
-// while a denied bookkeeping var (PATH) is NOT exported.
+// TS-02-02 / WK-01: the mirrored env is exported INTO the bash -lc body (the exec subresource cannot
+// set env vars) — HOME + terminal/locale + the surviving secret (GH_TOKEN) are exported, while a
+// denied bookkeeping var (PATH) AND every KUBECODER_* platform var (delivered natively — slice 088,
+// including the ambient-only KUBECODER_SESSION_NAME) are NOT.
 func TestBodyExportsMirroredEnv(t *testing.T) {
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
@@ -476,6 +519,7 @@ func TestBodyExportsMirroredEnv(t *testing.T) {
 		"HOME":                    "/home/coder",
 		"GH_TOKEN":                "ghp_secret",
 		"KUBECODER_CONTROL_TOKEN": "ctrl_secret",
+		"KUBECODER_SESSION_NAME":  "claude-1",
 		"PATH":                    "/bin",
 	}
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
@@ -485,8 +529,8 @@ func TestBodyExportsMirroredEnv(t *testing.T) {
 	if !strings.HasPrefix(body, "export ") {
 		t.Errorf("body = %q, want a leading export clause", body)
 	}
-	// HOME + terminal/locale + the secrets are all exported (single-quoted).
-	for _, want := range []string{"TERM='xterm'", "LANG='en_US.UTF-8'", "HOME='/home/coder'", "GH_TOKEN='ghp_secret'", "KUBECODER_CONTROL_TOKEN='ctrl_secret'"} {
+	// HOME + terminal/locale + the surviving secret are all exported (single-quoted).
+	for _, want := range []string{"TERM='xterm'", "LANG='en_US.UTF-8'", "HOME='/home/coder'", "GH_TOKEN='ghp_secret'"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body = %q, want it to export %q", body, want)
 		}
@@ -497,6 +541,11 @@ func TestBodyExportsMirroredEnv(t *testing.T) {
 	// a denied bookkeeping var is NOT exported (so the tool image's own PATH wins).
 	if strings.Contains(body, "PATH=") {
 		t.Errorf("body = %q exported the denied PATH", body)
+	}
+	// no KUBECODER_* platform var is exported — the controller sets it natively, so a mirrored copy
+	// would only export-shadow the authoritative value (slice 088).
+	if strings.Contains(body, "KUBECODER_") {
+		t.Errorf("body = %q exported a KUBECODER_* platform var (must not cross the mirror)", body)
 	}
 }
 
@@ -514,16 +563,19 @@ func TestExportPrefixEscapesValues(t *testing.T) {
 
 // A malicious env KEY (a non-POSIX name carrying shell metacharacters) is DROPPED by the POSIX-name
 // guard, so it can never be written raw into an `export KEY=…` statement and inject a command. POSIX
-// name validation runs BEFORE the denylist and is the injection guard (security/R5/D031).
+// name validation runs BEFORE both the KUBECODER_ prefix exclusion and the denylist, and is the
+// injection guard (security/R5/D031, WK-03) — including for a malformed KUBECODER_-prefixed key,
+// which the guard drops FIRST so the prefix check is never the thing keeping shell out of the clause.
 func TestForwardEnvDropsMalformedKey(t *testing.T) {
 	got := forwardEnv(map[string]string{
-		"LC_ALL":           "C", // legitimate — kept
-		"LC_x; echo PWNED": "v", // injects via the KEY — must be dropped
-		"LC_a=b":           "v", // embedded '=' — malformed name, dropped
-		"LC_ ":             "v", // space — malformed name, dropped
-		"LC_$(id)":         "v", // command substitution in the name, dropped
-		"TERM\nLC_y=pwn":   "v", // newline-injected key, dropped
-		"2LC_BAD":          "v", // leading digit — not a POSIX name, dropped
+		"LC_ALL":                  "C", // legitimate — kept
+		"LC_x; echo PWNED":        "v", // injects via the KEY — must be dropped
+		"KUBECODER_x; echo PWNED": "v", // malformed AND KUBECODER_-prefixed — the POSIX guard drops it FIRST
+		"LC_a=b":                  "v", // embedded '=' — malformed name, dropped
+		"LC_ ":                    "v", // space — malformed name, dropped
+		"LC_$(id)":                "v", // command substitution in the name, dropped
+		"TERM\nLC_y=pwn":          "v", // newline-injected key, dropped
+		"2LC_BAD":                 "v", // leading digit — not a POSIX name, dropped
 	})
 	want := []string{"LC_ALL=C"}
 	if !reflect.DeepEqual(got, want) {
