@@ -129,14 +129,9 @@ and its coexistence with `/create` all live in [navigation.md](navigation.md).
 When the controller refuses an action synchronously — admission `409`, namespace `403`, validation
 `422` — the bot renders the `problem+json` body **inline as a fresh message** (`refusal()` in
 `render.py`, posted by `_refuse` in `handlers.py`), so the originating menu or detail message stays
-put and the operator can read the reason and retry from where they were.
-
-The two **typed-input** flows are the exception (D173): they have already put a placeholder on
-screen claiming work is in flight, so their refusal is edited **into** that placeholder by
-`_refuse_into` — no orphan still reading "Renaming…", and no extra message beneath it. That is a
-sibling of `_refuse`, not a change to it: `_refuse`'s eight other call sites have no placeholder and
-must leave the view the operator acted from put, so they keep fresh-sending. (`refusal()` returns a
-`str`, so `_refuse_into` wraps it in a `RenderedMessage` to reach the single send/edit path.)
+put and the operator can read the reason and retry from where they were. The two **typed-input**
+flows (D173) are no different: their refusal also fresh-sends via `_refuse`, below the placeholder,
+which is left in place.
 
 The copy is operator-facing:
 the problem title and detail, plus, for an `admission-blocked` capacity refusal, a concrete
