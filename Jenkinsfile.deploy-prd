@@ -2,7 +2,7 @@ library('JenkinsPipelineUtils') _
 
 properties([
     parameters([
-        string(name: 'source_build', defaultValue: '', description: 'Source KubeCoder/KubeCoder dev build number to promote. Leave empty to use the last successful build.')
+        string(name: 'source_build', defaultValue: '', description: 'Source KubeCoder/Build-Main dev build number to promote. Leave empty to use the last successful build.')
     ])
 ])
 
@@ -22,10 +22,10 @@ podTemplate(inheritFrom: 'jenkins-agent', containers: [
             if (params.source_build?.trim()) {
                 sourceDevBuild = params.source_build.trim().toInteger()
             } else {
-                sourceDevBuild = utils.lastSuccessfulBuildNumber('KubeCoder/KubeCoder')
+                sourceDevBuild = utils.lastSuccessfulBuildNumber('KubeCoder/Build-Main')
             }
             echo "========================================"
-            echo "Promoting KubeCoder/KubeCoder #${sourceDevBuild}"
+            echo "Promoting KubeCoder/Build-Main #${sourceDevBuild}"
             echo "========================================"
             currentBuild.description = "Promoted dev #${sourceDevBuild}"
         }
