@@ -162,12 +162,15 @@ default they share) so neither stage is left half-coupled.
 ## A controller rollback does not roll the worker binary back (Triage #219)
 
 `cexec` and the worker daemon ship in the read-only worker **ImageVolume** (D121), whose chart
-reference is a mutable, un-pinned `registry:5000/kubecoder-worker:latest`
-(`charts/kubecoder/values.yaml`). It rides in the `controllerConfig` document — the image half D145's
+reference is a mutable, un-pinned `registry:5000/kubecoder-worker` tag — `:latest` in
+`charts/kubecoder/values.yaml`, overridden per stage to `:dev-latest`/`:prd-latest` by the deploy
+overlay (`configs/prd/kubecoder/{dev,prd}/values.yaml`). It rides in the `controllerConfig` document — the image half D145's
 version pinning does not yet cover and that the deploy pipeline's digest resolution does not reach (it
 resolves only the template-interpolated controller/bot `image:` references, not the `controllerConfig`
-block). The binary a pod runs is therefore bound at **pull** time, not by the chart revision or the
-`source_build` a `Deploy-PRD` promotion pins — so **rolling the controller back to an earlier build
+block). The binary a pod runs is therefore bound at **pull** time — card 304 set `pullPolicy: Always`
+on the ImageVolume so a recreate genuinely re-pulls the current tag; before that, the non-`latest`
+stage tag resolved `IfNotPresent` and a recreate re-used the node's cached layer — not by the chart
+revision or the `source_build` a `Deploy-PRD` promotion pins — so **rolling the controller back to an earlier build
 does not roll the worker binary back with it.**
 
 This first bites with the slice-088 platform block (D181,
