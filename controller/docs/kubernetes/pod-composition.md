@@ -48,7 +48,9 @@ manifest order, then tools in `tools` declaration order** (inline tools and tool
 interleaved exactly as authored; a selector dropped for naming no catalog toolchain leaves no gap and
 shifts nothing). Empty (`""`) instructions contribute no section, and the
 whole projection stays out of the restart fingerprint (a text change re-renders CLAUDE.md but does
-not re-constitute the pod).
+not re-constitute the pod). The catalog's sibling **`description`** field (D183, operator-facing) is
+**not** projected here — the composer reads only `.instructions`; see
+[config-model.md](../config/config-model.md).
 
 The same ConfigMap carries a **second data key** `tool-activation.json` (D117/D144) — a sibling
 raw-JSON file, deliberately **not** a `WorkerEnvConfig` field, so it stays off the Go-codegen closure

@@ -177,6 +177,24 @@ blank/whitespace-only `shell` refuses startup, and declaring exactly **one** of
 startup. The isolated toolchain **container** stays in the `assert_memory_limits` loop unchanged, so
 it is still guarded for `resources.limits.memory` + an explicit `command`.
 
+## Catalog `description` vs `instructions` (D183)
+
+Each catalog `ServiceConfig`/`ToolchainConfig` carries **two** free-text fields that never mix:
+
+- **`description`** — a one-line, **operator-facing** blurb served by `GET /catalog` / `kc catalog`
+  ([api-boundary.md](../architecture/api-boundary.md), D182), so an operator authoring
+  `.kubecoder/config.yaml` can see what each catalog name is for. It is **never projected into the
+  env pod** — the pod composer reads only `.instructions`
+  ([pod-composition.md](../kubernetes/pod-composition.md)).
+- **`instructions`** — the **agent-facing** CLAUDE.md guidance the controller projects into the env
+  pod so *Claude* knows what a service/tool does (D147). It keeps that job entirely; `description`
+  adds nothing to it and takes nothing from it.
+
+Both default to `""`, so the fields land ahead of the chart that populates them — the catalog
+`description` strings are a cross-repo deploy tail the operator applies to the chart values, not a
+controller change. Until they are populated, `kc catalog` renders empty descriptions, which is why
+the mechanism (a description flowing config → `/catalog`) is what is tested, not the content.
+
 ## Operational settings
 
 `Settings` is read from the pod **environment** (not the file): the surface-① API token, the

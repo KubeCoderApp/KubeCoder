@@ -135,6 +135,28 @@ def test_service_and_toolchain_instructions_default_empty() -> None:
     assert config.toolchains["esp-idf"].instructions == ""
 
 
+# --- slice 089: catalog service/toolchain `description` (D183) --------------------------
+
+
+def test_service_and_toolchain_round_trip_description(tmp_path: Path) -> None:
+    # D183: a catalog service and toolchain each accept and round-trip a one-line `description`
+    # blurb — the operator-facing catalog text, DISTINCT from `instructions` (D147).
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["services"]["postgres"]["description"] = "Postgres 16 relational database."
+    data["toolchains"]["esp-idf"]["description"] = "ESP-IDF firmware toolchain."
+    config = load_config(_write(tmp_path, data))
+    assert config.services["postgres"].description == "Postgres 16 relational database."
+    assert config.toolchains["esp-idf"].description == "ESP-IDF firmware toolchain."
+
+
+def test_service_and_toolchain_description_default_empty() -> None:
+    # `description` defaults to "" so the field lands ahead of the chart that populates it (the 10
+    # strings are a cross-repo close-out step, not a task) — existing configs parse unchanged.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.services["minio"].description == ""
+    assert config.toolchains["esp-idf"].description == ""
+
+
 # --- slice 055: ToolchainConfig activationWrapper + shmSize (CT-07) ---------------------
 
 

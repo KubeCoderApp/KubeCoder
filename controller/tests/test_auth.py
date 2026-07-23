@@ -458,3 +458,79 @@ def test_operator_token_rename_unrestricted(
     )
     assert resp.status_code == 200
     assert metadata_store.read(ENV_ID).name == "by-operator"
+
+
+# --- slice 089: the env self-read joins the whitelist (GET /environments/{envId}) -------
+
+
+def _self_read_setup(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    core: FakeCoreV1,
+) -> Any:
+    """A running ENV_ID whose GET /environments/{envId} returns 200 for an authorized principal."""
+    write_env(metadata_store, ENV_ID, "pvginkel/DesignAssistant", manifest=SAMPLE_MANIFEST)
+    context = make_context(config, settings, metadata_store, core_v1=core)
+    context.cache.set_pod(ENV_ID, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    return context
+
+
+def test_env_token_own_self_read_allowed(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The env's own self-action token self-reads its OWN env (D184, `read` on the whitelist) → 200,
+    # and it is really this env's snapshot.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, ENV_ID, _env_token(ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.get(f"/environments/{ENV_ID}", headers=_bearer(_env_token(ENV_ID)))
+    assert resp.status_code == 200
+    assert resp.json()["envId"] == ENV_ID
+
+
+def test_env_token_cross_env_self_read_403(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Env B's token on env A's self-read route → 403 (parses to B + matches B's Secret, but the
+    # route's {env_id} is A). The default-deny cross-env boundary holds for `read` like for sync.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    _seed_self_action_secret(core, OTHER_ENV_ID, _env_token(OTHER_ENV_ID))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    resp = client.get(f"/environments/{ENV_ID}", headers=_bearer(_env_token(OTHER_ENV_ID)))
+    assert resp.status_code == 403
+    assert resp.json()["type"] == "forbidden"
+
+
+def test_self_read_absent_or_garbage_bearer_401(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # No bearer and a garbage bearer both → 401 on the self-read route (it still authenticates — it
+    # is NOT the unauthenticated /catalog).
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    assert client.get(f"/environments/{ENV_ID}").status_code == 401
+    assert client.get(f"/environments/{ENV_ID}", headers=_bearer("no-dot-here")).status_code == 401
+
+
+def test_operator_self_read_unrestricted_and_unknown_env_404(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The operator token stays unrestricted on the self-read (200 for a real env); an unknown env
+    # under the operator token still 404s — the response shape/behaviour is otherwise unchanged.
+    core = FakeCoreV1()
+    context = _self_read_setup(config, settings, metadata_store, core)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(context))
+    assert client.get(f"/environments/{ENV_ID}", headers=OPERATOR).status_code == 200
+    assert client.get("/environments/ghost-000000", headers=OPERATOR).status_code == 404

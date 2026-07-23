@@ -2,9 +2,10 @@
 
 Phase 3a wires the read surface — environments (list/get), repo discovery, profiles,
 capacity, health — against a :class:`~kubecoder_controller.context.ControllerContext`.
-This module declares four unauthenticated routes — the two k8s probes (``/healthz``, ``/readyz``)
-and the two browser-followed redirects (``/environments/{env_id}/tunnel/open``, D089;
-``/logs/{env_id}``, D171); every other route declared here requires the surface ① bearer token.
+This module declares five unauthenticated routes — the two k8s probes (``/healthz``, ``/readyz``),
+the two browser-followed redirects (``/environments/{env_id}/tunnel/open``, D089;
+``/logs/{env_id}``, D171), and the in-pod-facing catalog read (``/catalog``, D182); every other
+route declared here requires the surface ① bearer token.
 FastAPI additionally serves ``/openapi.json``, ``/docs`` and ``/redoc`` without a bearer (not
 overridden below) — see ``controller/docs/architecture/auth.md`` for the full open surface. The
 mutating endpoints (create/stop/start/delete + the tunnel proxy) land in 3b.
@@ -26,6 +27,10 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 
 from kubecoder_contracts import (
     CapacityView,
+    CatalogPortView,
+    CatalogServiceView,
+    CatalogToolchainView,
+    CatalogView,
     CodeTunnelProfile,
     CreateEnvironmentRequest,
     Environment,
@@ -51,7 +56,12 @@ from kubecoder_contracts import (
     TunnelStatus,
 )
 
-from .auth import SELF_ACTION_RENAME, SELF_ACTION_SYNC, make_self_action_guard
+from .auth import (
+    SELF_ACTION_READ,
+    SELF_ACTION_RENAME,
+    SELF_ACTION_SYNC,
+    make_self_action_guard,
+)
 from .config import profile_memory_limit
 from .context import ControllerContext
 from .errors import (
@@ -59,6 +69,7 @@ from .errors import (
     problem_exception_handler,
     request_validation_exception_handler,
 )
+from .podcomposer import CatalogUnavailable, SecretCatalog
 from .repos import GithubUnavailable
 
 # A module-level singleton default so a truly body-less ``POST .../sync`` resolves to a
@@ -145,6 +156,7 @@ def create_app(context: ControllerContext) -> FastAPI:
     operator_only = [Depends(guard(None))]
     sync_auth = [Depends(guard(SELF_ACTION_SYNC))]
     rename_auth = [Depends(guard(SELF_ACTION_RENAME))]
+    read_auth = [Depends(guard(SELF_ACTION_READ))]
 
     # --- health ------------------------------------------------------------------------
 
@@ -168,8 +180,11 @@ def create_app(context: ControllerContext) -> FastAPI:
         items = await anyio.to_thread.run_sync(lambda: context.store.list(status, repo))
         return ListResponse[Environment](items=items)
 
-    @app.get("/environments/{env_id}", response_model=Environment, dependencies=operator_only)
+    @app.get("/environments/{env_id}", response_model=Environment, dependencies=read_auth)
     async def get_environment(env_id: str) -> Environment:
+        # `read` is on the self-action whitelist (D184), so an env principal may self-read its OWN
+        # env; the operator token stays unrestricted and a cross-env/absent token is refused by the
+        # guard before this runs.
         env = await anyio.to_thread.run_sync(context.store.get, env_id)
         if env is None:
             raise ProblemException(404, ProblemType.not_found, f"environment {env_id!r} not found")
@@ -544,5 +559,47 @@ def create_app(context: ControllerContext) -> FastAPI:
     @app.get("/capacity", response_model=CapacityView, dependencies=operator_only)
     async def capacity() -> CapacityView:
         return await anyio.to_thread.run_sync(context.capacity.capacity)
+
+    # --- catalog (read-only, UNAUTHENTICATED) ------------------------------------------
+    # The fifth open route (joins /healthz, /readyz, tunnel/open, /logs) — the in-pod-facing
+    # config.yaml-authoring view (D182). No auth dependency: 200 with no bearer AND with an invalid
+    # one. Services/toolchains/profiles are a pure read of the mounted config (D058), emitted in
+    # config-file order; the secret NAMES are a live keys-only read of the ESO Secret (D031).
+
+    def _catalog_secret_names() -> list[str]:
+        # Blocking cluster read (SecretCatalog.names() → get_secret), so the route runs it off the
+        # loop. A Secret's data keys have no config-file order, so sort them for a stable payload.
+        catalog = SecretCatalog(context.k8s, context.settings.catalog_secret_name)
+        try:
+            return sorted(catalog.names())
+        except CatalogUnavailable:
+            # Ruling A: an unreadable/incomplete catalog degrades `secrets` to empty and still
+            # answers 200 — /catalog never returns an error status. The other sections are pure
+            # config reads and are unaffected.
+            return []
+
+    @app.get("/catalog", response_model=CatalogView)
+    async def catalog() -> CatalogView:
+        secrets = await anyio.to_thread.run_sync(_catalog_secret_names)
+        return CatalogView(
+            services=[
+                CatalogServiceView(
+                    name=name,
+                    description=service.description,
+                    ports=[CatalogPortView(port=p.port, type=p.type) for p in service.ports],
+                )
+                for name, service in context.config.services.items()
+            ],
+            toolchains=[
+                CatalogToolchainView(
+                    name=name,
+                    description=toolchain.description,
+                    ports=[CatalogPortView(port=p.port, type=p.type) for p in toolchain.ports],
+                )
+                for name, toolchain in context.config.toolchains.items()
+            ],
+            secrets=secrets,
+            profiles=list(context.config.profiles),
+        )
 
     return app

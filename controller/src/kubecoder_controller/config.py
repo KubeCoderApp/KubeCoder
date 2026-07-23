@@ -139,6 +139,10 @@ class ServiceConfig(ConfigModel):
     # sidecar is ephemeral (its writes go to the container layer, lost on restart).
     data_path: str | None = None
     ports: list[ServicePort] = Field(default_factory=list)
+    # One-line operator-facing catalog blurb, served by ``GET /catalog`` / ``kc catalog`` (D183).
+    # DISTINCT from ``instructions`` (D147) and NEVER projected into the env pod — it describes the
+    # service in the catalog only. Empty ("") until the chart populates it.
+    description: str = ""
     # Free-text guidance the controller projects into the env-pod CLAUDE.md so the agent knows
     # what this service does (D147). Sourced from the SHARED catalog, so the same blurb renders in
     # every env that uses this service. Static text — no parameterization/templating (ports/commands
@@ -188,6 +192,10 @@ manifest.ManifestTool` fields exactly (D117), so a curated toolchain gains the s
     """
 
     container: dict[str, Any]  # raw k8s sidecar spec (D029); memory limit + command validated
+    # One-line operator-facing catalog blurb, served by ``GET /catalog`` / ``kc catalog`` (D183).
+    # DISTINCT from ``instructions`` (D147) and NEVER projected into the env pod. Empty ("") until
+    # the chart populates it.
+    description: str = ""
     # Free-text guidance the controller projects into the env-pod CLAUDE.md so the agent knows what
     # this toolchain does (D147). Sourced from the SHARED catalog (like ``ServiceConfig``, unlike an
     # inline ``ManifestTool`` which carries its own), so the same blurb renders in every env that

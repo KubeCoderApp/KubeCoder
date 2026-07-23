@@ -314,6 +314,28 @@ def test_env_config_map_instruction_sections_omit_empty() -> None:
     assert [s["name"] for s in env["instructionSections"]] == ["minio"]
 
 
+def test_description_is_not_projected_into_the_pod() -> None:
+    # D183: `description` is the operator-facing catalog blurb — DISTINCT from `instructions` (D147)
+    # and NEVER projected into the env pod. A populated description on the in-use services + tool
+    # must appear NOWHERE in the composed objects (the composer reads only `.instructions`).
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    blurb = "SENTINEL-catalog-description-must-not-reach-the-pod"
+    config_dict["services"]["minio"]["description"] = blurb
+    config_dict["services"]["postgres"]["description"] = blurb
+    config_dict["toolchains"]["esp-idf"]["description"] = blurb
+    manifest_dict = {
+        **SAMPLE_MANIFEST,
+        "services": [{"use": "minio", "expose": [9000]}, "postgres"],
+        "tools": [{"use": "esp-idf"}],
+    }
+    composed = _compose_manifest(manifest_dict, config_dict=config_dict)
+    serialized = json.dumps(dataclasses.asdict(composed), default=str)
+    assert blurb not in serialized
+    # And specifically nowhere in the instructionSections it DOES project (they carry instructions).
+    env = json.loads(composed.config_map["data"]["env.json"])
+    assert all(blurb not in s["instructions"] for s in env["instructionSections"])
+
+
 def test_instruction_sections_same_catalog_blurb_across_envs() -> None:
     # CT-09: service/toolchain instructions are shared-catalog sourced, so the SAME service used in
     # two different envs renders the identical blurb (not a per-env override).

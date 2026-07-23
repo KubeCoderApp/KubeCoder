@@ -31,15 +31,18 @@ The surface:
 - **repos** — `GET /repos` (+ `?q=` search), `GET /repos/recent` (see
   [repo-discovery.md](../config/repo-discovery.md)).
 - **profiles & capacity** — `GET /profiles`, `GET /capacity`.
+- **catalog** — `GET /catalog`, the unauthenticated deploy-time catalog (services/toolchains/secret
+  names/profiles) the in-pod `kc catalog` reads to author `config.yaml` (D182; [auth.md](auth.md)).
 - **health** — `GET /healthz`, `GET /readyz` (Kubernetes probes).
 - **logs redirect** — `GET /logs/{envId}` → the env's container logs in Headlamp (D171, below).
 
-**Four** of the routes above are unauthenticated: the two health probes, which are machine-called,
-and the two browser-followed redirects `GET .../tunnel/open` and `GET /logs/{envId}`. Every other
-route listed here requires the bearer token. Note this counts only what *this API declares* — FastAPI
-also serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc` unauthenticated, which
-[auth.md](auth.md) covers as part of the exposed open surface. Both redirects are covered in their
-own sections below; the auth model itself is [auth.md](auth.md).
+**Five** of the routes above are unauthenticated: the two health probes, which are machine-called,
+the two browser-followed redirects `GET .../tunnel/open` and `GET /logs/{envId}`, and `GET /catalog`
+— which is neither a probe nor a redirect but the open, in-pod-facing catalog read (D182). Every
+other route listed here requires the bearer token. Note this counts only what *this API declares* —
+FastAPI also serves `/openapi.json`, `/docs`, `/docs/oauth2-redirect` and `/redoc` unauthenticated,
+which [auth.md](auth.md) covers as part of the exposed open surface. Both redirects and `/catalog`
+are covered in [auth.md](auth.md); the redirects also have their own sections below.
 
 ## Status codes & the async shape
 
@@ -55,8 +58,9 @@ library-exception text never goes there; it goes to the log. Both: [errors.md](e
 
 Surface ① is normally driven by the operator (the bot) with the global operator token, which is
 **unrestricted**. As of slice 039 it also admits a per-env **self-action token** — an env-scoped
-principal authorized **only** for its own env's whitelisted self-actions (`sync` today), default-deny
-everywhere else. This is how the worker's short-lived in-pod CLI reaches the controller for its own
+principal authorized **only** for its own env's whitelisted self-actions (`sync`, `rename`, `read`),
+default-deny everywhere else. This is how the worker's short-lived in-pod CLI reaches the controller
+for its own
 env (D101): the action still goes through this one boundary (reinforcing D043) rather than mutating
 cluster state directly, and the long-lived worker *server* still never calls the controller. The
 principal resolution + the self-action guard (200/401/403 semantics) are documented in
@@ -64,7 +68,7 @@ principal resolution + the self-action guard (200/401/403 semantics) are documen
 
 ## The tunnel-open redirect (D089)
 
-`GET /environments/{id}/tunnel/open` is deliberately **unauthenticated** (one of the four this API
+`GET /environments/{id}/tunnel/open` is deliberately **unauthenticated** (one of the five this API
 declares open — see below): it is a tappable https link the operator opens from Telegram, which
 **307-redirects** to
 the worker's raw `vscode://` deep link. The controller rewrites the *surfaced* tunnel URL to this
@@ -119,11 +123,13 @@ there are no failure modes here to conflate. Because the id is never validated, 
 `Location` header as caller input; `RedirectResponse` percent-quotes that value, so a hostile path
 segment is encoded rather than splitting the response.
 
-**Surface ① therefore declares four open routes:** `/healthz` and `/readyz` (k8s probes,
-machine-called) and `tunnel/open` + `/logs/{envId}` (browser-followed redirects) — plus the
-framework's own documentation routes, which [auth.md](auth.md) accounts for. The two redirects are
-open for the
+**Surface ① therefore declares five open routes:** `/healthz` and `/readyz` (k8s probes,
+machine-called), `tunnel/open` + `/logs/{envId}` (browser-followed redirects), and `/catalog` (the
+open in-pod catalog read, D182) — plus the framework's own documentation routes, which
+[auth.md](auth.md) accounts for. The two redirects are open for the
 same reason: the operator follows them from a Telegram message, in a browser, which carries no
-bearer token. The controller Service they sit on is published LAN-only (`isPublic: false`). Neither
-redirect *target* is controller-owned: `tunnel/open`'s is the worker's `vscode://` deep link, and
-`/logs/{envId}`'s is whatever Headlamp the operator configured.
+bearer token. `/catalog` is open because an env principal cannot authenticate on a route with no
+`{env_id}`, and its payload carries no credential ([auth.md](auth.md)). The controller Service they
+sit on is published LAN-only (`isPublic: false`). Neither redirect *target* is controller-owned:
+`tunnel/open`'s is the worker's `vscode://` deep link, and `/logs/{envId}`'s is whatever Headlamp the
+operator configured.

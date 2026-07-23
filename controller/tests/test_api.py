@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -34,6 +35,7 @@ from kubecoder_controller.worker_client import WorkerUnreachable
 from .conftest import (
     CATALOG_SECRET_NAME,
     SAMPLE_CATALOG_KEYS,
+    SAMPLE_CONFIG,
     SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     FakeCoreV1,
@@ -139,6 +141,104 @@ def test_capacity(client: TestClient) -> None:
     assert body["node"] == "srvk8s4"
     assert body["allocatableMemory"] == "64Gi"
     assert body["runningTotalMemory"] == "8Gi"
+
+
+# --- slice 089: GET /catalog (read-only, unauthenticated) -------------------------------
+
+
+def _catalog_config() -> ControllerConfig:
+    """SAMPLE_CONFIG with per-service/toolchain `description`s and a `tcp/udp` port (D084) so the
+    catalog payload exercises the description projection and the full port-type domain."""
+    config_dict = copy.deepcopy(SAMPLE_CONFIG)
+    config_dict["services"]["postgres"]["description"] = "Postgres 16 relational database."
+    config_dict["services"]["postgres"]["ports"] = [{"port": 5432, "type": "tcp/udp"}]
+    config_dict["services"]["minio"]["description"] = "MinIO S3-compatible object store."
+    config_dict["toolchains"]["esp-idf"]["description"] = "ESP-IDF firmware toolchain."
+    return ControllerConfig.model_validate(config_dict)
+
+
+def _catalog_client(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    *,
+    core: FakeCoreV1 | None = None,
+) -> tuple[TestClient, ControllerContext]:
+    context = make_context(
+        config, settings, metadata_store, core_v1=core if core is not None else FakeCoreV1()
+    )
+    return TestClient(create_app(context)), context
+
+
+def test_catalog_is_open_with_no_bearer(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The route carries NO auth dependency: 200 with no Authorization header (mirrors tunnel/open).
+    client, _ = _catalog_client(_catalog_config(), settings, metadata_store)
+    assert client.get("/catalog").status_code == 200
+
+
+def test_catalog_is_open_even_with_invalid_token(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # An invalid bearer still 200s — the route ignores the header entirely (the assertion that stops
+    # a later refactor from wrapping it in operator_only).
+    client, _ = _catalog_client(_catalog_config(), settings, metadata_store)
+    resp = client.get("/catalog", headers={"Authorization": "Bearer not-the-real-token"})
+    assert resp.status_code == 200
+
+
+def test_catalog_payload_is_names_descriptions_ports_in_config_order(
+    settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Services/toolchains carry name/description/ports and NOTHING else, in config-file order; a
+    # populated description flows config → endpoint (the controller half of CT-17); profiles are
+    # names in config order; the top-level shape is exactly the four composite lists.
+    client, _ = _catalog_client(_catalog_config(), settings, metadata_store)
+    body = client.get("/catalog").json()
+
+    assert set(body) == {"services", "toolchains", "secrets", "profiles"}
+    assert [s["name"] for s in body["services"]] == ["postgres", "minio"]  # config order
+    postgres, minio = body["services"]
+    assert set(postgres) == {"name", "description", "ports"}
+    assert postgres["description"] == "Postgres 16 relational database."
+    assert postgres["ports"] == [{"port": 5432, "type": "tcp/udp"}]  # D084 tcp/udp domain
+    assert minio["description"] == "MinIO S3-compatible object store."
+    assert minio["ports"] == [{"port": 9000, "type": "http"}]
+
+    assert [t["name"] for t in body["toolchains"]] == ["esp-idf"]
+    toolchain = body["toolchains"][0]
+    assert set(toolchain) == {"name", "description", "ports"}
+    assert toolchain["description"] == "ESP-IDF firmware toolchain."
+    assert toolchain["ports"] == [{"port": 8080, "type": "tcp"}]
+
+    assert body["profiles"] == ["claude-dev"]  # names in config order
+
+
+def test_catalog_secrets_are_live_eso_catalog_keys(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # `secrets` are the live ESO catalog Secret's data KEYS (SecretCatalog.names(), keys-only per
+    # D031) — make_context seeds SAMPLE_CATALOG_KEYS — served sorted for a stable payload.
+    client, _ = _catalog_client(config, settings, metadata_store)
+    body = client.get("/catalog").json()
+    assert body["secrets"] == sorted(SAMPLE_CATALOG_KEYS)
+
+
+def test_catalog_secrets_empty_and_200_on_catalog_unavailable(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Ruling A: when the ESO catalog Secret is unreadable (SecretCatalog.names() raises
+    # CatalogUnavailable) the `secrets` list is empty and the response is STILL 200 — /catalog never
+    # returns an error status. The pure-config sections are unaffected.
+    core = FakeCoreV1()
+    client, _ = _catalog_client(_catalog_config(), settings, metadata_store, core=core)
+    core.secrets.pop(CATALOG_SECRET_NAME, None)  # the ESO Secret has not materialised
+    resp = client.get("/catalog")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["secrets"] == []
+    assert [s["name"] for s in body["services"]] == ["postgres", "minio"]  # config reads unaffected
 
 
 def test_repos_list_search_recent(client: TestClient) -> None:
@@ -1280,14 +1380,15 @@ def test_unauthenticated_surface_is_exactly_the_known_routes(
             if client.request(method, probe_path).status_code != 401:
                 declared_open.add(f"{method} {route.path}")
 
-    # The four surface ① declares. Anything else reaching this set is a route that forgot its guard;
-    # anything leaving it is a redirect that has been wrapped in one (which would break the
-    # operator's Telegram links, since a browser follow carries no bearer).
+    # The five surface ① declares. Anything else reaching this set is a route that forgot its guard;
+    # anything leaving it is a redirect (or /catalog) that has been wrapped in one — which would
+    # break the operator's Telegram links / the in-pod catalog read, since neither carries a bearer.
     assert declared_open == {
         "GET /healthz",
         "GET /readyz",
         "GET /environments/{env_id}/tunnel/open",
         "GET /logs/{env_id}",
+        "GET /catalog",
     }
 
     # NOT the whole unauthenticated surface: FastAPI serves its own documentation routes and the app
