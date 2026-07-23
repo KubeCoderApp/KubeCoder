@@ -860,22 +860,27 @@ def test_pod_volumes_hostpaths() -> None:
 
 
 def test_worker_imagevolume_shape_and_mount() -> None:
-    # TS-01-01/TS-01-02 (CT-01): the worker volume is a reference-only ImageVolume mirroring the
-    # local-home ImageVolume shape (no pullPolicy/subPath on the volume); its dev mount lands it
-    # read-only at /opt/kubecoder with no subPath. The deliberate divergence from the local-home
-    # mount: the worker mount carries readOnly: True, the local-home mount carries none.
+    # TS-01-01/TS-01-02 (CT-01): the worker volume is an ImageVolume carrying an explicit
+    # ``pullPolicy: Always`` (card 304 — the dev/prd tag split broke the implicit-Always premise
+    # slice 011 relied on; folded into D145's slice-100 interim), no subPath, mirroring the
+    # local-home ImageVolume shape; its dev mount lands it read-only at /opt/kubecoder with no
+    # subPath. The deliberate divergence from the local-home mount: the worker mount carries
+    # readOnly: True, the local-home mount carries none.
     composed = _compose()
     vols = {v["name"]: v for v in composed.pod["spec"]["volumes"]}
     dev = composed.pod["spec"]["containers"][0]
 
     worker_vol = vols["worker"]
-    assert worker_vol["image"] == {"reference": "registry:5000/kubecoder-worker:latest"}
-    assert "pullPolicy" not in worker_vol["image"]
+    assert worker_vol["image"] == {
+        "reference": "registry:5000/kubecoder-worker:latest",
+        "pullPolicy": "Always",
+    }
     assert "subPath" not in worker_vol
-    # same reference-only shape as the local-home ImageVolume (only the reference differs)
+    # same {reference, pullPolicy} shape as the local-home ImageVolume (only the reference differs)
     local_vol = vols["home-local"]
     assert set(worker_vol) == set(local_vol)  # both {name, image}
-    assert set(worker_vol["image"]) == set(local_vol["image"])  # both {reference}
+    assert set(worker_vol["image"]) == set(local_vol["image"])  # both {reference, pullPolicy}
+    assert local_vol["image"]["pullPolicy"] == "Always"
 
     worker_mount = next(m for m in dev["volumeMounts"] if m["name"] == "worker")
     assert worker_mount == {

@@ -1487,19 +1487,20 @@ class PodComposer:
         env_root = f"{host}/{layout.env_rel_path(env_id)}"
         volumes = [
             # The worker ship image as a k8s ImageVolume (the kubelet distributes its root; D121),
-            # mounted read-only at /opt/kubecoder. Only ``reference`` is set, mirroring the
-            # local-home ImageVolume below. That is a deliberate CARVE-OUT from the explicit
-            # ``imagePullPolicy: Always`` the config-image containers now carry
-            # (CONFIG_IMAGE_PULL_POLICY), not an instance of it. ``pullPolicy`` here would be a
-            # field of the volume's ``ImageVolumeSource``, a different API surface from a
-            # container's ``imagePullPolicy``; slice 011 settled the omission, and its
-            # still-standing ground holds — the reference floats on ``:latest``, so the kubelet's
-            # default already yields ``Always``. (Slice 011's OTHER ground, that the composer set no
-            # ``imagePullPolicy`` anywhere, is the convention this carve-out now departs from.)
-            # D145's slice-100 amendment excludes both ImageVolumes by name.
+            # mounted read-only at /opt/kubecoder. ``pullPolicy`` is a field of the volume's
+            # ``ImageVolumeSource`` — a different API surface from a container's ``imagePullPolicy``
+            # (CONFIG_IMAGE_PULL_POLICY) — set to ``Always`` for the same interim reason (D145,
+            # slice 100): the reference floats on a mutable tag and a rebuild must reach env pods.
+            # Slice 011 left it reference-only because the tag was the literal ``:latest``, whose
+            # kubelet default already yields ``Always``; the HelmCharts dev/prd split moved the
+            # worker to ``dev-latest``/``prd-latest``, which the implicit-``Always`` rule does NOT
+            # match, so without this the volume resolves ``IfNotPresent`` and never re-pulls a
+            # cached tag on the single shared node (D044) — worker fixes stay invisible (card 304).
+            # This folds both ImageVolumes into slice-100's Always set, which had carved them out by
+            # name on that now-false premise; same sunset (version pinning lands, D145).
             {
                 "name": WORKER_VOLUME_NAME,
-                "image": {"reference": self._config.images.worker},
+                "image": {"reference": self._config.images.worker, "pullPolicy": "Always"},
             },
             {"name": "env-config", "configMap": {"name": naming.env_config_map_name(env_id)}},
             _host_path("work", f"{env_root}/work"),
@@ -1564,14 +1565,14 @@ class PodComposer:
                     )
                 )
         # ``.local`` is a k8s ImageVolume mounting the local-home image's root (the kubelet
-        # distributes it); only ``reference`` is set — the same deliberate carve-out from the
-        # explicit ``imagePullPolicy: Always`` convention as the worker ImageVolume above, for the
-        # same reasons (see there). Its reference floats on ``:latest``, so the kubelet's default
-        # pull policy already yields ``Always``.
+        # distributes it); it carries the same explicit ``pullPolicy: Always`` as the worker
+        # ImageVolume above, for the same reasons (see there) — the implicit-``Always`` premise
+        # slice 011 relied on no longer holds once the reference can float on a non-literal
+        # ``:latest`` tag, so the policy is set explicitly rather than left to the kubelet default.
         volumes.append(
             {
                 "name": _overlay_volume(LOCAL_OVERLAY_DIRNAME),
-                "image": {"reference": self._config.images.local_home},
+                "image": {"reference": self._config.images.local_home, "pullPolicy": "Always"},
             }
         )
         for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
