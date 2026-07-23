@@ -127,11 +127,23 @@ Three families feed one list, each classified by the single demarcation `IssueSe
 | the [stored issue list](storage-and-metadata.md#the-startup-issues-list-issues-slice-103-d165) | `EnvMetadata.issues` — what the last attempt has to say about itself | **as recorded** (either) | **as recorded** |
 | live dead-weight detection | `DeadWeightDetector.detect`, already gathered for the projection | `warning` | null |
 | the live pod restart reason | `LivePod.restart_reason` — the controller's own view; the retired `PodInfo.restart` advisory carried it before | `warning` | null |
+| a broken on-disk manifest, **running envs only** | `_load_manifest`'s invalid-vs-absent signal — a present-but-malformed `.kubecoder/config.yaml` | `warning` | null |
 
-The two live families are **re-derived on every read and deliberately not tied to startup**: a copy
+The live families are **re-derived on every read and deliberately not tied to startup**: a copy
 the operator has just cleaned up stops being reported on the next read, not at the next bring-up.
 Their `time` is null because a detection timestamp of "now" on a value recomputed every read is
 noise, not information.
+
+**The broken-manifest warning (slice 110).** A malformed on-disk manifest is projected degraded —
+no services, no ports, `ref=None` — exactly as an *absent* one is, because `_load_manifest` returns
+a `None` manifest for both. The two are told apart by a second, invalid-vs-absent signal it carries
+out: an **absent** manifest is the supported D060 default and stays quiet; a **present-but-invalid**
+one files this warning, which is the only thing that names the degradation. It is gated on the
+derived `running` status — `_load_manifest` is pod-state-agnostic and `work/` survives a stop
+(D099), so a stopped env can carry the invalid signal too, but "it is running with no services or
+ports" would be false there. Being a live producer, it self-clears: the manifest is re-read every
+projection (D045), so the next read after the file is fixed drops the warning with no stored state
+to unwind.
 
 **Ordering: every error precedes every warning**, so the operator reads the fatal thing first. Within
 a severity the order is source order (stored entries in append order, then the live families in a

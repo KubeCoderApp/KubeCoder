@@ -227,12 +227,24 @@ _WEDGED_POD_DETAILS = {
         "start the environment again."
     ),
 }
+# The broken-manifest warning (slice 110): a running env whose on-disk ``.kubecoder/config.yaml`` is
+# present but invalid is projected degraded — no services, no ports, ``ref=None`` — because
+# ``_load_manifest`` returns a None manifest for it (exactly as for an absent one). This entry is
+# the only thing that names the degradation. ``warning``, not ``error``: the pod IS running, D165
+# "can't start" demarcation does not apply. Producers own their prose (D165); the file name is the
+# operator's route to the fix.
+_BROKEN_MANIFEST_TITLE = "The environment's manifest is invalid"
+_BROKEN_MANIFEST_DETAIL = (
+    "The environment is running with no services or ports because its .kubecoder/config.yaml is "
+    "invalid. Fix the file to restore them."
+)
 
 
 def _assemble_issues(
     meta: EnvMetadata,
     pod: LivePod | None,
     status: EnvStatus,
+    manifest_invalid: bool,
     dead_weight_copies: list[DeadWeightCopy],
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
@@ -248,6 +260,14 @@ def _assemble_issues(
 
     Families 2 and 3 are **re-derived on every read and deliberately not tied to startup**: a copy
     the operator has just cleaned up must stop being reported now, not at the next bring-up.
+
+    A **broken-manifest warning** joins the live producers on a **running** env whose on-disk
+    manifest is present but invalid (``manifest_invalid`` — slice 110): the env projects degraded
+    (no services, no ports, ``ref=None``, exactly as an absent manifest does), and this ``warning``
+    names it. Gated on ``running`` so its "it is running…" prose stays true — a stopped env keeps
+    its ``work/`` manifest across a stop (D099) and may carry the signal, but must not carry the
+    entry. It is re-derived every read like families 2 and 3 (the manifest is re-read every
+    projection, D045), so fixing the file clears it on the next read.
 
     A **fourth producer** rides in family 2's shape — the one live producer that files an
     ``error``: when the env derives ``error`` and nothing recorded it, it files the explaining
@@ -305,6 +325,21 @@ def _assemble_issues(
                 )
             )
 
+    # The broken-manifest warning, first among the live warnings. Gated on `running`:
+    # `_load_manifest` is pod-state-agnostic (it reads `work/`, which survives a stop, D099), so a
+    # STOPPED env whose on-disk manifest is invalid also carries `manifest_invalid` — but "it is
+    # running with no services or ports" would be false there, so suppressing it is the projection's
+    # job, not `_load_manifest`'s. An ABSENT manifest is `manifest_invalid=False` (the D060 default,
+    # stays quiet); only a present-but-invalid one surfaces.
+    if manifest_invalid and status is EnvStatus.running:
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.warning,
+                title=_BROKEN_MANIFEST_TITLE,
+                detail=_BROKEN_MANIFEST_DETAIL,
+            )
+        )
+
     # A non-clean reason from the live pod, surfaced on the channel. This is now the ONLY place the
     # restart reason reaches a consumer — the retired `PodInfo.restart` carried it before, and
     # `PodInfo.restart_count` (a plain count, still projected) is not a substitute for it. A reason
@@ -356,6 +391,7 @@ class EnvironmentBuilder:
         self,
         meta: EnvMetadata,
         manifest: Manifest | None,
+        manifest_invalid: bool,
         pod: LivePod | None,
         service: LiveService | None,
         worker_status: WorkerStatus | None,
@@ -465,7 +501,7 @@ class EnvironmentBuilder:
             # `cleanup_pending` is true exactly when the bulk cleanup has something to remove,
             # derived from the SAME detection that feeds the dead-weight warning so the flag and
             # the prose can never disagree.
-            issues=_assemble_issues(meta, pod, status, dead_weight_copies),
+            issues=_assemble_issues(meta, pod, status, manifest_invalid, dead_weight_copies),
             cleanup_pending=bool(dead_weight_copies),
             # Setup is presence-derived (slice 044): a cache entry → its setup blob, no entry →
             # None. A stopped/unreachable env (entry evicted) can no longer show a stale
@@ -558,16 +594,23 @@ class EnvironmentStore:
         """
         return self._cache.get_pod(env_id)
 
-    def _load_manifest(self, env_id: str, meta: EnvMetadata) -> Manifest | None:
+    def _load_manifest(self, env_id: str, meta: EnvMetadata) -> tuple[Manifest | None, bool]:
+        """The env's on-disk manifest, plus whether it was **present but invalid**.
+
+        Both an absent manifest (``ManifestNotFound`` — the D060 default case) and a malformed one
+        (``ManifestInvalid``) project a ``None`` manifest and degrade the env; the second element is
+        how the projection tells them apart. A ``(None, True)`` result is precisely "present but
+        invalid" — the running-env case the issue channel surfaces as a warning — distinct from
+        ``(None, False)`` "absent (default)", which stays quiet."""
         work_root = self._meta.env_dir(env_id) / "work"
         path = manifest_path(repo_checkout_dir(work_root, meta.repo))
         try:
-            return read_manifest(path)
+            return read_manifest(path), False
         except ManifestNotFound:
-            return None
+            return None, False
         except ManifestInvalid:
             logger.warning("env %s has an invalid on-disk manifest; projecting degraded", env_id)
-            return None
+            return None, True
 
     def _project_env_ids(self, env_id: str) -> list[str]:
         """Every env-id of ``env_id``'s project (same ``<slug>``) — the scope of the shared-repo
@@ -587,13 +630,14 @@ class EnvironmentStore:
         meta = self._meta.read(env_id)
         if meta is None:
             return None
-        manifest = self._load_manifest(env_id, meta)
+        manifest, manifest_invalid = self._load_manifest(env_id, meta)
         if index is None:
             index = self._detector.build_index(self._project_env_ids(env_id))
         dead_weight_copies = self._detector.detect(env_id, meta, manifest, index)
         return self._builder.build(
             meta,
             manifest,
+            manifest_invalid,
             self._cache.get_pod(env_id),
             self._cache.get_service(env_id),
             self._worker_status_cache.get(env_id),

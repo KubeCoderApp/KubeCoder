@@ -1649,6 +1649,120 @@ def test_a_clean_env_projects_an_empty_channel(
     assert body["cleanupPending"] is False
 
 
+# A manifest that read_manifest parses to a mapping but pydantic rejects (`extra=forbid` trips on
+# the unknown key), so `_load_manifest` hits `ManifestInvalid` rather than `ManifestNotFound` — the
+# present-but-invalid case, distinct from an absent (default) manifest (cf. test_manifest_reader).
+_INVALID_MANIFEST: dict[str, Any] = {"bogus": 1}
+
+
+def _manifest_warning(env: Any) -> EnvIssue | None:
+    return next(
+        (i for i in env.issues if i.title == store_module._BROKEN_MANIFEST_TITLE), None
+    )
+
+
+def test_a_running_env_with_an_invalid_manifest_warns(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # T3 (slice 110): a running env whose on-disk `.kubecoder/config.yaml` is present but invalid is
+    # projected degraded — services/ports empty, ref None, exactly as an absent manifest — and NOW a
+    # warning names it instead of only a log line. Live (`time=None`), and it never touches
+    # `derive_status`: the pod is ready, so the env stays `running`.
+    env_id = "e-broken-manifest"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_INVALID_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    # The degrade is unchanged — this task only adds the explaining warning.
+    assert env.services == []
+    assert env.ports == []
+    assert env.ref is None
+
+    warnings = [i for i in env.issues if i.severity == IssueSeverity.warning]
+    assert [i.title for i in warnings] == [store_module._BROKEN_MANIFEST_TITLE]  # exactly one
+    warning = warnings[0]
+    assert warning.severity == IssueSeverity.warning  # not `error`: the pod is running
+    assert warning.time is None  # live re-derived, so no timestamp
+    assert warning.detail == store_module._BROKEN_MANIFEST_DETAIL
+    assert "running with no services or ports" in warning.detail  # the prose the gate makes true
+    assert ".kubecoder/config.yaml" in warning.detail  # names the file to fix
+
+
+def test_a_running_env_without_a_manifest_carries_no_manifest_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The D060 default case: an ABSENT manifest degrades the env identically but is a supported
+    # quiet state, so `_load_manifest` returns `(None, False)` and NO manifest warning is filed —
+    # the invalid-vs-absent distinction the task exists to carry.
+    env_id = "e-no-manifest-running"
+    write_env(metadata_store, env_id, "pvginkel/DA")  # no manifest on disk
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert _manifest_warning(env) is None
+
+
+def test_a_running_env_with_a_valid_manifest_carries_no_manifest_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The happy path: a well-formed manifest is not invalid, so `manifest_invalid` is False and the
+    # producer stays silent even though the env is running.
+    env_id = "e-valid-manifest-running"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert _manifest_warning(env) is None
+
+
+def test_a_stopped_env_with_an_invalid_manifest_carries_no_manifest_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # THE RUNNING-GATE (T3 boundary). `work/` survives a stop (D099), so a stopped env's on-disk
+    # manifest can be invalid and `_load_manifest` still hits `ManifestInvalid` — but the env has no
+    # pod, so it derives `stopped`, and "it is running with no services or ports" would be a lie.
+    # `_load_manifest` is pod-state-agnostic, so the gate is the projection's job — no warning here.
+    env_id = "e-broken-manifest-stopped"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=_INVALID_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.stopped  # no pod ⇒ stopped, not running
+    assert _manifest_warning(env) is None
+
+
+def test_the_manifest_warning_sits_after_stored_warnings_and_before_later_live_warnings(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Ordering: no error precedes it (a running env files none), and within the warnings it holds a
+    # deterministic slot — stored warnings first (append order), then the live producers in their
+    # fixed derivation order, with the manifest warning ahead of the restart warning. Identical
+    # state re-reads identically, so the card never reshuffles. A stored WARNING keeps `has_error`
+    # False, so the env still derives `running` and the gate holds.
+    env_id = "e-broken-manifest-order"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_INVALID_MANIFEST)
+    metadata_store.append_issue(
+        env_id, EnvIssue(severity=IssueSeverity.warning, title="stored warning")
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, restart_reason="Evicted"))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert [i.title for i in env.issues] == [
+        "stored warning",
+        store_module._BROKEN_MANIFEST_TITLE,
+        "Pod restarted",
+    ]
+    assert store.get(env_id).issues == env.issues  # stable across reads on identical state
+
+
 # --- the projection of a DEGRADED manifest (slice 099) ---------------------------------
 # Slice 099 made "an env running on a substituted profile / without a dropped service" a routine,
 # supported state: before it, the catalog guard refused such a manifest at both seams, so no running
