@@ -126,8 +126,8 @@ Alongside its status, an environment reports the problems it knows about — a l
 card in Telegram. Every entry is one of two kinds, and the line between them is exactly this:
 
 - an **error** means the environment **cannot start** — a build that failed, a pod that terminated
-  for good. Whenever an environment reads `error`, there is an error on that list saying why; the
-  status no longer turns up with nothing behind it.
+  for good, a pod that never got off the ground at all. Whenever an environment reads `error`, there
+  is an error on that list saying why; the status no longer turns up with nothing behind it.
 - a **warning** is everything else. The environment is *running*, and there is something about it
   worth knowing: leftover repository copies sitting on disk (when an environment *starts* with
   copies left behind, the bot also posts a message of its own about them, carrying a
@@ -141,6 +141,22 @@ card in Telegram. Every entry is one of two kinds, and the line between them is 
   what you asked for": an environment that came up without a secret, on a substituted profile, or
   minus a service is running *degraded*, and the warning is the only thing that says so.
 
+Three warnings are worth naming outright, because each one asks something specific of you:
+
+- **the environment's manifest is invalid** — `.kubecoder/config.yaml` is there on disk, but
+  KubeCoder cannot read it, so the environment is reported with **no services and no ports** until
+  it can. The file is read afresh every time you look, so fixing it puts both the listing and this
+  warning right with no restart. (A *missing* manifest is not this: it is the supported default, and
+  says nothing.)
+- **ownership was not applied at start-up** — KubeCoder could not hand the environment's own user
+  ownership of the worker's private state directory, or of the `/work` checkout. The pod comes up
+  and reads `running`, but the environment may be unable to create sessions or to write under
+  `/work`. **Stop and Start it, or Reset it** — either re-applies the ownership.
+- **the environment runs an outdated worker** — its pod was built by an earlier KubeCoder
+  deployment and never replaced. **Stop it and then Start it again**: a Start on its own does
+  nothing to a running environment ([above](#start)), so the old pod has to go before a current one
+  can take its place.
+
 Errors are listed ahead of warnings, so the thing stopping the environment is never buried under
 the things that are not.
 
@@ -148,13 +164,14 @@ Those two words are about **severity**. How long an entry lasts is a separate qu
 turns on where the entry came from rather than on how serious it is.
 
 Most are **written down when they happen** — a start that failed and why, a pod that went away
-without KubeCoder asking — and those carry the time they happened. They stay until the next Start
-or Reset clears them, as [above](#kill); a Kill does not, which is why a stopped environment can
-still tell you what went wrong.
+without KubeCoder asking, the ownership that did not take — and those carry the time they happened.
+They stay until the next Start or Reset clears them, as [above](#kill); a Kill does not, which is
+why a stopped environment can still tell you what went wrong.
 
 The rest are **read from the environment as it stands right now** — the leftover copies, a pod
-restart — and are worked out afresh every time you look, so they stop being reported the moment
-they stop being true. Clean the copies up and that warning is gone the next time you look; a
+restart, the unreadable manifest, the outdated worker — and are worked out afresh every time you
+look, so they stop being reported the moment they stop being true. Clean the copies up and that
+warning is gone the next time you look; the manifest warning goes when the file parses again; a
 restart warning goes when the pod is replaced, on the next Stop and Start, or a Reset.
 
 Those carry no time, and that is the tell: an entry with no time on it is one KubeCoder is working
@@ -173,7 +190,7 @@ depends on the status:
 | `provisioning` / `starting` | a pod is being built | **Kill**, **Delete**, Rename |
 | `stopping` | the pod is going away | **Kill**, Rename |
 | `deleting` | teardown under way | **Delete** (re-trigger) |
-| `error` | the last build failed, or the pod was lost | **Retry**, **Kill**, **Delete**, Rename |
+| `error` | the last build failed, the pod was lost, or the pod cannot start | **Retry**, **Kill**, **Delete**, Rename |
 
 **Retry is a Start.** An environment lands in `error` when a build fails (a
 `.kubecoder/config.yaml` KubeCoder cannot build from, a clone that would not clone) or when its pod
@@ -188,6 +205,28 @@ A [mistyped catalog name](../reference/config-yaml.md#a-mistyped-catalog-name) i
 things that lands an environment here. It builds without whatever the name was for and comes up
 `running`, carrying a warning rather than an error — so there is nothing to Retry, and a restart is
 what applies the correction once you have made it.
+
+**A pod that never gets off the ground lands here too.** An environment whose pod is stuck *before*
+it ever runs does not sit on `provisioning`/`starting` indefinitely: it reads `error`, and the card
+says which of four things it is — a secret or configuration value the pod needs is missing, so its
+container cannot be created; Kubernetes could not create the container; the container image name is
+invalid, so the image can never be pulled; or the pod cannot be scheduled, because no node satisfies
+its resource or placement requirements. KubeCoder treats all four as dead ends rather than slow
+starts, which is why the environment is failed instead of left looking like it is still coming up.
+Fix what the card names and Retry. If it comes back stuck the same way, **Kill it and then Start
+it**: a Start leaves a pod that is still standing exactly where it is, so a fix that changes how the
+pod itself is built only takes effect once the old one is gone.
+
+**A stuck image pull is deliberately not one of them.** An image that is downloading, or failing to
+download, keeps the environment on `provisioning`/`starting` and puts the reason on its status
+header — *Image pull failed: …* — rather than failing it. A pull can come good on its own — a
+registry that was briefly unreachable — and an environment failed for that would only have to be
+un-failed again.
+
+**An `error`ed environment does not count against the cap.** The environment cap counts only the
+environments that are coming up or running, so an `error` frees the slot — including a stuck pod's,
+whose pod object is still there. That is how every `error` behaves, and it is the reason to clear one
+out rather than leave it sitting: fix it and Retry, or Delete it.
 
 **When a Retry cannot fix it.** If the build keeps failing because the *checkout itself* is wrecked —
 a malformed `.kubecoder/config.yaml` in the repository, say — the operation you want is [Reset](#reset),
