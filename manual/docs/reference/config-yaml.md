@@ -182,8 +182,8 @@ setup:
 codeTunnel:
   autoStart: true
 
-# Free text rendered into the environment's CLAUDE.md — what the agent should know about
-# the place it is running in.
+# Free text about the place the agent is running in — surfaced by `kc env describe`,
+# not written into the environment's CLAUDE.md.
 preamble:
   instructions: |
     This environment runs the acme web app. Its database is on localhost:5432.
@@ -356,7 +356,7 @@ name](#a-mistyped-catalog-name)).
 | `resources` | the raw Kubernetes resources block. **Required**, and it **must** carry `limits.memory` |
 | `activationWrapper` | an argv prefix prepended to every command `kc cexec` runs in this tool (e.g. an activation script inside the image). Absent = none |
 | `shmSize` | the size of the tool's `/dev/shm` (e.g. `1Gi`) — Chromium and Playwright outgrow the 64 MB default. Absent = the platform default |
-| `instructions` | free text rendered into the environment's CLAUDE.md, telling the agent what this tool is for |
+| `instructions` | free text about what this tool is for, surfaced by [`kc env describe`](cli/kc-env-describe.md) (not written into the environment's CLAUDE.md) |
 
 A tool name must be unique among tools **and** must not collide with a service name — they are
 containers in one pod.
@@ -551,11 +551,12 @@ preamble:
     Free text.
 ```
 
-Rendered into the environment's `CLAUDE.md`, so it is the first thing the agent reads about where it
-is. Use it for the things a newcomer would need to be told: which service is on which port, which
-commands to prefer, what not to touch. Static text — no templating, no substitution.
+Free text about the environment, surfaced by [`kc env describe`](cli/kc-env-describe.md) — the
+per-environment rundown an agent runs to learn where it is. Use it for the things a newcomer would
+need to be told: which service is on which port, which commands to prefer, what not to touch. Static
+text — no templating, no substitution.
 
-Default: empty (nothing is rendered). **Read when the pod is built.**
+Default: empty. **Read when the pod is built.**
 
 ### `ports`
 
@@ -642,8 +643,12 @@ what makes them useful: the operator curates each thing once, and every reposito
 name.
 
 **This manual cannot list the names**, because they are per-deployment and change without any code
-change. Where the live list lives depends on which of the four you are after, and the split matters
-if you are the one maintaining them:
+change. From inside an environment, [`kc catalog`](cli/kc-catalog.md) prints your deployment's live
+list — the services, toolchains, secret names and profiles you select here (`--output=json` for a
+machine-readable form). That is the list to copy names from when authoring this file.
+
+Where those names *come from* — which matters if you are the one maintaining the deployment — depends
+on which of the four you are after:
 
 - **Profiles, services and toolchains** come from the **controller config** — the chart's
   controller-config values for your deployment, delivered at deploy time.
@@ -651,8 +656,8 @@ if you are the one maintaining them:
   External Secrets Operator materialises from the operator's own secret store — so a key becomes
   usable as soon as it is materialised, with no controller config change and no redeploy.
 
-Either way the operator who deployed KubeCoder owns it, and that is who to ask. The examples on this
-page use `<placeholder>` names for exactly that reason: substitute your deployment's.
+Either way the operator who deployed KubeCoder owns those, and that is who to ask to *add* a name. The
+examples on this page use `<placeholder>` names for exactly that reason: substitute your deployment's.
 
 What the manual *can* tell you is what a catalog entry may say about itself — the schema those
 per-deployment names are declared with, and what each key does.

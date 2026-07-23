@@ -119,7 +119,7 @@ Everything else is **not** compared at all, so it can never force a restart:
 
 Four of those — **`setup`**, **`packages`**, **`preamble`**, **`cwd`** — are *not* restart-forcing,
 but they are also **not applied by a sync**. They are read when the pod is **built**: the setup hooks
-run, the packages install, and the instructions render at pod start.
+run, the packages install, and the preamble is read at pod start.
 
 So a `safe-sync` after editing `setup:` reports a clean, successful sync and **changes nothing** —
 it is telling you the truth (no restart is *needed*), but it is not what you wanted. To make those

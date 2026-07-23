@@ -403,12 +403,12 @@ controller what *kind* of port each number is (`http`, `https`, `tcp`, `udp`, `t
 environment's Service is built correctly. A port a repository exposes that is not listed here is
 still exposed — it is just treated as `tcp`.
 
-**`instructions`** is free text rendered into the environment's `CLAUDE.md`, so every agent in every
-environment that selects this service reads it. It is static — no templating and no substitution —
-and comes from the catalog, so the same blurb appears everywhere. Empty (the default) renders
-nothing at all: no heading, no empty section. This is the right place for the connection details an
-agent otherwise has no way to discover — a sidecar's own environment variables are not visible from
-the dev container, and KubeCoder disables Kubernetes' service-link variables.
+**`instructions`** is free text about the service, surfaced by [`kc env describe`](cli/kc-env-describe.md)
+in every environment that selects it — an agent runs that command to read it. It is static — no
+templating and no substitution — and comes from the catalog, so the same blurb appears everywhere.
+Empty (the default) contributes nothing. This is the right place for the connection details an agent
+otherwise has no way to discover — a sidecar's own environment variables are not visible from the dev
+container, and KubeCoder disables Kubernetes' service-link variables.
 
 ### `toolchains`
 
@@ -479,7 +479,7 @@ stack, kubeconfig or shared `/tmp` the other tool sidecars carry. That is the sh
 wants and nothing else does.
 
 **`instructions`** behaves exactly as it does on a service: catalog-sourced, static, empty by
-default, rendered into every selecting environment's `CLAUDE.md`.
+default, surfaced by [`kc env describe`](cli/kc-env-describe.md) in every selecting environment.
 
 ### `whitelist`
 
