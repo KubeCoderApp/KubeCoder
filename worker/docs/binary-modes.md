@@ -40,6 +40,7 @@ a CLI command — it is reached only via the `worker` invocation name. The tree:
 | `kc env` | per-env operations — a category parent; `env sync` and `env rename` are its members |
 | `kc env sync [--mode <m>]` | reconcile this pod's own env via the controller's sync API (the in-pod self-action; D101) |
 | `kc env rename <new name>` | rename this env's display name via the controller's rename API (the in-pod self-action; D101), then wait for it to propagate to the in-pod prompt |
+| `kc env describe [--output=json]` | a full rundown of this env — the per-service/tool instruction blurbs joined with the controller self-read's env facts (ports, DNS name, capabilities, status, memory limit); read-only, needs the env self-action token (D186) |
 | `kc project` | project automation — a category parent; `setup`/`build`/`test`/`lint` are its members ([project.md](project.md)) |
 | `kc project setup\|build\|test\|lint [--project NAME]... [-v]` | run each selected component's statements from `.kubecoder/project.yaml`, in file order, fail-fast (pure-local, no daemon/controller/k8s; [project.md](project.md)) |
 | `kc catalog [--output=json]` | list the deploy-time catalog — the service / toolchain / secret / profile **names** for authoring `config.yaml`; a **token-less** read of the controller's open `GET /catalog` (needs only `KUBECODER_CONTROLLER_URL`) |
@@ -241,6 +242,13 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
   error line + usage block). Both checks always run and print, so "worker down", "controller
   unreachable", and "controller reachable but not authenticated" are distinguishable in the **text**;
   the exit code is the scriptable 0-iff-healthy / non-zero-otherwise signal.
+- `kc env describe` → 0 (the rundown rendered — human sections, or kc's projected view under
+  `--output=json`) / 1 (controller unreachable / transport, reachable-but-not-authenticated, an
+  unexpected controller status, or the missing-precondition case where `KUBECODER_ENV_TOKEN` /
+  `KUBECODER_CONTROLLER_URL` / the env-id is unset) / 2 (a stray arg or a bad flag — **cobra's** error
+  line + usage block, raised before RunE by its `Args: cobra.NoArgs`). It self-reads the controller
+  with this env's self-action token and adds no new wire surface: it joins the worker's local
+  instruction fields with the self-read's env facts (D186).
 - The `kc session` headless-drive verbs (`create-headless`/`send`/`interrupt`/`status`/`end`) share
   one map ([sessions/headless-cli.md](sessions/headless-cli.md)): **0** success / **1** a generic
   runtime failure (daemon unreachable, transport error, a `send` prompt-read failure, a persistent

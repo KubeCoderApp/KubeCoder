@@ -13,7 +13,7 @@ Available Commands:
   catalog     List the deploy-time catalog (services, toolchains, secret names, profiles); --output=json emits JSON
   cexec       Exec into a sibling tool container in the same env pod
   completion  Generate the autocompletion script for the specified shell
-  env         Per-env operations (sync / rename)
+  env         Per-env operations (sync / rename / describe)
   help        Help about any command
   project     Run a repo's curated build/test/lint/setup automation (reads .kubecoder/project.yaml)
   session     Connect to Claude sessions (smart default / --new / --ui picker / attach)

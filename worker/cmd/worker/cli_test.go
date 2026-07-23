@@ -12,6 +12,7 @@ import (
 
 	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
+	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
@@ -138,7 +139,7 @@ func TestEnvCategoryHasSyncMember(t *testing.T) {
 	for _, c := range env.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"sync", "rename"} {
+	for _, want := range []string{"sync", "rename", "describe"} {
 		if !got[want] {
 			t.Errorf("env subcommands = %v, want to include %q", names(env.Commands()), want)
 		}
@@ -654,16 +655,64 @@ func TestEnvRenameExtraArgsExitsTwo(t *testing.T) {
 	}
 }
 
-// TS-07-04: `worker env --help` lists BOTH sync and rename and exits 0.
+// TS-07-04: `worker env --help` lists sync, rename, AND describe and exits 0.
 func TestEnvHelpListsSyncAndRename(t *testing.T) {
 	code, stdout, _ := runCLI(t, []string{"env", "--help"})
 	if code != 0 {
 		t.Fatalf("env --help exit = %d, want 0", code)
 	}
-	for _, want := range []string{"sync", "rename"} {
+	for _, want := range []string{"sync", "rename", "describe"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("env --help missing %q; got:\n%s", want, stdout)
 		}
+	}
+}
+
+// --- slice 089: env describe command wiring ---
+
+// `env describe` calls the envDescribe seam once with jsonOutput=false and surfaces its returned code
+// verbatim through exit; `--output=json` passes jsonOutput=true.
+func TestEnvDescribeWiring(t *testing.T) {
+	origEnvDescribe := envDescribe
+	t.Cleanup(func() { envDescribe = origEnvDescribe })
+
+	var calls int
+	var gotJSON bool
+	envDescribe = func(_ envdescribecli.Deps, jsonOutput bool) int { calls++; gotJSON = jsonOutput; return 1 }
+
+	code, _, _ := runCLI(t, []string{"env", "describe"})
+	if code != 1 {
+		t.Fatalf("env describe exit = %d, want 1 (the seam's code)", code)
+	}
+	if calls != 1 {
+		t.Errorf("envDescribe called %d times, want 1", calls)
+	}
+	if gotJSON {
+		t.Errorf("env describe (no flag) passed jsonOutput=true, want false")
+	}
+
+	calls, gotJSON = 0, false
+	code, _, _ = runCLI(t, []string{"env", "describe", "--output", "json"})
+	if code != 1 || calls != 1 || !gotJSON {
+		t.Errorf("env describe --output=json: code=%d calls=%d json=%v, want 1/1/true", code, calls, gotJSON)
+	}
+}
+
+// `env describe bogus` is a NoArgs usage error → exit 2, and the seam is NOT called (a stray
+// positional is rejected before RunE).
+func TestEnvDescribeStrayArgExitsTwo(t *testing.T) {
+	origEnvDescribe := envDescribe
+	t.Cleanup(func() { envDescribe = origEnvDescribe })
+
+	var calls int
+	envDescribe = func(envdescribecli.Deps, bool) int { calls++; return 0 }
+
+	code, _, _ := runCLI(t, []string{"env", "describe", "bogus"})
+	if code != 2 {
+		t.Fatalf("env describe bogus exit = %d, want 2 (NoArgs usage error)", code)
+	}
+	if calls != 0 {
+		t.Error("env describe with a stray arg called the seam — NoArgs must reject it first")
 	}
 }
 

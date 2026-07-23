@@ -1,0 +1,325 @@
+// Package envdescribecli is the testable decision/output/exit-mapping logic for the in-pod
+// `kc env describe` command — the full rundown of THIS environment an in-pod agent reads to learn what
+// its env is and can do. It JOINS two sources the pod already has: the worker's local instruction
+// fields (the mounted env.json — the env-level `preamble.instructions` plus the per-service/tool
+// `instructionSections`, D147) and the controller's env self-read (`GET /environments/{envId}`, D184)
+// presented with the per-env self-action token. It adds NO new wire surface and NO env.json extension
+// (slice.md §3 #1): the self-read facts (services, ports, endpoints.dnsName, capabilities, status,
+// memoryLimit) come from what the self-read already exposes.
+//
+// It is a short-lived foreground CLI process, off the worker server's serve path. It prints to Out/Err
+// (never slog — the CLI convention, D155) and returns a process exit code; it NEVER calls os.Exit. Dev
+// credentials appear ONLY where the operator-authored D147 blurb already carries them (Option A,
+// blurb-carried) — there is no structured credentials field and nothing is sourced from ESO / Secrets
+// (slice.md §3 #3).
+package envdescribecli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+)
+
+// Deps are the injectable seams Run depends on. Production wires the local instruction fields + the
+// authenticated self-read client (NewDeps); tests inject the fields, a faked EnvReadClient, buffer
+// writers and (for the precondition path) an explicit LoadErr with a nil Client.
+type Deps struct {
+	// EnvId is the pod's OWN env-id (cfg.Env.EnvId); the {env-id} in the self-read route and the
+	// display fall-back for a null name.
+	EnvId string
+	// Instructions is the env-level blurb (cfg.Env.Preamble.Instructions; "" when unset).
+	Instructions string
+	// InstructionSections are the per-service/tool blurbs (cfg.Env.InstructionSections), read locally
+	// and joined by name with the self-read's services for their ports.
+	InstructionSections []contracts.InstructionSection
+	// Client is the authenticated env self-read. It is nil when LoadErr != "".
+	Client controllerclient.EnvReadClient
+	// Out is the rendered-rundown sink; Err is every non-zero exit's sink.
+	Out io.Writer
+	Err io.Writer
+	// LoadErr carries a fatal precondition failure resolved at construction (NewDeps): a config.Load
+	// error, or an empty KUBECODER_CONTROLLER_URL / KUBECODER_ENV_TOKEN / env-id. Empty string means
+	// "preconditions OK". Run maps a non-empty LoadErr to exit 1.
+	LoadErr string
+}
+
+// describeView is kc's OWN projected describe shape — a local Go struct with lowercase json keys,
+// assembled from the join. It is deliberately NOT the raw controller Environment (slice.md §3 #5):
+// repoDirs/packages are excluded and the shape matches the `kc project list` / `kc session status`
+// projection idiom. Its json tags double as `--output=json`'s render shape.
+type describeView struct {
+	EnvId        string           `json:"envId"`
+	Name         string           `json:"name"`
+	Status       string           `json:"status"`
+	MemoryLimit  string           `json:"memoryLimit"`
+	DNSName      string           `json:"dnsName"`
+	Capabilities capabilitiesView `json:"capabilities"`
+	Instructions string           `json:"instructions"`
+	Sections     []sectionView    `json:"sections"`
+	Services     []serviceView    `json:"services"`
+	Ports        []appPortView    `json:"ports"`
+}
+
+type capabilitiesView struct {
+	Github     string     `json:"github"`
+	CodeTunnel tunnelView `json:"codeTunnel"`
+	Samba      bool       `json:"samba"`
+}
+
+type tunnelView struct {
+	State string `json:"state"`
+	URL   string `json:"url"`
+}
+
+// sectionView is one per-service/tool instruction blurb (name + verbatim D147 body) joined with the
+// ports of the self-read service that shares its name (empty for a tool with no service ports).
+type sectionView struct {
+	Name         string     `json:"name"`
+	Instructions string     `json:"instructions"`
+	Ports        []portView `json:"ports"`
+}
+
+type serviceView struct {
+	Name  string     `json:"name"`
+	State string     `json:"state"`
+	Ports []portView `json:"ports"`
+}
+
+type portView struct {
+	Port int    `json:"port"`
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+type appPortView struct {
+	Name string `json:"name"`
+	Port int    `json:"port"`
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+// Run self-reads this env, joins it with the local instruction fields, maps the response to an exit
+// code, and prints. jsonOutput (--output=json) swaps the human rundown for a two-space-indented JSON
+// object of kc's projected describe view. It returns the process exit code and NEVER calls os.Exit:
+// 0 on render, 1 on a precondition / transport / unauthenticated / unexpected-status failure.
+func Run(d Deps, jsonOutput bool) int {
+	if d.LoadErr != "" {
+		fmt.Fprintln(d.Err, d.LoadErr)
+		return 1
+	}
+
+	res := d.Client.SelfRead(d.EnvId)
+	switch res.Status {
+	case controllerclient.EnvReadOK:
+		view := buildView(d, res.Env)
+		if jsonOutput {
+			enc := json.NewEncoder(d.Out)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(view); err != nil {
+				fmt.Fprintln(d.Err, "kc env describe: failed to encode describe view:", err)
+				return 1
+			}
+			return 0
+		}
+		renderHuman(d.Out, view)
+		return 0
+	case controllerclient.EnvReadUnauthenticated:
+		fmt.Fprintf(d.Err, "kc env describe: controller reachable but not authenticated (HTTP %d)\n", res.HTTPStatus)
+		return 1
+	case controllerclient.EnvReadTransport:
+		fmt.Fprintln(d.Err, "kc env describe: controller unreachable:", res.Err)
+		return 1
+	default: // EnvReadOther
+		fmt.Fprintf(d.Err, "kc env describe: unexpected controller status %d\n", res.HTTPStatus)
+		return 1
+	}
+}
+
+// buildView assembles the projected view from the local instruction fields (d) joined with the
+// self-read env facts (env). Each instruction section's ports come from the self-read service that
+// shares its name — the sole worker-side source of per-service ports (env.json carries none, F2). All
+// slices are non-nil (make with len 0) so an empty section/service/port set renders `[]` under
+// --output=json, the `kc project list` idiom.
+func buildView(d Deps, env controllerclient.Environment) describeView {
+	sections := make([]sectionView, 0, len(d.InstructionSections))
+	for _, s := range d.InstructionSections {
+		sections = append(sections, sectionView{
+			Name:         s.Name,
+			Instructions: s.Instructions,
+			Ports:        exposedPortsForService(s.Name, env.Services),
+		})
+	}
+
+	services := make([]serviceView, 0, len(env.Services))
+	for _, s := range env.Services {
+		services = append(services, serviceView{Name: s.Name, State: s.State, Ports: toPortViews(s.ExposedPorts)})
+	}
+
+	ports := make([]appPortView, 0, len(env.Ports))
+	for _, p := range env.Ports {
+		ports = append(ports, appPortView{Name: p.Name, Port: p.Port, Type: p.Type, URL: p.URL})
+	}
+
+	name := ""
+	if env.Name != nil {
+		name = *env.Name
+	}
+
+	return describeView{
+		EnvId:       d.EnvId,
+		Name:        name,
+		Status:      env.Status,
+		MemoryLimit: env.MemoryLimit,
+		DNSName:     env.Endpoints.DNSName,
+		Capabilities: capabilitiesView{
+			Github:     env.Capabilities.Github.Level,
+			CodeTunnel: tunnelView{State: env.Capabilities.CodeTunnel.State, URL: env.Capabilities.CodeTunnel.URL},
+			Samba:      env.Capabilities.Samba.Enabled,
+		},
+		Instructions: d.Instructions,
+		Sections:     sections,
+		Services:     services,
+		Ports:        ports,
+	}
+}
+
+// exposedPortsForService returns the exposed ports of the self-read service whose name matches the
+// section name (the join), or an empty non-nil slice when none matches (a tool with no service ports).
+func exposedPortsForService(name string, services []controllerclient.ServiceStatus) []portView {
+	for _, s := range services {
+		if s.Name == name {
+			return toPortViews(s.ExposedPorts)
+		}
+	}
+	return []portView{}
+}
+
+func toPortViews(ports []controllerclient.ExposedPort) []portView {
+	out := make([]portView, 0, len(ports))
+	for _, p := range ports {
+		out = append(out, portView{Port: p.Port, Type: p.Type, URL: p.URL})
+	}
+	return out
+}
+
+// renderHuman writes the readable rundown: a header block (name/status/memory/dns), the capabilities,
+// the env-level instructions, then three sections — the joined tool/service blurbs, the self-read
+// services with their state, and the application ports. An empty section renders `(none)`, never an
+// error.
+func renderHuman(out io.Writer, v describeView) {
+	name := v.Name
+	if name == "" {
+		name = v.EnvId
+	}
+	fmt.Fprintf(out, "environment:  %s (%s)\n", name, v.EnvId)
+	fmt.Fprintf(out, "status:       %s\n", v.Status)
+	fmt.Fprintf(out, "memory limit: %s\n", orNone(v.MemoryLimit))
+	fmt.Fprintf(out, "dns name:     %s\n", orNone(v.DNSName))
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "capabilities:")
+	fmt.Fprintf(out, "  github:       %s\n", orNone(v.Capabilities.Github))
+	fmt.Fprintf(out, "  code-tunnel:  %s\n", tunnelLine(v.Capabilities.CodeTunnel))
+	fmt.Fprintf(out, "  samba:        %s\n", enabledDisabled(v.Capabilities.Samba))
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "instructions:")
+	renderBlurb(out, "  ", v.Instructions)
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "tools & services:")
+	if len(v.Sections) == 0 {
+		fmt.Fprintln(out, "  (none)")
+	}
+	for _, s := range v.Sections {
+		fmt.Fprintf(out, "  %s\n", s.Name)
+		renderBlurb(out, "    ", s.Instructions)
+		if line := portLine(s.Ports); line != "" {
+			fmt.Fprintf(out, "    ports: %s\n", line)
+		}
+	}
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "services:")
+	if len(v.Services) == 0 {
+		fmt.Fprintln(out, "  (none)")
+	}
+	for _, s := range v.Services {
+		fmt.Fprintf(out, "  %s (%s)\n", s.Name, orNone(s.State))
+		if line := portLine(s.Ports); line != "" {
+			fmt.Fprintf(out, "    ports: %s\n", line)
+		}
+	}
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "ports:")
+	if len(v.Ports) == 0 {
+		fmt.Fprintln(out, "  (none)")
+	}
+	for _, p := range v.Ports {
+		suffix := ""
+		if p.URL != "" {
+			suffix = "  " + p.URL
+		}
+		fmt.Fprintf(out, "  %s  %d/%s%s\n", p.Name, p.Port, p.Type, suffix)
+	}
+}
+
+// renderBlurb prints a possibly-multi-line instruction body verbatim (Option A — a dev credential the
+// operator wrote into the blurb is printed unchanged), one indented line each; an empty body prints
+// `(none)`.
+func renderBlurb(out io.Writer, indent, text string) {
+	if strings.TrimSpace(text) == "" {
+		fmt.Fprintf(out, "%s(none)\n", indent)
+		return
+	}
+	for _, line := range strings.Split(text, "\n") {
+		fmt.Fprintf(out, "%s%s\n", indent, line)
+	}
+}
+
+// portLine renders a port set as `<port>/<type>[ <url>], …`, or "" for none.
+func portLine(ports []portView) string {
+	if len(ports) == 0 {
+		return ""
+	}
+	parts := make([]string, len(ports))
+	for i, p := range ports {
+		s := fmt.Sprintf("%d/%s", p.Port, p.Type)
+		if p.URL != "" {
+			s += " " + p.URL
+		}
+		parts[i] = s
+	}
+	return strings.Join(parts, ", ")
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}
+
+func enabledDisabled(b bool) string {
+	if b {
+		return "enabled"
+	}
+	return "disabled"
+}
+
+// tunnelLine renders the code-tunnel capability as its state plus the access URL when present, or
+// `(none)` when the state is empty (the capability is not composed).
+func tunnelLine(t tunnelView) string {
+	if t.State == "" {
+		return "(none)"
+	}
+	if t.URL != "" {
+		return t.State + " — " + t.URL
+	}
+	return t.State
+}

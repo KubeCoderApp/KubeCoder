@@ -205,15 +205,78 @@ const (
 	EnvReadTransport
 )
 
+// ExposedPort is the worker-local decode of one service exposed port. Its type is the D084 five-member
+// enum (http|https|tcp|udp|tcp/udp); URL is empty (wire null) for the L4 types (tcp/udp), which are
+// addressed as a bare host:port.
+type ExposedPort struct {
+	Port int    `json:"port"`
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+// ServiceStatus is the worker-local decode of one composed sidecar service (D029): its name, lifecycle
+// state, and the ports it opts into the env LoadBalancer Service (empty when it exposes none).
+type ServiceStatus struct {
+	Name         string        `json:"name"`
+	State        string        `json:"state"`
+	ExposedPorts []ExposedPort `json:"exposedPorts"`
+}
+
+// Port is the worker-local decode of one application port the repo exposes. Like ExposedPort its type
+// is the D084 five-member enum and only http/https carry a URL.
+type Port struct {
+	Name string `json:"name"`
+	Port int    `json:"port"`
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+// Endpoints is the worker-local decode of the env's addressing block; `kc env describe` reads only the
+// DNS name (the other members — loadBalancerIP — are not in its field set).
+type Endpoints struct {
+	DNSName string `json:"dnsName"`
+}
+
+// TunnelCapability, GithubCapability, SambaCapability, and Capabilities are the TOLERANT subset of the
+// env capability block `kc env describe` renders: the GitHub grant level, the code-tunnel state/url,
+// and whether the Samba /work sidecar is composed. `capabilities.claudeCode` is deliberately not
+// decoded — it is not in the describe field set (slice.md §3 #2).
+type TunnelCapability struct {
+	State string `json:"state"`
+	URL   string `json:"url"`
+}
+
+type GithubCapability struct {
+	Level string `json:"level"`
+}
+
+type SambaCapability struct {
+	Enabled bool `json:"enabled"`
+}
+
+type Capabilities struct {
+	CodeTunnel TunnelCapability `json:"codeTunnel"`
+	Github     GithubCapability `json:"github"`
+	Samba      SambaCapability  `json:"samba"`
+}
+
 // Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
 // type — the SyncResult precedent). It is a TOLERANT subset: only the fields the `kc` introspection
-// commands render. `kc status` reads only Name + Status; task 04's `kc env describe` EXTENDS this
-// struct (services / ports / endpoints / capabilities / memoryLimit) without reshaping it.
+// commands render. `kc status` reads only Name + Status; `kc env describe` additionally reads
+// Services, Ports, Endpoints, Capabilities, and MemoryLimit. Adding those fields leaves the
+// name+status decode `kc status` depends on unchanged.
 type Environment struct {
 	// Name is the env's display name (string|null on the wire); nil when unset → callers fall back
 	// to the env-id.
-	Name   *string `json:"name"`
-	Status string  `json:"status"`
+	Name         *string         `json:"name"`
+	Status       string          `json:"status"`
+	Services     []ServiceStatus `json:"services"`
+	Ports        []Port          `json:"ports"`
+	Endpoints    Endpoints       `json:"endpoints"`
+	Capabilities Capabilities    `json:"capabilities"`
+	// MemoryLimit is the dev container's memory limit read from the main-container YAML (D030),
+	// e.g. "8Gi". There is deliberately no CPU limit (slice.md §3 #4).
+	MemoryLimit string `json:"memoryLimit"`
 }
 
 // EnvResponse is the single typed classification SelfRead returns.

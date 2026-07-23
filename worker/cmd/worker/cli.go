@@ -11,6 +11,7 @@ import (
 	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/envdescribecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
@@ -40,10 +41,15 @@ var (
 	cexecDeps      = cexec.NewDeps
 	envSync        = synccli.Sync
 	envRename      = renamecli.Rename
-	projectRun     = projectcli.RunVerb
-	projectList    = projectcli.RunList
-	projectInfo    = projectcli.RunInfo
-	projectDeps    = projectcli.NewDeps
+	// envDescribe is the `kc env describe` seam (slice 089): the read-only per-env rundown that joins
+	// the worker's local instruction fields with the controller self-read, mapped to its *cli decision
+	// function like the other env verbs so registration + flag plumbing is unit-testable with a fake.
+	envDescribe     = envdescribecli.Run
+	envDescribeDeps = envdescribecli.NewDeps
+	projectRun      = projectcli.RunVerb
+	projectList     = projectcli.RunList
+	projectInfo     = projectcli.RunInfo
+	projectDeps     = projectcli.NewDeps
 
 	// The two vetted top-level introspection verbs (slice 089): `kc catalog` (token-less catalog
 	// read) and `kc status` (system-health check). Each maps its cobra RunE to a *cli decision
@@ -421,19 +427,49 @@ func newEndCmd() *cobra.Command {
 }
 
 // newEnvCmd builds the `env` category parent: visible in root help with a one-line summary, with
-// `sync` and `rename` as its members. It STAYS a plain parent (no RunE, no Args validator), so bare
-// `kc env` and any `kc env <unknown>` render the env help (listing `sync`/`rename`) and exit
-// 0 — a plain parent with subcommands but no RunE/Args does not error on a stray token (verified
-// against cobra v1.9.1; exit-2-on-stray requires the session parent's Args:NoArgs+RunE, which env
-// deliberately does not add).
+// `sync`, `rename`, and `describe` as its members. It STAYS a plain parent (no RunE, no Args
+// validator), so bare `kc env` and any `kc env <unknown>` render the env help (listing the members)
+// and exit 0 — a plain parent with subcommands but no RunE/Args does not error on a stray token
+// (verified against cobra v1.9.1; exit-2-on-stray requires the session parent's Args:NoArgs+RunE,
+// which env deliberately does not add).
 func newEnvCmd() *cobra.Command {
 	env := &cobra.Command{
 		Use:   "env",
-		Short: "Per-env operations (sync / rename)",
-		Long:  "env groups per-environment operations. `sync` reconciles this pod's own env via the controller; `rename` changes this env's display name.",
+		Short: "Per-env operations (sync / rename / describe)",
+		Long:  "env groups per-environment operations. `sync` reconciles this pod's own env via the controller; `rename` changes this env's display name; `describe` prints a full rundown of this environment.",
 	}
-	env.AddCommand(newEnvSyncCmd(), newEnvRenameCmd())
+	env.AddCommand(newEnvSyncCmd(), newEnvRenameCmd(), newEnvDescribeCmd())
 	return env
+}
+
+// newEnvDescribeCmd builds `kc env describe`: the read-only per-env rundown that JOINS the worker's
+// local instruction fields (the mounted env.json — env-level `preamble.instructions` + per-service/tool
+// `instructionSections`, D147) with the controller's env self-read (`GET /environments/{envId}`, D184)
+// via this env's self-action token. It adds no new wire surface. Like the other read-only
+// introspection verbs (`kc project list`, `kc catalog`) it takes `Args: cobra.NoArgs` — a stray
+// positional AND an unknown flag are a cobra usage error (exit 2) — and owns its exit code via the
+// `exit` seam (0 on render / 1 on a precondition / transport / auth / unexpected-status failure).
+// `--output=json` swaps the human rundown for kc's own projected describe view (D186); the flag absent
+// ⇒ the human rundown.
+func newEnvDescribeCmd() *cobra.Command {
+	var output string
+	cmd := &cobra.Command{
+		Use:   "describe",
+		Short: "Describe this env: its tool/service instructions joined with ports, endpoints, capabilities, status, and memory limit; --output=json emits the projected view",
+		Long: "describe gives a full rundown of THIS environment: the per-service/tool instruction blurbs " +
+			"(what each tool or service is for, including any operator-authored dev credentials the blurb " +
+			"carries) joined with the controller's live env facts — service and application ports, the env " +
+			"DNS name, capabilities (github / code-tunnel / samba), status, and the memory limit. It reads the " +
+			"local env.json fields and self-reads the controller with this env's self-action token, adding no " +
+			"new wire surface. --output=json emits kc's own projected describe view.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(envDescribe(envDescribeDeps(), output == "json"))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	return cmd
 }
 
 // newEnvRenameCmd builds `kc env rename <new name>`: the in-pod self-action that renames this

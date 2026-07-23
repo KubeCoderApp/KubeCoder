@@ -80,3 +80,21 @@ selectors, and — like the rest of the preamble — a change to it is **not** a
 The rendered bytes are **byte-stable** across the capability matrix, verified by a golden test
 (`render_test.go`). The maintenance rule: edit the template, then re-run the golden test to refresh
 the captured output — never hand-edit a golden.
+
+## `kc env describe` — the same instruction fields as a rundown (D186)
+
+The same two instruction feeds are also the local half of **`kc env describe`** (slice 089), the
+read-only per-env rundown an agent runs to learn what its environment is and can do. The command
+reads `WorkerEnvConfig.preamble.instructions` (the env-level blurb) and
+`WorkerEnvConfig.instructionSections` (the per-service/tool `{name, instructions}` blocks) straight
+from the mounted env.json — the same fields the region above renders — and **joins** them with the
+controller's env self-read (`GET /environments/{envId}`, the self-action-token bearer GET, D184) to
+add the facts env.json does not carry: each service's state and exposed ports, the application ports,
+`endpoints.dnsName`, the `capabilities` (github level / code-tunnel / samba), the `status`, and the
+`memoryLimit` (D030). It adds **no new wire surface** (it reuses the task-03 self-read) and **no
+env.json extension**; a section's ports come from the self-read service that shares its name. Dev
+credentials appear **only** where the operator-authored D147 blurb already carries them (Option A) —
+there is no structured credentials field and nothing is sourced from ESO / Secrets. `--output=json`
+emits kc's **own** projected view (`envdescribecli`), not the raw controller `Environment`;
+`repoDirs`/`packages` are excluded. The decision logic lives in `internal/envdescribecli`; the
+worker-local self-read decode is `controllerclient.Environment`.

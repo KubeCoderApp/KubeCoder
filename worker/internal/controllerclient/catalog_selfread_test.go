@@ -156,6 +156,67 @@ func TestSelfReadBearerRequestShapingAndDecode(t *testing.T) {
 	}
 }
 
+// A 200 decodes the full env-facts subset `kc env describe` renders — services (state + exposed
+// ports), application ports, endpoints.dnsName, capabilities (github / codeTunnel / samba), and the
+// memory limit — from a realistic Environment payload; the name+status `kc status` reads still decode
+// alongside them.
+func TestSelfReadDecodesFullEnvFacts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"envId": "` + testEnvID + `",
+			"name": "my-env",
+			"status": "running",
+			"capabilities": {
+				"claudeCode": { "sessionState": "running" },
+				"codeTunnel": { "autoStart": false, "state": "active", "url": "https://kubecoder.home/tunnel" },
+				"github": { "level": "rw" },
+				"samba": { "enabled": true }
+			},
+			"services": [
+				{ "name": "postgres", "state": "ready", "exposedPorts": [] },
+				{ "name": "minio", "state": "ready", "exposedPorts": [ { "port": 9000, "type": "http", "url": "http://` + testEnvID + `.home:9000" } ] }
+			],
+			"ports": [ { "name": "web", "port": 5000, "type": "http", "url": "http://` + testEnvID + `.home:5000" } ],
+			"endpoints": { "dnsName": "` + testEnvID + `.home", "loadBalancerIP": "10.2.1.37" },
+			"memoryLimit": "8Gi",
+			"repoDirs": [ "DesignAssistant" ],
+			"packages": [ "uv" ]
+		}`))
+	}))
+	defer srv.Close()
+
+	res := controllerclient.New(srv.URL, testToken).SelfRead(testEnvID)
+	if res.Status != controllerclient.EnvReadOK {
+		t.Fatalf("status = %v, want EnvReadOK", res.Status)
+	}
+	env := res.Env
+	// The task 03 use (name + status) still decodes.
+	if env.Name == nil || *env.Name != "my-env" || env.Status != "running" {
+		t.Errorf("name/status = %v/%q, want my-env/running", env.Name, env.Status)
+	}
+	if env.MemoryLimit != "8Gi" {
+		t.Errorf("memoryLimit = %q, want 8Gi", env.MemoryLimit)
+	}
+	if env.Endpoints.DNSName != testEnvID+".home" {
+		t.Errorf("endpoints.dnsName = %q, want %s.home", env.Endpoints.DNSName, testEnvID)
+	}
+	if env.Capabilities.Github.Level != "rw" || env.Capabilities.CodeTunnel.State != "active" ||
+		env.Capabilities.CodeTunnel.URL == "" || !env.Capabilities.Samba.Enabled {
+		t.Errorf("capabilities decoded wrong: %+v", env.Capabilities)
+	}
+	if len(env.Services) != 2 || env.Services[0].Name != "postgres" || env.Services[0].State != "ready" {
+		t.Fatalf("services = %+v, want postgres+minio", env.Services)
+	}
+	if len(env.Services[1].ExposedPorts) != 1 || env.Services[1].ExposedPorts[0].Port != 9000 ||
+		env.Services[1].ExposedPorts[0].Type != "http" {
+		t.Errorf("minio exposedPorts = %+v, want [9000 http]", env.Services[1].ExposedPorts)
+	}
+	if len(env.Ports) != 1 || env.Ports[0].Name != "web" || env.Ports[0].Port != 5000 {
+		t.Errorf("ports = %+v, want one web:5000", env.Ports)
+	}
+}
+
 // A null name decodes to Env.Name == nil (callers fall back to env-id).
 func TestSelfReadNameNull(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

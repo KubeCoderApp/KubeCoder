@@ -87,6 +87,7 @@ nav:
           - kc catalog: reference/cli/kc-catalog.md
           - kc cexec: reference/cli/kc-cexec.md
           - kc env: reference/cli/kc-env.md
+          - kc env describe: reference/cli/kc-env-describe.md
           - kc env rename: reference/cli/kc-env-rename.md
           - kc env sync: reference/cli/kc-env-sync.md
           - kc project: reference/cli/kc-project.md

@@ -1,0 +1,307 @@
+package envdescribecli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+)
+
+// fakeEnvReadClient is a scripted controllerclient.EnvReadClient: it returns a canned EnvResponse and
+// records the env-id it received and whether it was called at all.
+type fakeEnvReadClient struct {
+	resp     controllerclient.EnvResponse
+	calls    int
+	gotEnvId string
+}
+
+func (f *fakeEnvReadClient) SelfRead(envId string) controllerclient.EnvResponse {
+	f.calls++
+	f.gotEnvId = envId
+	return f.resp
+}
+
+func strptr(s string) *string { return &s }
+
+// fullEnv is the self-read half of the join used across the render tests: a postgres service (matched
+// by an instruction section for its ports), an unmatched minio service, an application port, the DNS
+// name, capabilities, status, and the memory limit.
+func fullEnv() controllerclient.Environment {
+	return controllerclient.Environment{
+		Name:   strptr("my-env"),
+		Status: "running",
+		Services: []controllerclient.ServiceStatus{
+			{Name: "postgres", State: "ready", ExposedPorts: []controllerclient.ExposedPort{{Port: 5432, Type: "tcp"}}},
+			{Name: "minio", State: "ready", ExposedPorts: []controllerclient.ExposedPort{{Port: 9000, Type: "http", URL: "http://my-env.home:9000"}}},
+		},
+		Ports:     []controllerclient.Port{{Name: "web", Port: 5000, Type: "http", URL: "http://my-env.home:5000"}},
+		Endpoints: controllerclient.Endpoints{DNSName: "my-env.home"},
+		Capabilities: controllerclient.Capabilities{
+			CodeTunnel: controllerclient.TunnelCapability{State: "active", URL: "https://kubecoder.home/tunnel"},
+			Github:     controllerclient.GithubCapability{Level: "rw"},
+			Samba:      controllerclient.SambaCapability{Enabled: true},
+		},
+		MemoryLimit: "8Gi",
+	}
+}
+
+// depsFor builds a Deps with the env-level instructions + sections joined against the given self-read.
+func depsFor(env controllerclient.Environment, instructions string, sections []contracts.InstructionSection) (Deps, *fakeEnvReadClient, *bytes.Buffer, *bytes.Buffer) {
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{Status: controllerclient.EnvReadOK, Env: env}}
+	var out, errb bytes.Buffer
+	d := Deps{
+		EnvId:               "env-abc",
+		Instructions:        instructions,
+		InstructionSections: sections,
+		Client:              fc,
+		Out:                 &out,
+		Err:                 &errb,
+	}
+	return d, fc, &out, &errb
+}
+
+// The join renders BOTH halves in one human view: the env-level instructions, each section's name +
+// verbatim blurb, the section's ports (joined from the self-read service of the same name), plus the
+// self-read facts (services with state, application ports, dns name, capabilities, status, memory).
+func TestJoinRendersBothHalvesHuman(t *testing.T) {
+	d, fc, out, _ := depsFor(fullEnv(), "This env builds the DesignAssistant backend.", []contracts.InstructionSection{
+		{Name: "postgres", Instructions: "Postgres 16. Login with dev/dev123."},
+		{Name: "esp-idf", Instructions: "ESP-IDF firmware toolchain."},
+	})
+
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if fc.calls != 1 || fc.gotEnvId != "env-abc" {
+		t.Errorf("self-read called %d times with %q; want 1 with env-abc", fc.calls, fc.gotEnvId)
+	}
+	s := out.String()
+	for _, want := range []string{
+		"This env builds the DesignAssistant backend.", // env-level instructions (local half)
+		"postgres", "Postgres 16. Login with dev/dev123.", // section name + blurb
+		"5432/tcp",                               // section ports joined from the postgres service
+		"esp-idf", "ESP-IDF firmware toolchain.", // a tool section with no service ports
+		"minio", "ready", // self-read service + state
+		"web", "5000/http", // application port
+		"my-env.home",             // endpoints.dnsName
+		"rw", "active", "enabled", // capabilities: github / code-tunnel / samba
+		"running", // status
+		"8Gi",     // memory limit
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("human view missing %q; got:\n%s", want, s)
+		}
+	}
+}
+
+// --output=json emits kc's OWN projected view (asserted by its projected keys), and NOT a raw
+// Environment dump: repoDirs / packages / cpuLimit / storage are absent.
+func TestJSONIsProjectedViewNotRawEnvironment(t *testing.T) {
+	d, _, out, _ := depsFor(fullEnv(), "env blurb", []contracts.InstructionSection{
+		{Name: "postgres", Instructions: "Postgres 16."},
+	})
+
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	raw := out.String()
+
+	var view struct {
+		EnvId        string `json:"envId"`
+		Name         string `json:"name"`
+		Status       string `json:"status"`
+		MemoryLimit  string `json:"memoryLimit"`
+		DNSName      string `json:"dnsName"`
+		Instructions string `json:"instructions"`
+		Capabilities struct {
+			Github     string `json:"github"`
+			CodeTunnel struct {
+				State string `json:"state"`
+				URL   string `json:"url"`
+			} `json:"codeTunnel"`
+			Samba bool `json:"samba"`
+		} `json:"capabilities"`
+		Sections []struct {
+			Name         string `json:"name"`
+			Instructions string `json:"instructions"`
+			Ports        []struct {
+				Port int    `json:"port"`
+				Type string `json:"type"`
+			} `json:"ports"`
+		} `json:"sections"`
+		Services []struct {
+			Name  string `json:"name"`
+			State string `json:"state"`
+		} `json:"services"`
+		Ports []struct {
+			Name string `json:"name"`
+			Port int    `json:"port"`
+		} `json:"ports"`
+	}
+	if err := json.Unmarshal([]byte(raw), &view); err != nil {
+		t.Fatalf("--output=json is not valid JSON: %v\n%s", err, raw)
+	}
+
+	if view.EnvId != "env-abc" || view.Status != "running" || view.MemoryLimit != "8Gi" || view.DNSName != "my-env.home" {
+		t.Errorf("projected header wrong: %+v", view)
+	}
+	if view.Instructions != "env blurb" {
+		t.Errorf("projected instructions = %q, want env blurb", view.Instructions)
+	}
+	if view.Capabilities.Github != "rw" || !view.Capabilities.Samba || view.Capabilities.CodeTunnel.State != "active" {
+		t.Errorf("projected capabilities wrong: %+v", view.Capabilities)
+	}
+	if len(view.Sections) != 1 || view.Sections[0].Name != "postgres" || len(view.Sections[0].Ports) != 1 || view.Sections[0].Ports[0].Port != 5432 {
+		t.Errorf("projected section (joined ports) wrong: %+v", view.Sections)
+	}
+	if len(view.Services) != 2 || view.Ports[0].Name != "web" {
+		t.Errorf("projected services/ports wrong: services=%+v ports=%+v", view.Services, view.Ports)
+	}
+
+	// It is kc's projection, not a raw Environment: excluded/never-present keys must be absent.
+	for _, banned := range []string{"repoDirs", "packages", "cpuLimit", "cpu", "storage", "loadBalancerIP", "secrets", "credentials"} {
+		if strings.Contains(raw, banned) {
+			t.Errorf("projected JSON leaks raw/excluded key %q; got:\n%s", banned, raw)
+		}
+	}
+}
+
+// A D147 blurb carrying an operator-authored dev credential appears VERBATIM (Option A), in both human
+// and JSON, and nothing ESO-sourced is introduced.
+func TestBlurbCredentialAppearsVerbatim(t *testing.T) {
+	const cred = "Login with admin / s3cr3t-P@ss."
+	d, _, out, _ := depsFor(fullEnv(), "", []contracts.InstructionSection{
+		{Name: "postgres", Instructions: "Postgres 16. " + cred},
+	})
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), cred) {
+		t.Errorf("human view must print the blurb credential verbatim; got:\n%s", out.String())
+	}
+
+	d2, _, out2, _ := depsFor(fullEnv(), "", []contracts.InstructionSection{
+		{Name: "postgres", Instructions: "Postgres 16. " + cred},
+	})
+	if code := Run(d2, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	if !strings.Contains(out2.String(), cred) {
+		t.Errorf("json view must carry the blurb credential verbatim; got:\n%s", out2.String())
+	}
+}
+
+// The memory limit is surfaced; a CPU limit is nowhere in the output (slice.md §3 #4).
+func TestMemoryInCPUOut(t *testing.T) {
+	d, _, out, _ := depsFor(fullEnv(), "", nil)
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "8Gi") {
+		t.Errorf("memory limit must be surfaced; got:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "cpu") || strings.Contains(out.String(), "Cpu") || strings.Contains(out.String(), "CPU") {
+		t.Errorf("no CPU limit may appear; got:\n%s", out.String())
+	}
+}
+
+// An env with no instructions and empty services/ports renders empty sections, not errors: human
+// prints `(none)`, JSON emits `[]` (non-nil slices), exit 0.
+func TestEmptyFieldsRenderEmptyNotError(t *testing.T) {
+	empty := controllerclient.Environment{Name: nil, Status: "stopped"}
+	d, _, out, _ := depsFor(empty, "", nil)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("human exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "(none)") {
+		t.Errorf("empty sections must render (none); got:\n%s", out.String())
+	}
+	// A null display name falls back to the env-id on the header.
+	if !strings.Contains(out.String(), "env-abc") {
+		t.Errorf("a null name must fall back to the env-id; got:\n%s", out.String())
+	}
+
+	d2, _, out2, _ := depsFor(empty, "", nil)
+	if code := Run(d2, true); code != 0 {
+		t.Fatalf("json exit = %d, want 0", code)
+	}
+	if !strings.Contains(out2.String(), `"sections": []`) || !strings.Contains(out2.String(), `"services": []`) || !strings.Contains(out2.String(), `"ports": []`) {
+		t.Errorf("empty projected slices must render []; got:\n%s", out2.String())
+	}
+}
+
+// A precondition failure (Deps{LoadErr}) returns 1, prints to Err, and NEVER dials the controller.
+func TestPreconditionLoadErrRunsNothing(t *testing.T) {
+	fc := &fakeEnvReadClient{}
+	var errb bytes.Buffer
+	d := Deps{
+		LoadErr: "kc env describe is not configured for this pod: KUBECODER_ENV_TOKEN unset (broken or outdated pod)",
+		Client:  fc,
+		Err:     &errb,
+	}
+	if code := Run(d, false); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errb.String(), "KUBECODER_ENV_TOKEN") {
+		t.Errorf("precondition message missing the missing var; got:\n%s", errb.String())
+	}
+	if fc.calls != 0 {
+		t.Errorf("a precondition failure must not dial the controller; calls = %d", fc.calls)
+	}
+}
+
+// The controller failure modes each yield exit 1 with a distinct diagnostic and print nothing to Out.
+func TestControllerFailureModes(t *testing.T) {
+	cases := []struct {
+		name string
+		resp controllerclient.EnvResponse
+		want string
+	}{
+		{"transport", controllerclient.EnvResponse{Status: controllerclient.EnvReadTransport, Err: errors.New("dial tcp: refused")}, "unreachable"},
+		{"unauthenticated", controllerclient.EnvResponse{Status: controllerclient.EnvReadUnauthenticated, HTTPStatus: 403}, "not authenticated"},
+		{"other", controllerclient.EnvResponse{Status: controllerclient.EnvReadOther, HTTPStatus: 500}, "unexpected controller status"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeEnvReadClient{resp: tc.resp}
+			var out, errb bytes.Buffer
+			d := Deps{EnvId: "env-abc", Client: fc, Out: &out, Err: &errb}
+			if code := Run(d, false); code != 1 {
+				t.Fatalf("exit = %d, want 1", code)
+			}
+			if !strings.Contains(errb.String(), tc.want) {
+				t.Errorf("stderr missing %q; got:\n%s", tc.want, errb.String())
+			}
+			if out.Len() != 0 {
+				t.Errorf("a failed self-read must print nothing to stdout; got:\n%s", out.String())
+			}
+		})
+	}
+}
+
+// preconditionError requires all THREE preconditions and names each missing piece (never the secret
+// value) — the same three-way rule statuscli uses.
+func TestPreconditionNamesEachMissingPiece(t *testing.T) {
+	if msg := preconditionError(&config.Config{
+		Env:             contracts.WorkerEnvConfig{EnvId: "env-abc"},
+		ControllerURL:   "http://controller",
+		SelfActionToken: "tok",
+	}); msg != "" {
+		t.Errorf("all preconditions present must yield no LoadErr; got %q", msg)
+	}
+
+	msg := preconditionError(&config.Config{})
+	for _, want := range []string{"env-id", "KUBECODER_CONTROLLER_URL", "KUBECODER_ENV_TOKEN"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("precondition message must name %q; got %q", want, msg)
+		}
+	}
+	if strings.Contains(msg, "tok") {
+		t.Errorf("the message must never print the token value; got %q", msg)
+	}
+}

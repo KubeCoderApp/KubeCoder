@@ -52,6 +52,10 @@ not re-constitute the pod). The catalog's sibling **`description`** field (D183,
 **not** projected here — the composer reads only `.instructions`; see
 [config-model.md](../config/config-model.md).
 
+The worker reads these same two feeds back off the mounted env.json for **`kc env describe`** (D186),
+which joins them with the env self-read (`GET /environments/{envId}`) to give the agent a full
+per-env rundown; the projection order above is what that command lists them in.
+
 The same ConfigMap carries a **second data key** `tool-activation.json` (D117/D144) — a sibling
 raw-JSON file, deliberately **not** a `WorkerEnvConfig` field, so it stays off the Go-codegen closure
 and the CI contracts drift gate. It is the per-tool activation map the worker's `cexec` reads, keyed
