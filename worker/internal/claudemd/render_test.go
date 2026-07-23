@@ -60,79 +60,26 @@ func TestGithubLevelConditionals(t *testing.T) {
 	}
 }
 
-// TestInstructionsRegion covers the "what this environment can do" region: the env-level
-// instructions lead paragraph, the per-service/tool subsections (name heading + body), the
-// empty-body omission, list ordering, and verbatim (non-templated) body insertion.
-func TestInstructionsRegion(t *testing.T) {
-	const regionHeader = "## What this environment can do"
-
-	// Env-level instructions render as the region's lead paragraph.
-	withEnv := baseCtx()
-	withEnv.Instructions = "This env runs the DesignAssistant web app plus its Postgres database."
-	env := render(t, withEnv)
-	if !strings.Contains(env, regionHeader) {
-		t.Errorf("region header missing when env instructions set")
-	}
-	if !strings.Contains(env, "This env runs the DesignAssistant web app plus its Postgres database.") {
-		t.Errorf("env-level instructions body missing")
-	}
-
-	// No instructions anywhere -> the whole region is absent.
-	if out := render(t, baseCtx()); strings.Contains(out, regionHeader) {
-		t.Errorf("region header should be absent when there are no instructions")
-	}
-
-	// A per-service/tool section renders its name as a heading and its instructions as the body,
-	// with multiple sections in list order.
-	withSections := baseCtx()
-	withSections.InstructionSections = []InstructionSection{
-		{Name: "web", Instructions: "The web app serves on http://localhost:5000."},
-		{Name: "postgres", Instructions: "Postgres listens on :5432."},
-	}
-	sec := render(t, withSections)
-	if !strings.Contains(sec, regionHeader) {
-		t.Errorf("region header missing when only sections set")
-	}
-	if !strings.Contains(sec, "### web") || !strings.Contains(sec, "The web app serves on http://localhost:5000.") {
-		t.Errorf("web section heading/body missing")
-	}
-	if !strings.Contains(sec, "### postgres") || !strings.Contains(sec, "Postgres listens on :5432.") {
-		t.Errorf("postgres section heading/body missing")
-	}
-	if strings.Index(sec, "### web") > strings.Index(sec, "### postgres") {
-		t.Errorf("sections rendered out of order: web must precede postgres")
-	}
-
-	// A section with an empty body renders nothing (not even its heading).
-	withEmpty := baseCtx()
-	withEmpty.InstructionSections = []InstructionSection{
-		{Name: "kept", Instructions: "Rendered."},
-		{Name: "dropped", Instructions: ""},
-	}
-	empty := render(t, withEmpty)
-	if !strings.Contains(empty, "### kept") {
-		t.Errorf("non-empty section missing")
-	}
-	if strings.Contains(empty, "### dropped") {
-		t.Errorf("empty-body section should not render a heading")
-	}
-
-	// Every section has an empty body AND env-level instructions are empty -> the region header
-	// itself is absent (no dangling heading). Guards on renderable content, not raw slice length.
-	allEmpty := baseCtx()
-	allEmpty.InstructionSections = []InstructionSection{
-		{Name: "a", Instructions: ""},
-		{Name: "b", Instructions: ""},
-	}
-	if out := render(t, allEmpty); strings.Contains(out, regionHeader) {
-		t.Errorf("region header should be absent when every section body is empty and env instructions are empty")
-	}
-
-	// Instructions are inserted verbatim — a template action in the body text is NOT evaluated.
-	verbatim := baseCtx()
-	verbatim.Instructions = "Run {{ kc project info }} to discover capabilities."
-	if out := render(t, verbatim); !strings.Contains(out, "Run {{ kc project info }} to discover capabilities.") {
-		t.Errorf("env instructions must be inserted verbatim (no template evaluation)")
+// TestToolingSection covers the static ## Tooling pointer block (D187), which replaced the removed
+// "what this environment can do" region: it renders unconditionally in every env pod, names the
+// commands that wrap the environment, and points past them at the lazily-loaded
+// /kubecoder:kubecoder-env skill. The instruction fields the old region rendered now feed
+// `kc env describe` (D186), not the preamble.
+func TestToolingSection(t *testing.T) {
+	for _, ctx := range matrixCases() {
+		out := render(t, ctx)
+		for _, want := range []string{
+			"## Tooling",
+			"the KubeCoder CLI for introspection and configuration.",
+			"`kc project info` lists what's configured",
+			"a full rundown of",
+			"run a command in a sibling tool container, ssh-style",
+			"/kubecoder:kubecoder-env",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("Tooling block missing %q (ctx %+v)", want, ctx)
+			}
+		}
 	}
 }
 
@@ -142,9 +89,14 @@ func TestInstructionsRegion(t *testing.T) {
 // The goldens cannot say this: `-update` would silently bless a return.
 //
 // This is also the sole guard on the tunnel prose once the golden matrix drops the autostart axis
-// (all four goldens then carry CodeTunnelAutoStart's false zero value, so a block restored behind
+// (both goldens then carry CodeTunnelAutoStart's false zero value, so a block restored behind
 // `{{ if .CodeTunnelAutoStart }}` renders nothing in every golden and the golden test stays green).
 // It only bites because matrixCases() includes an autostart-TRUE context — that case must survive.
+//
+// `kc project` is deliberately NOT banned: the ## Tooling pointer (D187) names it, and `kc project`
+// guidance now earns an eager slot as a pointer to lazily-loaded detail — the carve-out to the
+// omission policy. Only the bulk reference material below (tunnel narration, the manual dump, the
+// Trello boards) stays out.
 func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 	// Each entry: what moved out of the eager preamble, and the literals that would mark its return.
 	banned := []struct {
@@ -155,10 +107,6 @@ func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 		// CodeTunnelAutoStart field, so both branches' prose is banned, not just the false one.
 		{"tunnel narration (## Connectivity)", []string{
 			"## Connectivity", "started automatically", "on demand", "VS Code tunnel",
-		}},
-		// `kc project` guidance -> the /kubecoder-env skill.
-		{"`kc project` guidance", []string{
-			"## Project build & test automation", "kc project info", "kc project test --project=",
 		}},
 		// The manual section, pointer and all: the eager line aimed the agent at the 124 KB
 		// llms-full.txt dump, while a lazily-loaded skill can aim it at the cheap index.
@@ -190,7 +138,7 @@ func TestTrimmedReferenceMaterialAbsent(t *testing.T) {
 }
 
 // matrixCases is the capability matrix the unconditional sections must survive: every GithubLevel,
-// both tunnel modes, both kube write-flags, with and without the instructions region.
+// both tunnel modes, both kube write-flags.
 //
 // The CodeTunnelAutoStart: true case below is load-bearing beyond its own name: it is the ONLY
 // autostart-true context left in the package once the goldens drop that axis, and thus the only
@@ -200,9 +148,7 @@ func matrixCases() []Context {
 	return []Context{
 		baseCtx(),
 		{EnvId: "e", Cwd: "c", GithubLevel: "none"},
-		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true,
-			Instructions:        "x",
-			InstructionSections: []InstructionSection{{Name: "svc", Instructions: "y"}}},
+		{EnvId: "e", Cwd: "c", GithubLevel: "rw", CodeTunnelAutoStart: true},
 		{EnvId: "e", Cwd: "c", GithubLevel: "none", KubeDevWrite: true, KubePrdWrite: true},
 	}
 }
@@ -242,55 +188,40 @@ func TestCommitAndNotificationNote(t *testing.T) {
 	}
 }
 
-// TestGoldenByteEqual asserts the Go render is byte-stable across every (github x instructions)
-// permutation. The Go worker owns the render; the goldens are regenerated from the template with
-// both kube write-flags false (base kubeconfig only). The write-flag dimension is independent and
-// covered by Contains-style assertions (TestKubeconfigWriteFlags / TestEnvIdEnvVarDocumented)
-// rather than exploding this matrix. The `instr` variant exercises env-level instructions AND
-// per-service/tool sections together; the finer-grained region cases (env-only, sections-only,
-// empty-body omission) live in TestInstructionsRegion.
+// TestGoldenByteEqual asserts the Go render is byte-stable across the GithubLevel axis. The Go worker
+// owns the render; the goldens are regenerated from the template with both kube write-flags false
+// (base kubeconfig only). The write-flag dimension is independent and covered by Contains-style
+// assertions (TestKubeconfigWriteFlags / TestEnvIdEnvVarDocumented) rather than exploding this matrix.
 //
-// CodeTunnelAutoStart is deliberately NOT an axis here: no template reads it since slice 096 cut the
-// tunnel prose, so enumerating it would only produce byte-identical golden PAIRS whose names assert
-// a distinction the render does not make — a reader could not tell intended identity from a bug.
-// The coverage that axis did carry moves to TestTrimmedReferenceMaterialAbsent, which asserts the
-// prose stays gone over contexts that include an autostart-true one.
+// Neither CodeTunnelAutoStart nor the old {instr,noinstr} axis is enumerated here. No template reads
+// CodeTunnelAutoStart (slice 096 cut the tunnel prose), and the "what this environment can do" region
+// the instruction fields drove was removed (slice 089/121) — those fields now feed `kc env describe`
+// (D186), not the preamble, so the render no longer varies on them. Enumerating either axis would
+// only produce byte-identical golden PAIRS whose names assert a distinction the render does not make.
+// The coverage those axes carried moves to TestTrimmedReferenceMaterialAbsent (the trimmed prose
+// stays gone over an autostart-true context) and TestToolingSection (the ## Tooling pointer renders
+// in every case).
 func TestGoldenByteEqual(t *testing.T) {
-	instructions := "This env runs the DesignAssistant web app plus its Postgres database."
-	sections := []InstructionSection{
-		{Name: "web", Instructions: "The web app serves on http://localhost:5000."},
-		{Name: "postgres", Instructions: "Postgres listens on :5432; connect as the `app` user."},
-	}
 	for _, gh := range []string{"rw", "none"} {
-		for _, hasInstr := range []bool{true, false} {
-			ctx := Context{
-				EnvId:       "pvginkel-designassistant-a3efb1",
-				Cwd:         "DesignAssistant",
-				GithubLevel: gh,
+		ctx := Context{
+			EnvId:       "pvginkel-designassistant-a3efb1",
+			Cwd:         "DesignAssistant",
+			GithubLevel: gh,
+		}
+		name := "claude_md_" + gh + ".golden"
+		got := render(t, ctx)
+		if *update {
+			if err := os.WriteFile(filepath.Join("testdata", name), []byte(got), 0o644); err != nil {
+				t.Fatalf("write golden %s: %v", name, err)
 			}
-			if hasInstr {
-				ctx.Instructions = instructions
-				ctx.InstructionSections = sections
-			}
-			instrS := "noinstr"
-			if hasInstr {
-				instrS = "instr"
-			}
-			name := "claude_md_" + gh + "_" + instrS + ".golden"
-			got := render(t, ctx)
-			if *update {
-				if err := os.WriteFile(filepath.Join("testdata", name), []byte(got), 0o644); err != nil {
-					t.Fatalf("write golden %s: %v", name, err)
-				}
-				continue
-			}
-			want, err := os.ReadFile(filepath.Join("testdata", name))
-			if err != nil {
-				t.Fatalf("read golden %s: %v", name, err)
-			}
-			if got != string(want) {
-				t.Errorf("%s not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", name, got, string(want))
-			}
+			continue
+		}
+		want, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatalf("read golden %s: %v", name, err)
+		}
+		if got != string(want) {
+			t.Errorf("%s not byte-equal:\n--- got ---\n%q\n--- want ---\n%q", name, got, string(want))
 		}
 	}
 }

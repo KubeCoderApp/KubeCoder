@@ -28,39 +28,8 @@ type Context struct {
 	// The field stays by operator decision — an unused template parameter is not worth the churn.
 	// It is not dead code awaiting a sweep; leave it.
 	CodeTunnelAutoStart bool
-	// Instructions is the env-level free-text guidance (WorkerEnvConfig.preamble.instructions).
-	// Empty string omits the region's lead paragraph.
-	Instructions string
-	// InstructionSections is the ordered set of per-service/per-tool instruction blocks; each
-	// renders its Name as a heading and Instructions as the body. A section with an empty body
-	// renders nothing (the controller already omits empty entries — the render re-guards).
-	InstructionSections []InstructionSection
 	KubeDevWrite        bool
 	KubePrdWrite        bool
-}
-
-// InstructionSection is one named "what this environment can do" block: an in-use service or
-// tool's Name (heading) plus its static Instructions text (body).
-type InstructionSection struct {
-	Name         string
-	Instructions string
-}
-
-// HasInstructions reports whether the "what this environment can do" region has any renderable
-// content: a non-empty env-level Instructions body or at least one section with a non-empty body.
-// The template gates the region header on this (not on raw slice non-emptiness) so an all-empty-body
-// sections list never renders a dangling heading — the per-entry guard drops the empty sections
-// themselves, and this drops the header when nothing survives to introduce.
-func (c Context) HasInstructions() bool {
-	if c.Instructions != "" {
-		return true
-	}
-	for _, s := range c.InstructionSections {
-		if s.Instructions != "" {
-			return true
-		}
-	}
-	return false
 }
 
 var tmpl = template.Must(template.New("CLAUDE.md").Parse(templateSource))

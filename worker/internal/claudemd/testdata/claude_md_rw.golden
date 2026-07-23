@@ -30,14 +30,20 @@ into the current branch, even if this is the main branch.
 string. Notify on tasks that take — or are expected to take — over 10 minutes, on completion or when
 blocked, and whenever the operator says "let me know" / "notify me". Not for routine progress.
 
-## What this environment can do
+## Tooling
 
-This env runs the DesignAssistant web app plus its Postgres database.
+Two commands wrap this environment:
 
-### web
+- **`kc`** — the KubeCoder CLI for introspection and configuration.
+- **`kc project`** - runs the repo's curated build/test/lint entry points — prefer it
+  over ad-hoc build commands (`kc project info` lists what's configured).
+- **`kc env describe`** — a full rundown of *this* environment: the tool containers
+  and services available (what each is for, plus their ports, passwords and memory
+  limits).
+- **`cexec <tool> <cmd…>`** — run a command in a sibling tool container, ssh-style, in
+  your current directory (e.g. `cexec frontend npm run build`). Because it's ssh
+  semantics, arguments are flattened into one string and re-parsed in the container.
 
-The web app serves on http://localhost:5000.
-
-### postgres
-
-Postgres listens on :5432; connect as the `app` user.
+For anything past this — configuring the environment, `config.yaml` / `project.yaml`,
+sync and lifecycle — **load the `/kubecoder:kubecoder-env` skill** rather than working
+it out yourself.

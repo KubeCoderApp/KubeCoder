@@ -104,7 +104,7 @@ proximity. If it were in scope, the marketplace would be in this repo, which is 
 not be.
 
 This is D137's argument rather than an exception to it. The preamble had to leave the shared home
-because it is **per-env** — it renders `.GithubLevel` and `.HasInstructions`, and a shared file
+because it is **per-env** — it renders `.GithubLevel` and the kube write-grants, and a shared file
 cannot be per-env. Skills are **deployment-wide** operator content that should be byte-identical in
 every env, so the same reasoning puts them in it.
 

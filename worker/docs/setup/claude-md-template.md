@@ -19,10 +19,9 @@ per-env preamble relocated — `~/.claude/settings.json` and the SessionStart ho
 and returns the markdown.
 
 The `Context` carries the variables the render is handed: `EnvId`, `Cwd`, `GithubLevel` (`none`/`rw`),
-the definition-authored `Instructions` + `InstructionSections` (the instructions region below), and the
-two opt-in kube write grants `KubeDevWrite` / `KubePrdWrite` (D085) — so the preamble truthfully lists
-the cluster write access the env actually has. The worker only renders the flags it is given; it
-computes none of them (D003).
+and the two opt-in kube write grants `KubeDevWrite` / `KubePrdWrite` (D085) — so the preamble
+truthfully lists the cluster write access the env actually has. The worker only renders the flags it
+is given; it computes none of them (D003).
 
 It also carries **`CodeTunnelAutoStart`, which no template reads**. The tunnel prose it gated was cut
 when the preamble was trimmed to generic/dynamic content: how the *operator* attaches to the env steers
@@ -34,13 +33,26 @@ trade-off, not dead code awaiting a sweep.
 
 The preamble is **eager**: Claude Code loads it as memory for every session on every pod, so each line
 costs tokens whether or not it is ever read. What earns that cost is what an agent must be told
-**unprompted** — what this env is, what access it has (GitHub, Kubernetes), what it can do, and how to
-behave without being asked. Reference material an agent needs only occasionally does not, and the
-preamble carries none: no `kc` command-line guidance, no Trello boards, board ids or card conventions,
-no manual pointer. That material belongs in an operator Agent Skill in the shared home (D162), which
-loads only when its description triggers rather than on every session. `render_test.go` asserts its
-absence directly rather than leaving it to the goldens, which cannot express the intent: `-update`
-would silently bless its return.
+**unprompted** — what this env is, what access it has (GitHub, Kubernetes), and how to behave without
+being asked. Bulk reference material an agent needs only occasionally does not: no Trello boards, board
+ids or card conventions, no manual pointer, no full `kc` command reference. That material belongs in an
+operator Agent Skill in the shared home (D162), which loads only when its description triggers rather
+than on every session. `render_test.go` asserts its absence directly rather than leaving it to the
+goldens, which cannot express the intent: `-update` would silently bless its return.
+
+## The `## Tooling` pointer earns an eager slot (D187)
+
+The lone carve-out to the omission policy above is the static **`## Tooling`** block: a few fixed lines,
+byte-identical in every env pod (it reads no `Context` variable), that name the commands wrapping the
+environment — `kc`, `kc project` (with `kc project info`), `kc env describe`, and `cexec` — and, for
+everything past them, point at the lazily-loaded `/kubecoder:kubecoder-env` skill.
+
+A pointer earns the eager cost the bulk material does not: it is short, and its whole job is to send the
+agent to the detail the preamble omits — `kc env describe` for this env's live rundown, the skill for
+configuration and lifecycle. Naming where the omitted material lives is what makes omitting it safe, so
+the pointer stays eager while the bulk does not. This is the exception **D162 does not cover**: D162
+fixes where operator skills live (the shared home, the destination), not whether the preamble may name
+them, so the carve-out is recorded here rather than folded into it.
 
 ## The fixed `## Commits & notifications` section
 
@@ -55,35 +67,30 @@ and notify at the right moment without being asked, and that must not depend on 
 happening to trigger. The section references no `Context` variable, so it is byte-identical across the
 whole capability matrix.
 
-## The "what this environment can do" region (D147)
+## The D147 instruction fields (now surfaced by `kc env describe`, not the preamble)
 
-A single free-text `instructions` model — replacing the retired `preamble.facts: list[str]` — teaches
-the in-pod agent what its environment can do. Two feeds reach the render `Context`, both mapped in
-`setup.claudeMdContext`:
+A single free-text `instructions` model — replacing the retired `preamble.facts: list[str]` — records
+what an environment can do. Two feeds carry it, both read from the mounted `env.json`:
 
-- **`Instructions`** — the env-level blurb from `WorkerEnvConfig.preamble.instructions` (an empty
-  string omits the lead paragraph).
-- **`InstructionSections`** — an ordered `{Name, Instructions}` list from
-  `WorkerEnvConfig.instructionSections`: the controller emits one entry per **in-use** service/tool
-  whose resolved `instructions` is non-empty, in a deterministic order (the projection lives in the
-  controller's `pod-composition.md`).
+- **`preamble.instructions`** — the env-level blurb (an empty string carries no lead paragraph).
+- **`instructionSections`** — an ordered `{name, instructions}` list: the controller emits one entry
+  per **in-use** service/tool whose resolved `instructions` is non-empty, in a deterministic order (the
+  projection lives in the controller's `pod-composition.md`).
 
-When either feed carries text the template renders one `## What this environment can do` region: the
-env-level `Instructions` as a lead paragraph, then one `### <Name>` subsection per instruction section
-(its `Instructions` as the body). The text is inserted **verbatim** — static, no
-parameterisation/templating (ports and commands are fixed). A section with an empty body renders
-nothing (the template re-guards even though the controller already drops empty entries), and when
-neither feed carries text the whole region is absent. Instruction text lives only on the shared
-catalog (`ServiceConfig`/`ToolchainConfig`) or an inline `ManifestTool`, never on the per-repo
-selectors, and — like the rest of the preamble — a change to it is **not** a restart trigger (D147).
+The text is **verbatim** — static, no parameterisation/templating (ports and commands are fixed).
+Instruction text lives only on the shared catalog (`ServiceConfig`/`ToolchainConfig`) or an inline
+`ManifestTool`, never on the per-repo selectors, and a change to it is **not** a restart trigger (D147).
 
-The rendered bytes are **byte-stable** across the capability matrix, verified by a golden test
-(`render_test.go`). The maintenance rule: edit the template, then re-run the golden test to refresh
-the captured output — never hand-edit a golden.
+These fields **no longer render into the eager preamble**: the `## What this environment can do` region
+was removed (slice 089/121) and replaced by the static `## Tooling` pointer (D187 above). They are now
+surfaced only by **`kc env describe`** (D186, below), which joins them with the controller self-read.
+The rendered preamble stays **byte-stable** across the capability matrix, verified by a golden test
+(`render_test.go`); the maintenance rule is unchanged — edit the template, then re-run the golden test
+to refresh the captured output, never hand-edit a golden.
 
 ## `kc env describe` — the same instruction fields as a rundown (D186)
 
-The same two instruction feeds are also the local half of **`kc env describe`** (slice 089), the
+The same two instruction feeds are the local half of **`kc env describe`** (slice 089), the
 read-only per-env rundown an agent runs to learn what its environment is and can do. The command
 reads `WorkerEnvConfig.preamble.instructions` (the env-level blurb) and
 `WorkerEnvConfig.instructionSections` (the per-service/tool `{name, instructions}` blocks) straight
