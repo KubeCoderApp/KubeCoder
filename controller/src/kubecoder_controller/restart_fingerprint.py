@@ -376,13 +376,18 @@ def _tool_content(container: Any) -> _ToolContent:
     working_dir = _get(container, "workingDir")
     if working_dir is None:
         working_dir = _get(container, "working_dir")
-    env = tuple(
-        sorted(
-            (_get(e, "name"), _get(e, "value"))
-            for e in (_get(container, "env") or [])
-            if _get(e, "name") != HOME_ENV_VAR  # A1: parity HOME is fingerprint-neutral (D117)
-        )
-    )
+    tool_env: list[tuple[str, str]] = []
+    for e in _get(container, "env") or []:
+        name = _get(e, "name")
+        if name == HOME_ENV_VAR:  # A1: parity HOME is fingerprint-neutral (D117)
+            continue
+        # `core/v1.EnvVar.Value` is `json:"value,omitempty"`, so an empty-valued tool env reads
+        # back off the API server with the key absent; normalize None -> "" (as `_env` does) so the
+        # candidate's `("FOO", "")` and the running pod's `("FOO", None)` reduce to one member value
+        # instead of a permanent `tools` delta (#286).
+        value = _get(e, "value")
+        tool_env.append((name, value if value is not None else ""))
+    env = tuple(sorted(tool_env))
     return (
         ("image", image),
         ("command", command),

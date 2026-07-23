@@ -28,6 +28,7 @@ from kubecoder_controller.restart_fingerprint import (
     _FIXED_INITS,
     RestartFingerprint,
     _env,
+    _tool_content,
     compute_restart_deltas,
     fingerprint,
     fingerprint_from_composed,
@@ -991,17 +992,18 @@ def _compose_env(
 
 
 def _api_round_trip(pod: dict[str, Any]) -> dict[str, Any]:
-    """A composed pod as the API server hands its dev containers back. Kubernetes'
+    """A composed pod as the API server hands its containers back. Kubernetes'
     `core/v1.EnvVar` declares `Value` with `json:"value,omitempty"`, so an empty-string env value
     is dropped on the wire and returned with the key absent — the one point where the running and
-    candidate representations of the same configured variable differ. The other `env` tests below
-    build both sides with `_compose_env`, i.e. they fingerprint one composed dict twice and cannot
+    candidate representations of the same configured variable differ. The `env`/`tools` tests that
+    build both sides with `_compose_env`/`_compose` fingerprint one composed dict twice and cannot
     see that class of drift at all; the tests that go through here can.
 
-    Scoped to `spec.containers`, which is the list the `env` member reads.
+    Applied to `spec.containers` (the `env` member's list) and `spec.initContainers` (tool sidecars
+    are init containers, so the `tools` member reads their env from there).
     """
     out = copy.deepcopy(pod)
-    for container in out["spec"]["containers"]:
+    for container in out["spec"]["containers"] + (out["spec"].get("initContainers") or []):
         for entry in container.get("env", []):
             if entry.get("value") == "":
                 del entry["value"]
@@ -1212,3 +1214,65 @@ def test_env_member_reads_both_running_shapes() -> None:
 
     assert _env(model_container) == _env(live_container) == _running_fp(composed).env
     assert ("APP_FLAG", "") in _env(model_container)
+
+
+# --- #286: empty-valued tool env normalises through the API round trip (slice 115) ------
+
+
+def test_empty_valued_tool_env_reads_the_same_from_composed_and_live_shapes() -> None:
+    # The tool-sidecar analogue of the `_env` round-trip mechanism, pinned on its own.
+    # `ManifestToolEnv` declares an empty-string `value` legal, and `core/v1.EnvVar.Value` carries
+    # `json:"value,omitempty"`, so the composer emits `{"name": "FOO", "value": ""}` and the API
+    # server returns `{"name": "FOO"}`. `_tool_content` must reduce both to the same `("FOO", "")`.
+    composed = _compose({"tools": [_tool(env=[{"name": "FOO", "value": ""}])]})
+    composed_tool = next(
+        i for i in composed.pod["spec"]["initContainers"] if i["name"] == "buildtool"
+    )
+    live_tool = next(
+        i
+        for i in _api_round_trip(composed.pod)["spec"]["initContainers"]
+        if i["name"] == "buildtool"
+    )
+    # sanity: the round trip really dropped the key on the init container (not a vacuous pass)
+    assert {"name": "FOO", "value": ""} in composed_tool["env"]
+    assert {"name": "FOO"} in live_tool["env"]
+
+    assert _tool_content(live_tool) == _tool_content(composed_tool)
+    assert ("FOO", "") in dict(_tool_content(live_tool))["env"]
+
+
+def test_empty_valued_tool_env_reports_no_tools_delta() -> None:
+    # THE regression (#286) — this fails before the value-normalisation. A tool declaring an
+    # empty-valued env var, running side read through the API round trip (the empty `value`
+    # dropped, mirroring the `env`-member round-trip test) vs a candidate composed from the same
+    # manifest → NO `tools` delta. Before the fix the candidate carried `("FOO", "")` and the
+    # running side `("FOO", None)`: a permanent `tools` delta that no restart clears (a safe sync
+    # 409s forever, a full sync recreates the same asymmetry). The running side MUST go through
+    # `_api_round_trip` and the tool MUST declare a legal empty-valued entry, or the test cannot
+    # fail — fingerprinting the composed dict twice only proves `_tool_content` is deterministic.
+    composed = _compose({"tools": [_tool(env=[{"name": "FOO", "value": ""}])]})
+    # sanity: the member really carries the empty-valued entry, read off the ROUND-TRIPPED running
+    # side (a vacuous empty==empty pass proves nothing).
+    live_tool_env = dict(dict(dict(_live_fp(composed).tools)["buildtool"])["env"])
+    assert live_tool_env["FOO"] == ""
+    assert compute_restart_deltas(_live_fp(composed), _candidate_fp(composed)) == []
+
+
+def test_tool_valuefrom_env_still_fingerprinted_no_valuefrom_filter() -> None:
+    # CT-05 guard: the fix normalises the value half ONLY — it must NOT adopt `_env`'s `valueFrom`
+    # filter. `_tool_content` includes every non-HOME env entry, and a toolchain-catalog sidecar
+    # may carry a raw `valueFrom` entry verbatim (`podcomposer._tool_sidecar_env` passes a
+    # toolchain's raw `container['env']` through, out-of-block `valueFrom` preserved). Such an entry
+    # must still contribute its name to the `tools` member — its `value` reads None on both sides,
+    # so normalising None -> "" loses nothing currently detected. Injected onto a composed tool init
+    # container, because the inline `ManifestToolEnv` model forbids `valueFrom`.
+    composed = _compose({"tools": [_tool()]})
+    tool_init = next(
+        i for i in composed.pod["spec"]["initContainers"] if i["name"] == "buildtool"
+    )
+    tool_init["env"].append(
+        {"name": "FROM_SECRET", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}}
+    )
+    env_member = dict(dict(_tool_content(tool_init))["env"])
+    # the valueFrom entry is kept (name present), value normalised — it was not filtered out
+    assert env_member["FROM_SECRET"] == ""

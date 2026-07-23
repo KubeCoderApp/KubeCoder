@@ -52,6 +52,12 @@ with the key absent. Keying on
 `value` would give the running and candidate sides different member values for the same configured
 variable, i.e. an `env` delta that no restart can clear.
 
+The `tools` member applies the same empty-value normalisation to a tool sidecar's env, for the same
+`json:"value,omitempty"` round-trip asymmetry: a tool declaring an empty-valued env var would
+otherwise report a perpetual `tools` delta (#286). `tools` normalises only the value half — it does
+*not* also filter `valueFrom`, because a catalog toolchain sidecar may carry a raw `valueFrom` env
+entry the member is meant to cover.
+
 `env` is in the fingerprint for the reason
 [D147's `instructions` is not](../kubernetes/pod-composition.md): an env var is baked into the pod
 spec, so a running pod cannot absorb a change to one in place, while
