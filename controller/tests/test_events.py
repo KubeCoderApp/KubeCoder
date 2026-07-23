@@ -14,7 +14,7 @@ from kubecoder_controller.events import EventEmitter, EventReconciler
 from kubecoder_controller.live import LiveCache, LivePod, WorkerStatusCache
 from kubecoder_controller.metadata import EnvOp, MetadataStore
 
-from .conftest import make_store, seed_worker_status, write_env
+from .conftest import SAMPLE_DEPLOYMENT_ID, make_store, seed_worker_status, write_env
 
 # --- EventReconciler (status-transition → event) ---------------------------------------
 
@@ -37,7 +37,15 @@ def _reconciler(config: ControllerConfig, settings: Settings, meta: MetadataStor
 
 
 def _ready_pod() -> LivePod:
-    return LivePod(phase="Running", ready=True, node_name="srvk8s4", pod_ip="10.0.0.1")
+    # Stamped with the controller's own deployment id so the running env is not read as running a
+    # stale worker (slice 110) — these fixtures model a current, freshly-composed pod.
+    return LivePod(
+        phase="Running",
+        ready=True,
+        node_name="srvk8s4",
+        pod_ip="10.0.0.1",
+        deployment_id=SAMPLE_DEPLOYMENT_ID,
+    )
 
 
 def _restarted_pod(
@@ -56,6 +64,7 @@ def _restarted_pod(
         restart_count=restart_count,
         restart_reason=reason,
         restart_exit_code=exit_code,
+        deployment_id=SAMPLE_DEPLOYMENT_ID,
     )
 
 

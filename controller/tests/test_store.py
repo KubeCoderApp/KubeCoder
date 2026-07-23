@@ -28,6 +28,7 @@ from kubecoder_controller.store import EnvironmentStore, _port_url
 from .conftest import (
     SAMBA_CONFIG_BLOCK,
     SAMPLE_CONFIG,
+    SAMPLE_DEPLOYMENT_ID,
     SAMPLE_MANIFEST,
     make_store,
     seed_worker_status,
@@ -325,6 +326,7 @@ def test_running_pod_with_reason_keeps_running_status(
             restart_count=1,
             restart_reason="OOMKilled",
             restart_exit_code=137,
+            deployment_id=SAMPLE_DEPLOYMENT_ID,  # current worker → no stale-worker warning
         ),
     )
     env = store.get(env_id)
@@ -341,7 +343,12 @@ def test_clean_pod_projects_no_restart_issue(
     env_id = "e-clean"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True, restart_count=0))
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running", ready=True, restart_count=0, deployment_id=SAMPLE_DEPLOYMENT_ID
+        ),
+    )
     env = store.get(env_id)
     assert env is not None and env.pod is not None
     assert env.issues == []  # a clean pod contributes nothing to the channel
@@ -1291,7 +1298,9 @@ def test_a_stored_warning_reaches_the_wire_as_a_warning(
         ),
     )
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True))
+    cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
+    )
 
     env = store.get(env_id)
     assert env.status == EnvStatus.running  # a warning does NOT make the env errored
@@ -1316,6 +1325,7 @@ def test_a_restarted_pod_projects_a_live_warning(
             restart_count=1,
             restart_reason="OOMKilled",
             restart_exit_code=137,
+            deployment_id=SAMPLE_DEPLOYMENT_ID,  # current worker → no stale-worker warning
         ),
     )
 
@@ -1353,7 +1363,9 @@ def test_dead_weight_projects_a_warning_and_sets_cleanup_pending(
     write_env(metadata_store, env_id, "netide/Repo", manifest=_manifest_sharing_thing())
     _leave_shadowed_copy(metadata_store, env_id)
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True))
+    cache.set_pod(
+        env_id, LivePod(phase="Running", ready=True, deployment_id=SAMPLE_DEPLOYMENT_ID)
+    )
 
     env = store.get(env_id)
     assert env.cleanup_pending is True
@@ -1616,7 +1628,15 @@ def test_errors_precede_warnings_in_the_channel(
     ):
         metadata_store.append_issue(env_id, issue)
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True, restart_reason="Evicted"))
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            restart_reason="Evicted",
+            deployment_id=SAMPLE_DEPLOYMENT_ID,
+        ),
+    )
 
     issues = store.get(env_id).issues
     severities = [i.severity for i in issues]
@@ -1671,7 +1691,12 @@ def test_a_running_env_with_an_invalid_manifest_warns(
     env_id = "e-broken-manifest"
     write_env(metadata_store, env_id, "pvginkel/DA", manifest=_INVALID_MANIFEST)
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running", ready=True, node_name="srvk8s4", deployment_id=SAMPLE_DEPLOYMENT_ID
+        ),
+    )
 
     env = store.get(env_id)
     assert env.status == EnvStatus.running
@@ -1751,13 +1776,138 @@ def test_the_manifest_warning_sits_after_stored_warnings_and_before_later_live_w
         env_id, EnvIssue(severity=IssueSeverity.warning, title="stored warning")
     )
     store, cache, _wsc = _store(config, settings, metadata_store)
-    cache.set_pod(env_id, LivePod(phase="Running", ready=True, restart_reason="Evicted"))
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            restart_reason="Evicted",
+            deployment_id=SAMPLE_DEPLOYMENT_ID,
+        ),
+    )
 
     env = store.get(env_id)
     assert env.status == EnvStatus.running
     assert [i.title for i in env.issues] == [
         "stored warning",
         store_module._BROKEN_MANIFEST_TITLE,
+        "Pod restarted",
+    ]
+    assert store.get(env_id).issues == env.issues  # stable across reads on identical state
+
+
+# --- the stale-worker warning (slice 110, D156) ----------------------------------------
+# A running env whose live pod was composed by a PREVIOUS deployment carries an outdated worker
+# against a controller that has no backwards compatibility for it (upgrade-roll.md). The projection
+# reads that skew live off the pod's `deployment_id` stamp and files a `warning` — never touching
+# `derive_status`, so the env stays `running` — that self-clears when the pod is recreated under the
+# current id. More robust than the roll's log-only give-up site: it catches ANY stale pod.
+_STALE_DEPLOYMENT_ID = "2026-07-01 00:00:00Z"  # an OLDER deployment than the controller's own
+
+
+def _stale_warning(env: Any) -> EnvIssue | None:
+    return next((i for i in env.issues if i.title == store_module._STALE_WORKER_TITLE), None)
+
+
+def test_a_running_env_on_a_stale_worker_warns(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    env_id = "e-stale-worker"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running", ready=True, node_name="srvk8s4", deployment_id=_STALE_DEPLOYMENT_ID
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running  # additive surfacing — the warning never derives status
+    warnings = [i for i in env.issues if i.severity == IssueSeverity.warning]
+    assert [i.title for i in warnings] == [store_module._STALE_WORKER_TITLE]  # exactly one
+    warning = warnings[0]
+    assert warning.severity == IssueSeverity.warning  # not `error`: the pod is running and serving
+    assert warning.time is None  # live re-derived, so no timestamp (CT-20)
+    assert warning.detail == store_module._STALE_WORKER_DETAIL
+    assert "previous KubeCoder deployment" in warning.detail  # names the cause
+    assert "Stop it and then start it again" in warning.detail  # …and the stop→start remedy
+
+
+def test_a_running_env_on_the_current_worker_carries_no_stale_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The common case: the pod's stamp matches the controller's own id, so no warning is filed.
+    env_id = "e-current-worker"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running", ready=True, node_name="srvk8s4", deployment_id=SAMPLE_DEPLOYMENT_ID
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert _stale_warning(env) is None
+
+
+def test_an_unstamped_worker_is_treated_as_stale(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The documented `None`-stamp choice (plan T3): a pod composed before the deployment-id stamp
+    # existed carries no id, which is not the controller's id either — stale by the same rule
+    # `upgrade_roll` applies to a missing stamp (it rolls it). `LivePod.deployment_id` is None here.
+    env_id = "e-unstamped-worker"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Running", ready=True, node_name="srvk8s4"))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert _stale_warning(env) is not None  # None ≠ the controller's id → stale
+
+
+def test_a_stopped_env_carries_no_stale_worker_warning(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # A stopped env has no pod to compare, and the gate is `running` regardless — nothing to warn.
+    env_id = "e-stale-stopped"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.stop, manifest=SAMPLE_MANIFEST)
+    store, _cache, _wsc = _store(config, settings, metadata_store)
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.stopped
+    assert _stale_warning(env) is None
+
+
+def test_the_stale_worker_warning_holds_a_fixed_slot_among_the_live_warnings(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Ordering (CT-34): the new producer preserves the invariant — it is a `warning`, so it sits in
+    # the warning partition (after any error), and among the live warnings it holds a deterministic
+    # slot: after the broken-manifest warning, before the restart warning. Identical state re-reads
+    # identically. (No error can accompany it: a recorded error derives `error`, and the gate is
+    # `running` — so "after any error" is guaranteed by the partition, exercised elsewhere.)
+    env_id = "e-stale-worker-order"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=_INVALID_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Running",
+            ready=True,
+            restart_reason="Evicted",
+            deployment_id=_STALE_DEPLOYMENT_ID,
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.running
+    assert [i.title for i in env.issues] == [
+        store_module._BROKEN_MANIFEST_TITLE,
+        store_module._STALE_WORKER_TITLE,
         "Pod restarted",
     ]
     assert store.get(env_id).issues == env.issues  # stable across reads on identical state

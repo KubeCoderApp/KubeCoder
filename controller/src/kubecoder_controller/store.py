@@ -238,6 +238,20 @@ _BROKEN_MANIFEST_DETAIL = (
     "The environment is running with no services or ports because its .kubecoder/config.yaml is "
     "invalid. Fix the file to restore them."
 )
+# The stale-worker warning (slice 110): a running env whose live pod was composed by a DIFFERENT
+# KubeCoder deployment than this controller (D156) — its `deployment_id` stamp differs from
+# `Settings.deployment_id`. The upgrade roll recreates every running env's pod under the current
+# deployment, but an env whose bring-up was in flight when the roll ran is skipped and left on the
+# previous deployment's worker (`upgrade_roll._skip_in_flight`, log-only). This producer derives the
+# skew LIVE off the pod stamp, so it catches ANY stale pod, not only the give-up case. `warning`,
+# not `error`: the pod is running and serving, so the D165 "can't start" demarcation does not apply.
+# A bare Start cannot swap a live pod — `environment_service.start` no-ops a `running` env — so the
+# remedy is Stop then Start, the same recreate the roll performs.
+_STALE_WORKER_TITLE = "The environment runs an outdated worker"
+_STALE_WORKER_DETAIL = (
+    "The environment is still running a worker from a previous KubeCoder deployment. Stop it and "
+    "then start it again to move it onto the current one."
+)
 
 
 def _assemble_issues(
@@ -246,6 +260,7 @@ def _assemble_issues(
     status: EnvStatus,
     manifest_invalid: bool,
     dead_weight_copies: list[DeadWeightCopy],
+    deployment_id: str,
 ) -> list[EnvIssue]:
     """The env's whole error/warning channel (D165, slice 103), assembled **per read**.
 
@@ -268,6 +283,15 @@ def _assemble_issues(
     its ``work/`` manifest across a stop (D099) and may carry the signal, but must not carry the
     entry. It is re-derived every read like families 2 and 3 (the manifest is re-read every
     projection, D045), so fixing the file clears it on the next read.
+
+    A **stale-worker warning** joins them on a **running** env whose live pod carries a
+    ``deployment_id`` other than this controller's ``deployment_id`` (D156, slice 110) — including a
+    ``None`` (pre-stamp) pod, which is not this controller's id either and is stale for the same
+    reason ``upgrade_roll`` treats a missing stamp as stale. It is the projection's own, more robust
+    read of the skew the upgrade roll surfaces only at its log-only give-up site: derived live off
+    the stamp, it catches any stale pod and self-clears the moment the pod is recreated under the
+    current id (Stop → Start, or the next roll). Gated on ``running`` so the pod is present and
+    Ready and its "still running…" prose is true.
 
     A **fourth producer** rides in family 2's shape — the one live producer that files an
     ``error``: when the env derives ``error`` and nothing recorded it, it files the explaining
@@ -337,6 +361,24 @@ def _assemble_issues(
                 severity=IssueSeverity.warning,
                 title=_BROKEN_MANIFEST_TITLE,
                 detail=_BROKEN_MANIFEST_DETAIL,
+            )
+        )
+
+    # The stale-worker warning, gated on `running` (a running env's pod is present and Ready, so
+    # `pod is not None` here is a type-narrowing guard, never a live case). A `None` stamp — a pod
+    # composed before the deployment-id stamp existed — differs too and is stale by the same rule:
+    # it is not this controller's id. Re-derived every read, so it clears the instant the pod is
+    # recreated under the current id.
+    if (
+        status is EnvStatus.running
+        and pod is not None
+        and pod.deployment_id != deployment_id
+    ):
+        live.append(
+            EnvIssue(
+                severity=IssueSeverity.warning,
+                title=_STALE_WORKER_TITLE,
+                detail=_STALE_WORKER_DETAIL,
             )
         )
 
@@ -501,7 +543,14 @@ class EnvironmentBuilder:
             # `cleanup_pending` is true exactly when the bulk cleanup has something to remove,
             # derived from the SAME detection that feeds the dead-weight warning so the flag and
             # the prose can never disagree.
-            issues=_assemble_issues(meta, pod, status, manifest_invalid, dead_weight_copies),
+            issues=_assemble_issues(
+                meta,
+                pod,
+                status,
+                manifest_invalid,
+                dead_weight_copies,
+                self._settings.deployment_id,
+            ),
             cleanup_pending=bool(dead_weight_copies),
             # Setup is presence-derived (slice 044): a cache entry → its setup blob, no entry →
             # None. A stopped/unreachable env (entry evicted) can no longer show a stale

@@ -128,6 +128,7 @@ Three families feed one list, each classified by the single demarcation `IssueSe
 | live dead-weight detection | `DeadWeightDetector.detect`, already gathered for the projection | `warning` | null |
 | the live pod restart reason | `LivePod.restart_reason` — the controller's own view; the retired `PodInfo.restart` advisory carried it before | `warning` | null |
 | a broken on-disk manifest, **running envs only** | `_load_manifest`'s invalid-vs-absent signal — a present-but-malformed `.kubecoder/config.yaml` | `warning` | null |
+| a stale worker, **running envs only** | `LivePod.deployment_id ≠ Settings.deployment_id` — the pod was composed by a previous deployment (D156) | `warning` | null |
 
 The live families are **re-derived on every read and deliberately not tied to startup**: a copy
 the operator has just cleaned up stops being reported on the next read, not at the next bring-up.
@@ -144,6 +145,20 @@ derived `running` status — `_load_manifest` is pod-state-agnostic and `work/` 
 ports" would be false there. Being a live producer, it self-clears: the manifest is re-read every
 projection (D045), so the next read after the file is fixed drops the warning with no stored state
 to unwind.
+
+**The stale-worker warning (slice 110).** A running env whose live pod carries a `deployment_id`
+other than the controller's own (`Settings.deployment_id`) is serving a worker composed by a
+*previous* deployment ([D156](../lifecycle/upgrade-roll.md)). The [upgrade roll](../lifecycle/upgrade-roll.md)
+recreates every running env's pod under the current deployment, but an env whose bring-up was in
+flight when the roll ran is skipped and left on the old worker — surfaced today only at the roll's
+log-only give-up site (`upgrade_roll._skip_in_flight`). This producer derives the same skew **live**
+off the pod stamp, so it catches *any* stale pod, not only the give-up case, and it is a `warning`
+rather than an `error`: the pod is running and serving, so the "can't start" demarcation does not
+apply. A **missing** stamp (a `None`, pre-stamp pod) counts as stale for the same reason the roll
+treats it so — it is not this controller's id. Being a live producer it self-clears: the moment the
+pod is recreated under the current id (a Stop → Start, or the next roll) the next read drops the
+warning with no stored state to unwind. Its prose names the Stop → Start remedy, because a bare Start
+no-ops a `running` env (`environment_service.start`) and so cannot swap a live pod.
 
 **Ordering: every error precedes every warning**, so the operator reads the fatal thing first. Within
 a severity the order is source order (stored entries in append order, then the live families in a
