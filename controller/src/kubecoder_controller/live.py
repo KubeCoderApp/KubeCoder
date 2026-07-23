@@ -35,6 +35,15 @@ class LivePod:
     # applies. Both None on a clean pod (a clean exit-0/Completed carries no reason).
     restart_reason: str | None = None
     restart_exit_code: int | None = None
+    # Why the pod *died* (slice 110, #211): the terminal reason of the instance that just died —
+    # container `state.terminated`, or a pod-level `status.reason` terminal token the corpse carries
+    # beyond `Evicted` (a node reboot's `Shutdown`, an admission reject's `NodeAffinity`). Kept
+    # DISTINCT from restart_reason on purpose: that answers "why did it *restart*" and feeds the
+    # `environment.restarted` fingerprint, which must not advance on a death. Both None where the
+    # corpse carries no terminal token (the unverified-kubelet #213 posture — never a synthesized
+    # cause).
+    death_reason: str | None = None
+    death_exit_code: int | None = None
     # The raw `state.waiting.reason` of the first container in a waiting state (init or main)
     # plus that container's image (slice 031, #78). RAW extraction only — the curation into a
     # friendly status_reason phrase happens at projection time (store.py), not here. Both None
@@ -186,6 +195,38 @@ def _restart_reason(obj: Any) -> tuple[str | None, int | None]:
     return None, None
 
 
+def _death_reason(obj: Any) -> tuple[str | None, int | None]:
+    """Derive the death/terminal ``(reason, exit_code)`` for a corpse — why the instance that
+    just died did — or ``(None, None)`` when it carries no terminal token (slice 110, #211).
+
+    Distinct from :func:`_restart_reason`, which answers the *survived-restart* question off
+    ``state.waiting.CrashLoopBackOff`` + ``last_state.terminated`` (the **previous** instance). This
+    reads the two places the *just-died* reason actually lives, **pod-level winning**:
+
+    - **Pod-level** ``status.reason`` — any terminal token the corpse carries **beyond**
+      ``Evicted`` (a graceful node reboot's ``Shutdown``, an admission reject's ``NodeAffinity`` /
+      ``UnexpectedAdmissionError``). ``Evicted`` is excluded on purpose: it stays the departure
+      detector's own branch via :func:`_restart_reason`, so the death field must not duplicate it.
+      Carries no exit code.
+    - **Container** ``state.terminated`` — the terminal state of the instance that just died (NOT
+      ``last_state.terminated``, the previous survived instance). A clean stop (``Completed`` /
+      exit 0) is reused as the involuntary guard, so it is not a death cause. Carries the exit code.
+
+    Pod-level wins because it names the pod-wide cause (the reboot, the admission verdict); the
+    container's terminal reason is only a fallout of it (``ContainerStatusUnknown``). Read whichever
+    fields exist — where the corpse carries neither, yield ``(None, None)``, the same outcome as
+    today; never synthesize a cause (the unverified-kubelet #213 posture)."""
+    pod_reason = _get(obj, "status", "reason")
+    if pod_reason is not None and pod_reason != "Evicted":
+        return pod_reason, None
+
+    for cs in _get(obj, "status", "container_statuses") or []:
+        terminated = _get(cs, "state", "terminated")
+        if terminated is not None and _terminated_is_involuntary(terminated):
+            return _get(terminated, "reason"), _get(terminated, "exit_code")
+    return None, None
+
+
 def _waiting(obj: Any) -> tuple[str | None, str | None]:
     """The ``(reason, image)`` of the first container in a ``state.waiting`` state, scanning
     init containers before main containers (an init-container image pull blocks the pod and
@@ -210,6 +251,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     container_statuses = _get(obj, "status", "container_statuses") or []
     restart_count = sum(int(_get(cs, "restart_count") or 0) for cs in container_statuses)
     restart_reason, restart_exit_code = _restart_reason(obj)
+    death_reason, death_exit_code = _death_reason(obj)
     waiting_reason, waiting_image = _waiting(obj)
     # The composer's deployment stamp (D156), lifted through the same tolerant walk
     # ``live_service_from_obj`` uses for the Service's dns annotation — so it reads a ``V1Pod``
@@ -226,6 +268,8 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         pod_ip=_get(obj, "status", "pod_ip"),
         restart_reason=restart_reason,
         restart_exit_code=restart_exit_code,
+        death_reason=death_reason,
+        death_exit_code=death_exit_code,
         waiting_reason=waiting_reason,
         waiting_image=waiting_image,
         deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),

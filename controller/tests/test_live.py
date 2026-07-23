@@ -16,6 +16,7 @@ import pytest
 
 from kubecoder_contracts import ClaudeCodeStatus, TunnelState, TunnelStatus, WorkerStatus
 from kubecoder_controller.constants import DEPLOYMENT_ID_ANNOTATION
+from kubecoder_controller.events import _restart_fingerprint
 from kubecoder_controller.live import (
     FAILED_PHASES,
     LivePod,
@@ -361,6 +362,152 @@ def test_ready_pod_carries_no_waiting_reason() -> None:
     live = live_pod_from_obj(_pod())
     assert live.waiting_reason is None
     assert live.waiting_image is None
+
+
+# --- slice 110: death/terminal-reason extraction (#211, CT-07/CT-12) -------------------
+#
+# A SEPARATE signal from restart_reason: it reads the just-died container's `state.terminated`
+# (not `last_state.terminated`, the survived-restart source) plus the pod-level `status.reason`
+# tokens a corpse carries beyond `Evicted`. restart_reason and the restart fingerprint must be
+# byte-for-byte unchanged by it (a death never advances the environment.restarted trigger).
+
+
+def test_corpse_container_terminated_carries_death_reason_and_exit_code() -> None:
+    # The just-died container's state.terminated is the death source (reason + exit code).
+    pod = _pod(
+        phase="Failed",
+        ready=False,
+        container_statuses=[
+            {"restart_count": 0, "state": {"terminated": {"reason": "Error", "exit_code": 137}}}
+        ],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.death_reason == "Error"
+    assert live.death_exit_code == 137
+    # restart_reason reads last_state.terminated, not state.terminated → unchanged (None here).
+    assert live.restart_reason is None
+    assert live.restart_exit_code is None
+
+
+def test_node_reboot_pod_level_token_wins_over_container_terminal() -> None:
+    # A graceful node reboot carries BOTH: pod-level status.reason=Shutdown (the pod-wide cause)
+    # and the container's ContainerStatusUnknown (only a fallout). Precedence: pod-level wins.
+    pod = _pod(
+        phase="Failed",
+        ready=False,
+        reason="Shutdown",
+        container_statuses=[{"state": {"terminated": {"reason": "ContainerStatusUnknown"}}}],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.death_reason == "Shutdown"
+    assert live.death_exit_code is None
+
+
+def test_admission_reject_pod_level_token_is_the_death_reason() -> None:
+    # An admission reject carries only a pod-level status.reason (the container never ran).
+    for token in ("NodeAffinity", "UnexpectedAdmissionError"):
+        live = live_pod_from_obj(_pod(phase="Failed", ready=False, reason=token))
+        assert live.death_reason == token
+        assert live.death_exit_code is None
+
+
+def test_evicted_pod_death_field_does_not_duplicate_evicted() -> None:
+    # CT-07: Evicted stays restart_reason's own branch; the death field never re-reports it.
+    live = live_pod_from_obj(_pod(phase="Failed", ready=False, reason="Evicted"))
+    assert live.restart_reason == "Evicted"  # unchanged
+    assert live.restart_exit_code is None
+    assert live.death_reason is None
+    assert live.death_exit_code is None
+
+
+def test_survived_restart_pod_has_restart_reason_but_no_death() -> None:
+    # CT-07: a pod running now that survived an OOMKill — restart_reason lifts the survived token
+    # off last_state.terminated; the death field is None because state.terminated is absent (the
+    # pod is not dead). The two signals must not be conflated.
+    pod = _pod(
+        container_statuses=[
+            {
+                "restart_count": 1,
+                "state": {"running": {"started_at": "2026-06-20T12:00:00Z"}},
+                "last_state": {"terminated": {"reason": "OOMKilled", "exit_code": 137}},
+            }
+        ]
+    )
+    live = live_pod_from_obj(pod)
+    assert live.restart_reason == "OOMKilled"  # unchanged
+    assert live.restart_exit_code == 137
+    assert live.death_reason is None
+    assert live.death_exit_code is None
+
+
+def test_clean_completed_terminated_is_not_a_death_cause() -> None:
+    # CT-12: a clean stop (Completed / exit 0) in state.terminated reuses the involuntary guard →
+    # not a death cause.
+    pod = _pod(
+        phase="Failed",
+        ready=False,
+        container_statuses=[
+            {"state": {"terminated": {"reason": "Completed", "exit_code": 0}}}
+        ],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.death_reason is None
+    assert live.death_exit_code is None
+
+
+def test_missing_fields_yield_no_death_reason() -> None:
+    # CT-12 non-regression: no container_statuses, no pod-level reason → (None, None).
+    empty = live_pod_from_obj(_pod())
+    assert empty.death_reason is None
+    assert empty.death_exit_code is None
+    # A state.terminated with neither reason nor exit code is treated as clean → None, never raises.
+    partial = live_pod_from_obj(
+        _pod(phase="Failed", ready=False, container_statuses=[{"state": {"terminated": {}}}])
+    )
+    assert partial.death_reason is None
+    assert partial.death_exit_code is None
+
+
+def test_death_field_does_not_disturb_the_restart_fingerprint() -> None:
+    # CT-07: a corpse carrying a death cause but no survived-restart token keeps the restart
+    # fingerprint at (count, None, None) — events._restart_fingerprint never sees the death field,
+    # so a death cannot advance the environment.restarted trigger.
+    pod = _pod(
+        phase="Failed",
+        ready=False,
+        container_statuses=[
+            {"restart_count": 0, "state": {"terminated": {"reason": "Error", "exit_code": 1}}}
+        ],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.death_reason == "Error"
+    assert live.death_exit_code == 1
+    assert _restart_fingerprint(live) == (0, None, None)
+
+
+def test_death_reason_lifted_from_model_object_shape() -> None:
+    # Mirrors the deployment-stamp test: the death field reads a V1Pod model object (attributes,
+    # through the state.terminated path) exactly as it reads a dict. A dict-only walk would pass the
+    # fake and read nothing against the real cluster.
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations=None),
+        status=SimpleNamespace(
+            phase="Failed",
+            reason=None,
+            conditions=[],
+            container_statuses=[
+                SimpleNamespace(
+                    restart_count=0,
+                    state=SimpleNamespace(terminated=SimpleNamespace(reason="Error", exit_code=1)),
+                    last_state=SimpleNamespace(terminated=None),
+                )
+            ],
+        ),
+        spec=SimpleNamespace(node_name="srvk8s4"),
+    )
+    live = live_pod_from_obj(as_model)
+    assert live.death_reason == "Error"
+    assert live.death_exit_code == 1
 
 
 # --- slice 044: WorkerStatusCache (TS-01) ----------------------------------------------
