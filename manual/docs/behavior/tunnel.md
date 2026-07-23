@@ -85,9 +85,29 @@ always appended in brackets.
 or **Rename** in [Telegram](../using/telegram.md) — and the title re-renders on its own. There is no
 reload to do and nothing to re-apply.
 
-## When you kill an environment
+## Stopping, restarting, and the reservation limit
 
-A graceful **Stop** (or Delete) lets the environment deregister its tunnel on the way out, releasing
-the slot it holds with the dev-tunnel service. A **Kill** is a zero-grace pod removal, so that step
-does not run and the registration is left behind — untidy, harmless, and the price of the escape
-hatch. See [Kill](lifecycle.md#kill).
+A running tunnel holds one **reservation** with VS Code's dev-tunnel service, and an account has only
+a small number of them to give out. KubeCoder keeps its own count of the reservations it holds and
+manages them for you.
+
+**A stopped environment keeps its tunnel for ten minutes.** Stopping or restarting an environment does
+not release its tunnel reservation straight away — it lingers. Start the environment again within that
+window and it comes back on the **same tunnel**: your local VS Code reconnects to the identity it
+already knew, without the cascade of error popups a brand-new tunnel used to trigger on every restart.
+If the environment is still stopped ten minutes on, the reservation is released.
+
+**A Kill is no different here.** [Kill](lifecycle.md#kill) removes the pod with zero grace, but it
+still records the same *stopped* intent, so its tunnel reservation lingers and is released on the same
+ten-minute schedule as a graceful Stop — a Kill leaves no tunnel registration orphaned behind it.
+
+**At the limit, an idle environment gives up its slot.** KubeCoder holds at most
+[`maxTunnels`](../reference/controller-yaml.md#maxtunnels) reservations (10 by default). Start an
+environment when every slot is taken and KubeCoder reclaims the slot of whichever environment has been
+**shut down the longest**, releasing that tunnel immediately — ahead of its ten-minute linger — and
+gives the slot to the one you are starting. A *running* environment's tunnel is never taken this way.
+
+**If every slot belongs to a running environment, the new one starts without a tunnel.** When the
+limit is reached and no shut-down environment is available to reclaim from, the environment you start
+still comes up normally — but KubeCoder reserves no slot for its tunnel, and its card carries a
+**warning** saying so. Its tunnel may stay inactive until a slot frees up.

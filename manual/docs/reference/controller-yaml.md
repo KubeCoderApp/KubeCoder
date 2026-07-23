@@ -159,6 +159,10 @@ internalBaseUrl: http://kubecoder-controller:8080
 # The IANA timezone projected into every dev container as TZ. Never validated.
 timezone: Europe/Amsterdam
 
+# The most VS Code tunnel reservations KubeCoder holds at once. Default 10; headroom
+# for tunnels you run yourself, not the account's true maximum. See the key reference.
+maxTunnels: 10
+
 # THE PROFILE CATALOG — what an environment's dev container is.
 profiles:
   claude-dev:
@@ -315,6 +319,23 @@ bake one, so this is where an environment's local time comes from.
 - Default: `Europe/Amsterdam`.
 - **Deliberately never validated.** Unlike the two base URLs, a bogus or empty value is passed
   through as written and shows up as a wrong clock inside the pod, not as a startup failure.
+
+### `maxTunnels`
+
+The most VS Code tunnel reservations KubeCoder holds at once, across every environment.
+
+- Default: `10`.
+- Optional; an absent key takes the default, exactly like [`timezone`](#timezone).
+- A VS Code account has only a small number of tunnel reservations to give out, and the service
+  offers no way to ask how many are in use. KubeCoder therefore keeps its own count of the
+  reservations it holds, and this key is the ceiling on that count. It is a budget for what
+  **KubeCoder** allocates, deliberately leaving headroom for any tunnels you start yourself — so it
+  is **not** the account's true maximum, and setting it above what the account allows does not
+  conjure extra reservations.
+- What KubeCoder does as environments stop, restart, and reach this ceiling — the ten-minute
+  linger, the reuse of a tunnel on a quick restart, and the reclaiming of an idle environment's
+  slot — is described under [the VS Code
+  tunnel](../behavior/tunnel.md#stopping-restarting-and-the-reservation-limit).
 
 ### `profiles`
 

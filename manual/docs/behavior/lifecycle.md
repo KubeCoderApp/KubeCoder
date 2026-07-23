@@ -105,9 +105,12 @@ you get whatever *that* attempt recorded instead, and a Start that works leaves 
 It does not necessarily leave the card empty, though — warnings are their own matter, covered
 below.
 
-Because the pod gets no shutdown, the things the environment does *on the way out* do not happen —
-notably the tunnel's clean deregistration. That is the price of the escape hatch; it is not a reason
-to avoid it when you need it, and it is a reason not to use it as a routine Stop.
+Because the pod gets no shutdown, the environment has no chance to shut anything down cleanly on the
+way out. Its VS Code **tunnel reservation** is not a casualty of that, though: KubeCoder reclaims it
+from the controller side on the same ten-minute schedule whether you Stop or Kill (see [the
+tunnel](tunnel.md#stopping-restarting-and-the-reservation-limit)), so a Kill orphans nothing there. A
+zero-grace removal is still abrupt — reason enough to prefer a plain Stop when the graceful path is
+working.
 
 ## Delete
 

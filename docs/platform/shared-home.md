@@ -43,20 +43,23 @@ overlays on the env pod and provisions their on-share backing (see the controlle
   git-lock contention window), not an oversight. A future reader should not "fix" it. `~/.claude`
   itself stays shared too — its `settings.json`, the SessionStart hook, and `record_session.sh` live
   here — but the **per-env Claude preamble is no longer a shared-home file** (see below).
-- **Per-pod ephemeral** (`emptyDir`) — `.vscode-cli-data` (the VS Code tunnel's per-pod working copy)
-  is the sole per-pod overlay, and it is **not** image-seeded: the controller's image-seeded overlay
-  list is empty since D116 moved `.npm-global` down to the per-env persistent tier. `.local` is a
-  Kubernetes ImageVolume mounting the local-home image's root directly — distributed by the kubelet,
-  not seeded.
+- **Per-pod** — no home directory is a per-pod `emptyDir` overlay any more: the controller's
+  image-seeded overlay list is empty (D116 re-tiered `.npm-global` to the per-env persistent tier, and
+  slice 105 moved `.vscode-cli-data` there too). The one per-pod home mount is `.local`, a Kubernetes
+  ImageVolume mounting the local-home image's root directly — distributed by the kubelet, not seeded.
 - **Per-env persistent** (`hostPath` under `<env-id>/home/<dir>`) — a controller system list
   (`.cache`, `.npm`, `.vscode-cli-servers`, `.vscode-server`, `.vscode-remote-containers`,
-  `.npm-global`) unioned and deduplicated with **two** author-supplied sources: the manifest's
+  `.npm-global`, `.vscode-cli-data`) unioned and deduplicated with **two** author-supplied sources: the manifest's
   `homeOverlays` and the `homeOverlays` of every toolchain **selected and present in the catalog**
   (D115). So a *toolchain*, not only a repo, extends this tier — a toolchain that needs a durable
   home path declares it on its own catalog entry instead of leaving that requirement to every repo
   that selects it. Each dir is durable per-env host storage (like the work tree), **starts empty**
   (never image-seeded — the dev image no longer bakes content into `.cache`/`.npm`), and survives a
-  pod restart / stop→start. The union order, the dedup rule, the rejections (a collision with a
+  pod restart / stop→start. `.vscode-cli-data` joined this tier in slice 105, so an env's
+  `code_tunnel.json` tunnel identity survives the pod — the basis for reusing the same tunnel on a
+  restart and for the controller reclaiming its reservation slot off `/zfs` after the pod is gone (see
+  the controller's [tunnel reservations](../../controller/docs/lifecycle/tunnel-reservations.md)). The
+  union order, the dedup rule, the rejections (a collision with a
   non-persistent tier, a clashing derived volume name, an invalid Kubernetes name) and the single
   helper that drives both the pod mounts and the host-side provisioning are in the controller's
   [pod composition](../../controller/docs/kubernetes/pod-composition.md) doc.
