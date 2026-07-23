@@ -186,6 +186,15 @@ _FAILED_POD_DETAIL = (
     "The pod terminated and will not come back on its own. "
     "Start the environment again to bring it back up."
 )
+# The same entry, enriched when the corpse carries a death token (``LivePod.death_reason``,
+# ``live._death_reason``, slice 110): it names that Kubernetes reported a terminal reason, in the
+# operator's terms — never the raw token (departure.py's curation contract; the log dumps it). The
+# generic ``_FAILED_POD_DETAIL`` is kept byte-for-byte where the field is ``None`` (a corpse whose
+# terminal token the controller could not read — the unverified-kubelet #213 posture).
+_FAILED_POD_DETAIL_NAMED = (
+    "The pod terminated and will not come back on its own; Kubernetes reported a terminal reason "
+    "for it. Start the environment again to bring it back up."
+)
 
 
 def _assemble_issues(
@@ -230,11 +239,16 @@ def _assemble_issues(
     # cleared by POD REPLACEMENT exactly as the restart warning is — when the pod is replaced the
     # condition simply stops being derived. Not by an attempt, and not by /reset.
     if status is EnvStatus.error and not meta.has_error:
+        # Today the only live path to `error` is a Failed-phase pod (status.py), so `pod` here is
+        # that corpse. Name the terminal cause where the corpse carries one (`pod.death_reason`,
+        # slice 110), keeping the generic detail where it does not — the same
+        # `pod is not None and pod.<field> is not None` guard family 3 uses for the restart reason.
+        named_cause = pod is not None and pod.death_reason is not None
         live.append(
             EnvIssue(
                 severity=IssueSeverity.error,
                 title=_FAILED_POD_TITLE,
-                detail=_FAILED_POD_DETAIL,
+                detail=_FAILED_POD_DETAIL_NAMED if named_cause else _FAILED_POD_DETAIL,
             )
         )
 

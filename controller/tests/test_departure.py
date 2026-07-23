@@ -180,13 +180,16 @@ def _corpse(
     them, not the way one might wish:
 
     - ``died_with`` — the terminal state of the instance that just died: ``state.terminated``, with
-      ``restart_count: 0``. This is what a **graceful node reboot** leaves
-      (``ContainerStatusUnknown``). ``live._restart_reason`` **never reads** ``state.terminated``,
-      so this token is **dropped**: the recorder gets ``None``.
+      ``restart_count: 0``. This is what a container the node killed leaves. ``live._death_reason``
+      (slice 110) **reads** it, so it lands on ``LivePod.death_reason`` — the death cause the
+      failed-pod message now names. ``live._restart_reason`` still never reads ``state.terminated``,
+      so ``restart_reason`` stays ``None`` for it.
     - ``restarted_with`` — a *previous* instance's termination: ``last_state.terminated`` with a
       non-zero ``restart_count``, i.e. a restart the pod **survived** before it later died. This is
-      the only container token the extraction lifts, and the only way a corpse reaches the recorder
-      with a reason that is not ``Evicted``."""
+      the only container token ``live._restart_reason`` lifts onto ``restart_reason``; on its own
+      (no ``died_with``, no pod-level ``reason``) the corpse carries **no** death token, so
+      ``death_reason`` stays ``None``. A pod-level ``reason`` (other than ``Evicted``) also lands on
+      ``death_reason`` (``live._death_reason`` reads it, pod-level winning)."""
     obj = seed_pod(core, ENV, phase="Failed", ready=False, reason=reason)
     if died_with is not None or restarted_with is not None:
         status: dict[str, Any] = {"restart_count": 2 if restarted_with else 0}
@@ -448,7 +451,7 @@ def test_an_evicted_corpse_records_the_eviction_error_not_the_departure_one(
     on_change(ENV)
 
     error = metadata_store.read(ENV).latest_error
-    assert error == failed_pod_error("Evicted", error.time)  # …the eviction text
+    assert error == failed_pod_error("Evicted", None, error.time)  # …the eviction text
     assert error != departure_error(error.time)  # …and NOT the departure text
     detail = error.detail.lower()
     assert "evicted" in detail and "pressure" in detail  # it names what actually happened
@@ -511,7 +514,7 @@ def test_a_failed_pod_with_no_reason_still_gets_an_honest_message(
     on_change(ENV)
 
     error = metadata_store.read(ENV).latest_error
-    assert error == failed_pod_error(None, error.time)
+    assert error == failed_pod_error(None, None, error.time)
     detail = error.detail
     assert detail.strip()  # never blank
     assert "evict" not in detail.lower()  # never guess an eviction (which would carry `Evicted`)…
@@ -522,35 +525,35 @@ def test_a_failed_pod_with_no_reason_still_gets_an_honest_message(
     assert context.store.get(ENV).status_reason != "Starting pod"
 
 
-def test_the_node_reboot_corpse_gets_the_no_cause_message_not_a_claim_of_silence(
+def test_the_node_reboot_corpse_names_the_terminal_cause_it_now_carries(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-30h (review round 2): the operator's motivating case, in the shape kubelet ACTUALLY
-    # leaves — a graceful node reboot. The pod goes `Failed` with pod-level `Shutdown`, and the
-    # container that just died carries its terminal reason in `state.terminated`
+    # CT-01, the headline behaviour change: the operator's motivating case, in the shape kubelet
+    # ACTUALLY leaves — a graceful node reboot. The pod goes `Failed` with pod-level `Shutdown`, and
+    # the container that just died carries its terminal reason in `state.terminated`
     # (`ContainerStatusUnknown`), with `restart_count: 0` — never restarted, so no `last_state`.
     #
-    # `live._restart_reason` reads `state.waiting` and `last_state.terminated` and NOTHING else — it
-    # was written (slice 007) to answer "why did this pod RESTART", not "why did it die". So BOTH
-    # tokens are dropped and the recorder is handed `None`. Round 2 of this task claimed the reboot
-    # arrives as a container token and built a fixture (`restart_count: 0` WITH a `last_state`) that
-    # kubelet never emits; this is the real shape, and it takes the "no cause to name" branch.
-    #
-    # The message is honest there — which is the point. What it must never do is turn the
-    # controller's own blind spot into an accusation that the cluster said nothing.
+    # `live._death_reason` (slice 110) reads the pod-level token (beyond `Evicted`) and the
+    # just-died container's `state.terminated`, so this corpse now reaches the recorder with a
+    # death cause on `death_reason` — where before both tokens were dropped and it said "no cause
+    # to name". The message now NAMES that a terminal reason was reported. `restart_reason` stays
+    # `None`: the survived-restart lift reads neither field, so the two questions stay separate.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)
 
     _corpse(core, context, reason="Shutdown", died_with="ContainerStatusUnknown")
-    assert context.cache.get_pod(ENV).restart_reason is None  # the extraction drops BOTH tokens
+    pod = context.cache.get_pod(ENV)
+    assert pod.restart_reason is None  # the restart lift still drops both tokens…
+    assert pod.death_reason == "Shutdown"  # …and the death lift names the pod-level cause
     on_change(ENV)
 
     error = metadata_store.read(ENV).latest_error
-    assert error == failed_pod_error(None, error.time)
+    assert error == failed_pod_error(None, "Shutdown", error.time)
     detail = error.detail
-    assert "did not say" not in detail  # THE claim under test — nothing here ever looked
-    assert "no cause to name" in detail  # what IS true: the controller is holding nothing
+    assert "no cause to name" not in detail  # it is NO longer holding nothing — it names one
+    assert "reported a terminal reason" in detail  # what IS true now: a cause was reported
+    assert "did not say" not in detail  # still never allege a silence
     assert "ContainerStatusUnknown" not in detail and "Shutdown" not in detail  # no raw token
     assert "evict" not in detail.lower()  # and no guess at an eviction this pod cannot have had
     assert "will not restart it" in detail
@@ -559,33 +562,34 @@ def test_the_node_reboot_corpse_gets_the_no_cause_message_not_a_claim_of_silence
     assert context.store.get(ENV).status_reason == detail
 
 
-def test_a_failed_pod_with_an_uncurated_reason_never_claims_the_cluster_was_silent(
+def test_a_survived_restart_token_alone_gets_the_no_cause_card_not_dressed_as_a_death(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
-    # CT-30d: the ONLY way a corpse reaches the recorder with a non-`Evicted` reason — the pod
-    # survived an involuntary restart (here an OOM kill: `last_state.terminated` with
-    # `restart_count: 2`) and died later. That is the one container token `live._restart_reason`
-    # lifts, and it is the one the bot is showing on its `Last restart:` line.
+    # CT-30d / CT-12: a corpse that survived an involuntary restart (here an OOM kill:
+    # `last_state.terminated` with `restart_count: 2`) and then died carrying NO death token — no
+    # pod-level reason, no `state.terminated`. `live._restart_reason` lifts the OOM token onto
+    # `restart_reason`, but `live._death_reason` finds nothing, so `death_reason is None`.
     #
-    # So the message must hold two truths at once: a reason IS in hand (denying it would contradict
-    # the card one line above), and it explains NOTHING about this death (it is about an earlier
-    # restart the pod lived through — review round 2, Minor 1). It may not dress the stale token up
-    # as the cluster's statement on the death, and it may not claim the cluster was silent.
+    # The death message is keyed on `death_reason`, not `restart_reason`, so this corpse gets the
+    # plain no-cause card — byte-for-byte the reason-`None` text. The survived-restart token is NOT
+    # dressed up as the death cause: it rides its own generic "Pod restarted" warning (store.py),
+    # and the card never claims the cluster was silent.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)
 
-    _corpse(core, context, reason=None, restarted_with="OOMKilled", died_with="Error")
-    assert context.cache.get_pod(ENV).restart_reason == "OOMKilled"  # the lifted token, as prd
+    _corpse(core, context, reason=None, restarted_with="OOMKilled")
+    pod = context.cache.get_pod(ENV)
+    assert pod.restart_reason == "OOMKilled"  # the survived-restart lift, as prd lifts it…
+    assert pod.death_reason is None  # …and no death token: the death lift reads neither field
     on_change(ENV)
 
     error = metadata_store.read(ENV).latest_error
-    assert error == failed_pod_error("OOMKilled", error.time)
+    assert error == failed_pod_error("OOMKilled", None, error.time)
     detail = error.detail
-    assert "did not say" not in detail  # THE claim under test — a reason is in hand
-    assert "OOMKilled" not in detail  # …and the curation contract holds: no raw token
-    assert "earlier restart it survived" in detail  # what the token actually is
-    assert "no cause to name" in detail  # …and what it is not: an explanation for the death
+    assert "did not say" not in detail  # never allege a silence this module never looked for
+    assert "OOMKilled" not in detail  # the curation contract holds: no raw token on the card
+    assert "no cause to name" in detail  # the honest claim: the controller holds no death cause
     assert "evict" not in detail.lower()  # no guess at an eviction (it would carry `Evicted`)
     assert "will not restart it" in detail  # still says the pod is dead for good…
     assert "Start it" in detail  # …and how to get it back
@@ -594,22 +598,21 @@ def test_a_failed_pod_with_an_uncurated_reason_never_claims_the_cluster_was_sile
 
 
 @pytest.mark.parametrize("token", ["NodeAffinity", "UnexpectedAdmissionError", "Shutdown"])
-def test_a_pod_level_only_token_is_never_answered_with_a_claim_of_cluster_silence(
+def test_a_pod_level_only_token_names_the_cause_without_dumping_it(
     config: ControllerConfig,
     settings: Settings,
     metadata_store: MetadataStore,
     token: str,
 ) -> None:
-    # CT-30g (review round 1, Major 1): the corpse whose reason is pod-level ONLY — a kubelet
-    # admission reject (`NodeAffinity`, `UnexpectedAdmissionError`) or a graceful shutdown that left
-    # no container status. `live._restart_reason` lifts a pod-level token only when it is `Evicted`,
-    # so ALL of these reach the recorder as `reason=None` — the extraction dropped them.
+    # CT-01 + CT-30g: the corpse whose reason is pod-level ONLY — a kubelet admission reject
+    # (`NodeAffinity`, `UnexpectedAdmissionError`) or a graceful shutdown that left no container
+    # status. `live._restart_reason` lifts a pod-level token only when it is `Evicted`, so
+    # `restart_reason` stays `None`; but `live._death_reason` (slice 110) reads any pod-level token
+    # beyond `Evicted`, pod-level winning, so all of these now land on `death_reason`.
     #
-    # `None` therefore means "THIS CONTROLLER HOLDS NO CAUSE", not "the cluster reported none": the
-    # module never read the pod-level field for any value but `Evicted`, so it has not established
-    # the second claim and may not print it. And here it is worse than under a container token: with
-    # no restart reason extracted there is no restart entry on the issue channel at all, so the
-    # false sentence would be the only thing on the card, with nothing to contradict it.
+    # So the card NAMES that a terminal reason was reported — the opposite of the old "no cause to
+    # name" — while still holding the curation contract (no raw token) and never alleging the
+    # cluster was silent (that would be the claim 06a retired).
     #
     # (Reachability: an admission reject is created `Pending`, which the marker counts as alive — so
     # the corpse that follows IS under the marker and the failed branch does fire on it.)
@@ -618,13 +621,18 @@ def test_a_pod_level_only_token_is_never_answered_with_a_claim_of_cluster_silenc
     _running(core, context, on_change, metadata_store)
 
     _corpse(core, context, reason=token)  # pod-level only: no container status at all
-    assert context.cache.get_pod(ENV).restart_reason is None  # the extraction dropped the token
+    pod = context.cache.get_pod(ENV)
+    assert pod.restart_reason is None  # the restart lift takes no pod-level token but `Evicted`…
+    assert pod.death_reason == token  # …and the death lift takes it, pod-level winning
     on_change(ENV)
 
-    detail = metadata_store.read(ENV).latest_error.detail
-    assert "did not say" not in detail  # THE claim under test — nothing here ever looked
-    assert token not in detail  # …and still no raw token in the prose
-    assert "no cause to name" in detail  # what IS true: the controller holds nothing
+    error = metadata_store.read(ENV).latest_error
+    assert error == failed_pod_error(None, token, error.time)
+    detail = error.detail
+    assert "did not say" not in detail  # never allege a silence this module never looked for
+    assert token not in detail  # the curation contract holds: no raw token in the prose
+    assert "reported a terminal reason" in detail  # what IS true: a cause was reported
+    assert "no cause to name" not in detail  # …and it no longer claims to hold nothing
     assert "evict" not in detail.lower()  # …and no guess at an eviction (it would carry `Evicted`)
     assert "will not restart it" in detail
     assert "Start it" in detail
@@ -632,28 +640,31 @@ def test_a_pod_level_only_token_is_never_answered_with_a_claim_of_cluster_silenc
 
 
 def test_no_failed_pod_message_ever_claims_the_cluster_was_silent() -> None:
-    # CT-30e: the three messages stay three (the fix is not a blanket collapse), the eviction
-    # sentence is untouched — and the two claims NEITHER of the other branches may make:
+    # CT-30e / CT-01: the three branches stay three and stay distinct — the eviction sentence
+    # (keyed on `restart_reason == "Evicted"`), the named-terminal-cause sentence (keyed on a
+    # `death_reason`), and the no-cause sentence (`death_reason is None`) — and none of them makes
+    # the two claims the recorder cannot substantiate:
     #
-    #   - "the cluster did not say": this module reads no pod-level token but `Evicted` and no
-    #     terminal container reason at all (live.py), so it never establishes a silence;
-    #   - "maybe an eviction": an eviction ALWAYS carries pod-level `Evicted`, which is lifted
-    #     unconditionally — so it always takes the first branch, and the other two have thereby
-    #     established that this death was NOT one (review round 2, Minor 2). Neither may guess it.
+    #   - "the cluster did not say": the module reads only what `live._death_reason` lifts, so a
+    #     `None` death token means it read no terminal reason, never that the cluster reported none;
+    #   - "maybe an eviction": an eviction ALWAYS carries pod-level `Evicted`, lifted onto
+    #     `restart_reason`, so it always takes the first branch — the other two have thereby
+    #     established this death was NOT one, and neither guesses it.
     stamp = now()
-    evicted = failed_pod_error("Evicted", stamp)
-    held = failed_pod_error("OOMKilled", stamp)  # the one container token the extraction lifts
-    none_held = failed_pod_error(None, stamp)
+    evicted = failed_pod_error("Evicted", None, stamp)
+    named = failed_pod_error(None, "Shutdown", stamp)  # a death token the corpse now carries
+    none_held = failed_pod_error(None, None, stamp)
 
     assert "pressure" in evicted.detail  # the eviction sentence, signed off and unchanged
-    assert "earlier restart it survived" in held.detail  # what the held token IS…
-    assert "no cause to name" in held.detail  # …and what it is not: a cause for the death
+    assert "reported a terminal reason" in named.detail  # names that a cause was reported…
+    assert "no cause to name" not in named.detail  # …and no longer claims to hold nothing
     assert "no cause to name" in none_held.detail  # nothing in hand at all — the honest claim
-    for error in (held, none_held):
-        assert "did not say" not in error.detail  # the retired claim…
-        assert "evict" not in error.detail.lower()  # …and the retired guess
+    for error in (named, none_held):
+        assert "did not say" not in error.detail  # never a claim of silence
+        assert "evict" not in error.detail.lower()  # …and never the eviction guess
+        assert "Shutdown" not in error.detail  # …and never a raw token on the card
         assert error.detail.strip()
-    assert len({evicted.detail, held.detail, none_held.detail}) == 3
+    assert len({evicted.detail, named.detail, none_held.detail}) == 3
 
 
 def test_the_eviction_message_never_overwrites_an_error_already_recorded(
@@ -692,7 +703,7 @@ def test_the_eviction_message_never_overwrites_an_error_already_recorded(
     kept = metadata_store.read(ENV).latest_error
     assert kept == recorded  # the env's ORIGINAL error, not the more specific eviction one
     assert metadata_store.read(ENV).issues == [recorded]  # and nothing appended beneath it
-    assert kept != failed_pod_error("Evicted", kept.time)
+    assert kept != failed_pod_error("Evicted", None, kept.time)
     assert context.store.get(ENV).status_reason == recorded.detail
     # …and the latch declines AHEAD of the read (gate 2 precedes gate 4): the corpse costs nothing
     assert core.pod_reads == latched_reads
@@ -806,7 +817,8 @@ def test_an_eviction_during_the_retry_of_a_live_pod_fires_and_then_self_heals(
     on_change(ENV)
 
     error = metadata_store.read(ENV).latest_error
-    assert error == failed_pod_error("Evicted", error.time)  # it fires — and it is not wrong to
+    # it fires — and it is not wrong to (the eviction really happened)
+    assert error == failed_pod_error("Evicted", None, error.time)
 
     executor.run_pending()  # the bring-up runs: it replaces the corpse and clears the error
     context.watch.on_event("pods", {"type": "MODIFIED", "object": _live(core, context)})
@@ -836,7 +848,7 @@ def test_the_reap_of_a_recorded_corpse_records_no_second_error(
     corpse = _corpse(core, context)
     on_change(ENV)
     recorded = metadata_store.read(ENV).latest_error
-    assert recorded == failed_pod_error("Evicted", recorded.time)
+    assert recorded == failed_pod_error("Evicted", None, recorded.time)
 
     _evict(core, context)  # the corpse is reaped: the pod object is gone from the cluster
     context.watch.on_event("pods", {"type": "DELETED", "object": corpse})
@@ -1628,7 +1640,7 @@ def test_the_evicted_corpse_line_names_the_eviction_and_dumps_its_token(
         on_change(ENV)
 
     error = metadata_store.read(ENV).latest_error
-    assert error == failed_pod_error("Evicted", error.time)  # the card this line sits beside
+    assert error == failed_pod_error("Evicted", None, error.time)  # the card this line sits beside
     lines = _logged(caplog)
     assert len(lines) == 1  # ONE line: folded, not appended
     assert "Evicted" in (lines[0].args or ())  # the raw token, deferred to the logger
@@ -1645,28 +1657,29 @@ def test_a_surviving_restart_token_is_logged_as_what_it_is_not_as_the_cause_of_d
     metadata_store: MetadataStore,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # CT-35, review round 1 Major 1 — and the trap `failed_pod_error` is a THREE-way split for.
-    # `live._restart_reason` lifts a container reason only from `last_state.terminated`: a restart
-    # the pod **survived** (here an OOM kill at 11:00) and not the death that followed (a node
-    # reboot at 03:00, whose own token the extraction drops). Dumping the token is right; captioning
-    # it as *the reason Kubernetes gives for this death* is not — it would send the operator chasing
-    # a memory limit, and it would contradict the error card printed beside it, which says in so
-    # many words that this token "says nothing about the death itself".
+    # CT-35, and the trap `_log_corpse` keeps a survived-restart branch for. `live._restart_reason`
+    # lifts a container reason only from `last_state.terminated`: a restart the pod **survived**
+    # (here an OOM kill) and not the death that followed — which, with no death token on this corpse
+    # (no pod-level reason, no `state.terminated`), the recorder cannot name. Dumping the OOM token
+    # is right; captioning it as *the reason Kubernetes gives for this death* is not — it would send
+    # the operator chasing a memory limit for a pod that died of something else.
     #
-    # So the line must hold both truths at once, exactly as the card does: the token IS in hand (it
-    # is what the bot is showing on `Last restart:`), and it names NO cause for the death.
+    # So the line must hold both truths at once, exactly as the no-cause card does: the token IS in
+    # hand (it rides its own "Pod restarted" warning), and it names NO cause for the death.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)
 
-    _corpse(core, context, reason=None, restarted_with="OOMKilled", died_with="Error")
-    assert context.cache.get_pod(ENV).restart_reason == "OOMKilled"  # the only container token
+    _corpse(core, context, reason=None, restarted_with="OOMKilled")
+    pod = context.cache.get_pod(ENV)
+    assert pod.restart_reason == "OOMKilled"  # the survived-restart token…
+    assert pod.death_reason is None  # …and no death token: the death lift reads neither field
 
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         on_change(ENV)
 
     error = metadata_store.read(ENV).latest_error
-    assert error == failed_pod_error("OOMKilled", error.time)  # the card, for this very pod
+    assert error == failed_pod_error("OOMKilled", None, error.time)  # the card, for this very pod
     lines = _logged(caplog)
     assert len(lines) == 1
     message = lines[0].getMessage()
@@ -1679,27 +1692,62 @@ def test_a_surviving_restart_token_is_logged_as_what_it_is_not_as_the_cause_of_d
     assert "evict" not in message.lower()  # and no guess at an eviction (it would carry `Evicted`)
 
 
-def test_the_node_reboot_corpse_logs_that_the_controller_holds_no_reason(
+def test_the_node_reboot_corpse_log_names_the_terminal_cause_and_dumps_it(
     config: ControllerConfig,
     settings: Settings,
     metadata_store: MetadataStore,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # CT-35 + CT-30h: the common real-world corpse, in the shape kubelet ACTUALLY leaves — a
-    # graceful node reboot (pod-level `Shutdown`, the dead container's `state.terminated:
-    # ContainerStatusUnknown`). `live._restart_reason` reads neither, so the recorder is handed
-    # `None`: the "why did my env die at 03:00?" incident reaches this line with NO token at all.
+    # CT-35 + CT-01: the common real-world corpse, in the shape kubelet ACTUALLY leaves — a graceful
+    # node reboot (pod-level `Shutdown`, the dead container's `state.terminated:
+    # ContainerStatusUnknown`). `live._death_reason` (slice 110) reads the pod-level token, so the
+    # corpse now reaches this line with a death cause on `death_reason`.
     #
-    # The honest line says the controller holds no reason. It may not invent one, may not guess an
-    # eviction (which always carries `Evicted` and takes the other branch), and may not claim the
-    # cluster was silent — the same mistake 06a took out of the error card one layer up. And it may
-    # not be omitted: a corpse with no token is still an incident.
+    # The log NAMES the terminal reason and dumps the token verbatim (the log is where dumping
+    # belongs, unlike the card). It is the one branch besides the eviction that may caption a token
+    # as the cause — because `death_reason` IS the death cause.
     core = FakeCoreV1()
     context, on_change = _hook(config, settings, metadata_store, core_v1=core)
     _running(core, context, on_change, metadata_store)
 
     _corpse(core, context, reason="Shutdown", died_with="ContainerStatusUnknown")
-    assert context.cache.get_pod(ENV).restart_reason is None  # re-derived: BOTH tokens are dropped
+    assert context.cache.get_pod(ENV).death_reason == "Shutdown"  # the pod-level death token
+
+    with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
+        on_change(ENV)
+
+    assert metadata_store.read(ENV).has_error
+    lines = _logged(caplog)
+    assert len(lines) == 1
+    message = lines[0].getMessage()
+    assert "Shutdown" in (lines[0].args or ())  # the raw token, deferred to the logger
+    assert "Shutdown" in message  # …and dumped in the line: the log is where that belongs
+    assert "died in place" in message  # the corpse incident…
+    assert "terminal reason" in message  # …named as the death cause
+    assert "did not say" not in message  # never allege a silence
+    assert "evict" not in message.lower()  # never guess an eviction this pod cannot have had
+
+
+def test_a_corpse_with_no_token_at_all_logs_that_the_controller_holds_no_reason(
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # CT-35: the corpse the controller can say nothing about — no pod-level reason, no container
+    # `state.terminated`, no survived-restart token. Both lifts yield `None`, so the log says the
+    # controller holds no reason. It may not invent one, may not guess an eviction (which always
+    # carries `Evicted` and takes the first branch), and may not claim the cluster was silent — the
+    # same mistake 06a took out of the error card. And it may not be omitted: a corpse with no token
+    # is still an incident.
+    core = FakeCoreV1()
+    context, on_change = _hook(config, settings, metadata_store, core_v1=core)
+    _running(core, context, on_change, metadata_store)
+
+    _corpse(core, context, reason=None)
+    pod = context.cache.get_pod(ENV)
+    # nothing lifted, on either question
+    assert pod.restart_reason is None and pod.death_reason is None
 
     with caplog.at_level(logging.INFO, logger=DEPARTURE_LOGGER):
         on_change(ENV)
@@ -1798,23 +1846,28 @@ def test_the_declined_verdict_keeps_its_line(
     assert "recording" not in message  # it recorded nothing, and never says it did
 
 
-@pytest.mark.parametrize("reason", ["Evicted", "NodeShutdown", None])
-def test_the_failed_pod_error_never_dumps_a_raw_kubernetes_token(reason: str | None) -> None:
+@pytest.mark.parametrize(
+    "restart_reason, death_reason",
+    [("Evicted", None), (None, "NodeShutdown"), (None, "ContainerStatusUnknown"), (None, None)],
+)
+def test_the_failed_pod_error_never_dumps_a_raw_kubernetes_token(
+    restart_reason: str | None, death_reason: str | None
+) -> None:
     # The curation contract (store.py): the recorded detail is what the operator READS — the env's
     # status_reason and the body of the bot's error card — so it is prose, never a raw k8s reason
-    # token pasted into a sentence. (The bot already shows the token itself on its own
-    # `Last restart:` line; the detail's job is to say what it MEANS.) An unrecognised token gets a
-    # message that names no cause — but NOT one that denies the cluster gave a reason (CT-30d): it
-    # is the never-dump rule that makes both messages prose, not a claim that nothing was reported.
+    # token pasted into a sentence (the log is where the token is dumped, departure.py). The
+    # eviction token, a named death token, or nothing at all: none reaches the card verbatim, and
+    # the no-cause message still never denies the cluster gave a reason (CT-30d).
     stamp = now()
-    error = failed_pod_error(reason, stamp)
+    error = failed_pod_error(restart_reason, death_reason, stamp)
 
     assert error.severity is IssueSeverity.error  # a dead pod is a failure, not a warning
     assert error.time == stamp
     assert error.detail.strip()
-    if reason is not None:
-        assert reason not in error.detail
-    assert error == failed_pod_error(reason, stamp)  # ONE definition of the text
+    for token in (restart_reason, death_reason):
+        if token is not None:
+            assert token not in error.detail
+    assert error == failed_pod_error(restart_reason, death_reason, stamp)  # ONE definition of text
 
 
 # --- slice 103: the departure gates read an ERROR entry, not a stored entry (CT-32) ------

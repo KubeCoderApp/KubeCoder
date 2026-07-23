@@ -169,31 +169,19 @@ logger = logging.getLogger(__name__)
 # present, and it is the OTHER incident this module records (:func:`failed_pod_error`).
 _DEPARTED = frozenset({PodLiveness.terminating, PodLiveness.absent})
 
-# The pod-level ``status.reason`` k8s writes on a node-pressure eviction — the one token this module
-# curates into operator language (below). No raw token is ever dumped into the message: the message
-# says what happened, in words (store.py's curation contract).
+# The pod-level ``status.reason`` k8s writes on a node-pressure eviction. It is the ONE token the
+# eviction branch keys off, and it reaches this module on ``LivePod.restart_reason`` (lifted
+# unconditionally by ``live._restart_reason``), NOT on the death field — ``live._death_reason``
+# excludes ``Evicted`` on purpose (task 01), so the eviction stays this detector's own branch and a
+# death never advances the ``environment.restarted`` fingerprint.
 #
-# What this module is handed is NOT the pod's ``status.reason`` — it is whatever
-# ``live._restart_reason`` **lifted** into ``LivePod.restart_reason``, and that extraction was
-# written (slice 007) to answer *"why did this pod RESTART"*, not *"why did this pod die"*. It reads
-# exactly two fields on a container: ``state.waiting.reason`` (only ``CrashLoopBackOff``) and
-# ``last_state.terminated`` — the termination of a **previous** instance, i.e. a restart the pod
-# SURVIVED. It never reads ``state.terminated``, where the terminal reason of the instance that just
-# died lives.
-#
-# So on a corpse, what actually arrives here is:
-#   - ``Evicted`` — the pod-level token, and the only one lifted (node-pressure eviction);
-#   - a token from an EARLIER involuntary restart (``OOMKilled``, ``Error``) the pod survived before
-#     it died — held, but about a different event;
-#   - ``None`` for everything else, INCLUDING the two shapes one would most expect to speak: a
-#     graceful node shutdown (pod-level ``Shutdown`` + the container's terminal
-#     ``state.terminated: ContainerStatusUnknown``), and an admission reject (``NodeAffinity``,
-#     ``UnexpectedAdmissionError``). Both are dropped whole by the extraction.
-#
-# ``reason is None`` therefore means **this controller is holding no cause**. It does NOT mean the
-# cluster reported none — nothing here ever looked at the fields that would say. That gap (the
-# recorder cannot see what the pod object carries) is real and stated in recovery.md, not papered
-# over; :func:`failed_pod_error` is written to it and claims only what the controller knows.
+# Every OTHER terminal cause reaches :func:`failed_pod_error` on ``LivePod.death_reason`` (task 01,
+# slice 110): a graceful node reboot (``Shutdown`` / ``ContainerStatusUnknown``), an admission
+# reject (``NodeAffinity``, ``UnexpectedAdmissionError``), a container that terminated.
+# ``death_reason is None`` means the corpse carries no terminal token the controller could read —
+# there the message names no cause, and never *claims* the cluster reported none (no silence shown).
+# No raw token is ever dumped into the message: it says what happened, in words (store.py's curation
+# contract); the log line (:func:`_log_corpse`) is where the token belongs.
 _EVICTED = "Evicted"
 
 
@@ -218,7 +206,9 @@ def departure_error(time: datetime) -> EnvIssue:
     )
 
 
-def failed_pod_error(reason: str | None, time: datetime) -> EnvIssue:
+def failed_pod_error(
+    restart_reason: str | None, death_reason: str | None, time: datetime
+) -> EnvIssue:
     """The honest error text for the **other** eviction flavour: the pod that stayed behind.
 
     A node-pressure eviction does not remove the pod object — it leaves it in a ``Failed`` phase
@@ -228,39 +218,34 @@ def failed_pod_error(reason: str | None, time: datetime) -> EnvIssue:
     operator reads — the detail becomes the env's ``status_reason`` (store.py) and the body of the
     bot's error card.
 
-    ``reason`` is the **lifted** ``LivePod.restart_reason`` (see ``_EVICTED`` above — it is *not*
-    the pod's raw ``status.reason``), and it is **curated, never dumped**: the detail is prose,
-    never a Kubernetes token in a sentence. The token is not lost by that — the bot renders it on
-    its own ``Last restart:`` line whenever the pod object is still there (render.py), and task 07
-    logs it verbatim — and the detail's job is to say what it *means*.
+    Two inputs, two questions (see ``_EVICTED`` above). ``restart_reason`` is consulted for ONE
+    value — ``Evicted`` — the pod-level eviction token ``live._restart_reason`` lifts
+    unconditionally; the eviction branch keys off it. ``death_reason`` (``live._death_reason``,
+    task 01) is the terminal cause of the instance that just died — the container's
+    ``state.terminated`` and the pod-level tokens the corpse carries beyond ``Evicted``. The detail
+    is **curated, never dumped**: it is prose, never a Kubernetes token in a sentence — the token is
+    dumped only to the log (:func:`_log_corpse`).
 
-    Three outcomes, and **every one of them claims only what this controller knows** — which, per
-    the note above, is less than the pod object carries. Two claims it therefore never makes:
-
-    - *"the cluster did not say"* — this module reads no pod-level token but ``Evicted`` and no
-      terminal container reason at all, so it has not established silence and cannot allege it. That
-      is exactly the sentence this function used to ship, printed beneath a card that was showing a
-      token one line up.
-    - *"an eviction may have done this"* — an eviction **always** carries pod-level ``Evicted``, so
-      it always takes the first branch. The other two have thereby established that this death was
-      *not* an eviction; neither one offers it as a guess.
-
-    The branches:
+    Three outcomes, each claiming only what this controller knows:
 
     - ``Evicted`` — the node-pressure eviction, the reason this detector exists for. It gets the
       sentence it deserves.
-    - **a reason held, but about a different event** — the extraction only ever hands us a token
-      from a restart the pod *survived* (``OOMKilled``, ``Error`` in ``last_state.terminated``). It
-      is the one the bot is showing on ``Last restart:``, so the message acknowledges it — as a
-      restart reason, which is what it is — and says plainly that it names no cause for the death.
-    - **no reason held** — the ``None`` above, and the common case: a node reboot, an admission
-      reject, anything whose token the extraction drops. The controller has **no cause to name**,
-      and that is all the message says.
+    - **a named terminal cause** — the corpse carries a death token (a node reboot, an admission
+      reject, a container that terminated): the message says Kubernetes reported a terminal reason
+      for the death, in operator terms, without naming the raw token or guessing which one it was.
+    - **no cause held** — ``death_reason is None``: the corpse carries no terminal token the
+      controller could read. The message says the controller has no cause to name, and never that
+      the cluster reported none — it read only what ``live._death_reason`` could lift, so it has not
+      established silence and cannot allege it.
 
-    All three are non-empty, all three are prose, and all three name a *dead* pod: env pods are
+    It never guesses *"perhaps an eviction"*: an eviction **always** carries pod-level ``Evicted``
+    and so always takes the first branch — the other two have thereby established this death was not
+    one.
+
+    All three are non-empty prose, and all three name a *dead* pod: env pods are
     ``restartPolicy: Always`` and nothing recreates one, so a failed pod is terminally dead and the
     env stays ``error`` until the operator Starts it."""
-    if reason == _EVICTED:
+    if restart_reason == _EVICTED:
         return EnvIssue(
             severity=IssueSeverity.error,
             title="the environment's pod was evicted",
@@ -271,16 +256,15 @@ def failed_pod_error(reason: str | None, time: datetime) -> EnvIssue:
             ),
             time=time,
         )
-    if reason is not None:
+    if death_reason is not None:
         return EnvIssue(
             severity=IssueSeverity.error,
             title="the environment's pod died",
             detail=(
-                "the environment's pod stopped and Kubernetes will not restart it. The only reason "
-                "Kubernetes gives for this pod is the one for an earlier restart it survived, "
-                "which says nothing about the death itself — so KubeCoder has no cause to name for "
-                "it. A node reboot or a node failure are the usual ones. The environment is down "
-                "and will not come back on its own; Start it to bring it back up."
+                "the environment's pod stopped and Kubernetes will not restart it, and Kubernetes "
+                "reported a terminal reason for it — a node reboot, a node failure, or the node "
+                "refusing to run the pod are the usual ones. The environment is down and will not "
+                "come back on its own; Start it to bring it back up."
             ),
             time=time,
         )
@@ -297,39 +281,52 @@ def failed_pod_error(reason: str | None, time: datetime) -> EnvIssue:
 
 
 def _log_corpse(
-    env_id: str, liveness: PodLiveness, alive_at: datetime | None, reason: str | None
+    env_id: str,
+    liveness: PodLiveness,
+    alive_at: datetime | None,
+    restart_reason: str | None,
+    death_reason: str | None,
 ) -> None:
-    """The corpse's line in the log — **the same three-way split as :func:`failed_pod_error`**, and
-    that is the whole point of it: the operator reads the log and the error card side by side, and
-    the two may not disagree about what killed the pod (slice 082, task 07).
+    """The corpse's line in the log — the operator reads it and the error card side by side, and the
+    two may not disagree about what killed the pod (slice 082).
 
     The raw token belongs *here* and nowhere else — the card is deliberately curated and never dumps
     a Kubernetes token, while the log is the surface an operator diagnoses from. But **dumping the
-    token is not the same as captioning it as the cause of death**, and only one of the three
-    branches may do the latter:
+    token is not the same as captioning it as the cause of death**, and only the branches that hold
+    a true death cause do the latter:
 
-    - ``Evicted`` — the pod-level token, lifted unconditionally, and the one reason the extraction
-      holds that *is* about this death. It names the cause.
-    - **a token held, but about a different event** — ``live._restart_reason`` only ever lifts a
-      container reason from ``last_state.terminated``, i.e. a restart the pod **survived**
-      (``OOMKilled``, ``Error``). It is logged verbatim, *as what it is*: the pod's last restart
-      reason, which says nothing about the death. Presenting it as "the reason Kubernetes gives for
-      this death" would send the operator chasing a memory limit for a pod a node reboot killed —
-      and would contradict the card, which says in so many words that this token names no cause.
-    - **nothing held** — the common real-world corpse (a node reboot, an admission reject): both of
-      its tokens are dropped by the extraction (the gap is Triage #211). Say exactly that. Do not
-      allege the cluster reported nothing (this module never read the fields that would say), and do
-      not guess an eviction — an eviction always carries ``Evicted`` and takes the first branch."""
-    if reason == _EVICTED:
+    - ``Evicted`` (from ``restart_reason``) — the pod-level eviction token, lifted unconditionally.
+      It names the cause.
+    - **a death token** (``death_reason``, ``live._death_reason``) — the terminal reason of the
+      instance that just died. It names the cause too, and dumps the token beside it.
+    - **a survived-restart token only** (``restart_reason``, with no death token) —
+      ``live._restart_reason`` lifts a container reason from ``last_state.terminated``, i.e. a
+      restart the pod **survived** (``OOMKilled``, ``Error``). It is logged verbatim, *as what it
+      is* — a past restart reason that says nothing about the death — never captioned as the cause,
+      which would send the operator chasing a memory limit for a pod a node reboot killed.
+    - **nothing held** — say exactly that. Do not allege the cluster reported nothing (this module
+      never read the fields that would say), and do not guess an eviction — an eviction always
+      carries ``Evicted`` and takes the first branch."""
+    if restart_reason == _EVICTED:
         logger.warning(
             "env %s: the pod died in place, uncommanded — Kubernetes evicted it and the corpse is "
             "still there (%s, alive at %s); pod reason: %s; recording the failed-pod error",
             env_id,
             liveness,
             alive_at,
-            reason,
+            restart_reason,
         )
-    elif reason is not None:
+    elif death_reason is not None:
+        logger.warning(
+            "env %s: the pod died in place, uncommanded — the corpse is still there (%s, alive at "
+            "%s); Kubernetes reported the terminal reason %s for the death; recording the "
+            "failed-pod error",
+            env_id,
+            liveness,
+            alive_at,
+            death_reason,
+        )
+    elif restart_reason is not None:
         logger.warning(
             "env %s: the pod died in place, uncommanded — the corpse is still there (%s, alive at "
             "%s) and the controller holds no cause for the death; the only reason it holds for "
@@ -338,7 +335,7 @@ def _log_corpse(
             env_id,
             liveness,
             alive_at,
-            reason,
+            restart_reason,
         )
     else:
         logger.warning(
@@ -469,9 +466,11 @@ class DepartureDetector:
         liveness = pod_liveness(pod)
         if liveness is PodLiveness.failed:
             # A corpse is present by definition (``pod_liveness`` classifies ``None`` as absent), so
-            # its own reason is in hand — no second read against a world that has moved on.
+            # its own reasons are in hand — no second read against a world that has moved on.
+            # ``restart_reason`` carries the eviction token; ``death_reason`` (task 01) the terminal
+            # cause of the instance that just died.
             record: Callable[[datetime], EnvIssue] = partial(
-                failed_pod_error, pod.restart_reason
+                failed_pod_error, pod.restart_reason, pod.death_reason
             )
         elif liveness in _DEPARTED:
             record = departure_error
@@ -552,7 +551,7 @@ class DepartureDetector:
         # corpse is *still there* and a departed pod is *gone*, and only one of them ever names a
         # cause.
         if liveness is PodLiveness.failed:
-            _log_corpse(env_id, liveness, alive_at, pod.restart_reason)
+            _log_corpse(env_id, liveness, alive_at, pod.restart_reason, pod.death_reason)
         else:
             logger.warning(
                 "env %s: the pod went away, uncommanded (%s, alive at %s); recording the departure "

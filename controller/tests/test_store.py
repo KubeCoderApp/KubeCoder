@@ -1407,6 +1407,31 @@ def test_a_failed_phase_pod_explains_itself(
     assert errors[0].time is None
     assert "Failed" not in errors[0].title  # operator's terms, not the raw k8s phase token
     assert "Failed" not in (errors[0].detail or "")
+    # A corpse with no readable death token (CT-12): the generic detail, byte-for-byte today's.
+    assert errors[0].detail == store_module._FAILED_POD_DETAIL
+
+
+def test_a_failed_phase_pod_names_the_terminal_cause_when_it_carries_one(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-01, the fourth producer's enrichment (slice 110): the marker-less gap case — a Failed-phase
+    # pod the departure detector recorded no error for (a corpse never observed alive, or a
+    # controller restart). Where the corpse carries a death token (`LivePod.death_reason`,
+    # `live._death_reason`), this entry NAMES that Kubernetes reported a terminal reason instead of
+    # the generic detail — curated, never the raw token (the log dumps the token, departure.py).
+    env_id = "e-failed-phase-named"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Failed", ready=False, death_reason="Shutdown"))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    errors = [i for i in env.issues if i.severity == IssueSeverity.error]
+    assert len(errors) == 1  # the invariant still holds: status==error ⟹ ≥1 error entry
+    assert errors[0].time is None  # live-derived, so no timestamp (CT-20)
+    assert errors[0].detail == store_module._FAILED_POD_DETAIL_NAMED
+    assert "Shutdown" not in errors[0].detail  # curated: the raw token stays off the card
+    assert "terminal reason" in errors[0].detail  # …but it names that a cause was reported
 
 
 def test_a_failed_phase_pod_does_not_double_up_with_a_stored_error(
