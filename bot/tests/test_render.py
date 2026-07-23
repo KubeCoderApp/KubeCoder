@@ -233,7 +233,7 @@ def test_searching_placeholder_names_and_escapes_the_query() -> None:  # slice 0
     msg = render.searching_placeholder("<b>arch</b>")
     assert "&lt;b&gt;arch&lt;/b&gt;" in msg.text
     assert "<b>arch</b>" not in msg.text
-    assert msg.text != render.repo_picker([], title="<b>Matches</b> for “arch”").text
+    assert msg.text != render.repo_picker([], title="<b>Matches</b> for “arch”", token="gen1").text
 
 
 def test_consumed_line_carries_no_buttons() -> None:  # slice 085 / D173
@@ -289,21 +289,21 @@ def test_action_keyboard_labels_carry_no_emoji() -> None:  # TS-01-03 / BT-01
 
 def test_repo_picker_indexes_candidates() -> None:
     repos = [repo_item("pvginkel/DesignAssistant"), repo_item("pvginkel/Other")]
-    msg = render.repo_picker(repos, title="Recent")
+    msg = render.repo_picker(repos, title="Recent", token="gen1")
     data = _flat_data(msg)
-    assert cb(render.CB_REPO, "0") in data
-    assert cb(render.CB_REPO, "1") in data
+    assert cb2(render.CB_REPO, "gen1", "0") in data
+    assert cb2(render.CB_REPO, "gen1", "1") in data
     assert "DesignAssistant" in _flat_text(msg)[0]
 
 
 def test_repo_picker_empty_prompts_to_type() -> None:
-    msg = render.repo_picker([], title="Matches")
+    msg = render.repo_picker([], title="Matches", token="gen1")
     assert "type a repo name" in msg.text.lower()
 
 
 def test_search_scored_repos_render_as_buttons() -> None:
-    msg = render.repo_picker([scored("pvginkel/DesignAssistant", 2)], title="Matches")
-    assert cb(render.CB_REPO, "0") in _flat_data(msg)
+    msg = render.repo_picker([scored("pvginkel/DesignAssistant", 2)], title="Matches", token="gen1")
+    assert cb2(render.CB_REPO, "gen1", "0") in _flat_data(msg)
 
 
 def test_env_list_empty_offers_create() -> None:
@@ -1932,9 +1932,9 @@ def test_back_buttons_use_laquo_label() -> None:  # BT-04 / BT-05 (D094)
         render.env_detail(make_env("e-1", status=EnvStatus.stopping)),  # stopping back
         render.env_detail(make_env("e-1", status=EnvStatus.provisioning)),  # provisioning back
         render.env_detail(make_env("e-1", status=EnvStatus.starting)),  # starting back
-        render.repo_picker([repo_item("a/b")], title="t"),  # repo-picker back (rows path)
-        render.repo_picker([], title="t"),  # repo-picker back (no-matches path)
-        render.repo_create_confirm("a/b", 0),  # repo-create-confirm cancel
+        render.repo_picker([repo_item("a/b")], title="t", token="gen1"),  # repo-picker back (rows)
+        render.repo_picker([], title="t", token="gen1"),  # repo-picker back (no-matches path)
+        render.repo_create_confirm("a/b", "gen1", "0"),  # repo-create-confirm cancel
         render.delete_confirm("e-1", "e-1"),  # delete-confirm cancel
         render.reset_confirm("e-1", "e-1"),  # reset-confirm cancel
         render.stop_confirm("e-1", "e-1"),  # stop-confirm cancel
@@ -1973,9 +1973,9 @@ def test_back_button_navigation_targets_unchanged() -> None:  # BT-04
     # parent view). Pairs the rendered « Back label with the callback_data it must still carry.
     cases = [
         (render.env_detail(ready_env("e-1")), cb(render.CB_MENU, "ls")),  # → env list
-        (render.repo_picker([repo_item("a/b")], title="t"), cb(render.CB_MENU, "help")),
-        (render.repo_picker([], title="t"), cb(render.CB_MENU, "help")),
-        (render.repo_create_confirm("a/b", 0), render.CB_REPO_BACK),  # → matches list
+        (render.repo_picker([repo_item("a/b")], title="t", token="g"), cb(render.CB_MENU, "help")),
+        (render.repo_picker([], title="t", token="g"), cb(render.CB_MENU, "help")),
+        (render.repo_create_confirm("a/b", "g", "0"), cb(render.CB_REPO_BACK, "g")),  # → picker
         (render.delete_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.reset_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail
         (render.stop_confirm("e-1", "e-1"), cb(render.CB_ENV, "e-1")),  # → env detail

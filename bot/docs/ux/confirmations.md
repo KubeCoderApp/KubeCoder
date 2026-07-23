@@ -53,10 +53,18 @@ build; naming the exact `owner/Name` is the last chance to notice one. (Acceptan
 010; CT-14, slice 085.)
 
 Backing out of the confirm returns to the picker the operator came from — recents or matches — which
-is why the picker's **title** is stashed in `chat_data` (`_PICKER_TITLE`) alongside the candidate list
-rather than re-derived from the search query: a recents pick has no query, and re-deriving one would
-render an empty `Matches for “”`. `confirm_back` re-renders from the persisted candidates with **no
-new controller call**; see [navigation.md](navigation.md).
+is why the picker's **title** is stashed in `chat_data` alongside the candidate list rather than
+re-derived from the search query: a recents pick has no query, and re-deriving one would render an
+empty `Matches for “”`. `confirm_back` re-renders from the persisted candidates with **no new
+controller call**; see [navigation.md](navigation.md).
+
+The candidate list is a **per-render generation** stash keyed by a fresh token that the confirm's
+`rok:<gentoken>:<index>` (and `rbk:<gentoken>`) carries (D146; see
+[conventions.md](../conventions.md)). A confirm left on screen after a **new** picker render
+therefore carries a superseded token: tapping its `Yes, create` **misses** its generation and
+degrades to a create restart, rather than resolving its old index against the rewritten list and
+creating the wrong repo (#269). The happy path is unchanged — the confirm currently on screen creates
+exactly the `owner/Name` it shows.
 
 ### The launch-folder picker on Start-new
 

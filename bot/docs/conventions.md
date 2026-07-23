@@ -84,10 +84,15 @@ all three are cosmetic and non-fatal (log on failure, never block boot — R8). 
   button: every single-arg `cb` verb is ≤64 bytes at the max controller-minted env id (57 chars =
   a 50-char slug + `-<6hex>`), and every two-argument button is bounded by the token addressing
   below.
-- Repo picks are addressed **by index** into the chat's ephemeral candidate list (repo names
-  are long): the button is `r:<index>`, the list is stashed in `context.chat_data` under
-  `_CANDIDATES`, and `pick_repo` resolves the index on tap. Single-arg env actions embed the
-  bounded `envId` directly (`e:<envId>`, `stop:<envId>`, …).
+- Repo picks are addressed **by a per-render generation token + index** into the chat's ephemeral
+  candidate list (repo names are long): the button is `r:<gentoken>:<index>` (and the confirm's
+  `rok:<gentoken>:<index>` / `rbk:<gentoken>`), and each picker render stashes its candidate list —
+  with its title — under a **fresh** `gentoken` in `context.chat_data[_CANDIDATES]`, a single-entry
+  `{gentoken: (candidates, title)}` stash each render **replaces wholesale**. `pick_repo` /
+  `confirm_create` / `confirm_back` resolve via the token, so a tap carrying a **superseded**
+  generation's token misses and degrades to a create restart instead of resolving its old index
+  against a rewritten list and creating the wrong repo (#269, closed with the D146 mechanism below).
+  Single-arg env actions embed the bounded `envId` directly (`e:<envId>`, `stop:<envId>`, …).
 
 ### Two-argument `callback_data` — `<verb>:<envtok>:<index>` + a token-keyed stash (D146)
 
@@ -114,6 +119,18 @@ overflows 64 bytes at a max-slug env id and a single-slot stash would let a stal
 - The dispatcher still peels `verb` then partitions the `arg` on the next colon — the arg is now
   `envtok:index`, so the colon-partition **mechanism** is unchanged. Single-arg `cb` verbs and the
   env-id-inline entry points (`ses:<envId>`, reached before any stash exists) are unchanged.
+
+**The /create repo picker uses this same token-keyed, miss-degrades mechanism**, with one
+difference the create flow forces. It has **no env yet**, so its key is not an `envtok` (a hash of a
+live env id) but a **per-render generation token** — a fresh random hex minted on each picker render
+(`create_entry`, `search_repos`, via `_stash_candidates`). And where the env stashes accumulate one
+live entry per env (a stale tap for a still-stashed env resolves correctly), the create stash keeps
+only the **current** generation: each render replaces `_CANDIDATES` wholesale, so a superseded
+picker's tap **misses** and degrades to a create restart rather than resolving its old index against
+the rewritten list (#269). Same `_stash_get` lookup and the same explicit `0 <= i < len` bounds
+guard against a negative-index wrap; only the token source and the single-generation retention
+differ. The back tap carries the token alone (`rbk:<gentoken>`) so it re-renders the same
+generation, and misses when stale.
 
 **A third flow used to be here and is not any more.** The dead-weight cleanup addressed one copy of
 one env (`dw`/`dwok`/`dwbk` + `_DEADWEIGHT_STASH`), which is why it needed all of this: the copy's

@@ -76,6 +76,28 @@ def _callback_data(payload: dict) -> list[str]:
     return [b["callback_data"] for b in buttons if "callback_data" in b]
 
 
+def _gen_token(data_list: list[str]) -> str:
+    """The generation token a create-picker/confirm render addressed its buttons with — read off the
+    first ``r:``/``rok:``/``rbk:`` button. The create picker's token is a random per-render value
+    (D146; #269), so a test reads what the render actually minted rather than reconstructing it."""
+    for data in data_list:
+        verb, _, rest = data.partition(":")
+        if verb in (render.CB_REPO, render.CB_REPO_OK, render.CB_REPO_BACK):
+            return rest.partition(":")[0]
+    raise AssertionError(f"no create-picker button in {data_list}")
+
+
+def _picker_token(d) -> str:
+    """The generation token of the last-rendered create picker (or confirm)."""
+    return _gen_token(d.rec.last_callback_data())
+
+
+def _pick_indices(data_list: list[str]) -> list[str]:
+    """The indices addressed by ``r:<token>:<index>`` pick buttons in a callback-data list — for
+    picker-shown assertions that must not hard-code the random per-render generation token."""
+    return [d.rsplit(":", 1)[1] for d in data_list if d.startswith(render.CB_REPO + ":")]
+
+
 def _final_state(d) -> dict[int, dict]:
     """The **last** payload written to each message id — what the operator is actually looking at
     once the flow settles. Mirrors the transport's sequential send ids (the k-th recorded
@@ -300,7 +322,7 @@ def test_create_shows_recent_repos_as_buttons(controller) -> None:
     async def body(d) -> None:
         await d.message("/create")
         assert ("recent_repos",) in controller.calls
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
+        assert "0" in _pick_indices(d.rec.last_callback_data())
 
     drive(controller, body)
 
@@ -312,7 +334,7 @@ def test_menu_create_button_enters_workflow(controller) -> None:
         await d.tap("m:create", message_id=90)  # tap the intro's Create button
         assert ("recent_repos",) in controller.calls
         assert d.rec.of("editMessageText")[-1]["message_id"] == 90  # edited in place
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
+        assert "0" in _pick_indices(d.rec.last_callback_data())
         # really in the workflow: a typed name now fuzzy-searches
         controller.matches = [scored("pvginkel/DesignAssistant", 1)]
         await d.message("desin")
@@ -326,9 +348,10 @@ def test_pick_repo_creates_env_and_ready_event_updates_message(controller) -> No
 
     async def body(d) -> None:
         await d.message("/create")
+        tok = _picker_token(d)
         # tap the repo button — the callback carries the message (id 70) that held it
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
-        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)  # every create confirms (slice 085)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)  # every create confirms (085)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
         assert "Creating" in d.rec.last_text()
 
@@ -353,7 +376,7 @@ def test_typed_text_during_create_triggers_fuzzy_search(controller) -> None:
         await d.message("/create")  # in /create, awaiting a repo
         await d.message("desinassist")
         assert ("search_repos", "desinassist") in controller.calls
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
+        assert "0" in _pick_indices(d.rec.last_callback_data())
         assert any("DesignAssistant" in t for t in d.rec.last_button_text())
 
     drive(controller, body)
@@ -384,7 +407,7 @@ def test_search_sends_bar_carrying_placeholder_then_fresh_sends_the_picker_below
 
         assert "Matches" in picker["text"]  # the existing title, unchanged
         assert "desin" in picker["text"]
-        assert cb(render.CB_REPO, "0") in _callback_data(picker)
+        assert "0" in _pick_indices(_callback_data(picker))
         assert d.rec.of("editMessageText") == []  # nothing in this flow edits — the bar stays
 
     drive(controller, body)
@@ -459,7 +482,7 @@ def test_action_bar_create_when_idle_enters_create(controller) -> None:  # TS-02
     async def body(d) -> None:
         await d.message("Create")  # the reply-keyboard Create tap arrives as plain text
         assert ("recent_repos",) in controller.calls  # entered the create flow (= /create)
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()  # repo picker shown
+        assert "0" in _pick_indices(d.rec.last_callback_data())  # repo picker shown
 
     drive(controller, body)
 
@@ -530,7 +553,7 @@ def test_action_bar_create_mid_create_reenters(controller) -> None:  # TS-02-06
         # recent_repos called AGAIN (re-entered) and the label is NOT a fuzzy query
         assert sum(1 for c in controller.calls if c == ("recent_repos",)) == 2
         assert not any(c[0] == "search_repos" for c in controller.calls)
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()  # picker shown again
+        assert "0" in _pick_indices(d.rec.last_callback_data())  # picker shown again
 
     drive(controller, body)
 
@@ -557,8 +580,9 @@ def test_create_blocked_renders_refusal_and_creates_nothing(controller) -> None:
 
     async def body(d) -> None:
         await d.message("/create")
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
-        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)  # the create is behind the confirm
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)  # create is behind the confirm
         # the refusal is a fresh message carrying the capacity numbers + a hint (R6)
         assert "5/5" in d.rec.last_text()
         assert "Stop or delete" in d.rec.last_text()
@@ -575,11 +599,12 @@ def test_fuzzy_pick_confirms_and_creates_nothing_yet(controller) -> None:  # R4
     async def body(d) -> None:
         await d.message("/create")
         await d.message("desin")  # fuzzy search → two matches
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
         # the confirm names the exact repo + offers confirm/back, and creates NOTHING yet
         assert "pvginkel/DesignAssistant" in d.rec.last_text()
-        assert cb(render.CB_REPO_OK, "0") in d.rec.last_callback_data()
-        assert render.cb(render.CB_REPO_BACK) in d.rec.last_callback_data()
+        assert cb2(render.CB_REPO_OK, tok, "0") in d.rec.last_callback_data()
+        assert cb(render.CB_REPO_BACK, tok) in d.rec.last_callback_data()
         assert not any(c[0] == "create_environment" for c in controller.calls)
 
     drive(controller, body)
@@ -591,10 +616,11 @@ def test_fuzzy_pick_single_match_still_confirms(controller) -> None:  # R4 (sing
     async def body(d) -> None:
         await d.message("/create")
         await d.message("designassistant")  # one exact-ish match
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
         # even a single match is confirmed — no auto-create, no create-on-first-tap
         assert "pvginkel/DesignAssistant" in d.rec.last_text()
-        assert cb(render.CB_REPO_OK, "0") in d.rec.last_callback_data()
+        assert cb2(render.CB_REPO_OK, tok, "0") in d.rec.last_callback_data()
         assert not any(c[0] == "create_environment" for c in controller.calls)
 
     drive(controller, body)
@@ -606,8 +632,9 @@ def test_fuzzy_confirm_yes_creates_named_repo(controller) -> None:  # R4
     async def body(d) -> None:
         await d.message("/create")
         await d.message("desin")
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
-        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
         assert "Creating" in d.rec.last_text()
         # the create edited the same message in place
@@ -622,13 +649,15 @@ def test_fuzzy_confirm_back_returns_to_matches_and_creates_nothing(controller) -
     async def body(d) -> None:
         await d.message("/create")
         await d.message("desin")
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
-        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        await d.tap(cb(render.CB_REPO_BACK, tok), message_id=70)
         # back re-renders the matches list (from persisted candidates) with its title
         assert "Matches" in d.rec.last_text()
         assert "desin" in d.rec.last_text()
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
-        assert cb(render.CB_REPO, "1") in d.rec.last_callback_data()
+        # back re-renders the SAME generation, so its pick buttons carry the same token
+        assert cb2(render.CB_REPO, tok, "0") in d.rec.last_callback_data()
+        assert cb2(render.CB_REPO, tok, "1") in d.rec.last_callback_data()
         assert not any(c[0] == "create_environment" for c in controller.calls)
         assert not any(c[0] == "search_repos" and c[1] != "desin" for c in controller.calls)
 
@@ -645,10 +674,11 @@ def test_recents_pick_confirms_and_creates_nothing_yet(controller) -> None:  # C
 
     async def body(d) -> None:
         await d.message("/create")
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
         assert "pvginkel/DesignAssistant" in d.rec.last_text()
-        assert cb(render.CB_REPO_OK, "0") in d.rec.last_callback_data()
-        assert render.cb(render.CB_REPO_BACK) in d.rec.last_callback_data()
+        assert cb2(render.CB_REPO_OK, tok, "0") in d.rec.last_callback_data()
+        assert cb(render.CB_REPO_BACK, tok) in d.rec.last_callback_data()
         assert not any(c[0] == "create_environment" for c in controller.calls)
         # the confirm replaced the picker in place — nothing stranded
         assert d.rec.of("editMessageText")[-1]["message_id"] == 70
@@ -662,8 +692,9 @@ def test_recents_confirm_yes_creates_named_repo(controller) -> None:  # CT-14
 
     async def body(d) -> None:
         await d.message("/create")
-        await d.tap(cb(render.CB_REPO, "1"), message_id=70)
-        await d.tap(cb(render.CB_REPO_OK, "1"), message_id=70)
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "1"), message_id=70)
+        await d.tap(cb2(render.CB_REPO_OK, tok, "1"), message_id=70)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
         assert "Creating" in d.rec.last_text()
         assert d.rec.of("editMessageText")[-1]["message_id"] == 70
@@ -678,13 +709,14 @@ def test_recents_confirm_back_returns_to_recents_not_an_empty_matches_title(cont
 
     async def body(d) -> None:
         await d.message("/create")
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
         before = len(controller.calls)
-        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)
+        await d.tap(cb(render.CB_REPO_BACK, tok), message_id=70)
         assert "Recent repos" in d.rec.last_text()
         assert "Matches" not in d.rec.last_text()
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
-        assert cb(render.CB_REPO, "1") in d.rec.last_callback_data()
+        assert cb2(render.CB_REPO, tok, "0") in d.rec.last_callback_data()
+        assert cb2(render.CB_REPO, tok, "1") in d.rec.last_callback_data()
         assert len(controller.calls) == before  # re-rendered from the stash, no re-fetch
 
     drive(controller, body)
@@ -696,12 +728,120 @@ def test_recents_back_then_pick_again_still_confirms(controller) -> None:  # CT-
 
     async def body(d) -> None:
         await d.message("/create")
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
-        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
-        assert cb(render.CB_REPO_OK, "0") in d.rec.last_callback_data()
-        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        await d.tap(cb(render.CB_REPO_BACK, tok), message_id=70)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        assert cb2(render.CB_REPO_OK, tok, "0") in d.rec.last_callback_data()
+        await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
+
+    drive(controller, body)
+
+
+# --- #269 (D146 for the create picker): a stale confirm/pick/back after a rewrite misses ------
+#
+# A repo-create confirm (or picker, or back) left on screen carries its picker generation's token.
+# When a later render rewrites the candidate list under a FRESH token, the stale tap misses its
+# generation and degrades to a create restart — it never resolves its old index against the new list
+# and creates the wrong repo. Reachable on BOTH the fuzzy-pick and recents-pick paths (slice 085
+# widened confirm reachability to recents).
+
+
+def test_stale_fuzzy_confirm_after_new_search_misses_and_restarts(controller) -> None:  # CT-01 #269
+    # search `desin` → pick → search `tot` → tap the STALE `Yes, create`: it must NOT create the
+    # wrong repo the new list holds at that index — it misses its generation and restarts.
+    controller.recents = [repo_item("pvginkel/Recent")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 1)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desin")  # picker generation T1
+        tok1 = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok1, "0"), message_id=70)  # confirm for DesignAssistant
+        controller.matches = [scored("pvginkel/TotallyDifferent", 1)]
+        await d.message("tot")  # a NEW search rewrites the list under a fresh token, superseding T1
+        await d.tap(cb2(render.CB_REPO_OK, tok1, "0"), message_id=70)  # the stale confirm
+        # the stale tap misses → NO create at all, least of all pvginkel/TotallyDifferent (#269)
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+        assert ("recent_repos",) in controller.calls  # degraded to the create restart
+
+    drive(controller, body)
+
+
+def test_stale_recents_confirm_after_new_search_misses_and_restarts(controller) -> None:  # CT-01
+    # The recents-path twin: confirm reachability was widened to recents in slice 085, so the same
+    # stale-confirm hole must be closed there too.
+    controller.recents = [repo_item("pvginkel/DesignAssistant"), repo_item("pvginkel/Other")]
+
+    async def body(d) -> None:
+        await d.message("/create")  # recents picker generation T1
+        tok1 = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok1, "0"), message_id=70)  # confirm DesignAssistant
+        controller.matches = [scored("pvginkel/TotallyDifferent", 1)]
+        await d.message("tot")  # a typed search rewrites the list, superseding the recents gen
+        await d.tap(cb2(render.CB_REPO_OK, tok1, "0"), message_id=70)  # the stale recents confirm
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+        assert controller.calls.count(("recent_repos",)) == 2  # restarted
+
+    drive(controller, body)
+
+
+def test_stale_repo_pick_after_new_search_misses_and_restarts(controller) -> None:  # CT-04
+    # Class closure: a stale `r:` picker tap (an earlier, fresh-sent picker still on screen) also
+    # misses and restarts — it does not resolve to the new generation's repo or raise its confirm.
+    controller.recents = [repo_item("pvginkel/Recent")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 1)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desin")  # picker generation T1
+        tok1 = _picker_token(d)
+        controller.matches = [scored("pvginkel/TotallyDifferent", 1)]
+        await d.message("tot")  # generation T2 supersedes T1
+        await d.tap(cb2(render.CB_REPO, tok1, "0"), message_id=70)  # tap the STALE picker's row
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+        assert ("recent_repos",) in controller.calls  # restarted, not a stale-repo confirm
+        assert "TotallyDifferent" not in d.rec.last_text()
+
+    drive(controller, body)
+
+
+def test_stale_confirm_back_after_new_search_misses_and_restarts(controller) -> None:  # CT-04
+    # Class closure: a stale `rbk:` back tap after a rewrite misses too — it restarts rather than
+    # re-rendering the superseded picker generation.
+    controller.recents = [repo_item("pvginkel/Recent")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 1)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desin")  # picker generation T1
+        tok1 = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok1, "0"), message_id=70)  # confirm (its « Back is rbk:T1)
+        controller.matches = [scored("pvginkel/TotallyDifferent", 1)]
+        await d.message("tot")  # generation T2 supersedes T1
+        await d.tap(cb(render.CB_REPO_BACK, tok1), message_id=70)  # tap the STALE confirm's « Back
+        assert not any(c[0] == "create_environment" for c in controller.calls)
+        assert controller.calls.count(("recent_repos",)) == 2  # restarted
+        assert "DesignAssistant" not in d.rec.last_text()  # not a re-render of the T1 picker
+
+    drive(controller, body)
+
+
+def test_confirm_create_negative_index_does_not_wrap(controller) -> None:  # D146 bounds guard
+    # A never-legitimately-emitted negative index on a LIVE token must not wrap to candidates[-1]
+    # (Python's negative-index semantics) and create the last repo — the explicit 0 <= i < len guard
+    # degrades it to a restart instead.
+    controller.recents = [repo_item("pvginkel/Recent")]
+    controller.matches = [scored("pvginkel/DesignAssistant", 1), scored("pvginkel/Other", 3)]
+
+    async def body(d) -> None:
+        await d.message("/create")
+        await d.message("desin")
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO_OK, tok, "-1"), message_id=70)
+        assert not any(c[0] == "create_environment" for c in controller.calls)  # no wrap-create
+        assert ("recent_repos",) in controller.calls  # degraded to restart
 
     drive(controller, body)
 
@@ -2159,8 +2299,9 @@ def test_refusal_fresh_send_stays_loud(controller) -> None:  # TS-05-05 (refusal
 
     async def body(d) -> None:
         await d.message("/create")
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)
-        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)  # the create is behind the confirm
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)
+        await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)  # create is behind the confirm
         refusal = d.rec.of("sendMessage")[-1]
         assert "5/5" in refusal["text"]  # the refusal text
         assert not refusal.get("disable_notification")  # _refuse stays loud
@@ -2403,7 +2544,7 @@ def test_rename_create_tap_abandons_and_enters_create(controller) -> None:  # TS
         await d.tap(cb(render.CB_RENAME, "e-1"), message_id=80)  # AWAITING_NAME
         await d.message("Create")  # the reply-keyboard Create tap mid-rename
         assert ("recent_repos",) in controller.calls  # /create entered (recents picker shown)
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()
+        assert "0" in _pick_indices(d.rec.last_callback_data())
         assert not any(c == ("rename_environment", "e-1", "Create") for c in controller.calls)
 
     drive(controller, body)
@@ -2419,8 +2560,9 @@ def test_create_works_alongside_rename_when_no_rename_active(controller) -> None
         await d.message("desin")  # typed search routes to search_repos, not rename
         assert ("search_repos", "desin") in controller.calls
         assert not any(c[0] == "rename_environment" for c in controller.calls)
-        await d.tap(cb(render.CB_REPO, "0"), message_id=70)  # a fuzzy match → confirm
-        await d.tap(cb(render.CB_REPO_OK, "0"), message_id=70)  # confirm-create
+        tok = _picker_token(d)
+        await d.tap(cb2(render.CB_REPO, tok, "0"), message_id=70)  # a fuzzy match → confirm
+        await d.tap(cb2(render.CB_REPO_OK, tok, "0"), message_id=70)  # confirm-create
         assert ("create_environment", "pvginkel/DesignAssistant") in controller.calls
 
     drive(controller, body)
@@ -2470,7 +2612,7 @@ def test_search_delivers_matches_even_when_bar_messages_reject_edits(controller)
         await d.message("desin")
         picker = d.rec.of("sendMessage")[-1]
         assert "Matches" in picker["text"]
-        assert cb(render.CB_REPO, "0") in _callback_data(picker)
+        assert "0" in _pick_indices(_callback_data(picker))
         assert not any("Something went wrong" in s["text"] for s in d.rec.sends)
 
     drive(controller, body, rec=rec)
@@ -3220,9 +3362,12 @@ def test_pick_repo_lost_stash_restarts_picker_answering_once(controller) -> None
 
     async def body(d) -> None:
         await d.message("/create")  # stashes a 1-item candidate list, state AWAITING_REPO
-        await d.tap(cb(render.CB_REPO, "9"), message_id=70)  # index 9 is gone → delegate + restart
+        tok = _picker_token(d)
+        # a live token but an out-of-range index (the bot-restart / shrunk-list shape) → restart,
+        # via the explicit 0 <= i < len guard (never a negative-index wrap onto another candidate)
+        await d.tap(cb2(render.CB_REPO, tok, "9"), message_id=70)
         assert controller.calls.count(("recent_repos",)) == 2  # the picker was restarted
-        assert cb(render.CB_REPO, "0") in d.rec.last_callback_data()  # recents picker shown again
+        assert "0" in _pick_indices(d.rec.last_callback_data())  # recents picker shown again
         assert len(d.rec.answers) == 1  # answered exactly once (no re-answer on delegation)
 
     drive(controller, body)
@@ -3234,7 +3379,8 @@ def test_confirm_back_lost_stash_restarts_picker_answering_once(controller) -> N
 
     async def body(d) -> None:
         await d.message("/create")  # AWAITING_REPO with an empty candidate list
-        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)  # rbk → not candidates → restart
+        # a stale/foreign back token misses the current generation → restart
+        await d.tap(cb(render.CB_REPO_BACK, "deadbeef"), message_id=70)
         assert controller.calls.count(("recent_repos",)) == 2  # the picker was restarted
         assert len(d.rec.answers) == 1  # answered exactly once
 
@@ -3484,7 +3630,7 @@ def test_a_delegating_entry_point_shows_a_single_typing_action(controller, monke
     async def body(d) -> None:
         await d.message("/create")
         before = len(d.rec.of("sendChatAction"))
-        await d.tap(render.cb(render.CB_REPO_BACK), message_id=70)
+        await d.tap(cb(render.CB_REPO_BACK, "deadbeef"), message_id=70)
 
         assert controller.calls.count(("recent_repos",)) == 2  # it really did delegate
         assert len(d.rec.of("sendChatAction")) == before + 1  # one indicator, not two

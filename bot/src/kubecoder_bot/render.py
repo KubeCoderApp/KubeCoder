@@ -4,8 +4,10 @@ keyboards. No I/O, no state — every function here takes data and returns a
 
 Click-first (D040): everything actionable is a button carrying a compact ``callback_data``
 (``<verb>:<arg>``, ≤64 bytes — Telegram's inline-button limit, enforced at construction by
-:func:`_guard_callback_data`). Repo picks are referenced by index into the chat's ephemeral
-candidate list (repo names can be long); single-arg env actions embed the bounded ``envId``
+:func:`_guard_callback_data`). Repo picks are addressed ``<verb>:<gentoken>:<index>`` — a per-render
+generation token plus an index into the chat's ephemeral candidate list (repo names can be long, and
+a superseded picker's tap must miss rather than resolve its index against a rewritten list, #269);
+single-arg env actions embed the bounded ``envId``
 directly; and the two-argument env sub-item actions (session stop/clear, launch-cwd pick) are
 addressed ``<verb>:<envtok>:<index>`` — a short env-scoping token
 (:func:`envtok`) plus an index into a per-chat stash keyed by that token, so a max-slug env id
@@ -53,9 +55,9 @@ _ENVTOK_HEX = 8
 # --- callback_data verbs ----------------------------------------------------------------
 
 CB_MENU = "m"  # m:create | m:ls | m:cap | m:help
-CB_REPO = "r"  # r:<index into the chat's candidate list>
-CB_REPO_OK = "rok"  # rok:<index> — confirmed create of a picked repo
-CB_REPO_BACK = "rbk"  # rbk — back from the confirm to the picker it came from
+CB_REPO = "r"  # r:<gentoken>:<index> — pick a repo from the picker generation `gentoken`
+CB_REPO_OK = "rok"  # rok:<gentoken>:<index> — confirmed create of a picked repo
+CB_REPO_BACK = "rbk"  # rbk:<gentoken> — back from the confirm to the picker generation it came from
 CB_ENV = "e"  # e:<envId> — env detail
 CB_STOP = "stop"  # stop:<envId> — ask to confirm a stop
 CB_STOP_OK = "stopok"  # stopok:<envId> — confirmed stop
@@ -303,29 +305,36 @@ def searching_placeholder(query: str) -> RenderedMessage:
 # --- repo pickers (the /create workflow) ------------------------------------------------
 
 
-def repo_picker(repos: list[RepoItem], *, title: str) -> RenderedMessage:
-    """Render a list of repos as tappable buttons (recents or fuzzy matches). Buttons
-    reference the repo by its index in ``repos`` — the handler stores that list in the
-    chat's ephemeral state and resolves the index on tap (callback_data stays tiny)."""
+def repo_picker(repos: list[RepoItem], *, title: str, token: str) -> RenderedMessage:
+    """Render a list of repos as tappable buttons (recents or fuzzy matches). Buttons address the
+    repo by ``token:index`` — a per-render generation ``token`` (the handler mints a fresh one per
+    picker render and stashes this list under it) plus the repo's index in ``repos``. A tap resolves
+    against the generation the operator saw, so a superseded picker's tap misses (D146; #269).
+    callback_data stays tiny."""
     if not repos:
         return RenderedMessage(
             f"{title}\n\nNo matches — type a repo name to search.",
             [[button("« Back", cb(CB_MENU, "help"))]],
         )
-    rows = [[button(esc(r.repo), cb(CB_REPO, str(i)))] for i, r in enumerate(repos)]
+    rows = [[button(esc(r.repo), cb2(CB_REPO, token, str(i)))] for i, r in enumerate(repos)]
     rows.append([button("« Back", cb(CB_MENU, "help"))])
     return RenderedMessage(f"{title}\n\nTap a repo, or type a name to search:", rows)
 
 
-def repo_create_confirm(repo: str, index: int) -> RenderedMessage:
+def repo_create_confirm(repo: str, token: str, index: str) -> RenderedMessage:
     """Confirm creating an environment for a picked repo before launching it — from recents or
     from a fuzzy search alike. Names the exact ``owner/Name`` and offers an explicit confirm + a
-    way back to the picker it came from (the candidate is addressed by its ``index`` into the
-    chat's candidate list, as the repo-pick buttons are). Minimal copy — creating an env is not
+    way back to the picker it came from. The candidate is addressed by the picker's generation
+    ``token:index`` (the same addressing the repo-pick buttons carry), so a confirm left on screen
+    after a new picker render misses its generation and degrades to a restart rather than resolving
+    the index against a different list (D146; #269). Minimal copy — creating an env is not
     destructive."""
     text = f"Create an environment for <b>{esc(repo)}</b>?"
     buttons = [
-        [button("Yes, create", cb(CB_REPO_OK, str(index))), button("« Back", cb(CB_REPO_BACK))]
+        [
+            button("Yes, create", cb2(CB_REPO_OK, token, index)),
+            button("« Back", cb(CB_REPO_BACK, token)),
+        ]
     ]
     return RenderedMessage(text, buttons)
 
