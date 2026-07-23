@@ -153,10 +153,24 @@ class StorageManager:
         shutil.rmtree(resolved, ignore_errors=True)
 
     def ensure_system_home(self) -> None:
-        """Create the shared ZFS home ``<zfs>/system/home`` (idempotent). The operator
-        seeds the claude.ai credential, ``~/.claude.json`` (MCP config), and the tunnel
-        login into it once; every env pod then mounts it at ``/home/<user>``."""
-        Path(self._config.storage.home_mount_path).mkdir(parents=True, exist_ok=True)
+        """Create the shared ZFS home ``<zfs>/system/home`` (idempotent) and reconcile the
+        directory's ownership to the home uid. The operator seeds the claude.ai credential,
+        ``~/.claude.json`` (MCP config), and the tunnel login into it once; every env pod then
+        mounts it at ``/home/<user>``.
+
+        The chown is **reconciling** (every bring-up, not create-once) and **top-directory-only**
+        (non-recursive), the same posture :meth:`_chown_state_tree` takes for ``state/`` but
+        without its recursion. The pod's hostPath mount is ``DirectoryOrCreate``, so the kubelet
+        can create the dir ``root:root`` ahead of the controller; a create-once chown would never
+        repair that, and the env (running as the home uid) then cannot create files in a root-owned
+        755 dir — the first env's ``github-auth`` step's ``git config --global`` fails EACCES and
+        setup never completes (#302). It must **not** recurse into the operator-seeded content the
+        dir holds (claude.ai credential, ``~/.claude.json``, dotfiles), which a recursive chown
+        would re-own. Tolerates a non-root controller (:meth:`_chown_to_home_uid` logs instead of
+        raising) so tests don't need root."""
+        home = Path(self._config.storage.home_mount_path)
+        home.mkdir(parents=True, exist_ok=True)
+        self._chown_to_home_uid(home)
 
     def ensure_env(
         self,

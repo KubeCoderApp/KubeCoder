@@ -11,10 +11,29 @@ from kubecoder_controller.storage import StorageManager
 from .conftest import SAMPLE_CONFIG
 
 HOME_UID = 1000  # config.storage.home_uid's default — the uid the env pod (and the worker) runs as
+# A uid the non-root test runner is NOT, so a real os.chown to it fails EPERM. Chowning to
+# HOME_UID (the runner's own uid) no-ops, which vacuously skips the chown-tolerance branch — the
+# defect #207 fixed; pinning this uid makes the log-not-raise path genuinely run.
+FOREIGN_UID = 65534
 
 
 def _manager(tmp_path: Path) -> StorageManager:
     data = {**SAMPLE_CONFIG, "storage": {**SAMPLE_CONFIG["storage"], "zfsMountPath": str(tmp_path)}}
+    return StorageManager(ControllerConfig.model_validate(data))
+
+
+def _foreign_uid_manager(tmp_path: Path) -> StorageManager:
+    """A manager whose home uid is a FOREIGN uid (:data:`FOREIGN_UID`), so a real ``os.chown`` to
+    it fails EPERM on a non-root runner and the chown-tolerance branch actually runs — instead of
+    the no-op a chown-to-self (``HOME_UID`` == the runner's own uid) would be (#207)."""
+    data = {
+        **SAMPLE_CONFIG,
+        "storage": {
+            **SAMPLE_CONFIG["storage"],
+            "zfsMountPath": str(tmp_path),
+            "homeUid": FOREIGN_UID,
+        },
+    }
     return StorageManager(ControllerConfig.model_validate(data))
 
 
@@ -131,6 +150,48 @@ def test_ensure_system_home(tmp_path: Path) -> None:
     mgr.ensure_system_home()
     assert (tmp_path / "system" / "home").is_dir()
     mgr.ensure_system_home()  # idempotent
+
+
+def test_ensure_system_home_reconciles_dir_ownership(tmp_path: Path, monkeypatch) -> None:
+    # #302 (CT-04): ensure_system_home chowns the shared home <zfs>/system/home to the home uid on
+    # every bring-up — reconciling, over an ALREADY-PRESENT dir the controller did not create. The
+    # hostPath mount is DirectoryOrCreate, so a pod can create the dir root:root ahead of the
+    # controller; a create-once chown would leave the env (running as the home uid) unable to write
+    # it, so the first env's github-auth setup step fails and the env never reaches running.
+    mgr = _manager(tmp_path)
+    home = tmp_path / "system" / "home"
+    home.mkdir(parents=True)  # created behind the controller's back (kubelet/pod, root:root)
+
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_system_home()
+
+    assert (home, HOME_UID, HOME_UID, True) in chowned  # present dir → still (re-)chowned
+
+
+def test_ensure_system_home_chown_is_top_dir_only(tmp_path: Path, monkeypatch) -> None:
+    # #302 (CT-04): the chown is non-recursive — it re-owns ONLY the shared-home dir itself, never
+    # the operator-seeded content it holds (claude.ai credential, ~/.claude.json, dotfiles), which
+    # a recursive chown would re-own to the home uid.
+    mgr = _manager(tmp_path)
+    home = tmp_path / "system" / "home"
+    home.mkdir(parents=True)
+    seeded = home / ".claude.json"
+    seeded.write_text("{}", encoding="utf-8")  # operator-seeded content
+
+    chowned = _chown_spy(monkeypatch)
+    mgr.ensure_system_home()
+
+    assert (home, HOME_UID, HOME_UID, True) in chowned  # the dir itself is chowned…
+    assert seeded not in [path for path, *_ in chowned]  # …but its content is never touched
+
+
+def test_ensure_system_home_chown_tolerates_non_root(tmp_path: Path) -> None:
+    # #302 (CT-04): the REAL os.chown runs here (no spy) with a FOREIGN home uid, so a non-root
+    # runner hits EPERM chowning the dir — the failure must be logged, not raised, so a bring-up
+    # never dies on it.
+    mgr = _foreign_uid_manager(tmp_path)
+    mgr.ensure_system_home()  # no raise — the EPERM chown to FOREIGN_UID is logged, not raised
+    mgr.ensure_system_home()  # idempotent: a second bring-up over the present dir, no raise
 
 
 def test_chown_env_work_is_safe_and_recursive(tmp_path: Path) -> None:
@@ -297,11 +358,13 @@ def test_state_dir_chown_is_recursive_and_does_not_follow_symlinks(
 
 
 def test_state_dir_chown_tolerates_non_root_and_absent_dir(tmp_path: Path) -> None:
-    # Slice 080 CT-03: the REAL os.chown runs here (no spy) — without root it fails, and the
-    # failure must be logged, not raised, so a bring-up never dies on it; an absent state dir is
-    # not an error either.
-    mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [], [])  # no raise (the chown to uid 1000 no-ops or logs)
+    # Slice 080 CT-03 (#207): the REAL os.chown runs here (no spy) with a FOREIGN home uid, so a
+    # non-root runner hits EPERM and genuinely enters _chown_state_tree's `except OSError` — the
+    # failure must be logged, not raised, so a bring-up never dies on it; an absent state dir is not
+    # an error either. Pinning a foreign uid is what makes the tolerance branch actually run: the
+    # earlier version chowned to the runner's own uid 1000, a no-op that never hit the `except`.
+    mgr = _foreign_uid_manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])  # no raise — the EPERM chown to FOREIGN_UID is logged
     base = tmp_path / "env" / "envs" / "1"
     (base / "state" / "runtime-state.json").write_text("{}", encoding="utf-8")
     mgr.ensure_env("env-1", [], [])  # idempotent: a second bring-up over a present dir, no raise

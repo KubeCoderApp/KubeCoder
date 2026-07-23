@@ -94,6 +94,18 @@ chown a root-owned `state/` made the worker's registry write fail EACCES and `kc
 forever, with neither `/start` nor `/reset` healing it (prd, 2026-07-12; slice 080). A non-root
 controller (the tests) logs the chown failure instead of raising.
 
+The **shared home** `<zfs>/system/home` gets the same reconciling treatment for the same
+`DirectoryOrCreate`-race reason, but **top-directory-only**: `ensure_system_home` chowns just the
+directory to the home uid on every bring-up (`_chown_to_home_uid`, non-recursive — contrast the
+create-once overlay/sidecar chowns and the recursive `state/` reconcile). Its hostPath mount is
+`DirectoryOrCreate` too, so a pod can create it `root:root` ahead of the controller; a create-once
+chown never repairs that, and the env — running as the home uid — then can't create files in the
+root-owned 755 dir, so the first env's setup can't write into the home and the env never reaches
+running (#302). The chown stops at the directory: it must **not** recurse into the operator-seeded
+content the home holds (the claude.ai credential, `~/.claude.json`, the tunnel login, dotfiles,
+shell history), which a recursive chown would re-own. A non-root controller (the tests) logs the
+failure instead of raising.
+
 The manager also chowns the work tree to the home uid after the root-running controller clones into it
 (`chown_env_work`, run at the end of each bring-up — see
 [provisioning.md](../lifecycle/provisioning.md)). On a **reset** it wipes
