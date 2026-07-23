@@ -10,11 +10,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
 	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
@@ -66,7 +68,7 @@ func TestTopLevelCommandSet(t *testing.T) {
 	for _, c := range root.Commands() {
 		got[c.Name()] = true
 	}
-	for _, want := range []string{"session", "env", "project", "cexec", "help"} {
+	for _, want := range []string{"session", "env", "project", "catalog", "status", "cexec", "help"} {
 		if !got[want] {
 			t.Errorf("top-level command %q missing; have %v", want, names(root.Commands()))
 		}
@@ -76,9 +78,10 @@ func TestTopLevelCommandSet(t *testing.T) {
 			t.Errorf("top-level command %q must NOT exist (serve is retired; the daemon runs under the `worker` name)", gone)
 		}
 	}
-	// our four commands plus cobra's built-in help; nothing else at the top level (no serve).
-	if len(root.Commands()) != 5 {
-		t.Errorf("top-level command count = %d (%v), want exactly 5 (session/env/project/cexec/help)",
+	// our six commands (session/env/project/catalog/status/cexec) plus cobra's built-in help; nothing
+	// else at the top level (no serve).
+	if len(root.Commands()) != 7 {
+		t.Errorf("top-level command count = %d (%v), want exactly 7 (session/env/project/catalog/status/cexec/help)",
 			len(root.Commands()), names(root.Commands()))
 	}
 }
@@ -152,7 +155,7 @@ func TestRootHelpListsAllCommands(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--help exit = %d, want 0", code)
 	}
-	for _, want := range []string{"session", "env", "cexec", "help"} {
+	for _, want := range []string{"session", "env", "catalog", "status", "cexec", "help"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("root help missing command %q; got:\n%s", want, stdout)
 		}
@@ -922,6 +925,107 @@ func TestProjectListOutputFlag(t *testing.T) {
 	}
 	if gotJSON {
 		t.Errorf("project list without --output must thread jsonOutput=false to the seam")
+	}
+}
+
+// --- slice 089: the top-level `kc catalog` + `kc status` verbs ---
+
+// `kc catalog` routes to the catalogRun seam, threads --output=json to its jsonOutput bool (json ⇒
+// true, absent ⇒ false), and surfaces the seam's code verbatim through exit.
+func TestCatalogWiring(t *testing.T) {
+	orig := catalogRun
+	t.Cleanup(func() { catalogRun = orig })
+
+	var calls int
+	var gotJSON bool
+	catalogRun = func(_ catalogcli.Deps, jsonOutput bool) int { calls++; gotJSON = jsonOutput; return 7 }
+
+	if code, _, _ := runCLI(t, []string{"catalog"}); code != 7 {
+		t.Fatalf("catalog exit = %d, want 7 (the seam's code)", code)
+	}
+	if calls != 1 || gotJSON {
+		t.Errorf("catalog: calls=%d gotJSON=%v, want 1 and false (no --output)", calls, gotJSON)
+	}
+
+	calls, gotJSON = 0, false
+	if code, _, _ := runCLI(t, []string{"catalog", "--output", "json"}); code != 7 {
+		t.Fatalf("catalog --output json exit = %d, want 7", code)
+	}
+	if !gotJSON {
+		t.Errorf("catalog --output json must thread jsonOutput=true to the seam")
+	}
+}
+
+// `kc catalog` takes NO positional and only the --output flag: a stray arg and an unknown flag are
+// both cobra usage errors (exit 2) raised before the seam.
+func TestCatalogUsageErrors(t *testing.T) {
+	orig := catalogRun
+	t.Cleanup(func() { catalogRun = orig })
+	var calls int
+	catalogRun = func(catalogcli.Deps, bool) int { calls++; return 0 }
+
+	for _, argv := range [][]string{
+		{"catalog", "stray"},
+		{"catalog", "--bogus"},
+	} {
+		if code, _, _ := runCLI(t, argv); code != 2 {
+			t.Errorf("%v exit = %d, want 2 (usage error)", argv, code)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("seam called %d times, want 0 (usage errors reject before the seam)", calls)
+	}
+}
+
+// `kc status` (top-level) routes to the statusRun seam and surfaces its code; it takes NO positional,
+// so a stray arg is a cobra usage error (exit 2) raised before the seam.
+func TestStatusWiring(t *testing.T) {
+	orig := statusRun
+	t.Cleanup(func() { statusRun = orig })
+
+	var calls int
+	statusRun = func(statuscli.Deps) int { calls++; return 5 }
+
+	if code, _, _ := runCLI(t, []string{"status"}); code != 5 {
+		t.Fatalf("status exit = %d, want 5 (the seam's code)", code)
+	}
+	if calls != 1 {
+		t.Errorf("statusRun called %d times, want 1", calls)
+	}
+
+	calls = 0
+	if code, _, _ := runCLI(t, []string{"status", "stray"}); code != 2 {
+		t.Errorf("status stray exit = %d, want 2 (NoArgs usage error)", code)
+	}
+	if calls != 0 {
+		t.Errorf("statusRun called on a usage error; want 0")
+	}
+}
+
+// The top-level `kc status` (NoArgs → statusRun) and the per-session `kc session status <name>`
+// (ExactArgs(1) → statusSession) are DIFFERENT commands and BOTH resolve — the collision guard.
+func TestStatusDoesNotCollideWithSessionStatus(t *testing.T) {
+	origTop, origSession := statusRun, statusSession
+	t.Cleanup(func() { statusRun, statusSession = origTop, origSession })
+
+	var topCalls, sessionCalls int
+	var gotName string
+	statusRun = func(statuscli.Deps) int { topCalls++; return 0 }
+	statusSession = func(_ sessioncli.DriveDeps, name string, _ bool) int { sessionCalls++; gotName = name; return 0 }
+
+	if code, _, _ := runCLI(t, []string{"status"}); code != 0 {
+		t.Fatalf("kc status exit = %d, want 0", code)
+	}
+	if topCalls != 1 || sessionCalls != 0 {
+		t.Errorf("kc status: topCalls=%d sessionCalls=%d, want 1 and 0", topCalls, sessionCalls)
+	}
+
+	topCalls, sessionCalls = 0, 0
+	if code, _, _ := runCLI(t, []string{"session", "status", "claude"}); code != 0 {
+		t.Fatalf("kc session status claude exit = %d, want 0", code)
+	}
+	if sessionCalls != 1 || topCalls != 0 || gotName != "claude" {
+		t.Errorf("kc session status: sessionCalls=%d topCalls=%d name=%q, want 1, 0, claude", sessionCalls, topCalls, gotName)
 	}
 }
 

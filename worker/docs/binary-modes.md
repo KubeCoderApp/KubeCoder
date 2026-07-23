@@ -42,13 +42,38 @@ a CLI command — it is reached only via the `worker` invocation name. The tree:
 | `kc env rename <new name>` | rename this env's display name via the controller's rename API (the in-pod self-action; D101), then wait for it to propagate to the in-pod prompt |
 | `kc project` | project automation — a category parent; `setup`/`build`/`test`/`lint` are its members ([project.md](project.md)) |
 | `kc project setup\|build\|test\|lint [--project NAME]... [-v]` | run each selected component's statements from `.kubecoder/project.yaml`, in file order, fail-fast (pure-local, no daemon/controller/k8s; [project.md](project.md)) |
+| `kc catalog [--output=json]` | list the deploy-time catalog — the service / toolchain / secret / profile **names** for authoring `config.yaml`; a **token-less** read of the controller's open `GET /catalog` (needs only `KUBECODER_CONTROLLER_URL`) |
+| `kc status` | system-health check: the worker daemon (loopback `GET /healthz`) and the controller (reachable **and** authenticated via the env self-read); both checks always print, exit 0 iff both pass |
 | `kc cexec <container> <cmd…>` | exec into a sibling container ([cexec.md](cexec.md)) |
 | `kc help` / `kc <cmd> --help` | cobra's built-in help |
 
-`cexec` is the one vetted top-level verb on `kc`; `session`, `env`, and `project` are categories. New
-per-env or per-session verbs are added as one-row registrations under their category, not as fresh
-top-level names. The cobra root is constructed with `Use: "kc"` (a hardcoded literal, not derived from
-argv[0]), so help always reads `kc` regardless of how the CLI was invoked.
+`cexec`, `catalog`, and `status` are the vetted top-level verbs on `kc`; `session`, `env`, and
+`project` are categories. `catalog` and `status` earn the top level because each is a **whole-system**
+read — neither is per-env nor per-session (the taxonomy rule's actual constraint) — and `kc status`
+deliberately does **not** collide with the per-session `kc session status <name>`: the top-level one
+takes no argument (`Args: cobra.NoArgs`), the per-session one takes exactly one, so both resolve
+(D185). New per-env or per-session verbs are still added as one-row registrations under their
+category, not as fresh top-level names. The cobra root is constructed with `Use: "kc"` (a hardcoded
+literal, not derived from argv[0]), so help always reads `kc` regardless of how the CLI was invoked.
+
+Adding a top-level verb is a **vetting act**, not a default: the taxonomy table and the sentence above
+are amended in lockstep with the registration, and the choice is recorded (D185), never silently made.
+
+## D185 — `catalog` and `status` are vetted top-level verbs
+
+**Decision.** `kc catalog` and `kc status` (slice 089) sit at the **top level**, alongside `cexec`,
+not under a category. The taxonomy's real constraint is that an action verb which is **per-env** or
+**per-session** belongs under its category (`env`, `session`); `catalog` and `status` are neither —
+each is a **whole-system read** (`catalog` reads the deployment's catalog; `status` reports the
+worker + controller health), so a category would be a misnomer. Adding them is recorded here rather
+than done silently, because widening the vetted top-level set is exactly the kind of change the
+taxonomy exists to gate.
+
+`kc status` **must not collide** with the existing per-session `kc session status <name>`. It does
+not: the top-level command carries `Args: cobra.NoArgs` and the per-session one `Args:
+cobra.ExactArgs(1)`, they hang off different parents (`kc` vs. `kc session`), and cobra resolves each
+unambiguously — `kc status` never reaches the session subtree, and `kc session status foo` never
+reaches the top-level verb.
 
 ## Help model
 
@@ -204,6 +229,18 @@ A single `exit` seam (`var exit = os.Exit`, overridable in tests) routes every e
   error) / 2 (a stray positional or a bad flag — **cobra's** error line + usage block, raised before
   RunE by its `Args: cobra.NoArgs`). It adds no code beyond the shared three
   ([sessions/connect-cli.md](sessions/connect-cli.md)).
+- `kc catalog` → 0 (the catalog rendered — hand-aligned human columns, or a JSON object under
+  `--output=json`) / 1 (controller unreachable / transport, a decode failure, an unexpected controller
+  status, or the missing-precondition case where `KUBECODER_CONTROLLER_URL` is unset) / 2 (a stray arg
+  or a bad flag — **cobra's** error line + usage block, raised before RunE by its `Args:
+  cobra.NoArgs`). It is **token-less**: it needs only `KUBECODER_CONTROLLER_URL` and sends no bearer
+  (the endpoint is open), so it works in a pod whose self-action token is unset.
+- `kc status` → 0 (BOTH health checks passed) / 1 (either check failed — the worker `/healthz` loopback
+  probe **or** the controller self-read — or the missing-precondition case where `KUBECODER_ENV_TOKEN`
+  / `KUBECODER_CONTROLLER_URL` / the env-id is unset) / 2 (a stray arg or a bad flag — **cobra's**
+  error line + usage block). Both checks always run and print, so "worker down", "controller
+  unreachable", and "controller reachable but not authenticated" are distinguishable in the **text**;
+  the exit code is the scriptable 0-iff-healthy / non-zero-otherwise signal.
 - The `kc session` headless-drive verbs (`create-headless`/`send`/`interrupt`/`status`/`end`) share
   one map ([sessions/headless-cli.md](sessions/headless-cli.md)): **0** success / **1** a generic
   runtime failure (daemon unreachable, transport error, a `send` prompt-read failure, a persistent

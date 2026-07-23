@@ -16,6 +16,7 @@ rather than from KubeCoder — they behave as they do in any such tool, and have
 | Command | What it does |
 | --- | --- |
 | [`kc`](kc.md) | KubeCoder in-pod connect/exec CLI |
+| [`kc catalog`](kc-catalog.md) | List the deploy-time catalog (services, toolchains, secret names, profiles); --output=json emits JSON |
 | [`kc cexec`](kc-cexec.md) | Exec into a sibling tool container in the same env pod |
 | [`kc env`](kc-env.md) | Per-env operations (sync / rename) |
 | [`kc env rename`](kc-env-rename.md) | Rename this env's display name via the controller (clears it on a blank name) |
@@ -35,3 +36,4 @@ rather than from KubeCoder — they behave as they do in any such tool, and have
 | [`kc session list`](kc-session-list.md) | List every session, both kinds (name, mode, state, directory, last activity); --output=json emits a JSON array |
 | [`kc session send`](kc-session-send.md) | Send a prompt to a headless session and stream its response synchronously |
 | [`kc session status`](kc-session-status.md) | Show a session's status (both kinds); --output=json emits the raw snapshot |
+| [`kc status`](kc-status.md) | Check system health: the worker daemon and the controller (reachable + authenticated) |

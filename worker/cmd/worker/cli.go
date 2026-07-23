@@ -8,12 +8,14 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/pvginkel/KubeCoder/worker/internal/catalogcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/cexec"
 	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
 	"github.com/pvginkel/KubeCoder/worker/internal/manual"
 	"github.com/pvginkel/KubeCoder/worker/internal/projectcli"
 	"github.com/pvginkel/KubeCoder/worker/internal/renamecli"
 	"github.com/pvginkel/KubeCoder/worker/internal/sessioncli"
+	"github.com/pvginkel/KubeCoder/worker/internal/statuscli"
 	"github.com/pvginkel/KubeCoder/worker/internal/synccli"
 )
 
@@ -42,6 +44,15 @@ var (
 	projectList    = projectcli.RunList
 	projectInfo    = projectcli.RunInfo
 	projectDeps    = projectcli.NewDeps
+
+	// The two vetted top-level introspection verbs (slice 089): `kc catalog` (token-less catalog
+	// read) and `kc status` (system-health check). Each maps its cobra RunE to a *cli decision
+	// function via a package-level seam, like the project verbs, so registration + flag plumbing is
+	// unit-testable with a fake.
+	catalogRun  = catalogcli.Run
+	catalogDeps = catalogcli.NewDeps
+	statusRun   = statuscli.Run
+	statusDeps  = statuscli.NewDeps
 
 	// The headless-drive subcommand seams (slice 075): each maps a `kc session` verb to its
 	// sessioncli decision function so the registration/flag-plumbing is unit-testable with a fake.
@@ -73,8 +84,10 @@ func isCexecSymlink(argv0 string) bool {
 // only via the `worker` invocation name, not this tree). It is a PURE constructor — it wires RunE to
 // the package-level seams and touches no real bind/tmux/k8s, so the registration, resolution, help
 // rendering, and exit-code mapping are all unit-testable. The taxonomy: action verbs that need
-// arguments or compose live under a category (`session`, `env`); `cexec` is a vetted top-level verb;
-// help is cobra's built-in. The root name is the hardcoded literal `kc`, not derived from argv[0],
+// arguments or compose live under a category (`session`, `env`, `project`); `cexec`, `catalog`, and
+// `status` are the vetted top-level verbs (a whole-system read or transport, neither per-env nor
+// per-session); help is cobra's built-in. The root name is the hardcoded literal `kc`, not derived
+// from argv[0],
 // so help always reads `kc` regardless of how the CLI was invoked.
 //
 // NO command in this tree sets SilenceErrors/SilenceUsage (slice 081): a rejection cobra raises
@@ -116,6 +129,8 @@ func newRootCmd() *cobra.Command {
 		newSessionCmd(),
 		newEnvCmd(),
 		newProjectCmd(),
+		newCatalogCmd(),
+		newTopStatusCmd(),
 		newCexecCmd(),
 	)
 	return root
@@ -488,6 +503,53 @@ func newCexecCmd() *cobra.Command {
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			exit(cexecRun(cexecDeps(), args))
+			return nil
+		},
+	}
+}
+
+// newCatalogCmd builds `kc catalog`: the token-less read of the controller's deploy-time catalog
+// (services / toolchains / secret names / profiles) an operator uses to author config.yaml. It is a
+// VETTED top-level verb (a whole-system read, neither per-env nor per-session; the binary-modes
+// taxonomy). `--output=json` swaps the human columns for the catalog projection as JSON, mirroring
+// `kc project list`; the flag absent ⇒ human columns. `Args: cobra.NoArgs` makes a stray positional
+// AND an unknown flag a cobra usage error (exit 2). It owns its exit code via the `exit` seam (0 on
+// render / 1 on a transport / decode / precondition failure).
+func newCatalogCmd() *cobra.Command {
+	var output string
+	cmd := &cobra.Command{
+		Use:   "catalog",
+		Short: "List the deploy-time catalog (services, toolchains, secret names, profiles); --output=json emits JSON",
+		Long: "catalog lists the deploy-time names needed to author .kubecoder/config.yaml — the services, " +
+			"toolchains, secret names, and profiles the controller declares. It reads the controller's open " +
+			"GET /catalog with NO token (KUBECODER_CONTROLLER_URL only), so it works even in a pod whose " +
+			"self-action token is unset. --output=json emits the catalog as JSON.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(catalogRun(catalogDeps(), output == "json"))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&output, "output", "", "output format: human-readable (default) or json")
+	return cmd
+}
+
+// newTopStatusCmd builds the TOP-LEVEL `kc status`: the system-health check (the worker daemon is
+// reachable, and the controller is reachable AND authenticated). It is a VETTED top-level verb,
+// deliberately distinct from the per-session `kc session status <name>` registered under `session`:
+// this one takes NO positional (`Args: cobra.NoArgs`), so both resolve. It prints a human-readable
+// report and owns its exit code via the `exit` seam — 0 when BOTH checks pass, 1 when either fails
+// (or a precondition is unset) — so a script can gate on it.
+func newTopStatusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Check system health: the worker daemon and the controller (reachable + authenticated)",
+		Long: "status checks whether this environment is healthy: the worker daemon is reached with one loopback " +
+			"probe of its /healthz, and the controller is reached and authenticated via this env's self-read. Both " +
+			"checks always run and print; exit 0 when both pass, non-zero when either fails.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			exit(statusRun(statusDeps()))
 			return nil
 		},
 	}

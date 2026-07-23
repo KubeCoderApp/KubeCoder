@@ -1,0 +1,199 @@
+package catalogcli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+)
+
+// fakeCatalogClient is a scripted controllerclient.CatalogClient: it returns a canned CatalogResponse
+// and records whether it was called (the precondition test asserts it is NOT dialed).
+type fakeCatalogClient struct {
+	resp  controllerclient.CatalogResponse
+	calls int
+}
+
+func (f *fakeCatalogClient) Catalog() controllerclient.CatalogResponse {
+	f.calls++
+	return f.resp
+}
+
+func newDeps(c controllerclient.CatalogClient) (Deps, *bytes.Buffer, *bytes.Buffer) {
+	var out, errb bytes.Buffer
+	return Deps{Client: c, Out: &out, Err: &errb}, &out, &errb
+}
+
+func sampleView() controllerclient.CatalogView {
+	return controllerclient.CatalogView{
+		Services: []controllerclient.CatalogEntry{
+			{Name: "postgres", Description: "Postgres 16 relational database.", Ports: []controllerclient.CatalogPort{{Port: 5432, Type: "tcp/udp"}}},
+			{Name: "minio", Description: "Object storage.", Ports: []controllerclient.CatalogPort{{Port: 9000, Type: "http"}}},
+		},
+		Toolchains: []controllerclient.CatalogEntry{
+			{Name: "esp-idf", Description: "ESP-IDF firmware toolchain.", Ports: []controllerclient.CatalogPort{}},
+		},
+		Secrets:  []string{"github-rw", "openai-api-key"},
+		Profiles: []string{"claude-dev"},
+	}
+}
+
+// A 200 renders the human catalog: each section heading, every name, its description, and its ports;
+// exit 0, nothing on Err.
+func TestCatalogHumanRender(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
+	d, out, errb := newDeps(fc)
+
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	s := out.String()
+	for _, want := range []string{
+		"services:", "postgres", "Postgres 16 relational database.", "5432/tcp/udp",
+		"minio", "9000/http",
+		"toolchains:", "esp-idf", "ESP-IDF firmware toolchain.",
+		"secrets:", "github-rw", "openai-api-key",
+		"profiles:", "claude-dev",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("human render missing %q; got:\n%s", want, s)
+		}
+	}
+	if errb.Len() != 0 {
+		t.Errorf("Err should be empty on success; got: %s", errb.String())
+	}
+}
+
+// A toolchain with no ports renders no `ports:` fragment on its line (formatPorts returns "").
+func TestCatalogHumanRenderNoPorts(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
+	d, out, _ := newDeps(fc)
+	Run(d, false)
+
+	for _, ln := range strings.Split(out.String(), "\n") {
+		if strings.Contains(ln, "esp-idf") && strings.Contains(ln, "ports:") {
+			t.Errorf("esp-idf has no ports; its line must carry no `ports:` fragment; got: %q", ln)
+		}
+	}
+}
+
+// An empty section renders `(none)` rather than a blank line.
+func TestCatalogHumanRenderEmptySections(t *testing.T) {
+	empty := controllerclient.CatalogView{
+		Services: []controllerclient.CatalogEntry{}, Toolchains: []controllerclient.CatalogEntry{},
+		Secrets: []string{}, Profiles: []string{},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: empty}}
+	d, out, _ := newDeps(fc)
+	if code := Run(d, false); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if strings.Count(out.String(), "(none)") != 4 {
+		t.Errorf("want `(none)` under each of the four empty sections; got:\n%s", out.String())
+	}
+}
+
+// --output=json emits the catalog projection as a two-space-indented JSON object that round-trips
+// back to the same fields (the `kc project list` idiom).
+func TestCatalogJSONRender(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: sampleView()}}
+	d, out, _ := newDeps(fc)
+
+	if code := Run(d, true); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "\n  \"services\"") {
+		t.Errorf("json output must be two-space indented; got:\n%s", out.String())
+	}
+	var got controllerclient.CatalogView
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("json output does not decode: %v\n%s", err, out.String())
+	}
+	if len(got.Services) != 2 || got.Services[0].Name != "postgres" || got.Services[0].Ports[0].Port != 5432 {
+		t.Errorf("decoded json = %+v, want the sample services", got.Services)
+	}
+	if len(got.Secrets) != 2 || got.Profiles[0] != "claude-dev" {
+		t.Errorf("decoded json secrets/profiles = %v / %v", got.Secrets, got.Profiles)
+	}
+}
+
+// An empty catalog under --output=json emits `[]` for every section, never `null`.
+func TestCatalogJSONEmptyIsBrackets(t *testing.T) {
+	empty := controllerclient.CatalogView{
+		Services: []controllerclient.CatalogEntry{}, Toolchains: []controllerclient.CatalogEntry{},
+		Secrets: []string{}, Profiles: []string{},
+	}
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOK, View: empty}}
+	d, out, _ := newDeps(fc)
+	Run(d, true)
+	if strings.Contains(out.String(), "null") {
+		t.Errorf("empty sections must encode to [], not null; got:\n%s", out.String())
+	}
+}
+
+// A transport failure returns 1 with a controller-unreachable stderr message; nothing on Out.
+func TestCatalogTransport(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{
+		Status: controllerclient.CatalogTransport, Err: errors.New("dial tcp: connection refused"),
+	}}
+	d, out, errb := newDeps(fc)
+
+	if code := Run(d, false); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errb.String(), "unreachable") || !strings.Contains(errb.String(), "connection refused") {
+		t.Errorf("transport message missing the cause; got:\n%s", errb.String())
+	}
+	if out.Len() != 0 {
+		t.Errorf("Out should be empty on a failure; got: %s", out.String())
+	}
+}
+
+// A non-2xx (CatalogOther) returns 1 with a stderr message naming the status.
+func TestCatalogOtherStatus(t *testing.T) {
+	fc := &fakeCatalogClient{resp: controllerclient.CatalogResponse{Status: controllerclient.CatalogOther, HTTPStatus: 500}}
+	d, _, errb := newDeps(fc)
+
+	if code := Run(d, false); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errb.String(), "500") {
+		t.Errorf("other-status message must name the status; got:\n%s", errb.String())
+	}
+}
+
+// A precondition failure (Deps{LoadErr}) returns 1, prints the message to Err, and NEVER dials the
+// client.
+func TestCatalogPreconditionLoadErr(t *testing.T) {
+	fc := &fakeCatalogClient{}
+	var errb bytes.Buffer
+	d := Deps{LoadErr: "kc catalog is not configured for this pod: KUBECODER_CONTROLLER_URL unset (broken or outdated pod)", Client: fc, Err: &errb}
+
+	if code := Run(d, false); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errb.String(), "KUBECODER_CONTROLLER_URL") {
+		t.Errorf("precondition message missing the missing var; got:\n%s", errb.String())
+	}
+	if fc.calls != 0 {
+		t.Errorf("client dialed %d times on a precondition failure; want 0", fc.calls)
+	}
+}
+
+// preconditionError is TOKEN-LESS: a config with the controller URL set but the self-action token
+// UNSET is OK (kc catalog works without the token), while a missing URL names KUBECODER_CONTROLLER_URL.
+func TestCatalogPreconditionIsTokenless(t *testing.T) {
+	ok := preconditionError(&config.Config{ControllerURL: "http://controller", SelfActionToken: ""})
+	if ok != "" {
+		t.Errorf("catalog must work with the self-action token unset; got LoadErr %q", ok)
+	}
+
+	missing := preconditionError(&config.Config{ControllerURL: ""})
+	if !strings.Contains(missing, "KUBECODER_CONTROLLER_URL") {
+		t.Errorf("a missing controller URL must name KUBECODER_CONTROLLER_URL; got %q", missing)
+	}
+}

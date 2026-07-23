@@ -1,14 +1,16 @@
-// Package controllerclient is the worker's first-ever outbound HTTP client to the controller's
-// inbound REST API (surface ①). It exists ONLY for the in-pod, operator-invoked `env sync` CLI
-// (D101): the long-lived worker server still never originates a controller call (there is no
-// worker->controller surface on the serve path; D002). It is deliberately SEPARATE from
-// localclient (which is localhost-only and documents itself as the only caller) so the two
-// surfaces — and their two distinct bearer tokens — never bleed together.
+// Package controllerclient is the worker's outbound HTTP client to the controller's inbound REST
+// API (surface ①). It serves the in-pod, operator- and agent-invoked `kc` introspection CLIs — `env
+// sync` and `env rename` (D101), `catalog`, and `status` — never the long-lived worker server, which
+// still originates no controller call (there is no worker->controller surface on the serve path;
+// D002). It is deliberately SEPARATE from localclient (which is localhost-only and documents itself
+// as the only caller) so the two surfaces — and their two distinct bearer tokens — never bleed
+// together.
 //
-// The client presents the per-env SELF-ACTION token (KUBECODER_ENV_TOKEN) as the bearer; it never
-// touches the control token. It is stdlib-only (net/http + encoding/json) and decodes the response
-// into a worker-LOCAL SyncResult shape — SyncResult/SyncMode are not in the worker codegen closure,
-// so there is no internal/contracts change and the drift gate is unaffected.
+// The authenticated methods present the per-env SELF-ACTION token (KUBECODER_ENV_TOKEN) as the
+// bearer; Catalog presents NO token (GET /catalog is an open route, D182). The client never touches
+// the control token. It is stdlib-only (net/http + encoding/json) and decodes each response into a
+// worker-LOCAL shape — SyncResult, CatalogView, Environment — none of which is in the worker codegen
+// closure, so there is no internal/contracts change and the drift gate is unaffected.
 package controllerclient
 
 import (
@@ -115,6 +117,114 @@ type Client interface {
 	// self-action token as the bearer, returning the typed classification (it never returns an error
 	// — a transport failure is folded into RenameResponse{Status: RenameStatusTransport}).
 	Rename(envId, name string) RenameResponse
+}
+
+// CatalogClient is the token-less catalog read `kc catalog` depends on. It is its OWN narrow
+// interface (not folded into Client) so the catalog CLI fakes exactly one method and the existing
+// Sync/Rename fakes are untouched. *HTTPClient satisfies it.
+type CatalogClient interface {
+	// Catalog issues GET {baseURL}/catalog with NO Authorization header (the route is open, D182),
+	// returning the typed classification (it never returns an error — a transport failure is folded
+	// into CatalogResponse{Status: CatalogTransport}).
+	Catalog() CatalogResponse
+}
+
+// EnvReadClient is the authenticated env self-read `kc status` depends on (and `kc env describe`
+// will, task 04). A narrow interface for the same reason as CatalogClient. *HTTPClient satisfies it.
+type EnvReadClient interface {
+	// SelfRead issues GET {baseURL}/environments/{envId} with the self-action token as the bearer —
+	// the env self-reading its OWN snapshot (D184) — returning the typed classification (it never
+	// returns an error — a transport failure is folded into EnvResponse{Status: EnvReadTransport}).
+	SelfRead(envId string) EnvResponse
+}
+
+// CatalogStatus is the wire-status classification `kc catalog` switches on. GET /catalog always
+// answers 200 by contract, so OK is the only expected outcome; the other two exist to fold a broken
+// controller into a clean exit-1 rather than a panic.
+type CatalogStatus int
+
+const (
+	// CatalogOK is a 200: View carries the decoded catalog.
+	CatalogOK CatalogStatus = iota
+	// CatalogOther is any non-2xx (or a malformed 200): HTTPStatus is preserved for the message.
+	CatalogOther
+	// CatalogTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
+	CatalogTransport
+)
+
+// CatalogPort is a worker-local decode of one catalog port (D084 type ∈ http|https|tcp|udp|tcp/udp).
+type CatalogPort struct {
+	Port int    `json:"port"`
+	Type string `json:"type"`
+}
+
+// CatalogEntry is a worker-local decode of one service/toolchain: name, the operator-facing
+// one-line description (D183; "" until the chart sets it), and its ports.
+type CatalogEntry struct {
+	Name        string        `json:"name"`
+	Description string        `json:"description"`
+	Ports       []CatalogPort `json:"ports"`
+}
+
+// CatalogView is the worker-local decode of GET /catalog (NOT a contracts type — the same
+// worker-local-shape precedent as SyncResult). Its json tags double as `kc catalog --output=json`'s
+// own render shape, which is deliberately the controller's catalog projection verbatim.
+type CatalogView struct {
+	Services   []CatalogEntry `json:"services"`
+	Toolchains []CatalogEntry `json:"toolchains"`
+	Secrets    []string       `json:"secrets"`
+	Profiles   []string       `json:"profiles"`
+}
+
+// CatalogResponse is the single typed classification Catalog returns.
+type CatalogResponse struct {
+	Status CatalogStatus
+	// View is the decoded catalog, populated for CatalogOK.
+	View CatalogView
+	// HTTPStatus is the raw status code, populated for CatalogOther (for the caller's message).
+	HTTPStatus int
+	// Err is the transport (or malformed-body) error, populated for CatalogTransport / CatalogOther.
+	Err error
+}
+
+// EnvReadStatus is the wire-status classification the env self-read switches on. It distinguishes
+// "reachable but not authenticated" (401/403) from "unreachable" (transport) — the split `kc status`
+// must surface.
+type EnvReadStatus int
+
+const (
+	// EnvReadOK is a 200: Env carries the decoded snapshot; the controller was reachable AND the
+	// self-action token was accepted.
+	EnvReadOK EnvReadStatus = iota
+	// EnvReadUnauthenticated folds 401 (absent/garbage bearer) AND 403 (a token for a different env):
+	// the controller is reachable but did not accept this env's token for its own read.
+	EnvReadUnauthenticated
+	// EnvReadOther is any other non-2xx (404/500) or a malformed 200: HTTPStatus is preserved.
+	EnvReadOther
+	// EnvReadTransport is "no HTTP response" — the http.Client.Do error. Err carries it.
+	EnvReadTransport
+)
+
+// Environment is the worker-local decode of the controller's Environment self-read (NOT a contracts
+// type — the SyncResult precedent). It is a TOLERANT subset: only the fields the `kc` introspection
+// commands render. `kc status` reads only Name + Status; task 04's `kc env describe` EXTENDS this
+// struct (services / ports / endpoints / capabilities / memoryLimit) without reshaping it.
+type Environment struct {
+	// Name is the env's display name (string|null on the wire); nil when unset → callers fall back
+	// to the env-id.
+	Name   *string `json:"name"`
+	Status string  `json:"status"`
+}
+
+// EnvResponse is the single typed classification SelfRead returns.
+type EnvResponse struct {
+	Status EnvReadStatus
+	// Env is the decoded snapshot, populated for EnvReadOK.
+	Env Environment
+	// HTTPStatus is the raw status code, populated for EnvReadUnauthenticated / EnvReadOther.
+	HTTPStatus int
+	// Err is the transport (or malformed-body) error, populated for EnvReadTransport / EnvReadOther.
+	Err error
 }
 
 // HTTPClient is the production Client over net/http against the controller's in-cluster base URL.
@@ -240,5 +350,63 @@ func (c *HTTPClient) Rename(envId, name string) RenameResponse {
 		return RenameResponse{Status: RenameStatusForbidden}
 	default:
 		return RenameResponse{Status: RenameStatusOther, HTTPStatus: resp.StatusCode}
+	}
+}
+
+// Catalog issues GET {baseURL}/catalog. It sets NO Authorization header — GET /catalog is an open
+// route (D182), so the read works in a pod whose self-action token is unset; this is the deliberate
+// divergence from Sync/Rename, which unconditionally present the bearer.
+func (c *HTTPClient) Catalog() CatalogResponse {
+	req, err := http.NewRequest(http.MethodGet, c.baseURL+"/catalog", nil)
+	if err != nil {
+		return CatalogResponse{Status: CatalogTransport, Err: err}
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return CatalogResponse{Status: CatalogTransport, Err: err}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return CatalogResponse{Status: CatalogOther, HTTPStatus: resp.StatusCode}
+	}
+	var out CatalogView
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		// GET /catalog is contractually always 200, so a malformed body is genuinely exceptional —
+		// surface it as an other-status so the caller prints a clear message and exits 1.
+		return CatalogResponse{Status: CatalogOther, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("decode catalog: %w", err)}
+	}
+	return CatalogResponse{Status: CatalogOK, View: out}
+}
+
+// SelfRead issues GET {baseURL}/environments/{envId} with the self-action token as the bearer — an
+// env reading its OWN snapshot (D184). A 200 proves the controller reachable AND the token accepted;
+// 401/403 fold into EnvReadUnauthenticated (reachable, not authenticated); a dial failure into
+// EnvReadTransport (unreachable).
+func (c *HTTPClient) SelfRead(envId string) EnvResponse {
+	req, err := http.NewRequest(http.MethodGet, c.baseURL+"/environments/"+envId, nil)
+	if err != nil {
+		return EnvResponse{Status: EnvReadTransport, Err: err}
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return EnvResponse{Status: EnvReadTransport, Err: err}
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var out Environment
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			return EnvResponse{Status: EnvReadOther, HTTPStatus: resp.StatusCode, Err: fmt.Errorf("decode environment: %w", err)}
+		}
+		return EnvResponse{Status: EnvReadOK, Env: out}
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return EnvResponse{Status: EnvReadUnauthenticated, HTTPStatus: resp.StatusCode}
+	default:
+		return EnvResponse{Status: EnvReadOther, HTTPStatus: resp.StatusCode}
 	}
 }

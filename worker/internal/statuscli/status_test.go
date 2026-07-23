@@ -1,0 +1,183 @@
+package statuscli
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/pvginkel/KubeCoder/worker/internal/config"
+	"github.com/pvginkel/KubeCoder/worker/internal/contracts"
+	"github.com/pvginkel/KubeCoder/worker/internal/controllerclient"
+)
+
+// fakeEnvReadClient is a scripted controllerclient.EnvReadClient: it returns a canned EnvResponse and
+// records the env-id it received and whether it was called at all (the "both checks run" and
+// precondition tests assert on that).
+type fakeEnvReadClient struct {
+	resp     controllerclient.EnvResponse
+	calls    int
+	gotEnvId string
+}
+
+func (f *fakeEnvReadClient) SelfRead(envId string) controllerclient.EnvResponse {
+	f.calls++
+	f.gotEnvId = envId
+	return f.resp
+}
+
+func strptr(s string) *string { return &s }
+
+// probeOK / probeFail are the two WorkerProbe seams the tests inject.
+func probeOK() error   { return nil }
+func probeFail() error { return errors.New("dial tcp 127.0.0.1:44555: connect: connection refused") }
+
+func newDeps(probe func() error, c controllerclient.EnvReadClient) (Deps, *bytes.Buffer, *bytes.Buffer) {
+	var out, errb bytes.Buffer
+	return Deps{EnvId: "env-abc", WorkerProbe: probe, Client: c, Out: &out, Err: &errb}, &out, &errb
+}
+
+// Both checks pass: exit 0, both `ok` lines, and the env name + phase from the self-read.
+func TestBothPass(t *testing.T) {
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
+		Status: controllerclient.EnvReadOK,
+		Env:    controllerclient.Environment{Name: strptr("my-env"), Status: "running"},
+	}}
+	d, out, _ := newDeps(probeOK, fc)
+
+	if code := Run(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if fc.calls != 1 || fc.gotEnvId != "env-abc" {
+		t.Errorf("self-read called %d times with %q; want 1 with env-abc", fc.calls, fc.gotEnvId)
+	}
+	s := out.String()
+	for _, want := range []string{"worker daemon:", "ok", "controller:", "my-env", "running"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("report missing %q; got:\n%s", want, s)
+		}
+	}
+}
+
+// The worker is down but the controller check STILL runs and prints (a failing first check never
+// suppresses the second); exit 1.
+func TestWorkerDownControllerUpStillRunsBoth(t *testing.T) {
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
+		Status: controllerclient.EnvReadOK,
+		Env:    controllerclient.Environment{Name: strptr("my-env"), Status: "running"},
+	}}
+	d, out, _ := newDeps(probeFail, fc)
+
+	if code := Run(d); code != 1 {
+		t.Fatalf("exit = %d, want 1 (worker down)", code)
+	}
+	if fc.calls != 1 {
+		t.Errorf("the controller check must still run when the worker is down; calls = %d, want 1", fc.calls)
+	}
+	s := out.String()
+	if !strings.Contains(s, "worker daemon:") || !strings.Contains(s, "FAILED") {
+		t.Errorf("worker line must report FAILED; got:\n%s", s)
+	}
+	if !strings.Contains(s, "controller:") || !strings.Contains(s, "ok") {
+		t.Errorf("controller line must still print (ok); got:\n%s", s)
+	}
+}
+
+// The controller is unreachable (transport): exit 1, the worker line still prints, and the message
+// says "unreachable".
+func TestControllerUnreachable(t *testing.T) {
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
+		Status: controllerclient.EnvReadTransport, Err: errors.New("dial tcp: connection refused"),
+	}}
+	d, out, _ := newDeps(probeOK, fc)
+
+	if code := Run(d); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	s := out.String()
+	if !strings.Contains(s, "controller:") || !strings.Contains(s, "unreachable") {
+		t.Errorf("controller line must report unreachable; got:\n%s", s)
+	}
+}
+
+// The controller is reachable but the token is not accepted (401/403): exit 1, and the message says
+// "not authenticated" — DISTINCT from the unreachable wording.
+func TestControllerUnauthenticatedDistinctFromUnreachable(t *testing.T) {
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
+		Status: controllerclient.EnvReadUnauthenticated, HTTPStatus: 401,
+	}}
+	d, out, _ := newDeps(probeOK, fc)
+
+	if code := Run(d); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	s := out.String()
+	if !strings.Contains(s, "not authenticated") {
+		t.Errorf("controller line must distinguish reachable-but-not-authenticated; got:\n%s", s)
+	}
+	if strings.Contains(s, "unreachable") {
+		t.Errorf("an authenticated-but-refused controller must NOT read as unreachable; got:\n%s", s)
+	}
+}
+
+// A null display name falls back to the env-id on the environment line.
+func TestEnvNameFallsBackToEnvId(t *testing.T) {
+	fc := &fakeEnvReadClient{resp: controllerclient.EnvResponse{
+		Status: controllerclient.EnvReadOK,
+		Env:    controllerclient.Environment{Name: nil, Status: "stopped"},
+	}}
+	d, out, _ := newDeps(probeOK, fc)
+
+	if code := Run(d); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if !strings.Contains(out.String(), "env-abc") {
+		t.Errorf("a null name must fall back to the env-id; got:\n%s", out.String())
+	}
+}
+
+// A precondition failure (Deps{LoadErr}) returns 1, prints to Err, and runs NEITHER check.
+func TestPreconditionLoadErrRunsNothing(t *testing.T) {
+	fc := &fakeEnvReadClient{}
+	probed := false
+	var errb bytes.Buffer
+	d := Deps{
+		LoadErr:     "kc status is not configured for this pod: KUBECODER_ENV_TOKEN unset (broken or outdated pod)",
+		WorkerProbe: func() error { probed = true; return nil },
+		Client:      fc,
+		Err:         &errb,
+	}
+
+	if code := Run(d); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errb.String(), "KUBECODER_ENV_TOKEN") {
+		t.Errorf("precondition message missing the missing var; got:\n%s", errb.String())
+	}
+	if probed || fc.calls != 0 {
+		t.Errorf("a precondition failure must run neither check; probed=%v selfReadCalls=%d", probed, fc.calls)
+	}
+}
+
+// preconditionError requires all THREE preconditions and names each missing piece (never the secret
+// value).
+func TestPreconditionNamesEachMissingPiece(t *testing.T) {
+	if msg := preconditionError(&config.Config{
+		Env:             contracts.WorkerEnvConfig{EnvId: "env-abc"},
+		ControllerURL:   "http://controller",
+		SelfActionToken: "tok",
+	}); msg != "" {
+		t.Errorf("all preconditions present must yield no LoadErr; got %q", msg)
+	}
+
+	msg := preconditionError(&config.Config{}) // all three empty
+	for _, want := range []string{"env-id", "KUBECODER_CONTROLLER_URL", "KUBECODER_ENV_TOKEN"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("precondition message must name %q; got %q", want, msg)
+		}
+	}
+	// The secret token value itself is never printed — only the variable name.
+	if strings.Contains(msg, "tok") {
+		t.Errorf("the message must never print the token value; got %q", msg)
+	}
+}

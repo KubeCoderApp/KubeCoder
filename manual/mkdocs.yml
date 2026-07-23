@@ -84,6 +84,7 @@ nav:
       - The kc CLI:
           - Overview: reference/cli/index.md
           - kc: reference/cli/kc.md
+          - kc catalog: reference/cli/kc-catalog.md
           - kc cexec: reference/cli/kc-cexec.md
           - kc env: reference/cli/kc-env.md
           - kc env rename: reference/cli/kc-env-rename.md
@@ -103,6 +104,7 @@ nav:
           - kc session list: reference/cli/kc-session-list.md
           - kc session send: reference/cli/kc-session-send.md
           - kc session status: reference/cli/kc-session-status.md
+          - kc status: reference/cli/kc-status.md
   - Behavior:
       - Syncing an environment: behavior/sync.md
       - Stopping, resetting, deleting: behavior/lifecycle.md
