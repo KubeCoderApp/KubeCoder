@@ -633,7 +633,7 @@ def test_dev_container_env_and_mounts() -> None:
     assert mounts["home"] == "/home/ubuntu"
     assert mounts["home-local"] == "/home/ubuntu/.local"  # ImageVolume
     assert mounts["home-npm-global"] == "/home/ubuntu/.npm-global"  # per-env persistent (D116)
-    assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"  # per-pod emptyDir
+    assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"  # persistent, D088
     # .cache/.npm are now per-env persistent overlays (still mounted at $HOME/<dir>)
     assert mounts["home-cache"] == "/home/ubuntu/.cache"
     assert mounts["home-npm"] == "/home/ubuntu/.npm"
@@ -865,11 +865,15 @@ def test_pod_volumes_hostpaths() -> None:
         vols["home-local"]["image"]["reference"]
         == "registry:5000/kube-coder-dev-local-home:latest"
     )
-    # .npm-global is now a per-env persistent hostPath (D116); .vscode-cli-data stays a per-pod
-    # emptyDir.
+    # .npm-global and .vscode-cli-data are both per-env persistent hostPaths (D116 / D088), not
+    # emptyDirs.
     assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.npm-global"
     assert "emptyDir" not in vols["home-npm-global"]
-    assert vols["home-vscode-cli-data"]["emptyDir"] == {}
+    assert (
+        vols["home-vscode-cli-data"]["hostPath"]["path"]
+        == f"/zpool-dev/{ENV_REL}/home/.vscode-cli-data"
+    )
+    assert "emptyDir" not in vols["home-vscode-cli-data"]
     # the worker is now a k8s ImageVolume (reference == images.worker), not a worker-app emptyDir
     assert vols["worker"]["image"]["reference"] == "registry:5000/kubecoder-worker:latest"
     assert "emptyDir" not in vols["worker"]
@@ -935,6 +939,7 @@ _SYSTEM_OVERLAYS = (
     ".vscode-server",
     ".vscode-remote-containers",
     ".npm-global",  # re-tiered to per-env persistent (D116)
+    ".vscode-cli-data",  # re-tiered to per-env persistent (D088) — the tunnel identity now survives
 )
 
 
@@ -976,6 +981,7 @@ def test_persistent_overlays_union_manifest() -> None:
         "home-vscode-server",
         "home-vscode-remote-containers",
         "home-npm-global",
+        "home-vscode-cli-data",
         "home-gradle",
         "home-nuget",
     ]
@@ -996,6 +1002,7 @@ def test_persistent_overlay_dirs_helper_dedups_and_orders() -> None:
         ".vscode-server",
         ".vscode-remote-containers",
         ".npm-global",
+        ".vscode-cli-data",
         ".gradle",
         ".nuget",
     ]
@@ -1012,18 +1019,56 @@ def test_persistent_overlays_dedup_system_entry() -> None:
     assert len(cache_mounts) == 1
 
 
-def test_ephemeral_overlay_is_vscode_data_only() -> None:
-    # TS-POD-13 (F6, MINOR-3): .vscode-cli-data is the SOLE per-pod emptyDir now; .npm-global is a
-    # per-env persistent hostPath (D116); .cache/.npm are hostPath persistent; .local is the
-    # ImageVolume.
+def test_no_home_overlay_is_a_per_pod_emptydir() -> None:
+    # slice 105 / D088 + D116: no home overlay is a per-pod emptyDir any more (HOME_OVERLAY_DIRS is
+    # empty; .vscode-cli-data re-tiered to persistent) — every `home-*` overlay is a hostPath, save
+    # .local (the ImageVolume). .npm-global/.cache/.npm stay per-env persistent hostPaths.
     composed = _compose()
     vols = _vols(composed)
-    assert vols["home-vscode-cli-data"]["emptyDir"] == {}
-    assert "emptyDir" not in vols["home-npm-global"]
+    home_overlays = [
+        v for v in composed.pod["spec"]["volumes"]
+        if v["name"].startswith("home-") and v["name"] != "home-local"
+    ]
+    assert home_overlays  # guard: the filter actually selected the overlay volumes
+    assert all("emptyDir" not in v and "hostPath" in v for v in home_overlays)
     assert vols["home-npm-global"]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.npm-global"
-    assert "emptyDir" not in vols["home-cache"] and "hostPath" in vols["home-cache"]
-    assert "emptyDir" not in vols["home-npm"] and "hostPath" in vols["home-npm"]
     assert "image" in vols["home-local"]
+
+
+def test_vscode_cli_data_is_per_env_persistent_hostpath() -> None:
+    # slice 105 / D088 (the original complaint's fix): .vscode-cli-data is a per-env persistent
+    # hostPath at <env_root>/home/.vscode-cli-data — so its code_tunnel.json tunnel identity
+    # survives the pod — NOT a per-pod emptyDir and NOT the shared home (/zpool-dev/system/home).
+    # Exactly one such volume: dropping it from the per-pod emptyDir loop AND adding it to the
+    # persistent list must not double-emit it (a duplicate volume name is an invalid pod).
+    composed = _compose()
+    vscode = [v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-vscode-cli-data"]
+    assert len(vscode) == 1
+    assert "emptyDir" not in vscode[0]
+    assert vscode[0]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.vscode-cli-data"
+    assert vscode[0]["hostPath"]["type"] == "DirectoryOrCreate"
+    # mounted at $HOME/.vscode-cli-data on the dev container (where VSCODE_CLI_DATA_DIR points)
+    assert _dev_mounts(composed)["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"
+
+
+def test_vscode_cli_data_distinct_hostpath_per_env() -> None:
+    # slice 105 / D088 (correctness crux): two different env-ids resolve .vscode-cli-data to
+    # DISTINCT per-env hostPaths (rooted at each env's env_root, never the shared home), so two
+    # concurrent envs keep distinct tunnel identities.
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    manifest = Manifest.model_validate(SAMPLE_MANIFEST)
+    composer = PodComposer(config, "kubecoder-prd", fake_secret_catalog(), SAMPLE_DEPLOYMENT_ID)
+
+    def _vscode_path(env_id: str, repo: str) -> str:
+        pod = composer.compose(env_id, repo, manifest, "tok", f"{env_id}.self-tok", None).pod
+        vols = {v["name"]: v for v in pod["spec"]["volumes"]}
+        return vols["home-vscode-cli-data"]["hostPath"]["path"]
+
+    a = _vscode_path("pvginkel-alpha-aaa111", "pvginkel/Alpha")
+    b = _vscode_path("pvginkel-beta-bbb222", "pvginkel/Beta")
+    assert a == "/zpool-dev/pvginkel-alpha/envs/aaa111/home/.vscode-cli-data"
+    assert b == "/zpool-dev/pvginkel-beta/envs/bbb222/home/.vscode-cli-data"
+    assert a != b
 
 
 def test_shared_tier_not_overlaid() -> None:
@@ -1079,13 +1124,27 @@ def test_accept_npm_global_home_overlay_dedup() -> None:
     assert len(npm_mounts) == 1
 
 
-@pytest.mark.parametrize("entry", [".vscode-cli-data", ".local"])
-def test_reject_home_overlay_cross_tier_vscode_data_and_local(entry: str) -> None:
-    # TS-02-02 (GUARD-Q1): .vscode-cli-data (per-pod emptyDir) and .local (ImageVolume) are both
-    # rejected — neither is a verbatim system-list dir, so each collides with a built-in tier.
+def test_reject_home_overlay_cross_tier_local() -> None:
+    # TS-02-02 (GUARD-Q1): .local (the ImageVolume tier) is rejected — it is not a verbatim
+    # system-list dir, so it collides with a built-in tier. (.vscode-cli-data is NO LONGER here: it
+    # is now a verbatim system-list member and thus a legitimate dedup — slice 105 / D088.)
     with pytest.raises(ManifestInvalid) as exc:
-        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [entry]})
-    assert entry in str(exc.value)
+        _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".local"]})
+    assert ".local" in str(exc.value)
+
+
+def test_accept_vscode_cli_data_home_overlay_dedup() -> None:
+    # slice 105 / D088 (flip of the old TS-02-02): .vscode-cli-data is now a verbatim system-list
+    # member, so a manifest homeOverlays: ['.vscode-cli-data'] is a legitimate dedup — accepted,
+    # exactly one home-vscode-cli-data hostPath volume + one mount, no ManifestInvalid.
+    composed = _compose_manifest({**SAMPLE_MANIFEST, "homeOverlays": [".vscode-cli-data"]})
+    vscode_vols = [
+        v for v in composed.pod["spec"]["volumes"] if v["name"] == "home-vscode-cli-data"
+    ]
+    assert len(vscode_vols) == 1
+    assert vscode_vols[0]["hostPath"]["path"] == f"/zpool-dev/{ENV_REL}/home/.vscode-cli-data"
+    dev = composed.pod["spec"]["containers"][0]
+    assert len([m for m in dev["volumeMounts"] if m["name"] == "home-vscode-cli-data"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -1117,11 +1176,11 @@ def test_accept_ordinary_home_overlays() -> None:
 def test_validate_home_overlays_pure() -> None:
     # TS-POD-16 (F2): validate_home_overlays is callable directly (no composer instance) — raises
     # for a cross-tier and a DNS-unsafe entry, returns None for a clean manifest, so it can run in
-    # _bring_up before ensure_env. The reserved example is a STILL-reserved dir (.vscode-cli-data —
-    # NOT .npm-global, which is now an accepted verbatim-system dedup, F1). Signature is
-    # (manifest, config) — slice 054.
+    # _bring_up before ensure_env. The reserved example is a STILL-reserved dir (.local, the
+    # ImageVolume tier — NOT .npm-global/.vscode-cli-data, now accepted verbatim-system dedups).
+    # Signature is (manifest, config) — slice 054.
     config = ControllerConfig.model_validate(SAMPLE_CONFIG)
-    bad_cross = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [".vscode-cli-data"]})
+    bad_cross = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [".local"]})
     bad_dns = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": ["..."]})
     clean = Manifest.model_validate({**SAMPLE_MANIFEST, "homeOverlays": [".gradle"]})
     with pytest.raises(ManifestInvalid):
@@ -1333,8 +1392,8 @@ def test_tool_sidecar_omits_workingdir_but_env_always_has_platform_block() -> No
 
 def test_tool_sidecar_mounts_full_parity_stack() -> None:
     # CT-02/CT-04/CT-05: the tool now mounts the FULL tool-container parity stack — work + the dev
-    # container's home stack (home base, .local ImageVolume, .vscode-cli-data, the persistent
-    # overlays, the base kubeconfig) + the shared /tmp + /run/user/<uid> — and carries no
+    # container's home stack (home base, .local ImageVolume, the persistent overlays incl.
+    # .vscode-cli-data, the base kubeconfig) + the shared /tmp + /run/user/<uid> — and carries no
     # per-container runAsUser (it inherits the pod-level securityContext = env uid).
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
@@ -1858,9 +1917,10 @@ def test_no_tools_manifest_still_gets_parity_uplift() -> None:
 
 
 def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
-    # TS-01-01 (CT-01): the dev container's mount list is functionally equivalent to today with the
-    # two shared-runtime mounts appended at the END — nothing reordered. Assert the pre-055 order
-    # verbatim, then the two appended runtime mounts.
+    # TS-01-01 (CT-01): the dev container's mount list carries the two shared-runtime mounts
+    # appended at the END. Assert the home-stack order verbatim (slice 105 re-tiered
+    # .vscode-cli-data to the tail of the persistent overlays, after .npm-global), then the runtime
+    # mounts.
     dev = _compose().pod["spec"]["containers"][0]
     ordered = [(m["name"], m["mountPath"]) for m in dev["volumeMounts"]]
     expected_head = [
@@ -1872,13 +1932,13 @@ def test_dev_mounts_are_append_only_shared_runtime_at_end() -> None:
         ("etc-claude-code", "/etc/claude-code"),
         ("home", "/home/ubuntu"),
         ("home-local", "/home/ubuntu/.local"),
-        ("home-vscode-cli-data", "/home/ubuntu/.vscode-cli-data"),
         ("home-cache", "/home/ubuntu/.cache"),
         ("home-npm", "/home/ubuntu/.npm"),
         ("home-vscode-cli-servers", "/home/ubuntu/.vscode-cli-servers"),
         ("home-vscode-server", "/home/ubuntu/.vscode-server"),
         ("home-vscode-remote-containers", "/home/ubuntu/.vscode-remote-containers"),
         ("home-npm-global", "/home/ubuntu/.npm-global"),
+        ("home-vscode-cli-data", "/home/ubuntu/.vscode-cli-data"),
         ("kubeconfig", "/home/ubuntu/.kube/config"),
     ]
     assert ordered[: len(expected_head)] == expected_head
@@ -2209,7 +2269,8 @@ def test_toolchain_annotation_uses_effective_name() -> None:
 
 def test_no_toolchains_composes_unchanged_persistent_set() -> None:
     # TS-POD-06 (RE-01): a manifest with NO toolchains and NO overlays → the persistent set is
-    # exactly the system list (now incl. .npm-global), no toolchain sidecars, no annotation.
+    # exactly the system list (now incl. .npm-global and .vscode-cli-data), no toolchain sidecars,
+    # no annotation.
     composed = _compose()  # SAMPLE_MANIFEST declares no tools
     persistent = {
         v["name"]
@@ -2223,6 +2284,7 @@ def test_no_toolchains_composes_unchanged_persistent_set() -> None:
         "home-vscode-server",
         "home-vscode-remote-containers",
         "home-npm-global",
+        "home-vscode-cli-data",
     }
     assert TOOL_SIDECARS_ANNOTATION not in (composed.pod["metadata"].get("annotations") or {})
 

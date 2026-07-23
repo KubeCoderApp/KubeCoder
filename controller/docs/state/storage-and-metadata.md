@@ -72,10 +72,10 @@ the operator to clean up, never auto-deleted (removal is only via the bodyless b
 The env folder carries the durable counterparts of the three home tiers
 ([shared-home](../../../docs/platform/shared-home.md)): the **per-env persistent** overlays back
 `home/<dir>` (one hostPath dir per overlay — the system list `.cache .npm .vscode-cli-servers
-.vscode-server .vscode-remote-containers` unioned with the manifest's `homeOverlays`), and each catalog
-service's data lives under `sidecars/<subfolder>`. The **shared** tier is the one `<zfs>/system/home`,
-and the **per-pod ephemeral** tier (`.npm-global`, `.vscode-cli-data`) is an `emptyDir` with no on-share
-backing.
+.vscode-server .vscode-remote-containers .npm-global .vscode-cli-data` unioned with the manifest's
+`homeOverlays`), and each catalog service's data lives under `sidecars/<subfolder>`. The **shared**
+tier is the one `<zfs>/system/home`, and the **per-pod** tier — the `.local` ImageVolume; no home
+overlay is a per-pod `emptyDir` any more (`HOME_OVERLAY_DIRS` is empty) — has no env-folder counterpart.
 
 `StorageManager.ensure_env(env_id, persistent_overlay_dirs, service_subfolders)` creates the env tree
 (idempotent, never touching an existing checkout): `work/`, one `home/<dir>` per persistent overlay,

@@ -54,19 +54,21 @@ The env home is split into **three storage tiers** mounted over a single shared 
   stay shared across envs by deliberate operator choice), and ``.vscode-cli-shared``. Anything
   not overlaid by one of the other two tiers resolves here. The four shell dotfiles are copied
   from the image into the shared home at start (k8s can't mount-overlay a single file).
-- **Per-pod ephemeral** (``emptyDir``) — ``.vscode-cli-data`` (the VS Code tunnel's working copy —
-  a fresh-per-pod overlay because the tunnel doesn't tolerate concurrent writers). ``.local`` is a
-  Kubernetes **ImageVolume** mounting the local-home image's root directly at ``$HOME/.local`` (no
-  ``subPath``) — the kubelet distributes ``.local`` (where ``.local/bin/claude`` lives) instead of
-  the home-seed init.
+- **Per-pod** — ``.local`` is a Kubernetes **ImageVolume** mounting the local-home image's root
+  directly at ``$HOME/.local`` (no ``subPath``) — the kubelet distributes ``.local`` (where
+  ``.local/bin/claude`` lives) instead of the home-seed init. No home overlay is a per-pod
+  ``emptyDir`` any more (``HOME_OVERLAY_DIRS`` is empty — D116).
 - **Per-env persistent** (``hostPath`` under ``<env-id>/home/<dir>``) — a controller system list
   (``.cache``/``.npm``/``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``/
-  ``.npm-global``) unioned-and-deduplicated with the manifest's ``home_overlays`` AND every selected
-  toolchain's ``home_overlays`` (see ``persistent_overlay_dirs``). Each is backed by durable per-env
-  host storage (like ``work/`` and the sidecar subfolders), mounted at ``$HOME/<dir>``, **starts
-  empty** (never image-seeded — slice 036 already un-baked ``.cache``/``.npm`` from the dev image),
-  and survives a pod restart / stop→start. ``.npm-global`` lives here now (D116): it is per-env
-  durable, not a per-pod emptyDir.
+  ``.npm-global``/``.vscode-cli-data``) unioned-and-deduplicated with the manifest's
+  ``home_overlays`` AND every selected toolchain's ``home_overlays``
+  (see ``persistent_overlay_dirs``). Each is backed
+  by durable per-env host storage (like ``work/`` and the sidecar subfolders), mounted at
+  ``$HOME/<dir>``, **starts empty** (never image-seeded — slice 036 already un-baked ``.cache``/
+  ``.npm`` from the dev image), and survives a pod restart / stop→start. ``.vscode-cli-data`` holds
+  the VS Code CLI's tunnel-state file ``code_tunnel.json`` (``VSCODE_CLI_DATA_DIR``); persisting the
+  dir per-env means the tunnel identity survives the pod, and — rooted at the per-env ``env_root`` —
+  it stays distinct per env, so two concurrent envs keep distinct tunnel ids (D088).
 """
 
 from __future__ import annotations
@@ -177,19 +179,19 @@ DEFAULT_TOOL_SHELL = "bash"
 # images (used as the repo author specifies) and the two ImageVolumes (see ``_volumes``).
 CONFIG_IMAGE_PULL_POLICY = "Always"
 
-# Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116):
-# ``.npm-global`` moved to the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS), so no
-# overlay is image-seeded into a per-pod emptyDir any more. ``.vscode-cli-data`` is the one
-# remaining per-pod emptyDir (VSCODE_DATA_DIRNAME), but it is not image-seeded so it is not here.
-# ``.local`` is a Kubernetes ImageVolume (see LOCAL_OVERLAY_DIRNAME / _volumes), never seeded.
+# Per-pod emptyDir overlays seeded from the image's home at start. EMPTY now (D116): every home
+# overlay is either the per-env persistent tier (SYSTEM_PERSISTENT_OVERLAY_DIRS) or the ``.local``
+# Kubernetes ImageVolume (see LOCAL_OVERLAY_DIRNAME / _volumes, never seeded), so no overlay is a
+# per-pod emptyDir any more.
 HOME_OVERLAY_DIRS: tuple[str, ...] = ()
 # The controller's built-in per-env persistent overlay dirs (D096): each is hostPath-backed
 # under ``<env-id>/home/<dir>`` (not an emptyDir, not the shared home), starts empty, and
 # survives a pod restart. Unioned-and-deduplicated with the manifest's ``home_overlays`` AND
 # every selected toolchain's ``home_overlays`` by ``persistent_overlay_dirs``. ``.cache``/``.npm``
 # live here (their caches are worth keeping per env); the VS Code server trees keep a
-# tunnel/remote session's installed servers per env; ``.npm-global`` is now per-env durable too
-# (D116), appended last so the existing entries' order stays stable.
+# tunnel/remote session's installed servers per env; ``.vscode-cli-data`` holds the tunnel's
+# ``code_tunnel.json`` identity (per env, so it survives the pod — D088). New entries are appended
+# last so the existing entries' order stays stable.
 SYSTEM_PERSISTENT_OVERLAY_DIRS = (
     ".cache",
     ".npm",
@@ -197,6 +199,7 @@ SYSTEM_PERSISTENT_OVERLAY_DIRS = (
     ".vscode-server",
     ".vscode-remote-containers",
     ".npm-global",
+    ".vscode-cli-data",
 )
 # The per-env folder level under which each catalog service's persistent data subfolder lives
 # (``<env-id>/sidecars/<subfolder>``); applied identically by the composer hostPath and storage.
@@ -204,8 +207,9 @@ SIDECARS_SUBDIR = "sidecars"
 # ``.local`` is distributed as a k8s ImageVolume (the local-home image's root is its contents),
 # mounted at ``$HOME/.local`` with no subPath — not an emptyDir, and not seeded.
 LOCAL_OVERLAY_DIRNAME = ".local"
-# The VS Code tunnel's working copy — a per-pod overlay (it can't share writers); seeded from
-# the shared home's tunnel login by the worker.
+# The VS Code CLI's data dir, pointed at by ``VSCODE_CLI_DATA_DIR`` (see _dev_env). The dir itself
+# is a per-env persistent overlay (SYSTEM_PERSISTENT_OVERLAY_DIRS), so its ``code_tunnel.json``
+# tunnel identity survives the pod.
 VSCODE_DATA_DIRNAME = ".vscode-cli-data"
 # Single dotfiles the image owns; seeded once-if-absent into the shared home at start (a dir
 # overlay can't project an individual file). ``.npmrc`` dropped (D116): the dev image bakes none
@@ -367,14 +371,12 @@ def persistent_overlay_dirs(manifest: Manifest, config: ControllerConfig) -> lis
 
 # Every controller built-in home-overlay dir whose derived volume name a manifest/toolchain entry
 # may not collide with: the local-home ImageVolume, the per-pod ephemeral emptyDirs
-# (``HOME_OVERLAY_DIRS`` is empty now — D116), the ``.vscode-cli-data`` per-pod overlay, AND the
-# system persistent list (which now includes ``.npm-global``). A duplicate volume name is an
-# invalid pod — EXCEPT a verbatim system-list entry, which is a legitimate dedup (handled in
-# validate_home_overlays).
+# (``HOME_OVERLAY_DIRS`` is empty now — D116), AND the system persistent list (which now includes
+# ``.vscode-cli-data``). A duplicate volume name is an invalid pod — EXCEPT a verbatim system-list
+# entry, which is a legitimate dedup (handled in validate_home_overlays).
 _RESERVED_OVERLAY_DIRS = (
     LOCAL_OVERLAY_DIRNAME,
     *HOME_OVERLAY_DIRS,
-    VSCODE_DATA_DIRNAME,
     *SYSTEM_PERSISTENT_OVERLAY_DIRS,
 )
 
@@ -1435,18 +1437,17 @@ class PodComposer:
     def _home_stack_mounts(self, manifest: Manifest) -> list[dict[str, Any]]:
         """The shared home base + its overlay stack, in the exact order the dev container mounts it,
         so BOTH the dev container and every tool/toolchain sidecar consume ONE definition (D117
-        parity): the ``home`` base, the per-pod overlays (the ``.local`` ImageVolume + the
-        ``.vscode-cli-data`` emptyDir), the per-env persistent overlays
-        (``persistent_overlay_dirs``), then the read-only per-file kubeconfig subPath projections. A
+        parity): the ``home`` base, the per-pod ``.local`` ImageVolume overlay, the per-env
+        persistent overlays (``persistent_overlay_dirs``), then the read-only per-file kubeconfig
+        subPath projections. A
         tool sidecar mounting this identical stack resolves the same ``HOME`` contents as the dev
         container. None of the overlays take a subPath (only the per-file kubeconfig mounts do)."""
         home = self._config.storage.home_path
         mounts: list[dict[str, Any]] = [{"name": "home", "mountPath": home}]
         # Per-pod overlays on top of the shared home. ``.local`` is the local-home ImageVolume
-        # (see _volumes); ``.vscode-cli-data`` is the one per-pod emptyDir (not image-seeded).
-        # ``HOME_OVERLAY_DIRS`` is empty now (D116 — ``.npm-global`` moved to the persistent tier),
-        # so this loop emits just ``.local`` + ``.vscode-cli-data``. None take a subPath.
-        for dirname in (LOCAL_OVERLAY_DIRNAME, *HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
+        # (see _volumes); ``HOME_OVERLAY_DIRS`` is empty now (D116), so this loop emits just
+        # ``.local``. None take a subPath.
+        for dirname in (LOCAL_OVERLAY_DIRNAME, *HOME_OVERLAY_DIRS):
             mounts.append({"name": _overlay_volume(dirname), "mountPath": f"{home}/{dirname}"})
         # Per-env persistent overlays (hostPath, see _volumes), mounted at $HOME/<dir> over the
         # shared home. The volume name matches _volumes (single source of truth, D096/D115).
@@ -1575,7 +1576,9 @@ class PodComposer:
                 "image": {"reference": self._config.images.local_home, "pullPolicy": "Always"},
             }
         )
-        for dirname in (*HOME_OVERLAY_DIRS, VSCODE_DATA_DIRNAME):
+        # Per-pod emptyDir home overlays. ``HOME_OVERLAY_DIRS`` is empty now (D116), so this emits
+        # nothing; the loop stays as the mechanism a future image-seeded per-pod overlay would use.
+        for dirname in HOME_OVERLAY_DIRS:
             volumes.append({"name": _overlay_volume(dirname), "emptyDir": {}})
         # Per-env persistent overlays: a durable hostPath under ``<env-id>/home/<dir>`` (not an
         # emptyDir, not the shared home), so caches/server trees survive a pod restart (D096).

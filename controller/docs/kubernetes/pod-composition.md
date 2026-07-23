@@ -281,24 +281,26 @@ layers as overlays (D096):
   if absent** — the home-seed init copies each only when the shared home does not already have it, so a
   user-edited dotfile is never clobbered (D116; Kubernetes can't mount-overlay a single file). `.npmrc`
   is not seeded (the dev image bakes none).
-- **Per-pod ephemeral** (`emptyDir`) — `.vscode-cli-data` (the tunnel's per-pod working copy — it can't
-  tolerate concurrent writers) is the sole per-pod overlay now. `.local` is a Kubernetes **ImageVolume**
-  mounting the local-home image's root at `$HOME/.local` (the kubelet distributes it, where
-  `.local/bin/claude` lives — D075), not seeded. The home-seed init no longer copies any overlay.
+- **Per-pod** — `.local` is a Kubernetes **ImageVolume** mounting the local-home image's root at
+  `$HOME/.local` (the kubelet distributes it, where `.local/bin/claude` lives — D075), not seeded. No
+  home overlay is a per-pod `emptyDir` any more (`HOME_OVERLAY_DIRS` is empty — D116), and the
+  home-seed init copies no overlay.
 - **Per-env persistent** (`hostPath`) — the system list `.cache`/`.npm`/`.vscode-cli-servers`/
-  `.vscode-server`/`.vscode-remote-containers`/`.npm-global` unioned-and-deduplicated with the
-  manifest's `homeOverlays` **and the `home_overlays` of every toolchain that is both selected and
-  present in the catalog** (D115), each backed by a
+  `.vscode-server`/`.vscode-remote-containers`/`.npm-global`/`.vscode-cli-data` unioned-and-deduplicated
+  with the manifest's `homeOverlays` **and the `home_overlays` of every toolchain that is both selected
+  and present in the catalog** (D115), each backed by a
   durable per-env dir at `home/<dir>` (under the nested env root), mounted at `$HOME/<dir>`, starting
   empty and surviving a restart. The dedup is by exact dirname, in order system → manifest → toolchain.
   The same list (`persistent_overlay_dirs`) drives both the pod volumes/mounts and the host-side
-  mkdir+chown (`storage.ensure_env`), so they can't drift. `.cache`/`.npm` live here, and `.npm-global`
-  is now per-env durable too (D116 — it was a per-pod emptyDir, now a hostPath under `home/.npm-global`
-  that survives restart/stop→start). An overlay entry (manifest or toolchain) is rejected
-  (`ManifestInvalid` → sync `422` / create `environment.error`) if a different-dotting entry derives the
-  same `home-<dir>` volume (a manifest-vs-toolchain collision names both sources), if it collides with a
-  non-persistent tier (`.vscode-cli-data`/`.local`), or if it derives an invalid DNS-1123 volume name; an
-  exact-dirname repeat across sources is a silent dedup (one volume each). A dropped toolchain
+  mkdir+chown (`storage.ensure_env`), so they can't drift. `.cache`/`.npm` live here, and
+  `.vscode-cli-data` too (D088 — the VS Code CLI's data dir, `VSCODE_CLI_DATA_DIR`; persisting it
+  per-env means its `code_tunnel.json` tunnel identity survives the pod, and being rooted at the
+  per-env root two concurrent envs keep distinct tunnel ids). An overlay entry (manifest or toolchain)
+  is rejected (`ManifestInvalid` → sync `422` / create `environment.error`) if a different-dotting entry
+  derives the same `home-<dir>` volume (a manifest-vs-toolchain collision names both sources), if it
+  collides with a non-persistent tier (`.local`), or if it derives an invalid DNS-1123 volume name; an
+  exact-dirname repeat across sources — including a verbatim system-list dir like `.vscode-cli-data` —
+  is a silent dedup (one volume each). A dropped toolchain
   contributes no entry, so none of those rejections can be reached through one.
 
 ## Sidecars
@@ -376,8 +378,8 @@ The inline-tool and toolchain paths compose the **same** parity mount stack (one
 of the `/work` they already share:
 
 - **The full home stack.** The exact same mounts the dev container carries: the shared `home` base, the
-  `.local` ImageVolume, the `.vscode-cli-data` per-pod overlay, every per-env persistent overlay
-  (`persistent_overlay_dirs`), and the read-only per-file kubeconfig subPath projections. Factored into
+  `.local` ImageVolume, every per-env persistent overlay (`persistent_overlay_dirs`, which includes
+  `.vscode-cli-data`), and the read-only per-file kubeconfig subPath projections. Factored into
   one helper both roles consume, so the tool sidecar's home stack equals the dev container's by
   construction. This reverses slice 018/D078's exclusion (the tool used to mount only `work` + `home`)
   and D085's kubeconfig-only-on-dev scoping — the kubeconfig files are still projected **by reference**
