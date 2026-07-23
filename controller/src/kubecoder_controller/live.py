@@ -50,6 +50,14 @@ class LivePod:
     # on a pod with no waiting container (a ready/running pod).
     waiting_reason: str | None = None
     waiting_image: str | None = None
+    # A pod-level "cannot be scheduled" signal (slice 110, #211): True iff the pod carries a
+    # `status.conditions[type=PodScheduled, status=False, reason=Unschedulable]`. This is a DISTINCT
+    # location from the container `waiting_reason` above — an unschedulable pod (affinity/taint/
+    # resource starvation) names no waiting container. RAW/instantaneous, like `waiting_reason`: the
+    # terminal-waiting predicate that turns it into a wedged-`error` verdict + operator prose lives
+    # at projection time (slice 110 T2 status/issue), never here. False on any pod without that
+    # exact condition — a normally-scheduling or already-scheduled pod.
+    unschedulable: bool = False
     # The deployment that composed this pod (D156, slice 083): the DEPLOYMENT_ID_ANNOTATION value,
     # verbatim. ``None`` when the pod carries no stamp — a pod composed before the slice — which the
     # boot roll must be able to tell apart from "some *other* deployment's id" (both are stale, but
@@ -248,6 +256,14 @@ def live_pod_from_obj(obj: Any) -> LivePod:
     ready = any(
         (_get(c, "type") == "Ready" and _get(c, "status") == "True") for c in conditions
     )
+    unschedulable = any(
+        (
+            _get(c, "type") == "PodScheduled"
+            and _get(c, "status") == "False"
+            and _get(c, "reason") == "Unschedulable"
+        )
+        for c in conditions
+    )
     container_statuses = _get(obj, "status", "container_statuses") or []
     restart_count = sum(int(_get(cs, "restart_count") or 0) for cs in container_statuses)
     restart_reason, restart_exit_code = _restart_reason(obj)
@@ -272,6 +288,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         death_exit_code=death_exit_code,
         waiting_reason=waiting_reason,
         waiting_image=waiting_image,
+        unschedulable=unschedulable,
         deployment_id=annotations.get(DEPLOYMENT_ID_ANNOTATION),
     )
 

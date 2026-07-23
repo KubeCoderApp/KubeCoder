@@ -44,10 +44,14 @@ def _pod(
     container_statuses: list[dict] | None = None,
     init_container_statuses: list[dict] | None = None,
     reason: str | None = None,
+    extra_conditions: list[dict] | None = None,
 ) -> dict:
     status: dict = {
         "phase": phase,
-        "conditions": [{"type": "Ready", "status": "True" if ready else "False"}],
+        "conditions": [
+            {"type": "Ready", "status": "True" if ready else "False"},
+            *(extra_conditions or []),
+        ],
         "container_statuses": container_statuses or [],
     }
     if init_container_statuses is not None:
@@ -508,6 +512,119 @@ def test_death_reason_lifted_from_model_object_shape() -> None:
     live = live_pod_from_obj(as_model)
     assert live.death_reason == "Error"
     assert live.death_exit_code == 1
+
+
+# --- slice 110: pod-level unschedulable signal + container wedge reasons (#211, T2) ----
+#
+# A pure, instantaneous blocking signal derived from the live pod alone (no clock, no storage) so
+# the terminal-waiting predicate (task 04) can classify a wedged-Pending pod without violating D046
+# purity. The pod-level unschedulable lift is DISTINCT from the container `waiting_reason` — a
+# different location on the pod object.
+
+
+def test_unschedulable_pod_carries_unschedulable_signal() -> None:
+    # A Pending pod the scheduler cannot place (affinity/taint/resources) carries a pod-level
+    # PodScheduled=False/reason=Unschedulable condition → the new field is truthy.
+    pod = _pod(
+        phase="Pending",
+        ready=False,
+        extra_conditions=[
+            {"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}
+        ],
+    )
+    assert live_pod_from_obj(pod).unschedulable is True
+
+
+def test_scheduled_pod_is_not_unschedulable() -> None:
+    # No PodScheduled condition at all (a normally-scheduling pod) → falsy.
+    assert live_pod_from_obj(_pod()).unschedulable is False
+    # An already-scheduled pod (PodScheduled=True) → falsy.
+    scheduled = _pod(
+        extra_conditions=[{"type": "PodScheduled", "status": "True", "reason": ""}]
+    )
+    assert live_pod_from_obj(scheduled).unschedulable is False
+
+
+def test_pod_scheduled_false_with_other_reason_is_not_unschedulable() -> None:
+    # PodScheduled=False for a DIFFERENT reason (a deliberate scheduling gate) is not a wedge — the
+    # reason gate keeps SchedulingGated out of the signal.
+    gated = _pod(
+        phase="Pending",
+        ready=False,
+        extra_conditions=[
+            {"type": "PodScheduled", "status": "False", "reason": "SchedulingGated"}
+        ],
+    )
+    assert live_pod_from_obj(gated).unschedulable is False
+
+
+def test_missing_conditions_yield_not_unschedulable() -> None:
+    # No status.conditions at all → falsy, through _get, never raises.
+    assert live_pod_from_obj({"status": {"phase": "Pending"}}).unschedulable is False
+    assert live_pod_from_obj({}).unschedulable is False
+
+
+def test_container_wedge_reasons_carry_raw_waiting_reason() -> None:
+    # The pin task 04 depends on: the non-pull container blocking reasons surface verbatim on
+    # waiting_reason (the first waiting container's raw state.waiting.reason), so the terminal set
+    # can match them raw. No unschedulable condition here → that field stays falsy.
+    for token in ("CreateContainerConfigError", "CreateContainerError", "InvalidImageName"):
+        pod = _pod(
+            phase="Pending",
+            ready=False,
+            container_statuses=[
+                {"image": "registry:5000/foo:latest", "state": {"waiting": {"reason": token}}}
+            ],
+        )
+        live = live_pod_from_obj(pod)
+        assert live.waiting_reason == token
+        assert live.unschedulable is False
+
+
+def test_unschedulable_lifted_from_model_object_shape() -> None:
+    # Mirrors the deployment-stamp / death tests: the field reads a V1Pod model object (attributes,
+    # through status.conditions) exactly as it reads a dict. A dict-only walk would pass the fake
+    # and read nothing against the real cluster.
+    as_model = SimpleNamespace(
+        metadata=SimpleNamespace(annotations=None),
+        status=SimpleNamespace(
+            phase="Pending",
+            reason=None,
+            conditions=[
+                SimpleNamespace(type="Ready", status="False", reason="PodFailed"),
+                SimpleNamespace(type="PodScheduled", status="False", reason="Unschedulable"),
+            ],
+            container_statuses=[],
+        ),
+        spec=SimpleNamespace(node_name=None),
+    )
+    assert live_pod_from_obj(as_model).unschedulable is True
+
+
+def test_unschedulable_lift_does_not_disturb_other_fields() -> None:
+    # Regression: the new lift leaves ready, waiting_reason/image, restart_reason and the death
+    # field exactly as they read without it. A pod that is unschedulable AND has no container yet
+    # reads only the pod-level signal.
+    pod = _pod(
+        phase="Pending",
+        ready=False,
+        extra_conditions=[
+            {"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}
+        ],
+    )
+    live = live_pod_from_obj(pod)
+    assert live.unschedulable is True
+    assert live.ready is False
+    assert live.waiting_reason is None
+    assert live.waiting_image is None
+    assert live.restart_reason is None
+    assert live.restart_exit_code is None
+    assert live.death_reason is None
+    assert live.death_exit_code is None
+    # A plain ready pod is untouched by the new lift.
+    healthy = live_pod_from_obj(_pod())
+    assert healthy.unschedulable is False
+    assert healthy.ready is True
 
 
 # --- slice 044: WorkerStatusCache (TS-01) ----------------------------------------------
