@@ -145,9 +145,10 @@ Three warnings are worth naming outright, because each one asks something specif
 
 - **the environment's manifest is invalid** — `.kubecoder/config.yaml` is there on disk, but
   KubeCoder cannot read it, so the environment is reported with **no services and no ports** until
-  it can. The file is read afresh every time you look, so fixing it puts both the listing and this
-  warning right with no restart. (A *missing* manifest is not this: it is the supported default, and
-  says nothing.)
+  it can. The file is read afresh every time you look, so fixing it clears this warning with no
+  restart — but what the card then lists is what the file says now, not what the running pod was
+  built from ([when an edit takes effect](../reference/config-yaml.md#when-an-edit-takes-effect)).
+  (A *missing* manifest is not this: it is the supported default, and says nothing.)
 - **ownership was not applied at start-up** — KubeCoder could not hand the environment's own user
   ownership of the worker's private state directory, or of the `/work` checkout. The pod comes up
   and reads `running`, but the environment may be unable to create sessions or to write under
@@ -206,16 +207,17 @@ things that lands an environment here. It builds without whatever the name was f
 `running`, carrying a warning rather than an error — so there is nothing to Retry, and a restart is
 what applies the correction once you have made it.
 
-**A pod that never gets off the ground lands here too.** An environment whose pod is stuck *before*
-it ever runs does not sit on `provisioning`/`starting` indefinitely: it reads `error`, and the card
-says which of four things it is — a secret or configuration value the pod needs is missing, so its
-container cannot be created; Kubernetes could not create the container; the container image name is
-invalid, so the image can never be pulled; or the pod cannot be scheduled, because no node satisfies
-its resource or placement requirements. KubeCoder treats all four as dead ends rather than slow
-starts, which is why the environment is failed instead of left looking like it is still coming up.
-Fix what the card names and Retry. If it comes back stuck the same way, **Kill it and then Start
-it**: a Start leaves a pod that is still standing exactly where it is, so a fix that changes how the
-pod itself is built only takes effect once the old one is gone.
+**Four ways a pod can fail before it ever runs land here too.** An environment whose pod is blocked
+by one of them reads `error` rather than `provisioning`/`starting`, and the card says which it is —
+a secret or configuration value the pod needs is missing, so its container cannot be created;
+Kubernetes could not create the container; the container image name is invalid, so the image can
+never be pulled; or the pod cannot be scheduled, because no node satisfies its resource or placement
+requirements. KubeCoder treats those four as dead ends rather than slow starts, which is why the
+environment is failed instead of left looking like it is still coming up. A pod stuck coming up for
+some other reason still reads `provisioning`/`starting`, however long it sits there — that is what
+[Kill](#kill) is for. Fix what the card names, then **Kill it and Start it**: a Start on its own
+leaves a pod that is still standing exactly where it is, so a fix that changes how the pod itself is
+built only takes effect once the old one is gone.
 
 **A stuck image pull is deliberately not one of them.** An image that is downloading, or failing to
 download, keeps the environment on `provisioning`/`starting` and puts the reason on its status
@@ -225,8 +227,9 @@ un-failed again.
 
 **An `error`ed environment does not count against the cap.** The environment cap counts only the
 environments that are coming up or running, so an `error` frees the slot — including a stuck pod's,
-whose pod object is still there. That is how every `error` behaves, and it is the reason to clear one
-out rather than leave it sitting: fix it and Retry, or Delete it.
+whose pod object is still there, so the node can end up carrying more environment pods than the cap
+allows. That is how every `error` behaves, and it is the reason to clear one out rather than leave it
+sitting: fix it and Retry, or Delete it.
 
 **When a Retry cannot fix it.** If the build keeps failing because the *checkout itself* is wrecked —
 a malformed `.kubecoder/config.yaml` in the repository, say — the operation you want is [Reset](#reset),
