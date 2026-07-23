@@ -88,6 +88,23 @@ CONTROL_TOKEN_BYTES = 32
 # own named byte length — the two may diverge later (slice 039, D102).
 SELF_ACTION_TOKEN_BYTES = 32
 
+# The two bring-up chown-failure warnings (slice 110 T3). A stored ``warning``, never an error: the
+# pod comes up Ready, so by the D165 demarcation it is a warning — the prose, not the severity,
+# carries the weight, naming the Start/Reset remedy that re-runs the chown (qa_log Q2/Q4). Held as
+# (title, detail) constants so the store round-trips identical prose across bring-ups.
+_STATE_CHOWN_WARNING = (
+    "Worker state directory ownership was not applied",
+    "The controller could not set ownership of the worker's private state directory to the "
+    "environment user, so the worker may be unable to create sessions. Stop and Start the "
+    "environment, or Reset it, to re-apply ownership.",
+)
+_WORK_CHOWN_WARNING = (
+    "Work tree ownership was not applied",
+    "The controller could not set ownership of the /work checkout to the environment user, so the "
+    "environment may be unable to write under /work. Stop and Start the environment, or Reset it, "
+    "to re-apply ownership.",
+)
+
 
 class EnvironmentService:
     def __init__(
@@ -338,7 +355,9 @@ class EnvironmentService:
                     self._storage.reset_state(env_id)
                 self._storage.ensure_system_home()
                 # Pre-clone: provision only work/ (the clone needs a landing dir); the manifest
-                # isn't read yet, so home/ + sidecars/ are provisioned post-manifest below.
+                # isn't read yet, so home/ + sidecars/ are provisioned post-manifest below. The
+                # state/ chown this also runs is reconciled again — and its outcome captured — at
+                # that post-manifest ensure_env, the last one before the pod (slice 110 T3).
                 self._storage.ensure_env(env_id, [], [])
 
                 work_root = self._storage.work_dir(env_id)
@@ -379,7 +398,10 @@ class EnvironmentService:
                 self._composer.assert_catalog_usable()
                 validate_home_overlays(manifest, self._config)
                 validate_shared_repos(manifest, self._config)
-                self._storage.ensure_env(
+                # The authoritative state/ reconcile: the last ensure_env before the pod, so its
+                # chown outcome is the one that decides whether the worker inherits a writable
+                # state/ (slice 110 T3). A False here stores a warning below.
+                state_chown_ok = self._storage.ensure_env(
                     env_id,
                     persistent_overlay_dirs(manifest, self._config),
                     self._service_subfolders(manifest),
@@ -405,7 +427,18 @@ class EnvironmentService:
 
                 # The controller (root) created /work + cloned as root; the env pod runs as the
                 # home uid and must write under /work, so hand the work tree to it (D056/D061).
-                self._storage.chown_env_work(env_id)
+                work_chown_ok = self._storage.chown_env_work(env_id)
+                # A bring-up whose state/ or work/ chown failed comes up Ready but broken — a
+                # root-owned state/ makes the worker's session create 500 forever — so the chown
+                # methods SIGNAL the failure back here instead of only logging, and each failed
+                # tree stores a `warning` naming the Start/Reset remedy. A stored warning on the
+                # existing issues list, exactly as 099's compose degrades (below): cleared by the
+                # next attempt (rule 2) and kept through a successful one (_clear_error_on_success
+                # drops only errors).
+                if not state_chown_ok:
+                    self._append_chown_warning(env_id, _STATE_CHOWN_WARNING)
+                if not work_chown_ok:
+                    self._append_chown_warning(env_id, _WORK_CHOWN_WARNING)
 
                 # Safe point 1 (before the object-apply block): abort applying NOTHING if a
                 # stop/kill/delete superseded us during the slow clone/manifest/chown region.
@@ -661,6 +694,22 @@ class EnvironmentService:
             if service is not None:
                 subfolders.append(service.subfolder)
         return subfolders
+
+    def _append_chown_warning(self, env_id: str, warning: tuple[str, str]) -> None:
+        """Append one stored bring-up chown ``warning`` (state/ or work/, slice 110 T3). Timed —
+        a bring-up-time outcome, unlike the live producers' ``time=None`` — and appended onto the
+        existing ``EnvMetadata.issues`` list (no metadata.json shape change), so it rides the
+        attempt's clear lifecycle exactly as 099's compose degrades do."""
+        title, detail = warning
+        self._meta.append_issue(
+            env_id,
+            EnvIssue(
+                severity=IssueSeverity.warning,
+                title=title,
+                detail=detail,
+                time=datetime.now(UTC),
+            ),
+        )
 
     def _record_error(self, env_id: str, title: str, detail: str | None) -> None:
         """Append an ``error``-severity entry for a failed bring-up/teardown step (→ status

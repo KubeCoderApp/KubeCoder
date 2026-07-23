@@ -591,6 +591,80 @@ def test_degrade_warnings_do_not_accumulate_across_attempts(tmp_path: Path) -> N
     assert len(_issue_texts(h, env.env_id)) == 1
 
 
+# --- slice 110 T3: a bring-up chown failure stores a warning ----------------------------
+
+
+def test_bring_up_state_chown_failure_stores_warning(tmp_path: Path, monkeypatch) -> None:
+    # CT-04: a bring-up whose state/ chown fails comes up Ready + green but stores exactly one
+    # `warning` naming the Start/Reset remedy — the pod started, so by the D165 demarcation it is a
+    # warning and the prose, not the severity, carries the weight (qa_log Q2). has_error stays
+    # False, so status is NOT derived error (a warning is not an error). It also SURVIVES the
+    # successful attempt — _clear_error_on_success drops only errors.
+    h = _harness(tmp_path)
+    monkeypatch.setattr(h.service._storage, "_chown_state_tree", lambda state: False)
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None and refreshed.status != EnvStatus.error  # Ready, not error
+    assert env.env_id in h.core.pods_named  # a pod WAS applied — the env runs
+    meta = h.meta.read(env.env_id)
+    assert meta is not None and meta.has_error is False  # a warning is not an error
+    warnings = [i for i in meta.issues if i.severity == IssueSeverity.warning]
+    assert len(warnings) == 1
+    assert warnings[0].time is not None  # stored + timed, unlike the live producers' time=None
+    prose = f"{warnings[0].title} {warnings[0].detail}"
+    assert "state" in prose.lower()  # names the failed tree
+    assert "Start" in prose and "Reset" in prose  # names the remedy
+
+
+def test_bring_up_work_chown_failure_stores_warning(tmp_path: Path, monkeypatch) -> None:
+    # The work/ half of CT-04: chown_env_work is called straight from _bring_up, so its failure
+    # signal returns directly — one warning naming the /work tree and the Start/Reset remedy.
+    h = _harness(tmp_path)
+    monkeypatch.setattr(h.service._storage, "chown_env_work", lambda env_id: False)
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None and refreshed.status != EnvStatus.error
+    meta = h.meta.read(env.env_id)
+    assert meta is not None and meta.has_error is False
+    warnings = [i for i in meta.issues if i.severity == IssueSeverity.warning]
+    assert len(warnings) == 1
+    prose = f"{warnings[0].title} {warnings[0].detail}"
+    assert "work" in prose.lower()
+    assert "Start" in prose and "Reset" in prose
+
+
+def test_clean_bring_up_appends_no_chown_warning(tmp_path: Path) -> None:
+    # The negative: a normal bring-up (the real chown no-ops as the home uid, signalling success)
+    # stores NO chown warning — the warning is filed only on a genuine OSError signal.
+    h = _harness(tmp_path)
+
+    env = h.service.create(REPO)
+
+    refreshed = h.store.get(env.env_id)
+    assert refreshed is not None and refreshed.status != EnvStatus.error
+    assert _issue_texts(h, env.env_id) == []
+
+
+def test_chown_warning_cleared_on_next_start(tmp_path: Path, monkeypatch) -> None:
+    # The clear half of the lifecycle (rule 1/2): a subsequent /start clears the previous attempt's
+    # entries first, so a chown that succeeds on the retry leaves the env with no chown warning —
+    # one entry per problem, not one per restart.
+    h = _harness(tmp_path)
+    monkeypatch.setattr(h.service._storage, "_chown_state_tree", lambda state: False)
+    env = h.service.create(REPO)
+    assert len(_issue_texts(h, env.env_id)) == 1  # the warning is stored
+
+    monkeypatch.undo()  # the retry's state chown succeeds
+    h.meta.set_op(env.env_id, EnvOp.stop)
+    h.service.start(env.env_id)  # re-drive: a clean bring-up
+
+    assert _issue_texts(h, env.env_id) == []  # cleared, and no new warning
+
+
 def test_dropped_service_gets_no_sidecar_and_no_data_directory(tmp_path: Path) -> None:
     # CT-12's sixth site, and the desync trap. _service_subfolders re-implements the ServiceSelector
     # unwrap OUTSIDE the composer and runs BEFORE compose, so nothing structurally couples it to the

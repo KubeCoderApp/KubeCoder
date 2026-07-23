@@ -596,3 +596,59 @@ def test_chown_shared_repo_is_safe_and_recursive(tmp_path: Path) -> None:
     (clone / "file.txt").write_text("x", encoding="utf-8")
     mgr.chown_shared_repo("proj-a1b2c3", "netide-thing")  # no raise
     mgr.chown_shared_repo("proj-a1b2c3", "absent")  # absent clone → no raise
+
+
+# --- slice 110 T3: the state/ + work/ chowns SIGNAL failure back to the bring-up ---------
+
+
+def _raise_oserror(*_args: object, **_kwargs: object) -> None:
+    raise OSError("chown denied")
+
+
+def test_chown_state_tree_signals_failure_on_oserror(tmp_path: Path, monkeypatch) -> None:
+    # Slice 110 T3 (CT-04): the reconciling state chown returns False on an OSError instead of only
+    # logging, so _bring_up can store a warning. It still must not raise.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])  # creates state/
+    state = tmp_path / "env" / "envs" / "1" / "state"
+    monkeypatch.setattr(storage_mod.os, "chown", _raise_oserror)
+    assert mgr._chown_state_tree(state) is False  # signalled, not raised
+
+
+def test_chown_state_tree_signals_success_and_treats_absent_as_ok(tmp_path: Path) -> None:
+    # The happy path returns True — the tests run as the home uid, so the real chown is a no-op that
+    # succeeds — and an absent dir (nothing to chown) is not a failure either.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    state = tmp_path / "env" / "envs" / "1" / "state"
+    assert mgr._chown_state_tree(state) is True
+    assert mgr._chown_state_tree(tmp_path / "nowhere") is True
+
+
+def test_chown_env_work_signals_failure_on_oserror(tmp_path: Path, monkeypatch) -> None:
+    # Slice 110 T3 (CT-04): the work-tree chown returns False on an OSError, mirroring the state
+    # chown; still no raise.
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    monkeypatch.setattr(storage_mod.os, "chown", _raise_oserror)
+    assert mgr.chown_env_work("env-1") is False
+
+
+def test_chown_env_work_signals_success_and_treats_absent_as_ok(tmp_path: Path) -> None:
+    mgr = _manager(tmp_path)
+    mgr.ensure_env("env-1", [], [])
+    assert mgr.chown_env_work("env-1") is True  # real chown no-ops (uid == home uid)
+    assert mgr.chown_env_work("missing-env") is True  # absent work tree → not a failure
+
+
+def test_ensure_env_relays_state_chown_outcome(tmp_path: Path, monkeypatch) -> None:
+    # Slice 110 T3: ensure_env relays the state/ chown result (Decision 4) — the only way the
+    # private _chown_state_tree's outcome reaches _bring_up. True on a clean chown, False when the
+    # state chown hits an OSError. The dir tree is still created either way (idempotent).
+    mgr = _manager(tmp_path)
+    assert mgr.ensure_env("env-1", [], []) is True
+    base = tmp_path / "env" / "envs" / "1"
+    assert (base / "state").is_dir() and (base / "work").is_dir()
+
+    monkeypatch.setattr(storage_mod.os, "chown", _raise_oserror)
+    assert mgr.ensure_env("env-1", [], []) is False  # state chown failed → relayed as False

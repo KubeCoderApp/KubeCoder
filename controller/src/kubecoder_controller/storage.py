@@ -177,7 +177,7 @@ class StorageManager:
         env_id: str,
         persistent_overlay_dirs: list[str],
         service_subfolders: list[str],
-    ) -> None:
+    ) -> bool:
         """Create the env's folder tree (idempotent). Never touches an existing checkout.
 
         Provisions ``work/``, the worker-private ``state/`` (D099 / slice 044), one
@@ -193,7 +193,12 @@ class StorageManager:
         ``state/`` is the exception: its ownership is **reconciled on every bring-up**
         (:meth:`_chown_state_tree`, like ``work/``'s :meth:`chown_env_work`) because the dir can be
         created root-owned behind the controller's back. Its *contents* are still never touched, so
-        a restart preserves them (D099 / CT-08)."""
+        a restart preserves them (D099 / CT-08).
+
+        Returns whether the ``state/`` reconciling chown succeeded — ``False`` on an ``OSError``
+        (logged, never raised), so ``_bring_up`` can store a warning naming the Start/Reset remedy
+        for a chown that left ``state/`` root-owned (slice 110 T3). The overlay/sidecar chowns are
+        best-effort and are NOT reflected in the return (Decision 4 scope)."""
         base = self.env_dir(env_id)
         (base / WORK_DIRNAME).mkdir(parents=True, exist_ok=True)
         # The worker-private state dir is unconditional (not tied to overlay/sidecar lists). Its
@@ -202,11 +207,12 @@ class StorageManager:
         # unwritable for the worker forever.
         state = base / STATE_DIRNAME
         state.mkdir(parents=True, exist_ok=True)
-        self._chown_state_tree(state)
+        state_chown_ok = self._chown_state_tree(state)
         for dirname in persistent_overlay_dirs:
             self._ensure_chowned_dir(base / ENV_HOME_SUBDIR / dirname)
         for sub in service_subfolders:
             self._ensure_chowned_dir(base / SIDECARS_SUBDIR / sub)
+        return state_chown_ok
 
     def _ensure_chowned_dir(self, path: Path) -> None:
         """Create ``path`` (and parents) if absent, chowning ONLY a freshly-created dir to the
@@ -217,7 +223,7 @@ class StorageManager:
             path.mkdir(parents=True)
             self._chown_to_home_uid(path)
 
-    def _chown_state_tree(self, state: Path) -> None:
+    def _chown_state_tree(self, state: Path) -> bool:
         """Chown the worker-private ``state/`` tree to the home uid — **reconciling**: run on every
         bring-up, whether or not this call created the dir (slice 080).
 
@@ -228,35 +234,47 @@ class StorageManager:
         500 forever — and a create-once chown never repaired it. Recursive (so a root-owned
         ``runtime-state.json`` is healed too) and never follows symlinks, exactly like
         :meth:`chown_env_work`; tolerates a non-root controller (logs instead of failing) so tests
-        don't need root."""
+        don't need root.
+
+        Returns whether the chown succeeded — ``False`` on an ``OSError`` (still logged, never
+        raised), so ``_bring_up`` can store a warning; ``True`` on a clean chown or an absent dir
+        (slice 110 T3)."""
         uid = self._config.storage.home_uid
         if not state.exists():
-            return
+            return True
         try:
             os.chown(state, uid, uid)
             for path in state.rglob("*"):
                 os.chown(path, uid, uid, follow_symlinks=False)
         except OSError as exc:
             logger.warning("chown of state dir %s to uid %d failed: %s", state, uid, exc)
+            return False
+        return True
 
-    def chown_env_work(self, env_id: str) -> None:
+    def chown_env_work(self, env_id: str) -> bool:
         """Chown the env's ``work`` tree (incl. the cloned repos) to the home uid.
 
         The controller runs as root, so the folders it creates and the repos it clones are
         root-owned — but the env pod runs as the home uid (D056/D061) and must write under
         ``/work`` (the worker's ``/work/.kubecoder`` state + the Claude ``SessionStart`` hook,
         and Claude editing the checkout). Idempotent; called at the end of each bring-up.
-        Tolerates a non-root controller (logs instead of failing) so tests don't need root."""
+        Tolerates a non-root controller (logs instead of failing) so tests don't need root.
+
+        Returns whether the chown succeeded — ``False`` on an ``OSError`` (logged, not raised),
+        ``True`` on a clean chown or an absent work tree — so ``_bring_up`` can store a warning,
+        mirroring :meth:`_chown_state_tree` (slice 110 T3)."""
         uid = self._config.storage.home_uid
         work = self.work_dir(env_id)
         if not work.exists():
-            return
+            return True
         try:
             os.chown(work, uid, uid)
             for path in work.rglob("*"):
                 os.chown(path, uid, uid, follow_symlinks=False)
         except OSError as exc:
             logger.warning("chown of env %s work tree to uid %d failed: %s", env_id, uid, exc)
+            return False
+        return True
 
     def _chown_to_home_uid(self, path: Path) -> None:
         """Chown ``path`` to the home uid, tolerating a non-root controller (tests/dev) the

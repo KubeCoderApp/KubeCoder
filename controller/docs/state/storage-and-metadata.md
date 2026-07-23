@@ -106,6 +106,14 @@ content the home holds (the claude.ai credential, `~/.claude.json`, the tunnel l
 shell history), which a recursive chown would re-own. A non-root controller (the tests) logs the
 failure instead of raising.
 
+A failed `state/` or `work/` chown (`_chown_state_tree` / `chown_env_work`) also **signals** back to
+the bring-up — each returns whether it succeeded, relayed for `state/` through `ensure_env`'s return —
+so `_bring_up` appends a stored **`warning`** to the env's startup-issues list naming the Start/Reset
+remedy that re-runs the chown (slice 110 T3). The pod comes up Ready, so by the D165 demarcation it is
+a **warning**, not an error; the prose carries the weight. It is an append to the existing list (no
+`metadata.json` shape change), so it rides the same clear lifecycle as 099's compose degrades: cleared
+by the next attempt, kept through a successful one.
+
 The manager also chowns the work tree to the home uid after the root-running controller clones into it
 (`chown_env_work`, run at the end of each bring-up — see
 [provisioning.md](../lifecycle/provisioning.md)). On a **reset** it wipes
