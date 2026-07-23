@@ -18,6 +18,10 @@ from kubecoder_contracts import (
     AgentNotificationForward,
     Autopatch,
     Capabilities,
+    CatalogPortView,
+    CatalogServiceView,
+    CatalogToolchainView,
+    CatalogView,
     ClaudeCodeCapability,
     ClaudeCodeStatus,
     CodeTunnelCapability,
@@ -571,6 +575,89 @@ def test_event_environment_serialises_an_empty_issue_list_as_present() -> None:
     data = ev.model_dump(by_alias=True)["data"]
     assert data["issues"] == []
     assert data["cleanupPending"] is False
+
+
+def _sample_catalog_view() -> CatalogView:
+    return CatalogView(
+        services=[
+            CatalogServiceView(
+                name="postgres",
+                description="Postgres database",
+                ports=[CatalogPortView(port=5432, type=PortType.tcp)],
+            ),
+        ],
+        toolchains=[
+            CatalogToolchainView(
+                name="minio",
+                description="Object storage",
+                ports=[
+                    CatalogPortView(port=9000, type=PortType.http),
+                    CatalogPortView(port=53, type=PortType.tcp_udp),
+                ],
+            ),
+        ],
+        secrets=["openai-api-key", "github-rw"],
+        profiles=["claude-dev", "claude-prd"],
+    )
+
+
+def test_catalog_view_serialises_camel_case() -> None:
+    catalog = _sample_catalog_view()
+    data = catalog.model_dump(by_alias=True)
+    assert data["services"][0]["name"] == "postgres"
+    assert data["services"][0]["ports"][0]["type"] == "tcp"
+    assert data["toolchains"][0]["name"] == "minio"
+    assert data["secrets"] == ["openai-api-key", "github-rw"]
+    assert data["profiles"] == ["claude-dev", "claude-prd"]
+
+
+def test_catalog_view_round_trips_from_camel_case() -> None:
+    catalog = _sample_catalog_view()
+    wire = catalog.model_dump(by_alias=True)
+    again = CatalogView.model_validate(wire)
+    assert again == catalog
+
+
+def test_catalog_service_view_round_trips_from_camel_case() -> None:
+    service = CatalogServiceView(
+        name="postgres",
+        description="Postgres database",
+        ports=[CatalogPortView(port=5432, type=PortType.tcp)],
+    )
+    wire = service.model_dump(by_alias=True)
+    assert CatalogServiceView.model_validate(wire) == service
+
+
+def test_catalog_toolchain_view_round_trips_from_camel_case() -> None:
+    toolchain = CatalogToolchainView(
+        name="minio",
+        description="Object storage",
+        ports=[CatalogPortView(port=9000, type=PortType.http)],
+    )
+    wire = toolchain.model_dump(by_alias=True)
+    assert CatalogToolchainView.model_validate(wire) == toolchain
+
+
+def test_catalog_port_view_round_trips_the_full_port_type_domain() -> None:
+    # PortType has FIVE members, not the two (tcp/http) the chart happens to use today;
+    # tcp_udp's wire value is the slug WITH the slash (`tcp/udp`), not the member name.
+    for port_type in PortType:
+        port = CatalogPortView(port=1234, type=port_type)
+        wire = port.model_dump(by_alias=True)
+        assert wire["type"] == port_type.value
+        assert CatalogPortView.model_validate(wire) == port
+    assert CatalogPortView(port=53, type=PortType.tcp_udp).model_dump(by_alias=True)["type"] == (
+        "tcp/udp"
+    )
+
+
+def test_catalog_view_serialises_as_a_plain_object_not_a_list_envelope() -> None:
+    # api/README.md's `{items:[…]}` envelope is for LIST endpoints; /catalog composes four
+    # lists, so — like CapacityView — it round-trips as a plain object with exactly these four
+    # keys, not the ListResponse envelope.
+    catalog = _sample_catalog_view()
+    data = catalog.model_dump(by_alias=True)
+    assert set(data.keys()) == {"services", "toolchains", "secrets", "profiles"}
 
 
 def test_manifest_parses_mixed_service_forms() -> None:

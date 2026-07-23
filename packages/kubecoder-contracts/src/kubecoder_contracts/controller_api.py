@@ -1,5 +1,5 @@
 """Surface ① request/response models that are not the `Environment` itself:
-create request, repo discovery, profiles, capacity, and the generic list envelope.
+create request, repo discovery, profiles, capacity, catalog, and the generic list envelope.
 See KubeCoderSpecs/api/controller-api.md.
 """
 
@@ -11,7 +11,7 @@ from enum import StrEnum
 from pydantic import Field
 
 from ._base import CamelModel
-from .environment import EnvStatus
+from .environment import EnvStatus, PortType
 
 
 class ListResponse[T](CamelModel):
@@ -67,3 +67,31 @@ class CapacityView(CamelModel):
     running_total_memory: str
     available_memory: str
     environments: list[CapacityEnvironment] = Field(default_factory=list)
+
+
+class CatalogPortView(CamelModel):
+    port: int
+    type: PortType
+
+
+class CatalogServiceView(CamelModel):
+    name: str
+    description: str
+    ports: list[CatalogPortView] = Field(default_factory=list)
+
+
+class CatalogToolchainView(CamelModel):
+    name: str
+    description: str
+    ports: list[CatalogPortView] = Field(default_factory=list)
+
+
+class CatalogView(CamelModel):
+    """`GET /catalog` response — see KubeCoderSpecs/api/controller-api.md `## Catalog` (D029
+    services, D115 toolchains, D031 secret names).
+    """
+
+    services: list[CatalogServiceView] = Field(default_factory=list)
+    toolchains: list[CatalogToolchainView] = Field(default_factory=list)
+    secrets: list[str] = Field(default_factory=list)
+    profiles: list[str] = Field(default_factory=list)

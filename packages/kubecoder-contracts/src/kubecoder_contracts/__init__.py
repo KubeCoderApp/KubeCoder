@@ -10,6 +10,10 @@ from __future__ import annotations
 from .controller_api import (
     CapacityEnvironment,
     CapacityView,
+    CatalogPortView,
+    CatalogServiceView,
+    CatalogToolchainView,
+    CatalogView,
     CodeTunnelProfile,
     CreateEnvironmentRequest,
     ListResponse,
@@ -129,6 +133,10 @@ __all__ = [
     # controller_api
     "CapacityEnvironment",
     "CapacityView",
+    "CatalogPortView",
+    "CatalogServiceView",
+    "CatalogToolchainView",
+    "CatalogView",
     "CodeTunnelProfile",
     "CreateEnvironmentRequest",
     "ListResponse",
