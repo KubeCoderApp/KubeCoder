@@ -1,13 +1,16 @@
 # The controller pod's front door
 
-The controller pod runs **three containers**, and the `kubecoder-controller` Service points at the
-one in front of the other two (D159):
+The controller pod runs **four containers**. Three sit on the request path — the
+`kubecoder-controller` Service points at the `ingress` in front of the other two (D159) — and a
+fourth, the [reclaim actuator](#the-reclaim-actuator), rides alongside them off the Service path
+entirely, reached only over pod loopback:
 
 | Container | Port | What it is |
 | --- | --- | --- |
 | `ingress` | **8090** | a pure-routing nginx — the Service's `targetPort` |
 | `kubecoder-controller` | 8080 | the FastAPI control plane, unchanged |
 | `manual` | 8081 | static nginx over the built [operator manual](../conventions/operator-manual.md) |
+| `tunnel-reclaim` | 8092 (loopback) | the dev-tunnel [reclaim actuator](#the-reclaim-actuator) |
 
 Configs: `controller/ingress/nginx.conf` (+ its verbatim `snippets/proxy.conf`) and
 `manual/nginx.conf`. Both are copies of the proven `pvginkel/DesignAssistant` frontend nginx, which
@@ -99,3 +102,28 @@ serve anything, so shared fate is correct there.
 
 Both sidecars must exist in the registry before the chart is rolled: they share the controller's
 pod, so a missing image is a controller outage, not a missing manual.
+
+## The reclaim actuator
+
+The fourth container, `tunnel-reclaim`, is not a front-door concern — it is a private actuator the
+controller drives to release dev-tunnel reservations (slice 105). It runs the stock `code` CLI behind
+a small Flask app and binds **`127.0.0.1:8092` only**: no Service, no ingress route, no published
+port. The controller's reclaim loop POSTs one env's `code_tunnel.json` to it over pod loopback
+(`http://127.0.0.1:8092/unregister`) and it runs `code tunnel unregister` to free that reservation.
+
+It mounts **one file, read-only**: the shared account `token.json`
+(`<zfs>/system/home/.vscode-cli-shared/token.json`), bound in through a `subPath` on the same
+ZFS-share PVC the controller already carries. That is the whole login it needs — every per-env
+`code_tunnel.json` arrives in the POST body, so the sidecar takes no per-env mounts and gets no write
+access to `/zfs`.
+
+It carries **no readiness probe**, deliberately, for the same shared-fate reason as `manual`: a pod
+is an eligible Service endpoint only when every container is ready, so a readiness gate on this
+actuator would let a wedged reclaimer drop the whole controller pod out of the Service. It also
+carries no `httpGet` liveness probe — the listener is loopback-bound, so the kubelet's pod-IP probe
+cannot reach it. Its image must be in the registry before the chart rolls: it shares the controller's
+pod, so a missing image is a controller outage.
+
+The operator's cap on how many tunnel reservations KubeCoder holds at once is the
+`controllerConfig.max_tunnels` value (default 10), rendered into the `controller.yaml` ConfigMap the
+control plane reads.
