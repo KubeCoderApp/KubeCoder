@@ -54,7 +54,14 @@ from kubecoder_contracts import (
 from . import layout, naming
 from .config import ControllerConfig, Settings, profile_memory_limit
 from .dead_weight import DeadWeightDetector, ProjectShare
-from .live import LiveCache, LivePod, LiveService, WorkerStatusCache
+from .live import (
+    UNSCHEDULABLE_REASON,
+    LiveCache,
+    LivePod,
+    LiveService,
+    WorkerStatusCache,
+    wedged_reason,
+)
 from .manifest_reader import (
     ManifestInvalid,
     ManifestNotFound,
@@ -69,7 +76,7 @@ logger = logging.getLogger(__name__)
 
 # The derived statuses for which a live-pod bring-up phrase is surfaced as status_reason
 # (Concern C, #78). Gated on the derived PENDING status — NOT pod.ready — so a Failed-phase
-# pod (derived `error`) gets no misleading "Starting pod" rider.
+# or wedged-Pending pod (derived `error`) gets no misleading "Starting pod" rider.
 _SETUP_PENDING_STATUSES = {EnvStatus.provisioning, EnvStatus.starting}
 # Raw k8s `state.waiting.reason` tokens that mean an image pull is in progress / has failed.
 _PULLING_REASON = "Pulling"
@@ -147,10 +154,10 @@ def _curated_status_reason(
     (``EnvMetadata.latest_error``), so the newest failure explains the env exactly as it did when
     recording an error overwrote rather than appended. Otherwise, only for a still-coming-up env
     (the derived pending statuses ``provisioning``/``starting`` — NOT ``pod.ready``, so a
-    Failed-phase pod derived ``error`` gets no rider), the live pod's raw ``waiting`` reason +
-    image is curated into a friendly lifecycle phrase. The raw k8s token is never surfaced; a
-    pull reason with no image falls back to ``Starting pod`` rather than emit ``Downloading
-    None``.
+    Failed-phase or wedged-Pending pod derived ``error`` gets no rider), the live pod's raw
+    ``waiting`` reason + image is curated into a friendly lifecycle phrase. The raw k8s token
+    is never surfaced; a pull reason with no image falls back to ``Starting pod`` rather than
+    emit ``Downloading None``.
 
     **The gate is an error, never merely a stored entry.** A ``warning``-severity entry does not
     take this branch: it is not a failure, so it must neither become the env's ``status_reason``
@@ -195,6 +202,31 @@ _FAILED_POD_DETAIL_NAMED = (
     "The pod terminated and will not come back on its own; Kubernetes reported a terminal reason "
     "for it. Start the environment again to bring it back up."
 )
+# The wedge entry (slice 110): a Pending pod blocked on a terminal waiting reason derives `error`
+# (status.py) and this producer explains it — one curated detail per token `wedged_reason` can
+# return, in the operator's terms plus the remedy (fix the cause, then Start — which recomposes
+# and recreates the pod, environment_service.py). NEVER the raw k8s token — test_store pins both
+# that and the keyset (a reason cannot join the terminal set without its prose).
+_WEDGED_POD_TITLE = "The environment's pod cannot start"
+_WEDGED_POD_DETAILS = {
+    "CreateContainerConfigError": (
+        "A secret or configuration value the pod references is missing, so its container "
+        "cannot be created. Fix the missing value and start the environment again."
+    ),
+    "CreateContainerError": (
+        "Kubernetes could not create the environment's container. Fix the underlying "
+        "problem and start the environment again."
+    ),
+    "InvalidImageName": (
+        "The environment's container image name is invalid, so the image can never be "
+        "pulled. Fix the image reference and start the environment again."
+    ),
+    UNSCHEDULABLE_REASON: (
+        "The environment's pod cannot be scheduled — no node currently satisfies its "
+        "resource or placement requirements. Free up capacity or fix the placement, then "
+        "start the environment again."
+    ),
+}
 
 
 def _assemble_issues(
@@ -217,8 +249,10 @@ def _assemble_issues(
     Families 2 and 3 are **re-derived on every read and deliberately not tied to startup**: a copy
     the operator has just cleaned up must stop being reported now, not at the next bring-up.
 
-    A **fourth producer** rides in family 2's shape — the failed-phase ``error`` below, the only
-    live producer that files one.
+    A **fourth producer** rides in family 2's shape — the one live producer that files an
+    ``error``: when the env derives ``error`` and nothing recorded it, it files the explaining
+    entry, branching on which live shape fired (a Failed-phase corpse vs a wedged-Pending pod —
+    slice 110).
 
     **Ordering (CT-34): every error precedes every warning**, so the operator reads the fatal thing
     first. Within a severity the order is source order — stored entries in append order, then the
@@ -229,28 +263,47 @@ def _assemble_issues(
 
     # THE FOURTH PRODUCER, and the invariant it exists for (CT-11): `status == error` must imply at
     # least one `error`-severity entry, so an env can never read `error` and explain nothing.
-    # `derive_status` has exactly two paths to `error` — a recorded error (family 1 already carries
-    # its entry) and a live pod in a failed phase, which records NOTHING. `not meta.has_error` is
-    # precisely "the second path is the one that fired": the recorded-error branch short-circuits
-    # ahead of the phase check (status.py), so the two can never both be the reason.
+    # `derive_status` has exactly three paths to `error` — a recorded error (family 1 already
+    # carries its entry) and two LIVE pod shapes that record NOTHING: a Failed-phase corpse and a
+    # wedged-Pending pod (slice 110). `not meta.has_error` is precisely "a live path is the one
+    # that fired": the recorded-error branch short-circuits ahead of both pod checks (status.py),
+    # so a stored error can never double up with a live-filed entry.
     #
-    # It is LIVE re-derived, like the two warnings and unlike the stored list: no `time` (a
-    # timestamp of "now" on a value recomputed every read is noise, CT-20), no storage, and it is
-    # cleared by POD REPLACEMENT exactly as the restart warning is — when the pod is replaced the
-    # condition simply stops being derived. Not by an attempt, and not by /reset.
+    # Both entries are LIVE re-derived, like the two warnings and unlike the stored list: no `time`
+    # (a timestamp of "now" on a value recomputed every read is noise, CT-20), no storage, and they
+    # clear the moment the condition stops being derived — the pod replaced (corpse) or unblocked/
+    # replaced (wedge). Not by an attempt, and not by /reset.
     if status is EnvStatus.error and not meta.has_error:
-        # Today the only live path to `error` is a Failed-phase pod (status.py), so `pod` here is
-        # that corpse. Name the terminal cause where the corpse carries one (`pod.death_reason`,
-        # slice 110), keeping the generic detail where it does not — the same
-        # `pod is not None and pod.<field> is not None` guard family 3 uses for the restart reason.
-        named_cause = pod is not None and pod.death_reason is not None
-        live.append(
-            EnvIssue(
-                severity=IssueSeverity.error,
-                title=_FAILED_POD_TITLE,
-                detail=_FAILED_POD_DETAIL_NAMED if named_cause else _FAILED_POD_DETAIL,
+        # WHICH live path fired is re-derived from the live pod through the SAME shared predicate
+        # that drove `derive_status` (never from `status`, which only says `error`) — one
+        # detection, both surfaces (slice 110, Q5), so the status and its explanation cannot
+        # disagree.
+        wedge = wedged_reason(pod) if pod is not None else None
+        if wedge is not None:
+            # The wedge: curated prose naming the blocking reason + the Start remedy, never the
+            # raw token. `status_reason` stays None for it by construction —
+            # `_curated_status_reason` is gated on the PENDING statuses and this env derives
+            # `error` — mirroring the failed-phase precedent (issue-only, qa_log Q6).
+            live.append(
+                EnvIssue(
+                    severity=IssueSeverity.error,
+                    title=_WEDGED_POD_TITLE,
+                    detail=_WEDGED_POD_DETAILS[wedge],
+                )
             )
-        )
+        else:
+            # The Failed-phase corpse — the only other live path. Name the terminal cause where it
+            # carries one (`pod.death_reason`, slice 110), keeping the generic detail where it does
+            # not — the same `pod is not None and pod.<field> is not None` guard family 3 uses for
+            # the restart reason.
+            named_cause = pod is not None and pod.death_reason is not None
+            live.append(
+                EnvIssue(
+                    severity=IssueSeverity.error,
+                    title=_FAILED_POD_TITLE,
+                    detail=_FAILED_POD_DETAIL_NAMED if named_cause else _FAILED_POD_DETAIL,
+                )
+            )
 
     # A non-clean reason from the live pod, surfaced on the channel. This is now the ONLY place the
     # restart reason reaches a consumer — the retired `PodInfo.restart` carried it before, and

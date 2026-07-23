@@ -78,3 +78,65 @@ def test_errored_false_is_the_default_and_reads_the_pod() -> None:
     assert derive_status(EnvOp.start, FAILED) == EnvStatus.error
     assert derive_status(EnvOp.start, FAILED, errored=False) == EnvStatus.error
     assert derive_status(EnvOp.start, READY, errored=False) == EnvStatus.running
+
+
+# --- slice 110: the terminal-waiting wedge (CT-02/CT-06/CT-08) ---------------------------
+#
+# A Pending pod blocked on a definitionally-terminal reason can't start, so it derives `error`
+# instead of sitting in provisioning/starting forever. The classifier is `live.wedged_reason` —
+# ONE predicate shared with the store's fourth producer (test_store pins the sharing) — and the
+# branch sits after the ready check, so every pod below is not-ready Pending.
+
+WEDGED = [
+    LivePod(phase="Pending", ready=False, waiting_reason="CreateContainerConfigError"),
+    LivePod(phase="Pending", ready=False, waiting_reason="CreateContainerError"),
+    LivePod(phase="Pending", ready=False, waiting_reason="InvalidImageName"),
+    LivePod(phase="Pending", ready=False, unschedulable=True),
+]
+
+
+@pytest.mark.parametrize("pod", WEDGED)
+def test_a_wedged_pending_pod_derives_error(pod: LivePod) -> None:
+    assert derive_status(EnvOp.create, pod) == EnvStatus.error
+    assert derive_status(EnvOp.start, pod) == EnvStatus.error
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["ContainerCreating", "PodInitializing", "Pulling", "ErrImagePull", "ImagePullBackOff"],
+)
+def test_a_non_terminal_waiting_reason_stays_pending(reason: str) -> None:
+    # The still-coming-up reasons are a healthy bring-up (R2: no false `error`), and
+    # `ImagePullBackOff` is excluded BY RULING (qa_log Q3, CT-08): a stuck pull can self-heal, so
+    # it keeps `starting` and stays visible through the "Image pull failed: …" status_reason
+    # (pinned in test_store) rather than flipping to `error`.
+    pod = LivePod(phase="Pending", ready=False, waiting_reason=reason)
+    assert derive_status(EnvOp.create, pod) == EnvStatus.provisioning
+    assert derive_status(EnvOp.start, pod) == EnvStatus.starting
+
+
+def test_the_wedge_is_gated_on_the_pending_phase() -> None:
+    # Conservative by design: the wedge verdict is scoped to the pod that never got its containers
+    # started (#211-B). A pod past Pending keeps today's derivation even when a container is
+    # waiting on a terminal reason mid-restart.
+    pod = LivePod(phase="Running", ready=False, waiting_reason="CreateContainerConfigError")
+    assert derive_status(EnvOp.start, pod) == EnvStatus.starting
+
+
+def test_the_wedge_branch_is_pure_and_self_clearing() -> None:
+    # D046: a pure fn of (op, pod, errored) — no clock, no stored verdict — so a controller
+    # restart re-derives the same answer from the same snapshot, and a replaced/unblocked pod
+    # clears the verdict by simply no longer deriving it.
+    assert derive_status(EnvOp.start, WEDGED[0]) == derive_status(EnvOp.start, WEDGED[0])
+    unblocked = LivePod(phase="Pending", ready=False, waiting_reason="ContainerCreating")
+    assert derive_status(EnvOp.start, unblocked) == EnvStatus.starting
+
+
+def test_the_earlier_rows_still_outrank_the_wedge() -> None:
+    # The branch sits AFTER the op, errored and ready checks: a terminal op answers first, a
+    # recorded error still short-circuits ahead (which is what lets the fourth producer read
+    # `not meta.has_error` as "a live path fired"), and a ready pod is running.
+    assert derive_status(EnvOp.stop, WEDGED[0]) == EnvStatus.stopping
+    assert derive_status(EnvOp.delete, WEDGED[0]) == EnvStatus.deleting
+    assert derive_status(EnvOp.start, WEDGED[0], errored=True) == EnvStatus.error
+    assert derive_status(EnvOp.start, READY) == EnvStatus.running

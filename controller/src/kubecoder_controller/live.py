@@ -54,9 +54,9 @@ class LivePod:
     # `status.conditions[type=PodScheduled, status=False, reason=Unschedulable]`. This is a DISTINCT
     # location from the container `waiting_reason` above — an unschedulable pod (affinity/taint/
     # resource starvation) names no waiting container. RAW/instantaneous, like `waiting_reason`: the
-    # terminal-waiting predicate that turns it into a wedged-`error` verdict + operator prose lives
-    # at projection time (slice 110 T2 status/issue), never here. False on any pod without that
-    # exact condition — a normally-scheduling or already-scheduled pod.
+    # extraction records the condition and decides nothing — the wedged-`error` verdict is
+    # :func:`wedged_reason` below, and the operator prose is the projection's (store.py). False on
+    # any pod without that exact condition — a normally-scheduling or already-scheduled pod.
     unschedulable: bool = False
     # The deployment that composed this pod (D156, slice 083): the DEPLOYMENT_ID_ANNOTATION value,
     # verbatim. ``None`` when the pod carries no stamp — a pod composed before the slice — which the
@@ -76,6 +76,49 @@ class LiveService:
 # anywhere would let the two drift apart. ``Succeeded`` is unreachable (env pods are
 # ``restartPolicy: Always``), so ``Failed`` is the whole set.
 FAILED_PHASES = {"Failed"}
+
+# The pod-level `PodScheduled` condition reason the extraction lifts onto
+# ``LivePod.unschedulable``, reused by :func:`wedged_reason` as the blocking-reason token it
+# reports for that case (it is a pod condition, not a container waiting reason, so it cannot be a
+# member of the set below).
+UNSCHEDULABLE_REASON = "Unschedulable"
+
+# Container `state.waiting` reasons that are definitionally terminal: none self-resolves without an
+# operator fix + a pod recreate, so deriving `error` from them cannot flicker back to healthy
+# (slice 110, R2). Curated conservatively — `ImagePullBackOff`/`ErrImagePull` stay OUT by operator
+# ruling (a stuck pull can self-heal and is already visible via the "Image pull failed: …"
+# status_reason; slice 110 qa_log Q3), as do the still-coming-up reasons (`ContainerCreating`,
+# `PodInitializing`, `Pulling`). THE definition, like ``FAILED_PHASES`` above: both consumers
+# resolve through :func:`wedged_reason` — a second copy of this set anywhere would let status and
+# its explanation drift apart.
+TERMINAL_WAITING_REASONS = {
+    "CreateContainerConfigError",
+    "CreateContainerError",
+    "InvalidImageName",
+}
+
+
+def wedged_reason(pod: LivePod) -> str | None:
+    """The blocking reason of a wedged-Pending pod, or ``None`` for a pod that is not wedged.
+
+    THE terminal-waiting predicate (slice 110): one detection drives both surfaces —
+    ``derive_status`` turns a non-``None`` answer into ``error``, and the store's fourth
+    producer files the explaining issue entry from the same answer — so the status and its
+    explanation cannot disagree. Pure and instantaneous over the extracted snapshot (no
+    clock, no stored verdict — D046): the verdict self-clears the moment the pod is
+    unblocked or replaced.
+
+    Gated on the ``Pending`` phase: the wedge this predicate makes visible is the pod that
+    never got its containers started (#211-B). A pod past ``Pending`` keeps today's
+    derivation (conservative — R2).
+    """
+    if pod.phase != "Pending":
+        return None
+    if pod.waiting_reason in TERMINAL_WAITING_REASONS:
+        return pod.waiting_reason
+    if pod.unschedulable:
+        return UNSCHEDULABLE_REASON
+    return None
 
 
 class PodLiveness(StrEnum):
@@ -260,7 +303,7 @@ def live_pod_from_obj(obj: Any) -> LivePod:
         (
             _get(c, "type") == "PodScheduled"
             and _get(c, "status") == "False"
-            and _get(c, "reason") == "Unschedulable"
+            and _get(c, "reason") == UNSCHEDULABLE_REASON
         )
         for c in conditions
     )

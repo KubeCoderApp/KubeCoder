@@ -11,6 +11,7 @@ Truth table (op × pod)::
     op=create , pod gone               → provisioning
     op=create , pod present, Failed    → error
     op=create , pod present, Ready     → running
+    op=create , pod present, wedged    → error   (Pending, blocked on a terminal reason — live.py)
     op=create , pod present, not-ready → provisioning
     op=start  , … (as create, but the pending label is `starting`)
 
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 from kubecoder_contracts import EnvStatus
 
-from .live import FAILED_PHASES, LivePod
+from .live import FAILED_PHASES, LivePod, wedged_reason
 from .metadata import EnvOp
 
 
@@ -48,4 +49,12 @@ def derive_status(op: EnvOp, pod: LivePod | None, errored: bool = False) -> EnvS
         return EnvStatus.error
     if pod.ready:
         return EnvStatus.running
+    # A wedged-Pending pod — blocked on a reason that does not self-resolve without an operator fix
+    # (the terminal-waiting set in live.py, next to ``FAILED_PHASES`` for the same no-drift reason)
+    # — genuinely can't start, which is the D165 demarcation for `error`. ONE detection drives both
+    # surfaces (slice 110): the store's fourth producer files the explaining entry from the same
+    # predicate; this function still never reads the projected issues channel (circular — see
+    # docs/state/status-derivation.md).
+    if wedged_reason(pod) is not None:
+        return EnvStatus.error
     return pending

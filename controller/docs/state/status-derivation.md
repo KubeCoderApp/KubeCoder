@@ -17,6 +17,7 @@ re-derives the same value — there is no stored status to drift.
 | create/start | gone | provisioning / starting |
 | create/start | present, Failed phase | error |
 | create/start | present, Ready | running |
+| create/start | present, wedged Pending | error |
 | create/start | present, not-ready | provisioning / starting |
 
 The failed-phase set the table reads (`FAILED_PHASES`) lives in `live.py`, next to the pod extraction
@@ -29,6 +30,36 @@ a first build (`op=create`) reads `provisioning`, a resume (`op=start`) reads `s
 bring-up failure wins over the absent pod, because such a failure never created a pod to read a phase
 from. Sticky-running across an involuntary pod restart is intentionally not modelled (it would need
 stored history); a briefly not-ready pod reads as provisioning/starting.
+
+## A wedged-Pending pod derives `error` (slice 110)
+
+A `Pending` pod blocked on a reason that does not self-resolve without an operator fix and a pod
+recreate genuinely *can't start* — the D165 demarcation for `error` — so the table no longer reads
+it as `provisioning`/`starting` forever. The classifier is the terminal-waiting predicate
+`wedged_reason` (`live.py`, next to `FAILED_PHASES` for the same no-drift reason): a `Pending` pod
+whose container `waiting_reason` is in the fixed `TERMINAL_WAITING_REASONS` set
+(`CreateContainerConfigError`, `CreateContainerError`, `InvalidImageName`), or that carries the
+pod-level `Unschedulable` condition, is wedged; every other pod is not.
+
+- **Reason-based, never time-based.** The predicate is a pure, instantaneous function of the
+  extracted pod snapshot — no clock, no grace period, no stored verdict — so derivation stays
+  re-derivable (D046) and the verdict self-clears the moment the pod is unblocked or replaced.
+- **`ImagePullBackOff` is excluded** (operator ruling, slice 110). A stuck pull can self-heal and
+  is already visible: it keeps status `starting` and the "Image pull failed: …" `status_reason`
+  rider. The still-coming-up reasons (`ContainerCreating`, `PodInitializing`, `Pulling`) are not
+  in the set either, so a healthy bring-up never flips to `error`.
+- **One detection drives both surfaces.** The same predicate answer that turns the status `error`
+  is what the fourth producer (below) branches on to file the explaining `error` entry — curated
+  prose naming the blocking reason, never the raw k8s token. Derivation itself still never reads
+  the projected channel (the anti-circularity rule below).
+- **`status_reason` stays null for the wedge** — issue-only, mirroring the Failed-phase precedent:
+  the rider's live-pod phrase is gated on the derived pending statuses, and a wedged env derives
+  `error`.
+- **Recovery never fires on it.** The stuck-env recovery pass requires the env to have *no* pod
+  (`_is_stuck`, `recovery.py`); a wedged pod is present, so the two mechanisms are complementary
+  and never both fire on one env. `pod_liveness` still reads a Pending pod as `alive` — it answers
+  "is the pod present and not failed", not "can it become ready" — so the pod-alive marker and the
+  departure detector are untouched.
 
 ## `LivePod.deleting` is consumed — but not here (D154)
 
@@ -116,23 +147,27 @@ proactive notification, only the latter of which carries a Clean up button.
 
 ### The invariant: `status == error` always explains itself
 
-**`status == error` implies at least one `error`-severity entry.** `derive_status` has two paths to
-`error` and only one of them records anything, so the projection supplies the other: when the status
-is `error` and the record holds no error, the **failed-phase entry** is filed. `errored` is read
-*before* the phase check (the truth table above), so the two paths can never both be the reason and
-the entry can never double up with a stored one.
+**`status == error` implies at least one `error`-severity entry.** `derive_status` has three paths
+to `error` and only one of them records anything, so the projection supplies the other two: when
+the status is `error` and the record holds no error, the fourth producer files the explaining
+entry, branching on which live shape fired — the **failed-phase entry** for a corpse, or the
+**wedge entry** naming the blocking reason for a wedged-Pending pod. The branch is taken through
+the same `wedged_reason` predicate that drove the status (one detection, both surfaces). `errored`
+is read *before* both pod checks (the truth table above), so a stored error can never double up
+with a live-filed entry.
 
-That entry is a **fourth producer** and its rules are the live families', not the stored list's:
+These entries are a **fourth producer** and its rules are the live families', not the stored
+list's:
 
 | Property | Value |
 |---|---|
 | Family | **live re-derived** — like the two warnings, unlike the stored list |
 | Severity | **`error`** — the only live producer that files one |
 | `time` | **null** — re-derived every read |
-| Cleared by | **pod replacement**, exactly as the restart warning is. Not by an attempt, not by `/reset` |
+| Cleared by | **the condition no longer deriving** — the pod replaced (corpse) or unblocked/replaced (wedge), exactly as the restart warning clears. Not by an attempt, not by `/reset` |
 
 It needs no storage: the condition is recomputed from the pod on every read, so when the pod is
-replaced the entry simply stops being derived.
+replaced (or the wedge unblocks) the entry simply stops being derived.
 
 **The invariant is one-directional — do not "complete" it.** The converse is deliberately *not*
 required: an env that is **not** in `error` may still carry an `error` entry, and that is a feature.
@@ -153,10 +188,10 @@ confined to that window and no durable end state changes.
 
 `derive_status`'s `errored` argument is sourced from **stored** state (`EnvMetadata.has_error`) at
 every call site, and stays there. Feeding the projected channel back into it would be **circular**:
-the failed-phase entry exists *because* `derive_status` returned `error`, so using it as that
-function's input closes a loop. The two live *warning* families can never contribute an `error`, and
-the failed-phase entry is a consequence of the status rather than a cause of it, so nothing is lost
-by keeping the input stored-only.
+the fourth producer's entries exist *because* `derive_status` returned `error`, so using them as
+that function's input closes a loop. The two live *warning* families can never contribute an
+`error`, and the failed-phase and wedge entries are a consequence of the status rather than a
+cause of it, so nothing is lost by keeping the input stored-only.
 
 ## Worker-derived detail is presence-based (D092/D099)
 

@@ -16,7 +16,9 @@ from kubecoder_contracts import (
     SetupStepStatus,
     TunnelState,
 )
+from kubecoder_controller import live as live_module
 from kubecoder_controller import naming
+from kubecoder_controller import status as status_module
 from kubecoder_controller import store as store_module
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.live import LiveCache, LivePod, LiveService, WorkerStatusCache
@@ -1452,6 +1454,118 @@ def test_a_failed_phase_pod_does_not_double_up_with_a_stored_error(
     env = store.get(env_id)
     assert env.status == EnvStatus.error
     assert [i.title for i in env.issues if i.severity == IssueSeverity.error] == ["Bring-up failed"]
+
+
+def test_a_wedged_pending_pod_explains_itself(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-02, the fourth producer's WEDGE branch (slice 110): a Pending pod blocked on a terminal
+    # waiting reason derives `error` (status.py) and this entry is what explains it — the
+    # invariant (status==error ⟹ ≥1 error entry) now holds for BOTH live shapes. Curated prose:
+    # the raw k8s token stays off the card and the remedy is named.
+    env_id = "e-wedged-config"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(phase="Pending", ready=False, waiting_reason="CreateContainerConfigError"),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    # Issue-only (qa_log Q6, CT-08): the rider mirrors the failed-phase precedent and stays
+    # silent — `_curated_status_reason` is gated on the pending statuses, and this env is `error`.
+    assert env.status_reason is None
+    errors = [i for i in env.issues if i.severity == IssueSeverity.error]
+    assert len(errors) == 1
+    assert errors[0].time is None  # live re-derived, so no timestamp (CT-20)
+    assert errors[0].title == store_module._WEDGED_POD_TITLE
+    assert errors[0].detail == store_module._WEDGED_POD_DETAILS["CreateContainerConfigError"]
+    assert "CreateContainerConfigError" not in errors[0].detail  # curated, never the raw token
+    assert "start the environment again" in errors[0].detail  # …and the remedy is named
+
+
+def test_an_unschedulable_pod_explains_itself(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # The pod-level half of the wedge (an unschedulable pod names no waiting container):
+    # `LivePod.unschedulable` drives the same branch through the same predicate, with its own
+    # curated prose.
+    env_id = "e-wedged-unsched"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(env_id, LivePod(phase="Pending", ready=False, unschedulable=True))
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert env.status_reason is None
+    errors = [i for i in env.issues if i.severity == IssueSeverity.error]
+    assert len(errors) == 1
+    assert errors[0].detail == store_module._WEDGED_POD_DETAILS[live_module.UNSCHEDULABLE_REASON]
+    assert "Unschedulable" not in errors[0].detail
+
+
+def test_a_wedged_pod_does_not_double_up_with_a_stored_error(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # Same guarantee the failed-phase entry has: `derive_status` short-circuits on the recorded
+    # error BEFORE it reads the pod, so family 1 carries the explanation and the wedge entry
+    # stands down (`not meta.has_error`).
+    env_id = "e-wedged-and-recorded"
+    write_env(metadata_store, env_id, "pvginkel/DA", manifest=SAMPLE_MANIFEST)
+    metadata_store.append_issue(
+        env_id,
+        EnvIssue(severity=IssueSeverity.error, title="Bring-up failed", detail="clone failed"),
+    )
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id, LivePod(phase="Pending", ready=False, waiting_reason="CreateContainerConfigError")
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.error
+    assert [i.title for i in env.issues if i.severity == IssueSeverity.error] == ["Bring-up failed"]
+    assert env.status_reason == "clone failed"  # the recorded error's detail still wins the rider
+
+
+def test_a_stuck_pull_stays_starting_with_its_rider(
+    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+) -> None:
+    # CT-08 (qa_log Q3): `ImagePullBackOff` is EXCLUDED from the terminal set — a stuck pull can
+    # self-heal, so it keeps `starting` + the "Image pull failed: …" rider and files NO error.
+    env_id = "e-stuck-pull"
+    write_env(metadata_store, env_id, "pvginkel/DA", op=EnvOp.start, manifest=SAMPLE_MANIFEST)
+    store, cache, _wsc = _store(config, settings, metadata_store)
+    cache.set_pod(
+        env_id,
+        LivePod(
+            phase="Pending",
+            ready=False,
+            waiting_reason="ImagePullBackOff",
+            waiting_image="ghcr.io/x/img:1",
+        ),
+    )
+
+    env = store.get(env_id)
+    assert env.status == EnvStatus.starting
+    assert env.status_reason == "Image pull failed: ghcr.io/x/img:1"
+    assert env.issues == []
+
+
+def test_the_terminal_set_has_one_definition_with_full_prose_coverage() -> None:
+    # No drift (slice 110): both readers resolve through the ONE predicate in live.py (next to
+    # FAILED_PHASES, same rationale) …
+    assert status_module.wedged_reason is live_module.wedged_reason
+    assert store_module.wedged_reason is live_module.wedged_reason
+    # … and the prose map covers exactly the reasons the predicate can return, so a reason cannot
+    # join the terminal set without its operator-facing explanation (KeyError otherwise).
+    assert set(store_module._WEDGED_POD_DETAILS) == (
+        live_module.TERMINAL_WAITING_REASONS | {live_module.UNSCHEDULABLE_REASON}
+    )
+    # The raw k8s token never appears in the prose the operator reads (CT-02).
+    for token, detail in store_module._WEDGED_POD_DETAILS.items():
+        assert token not in store_module._WEDGED_POD_TITLE
+        assert token not in detail
 
 
 def test_a_stopped_env_still_carries_its_error_entry(
