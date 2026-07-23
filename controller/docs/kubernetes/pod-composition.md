@@ -129,8 +129,8 @@ spec, so a running pod cannot absorb one in place. The `env` restart-delta class
 are described in [sync.md](../lifecycle/sync.md).
 
 The **worker** is delivered as a read-only Kubernetes **ImageVolume** mounting the worker ship image's
-root at `/opt/kubecoder` (D121, mirroring the local-home `.local` ImageVolume below — reference-only,
-explicit `readOnly: true`, no `subPath`). The image carries `bin/worker` (the daemon, launched by
+root at `/opt/kubecoder` (D121, mirroring the local-home `.local` ImageVolume below — explicit
+`pullPolicy: Always`, `readOnly: true`, no `subPath`). The image carries `bin/worker` (the daemon, launched by
 invoking the binary as `worker`), `bin/cexec`, the `kc` user-CLI symlink, and `share/extension.vsix`.
 This refines D079 (the `cexec` symlink is baked into the image now, not staged
 by an init container) and D095 (the VS Code session-restore extension is an image file referenced
@@ -345,17 +345,18 @@ sunset and the removal checklist, and is not restated here. The policy is stated
 where the kubelet's default for a `:latest` reference already yields `Always`, so that the sunset's
 sites are greppable rather than half-invisible.
 
-Two carve-outs, both deliberate:
+One carve-out, plus the two ImageVolumes on a different API surface:
 
 - **Author-supplied inline manifest tool images** get no policy. D145 scopes them out (they are used
   as the repo author specifies) and `ManifestTool` is `extra="forbid"` with no such field.
-- **The two ImageVolumes** (`images.worker`, `images.localHome`) stay reference-only, with no
-  `pullPolicy` — a `pullPolicy` there would be a field of the volume's `ImageVolumeSource`, a
-  different API surface from a container's `imagePullPolicy`. Slice 011 settled the omission on two
-  grounds; the one that still stands is that both references float on `:latest`, so the kubelet's
-  default already yields `Always`. (Its other ground — that the composer set no `imagePullPolicy`
-  anywhere — is the convention this carve-out now departs from, which is why these two are stated
-  here as a carve-out rather than left to read as an oversight.)
+- **The two ImageVolumes** (`images.worker`, `images.localHome`) carry an explicit `pullPolicy:
+  Always` too, but declared as a field of the volume's `ImageVolumeSource` — a different API surface
+  from a container's `imagePullPolicy`. Slice 011 originally left them reference-only because both
+  floated on the literal `:latest`, whose kubelet default already yields `Always`; the HelmCharts
+  dev/prd split moved the worker to `dev-latest`/`prd-latest`, which the implicit-`Always` rule does
+  not match, so the volumes silently resolved `IfNotPresent` and never re-pulled a cached tag on the
+  single shared node — worker fixes stayed invisible (card 304). Setting `pullPolicy: Always`
+  explicitly folds both into slice-100's interim set, riding the same sunset.
 
 The policy is **not** in the restart fingerprint (neither the profile member nor `_tool_content`
 reads it), so declaring it restarts nothing — it takes effect on the next pod recreate.
