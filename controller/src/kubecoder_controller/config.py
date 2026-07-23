@@ -437,6 +437,13 @@ class ControllerConfig(ConfigModel):
     # a verbatim pass-through string — a bogus/empty value is projected as-is, never a startup
     # refusal (unlike external_base_url, which does validate).
     timezone: str = "Europe/Amsterdam"
+    # The number of tunnel reservations KubeCoder may hold at once (slice 105, R1), counted over
+    # the ledger of persisted per-env ``code_tunnel.json`` files (tunnel_reservations.py). A budget
+    # for what KUBECODER allocates — the operator may use the account's remaining slots for other
+    # purposes — never a claim about the account's true total. Optional-with-default (the
+    # ``timezone`` form), so an absent key still parses; the reaper's 10-minute reclaim delay is
+    # deliberately a module constant, not a sibling key here (design §10a).
+    max_tunnels: int = 10
     profiles: dict[str, ProfileConfig]
     services: dict[str, ServiceConfig] = Field(default_factory=dict)
     # The operator-curated toolchain catalog (D115), registered the same way as ``services``:

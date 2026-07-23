@@ -670,6 +670,23 @@ def test_timezone_honored_when_set() -> None:
     assert config.timezone == "America/New_York"
 
 
+# --- slice 105: maxTunnels (the tunnel-reservation budget) ------------------------------
+
+
+def test_max_tunnels_defaults_to_ten_when_absent() -> None:
+    # An absent maxTunnels key (SAMPLE_CONFIG omits it) defaults to 10 (R1).
+    config = ControllerConfig.model_validate(SAMPLE_CONFIG)
+    assert config.max_tunnels == 10
+
+
+def test_max_tunnels_honored_when_set() -> None:
+    # An explicit maxTunnels is decoded from the camelCase authoring key.
+    data = copy.deepcopy(SAMPLE_CONFIG)
+    data["maxTunnels"] = 4
+    config = ControllerConfig.model_validate(data)
+    assert config.max_tunnels == 4
+
+
 # --- slice 085: headlampLogsUrl + the logs-redirect link builder (D171) -----------------
 
 

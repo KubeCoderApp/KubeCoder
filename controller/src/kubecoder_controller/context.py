@@ -35,6 +35,11 @@ from .storage import StorageManager
 from .store import EnvironmentStore
 from .sync_service import SyncService
 from .tunnel import TunnelService
+from .tunnel_reservations import (
+    ReclaimSidecarClient,
+    TunnelReservationLoop,
+    TunnelReservationService,
+)
 from .upgrade_roll import UpgradeRollService
 from .watch import WatchLoop
 from .worker_client import WorkerClient
@@ -73,7 +78,12 @@ class ControllerContext:
     repo_cleanup_service: RepoCleanupService
     shared_repo_gc: SharedRepoGCService
     shared_repo_gc_loop: SharedRepoGCLoop
+    tunnel_reservations: TunnelReservationService
+    tunnel_reservation_loop: TunnelReservationLoop
     env_service: EnvironmentService | None = None
+    # The sync httpx client behind the reclaim sidecar actuator — closed by the lifespan.
+    # ``None`` in tests, whose fake reclaim client owns no connection pool.
+    tunnel_reclaim_client: ReclaimSidecarClient | None = None
     tunnel_service: TunnelService | None = None
     session_service: SessionService | None = None
     project_service: ProjectService | None = None
@@ -146,6 +156,17 @@ def build_context(
         settings.deployment_id,
     )
     git = GitClient(settings.github_token)
+    # 105 — tunnel reservation reclaim: the pod-loopback sidecar actuator + the reclaim brain over
+    # the persisted code_tunnel.json ledger (the reaper, the on-start recycle, the delete-time
+    # reclaim). Built before the env service, which force-reclaims on delete and recycles on start.
+    tunnel_reclaim_client = ReclaimSidecarClient()
+    tunnel_reservations = TunnelReservationService(
+        metadata_store,
+        storage,
+        tunnel_reclaim_client,
+        max_tunnels=config.max_tunnels,
+    )
+    tunnel_reservation_loop = TunnelReservationLoop(tunnel_reservations)
     env_service = EnvironmentService(
         config=config,
         settings=settings,
@@ -158,6 +179,7 @@ def build_context(
         store=store,
         events=reconciler,
         executor=executor,
+        reservations=tunnel_reservations,
     )
 
     # 006 — the sync flow (ff pull in place + restart-needed delta detection + mode gate).
@@ -289,7 +311,10 @@ def build_context(
         repo_cleanup_service=repo_cleanup_service,
         shared_repo_gc=shared_repo_gc,
         shared_repo_gc_loop=shared_repo_gc_loop,
+        tunnel_reservations=tunnel_reservations,
+        tunnel_reservation_loop=tunnel_reservation_loop,
         env_service=env_service,
+        tunnel_reclaim_client=tunnel_reclaim_client,
         tunnel_service=tunnel_service,
         session_service=session_service,
         project_service=project_service,

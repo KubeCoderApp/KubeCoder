@@ -61,6 +61,10 @@ linked files. Plan-writers survey this index to build the required-reading list 
   silent `stopped`).
 - **[lifecycle/admission.md](lifecycle/admission.md)** — the per-node environment count cap (D066) and
   the informational `/capacity` memory view.
+- **[lifecycle/tunnel-reservations.md](lifecycle/tunnel-reservations.md)** — the persisted
+  `code_tunnel.json` ledger and the `maxTunnels` cap, the reclaim sidecar (confirmation-gated
+  unregister), the reaper (10-minute delayed delete + orphan sweep), the on-start recycle with the
+  degrade-over-refuse warning, and the delete-before-wipe ordering (slice 105).
 
 ## Kubernetes (`kubernetes/`)
 

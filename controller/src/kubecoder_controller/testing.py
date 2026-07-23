@@ -737,6 +737,24 @@ class RecordingGit:
         self.gcs.append(str(dest))
 
 
+class RecordingReclaimClient:
+    """A ``ReclaimSidecarClient``-shaped stub: records every unregister payload and answers with a
+    configurable verdict (default confirmed) — no sidecar, no network (slice 105). The reclaim
+    sidecar is an external HTTP actuator, so this fake fronts a component we don't control, like
+    ``FakeRepoFetcher``/``RecordingGit``."""
+
+    def __init__(self, *, ok: bool = True) -> None:
+        self.calls: list[bytes] = []
+        self.ok = ok
+
+    def unregister(self, code_tunnel: bytes) -> bool:
+        self.calls.append(code_tunnel)
+        return self.ok
+
+    def close(self) -> None:
+        return
+
+
 def storage_aligned_config(config: ControllerConfig, root: Path) -> ControllerConfig:
     """A copy of ``config`` whose ZFS mount path points at ``root`` (a temp dir), so the
     StorageManager + MetadataStore write to the same place during tests."""
@@ -777,6 +795,7 @@ def make_context(
     recovery_clock: Any | None = None,
     executor: Any | None = None,
     emitter: Any | None = None,
+    reclaim_client: Any | None = None,
 ) -> ControllerContext:
     from kubecoder_controller.capacity import CapacityService
     from kubecoder_controller.dead_weight import DeadWeightDetector
@@ -795,6 +814,10 @@ def make_context(
     from kubecoder_controller.storage import StorageManager
     from kubecoder_controller.sync_service import SyncService
     from kubecoder_controller.tunnel import TunnelService
+    from kubecoder_controller.tunnel_reservations import (
+        TunnelReservationLoop,
+        TunnelReservationService,
+    )
     from kubecoder_controller.upgrade_roll import UpgradeRollService
     from kubecoder_controller.worker_client import WorkerClient
 
@@ -844,6 +867,15 @@ def make_context(
         settings.deployment_id,
     )
     git_client = git or RecordingGit()
+    # 105 — tunnel reservation reclaim over a RECORDING sidecar stub (no network), wired exactly as
+    # the production root wires the real client.
+    tunnel_reservations = TunnelReservationService(
+        metadata_store,
+        storage,
+        reclaim_client or RecordingReclaimClient(),
+        max_tunnels=config.max_tunnels,
+    )
+    tunnel_reservation_loop = TunnelReservationLoop(tunnel_reservations)
     env_service = EnvironmentService(
         config=config,
         settings=settings,
@@ -856,6 +888,7 @@ def make_context(
         store=store,
         events=reconciler,
         executor=executor,
+        reservations=tunnel_reservations,
     )
     sync_service = SyncService(
         config=config,
@@ -971,6 +1004,8 @@ def make_context(
         repo_cleanup_service=repo_cleanup_service,
         shared_repo_gc=shared_repo_gc,
         shared_repo_gc_loop=shared_repo_gc_loop,
+        tunnel_reservations=tunnel_reservations,
+        tunnel_reservation_loop=tunnel_reservation_loop,
         env_service=env_service,
         tunnel_service=tunnel_service,
         session_service=session_service,

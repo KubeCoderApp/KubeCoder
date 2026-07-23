@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from kubecoder_controller.podcomposer import (
     SecretCatalog,
 )
 from kubecoder_controller.storage import StorageManager
+from kubecoder_controller.tunnel_reservations import TunnelReservationService
 
 from .conftest import (
     CATALOG_SECRET_NAME,
@@ -40,6 +42,7 @@ from .conftest import (
     FakeCoreV1,
     FakeRbacV1,
     InlineExecutor,
+    RecordingReclaimClient,
     make_store,
     seed_secret_catalog,
     storage_aligned_config,
@@ -129,9 +132,17 @@ class WritingGit:
 
 class Harness:
     def __init__(
-        self, tmp_path: Path, git: Any, core: FakeCoreV1, executor: Any = None
+        self,
+        tmp_path: Path,
+        git: Any,
+        core: FakeCoreV1,
+        executor: Any = None,
+        overrides: dict[str, Any] | None = None,
+        reclaim: Any = None,
     ) -> None:
-        config = storage_aligned_config(ControllerConfig.model_validate(SAMPLE_CONFIG), tmp_path)
+        config = storage_aligned_config(
+            ControllerConfig.model_validate({**SAMPLE_CONFIG, **(overrides or {})}), tmp_path
+        )
         settings = Settings(
             config_path=tmp_path / "c.yaml",
             namespace="kubecoder-prd",
@@ -163,12 +174,18 @@ class Harness:
         # InlineExecutor (synchronous) for the plain path + the seam-1 hook tests; a real
         # ThreadPoolExecutor is threaded in for the genuinely-concurrent seam-2 tests (C-2).
         self.executor = executor or InlineExecutor()
+        # 105 — tunnel reservation reclaim over the recording sidecar stub (no network).
+        self.storage = StorageManager(config)
+        self.reclaim = reclaim or RecordingReclaimClient()
+        self.reservations = TunnelReservationService(
+            self.meta, self.storage, self.reclaim, max_tunnels=config.max_tunnels
+        )
         self.service = EnvironmentService(
             config=config,
             settings=settings,
             k8s=self.k8s,
             metadata_store=self.meta,
-            storage=StorageManager(config),
+            storage=self.storage,
             composer=PodComposer(
                 config,
                 "kubecoder-prd",
@@ -180,6 +197,7 @@ class Harness:
             store=self.store,
             events=self.reconciler,
             executor=self.executor,
+            reservations=self.reservations,
         )
 
     def types(self) -> list[EventType]:
@@ -196,9 +214,17 @@ def _recorded(h: Harness, env_id: str) -> EnvIssue | None:
 
 
 def _harness(
-    tmp_path: Path, *, git: Any = None, core: FakeCoreV1 | None = None, executor: Any = None
+    tmp_path: Path,
+    *,
+    git: Any = None,
+    core: FakeCoreV1 | None = None,
+    executor: Any = None,
+    overrides: dict[str, Any] | None = None,
+    reclaim: Any = None,
 ) -> Harness:
-    return Harness(tmp_path, git or WritingGit(), core or FakeCoreV1(), executor)
+    return Harness(
+        tmp_path, git or WritingGit(), core or FakeCoreV1(), executor, overrides, reclaim
+    )
 
 
 # --- create validation -----------------------------------------------------------------
@@ -945,9 +971,20 @@ def test_start_blocked_when_node_at_cap(tmp_path: Path) -> None:
 # --- reset (slice 030, CT-06/07/08/09) -------------------------------------------------
 
 
-def _stopped_env(tmp_path: Path, *, git: Any = None) -> tuple[Harness, str]:
+def _stopped_env(
+    tmp_path: Path,
+    *,
+    git: Any = None,
+    overrides: dict[str, Any] | None = None,
+    reclaim: Any = None,
+) -> tuple[Harness, str]:
     """Create an env then mark it stopped (op=stop, no pod in cache → derives ``stopped``)."""
-    h = _harness(tmp_path, git=git or WritingGit({"cwd": "DesignAssistant"}))
+    h = _harness(
+        tmp_path,
+        git=git or WritingGit({"cwd": "DesignAssistant"}),
+        overrides=overrides,
+        reclaim=reclaim,
+    )
     env = h.service.create(REPO)
     h.meta.set_op(env.env_id, EnvOp.stop)  # no pod in cache → stopped
     assert h.store.get(env.env_id).status == EnvStatus.stopped
@@ -2147,3 +2184,134 @@ def test_a_failing_teardown_clears_the_bringups_recorded_error(tmp_path: Path) -
 
     issues = h.meta.read(env_id).issues
     assert [issue.title for issue in issues] == ["environment teardown failed"]
+
+
+# --- slice 105: tunnel reservations — R4 recycle on start, §10b degrade, B5 delete order ---
+
+
+def _reservation_file(h: Harness, env_id: str, payload: bytes = b'{"tunnel": "t"}') -> Path:
+    """Persist a ``code_tunnel.json`` for ``env_id`` on the temp share — what a tunnel-running
+    pod leaves in its ``.vscode-cli-data`` overlay."""
+    path = h.reservations.reservation_path(env_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+    return path
+
+
+def _stopped_holder(h: Harness, env_id: str, stopped_at: datetime, payload: bytes) -> Path:
+    """A shut-down env holding a reservation: op=stop metadata with an explicit op_set_at."""
+    meta = new_metadata(env_id, REPO, EnvOp.stop).model_copy(update={"op_set_at": stopped_at})
+    h.meta.write(meta)
+    return _reservation_file(h, env_id, payload)
+
+
+def _cap_overrides(max_tunnels: int) -> dict[str, Any]:
+    """Squeeze maxTunnels so a couple of seeded reservations reach the cap, and raise the node's
+    env cap so the reservation-holding envs never trip admission (two independent caps)."""
+    return {"maxTunnels": max_tunnels, "nodes": {"srvk8s4": {"maxEnvironments": 10}}}
+
+
+def test_start_at_cap_recycles_the_oldest_stopped_reservation(tmp_path: Path) -> None:
+    # R4 through the funnel: at the cap with two shut-down holders, a new start reclaims the
+    # OLDEST op_set_at one (sidecar-unregister, then file delete) and the newer keeps its slot.
+    h, env_id = _stopped_env(tmp_path, overrides=_cap_overrides(2))
+    now = datetime.now(UTC)
+    older = _stopped_holder(h, "pvginkel-older-aaaaaa", now - timedelta(hours=2), b'{"id": "old"}')
+    newer = _stopped_holder(h, "pvginkel-newer-bbbbbb", now - timedelta(hours=1), b'{"id": "new"}')
+
+    h.service.start(env_id)
+
+    assert h.reclaim.calls == [b'{"id": "old"}']  # "deleted longest ago" loses its slot
+    assert not older.exists() and newer.exists()
+    assert not any(
+        issue.severity is IssueSeverity.warning for issue in h.meta.read(env_id).issues
+    )  # a slot was freed — no degrade
+
+
+def test_start_reusing_its_own_reservation_needs_no_slot(tmp_path: Path) -> None:
+    # A restart at the cap: the env's own persisted identity IS its slot (identity reuse) — no
+    # recycle, no degrade, even though the ledger is full.
+    h, env_id = _stopped_env(tmp_path, overrides=_cap_overrides(1))
+    own = _reservation_file(h, env_id)
+
+    h.service.start(env_id)
+
+    assert h.reclaim.calls == [] and own.exists()
+    assert not any(issue.severity is IssueSeverity.warning for issue in h.meta.read(env_id).issues)
+
+
+def test_start_at_cap_with_no_stopped_holder_degrades_with_a_warning(tmp_path: Path) -> None:
+    # §10b through the funnel: every reservation belongs to a live env → the start proceeds (no
+    # refusal, no reclaim) and the ATTEMPT records a warning that survives its own success — the
+    # rule-2 clear runs before the append, and the on-success clear drops errors only.
+    h, env_id = _stopped_env(tmp_path, overrides=_cap_overrides(1))
+    live_holder = "pvginkel-live-cccccc"
+    h.meta.write(new_metadata(live_holder, REPO, EnvOp.start))
+    held = _reservation_file(h, live_holder)
+
+    result = h.service.start(env_id)
+
+    assert result.status == EnvStatus.starting  # degrade, never refuse
+    assert h.reclaim.calls == [] and held.exists()  # the live env keeps its reservation
+    warnings = [i for i in h.meta.read(env_id).issues if i.severity is IssueSeverity.warning]
+    assert [w.title for w in warnings] == ["no code-tunnel slot is available"]
+
+
+class OrderProbeReclaim(RecordingReclaimClient):
+    """Records whether the env's metadata.json still existed when the sidecar was driven — the
+    reclaim-before-wipe order probe (B5)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.metadata_path: Path | None = None
+        self.metadata_present_at_call: list[bool] = []
+
+    def unregister(self, code_tunnel: bytes) -> bool:
+        assert self.metadata_path is not None
+        self.metadata_present_at_call.append(self.metadata_path.is_file())
+        return super().unregister(code_tunnel)
+
+
+def test_delete_reclaims_the_reservation_before_the_wipe(tmp_path: Path) -> None:
+    # B5: the teardown reads + reclaims the identity BEFORE remove_env — once the folder is gone
+    # there is no file left to ever unregister with.
+    probe = OrderProbeReclaim()
+    h = _harness(tmp_path, reclaim=probe)
+    env_id = h.service.create(REPO).env_id
+    probe.metadata_path = h.meta.metadata_path(env_id)
+    _reservation_file(h, env_id, b'{"id": "doomed"}')
+
+    h.service.delete(env_id)
+
+    assert probe.calls == [b'{"id": "doomed"}']
+    assert probe.metadata_present_at_call == [True]  # reclaim ran ahead of remove_env
+    assert not h.meta.env_dir(env_id).exists()  # ...and the wipe still completed
+
+
+def test_delete_proceeds_and_logs_loud_when_reclaim_fails(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A delete-time reclaim failure is the one miss the sweep cannot backstop (the file is about
+    # to be wiped): the delete still goes through, and the orphaned slot is named at ERROR.
+    h = _harness(tmp_path, reclaim=RecordingReclaimClient(ok=False))
+    env_id = h.service.create(REPO).env_id
+    _reservation_file(h, env_id)
+
+    with caplog.at_level(logging.ERROR, logger="kubecoder_controller.environment_service"):
+        h.service.delete(env_id)
+
+    assert not h.meta.env_dir(env_id).exists()  # the delete still went through
+    assert "could NOT be reclaimed" in caplog.text
+
+
+def test_stop_and_kill_leave_the_reservation_for_the_reaper(tmp_path: Path) -> None:
+    # Only delete force-reclaims inline; stop and kill leave the file (and the slot) to R2's
+    # delayed delete, which is what makes a quick restart reuse the same tunnel id.
+    h = _harness(tmp_path)
+    env_id = h.service.create(REPO).env_id
+    path = _reservation_file(h, env_id)
+
+    h.service.stop(env_id)
+    h.service.kill(env_id)
+
+    assert h.reclaim.calls == [] and path.exists()

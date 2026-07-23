@@ -75,6 +75,7 @@ from .podcomposer import (
 )
 from .storage import StorageManager
 from .store import EnvironmentStore
+from .tunnel_reservations import TunnelReservationService
 
 if TYPE_CHECKING:
     from .events import EventReconciler
@@ -103,6 +104,7 @@ class EnvironmentService:
         store: EnvironmentStore,
         events: EventReconciler,
         executor: Executor,
+        reservations: TunnelReservationService,
     ) -> None:
         self._config = config
         self._settings = settings
@@ -115,6 +117,7 @@ class EnvironmentService:
         self._store = store
         self._events = events
         self._executor = executor
+        self._reservations = reservations
         # The per-env lifecycle gate (D127) — in-memory, owned + private (not injected). Recovery
         # is handed only the read-only in-flight query via :meth:`job_in_flight`.
         self._gate = EnvGate()
@@ -200,10 +203,16 @@ class EnvironmentService:
         # admission must leave the recorded failure intact (upgrade_roll.py relies on it).
         self._meta.clear_issues(env_id)
         self._meta.set_op(env_id, EnvOp.start)
+        # R4 (slice 105): make room for the env's tunnel at the cap — AFTER the op stamp, so the
+        # starting env is never its own recycle candidate (only ``op == stop`` envs are). The §10b
+        # degrade warning, when the cap is exhausted with nothing to recycle, is handed to the
+        # bring-up to record: appended here it would not survive the attempt's own issue-list
+        # clear (rule 2).
+        tunnel_warning = self._reservations.recycle_for_start(env_id)
         self._events.reconcile(env_id)
         starting = self._require_env(env_id)  # snapshot before the async recompose
         gen = self._gate.current(env_id)  # captured at submit — a later supersede still cancels it
-        self._executor.submit(self._bring_up, env_id, env.repo, gen)
+        self._executor.submit(self._bring_up, env_id, env.repo, gen, tunnel_warning=tunnel_warning)
         return starting
 
     # --- reset -------------------------------------------------------------------------
@@ -259,7 +268,14 @@ class EnvironmentService:
 
     # --- async execution ---------------------------------------------------------------
 
-    def _bring_up(self, env_id: str, repo: str, generation: int, reset: bool = False) -> None:
+    def _bring_up(
+        self,
+        env_id: str,
+        repo: str,
+        generation: int,
+        reset: bool = False,
+        tunnel_warning: EnvIssue | None = None,
+    ) -> None:
         """Clone → read/ensure manifest → compose → apply (create + start + reset share this).
 
         Runs holding the env's job slot (``gate.job``), so a bring-up and a teardown never mutate
@@ -302,6 +318,18 @@ class EnvironmentService:
                     # aborting at the first safe point anyway.
                     logger.warning("env %s bring-up: the env is gone; aborting", env_id)
                     return
+                if tunnel_warning is not None:
+                    # §10b (slice 105): the cap-exhausted tunnel degrade decided in start().
+                    # Recorded BY THE ATTEMPT — after the rule-2 clear above, like the compose
+                    # degrades below — because an entry appended at the entry point would be
+                    # erased by that clear; and as a warning it survives the on-success error
+                    # clear, so a green env still shows it (the degrade-over-refuse posture).
+                    logger.warning(
+                        "env %s starts without a code-tunnel slot: %s",
+                        env_id,
+                        tunnel_warning.detail,
+                    )
+                    self._meta.append_issue(env_id, tunnel_warning)
                 if reset:
                     self._storage.reset_work(env_id)
                     # Wipe the worker-private state dir too (D099 / slice 044) — BEFORE any
@@ -597,6 +625,18 @@ class EnvironmentService:
         self._k8s.delete_role_binding(naming.env_role_binding_name(env_id))
         self._k8s.delete_role(naming.env_role_name(env_id))
         self._k8s.delete_service_account(naming.env_sa_name(env_id))
+        # B5 (slice 105) — reclaim the tunnel reservation BEFORE the env-folder wipe: remove_env
+        # deletes the persisted code_tunnel.json, and once it is gone nothing can ever unregister
+        # the reservation (the sweep has no file to act on). A failed reclaim must not block the
+        # delete — but it is the one miss no later pass can repair, so it is logged LOUD. Only
+        # delete force-reclaims inline; stop/kill leave the reservation to the reaper.
+        if not self._reservations.reclaim_for_delete(env_id):
+            logger.error(
+                "env %s: tunnel reservation could NOT be reclaimed at delete; its identity file "
+                "is about to be wiped, so the reservation stays registered on the account until "
+                "removed by hand",
+                env_id,
+            )
         # remove_env removes metadata.json LAST (D131), so a crash before it is gone leaves the env
         # resumable; the shared home is untouched (D061).
         self._storage.remove_env(env_id)

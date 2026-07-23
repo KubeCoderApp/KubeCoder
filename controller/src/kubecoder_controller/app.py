@@ -88,6 +88,14 @@ def create_app(context: ControllerContext) -> FastAPI:
             context.emitter.start()
         # Warm the env cache + start the watch threads (blocking k8s list → off-thread).
         await anyio.to_thread.run_sync(context.watch.start)
+        # 105 — the tunnel-reservation reaper: a one-shot startup kick (R2 delayed delete + the
+        # orphan sweep over the persisted code_tunnel.json ledger) then the periodic daemon,
+        # mirroring recovery/gc. It runs BEFORE the recovery kick on purpose: recovery's
+        # orphan-FOLDER sweep removes a metadata-less env remnant past its grace, and a
+        # reservation file inside such a remnant must be reclaimed before that removal deletes
+        # the only copy of its tunnel identity. Disk-only, so it needs nothing warmed.
+        await anyio.to_thread.run_sync(context.tunnel_reservations.run_reaper_pass)
+        context.tunnel_reservation_loop.start()
         # The cache is now warm, so a stuck bring-up (objects applied, no pod, no error) reads
         # pod-less correctly: run the one-shot recovery kick (disk + cache → off-thread) before
         # the periodic loop takes over (slice 023, D3). It MUST run after watch.start() so a
@@ -123,6 +131,7 @@ def create_app(context: ControllerContext) -> FastAPI:
         finally:
             context.watch.stop()
             context.recovery_loop.stop()
+            context.tunnel_reservation_loop.stop()
             context.shared_repo_gc_loop.stop()
             if context.notifications is not None:
                 await context.notifications.stop()
@@ -139,6 +148,8 @@ def create_app(context: ControllerContext) -> FastAPI:
             ):
                 if client is not None:
                     await client.aclose()
+            if context.tunnel_reclaim_client is not None:
+                context.tunnel_reclaim_client.close()  # sync httpx — no await
 
     app = FastAPI(title="KubeCoder controller", lifespan=lifespan)
     app.add_exception_handler(ProblemException, problem_exception_handler)
