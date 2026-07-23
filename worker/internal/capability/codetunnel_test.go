@@ -1,8 +1,6 @@
 package capability
 
 import (
-	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -256,98 +254,76 @@ func TestLinkSharedAuthOccupantRemoval(t *testing.T) {
 	})
 }
 
-// TS-03 (WK-07): recordingUnregister captures the env an Unregister() drives through the seam. The
-// seam's func(ctx, env) signature never receives the argv (it intercepts before osUnregister builds
-// it), so the argv is asserted separately against the pure unregisterArgs() builder below.
-type recordingUnregister struct {
-	calls int
-	env   []string
-	err   error
-}
-
-func (r *recordingUnregister) exec(_ context.Context, env []string) (string, error) {
-	r.calls++
-	r.env = env
-	return "", r.err
-}
-
-// TS-03-01 (WK-07): the REAL argv builder osUnregister runs is exactly `tunnel unregister` (no
-// --name) — asserted against the production unregisterArgs(), the only place the argv can bite since
-// the seam never carries it (mirrors how tunnelArgs is the only testable argv site).
-func TestUnregisterArgsAreTunnelUnregisterNoName(t *testing.T) {
-	argv := unregisterArgs()
-	if len(argv) != 2 || argv[0] != "tunnel" || argv[1] != "unregister" {
-		t.Fatalf("unregisterArgs() = %v, want [tunnel unregister]", argv)
-	}
-	for _, a := range argv {
-		if a == "--name" {
-			t.Fatalf("unregister argv must NOT carry --name: %v", argv)
-		}
-	}
-}
-
-func TestUnregisterRunsCodeTunnelUnregisterWithTunnelEnv(t *testing.T) {
+// TS-B2 (design §3/B2): Start deletes the CLI's stale tunnel lock from the persisted data dir BEFORE
+// spawning `code tunnel`. The concrete stable-channel instance `tunnel-stable.lock` (the name the
+// glob `tunnel-*.lock` must match) is seeded, so a pass proves the ACTUAL lock is cleared, not a
+// guessed name. code_tunnel.json, the host-token, and the sibling `forwarding-*`/`agent-host-*` locks
+// (distinct prefixes the glob provably cannot match) are all left intact.
+func TestStartClearsStaleTunnelLockBeforeSpawn(t *testing.T) {
 	data := t.TempDir()
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, VscodeData: data})
+	lock := filepath.Join(data, "tunnel-stable.lock")
+	keep := map[string]string{
+		"code_tunnel.json":    "{}",
+		"agent-host-token":    "host-secret",
+		"forwarding-abc.lock": "fwd",
+		"agent-host-xy.lock":  "ah",
+	}
+	if err := os.WriteFile(lock, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range keep {
+		if err := os.WriteFile(filepath.Join(data, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: t.TempDir(), VscodeData: data})
 	tunnel := NewCodeTunnel(cfg)
-	rec := &recordingUnregister{}
-	tunnel.unregisterExec = rec.exec
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
 
-	tunnel.Unregister()
+	var lockGoneAtSpawn bool
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		_, err := os.Stat(lock)
+		lockGoneAtSpawn = os.IsNotExist(err)
+		return &fakeProc{alive: true, stdout: blockingStdout(t)}, nil
+	}
 
-	if rec.calls != 1 {
-		t.Fatalf("unregisterExec called %d times, want 1", rec.calls)
+	tunnel.Start()
+
+	if !lockGoneAtSpawn {
+		t.Errorf("stale tunnel lock still present when `code tunnel` spawned — it must be cleared BEFORE spawn")
 	}
-	// env is tunnelEnv(): membership of the data-dir + the two keychain vars (it also carries the
-	// full process env, so assert membership, not an exact set — plan-review Minor-2).
-	want := []string{
-		"VSCODE_CLI_DATA_DIR=" + data,
-		"VSCODE_CLI_USE_FILE_KEYCHAIN=1",
-		"VSCODE_CLI_DISABLE_KEYCHAIN_ENCRYPT=1",
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Errorf("tunnel-stable.lock still present after Start: %v", err)
 	}
-	for _, w := range want {
-		if !contains(rec.env, w) {
-			t.Errorf("unregister env missing %q; env=%v", w, rec.env)
+	for name, body := range keep {
+		if got := readFile(t, filepath.Join(data, name)); got != body {
+			t.Errorf("%s disturbed by the lock clear: got %q, want %q", name, got, body)
 		}
 	}
 }
 
-// TS-03-02 (RE-04): a disabled tunnel never invokes the seam — Unregister is gated on Enabled().
-func TestUnregisterNoopWhenDisabled(t *testing.T) {
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: false})
+// TS-B2 (fresh env): Start with NO tunnel lock present is a clean no-op — the glob matches nothing
+// and code_tunnel.json (a first-start / fresh env carries no lock) is untouched.
+func TestStartWithNoTunnelLockIsNoop(t *testing.T) {
+	data := t.TempDir()
+	tunnelJSON := filepath.Join(data, "code_tunnel.json")
+	if err := os.WriteFile(tunnelJSON, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true, Home: t.TempDir(), VscodeData: data})
 	tunnel := NewCodeTunnel(cfg)
-	rec := &recordingUnregister{}
-	tunnel.unregisterExec = rec.exec
-
-	tunnel.Unregister()
-
-	if rec.calls != 0 {
-		t.Errorf("unregisterExec called %d times on a disabled tunnel, want 0", rec.calls)
+	tunnel.newClock = func() tunnelClock { return &fakeTunnelClock{} }
+	tunnel.spawn = func(string, []string) (tunnelProc, error) {
+		return &fakeProc{alive: true, stdout: blockingStdout(t)}, nil
 	}
-}
 
-// TS-03-03 (RE-04): an error from the seam (or a ctx timeout) is logged and swallowed — Unregister
-// returns without panic and surfaces no error to the caller.
-func TestUnregisterSwallowsSeamError(t *testing.T) {
-	cfg := internaltest.MakeConfig(internaltest.SettingsOpts{Tunnel: true})
-	tunnel := NewCodeTunnel(cfg)
-	rec := &recordingUnregister{err: errors.New("unregister boom")}
-	tunnel.unregisterExec = rec.exec
+	tunnel.Start() // no lock to clear — must be a clean no-op
 
-	tunnel.Unregister() // must not panic / must return
-
-	if rec.calls != 1 {
-		t.Errorf("unregisterExec called %d times, want 1", rec.calls)
+	if got := readFile(t, tunnelJSON); got != "{}" {
+		t.Errorf("code_tunnel.json disturbed by a no-op lock clear: %q", got)
 	}
-}
-
-func contains(env []string, want string) bool {
-	for _, e := range env {
-		if e == want {
-			return true
-		}
-	}
-	return false
 }
 
 func TestTunnelNameVerbatim(t *testing.T) {

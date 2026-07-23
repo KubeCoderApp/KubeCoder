@@ -8,9 +8,10 @@ model, though autoStart is a manifest flag and an inactive tunnel can be started
 ## Spawn, parse, state
 
 `Start` is the single funnel (reached by both the autoStart setup step and the API). It links the
-per-pod login onto the shared-home token (below), resolves the image-shipped extension vsix, spawns
-`code tunnel`, and watches the merged stdout for ~4s for an immediate outcome. State is driven by
-parsing the CLI's output lines:
+per-pod login onto the shared-home token (below), clears any stale tunnel lock the persistent data
+dir carried across a restart (below), resolves the image-shipped extension vsix, spawns `code
+tunnel`, and watches the merged stdout for ~4s for an immediate outcome. State is driven by parsing
+the CLI's output lines:
 
 - the v1.125.1 banner `➜ Tunnel: <name>` means **active** — the worker then builds its own deep-link
   URL (below) and never scrapes the web `vscode.dev` URL;
@@ -25,7 +26,7 @@ orphan the first, while `Stop` takes the same op-lock (terminate, then kill afte
 The asynchronous status reader is **identity-gated**: it writes the reported status only while its
 process is still the current one, so a stale or crashed process's reader can never clobber a newer
 process's status (both the EOF→inactive flip and the parsed active / login-required transitions are
-gated). On a clean worker shutdown the tunnel is also **unregistered** (see below).
+gated).
 
 ## The deep-link URL (D088)
 
@@ -48,9 +49,12 @@ shared `token.json` does not exist yet, so the per-pod link is intentionally **d
 in-place device-login write lands **through** it into the shared home, so every later env starts
 authenticated (WK-05).
 
-Only the login is shared this way. `code_tunnel.json`, the tunnel lock, and `agent-host-token` stay
-**per-pod**, so each env keeps (or freshly creates) its own tunnel id and two concurrently-running
-envs get **distinct** ids (#65).
+Only the login is shared across envs. `code_tunnel.json` (the tunnel identity) and `agent-host-token`
+**persist per-env**: `.vscode-cli-data` is a per-env durable overlay, so the identity survives a pod
+restart — a restart reuses the same tunnel id, and two concurrently-running envs still keep
+**distinct** ids because their home subtrees are distinct (#65). On `Start` the worker deletes the
+stale tunnel **lock** (below); the host-token is **left in place** — it persists with the folder and
+the worker does no special host-token handling on Start.
 
 ## Server retention (D088)
 
@@ -71,17 +75,17 @@ sibling `../share/extension.vsix`; see [../vscode-extension.md](../vscode-extens
 never on a compile-time presence check — so the flag can't point at a missing file. There is no
 runtime write; a dev build with no vsix omits the flag (a loud `slog.Warn`).
 
-## Unregister on clean shutdown (D123)
+## Stale tunnel lock cleared on Start (B2)
 
-The dev tunnel is registered **durably** with the dev-tunnel service under the deterministic name
-`kubecoder-<6hex>`, and that registration outlives the local `code tunnel` process — `Stop` only
-terminates the process. So on a clean worker shutdown (the SIGTERM/SIGINT graceful teardown in
-`serveLoop`) the worker runs `code tunnel unregister` to release the env's Microsoft per-user
-registration slot, releasing it on both stop and delete. It runs via a private `exec.CommandContext`
-seam (NOT the blocking `wexec.Runner`, so a 5s timeout actually bounds it), with no `--name` (the
-subcommand acts on the data dir's `code_tunnel.json`) and the same tunnel env (`VSCODE_CLI_DATA_DIR` +
-the keychain vars). It is gated on the tunnel being enabled and is **best-effort**: a non-zero exit or
-a timeout is logged and swallowed. It is the **last** step of the teardown (after the running-session
-flip and all three server shutdowns; see [../startup-and-lifecycle.md](../startup-and-lifecycle.md)),
-so it can never block or fail the rest. A force-`Kill` (grace 0 → SIGKILL) cannot run it; that orphaned
-slot is an accepted gap.
+`.vscode-cli-data` is a per-env durable overlay, so the CLI's tunnel **lock** — written beside
+`code_tunnel.json` as `tunnel-<quality>.lock` (`<quality>` is `stable` for the channel the image
+fetches) — survives a pod restart. That lock references a socket in `/tmp` (an ephemeral `emptyDir`),
+so a persisted lock is **stale by construction** on restart: the same state a crash leaves on any
+normal machine, which `code tunnel` already tolerates. `Start` deletes it **before** spawning `code
+tunnel`, by glob `tunnel-*.lock` in the data dir — robust across the `<quality>` token the CLI
+channel/version drifts across. The glob cannot match `code_tunnel.json`, the host-token, or the
+sibling `forwarding-*` / `agent-host-*` locks (distinct prefixes), so the tunnel identity and
+host-token are left untouched. A missing lock (fresh env / first start) is a no-op.
+
+The worker no longer unregisters the tunnel on shutdown — a periodic controller reaper now owns all
+reclaim of the durable dev-tunnel registration slot.

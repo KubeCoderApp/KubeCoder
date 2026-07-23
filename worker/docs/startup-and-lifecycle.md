@@ -59,10 +59,7 @@ signal on both SSE hubs so the two long-lived stream handlers (`/notifications` 
 in-flight request contexts, so without this drain the first `Shutdown` would block on a parked
 handler for the full grace window — then gracefully `Shutdown`s each of the three servers with **its
 own** `context.WithTimeout` deadline (so the localhost and MCP listeners never inherit an
-already-expired context from the control listener's `Shutdown`), and **finally** unregisters the dev
-tunnel — `code tunnel unregister`, best-effort and bounded at 5s, last in the sequence so it can
-never block or fail the rest (D123; see [capabilities/code-tunnel.md](capabilities/code-tunnel.md)).
-The kubelet's default 30s grace is ample for the sub-second registry persist, the SSE drain, and the
-bounded unregister, which is why a SIGTERM handler is sufficient and a preStop hook is unnecessary. (A
-fatal listener bind/serve failure returns from `serveLoop` *before* this teardown, so neither the
-flip nor the unregister runs on that path.)
+already-expired context from the control listener's `Shutdown`), then returns cleanly. The kubelet's
+default 30s grace is ample for the sub-second registry persist and the SSE drain, which is why a
+SIGTERM handler is sufficient and a preStop hook is unnecessary. (A fatal listener bind/serve failure
+returns from `serveLoop` *before* this teardown, so neither the flip nor the drain runs on that path.)

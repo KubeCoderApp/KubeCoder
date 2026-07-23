@@ -2,7 +2,6 @@ package capability
 
 import (
 	"bufio"
-	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -103,9 +102,8 @@ type CodeTunnel struct {
 	vsixPresent bool
 
 	// seams (overridable in tests)
-	spawn          spawner
-	newClock       func() tunnelClock
-	unregisterExec func(ctx context.Context, env []string) (string, error)
+	spawn    spawner
+	newClock func() tunnelClock
 
 	// statusSignal is the worker-status freshness poke (status-changed) fired from inside set() — the
 	// tunnel half of the whole-/status signal (D126). Coupling it to the sole status writer means every
@@ -127,7 +125,6 @@ func NewCodeTunnel(cfg *config.Config) *CodeTunnel {
 		statusSignal: func() {},
 	}
 	t.spawn = t.osSpawn
-	t.unregisterExec = t.osUnregister
 	return t
 }
 
@@ -284,6 +281,38 @@ func (t *CodeTunnel) tunnelEnv() []string {
 	return env
 }
 
+// tunnelLockGlob matches the VS Code CLI's tunnel lockfile in the per-pod data dir. The CLI writes
+// it as `tunnel-{quality}.lock` beside code_tunnel.json (LauncherPaths::tunnel_lockfile; quality is
+// "stable" for the stable channel the image fetches), so the worker never names a fixed instance and
+// clears by glob — robust across the {quality} token the CLI channel/version drifts across. The glob
+// cannot match code_tunnel.json (prefix `tunnel-` vs `code_tunnel`, extension `.lock` vs `.json`),
+// the host-token, or the sibling `forwarding-*.lock` / `agent-host-*.lock` files (distinct prefixes).
+const tunnelLockGlob = "tunnel-*.lock"
+
+// clearStaleLock removes the CLI's persisted tunnel lock from the per-pod data dir before `code
+// tunnel` spawns (B2). The lock references a socket in an ephemeral /tmp emptyDir, so once the data
+// dir persists across pod restarts a surviving lock is stale by construction — the same state a crash
+// leaves on any machine, which `code tunnel` already tolerates; deleting it is the belt-and-suspenders
+// guarantee. Only the lock is cleared: code_tunnel.json and the host-token persist untouched (the glob
+// cannot match them). A missing lock is a no-op (fresh env / first start). Best-effort: a remove error
+// is logged and swallowed so it never blocks bring-up.
+func (t *CodeTunnel) clearStaleLock() {
+	data := t.cfg.VscodeDataDir
+	if data == "" {
+		return
+	}
+	// filepath.Glob errors only on a malformed pattern (tunnelLockGlob is a constant literal), and a
+	// missing dir yields no matches — so the fresh-env no-op falls straight out of the empty range.
+	matches, _ := filepath.Glob(filepath.Join(data, tunnelLockGlob))
+	for _, m := range matches {
+		if err := os.Remove(m); err != nil {
+			slog.Warn("remove stale tunnel lock failed", "path", m, "error", err)
+			continue
+		}
+		slog.Info("removed stale tunnel lock", "path", m)
+	}
+}
+
 // getProc/setProc guard the t.proc field against the Go memory model — it is written by
 // Start()/Stop() and read by running()/Stop() from concurrent HTTP handlers. The lock is held
 // ONLY around the bare field access; never across set()/Status()/spawn/Wait/Terminate/Kill or a
@@ -347,6 +376,9 @@ func (t *CodeTunnel) startProc() bool {
 	if err := t.linkSharedAuth(); err != nil {
 		slog.Error("link tunnel auth failed; continuing", "error", err)
 	}
+	// Clear the stale tunnel lock persisted across a pod restart BEFORE spawning `code tunnel` (B2):
+	// its /tmp socket is gone, so the lock is stale by construction. Only the lock is removed.
+	t.clearStaleLock()
 	// Resolve the image-shipped extension vsix and gate the argv on its presence (read synchronously
 	// by osSpawn on this same goroutine within this call — no mutex; see the vsixPath/vsixPresent
 	// field comment). No runtime write — the vsix rides read-only in the image.
@@ -472,51 +504,6 @@ func (t *CodeTunnel) Stop() {
 	}
 	t.setProc(nil)
 	t.set(contracts.TunnelStatus{State: contracts.TunnelStateInactive})
-}
-
-// unregisterTimeout bounds the clean-shutdown `code tunnel unregister` so it can never block
-// teardown past the kubelet grace (10s shutdownTimeout + 5s fits the 30s grace; 5s matches Stop's
-// process-kill wait).
-const unregisterTimeout = 5 * time.Second
-
-// Unregister releases the env's durable dev-tunnel registration slot on clean shutdown by running
-// `code tunnel unregister` against the per-pod data dir (D123 / #87). The dev-tunnel registration
-// outlives the local `code tunnel` process, so a clean stop/delete that did not unregister would
-// orphan the Microsoft per-user slot. It is gated on Enabled() (a no-op when the env carries no
-// code-tunnel capability) and is BEST-EFFORT: a non-zero exit or a timeout is logged and swallowed
-// so it can never block or fail the rest of teardown (RE-04). Bounded at unregisterTimeout via an
-// exec.CommandContext-backed seam — wexec.Runner.Run is blocking with no context and is NOT used
-// here (D3.2).
-func (t *CodeTunnel) Unregister() {
-	if !t.Enabled() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), unregisterTimeout)
-	defer cancel()
-	if _, err := t.unregisterExec(ctx, t.tunnelEnv()); err != nil {
-		slog.Warn("tunnel unregister failed", "error", err)
-		return
-	}
-	slog.Info("tunnel unregistered")
-}
-
-// unregisterArgs builds the `code tunnel unregister` argv tail (everything after the `code` binary).
-// It is pure so the LOCKED argv assertion is unit-testable directly — the unregisterExec seam's
-// func(ctx, env) signature never receives the argv, so this is the only place that assertion can bite
-// (mirrors tunnelArgs). NO --name: the subcommand acts on the data dir's code_tunnel.json.
-func unregisterArgs() []string {
-	return []string{"tunnel", "unregister"}
-}
-
-// osUnregister is the production unregisterExec seam: it runs `code tunnel unregister` (NO --name —
-// the subcommand acts on the data dir's code_tunnel.json) bounded by ctx, with the same tunnelEnv()
-// (process env + VSCODE_CLI_DATA_DIR + the keychain vars) the tunnel process runs with, returning
-// the combined output. exec.CommandContext kills the process when ctx's 5s deadline fires.
-func (t *CodeTunnel) osUnregister(ctx context.Context, env []string) (string, error) {
-	cmd := exec.CommandContext(ctx, "code", unregisterArgs()...)
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	return string(out), err
 }
 
 // osProc adapts an *exec.Cmd to tunnelProc.

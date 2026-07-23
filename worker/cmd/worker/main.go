@@ -284,7 +284,7 @@ func run() error {
 		hub.Shutdown()
 		openHub.Shutdown()
 	}
-	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning, drain, func() { rt.CodeTunnel.Unregister() })
+	return serveLoop(srv, localSrv, mcpSrv, stopBG, sessions.FlipRunningToWasRunning, drain)
 }
 
 // establishEnvName (re)establishes the per-pod /run/kubecoder/env-name file from cfg.EnvName via
@@ -320,10 +320,9 @@ type httpServer interface {
 // startup rather than silently swallowed until SIGTERM (REQ-28 / slice 004 BND-01). On SIGTERM
 // the registry is flipped+persisted, then drain() broadcasts shutdown on the SSE hubs so the two
 // long-lived stream handlers end promptly, then EACH of the three servers is Shutdown with its OWN
-// context.WithTimeout(shutdownTimeout) deadline, and FINALLY the best-effort unregister releases the
-// dev-tunnel slot (D123) — last so it can never block or fail the rest of teardown. A fatal-listener
-// path returns BEFORE any of this, so neither the flip, the drain, nor the unregister runs there.
-func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() error, drain func(), unregister func()) error {
+// context.WithTimeout(shutdownTimeout) deadline, then it returns cleanly. A fatal-listener path
+// returns BEFORE any of this, so neither the flip nor the drain runs there.
+func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() error, drain func()) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
 
@@ -366,9 +365,6 @@ func serveLoop(srv, localSrv, mcpSrv httpServer, stopBG func(), flip func() erro
 	gracefulShutdown(srv, "graceful shutdown error")
 	gracefulShutdown(localSrv, "localhost graceful shutdown error")
 	gracefulShutdown(mcpSrv, "mcp graceful shutdown error")
-	// Last: release the dev-tunnel registration slot (D123). Best-effort and bounded inside
-	// CodeTunnel.Unregister — it neither blocks nor fails the rest of teardown (RE-04).
-	unregister()
 	return nil
 }
 

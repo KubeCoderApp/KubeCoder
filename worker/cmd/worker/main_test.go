@@ -62,7 +62,7 @@ type fakeServer struct {
 	serveErr error // when set, ListenAndServe returns this immediately
 
 	// rec/recLabel, when set, record this server's Shutdown into a shared orderRecorder so the
-	// teardown-ordering test can prove the unregister runs last.
+	// teardown-ordering test can prove the flip runs before the Shutdowns.
 	rec      *orderRecorder
 	recLabel string
 
@@ -110,8 +110,8 @@ func (f *fakeServer) calls() int {
 	return f.shutdownCalls
 }
 
-// orderRecorder records the relative order of the teardown steps (flip, the three Shutdowns, the
-// unregister) so the ordering assertions can prove the unregister runs LAST. fakeServer's Shutdown
+// orderRecorder records the relative order of the teardown steps (the flip and the three Shutdowns)
+// so the ordering assertions can prove the flip runs BEFORE the Shutdowns. fakeServer's Shutdown
 // records into it via the shared recorder the test installs.
 type orderRecorder struct {
 	mu    sync.Mutex
@@ -152,19 +152,18 @@ func indexOf(order []string, step string) int {
 	return -1
 }
 
-// TS-04-01 (WK-07/RE-04): on the SIGTERM path the flip runs once, all three servers Shutdown once,
-// the unregister runs EXACTLY ONCE and AFTER the flip + all three Shutdowns, and serveLoop returns
-// nil. (A Shutdown-induced ErrServerClosed is treated as clean.)
+// TS-04-01 (WK-07): on the SIGTERM path the flip runs once, all three servers Shutdown once, the
+// flip runs BEFORE every Shutdown, and serveLoop returns nil. (A Shutdown-induced ErrServerClosed is
+// treated as clean.)
 func TestServeLoopGracefulShutdown(t *testing.T) {
 	rec := &orderRecorder{}
 	srv := newFakeServerOrdered(rec, "shutdown-srv")
 	localSrv := newFakeServerOrdered(rec, "shutdown-local")
 	mcpSrv := newFakeServerOrdered(rec, "shutdown-mcp")
 	flip := func() error { rec.record("flip"); return nil }
-	unregister := func() { rec.record("unregister") }
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}, unregister) }()
+	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}) }()
 
 	// Give serveLoop time to install its signal handler + start serving, then deliver SIGTERM
 	// to this process — serveLoop's signal.Notify intercepts it (it does not kill the test).
@@ -188,60 +187,18 @@ func TestServeLoopGracefulShutdown(t *testing.T) {
 		t.Errorf("shutdown calls = (srv %d, local %d, mcp %d), want (1,1,1)",
 			srv.calls(), localSrv.calls(), mcpSrv.calls())
 	}
-	if got := rec.count("unregister"); got != 1 {
-		t.Fatalf("unregister called %d times, want exactly 1", got)
-	}
-	// The unregister is LAST: after the flip and after all three Shutdowns.
+	// The flip runs BEFORE every Shutdown (teardown order: flip -> drain -> the three Shutdowns).
 	order := rec.snapshot()
-	uregIdx := indexOf(order, "unregister")
-	for _, step := range []string{"flip", "shutdown-srv", "shutdown-local", "shutdown-mcp"} {
+	flipIdx := indexOf(order, "flip")
+	for _, step := range []string{"shutdown-srv", "shutdown-local", "shutdown-mcp"} {
 		idx := indexOf(order, step)
 		if idx < 0 {
 			t.Errorf("teardown step %q never ran; order=%v", step, order)
 			continue
 		}
-		if idx >= uregIdx {
-			t.Errorf("unregister (idx %d) must run AFTER %q (idx %d); order=%v", uregIdx, step, idx, order)
+		if flipIdx < 0 || flipIdx >= idx {
+			t.Errorf("flip (idx %d) must run BEFORE %q (idx %d); order=%v", flipIdx, step, idx, order)
 		}
-	}
-}
-
-// TS-04-02 (RE-04): an unregister that records-then-errors does not abort the rest of teardown — the
-// flip + all three Shutdowns still ran and serveLoop still returns nil.
-func TestServeLoopUnregisterErrorDoesNotAbortTeardown(t *testing.T) {
-	rec := &orderRecorder{}
-	srv := newFakeServerOrdered(rec, "shutdown-srv")
-	localSrv := newFakeServerOrdered(rec, "shutdown-local")
-	mcpSrv := newFakeServerOrdered(rec, "shutdown-mcp")
-	flip := func() error { rec.record("flip"); return nil }
-	// A best-effort unregister "fails" — it records that it ran and returns (the closure swallows
-	// any error inside CodeTunnel.Unregister, so serveLoop's parameter is a plain func()).
-	unregister := func() { rec.record("unregister-errored") }
-
-	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}, unregister) }()
-
-	time.Sleep(50 * time.Millisecond)
-	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
-		t.Fatalf("kill: %v", err)
-	}
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("serveLoop returned %v, want nil despite a failing unregister", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("serveLoop did not return after SIGTERM")
-	}
-	if rec.count("flip") != 1 {
-		t.Errorf("flip should still have run once; order=%v", rec.snapshot())
-	}
-	if srv.calls() != 1 || localSrv.calls() != 1 || mcpSrv.calls() != 1 {
-		t.Errorf("all three Shutdowns should still have run; order=%v", rec.snapshot())
-	}
-	if rec.count("unregister-errored") != 1 {
-		t.Errorf("the (failing) unregister should still have run once; order=%v", rec.snapshot())
 	}
 }
 
@@ -263,10 +220,9 @@ func TestServeLoopFlipFailureIsNotLoggedAgain(t *testing.T) {
 		rec.record("flip")
 		return errors.New("open /var/lib/kubecoder-worker/runtime-state.json.tmp: permission denied")
 	}
-	unregister := func() { rec.record("unregister") }
 
 	done := make(chan error, 1)
-	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}, unregister) }()
+	go func() { done <- serveLoop(srv, localSrv, mcpSrv, func() {}, flip, func() {}) }()
 
 	time.Sleep(50 * time.Millisecond)
 	if err := syscall.Kill(syscall.Getpid(), syscall.SIGTERM); err != nil {
@@ -285,7 +241,7 @@ func TestServeLoopFlipFailureIsNotLoggedAgain(t *testing.T) {
 		t.Errorf("serveLoop emitted %d error line(s) %v for the failed flip, want 0 — the sole registry writer already logged it", len(msgs), msgs)
 	}
 	// Teardown still completed best-effort despite the failed persist.
-	if rec.count("flip") != 1 || rec.count("unregister") != 1 {
+	if rec.count("flip") != 1 {
 		t.Errorf("teardown did not complete after a failed flip; order=%v", rec.snapshot())
 	}
 	if srv.calls() != 1 || localSrv.calls() != 1 || mcpSrv.calls() != 1 {
@@ -295,18 +251,16 @@ func TestServeLoopFlipFailureIsNotLoggedAgain(t *testing.T) {
 
 // TS-09-02 / TS-04-03: a non-ErrServerClosed error from the LOCALHOST listener propagates OUT of
 // serveLoop (it is fatal, symmetric with serveErr) — NOT swallowed until SIGTERM — and the fatal
-// path returns BEFORE the teardown, so the unregister is NEVER called there (RE-04).
+// path returns BEFORE the teardown, so neither the flip nor the drain runs there (RE-04).
 func TestServeLoopLocalListenerFailureFatal(t *testing.T) {
 	srv := newFakeServer()
 	bindErr := fmt.Errorf("listen 127.0.0.1:44556: address already in use")
 	localSrv := &fakeServer{serveErr: bindErr, shutdownCh: make(chan struct{})}
 	mcpSrv := newFakeServer()
-	var unregisters int
-	unregister := func() { unregisters++ }
 
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, unregister)
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {})
 	}()
 
 	select {
@@ -319,9 +273,6 @@ func TestServeLoopLocalListenerFailureFatal(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("serveLoop did not return on a localhost bind failure")
-	}
-	if unregisters != 0 {
-		t.Errorf("unregister called %d times on the fatal-listener path, want 0 (returns before teardown)", unregisters)
 	}
 	// Unblock the other fake servers' goroutines so they do not leak.
 	_ = srv.Shutdown(context.Background())
@@ -337,7 +288,7 @@ func TestServeLoopSurfaceListenerFailureFatal(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {})
 	}()
 
 	select {
@@ -362,7 +313,7 @@ func TestServeLoopMCPListenerFailureFatal(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {})
 	}()
 
 	select {
@@ -433,7 +384,7 @@ func TestServeLoopDrainsHeldOpenStreamBeforeShutdown(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, drain, func() {})
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, drain)
 	}()
 
 	time.Sleep(50 * time.Millisecond)
@@ -498,7 +449,7 @@ func TestServeLoopEachShutdownGetsOwnDeadline(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {}, func() {})
+		done <- serveLoop(srv, localSrv, mcpSrv, func() {}, func() error { return nil }, func() {})
 	}()
 
 	time.Sleep(50 * time.Millisecond)

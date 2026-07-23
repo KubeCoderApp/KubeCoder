@@ -30,10 +30,6 @@ type CodeTunnel interface {
 	// RetainServer redirects the version-keyed VS Code server tree onto the persistent shared
 	// home before the tunnel starts, so it survives pod restarts (D088).
 	RetainServer() error
-	// Unregister releases the durable dev-tunnel registration slot on clean shutdown by running
-	// `code tunnel unregister` (D123). It is gated on Enabled() and is best-effort + bounded — it
-	// is the LAST step of the graceful teardown and never blocks or fails the rest of it.
-	Unregister()
 }
 
 // Notifier is the notification-hub surface: the single seam shared by the MCP tool handlers

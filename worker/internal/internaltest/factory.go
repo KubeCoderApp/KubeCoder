@@ -124,13 +124,12 @@ func (f *FakeClaudeCode) Status() contracts.ClaudeCodeStatus { return f.Report }
 
 // FakeCodeTunnel is a scripted CodeTunnel capability.
 type FakeCodeTunnel struct {
-	IsEnabled       bool
-	Report          contracts.TunnelStatus
-	StartReport     contracts.TunnelStatus
-	Stops           int
-	RetainCalls     int
-	RetainErr       error
-	UnregisterCalls int
+	IsEnabled   bool
+	Report      contracts.TunnelStatus
+	StartReport contracts.TunnelStatus
+	Stops       int
+	RetainCalls int
+	RetainErr   error
 }
 
 func (f *FakeCodeTunnel) Enabled() bool                  { return f.IsEnabled }
@@ -138,7 +137,6 @@ func (f *FakeCodeTunnel) Status() contracts.TunnelStatus { return f.Report }
 func (f *FakeCodeTunnel) Start() contracts.TunnelStatus  { return f.StartReport }
 func (f *FakeCodeTunnel) Stop()                          { f.Stops++ }
 func (f *FakeCodeTunnel) RetainServer() error            { f.RetainCalls++; return f.RetainErr }
-func (f *FakeCodeTunnel) Unregister()                    { f.UnregisterCalls++ }
 
 // FakeSessions is a scripted runtime.Sessions surface for server/status tests. List returns
 // ListReport; ListLocal returns ListLocalReport (the summary-enriched localhost list); Status

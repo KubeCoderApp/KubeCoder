@@ -76,7 +76,7 @@ code matches it.
 - `dispatch` (`cmd/worker/main.go`) installs the default handler once, per mode — the daemon's text
   handler at `INFO` on stderr, the CLI's silent one.
 - Log at `INFO` for lifecycle milestones (`run`, "rendered CLAUDE.md…", "starting tunnel",
-  "worker serving", "linked tunnel auth to shared dir…", "tunnel unregistered"), `WARN` for
+  "worker serving", "linked tunnel auth to shared dir…", "removed stale tunnel lock"), `WARN` for
   recoverable degradations (resume didn't survive → fresh fallback), and `ERROR` inside the
   swallow-and-continue handlers. **Never log secrets** — the `GH_TOKEN` / git-credentials
   content must never appear in a log line (log "credential store wired", not the token).

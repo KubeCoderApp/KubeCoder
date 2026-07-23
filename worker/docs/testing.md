@@ -64,8 +64,8 @@ external effect is faked through an injectable seam:
   `sleep`) makes the settle-window poll deterministic — no test ever sleeps.
 - **tunnel** — `codetunnel_test.go` exercises the parse/state core by feeding raw CLI stdout
   lines to the unexported `handleLine` (same-package test) and asserting the resulting
-  `TunnelState`; the shared-auth login symlink (`linkSharedAuth`) and the `code tunnel unregister`
-  seam are checked against real `t.TempDir()` dirs. The process is never spawned — `start()`'s
+  `TunnelState`; the shared-auth login symlink (`linkSharedAuth`) and the Start-time stale-lock clear
+  (`clearStaleLock`) are checked against real `t.TempDir()` dirs. The process is never spawned — `start()`'s
   `running()` re-entry guard and the settle/poll loop are tested via an injectable `spawner` seam +
   `fakeTunnelClock`.
 - **filesystem** — `writer_test.go` asserts the atomic write leaves no `.tmp` leftover and that the
