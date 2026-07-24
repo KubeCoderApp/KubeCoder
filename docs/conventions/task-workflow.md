@@ -160,16 +160,16 @@ three terminal states:
   `slice.md` when a requirement changes), commits, and reruns — the loop resumes at the pass that
   paused. Questions never spend review budget.
 - **Exit 3 — bailed** (`plan_bailout.json`; reasons `review_budget`, `blocked`, `timeout`,
-  `protocol_failure`). `review_budget` fires when the budget — **2 review rounds** per planning
+  `protocol_failure`). `review_budget` fires when the budget — **4 review rounds** per planning
   cycle, spanning invocations — is spent without a GO; the session brings the contested points to
   the operator and reruns with `--grant N` on their say-so. The loop never extends its own budget.
 
 Before every writer/reviewer dispatch the loop runs `grounding_check.py --repair`
 (script-only; [`grounding-ledger.md`](grounding-ledger.md)) and the dispatch carries the resulting
 freshness line — a trust line when anchors hold, or the drifted entries for the pass to absorb; no
-extra agent step mid-loop. At GO the loop prunes ledger entries no plan cites (`--prune`) and
-lints the plans' `CT-`/`G-` references against their definitions — a dangling id re-enters a
-writer fix pass instead of surviving to the orchestrator's fidelity check.
+extra agent step mid-loop. At GO the loop lints the plans' `CT-`/`G-` references against their
+definitions — a dangling id re-enters a writer fix pass instead of surviving to the
+orchestrator's fidelity check — and then prunes ledger entries no plan cites (`--prune`).
 
 A review round with `material` findings loops internally: fresh writer fix pass → next review
 round, scoped to the changes since the last review (the dispatch names the git range) plus the
