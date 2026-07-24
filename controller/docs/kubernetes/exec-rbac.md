@@ -11,9 +11,15 @@ boundary": the privilege is granted to the *env pod* for in-pod tool use, not he
 (which references the SA by name): SA → Role → RoleBinding (teardown deletes them in reverse). The Role
 has exactly **one** rule — `create` on `pods/exec` — scoped via `resourceNames` to the env's **own**
 pod name (the pod name is in the exec request URL, so `resourceNames` genuinely restricts it). The
-RoleBinding binds the env SA to that Role. The SA's token is left auto-mounted so `cexec` can read it;
-the dev container learns its own pod name from the downward-API `POD_NAME`
-([pod-composition.md](pod-composition.md)).
+RoleBinding binds the env SA to that Role.
+
+SA-token **automount is off pod-wide** (`automountServiceAccountToken: false` on the pod, D136), so
+the kubelet injects the token into **no** container. The in-cluster credential — token, cluster root
+CA, and namespace — is instead projected into the **dev container alone**, mounted read-only at the
+standard service-account path `cexec` reads, so no service, tool, toolchain, kaniko, or Samba sidecar
+holds a token even though the Role above grants exec on the pod. The RBAC trio and the dev
+container's downward-API `POD_NAME` discovery are unchanged; the projection shape and its rationale
+are in [pod-composition.md](pod-composition.md).
 
 ## Why the controller can grant exec without holding it
 

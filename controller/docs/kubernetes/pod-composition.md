@@ -233,6 +233,22 @@ they are pure clutter that also collides visually with the real `KUBECODER_*` co
 flag is set on the chart-deployed controller and bot pods (in the chart templates), so it holds for
 every KubeCoder pod.
 
+The env Pod also sets `automountServiceAccountToken: false` (D136), so the kubelet injects the
+per-env ServiceAccount token into **no** container. Left auto-mounted it lands in every container,
+and the per-env Role grants `create pods/exec` on the pod ([exec-rbac.md](exec-rbac.md)) — so a token
+in a service/tool/kaniko/Samba sidecar would let a compromised sidecar exec into the dev container
+and read the secrets the composition withholds from it. Instead the in-cluster credential reaches the
+**dev container alone**: a projected volume with three sources — the kubelet-issued
+`serviceAccountToken` (auto-rotated; no `expirationSeconds` override, default audience), the cluster
+root-CA ConfigMap (`kube-root-ca.crt`, key `ca.crt`), and `metadata.namespace` via the downward API —
+mounted read-only at the standard service-account path
+`/var/run/secrets/kubernetes.io/serviceaccount`, landing the files `token`, `ca.crt`, and `namespace`
+the dev container's `cexec` reads (`rest.InClusterConfig()` plus the explicit namespace-file read).
+Exactly one container mounts it; the pod keeps its per-env identity through `serviceAccountName`, and
+only the *delivery* of the credential narrows. No `defaultMode` is set — the projected default is
+world-readable and the pod `fsGroup` (= the env uid) also group-owns the files, so the non-root dev
+container reads all three.
+
 Per-node capacity is governed **solely** by the environment **count** cap
 ([admission.md](../lifecycle/admission.md), D023/D066), so composed pods must not let memory
 **requests** gate scheduling. The composer therefore writes `requests.memory: "0"` itself (D124), as a

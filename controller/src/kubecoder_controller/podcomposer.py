@@ -148,6 +148,21 @@ ETC_CLAUDE_CODE_MOUNT_PATH = "/etc/claude-code"
 SHARED_TMP_VOLUME = "shared-tmp"
 RUN_USER_VOLUME = "run-user"
 
+# The env pod's in-cluster ServiceAccount credential reaches the DEV CONTAINER ALONE (D136).
+# Automount is off pod-wide (``_pod`` sets ``automountServiceAccountToken: false``), so the kubelet
+# injects no token into any service/tool/toolchain/kaniko/samba/init container; a per-env Role
+# grants ``create pods/exec`` on this pod, so a token in a third-party sidecar would let a
+# compromised sidecar exec into the dev container and read the secrets the composition withholds
+# from it. The credential instead rides a single projected volume mounted READ-ONLY at the STANDARD
+# service-account path, which the dev container's ``cexec`` reads via ``rest.InClusterConfig()``
+# (token + ca.crt + the API-server host) and an explicit ``namespace``-file read (worker seams.go).
+# Three projected sources land exactly the three files that path is expected to hold: ``token`` (the
+# kubelet-issued, auto-rotated SA token), ``ca.crt`` (from the cluster root-CA ConfigMap present in
+# every namespace), and ``namespace`` (metadata.namespace via the downward API).
+SA_TOKEN_VOLUME_NAME = "sa-token"
+SA_TOKEN_MOUNT_PATH = "/var/run/secrets/kubernetes.io/serviceaccount"
+ROOT_CA_CONFIG_MAP = "kube-root-ca.crt"
+
 # The env-config ConfigMap's SECOND data key (D117/D144): the per-tool activation map the worker's
 # ``cexec`` reads. Its per-tool value is an OBJECT ``{"shell":…, "skipParityChecks":…,
 # "activationWrapper":[…]?}`` — ``shell``/``skipParityChecks`` ALWAYS present (the run properties),
@@ -1211,6 +1226,15 @@ class PodComposer:
                 # covers the dev container and every service/tool sidecar (#30).
                 "enableServiceLinks": False,
                 "serviceAccountName": naming.env_sa_name(env_id),
+                # Turn the kubelet's default SA-token automount OFF pod-wide (D136): otherwise the
+                # token lands in EVERY container, and the per-env Role's ``create pods/exec`` on
+                # this pod would let a compromised service/tool/kaniko/samba sidecar exec into the
+                # dev container and read the secrets the composition withholds from it. The pod
+                # keeps its per-env identity via ``serviceAccountName`` above — only the DELIVERY
+                # narrows: the credential reaches the dev container alone via the ``sa-token``
+                # projected volume (see _volumes / _dev_mounts). Emitted as the literal ``False``,
+                # never omitted.
+                "automountServiceAccountToken": False,
                 "securityContext": {"runAsUser": uid, "runAsGroup": uid, "fsGroup": uid},
                 "affinity": self._affinity(),
                 "tolerations": self._tolerations(),
@@ -1398,6 +1422,12 @@ class PodComposer:
             # this writable mount. Dev-container-only, writable, no subPath. The volume is in
             # _volumes.
             {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "mountPath": ETC_CLAUDE_CODE_MOUNT_PATH},
+            # The in-cluster SA credential (token + ca.crt + namespace) at the STANDARD
+            # service-account path, read-only — the dev container's ``cexec`` reads it via
+            # ``rest.InClusterConfig()`` plus the explicit namespace-file read (worker seams.go).
+            # Automount is off pod-wide (see _pod), so this dev-only mount is the ONLY delivery of
+            # an SA token into any container; the projected volume is in _volumes.
+            {"name": SA_TOKEN_VOLUME_NAME, "mountPath": SA_TOKEN_MOUNT_PATH, "readOnly": True},
         ]
         return (
             base
@@ -1520,6 +1550,40 @@ class PodComposer:
             {"name": RUN_USER_VOLUME, "emptyDir": {}},
             # The single shared ZFS home, mounted at /home/<user> on every env pod (D061).
             _host_path("home", self._config.storage.home_host_path),
+            # The env's in-cluster ServiceAccount credential, projected for the DEV CONTAINER ALONE
+            # (D136): automount is off pod-wide (see _pod), so this is the only route any SA token
+            # reaches a container, and only the dev container mounts it (see _dev_mounts). Three
+            # sources land token / ca.crt / namespace at the standard SA path cexec reads. No
+            # defaultMode: the projected default (0o644) leaves each file world-readable, and the
+            # pod ``securityContext.fsGroup`` (= home_uid) also group-owns them, so the non-root dev
+            # uid reads all three either way.
+            {
+                "name": SA_TOKEN_VOLUME_NAME,
+                "projected": {
+                    "sources": [
+                        # kubelet-issued and auto-rotated; client-go re-reads the file, so the
+                        # default (~1h) expiry stands — no ``expirationSeconds`` override. Default
+                        # audience (the API server), which ``InClusterConfig`` expects.
+                        {"serviceAccountToken": {"path": "token"}},
+                        {
+                            "configMap": {
+                                "name": ROOT_CA_CONFIG_MAP,
+                                "items": [{"key": "ca.crt", "path": "ca.crt"}],
+                            }
+                        },
+                        {
+                            "downwardAPI": {
+                                "items": [
+                                    {
+                                        "path": "namespace",
+                                        "fieldRef": {"fieldPath": "metadata.namespace"},
+                                    }
+                                ]
+                            }
+                        },
+                    ]
+                },
+            },
         ]
         # The Samba /work sidecar's config (D139): one configMap volume serving both subPath mounts
         # (smb.conf + the make-users init script). defaultMode 0o755 makes the init script
@@ -1952,8 +2016,10 @@ class PodComposer:
     # --- per-env exec RBAC (D077) ------------------------------------------------------
 
     def _service_account(self, env_id: str) -> dict[str, Any]:
-        # Token left auto-mounted (no ``automountServiceAccountToken: false``) so the dev
-        # container's ``cexec`` can read it (CT-06).
+        # Names the per-env identity the Role/RoleBinding below bind; it carries no
+        # ``automountServiceAccountToken`` of its own. Automount is turned off at the POD level
+        # instead (D136, ``_pod``), and the dev container's ``cexec`` gets the credential via a
+        # dev-container-only projected volume — so no service/tool/sidecar container holds a token.
         return {
             "apiVersion": "v1",
             "kind": "ServiceAccount",
