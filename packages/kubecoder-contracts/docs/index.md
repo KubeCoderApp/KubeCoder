@@ -16,6 +16,10 @@ Topic-area docs for the shared wire-contract package. This page is a pure fan-ou
 - [go-codegen.md](go-codegen.md) — the Go projection of the worker subset (D067): how the
   emitter + normalization passes work, the CI drift gate, and the worker-closure rule you hit
   when editing a worker-subset model.
+- [manifest-validation.md](manifest-validation.md) — the `.kubecoder/config.yaml` (`manifest.py`)
+  parse-time validation rule set (D134): what is validated where, the fail-at-parse principle, why
+  the filesystem-landing path rule is multi-segment while `homeOverlays` is single-component, and
+  the exported `port_type_l4_protocols` mapping.
 - [project-manifest.md](project-manifest.md) — the `.kubecoder/project.yaml` build-unit manifest
   (`project.py`, D148): its `projects`/`autopatch` schema, the `config.yaml`↔`project.yaml`
   boundary, and why it is the `kc`-parsed schema of record kept outside the Go-codegen closure.

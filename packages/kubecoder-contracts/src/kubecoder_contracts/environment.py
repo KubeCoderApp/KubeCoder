@@ -45,6 +45,25 @@ class PortType(StrEnum):
     tcp_udp = "tcp/udp"
 
 
+def port_type_l4_protocols(port_type: PortType) -> tuple[str, ...]:
+    """The Kubernetes Service L4 protocols a ``PortType`` derives, in emission order.
+
+    One ``PortType`` can occupy more than one L4 protocol: ``tcp/udp`` produces both a TCP and a
+    UDP servicePort on its number, so it returns ``("TCP", "UDP")``; every other type maps to a
+    single protocol (http/https/tcp → TCP, udp → UDP). The order is load-bearing — the controller's
+    Service composer emits the ``<base>-tcp`` entry before ``<base>-udp``, so TCP precedes UDP here.
+
+    Exported under the export-not-copy rule (D134): the manifest's port number/protocol-collision
+    validator and the controller's Service composer share this ONE mapping rather than each
+    restating the PortType → L4 expansion.
+    """
+    if port_type is PortType.udp:
+        return ("UDP",)
+    if port_type is PortType.tcp_udp:
+        return ("TCP", "UDP")
+    return ("TCP",)
+
+
 class GithubLevel(StrEnum):
     none = "none"
     rw = "rw"

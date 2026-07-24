@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .environment import GithubLevel, PortType
+from .environment import GithubLevel, PortType, port_type_l4_protocols
 
 # RFC 1123 DNS label: lowercase alphanumeric + `-`, start/end alphanumeric, <=63 chars.
 # A tool `name` is both the cexec selector and the pod container name (D078), so it must
@@ -124,6 +124,42 @@ def _derive_clone_folder(url: str) -> str | None:
     return None if segment in _UNUSABLE_FOLDER_NAMES else segment
 
 
+def _reject_unsafe_landing_path(value: str, what: str) -> None:
+    """Raise if `value` is not a safe filesystem-landing relative path (D134).
+
+    `ExtraRepo.path` and `Manifest.cwd` are both joined onto the env's storage root by the
+    root-running controller before it clones / launches, so each must be a non-blank, non-absolute,
+    traversal-free relative path — else the clone/launch escapes the env tree. A MULTI-SEGMENT path
+    (`lib/vendor`) IS allowed: this deliberately diverges from the single-component `home_overlays`
+    rule (`_validate_home_overlays`) because these keys land a nested checkout / launch dir, not a
+    home overlay. ONE rule for both keys, so the two filesystem-landing keys carry one traversal
+    rule and one message shape. The value is validated AS AUTHORED — never trimmed or normalized; a
+    backslash is a legal Linux filename char (only `/` is a separator), matching `home_overlays`.
+    """
+    segments = value.split("/")
+    if (
+        not value.strip()
+        or value.startswith("/")
+        or any(segment in (".", "..") for segment in segments)
+    ):
+        raise ValueError(
+            f"{what} {value!r} must be a non-empty relative path with no '.' or '..' segment "
+            "(not absolute, no traversal); a multi-segment path like 'lib/vendor' is allowed"
+        )
+
+
+def _reject_port_out_of_range(port: int, what: str) -> None:
+    """Raise if `port` is not a valid 1-65535 Kubernetes port number (D134).
+
+    Every port number a manifest authors — `ManifestPort.port` and each `expose` entry on a
+    service / toolchain selector — reaches a Kubernetes containerPort/servicePort, where a value
+    outside 1-65535 fails at pod/Service admission. This pre-empts that with a crisp parse-time
+    error naming the offending number.
+    """
+    if not 1 <= port <= 65535:
+        raise ValueError(f"{what} {port} is out of range (a port number must be 1-65535)")
+
+
 class ManifestBase(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -161,10 +197,27 @@ class ExtraRepo(ManifestBase):
             )
         return {**data, "path": derived}
 
+    @model_validator(mode="after")
+    def _validate_path(self) -> ExtraRepo:
+        # `path` is always a resolved str here (`_default_path` filled a derived one when omitted),
+        # so this validates the EFFECTIVE path. A derived path is a single url segment that
+        # `_UNUSABLE_FOLDER_NAMES` already cleared of ''/'.'/'..', so in practice the rule only ever
+        # fires on an AUTHORED value — but it is not special-cased; the same rule holds for both.
+        _reject_unsafe_landing_path(self.path, "repo path")
+        return self
+
 
 class ServiceSelector(ManifestBase):
     use: str  # catalog service name
     expose: list[int] = Field(default_factory=list)  # ports opted into the LB Service
+
+    @model_validator(mode="after")
+    def _validate_expose(self) -> ServiceSelector:
+        # Every exposed port reaches the composed Service unfiltered, so a bad number fails late at
+        # admission unless it is rejected here (D134).
+        for port in self.expose:
+            _reject_port_out_of_range(port, f"service {self.use!r} exposed port")
+        return self
 
 
 class ToolchainSelector(ManifestBase):
@@ -180,6 +233,14 @@ class ToolchainSelector(ManifestBase):
 
     use: str  # catalog toolchain name; effective container name
     expose: list[int] = Field(default_factory=list)  # ports opted into the LB Service
+
+    @model_validator(mode="after")
+    def _validate_expose(self) -> ToolchainSelector:
+        # Every exposed port reaches the composed Service unfiltered, so a bad number fails late at
+        # admission unless it is rejected here (D134).
+        for port in self.expose:
+            _reject_port_out_of_range(port, f"toolchain {self.use!r} exposed port")
+        return self
 
 
 class ManifestCapabilities(ManifestBase):
@@ -217,6 +278,7 @@ class ManifestPort(ManifestBase):
                 f"port name {self.name!r} is not a valid RFC 1123 DNS label "
                 "(lowercase alphanumeric and '-', must start/end alphanumeric, <=63 chars)"
             )
+        _reject_port_out_of_range(self.port, f"port {self.name!r}")
         if self.ssl_offload and self.type is not PortType.http:
             raise ValueError(
                 f"port {self.name!r} requests sslOffload but is type {self.type.value!r}; "
@@ -385,6 +447,29 @@ class Manifest(ManifestBase):
         return self
 
     @model_validator(mode="after")
+    def _validate_cwd(self) -> Manifest:
+        # `cwd` lands the session launch / `setup` dir under /work by the same root-running
+        # controller as an extra repo's path, so it takes the SAME traversal rule (one rule, one
+        # message shape). Absent (None) stays valid — it means "default to the repo's own directory
+        # name"; an empty or blank STRING is not absent and is rejected.
+        if self.cwd is not None:
+            _reject_unsafe_landing_path(self.cwd, "cwd")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_repo_paths(self) -> Manifest:
+        # Every repo (shared or ordinary) clones into a distinct `work/<path>`, so two landing the
+        # same path would clobber each other. Compared on the EFFECTIVE path — `_default_path`
+        # (mode="before") has already materialized any derived path by the time this after-validator
+        # runs, so authored and derived paths participate alike. Exact/case-sensitive (Linux paths).
+        seen: set[str] = set()
+        for repo in self.repos:
+            if repo.path in seen:
+                raise ValueError(f"duplicate repo path {repo.path!r}")
+            seen.add(repo.path)
+        return self
+
+    @model_validator(mode="after")
     def _validate_tool_names(self) -> Manifest:
         # Both tools and services become container names in the same pod (D078), so tool names
         # must be unique among tools AND must not collide with any declared service name. A
@@ -410,6 +495,20 @@ class Manifest(ManifestBase):
         return self
 
     @model_validator(mode="after")
+    def _validate_service_names(self) -> Manifest:
+        # A service is declared once. Its effective name is the bare string (string form) or
+        # `ServiceSelector.use` (object form) — the same name `_validate_tool_names` compares tools
+        # against. Two entries resolving to one name would compose one duplicate pod container and
+        # Service selector, so the duplicate fails at parse rather than at admission.
+        seen: set[str] = set()
+        for service in self.services:
+            name = service.use if isinstance(service, ServiceSelector) else service
+            if name in seen:
+                raise ValueError(f"duplicate service name {name!r}")
+            seen.add(name)
+        return self
+
+    @model_validator(mode="after")
     def _validate_port_names(self) -> Manifest:
         # Port names are unique among ports only (each offloaded name resolves to a distinct
         # `<name>.<env-id>.home` hostname, and k8s requires servicePort names unique within a
@@ -420,6 +519,27 @@ class Manifest(ManifestBase):
             if port.name in seen:
                 raise ValueError(f"duplicate port name {port.name!r}")
             seen.add(port.name)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_port_protocols(self) -> Manifest:
+        # Two ports deriving the same Kubernetes Service port — same number AND an overlapping L4
+        # protocol — collide at Service admission (a servicePort is keyed by number + protocol).
+        # `tcp/udp` occupies BOTH protocols on its number, so it collides with a `tcp` OR a `udp`
+        # entry on the same number; `tcp` + `udp` on one number is legal. Uses the exported
+        # `port_type_l4_protocols` mapping so this and the controller's Service composer expand a
+        # PortType the same way (D134). Scope is `manifest.ports` only — an `expose` number's type
+        # is the controller's catalog, unresolvable here. `_validate_port` has already range- and
+        # name-checked each entry by the time this after-validator runs.
+        seen: set[tuple[int, str]] = set()
+        for port in self.ports:
+            for protocol in port_type_l4_protocols(port.type):
+                if (port.port, protocol) in seen:
+                    raise ValueError(
+                        f"port number {port.port} is declared more than once on L4 protocol "
+                        f"{protocol!r} (two ports would derive the same Kubernetes Service port)"
+                    )
+                seen.add((port.port, protocol))
         return self
 
     @model_validator(mode="after")
@@ -459,4 +579,20 @@ class Manifest(ManifestBase):
             if entry.name in seen:
                 raise ValueError(f"duplicate env name {entry.name!r}")
             seen.add(entry.name)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_secrets(self) -> Manifest:
+        # A secret key becomes an env-var name on the dev container (projected verbatim as a
+        # secretKeyRef entry), so it must be a well-formed POSIX env-var name or the pod spec is
+        # rejected late by the k8s API server instead of failing crisply at parse (D134). Shares the
+        # `is_valid_env_var_name` predicate with `env` (and the controller's guard) — ONE name-shape
+        # definition. UNLIKE `env`, a secret key is author-chosen and NOT platform-owned, so
+        # `is_platform_env_name` is deliberately not applied here (per D134's wording).
+        for key in self.secrets:
+            if not is_valid_env_var_name(key):
+                raise ValueError(
+                    f"secret key {key!r} is not a valid POSIX environment-variable name "
+                    "(a letter or '_', followed by letters, digits and '_')"
+                )
         return self

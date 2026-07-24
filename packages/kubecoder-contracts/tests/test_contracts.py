@@ -96,6 +96,7 @@ from kubecoder_contracts import (
     WorkerStatus,
     is_platform_env_name,
     is_valid_env_var_name,
+    port_type_l4_protocols,
     tool_definitions,
 )
 
@@ -2926,12 +2927,13 @@ def test_extra_repo_yaml_empty_path_derives_like_an_omitted_one() -> None:
     assert repo.path == "Lib"
 
 
-def test_extra_repo_authored_traversal_path_still_parses() -> None:
-    # CT-07: an AUTHORED path's shape is slice 065's to validate, not 090's. The asymmetry is
-    # deliberate: 090 polices what its own derivation emits (see the underivable-url test
-    # below), not what the operator writes. Do not "unify" the two.
-    repo = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "path": ".."})
-    assert repo.path == ".."
+def test_extra_repo_authored_traversal_path_is_rejected() -> None:
+    # R1 (slice 065, D134): an AUTHORED path's shape is slice 065's to validate — the traversal
+    # `..` that 090 deliberately left for this slice is now a parse-time error. 090 still polices
+    # only what its own derivation EMITS (the underivable-url tests below), not the authored value.
+    with pytest.raises(ValidationError) as exc:
+        ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "path": ".."})
+    assert repr("..") in str(exc.value)
 
 
 @pytest.mark.parametrize("shared", [True, False])
@@ -3006,6 +3008,260 @@ def test_extra_repo_underivable_url_with_explicit_path_parses() -> None:
     # derivation could not use is irrelevant when the operator supplied the path themselves.
     repo = ExtraRepo.model_validate({"url": "https://github.com", "path": "Lib"})
     assert repo.path == "Lib"
+
+
+# --- manifest fail-at-parse validation completion (slice 065, D134) ----------------------
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    ["/work", "/", "..", ".", "a/../b", "../x", "x/..", "", "   "],
+)
+def test_extra_repo_rejects_unsafe_path(bad_path: str) -> None:
+    # R1: an authored `ExtraRepo.path` that is absolute, blank, or carries a '.'/'..' segment is a
+    # parse-time error naming the offending value.
+    with pytest.raises(ValidationError) as exc:
+        ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "path": bad_path})
+    assert repr(bad_path) in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "good_path",
+    ["Lib", "lib/vendor", "a/b/c", ".gradle", "weird\\name"],
+)
+def test_extra_repo_accepts_safe_path(good_path: str) -> None:
+    # R1: a non-blank, non-absolute, traversal-free path is accepted verbatim — INCLUDING a
+    # multi-segment one (`lib/vendor`), which is exactly where the rule diverges from the
+    # single-component `homeOverlays` rule. A leading-dot name and a backslash (a legal Linux
+    # filename char, not a separator) are fine.
+    repo = ExtraRepo.model_validate({"url": "https://github.com/pvginkel/Lib", "path": good_path})
+    assert repo.path == good_path
+
+
+@pytest.mark.parametrize(
+    "bad_cwd",
+    ["/work", "/", "..", ".", "a/../b", "../x", "x/..", "", "   "],
+)
+def test_manifest_rejects_unsafe_cwd(bad_cwd: str) -> None:
+    # R1: `cwd` takes the SAME traversal rule as `repos[].path` (one rule, one message shape). An
+    # absolute `cwd` composes and launches today (the worker returns it verbatim), so this refuses
+    # an input that currently works.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"cwd": bad_cwd})
+    assert repr(bad_cwd) in str(exc.value)
+
+
+@pytest.mark.parametrize("good_cwd", ["Lib", "lib/vendor", "a/b/c", ".gradle"])
+def test_manifest_accepts_safe_cwd(good_cwd: str) -> None:
+    # R1: a non-blank, non-absolute, traversal-free cwd is accepted verbatim, multi-segment allowed.
+    assert Manifest.model_validate({"cwd": good_cwd}).cwd == good_cwd
+
+
+def test_manifest_absent_cwd_stays_valid() -> None:
+    # R1: `cwd` is optional — None means "the controller defaults it to the repo's own directory
+    # name". Absent is not blank; only a blank STRING is rejected (covered above).
+    assert Manifest.model_validate({}).cwd is None
+
+
+def test_manifest_rejects_duplicate_repo_path_both_authored() -> None:
+    # R3 (requirement 3): two repos landing the same authored path clobber each other on disk, so
+    # the duplicate is rejected — across shared and ordinary alike.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {
+                "repos": [
+                    {"url": "https://github.com/pvginkel/Alpha", "path": "same"},
+                    {"url": "https://github.com/pvginkel/Beta", "path": "same", "shared": True},
+                ]
+            }
+        )
+    assert repr("same") in str(exc.value)
+
+
+def test_manifest_rejects_duplicate_repo_path_derived_vs_authored() -> None:
+    # R3: the check runs on the EFFECTIVE path — one entry derives `Lib` from its url, the other
+    # authors `Lib`, and they collide even though only one wrote the value.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {
+                "repos": [
+                    {"url": "https://github.com/pvginkel/Lib"},
+                    {"url": "https://github.com/other/thing", "path": "Lib"},
+                ]
+            }
+        )
+    assert repr("Lib") in str(exc.value)
+
+
+def test_manifest_rejects_duplicate_repo_path_both_derived() -> None:
+    # R3: two urls that derive the same folder (`Lib`) collide with NEITHER entry authoring a path
+    # — this is the premise the retired controller test used to pin as valid.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate(
+            {
+                "repos": [
+                    {"url": "https://github.com/netide/Lib", "shared": True},
+                    {"url": "https://github.com/pvginkel/Lib.git", "shared": True},
+                ]
+            }
+        )
+    assert repr("Lib") in str(exc.value)
+
+
+def test_manifest_accepts_distinct_repo_paths() -> None:
+    # R3: distinct effective paths are fine (an empty or single-entry `repos` is never a duplicate).
+    manifest = Manifest.model_validate(
+        {
+            "repos": [
+                {"url": "https://github.com/pvginkel/Lib"},
+                {"url": "https://github.com/pvginkel/Other", "path": "vendor/other"},
+            ]
+        }
+    )
+    assert [r.path for r in manifest.repos] == ["Lib", "vendor/other"]
+
+
+def test_manifest_rejects_duplicate_service_bare_bare() -> None:
+    # R3 (requirement 4): two bare-string services with the same effective name are refused.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"services": ["postgres", "postgres"]})
+    assert repr("postgres") in str(exc.value)
+
+
+def test_manifest_rejects_duplicate_service_bare_and_selector() -> None:
+    # R3: a bare string and a `{use}` selector resolving to the SAME effective name collide — the
+    # effective name is the bare string / `ServiceSelector.use`.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"services": ["minio", {"use": "minio", "expose": [9000]}]})
+    assert repr("minio") in str(exc.value)
+
+
+def test_manifest_accepts_distinct_services() -> None:
+    # R3: distinct service names across the two forms are valid.
+    manifest = Manifest.model_validate(
+        {"services": ["postgres", {"use": "minio", "expose": [9000]}]}
+    )
+    assert len(manifest.services) == 2
+
+
+@pytest.mark.parametrize("bad_port", [0, -1, 65536])
+def test_manifest_port_rejects_out_of_range_number(bad_port: int) -> None:
+    # R3 (requirement 5): a `ports[].port` outside 1-65535 is a parse-time error naming it.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"ports": [{"name": "web", "port": bad_port}]})
+    assert repr(bad_port) in str(exc.value)
+
+
+@pytest.mark.parametrize("edge_port", [1, 65535])
+def test_manifest_port_accepts_boundary_numbers(edge_port: int) -> None:
+    # R3: the 1 and 65535 boundaries are valid.
+    manifest = Manifest.model_validate({"ports": [{"name": "web", "port": edge_port}]})
+    assert manifest.ports[0].port == edge_port
+
+
+@pytest.mark.parametrize("bad_port", [0, -1, 65536])
+def test_manifest_service_expose_rejects_out_of_range_number(bad_port: int) -> None:
+    # R3: an `expose` number on a service selector reaches the composed Service unfiltered, so it
+    # gets the same 1-65535 rule as `ports[].port`.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"services": [{"use": "minio", "expose": [bad_port]}]})
+    assert repr(bad_port) in str(exc.value)
+
+
+@pytest.mark.parametrize("bad_port", [0, -1, 65536])
+def test_manifest_toolchain_expose_rejects_out_of_range_number(bad_port: int) -> None:
+    # R3: a `tools[].use` selector's `expose` number gets the same 1-65535 rule.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"tools": [{"use": "esp-idf", "expose": [bad_port]}]})
+    assert repr(bad_port) in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("type_a", "type_b"),
+    [
+        ("tcp", "tcp"),  # same number + same protocol under distinct names — the plain collision
+        ("tcp", "tcp/udp"),  # tcp/udp occupies BOTH protocols → collides with tcp on the number…
+        ("udp", "tcp/udp"),  # …and with udp
+        ("http", "https"),  # http and https both derive TCP → collide on one number
+    ],
+)
+def test_manifest_rejects_colliding_port_protocol(type_a: str, type_b: str) -> None:
+    # R3 (requirement 6): two ports deriving the same Kubernetes Service port (same number +
+    # overlapping L4 protocol) are refused, naming the number. Distinct names, so the
+    # name-uniqueness rule is not what fires here.
+    ports = [
+        {"name": "a", "port": 8080, "type": type_a},
+        {"name": "b", "port": 8080, "type": type_b},
+    ]
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"ports": ports})
+    assert "8080" in str(exc.value)
+
+
+def test_manifest_accepts_tcp_and_udp_on_one_number() -> None:
+    # R3: `tcp:8080` + `udp:8080` occupy DIFFERENT L4 protocols on the same number — legal, exactly
+    # what the split-name Service emission exists for.
+    manifest = Manifest.model_validate(
+        {
+            "ports": [
+                {"name": "a", "port": 8080, "type": "tcp"},
+                {"name": "b", "port": 8080, "type": "udp"},
+            ]
+        }
+    )
+    assert [p.type for p in manifest.ports] == [PortType.tcp, PortType.udp]
+
+
+@pytest.mark.parametrize("bad_key", ["1BAD", "a-b", "", "has space"])
+def test_manifest_rejects_non_posix_secret_key(bad_key: str) -> None:
+    # R3 (requirement 7): a `secrets` key becomes an env-var name on the dev container, so a
+    # non-POSIX key is a parse-time error naming it.
+    with pytest.raises(ValidationError) as exc:
+        Manifest.model_validate({"secrets": {bad_key: "catalog-key"}})
+    assert repr(bad_key) in str(exc.value)
+
+
+@pytest.mark.parametrize("good_key", ["FOO", "_x", "A1_B"])
+def test_manifest_accepts_posix_secret_key(good_key: str) -> None:
+    # R3: a well-formed POSIX env-var name is accepted.
+    manifest = Manifest.model_validate({"secrets": {good_key: "catalog-key"}})
+    assert manifest.secrets[good_key] == "catalog-key"
+
+
+def test_manifest_secrets_validator_uses_the_shared_name_predicate() -> None:
+    # R3: like `env` (EN-15), the secrets rule IS the exported `is_valid_env_var_name` predicate, so
+    # the controller's guard rejects exactly what a manifest would. UNLIKE `env`, a platform-owned
+    # name is NOT rejected here — a secret key is author-chosen, not platform-scoped (D134 wording).
+    assert not is_valid_env_var_name("a-b")
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"secrets": {"a-b": "k"}})
+    assert Manifest.model_validate({"secrets": {"HOME": "k"}}).secrets["HOME"] == "k"
+
+
+def test_manifest_empty_collections_stay_valid() -> None:
+    # R1/R3: empty is never a duplicate or a bad value.
+    manifest = Manifest.model_validate({"services": [], "ports": [], "secrets": {}, "repos": []})
+    assert manifest.services == []
+    assert manifest.ports == []
+    assert manifest.secrets == {}
+    assert manifest.repos == []
+
+
+@pytest.mark.parametrize(
+    ("port_type", "expected"),
+    [
+        (PortType.http, ("TCP",)),
+        (PortType.https, ("TCP",)),
+        (PortType.tcp, ("TCP",)),
+        (PortType.udp, ("UDP",)),
+        (PortType.tcp_udp, ("TCP", "UDP")),
+    ],
+)
+def test_port_type_l4_protocols(port_type: PortType, expected: tuple[str, ...]) -> None:
+    # R3: the exported PortType -> L4 mapping task 02 consumes instead of restating. `tcp/udp`
+    # yields TCP BEFORE UDP — the controller emits `<base>-tcp` before `<base>-udp`, and that order
+    # is load-bearing (asserted controller-side).
+    assert port_type_l4_protocols(port_type) == expected
 
 
 @pytest.mark.parametrize("kind", [DeadWeightKind.shadowed, DeadWeightKind.orphaned])

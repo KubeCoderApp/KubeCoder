@@ -43,6 +43,7 @@ from .environment import (
     SambaCapability,
     ServiceStatus,
     Storage,
+    port_type_l4_protocols,
 )
 from .events import (
     AgentNotificationData,
@@ -165,6 +166,7 @@ __all__ = [
     "SambaCapability",
     "ServiceStatus",
     "Storage",
+    "port_type_l4_protocols",
     # events
     "AgentNotificationData",
     "EnvironmentDeletedData",

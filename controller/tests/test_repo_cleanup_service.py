@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from kubecoder_contracts import DeadWeightCopy, DeadWeightKind
 from kubecoder_controller.config import ControllerConfig, Settings
 from kubecoder_controller.errors import ProblemException
 from kubecoder_controller.metadata import MetadataStore
@@ -184,21 +185,23 @@ def test_cleanup_shadowed_accepts_interior_slash(
 
 
 def test_cleanup_refuses_a_traversing_detected_location(
-    config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
+    config: ControllerConfig,
+    settings: Settings,
+    metadata_store: MetadataStore,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # m4: a shadowed location comes from `ExtraRepo.path` off a hand-written manifest, which is an
-    # unvalidated str — a '..'-traversing value reaches the detector's output and must not be
-    # pointed at the removal primitives, even though it happens to resolve back inside work/.
+    # m4: `_is_addressable` refuses a '..'-traversing detected location — it is never pointed at the
+    # removal primitives, surfacing as a 409 with the target left on disk. After slice 065 R1 an
+    # on-disk manifest carrying such an `ExtraRepo.path` no longer parses, so the detector can no
+    # longer surface one FROM a manifest; the traversing copy is injected here instead. The guard
+    # still stands (task 02 keeps it), so its behaviour when a traversing location reaches it is
+    # pinned directly.
     svc = _svc(config, settings, metadata_store)
-    write_env(
-        metadata_store,
-        "proj-a1b2c3",
-        "ns/Repo",
-        manifest={"repos": [{"url": _URL, "path": "a/../b", "shared": True}]},
-    )
+    write_env(metadata_store, "proj-a1b2c3", "ns/Repo", manifest={"repos": []})
     work = metadata_store.env_dir("proj-a1b2c3") / "work"
-    (work / "a").mkdir(parents=True)
     (work / "b" / ".git").mkdir(parents=True)
+    traversing = DeadWeightCopy(kind=DeadWeightKind.shadowed, repo="ns/Repo", location="a/../b")
+    monkeypatch.setattr(svc._detector, "detect", lambda *a, **k: [traversing])
 
     with pytest.raises(ProblemException) as exc:
         svc.cleanup("proj-a1b2c3")

@@ -234,10 +234,15 @@ branch here, rather than the person creating the environment picking one.
 
 ### `cwd`
 
-Where a Claude session starts by default, and the directory `setup:` runs in. Relative to `/work`.
+Where a Claude session starts by default, and the directory `setup:` runs in. **Relative to
+`/work`** — a single name (`api`) or a nested path (`services/api`).
 
 - Default: the primary repository's own directory name (`/work/<repo>`).
-- **Read when the pod is built** — a sync will not apply it and will not warn.
+- **Must be relative and traversal-free.** An absolute value (`/work/api`), a `.` or `..` segment, or
+  a blank string is rejected when the file is parsed — the manifest is invalid, by the very same rule
+  a `repos:` `path` follows. A nested relative path is fine.
+- **Its *value* is read when the pod is built** — a sync will not apply a *changed* `cwd` and will
+  not warn. (A *malformed* `cwd` still fails the parse of any operation, a sync included.)
 - A session can always be launched somewhere else; see [which directory a new session starts
   in](../behavior/sessions.md#which-directory-a-new-session-starts-in).
 
@@ -255,10 +260,17 @@ Extra repositories checked out alongside the primary one. A list of entries:
 **Leave `path` out and you get the obvious folder.** The default is the directory `git clone <url>`
 would create: the last segment of the URL, with a trailing `/` ignored and a `.git` suffix stripped,
 spelled exactly as the URL spells it — `https://github.com/acme/Shared-Lib` lands at
-`/work/Shared-Lib`, capitals and all. Write `path` yourself only when you want a *different* folder;
-what you write is taken verbatim. If the URL has no folder name to give (it is just a host, or it
+`/work/Shared-Lib`, capitals and all. If the URL has no folder name to give (it is just a host, or it
 ends in `/.`, `/..` or `/.git`), the manifest is rejected; the reported detail names the URL and
 which `repos:` entry it is — give that entry an explicit `path`.
+
+**Write `path` yourself only when you want a *different* folder — and it must be relative.** What you
+write lands verbatim as the folder name, but it has to be a **relative, traversal-free** path: not
+absolute, no `.` or `..` segment (a nested `lib/vendor` is fine). A value like `/work`, `a/../b` or
+`./Lib` is rejected when the file is parsed — an absolute or traversing path would otherwise clone
+outside `/work`. This is the **same rule** as [`cwd`](#cwd); neither key is special. No two entries
+may land the **same** `path` either — across shared and ordinary repos, whether written or derived —
+and a collision is a parse error too.
 
 - An **ordinary** entry (`shared` absent or `false`): adding one is picked up by a sync — the missing
   checkout is cloned, no restart needed (class 1: a `safe-sync` does it as long as nothing
@@ -315,8 +327,11 @@ gives a service a data folder, that data lives in the environment's own storage 
 restart (a service the catalog declares no data folder for is ephemeral — its writes go with the
 pod). A name the catalog does not have is **dropped**: the environment starts without that sidecar,
 its data directory and its ports, and says so on its card ([a mistyped catalog
-name](#a-mistyped-catalog-name)). **Forces a restart** — both adding/removing a service and changing
-its `expose` list.
+name](#a-mistyped-catalog-name)).
+
+Listing the **same service twice** — two bare names, or a bare name and a `use:` selector for the
+same service — is rejected when the file is parsed. Each `expose` port number must be between **1
+and 65535**. **Forces a restart** — both adding/removing a service and changing its `expose` list.
 
 ### `tools`
 
@@ -486,6 +501,11 @@ starts without it, with a warning on its card ([a mistyped catalog
 name](#a-mistyped-catalog-name)). Code that needs the variable fails when you run it, not at
 startup.
 
+The **key** on the left must be a valid environment-variable name — a letter or `_`, then letters,
+digits and `_`. A key like `1KEY` or `MY-KEY` is rejected when the file is parsed. (There is no
+restriction on which names you may use here, unlike [`env`](#env) — a `secrets` key is yours to
+choose.)
+
 **Forces a restart.**
 
 ### `packages`
@@ -577,6 +597,12 @@ How the port is reached:
 - `http` + `sslOffload: true` → **`https://<name>.<env-id>.home`**, no port number: the platform
   terminates TLS for that hostname and forwards plain HTTP to your app, which needs no certificate
 - `tcp` / `udp` / `tcp/udp` → reachable on `<env-id>.home:<port>`, but not a URL
+
+The port **number** must be between **1 and 65535**. And no two ports may resolve to the **same
+Service port** — the same number *and* an overlapping transport. `tcp/udp` counts as both TCP and
+UDP on its number, so `tcp/udp: 8080` clashes with `tcp: 8080` or with `udp: 8080`; a plain
+`tcp: 8080` and `udp: 8080` on the same number is fine. Either problem is rejected when the file is
+parsed.
 
 #### When a `ports:` edit takes effect
 
@@ -690,6 +716,16 @@ The file is rejected in two places. Start here:
 - `activationWrapper`, when present, must be a non-empty argv whose first element is not blank.
 - A `homeOverlays` entry must be a single home-relative directory name (no `/`, not absolute, not
   `.` or `..`).
+- A `repos:` `path` and [`cwd`](#cwd) must be **relative and traversal-free** — not absolute, no `.`
+  or `..` segment (a nested `lib/vendor` is fine). The same rule applies to both keys.
+- No two `repos:` entries may land the **same** `path` — across shared and ordinary repos, whether
+  each wrote it or each derived it from the URL.
+- No two `services:` entries may name the **same** service (two bare names, or a bare name and a
+  `use:` selector for it).
+- A `ports:` `port`, and every `expose:` number, must be **1–65535**; and no two ports may resolve to
+  the same Service port (same number + overlapping transport, counting `tcp/udp` as both).
+- A `secrets:` **key** must be a valid environment-variable name (a letter or `_`, then letters,
+  digits and `_`).
 
 **When the environment is composed** — these depend on the deployment's catalog and on how names
 collide inside the pod, so a file that parses can still be rejected here:
@@ -702,8 +738,8 @@ collide inside the pod, so a file that parses can still be rejected here:
   an error (`cache` is not). By the same rule, two entries that reduce to the same name — yours
   `gradle` and a selected toolchain's `.gradle` — cannot coexist.
 - A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
-  shared repo's; and two shared repos landing on the same `path` — whether they each wrote it or each
-  left it out and derived it (two URLs ending in the same repository name derive the same folder).
+  shared repo's. (Two repos landing on the same `path` are caught **earlier**, when the file is
+  parsed — see the list above.)
 
 A **[mistyped catalog name](#a-mistyped-catalog-name) is deliberately not on either list.** It is
 resolved when the environment is composed, like the rules just above — but it does not reject

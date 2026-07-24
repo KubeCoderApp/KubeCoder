@@ -34,7 +34,8 @@ annotations`.
 Cross-field and format invariants are expressed as a `@model_validator(mode="after")` that
 returns `self` and raises `ValueError` with a message **naming the offending element** — see
 the RFC-1123 DNS-label checks and the tool/service/port uniqueness rules in `manifest.py`.
-Keep validation in the model, not in the callers.
+Keep validation in the model, not in the callers. The full parse-time rule set the manifest
+enforces, and the fail-at-parse principle behind it, is [manifest-validation.md](manifest-validation.md).
 
 ## Module docstring convention
 
