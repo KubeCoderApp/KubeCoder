@@ -26,6 +26,9 @@ doc. Read the entry for the area you're working in.
   backwards-compat, no API versioning, no tombstones; deployed as one set.
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars use a
   single `KUBECODER_` prefix; required upstream names (`GH_TOKEN`, `TZ`, `HOME`, …) are exempt.
+- [conventions/grounding-ledger.md](conventions/grounding-ledger.md) — the AI workflow's
+  claim→source ledgers: one-line `G-NNN` entry format, greppable anchors, the `grounding_check.py`
+  drift checker, and the tiered drift handling (repair → scoped re-ground → operator).
 - [conventions/no-database.md](conventions/no-database.md) — no database: env state lives in k8s
   objects labelled `env-id`; the controller reconciles from the cluster, the bot from the controller.
 - [conventions/operator-manual.md](conventions/operator-manual.md) — the user-facing manual
