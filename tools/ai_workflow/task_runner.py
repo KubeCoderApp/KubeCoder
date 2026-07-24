@@ -1290,14 +1290,21 @@ class Runner:
         # ---- review loop ----
         if ts["stage"] == "review":
             while True:
-                if not reattach_pending("code-reviewer"):
-                    ts["review_rounds"] += 1
-                r = ts["review_rounds"]
+                # The round number is proposed here and only BANKED once the
+                # round actually produced a review (below). A round that died
+                # — blocked, protocol failure, a session-limit window — funds
+                # nothing and reviewed nothing, so it may move neither the
+                # counter the funding bar reads nor the reviewed_head the next
+                # round's scope is measured from (slice 110 task 07: one dead
+                # round both raised the bar and forced a cold full re-review).
+                # A reattached round was already banked before the crash.
+                r = ts["review_rounds"] + (0 if reattach_pending("code-reviewer")
+                                           else 1)
                 # Round 1 reviews the whole branch; later rounds verify the
                 # previous round's findings against just the fix range. Full
                 # review is the fallback whenever there is no usable range
-                # (blocked-reviewer retry on an unchanged HEAD, resumed old
-                # state without reviewed_head).
+                # (a retry on an unchanged HEAD, resumed old state without
+                # reviewed_head).
                 head = self.git("rev-parse", "HEAD")
                 prev_head = ts.get("reviewed_head")
                 gate_line = self._gate_line(ts, task_dir, head)
@@ -1321,20 +1328,24 @@ class Runner:
                         verdict_path=task_dir / f"review_result_r{r}.json",
                         gate_line=gate_line,
                     )
-                ts["reviewed_head"] = head
-                self._save_state()
                 verdict, _ = self._spawn(
                     "code-reviewer", reviewer_prompt,
                     project_dir, task_dir / f"review_result_r{r}.json",
                     task_id, r, agent="code-reviewer",
                 )
+                if verdict["outcome"] == "blocked" or verdict.get("_protocol_failure"):
+                    # No review verdict and no review file: nothing to bank.
+                    # The consult decides retry-or-bail; a retry re-dispatches
+                    # this same round number against the same scope.
+                    handle_blocked(verdict, "code-reviewer")
+                    continue
+                # A real verdict: this round is spent, and its HEAD is what the
+                # next round's fix range is measured against.
+                ts["review_rounds"] = r
+                ts["reviewed_head"] = head
+                self._save_state()
                 if verdict["outcome"] == "signoff":
                     break
-                if verdict["outcome"] == "blocked" or verdict.get("_protocol_failure"):
-                    if handle_blocked(verdict, "code-reviewer") == "retry":
-                        ts["review_rounds"] -= 1
-                        self._save_state()
-                    continue
                 # issues / critical → the funding decision. Round 1's fix is
                 # automatic (the modal healthy task is r1-issues → fix →
                 # r2-signoff; a consult there buys nothing). From round 2 on —

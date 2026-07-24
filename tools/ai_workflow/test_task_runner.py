@@ -11,6 +11,7 @@ Run: `python3 tools/ai_workflow/test_task_runner.py` or via pytest.
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -149,6 +150,8 @@ class SpawningRunner(ScriptedRunner):
         result.session_id = f"sess-{len(self.sessions)}"
         if on_session:
             on_session(result.session_id)
+        if payload is TIMED_OUT:
+            raise subprocess.TimeoutExpired("claude", timeout)
         if isinstance(payload, str):
             result.result_text = payload
             return 1, result
@@ -159,6 +162,7 @@ class SpawningRunner(ScriptedRunner):
 
 SESSION_LIMIT_TEXT = ("You've hit your session limit · resets 10:10pm "
                       "(Europe/Amsterdam)")
+TIMED_OUT = object()   # a script step whose session never returns
 
 
 def make_slice(tmp, tasks=("01_first",), project="controller", grade=None):
@@ -1224,6 +1228,76 @@ def test_review_round2_unchanged_head_falls_back_to_full_prompt():
         assert all("complete branch diff" in p for p in reviews), (
             "an unchanged HEAD must never produce a delta-scoped review"
         )
+
+
+def test_dead_review_round_advances_nothing():
+    """A review round that produced no verdict and no review file reviewed
+    nothing: it may not spend a round, and above all it may not stamp
+    reviewed_head — the retried round must be scoped exactly as the dead one
+    was, not cold-restarted over the whole branch (slice 110 task 07)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+
+        class MovingHeadRunner(ScriptedRunner):
+            def _spawn(self, role, *a, **kw):
+                out = super()._spawn(role, *a, **kw)
+                if role == "code-writer":
+                    self.fake_git.head = f"h{len(self.spawned)}"
+                return out
+
+        script = [
+            V["writer_done"],                        # head → h1
+            V["review_issues"], V["writer_done"],    # round 1, fix → head h3
+            ("code-reviewer", {"outcome": "blocked", "summary": "died"}),
+            ("consult", {"outcome": "retry", "summary": "run it again"}),
+            V["review_issues"],                      # the retried round 2
+            ("consult", {"outcome": "merge", "summary": "advisory only"}),
+            V["verify_clean"],
+        ]
+        r = MovingHeadRunner(slice_dir, script)
+        r.fake_git.diff_files = "controller/src/store.py"   # a real fix round
+        assert run_to_exit(r) == 0
+        assert not r.script, "not every scripted verdict was consumed"
+        reviews = [p for role, p in r.prompts if role == "code-reviewer"]
+        assert "complete branch diff" in reviews[0]
+        assert reviews[1] == reviews[2], (
+            "the retried round must review the same range as the dead one")
+        assert "h1..HEAD" in reviews[2] and "review round 2" in reviews[2]
+        state = json.loads((slice_dir / "state.json").read_text())
+        ts = state["tasks"]["01_first"]
+        assert ts["review_rounds"] == 2, "the dead round spent nothing"
+        assert ts["reviewed_head"] == "h3"
+        # the dead round funded nothing either: the funding consult that ran
+        # judged round 2, at round 2's bar
+        fund = next(p for role, p in r.prompts
+                    if role == "consult" and "funding bar" in p)
+        assert "Review round 2" in fund and "harm the product" in fund
+
+
+def test_timed_out_review_round_resumes_as_the_same_round():
+    """A bail mid-review leaves the round unbanked, so the resumed run
+    re-dispatches that round number — a killed round never eats review budget
+    (nor pushes the next `issues` verdict into a funding consult early)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        r = SpawningRunner(slice_dir, [V["writer_done"],
+                                       ("code-reviewer", TIMED_OUT)])
+        with patched(task_runner, run_claude=r.run_claude,
+                     run_grounding_check=lambda *a, **kw: None):
+            assert run_to_exit(r) == 3
+        assert json.loads(
+            (slice_dir / "bailout.json").read_text())["reason"] == "timeout"
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["tasks"]["01_first"]["review_rounds"] == 0
+        assert "reviewed_head" not in state["tasks"]["01_first"]
+
+        r2 = ScriptedRunner(slice_dir, [V["review_signoff"], V["verify_clean"]],
+                            resume=True)
+        r2.fake_git.branches.add("task/074-01")
+        assert run_to_exit(r2) == 0
+        assert r2.spawned[0][:3] == ("code-reviewer", "01_first", 1)
+        final = json.loads((slice_dir / "state.json").read_text())
+        assert final["tasks"]["01_first"]["review_rounds"] == 1
 
 
 def test_orchestrator_session_recorded_from_env():
