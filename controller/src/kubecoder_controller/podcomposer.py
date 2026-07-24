@@ -59,13 +59,13 @@ The env home is split into **three storage tiers** mounted over a single shared 
   ``.local/bin/claude`` lives) instead of the home-seed init. No home overlay is a per-pod
   ``emptyDir`` any more (``HOME_OVERLAY_DIRS`` is empty — D116).
 - **Per-env persistent** (``hostPath`` under ``<env-id>/home/<dir>``) — a controller system list
-  (``.cache``/``.npm``/``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``/
-  ``.npm-global``/``.vscode-cli-data``) unioned-and-deduplicated with the manifest's
+  (``.cache``/``.vscode-cli-servers``/``.vscode-server``/``.vscode-remote-containers``/
+  ``.vscode-cli-data``) unioned-and-deduplicated with the manifest's
   ``home_overlays`` AND every selected toolchain's ``home_overlays``
   (see ``persistent_overlay_dirs``). Each is backed
   by durable per-env host storage (like ``work/`` and the sidecar subfolders), mounted at
-  ``$HOME/<dir>``, **starts empty** (never image-seeded — slice 036 already un-baked ``.cache``/
-  ``.npm`` from the dev image), and survives a pod restart / stop→start. ``.vscode-cli-data`` holds
+  ``$HOME/<dir>``, **starts empty** (never image-seeded), and survives a pod
+  restart / stop→start. ``.vscode-cli-data`` holds
   the VS Code CLI's tunnel-state file ``code_tunnel.json`` (``VSCODE_CLI_DATA_DIR``); persisting the
   dir per-env means the tunnel identity survives the pod, and — rooted at the per-env ``env_root`` —
   it stays distinct per env, so two concurrent envs keep distinct tunnel ids (D088).
@@ -187,18 +187,17 @@ HOME_OVERLAY_DIRS: tuple[str, ...] = ()
 # The controller's built-in per-env persistent overlay dirs (D096): each is hostPath-backed
 # under ``<env-id>/home/<dir>`` (not an emptyDir, not the shared home), starts empty, and
 # survives a pod restart. Unioned-and-deduplicated with the manifest's ``home_overlays`` AND
-# every selected toolchain's ``home_overlays`` by ``persistent_overlay_dirs``. ``.cache``/``.npm``
-# live here (their caches are worth keeping per env); the VS Code server trees keep a
-# tunnel/remote session's installed servers per env; ``.vscode-cli-data`` holds the tunnel's
-# ``code_tunnel.json`` identity (per env, so it survives the pod — D088). New entries are appended
-# last so the existing entries' order stays stable.
+# every selected toolchain's ``home_overlays`` by ``persistent_overlay_dirs``. ``.cache`` lives
+# here (generic enough that every env benefits); tool-specific caches (e.g. npm's ``.npm``) are
+# NOT built in — the toolchain that owns the tool declares them (slice 116). The VS Code server
+# trees keep a tunnel/remote session's installed servers per env; ``.vscode-cli-data`` holds the
+# tunnel's ``code_tunnel.json`` identity (per env, so it survives the pod — D088). New entries are
+# appended last so the existing entries' order stays stable.
 SYSTEM_PERSISTENT_OVERLAY_DIRS = (
     ".cache",
-    ".npm",
     ".vscode-cli-servers",
     ".vscode-server",
     ".vscode-remote-containers",
-    ".npm-global",
     ".vscode-cli-data",
 )
 # The per-env folder level under which each catalog service's persistent data subfolder lives
@@ -212,8 +211,8 @@ LOCAL_OVERLAY_DIRNAME = ".local"
 # tunnel identity survives the pod.
 VSCODE_DATA_DIRNAME = ".vscode-cli-data"
 # Single dotfiles the image owns; seeded once-if-absent into the shared home at start (a dir
-# overlay can't project an individual file). ``.npmrc`` dropped (D116): the dev image bakes none
-# and the ``.npm-global`` prefix is wired via /etc/profile.d, so its seed copy was a no-op.
+# overlay can't project an individual file). ``.npmrc`` dropped (D116): the dev image bakes none,
+# so its seed copy was a no-op.
 HOME_DOTFILES = (".bash_logout", ".bashrc", ".profile")
 # Where the home-seed init container sees the shared home (mounted aside, not over /home/<user>).
 _SHARED_HOME_STAGE = "/shared-home"
@@ -406,8 +405,8 @@ def validate_home_overlays(manifest: Manifest, config: ControllerConfig) -> None
        is a dedup → ``continue``, never a collision. This matches :func:`persistent_overlay_dirs`,
        which already silently dedups identical dirnames.
     2. **Built-in-tier collision** — a NON-verbatim dir whose derived ``vol`` is a reserved built-in
-       name (the ImageVolume ``.local`` or a per-pod ephemeral). So ``.npm-global`` (now a verbatim
-       system-list member) is an allowed dedup, but ``npm-global``/``local`` are rejected.
+       name (the ImageVolume ``.local`` or a per-pod ephemeral). So ``.cache`` (a verbatim
+       system-list member) is an allowed dedup, but ``cache``/``local`` are rejected.
     3. **Different-dotting collision** — two DIFFERENT dirnames deriving the same ``vol`` (e.g.
        manifest ``gradle`` + toolchain ``.gradle`` → both ``home-gradle``) cannot coexist; named
        with both sources.
@@ -1648,8 +1647,8 @@ class PodComposer:
         ``.bashrc``/``.profile``/``.bash_logout`` into the shared home **only when the shared home
         does not already have that file**, so a user-edited dotfile is never clobbered (the old
         ``cp -a`` overwrote every start; that is what makes slice 052's prompt snippet durable). No
-        overlay-copy step any more — the per-pod image-seeded overlay set is empty (``.npm-global``
-        moved to the per-env persistent tier, which starts empty). Runs as root so ``cp -a`` can
+        overlay-copy step any more — the per-pod image-seeded overlay set is empty
+        (``HOME_OVERLAY_DIRS``). Runs as root so ``cp -a`` can
         preserve times/ownership onto the shared-home mountpoint; the copied files keep the image's
         ownership (uid 1000)."""
         home = self._config.storage.home_path
@@ -2268,7 +2267,7 @@ def _tool_parity_entries(
 
 
 def _overlay_volume(dirname: str) -> str:
-    """A k8s-safe volume name for a home overlay dir (``.npm-global`` → ``home-npm-global``)."""
+    """A k8s-safe volume name for a home overlay dir (``.cache`` → ``home-cache``)."""
     return f"home-{dirname.lstrip('.')}"
 
 

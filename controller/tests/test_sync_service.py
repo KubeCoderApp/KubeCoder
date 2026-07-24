@@ -484,12 +484,13 @@ def test_sync_invalid_home_overlay_is_422(
     config: ControllerConfig, settings: Settings, metadata_store: MetadataStore
 ) -> None:
     # TS-SYN-04 (F4, D096): the running side composes from a clean manifest, but the on-disk
-    # manifest now declares a STILL-rejected cross-tier home overlay ('npm-global' — the
-    # alternate-dotting bypass; '.npm-global' itself is now a valid dedup, so the invalid example
-    # switched off it). compose() on the candidate raises ManifestInvalid (validate_home_overlays in
-    # _pod), which the sync wrapper maps to a clean 422 — the guard surfaces, no ensure_env call.
+    # manifest now declares a STILL-rejected cross-tier home overlay ('cache' — the
+    # alternate-dotting bypass of the system .cache; 'npm-global' stopped colliding when
+    # .npm-global left the system list, slice 116). compose() on the candidate raises
+    # ManifestInvalid (validate_home_overlays in _pod), which the sync wrapper maps to a clean
+    # 422 — the guard surfaces, no ensure_env call.
     on_disk = copy.deepcopy(SAMPLE_MANIFEST)
-    on_disk["homeOverlays"] = ["npm-global"]
+    on_disk["homeOverlays"] = ["cache"]
     context, _ = _make_running(
         config,
         settings,

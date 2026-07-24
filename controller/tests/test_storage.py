@@ -78,32 +78,32 @@ def test_ensure_env_creates_home_and_sidecars(tmp_path: Path) -> None:
     assert (base / "sidecars" / "postgres").is_dir()
 
 
-def test_ensure_env_provisions_npm_global_and_toolchain_overlays(tmp_path: Path) -> None:
-    # TS-STO-01 (slice 054): ensure_env provisions home/.npm-global (re-tiered to persistent, D116)
-    # and any toolchain overlay dir under <env-id>/home/<dir>, driven by the widened overlay list.
+def test_ensure_env_provisions_declared_and_toolchain_overlays(tmp_path: Path) -> None:
+    # TS-STO-01 (slice 054): ensure_env provisions any declared overlay dir (manifest or
+    # toolchain) under <env-id>/home/<dir>, driven by the widened overlay list.
     mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [".cache", ".npm-global", ".espressif"], [])
+    mgr.ensure_env("env-1", [".cache", ".m2", ".espressif"], [])
     base = tmp_path / "env" / "envs" / "1"
-    assert (base / "home" / ".npm-global").is_dir()
+    assert (base / "home" / ".m2").is_dir()
     assert (base / "home" / ".espressif").is_dir()
     assert (base / "home" / ".cache").is_dir()
 
 
-def test_reset_work_preserves_npm_global(tmp_path: Path) -> None:
-    # TS-STO-02 (RE-01): a reset wipes only work/ and preserves home/ persistent overlays incl. the
-    # re-tiered .npm-global (and the toolchain overlays + sidecars/).
+def test_reset_work_preserves_home_overlays(tmp_path: Path) -> None:
+    # TS-STO-02 (RE-01): a reset wipes only work/ and preserves the home/ persistent overlays
+    # (manifest- and toolchain-declared alike) + sidecars/.
     mgr = _manager(tmp_path)
-    mgr.ensure_env("env-1", [".npm-global", ".espressif"], ["postgres"])
+    mgr.ensure_env("env-1", [".m2", ".espressif"], ["postgres"])
     base = tmp_path / "env" / "envs" / "1"
     (base / "work" / "checkout").mkdir(parents=True)
-    (base / "home" / ".npm-global" / "blob").write_text("n", encoding="utf-8")
+    (base / "home" / ".m2" / "blob").write_text("n", encoding="utf-8")
     (base / "home" / ".espressif" / "tc").write_text("e", encoding="utf-8")
     (base / "sidecars" / "postgres" / "data").write_text("pg", encoding="utf-8")
 
     mgr.reset_work("env-1")
 
     assert not (base / "work" / "checkout").exists()  # work/ wiped
-    assert (base / "home" / ".npm-global" / "blob").read_text(encoding="utf-8") == "n"
+    assert (base / "home" / ".m2" / "blob").read_text(encoding="utf-8") == "n"
     assert (base / "home" / ".espressif" / "tc").read_text(encoding="utf-8") == "e"
     assert (base / "sidecars" / "postgres" / "data").read_text(encoding="utf-8") == "pg"
 

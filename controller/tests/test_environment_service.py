@@ -333,8 +333,9 @@ def test_create_provisions_home_overlays_and_sidecars(tmp_path: Path) -> None:
 
 
 def test_create_provisions_npm_global_overlay(tmp_path: Path) -> None:
-    # TS-ENV-04 (F1 create-side mirror): a manifest homeOverlays ['.npm-global'] now SUCCEEDS (a
-    # verbatim-system dedup) — exactly one <env-id>/home/.npm-global dir, no recorded error, a pod.
+    # Reframed by slice 116: .npm-global left the system list, so a manifest homeOverlays
+    # ['.npm-global'] is an ORDINARY declared overlay (no longer a verbatim-system dedup) —
+    # still succeeds: exactly one <env-id>/home/.npm-global dir, no recorded error, a pod.
     manifest = {
         "cwd": "DesignAssistant",
         "capabilities": {"github": "rw"},
@@ -726,10 +727,11 @@ def test_the_env_card_agrees_with_the_degrade_warnings_it_carries(tmp_path: Path
     assert any("ghost-service" in t for t in texts)
 
 
-# 'npm-global' is the alternate-dotting bypass (derived home-npm-global collides on the DERIVED
-# name even though the authored string differs from .npm-global — M1); '.local' is the ImageVolume
-# tier. '.npm-global' is NO LONGER here — now a legitimate verbatim-system dedup (F3/slice 054).
-@pytest.mark.parametrize("bad_overlay", ["...", "npm-global", ".local"])
+# 'cache' is the alternate-dotting bypass (derived home-cache collides with the system .cache on
+# the DERIVED name even though the authored string differs — M1); '.local' is the ImageVolume
+# tier. 'npm-global' is NO LONGER here — .npm-global left the system list (slice 116), so the
+# spelling collides with nothing and is a valid ordinary overlay.
+@pytest.mark.parametrize("bad_overlay", ["...", "cache", ".local"])
 def test_create_invalid_overlay_records_error_and_leaves_no_stray_dir(
     tmp_path: Path, bad_overlay: str
 ) -> None:
