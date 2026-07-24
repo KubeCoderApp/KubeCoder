@@ -472,8 +472,8 @@ entry becomes a Kubernetes volume named after the directory minus its leading do
 `home-gradle`), and it is that derived name that has to be unique. A toolchain declaring `gradle`
 therefore collides with a repository declaring `.gradle`: same derived name, not an exact-dirname
 repeat, so it is a conflict rather than a deduplication, and it is rejected naming both sources. The
-same rejection catches a differently-dotted spelling of a built-in directory (`npm-global` for the
-built-in `.npm-global`, or `local`) and an entry whose derived name is not a valid DNS label.
+same rejection catches a differently-dotted spelling of a built-in directory (`cache` for the
+built-in `.cache`, or `local`) and an entry whose derived name is not a valid DNS label.
 
 That rejection surfaces exactly where every other bad-manifest rejection does, in **every**
 environment that selects the toolchain and declares the other spelling: creating, starting or

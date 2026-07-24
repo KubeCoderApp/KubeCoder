@@ -285,14 +285,14 @@ layers as overlays (D096):
   `$HOME/.local` (the kubelet distributes it, where `.local/bin/claude` lives — D075), not seeded. No
   home overlay is a per-pod `emptyDir` any more (`HOME_OVERLAY_DIRS` is empty — D116), and the
   home-seed init copies no overlay.
-- **Per-env persistent** (`hostPath`) — the system list `.cache`/`.npm`/`.vscode-cli-servers`/
-  `.vscode-server`/`.vscode-remote-containers`/`.npm-global`/`.vscode-cli-data` unioned-and-deduplicated
+- **Per-env persistent** (`hostPath`) — the system list `.cache`/`.vscode-cli-servers`/
+  `.vscode-server`/`.vscode-remote-containers`/`.vscode-cli-data` unioned-and-deduplicated
   with the manifest's `homeOverlays` **and the `home_overlays` of every toolchain that is both selected
   and present in the catalog** (D115), each backed by a
   durable per-env dir at `home/<dir>` (under the nested env root), mounted at `$HOME/<dir>`, starting
   empty and surviving a restart. The dedup is by exact dirname, in order system → manifest → toolchain.
   The same list (`persistent_overlay_dirs`) drives both the pod volumes/mounts and the host-side
-  mkdir+chown (`storage.ensure_env`), so they can't drift. `.cache`/`.npm` live here, and
+  mkdir+chown (`storage.ensure_env`), so they can't drift. `.cache` lives here, and
   `.vscode-cli-data` too (D088 — the VS Code CLI's data dir, `VSCODE_CLI_DATA_DIR`; persisting it
   per-env means its `code_tunnel.json` tunnel identity survives the pod, and being rooted at the
   per-env root two concurrent envs keep distinct tunnel ids). An overlay entry (manifest or toolchain)

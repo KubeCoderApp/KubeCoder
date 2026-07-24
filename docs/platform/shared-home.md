@@ -44,17 +44,17 @@ overlays on the env pod and provisions their on-share backing (see the controlle
   itself stays shared too — its `settings.json`, the SessionStart hook, and `record_session.sh` live
   here — but the **per-env Claude preamble is no longer a shared-home file** (see below).
 - **Per-pod** — no home directory is a per-pod `emptyDir` overlay any more: the controller's
-  image-seeded overlay list is empty (D116 re-tiered `.npm-global` to the per-env persistent tier, and
-  slice 105 moved `.vscode-cli-data` there too). The one per-pod home mount is `.local`, a Kubernetes
-  ImageVolume mounting the local-home image's root directly — distributed by the kubelet, not seeded.
+  image-seeded overlay list (`HOME_OVERLAY_DIRS`) is empty (D116). The one per-pod home mount is
+  `.local`, a Kubernetes ImageVolume mounting the local-home image's root directly — distributed by
+  the kubelet, not seeded.
 - **Per-env persistent** (`hostPath` under `<env-id>/home/<dir>`) — a controller system list
-  (`.cache`, `.npm`, `.vscode-cli-servers`, `.vscode-server`, `.vscode-remote-containers`,
-  `.npm-global`, `.vscode-cli-data`) unioned and deduplicated with **two** author-supplied sources: the manifest's
+  (`.cache`, `.vscode-cli-servers`, `.vscode-server`, `.vscode-remote-containers`,
+  `.vscode-cli-data`) unioned and deduplicated with **two** author-supplied sources: the manifest's
   `homeOverlays` and the `homeOverlays` of every toolchain **selected and present in the catalog**
   (D115). So a *toolchain*, not only a repo, extends this tier — a toolchain that needs a durable
   home path declares it on its own catalog entry instead of leaving that requirement to every repo
   that selects it. Each dir is durable per-env host storage (like the work tree), **starts empty**
-  (never image-seeded — the dev image no longer bakes content into `.cache`/`.npm`), and survives a
+  (never image-seeded — the dev image no longer bakes content into `.cache`), and survives a
   pod restart / stop→start. `.vscode-cli-data` joined this tier in slice 105, so an env's
   `code_tunnel.json` tunnel identity survives the pod — the basis for reusing the same tunnel on a
   restart and for the controller reclaiming its reservation slot off `/zfs` after the pod is gone (see

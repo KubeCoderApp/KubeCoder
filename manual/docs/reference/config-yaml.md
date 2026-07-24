@@ -597,7 +597,7 @@ clean, successful sync and the environment's Service is left exactly as it was. 
 ### `homeOverlays`
 
 Extra directories in the environment's home that are **persisted per environment**, on top of the
-built-in list — which already covers `.cache`, `.npm`, `.npm-global` and the VS Code server
+built-in list — which already covers `.cache` and the VS Code server
 directories. Use it for a package manager's cache or toolchain store that would otherwise be
 re-downloaded on every pod start:
 
@@ -609,8 +609,8 @@ homeOverlays:
 
 Each entry is a **single direct child** of the home directory: not absolute, no `/`, not `.` or
 `..`. Anything else is rejected. Naming a built-in directory **verbatim** is harmless — the lists are
-merged, not duplicated — but naming one with different dotting (`npm-global` for the built-in
-`.npm-global`) is an error, as are two entries that reduce to the same name; see
+merged, not duplicated — but naming one with different dotting (`cache` for the built-in
+`.cache`) is an error, as are two entries that reduce to the same name; see
 [Validation](#validation-and-where-the-errors-show-up).
 
 **A selected toolchain can contribute overlays too.** A catalog toolchain declares the persistent
@@ -698,8 +698,8 @@ collide inside the pod, so a file that parses can still be rejected here:
   KubeCoder's own `home-seed` init container.
 - A `homeOverlays` entry whose **derived volume name** (the directory minus its leading dot:
   `.gradle` → `gradle`) is not a valid DNS label, or collides with a built-in one. Naming a built-in
-  **verbatim** is a harmless duplicate (`.npm-global` is fine), but naming it *differently dotted* is
-  an error (`npm-global` is not). By the same rule, two entries that reduce to the same name — yours
+  **verbatim** is a harmless duplicate (`.cache` is fine), but naming it *differently dotted* is
+  an error (`cache` is not). By the same rule, two entries that reduce to the same name — yours
   `gradle` and a selected toolchain's `.gradle` — cannot coexist.
 - A `shared: true` repo whose URL does not parse, or whose derived clone folder collides with another
   shared repo's; and two shared repos landing on the same `path` — whether they each wrote it or each
