@@ -37,9 +37,10 @@ is [`docs/conventions/task-workflow.md`](../../docs/conventions/task-workflow.md
    Exit 3 (MISSING/GONE entries): dispatch the `slice-grounder` in worklist mode with the
    checker's filtered `--json` output; it confirms/updates/falsifies exactly those entries. If it
    reports a falsified **load-bearing** claim (tier 3): **stop — do not launch the runner, do not
-   patch plans.** Notify the operator naming the falsified claims; the slice needs regrounding,
-   and the operator will normally restart the run fresh from the corrected state — a clean stop
-   beats an orchestrator steering around a mid-session correction.
+   patch plans.** Notify the operator naming the falsified claims and the recovery path: the
+   ledger is already corrected, so the normal next step is a fresh `/plan-slice` re-plan (its
+   "re-plan, don't patch" rule), or a scoped amendment if the operator judges the fallout local
+   to one task. A clean stop beats an orchestrator steering around a mid-session correction.
 4. **Board.** Move the slice's Kanban card (`[NNN] …`, in Ready) to **In Progress**.
 
 ## Step 2: Launch the runner

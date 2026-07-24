@@ -72,11 +72,12 @@ The checker's outcome routes mechanically; **only tier 3 reaches the operator**:
 - **Tier 2 — MISSING/GONE.** A scoped re-grounding pass (`slice-grounder` in worklist mode) gets
   the checker's filtered JSON as its **whole** worklist: confirm, update, or falsify exactly
   those entries — never a fresh full grounding.
-- **Tier 3 — a load-bearing claim falsified.** Stop and tell the operator the slice needs
-  regrounding; do not repair plans in-session. The operator will normally **restart the slice
-  run from the corrected state** — a fresh orchestrator that sees target state from the start
-  beats one steering around a mid-session correction — so the escalation's job is a clean stop
-  and a precise list of what was falsified, not remediation.
+- **Tier 3 — a load-bearing claim falsified.** Stop; do not repair plans in-session. The
+  re-grounding pass has already corrected the ledger, so the escalation names the falsified
+  claims **and the recovery path — normally a fresh `/plan-slice` re-plan** ("re-plan, don't
+  patch"), which reads the corrected ledger from its first turn. A fresh session that sees
+  target state from the start beats one steering around a mid-session correction; the
+  escalation's job is a clean stop and a precise list, not remediation.
 
 Where it runs:
 
