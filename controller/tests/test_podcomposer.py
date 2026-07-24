@@ -698,13 +698,20 @@ def test_run_kubecoder_mounted_on_dev_container_at_fixed_path() -> None:
     assert "subPath" not in run_mount
 
 
-def test_run_kubecoder_mounted_only_on_dev_container() -> None:
-    # /run/kubecoder is the dev container's only — no init/sidecar container mounts it.
-    pod = _compose().pod
+def test_run_kubecoder_scope_dev_writable_parity_read_only_others_absent() -> None:
+    # slice 119 (#295): the /run/kubecoder scope — the dev container mounts it writable (the
+    # worker is the sole writer), the tool-parity sidecar mounts it read-only, and the service
+    # sidecars + home-seed init don't mount it at all.
+    pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     dev = pod["spec"]["containers"][0]
-    assert any(m["name"] == "run-kubecoder" for m in dev["volumeMounts"])
-    for container in pod["spec"].get("initContainers", []):
-        assert all(m["name"] != "run-kubecoder" for m in container.get("volumeMounts", []))
+    dev_mount = next(m for m in dev["volumeMounts"] if m["name"] == "run-kubecoder")
+    assert "readOnly" not in dev_mount  # writable
+    for init in pod["spec"]["initContainers"]:
+        mounts = [m for m in init.get("volumeMounts", []) if m["name"] == "run-kubecoder"]
+        if init["name"] == "esp-idf":  # the tool-parity sidecar
+            assert [m["readOnly"] for m in mounts] == [True]
+        else:  # minio / postgres / home-seed
+            assert mounts == [], init["name"]
     for container in pod["spec"]["containers"][1:]:
         assert all(m["name"] != "run-kubecoder" for m in container.get("volumeMounts", []))
 
@@ -1288,9 +1295,15 @@ def test_github_none_omits_gh_token() -> None:
 # --- tool sidecars (D078) + tool-container parity (slice 055, D117) ---------------------
 
 
-# The dev-container-exclusive base mounts + the two shared-runtime mounts a tool sidecar
-# never/always carries, used to isolate the shared home-stack subset for parity comparison.
-_DEV_ONLY_MOUNTS = {"worker", "env-config", "state", "run-kubecoder", "etc-claude-code"}
+# The dev-container-exclusive base mounts a tool sidecar never carries. run-kubecoder left this
+# set in slice 119: tool-parity sidecars now mount it (read-only), so it is no longer dev-only.
+_DEV_ONLY_MOUNTS = {"worker", "env-config", "state", "etc-claude-code"}
+# The base mounts excluded from the byte-equality home-stack parity subset (_home_stack): the
+# dev-only set plus run-kubecoder, which BOTH roles mount but with different specs — writable
+# {name, mountPath} on dev, read-only {name, mountPath, readOnly} on the sidecar — so it can
+# never join a byte-identical comparison. Doubles as the isolation set the samba/kaniko sidecars
+# assert disjoint from: they carry neither the dev-only mounts nor run-kubecoder.
+_NON_PARITY_BASE_MOUNTS = _DEV_ONLY_MOUNTS | {"run-kubecoder"}
 _SHARED_RUNTIME_MOUNTS = {SHARED_TMP_VOLUME, RUN_USER_VOLUME}
 
 
@@ -1304,7 +1317,8 @@ def _mounts_map(container) -> dict[str, str]:
 
 def _home_stack(container) -> dict[str, dict]:
     """The shared home-stack + kubeconfig portion of a container's mounts (name -> the full mount
-    spec minus its name) — i.e. everything except work, the dev-only base mounts, the shared-runtime
+    spec minus its name) — i.e. everything except work, the non-parity base mounts (the dev-only
+    set plus run-kubecoder, whose dev/sidecar specs deliberately differ), the shared-runtime
     mounts, and any /dev/shm mount. This is the D117 parity subset that must be byte-identical
     between the dev container and every tool sidecar."""
     out: dict[str, dict] = {}
@@ -1312,7 +1326,7 @@ def _home_stack(container) -> dict[str, dict]:
         name = m["name"]
         if (
             name == "work"
-            or name in _DEV_ONLY_MOUNTS
+            or name in _NON_PARITY_BASE_MOUNTS
             or name in _SHARED_RUNTIME_MOUNTS
             or name.startswith("shm-")
         ):
@@ -1399,6 +1413,7 @@ def test_tool_sidecar_mounts_full_parity_stack() -> None:
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     mounts = _mounts_map(sidecar)
     assert mounts["work"] == "/work"
+    assert mounts["run-kubecoder"] == "/run/kubecoder"  # read-only, slice 119
     assert mounts["home"] == "/home/ubuntu"
     assert mounts["home-local"] == "/home/ubuntu/.local"  # CT-05: .local reversed into tools
     assert mounts["home-vscode-cli-data"] == "/home/ubuntu/.vscode-cli-data"
@@ -1426,15 +1441,36 @@ def test_tool_sidecar_home_stack_equals_dev_container() -> None:
     assert dev_stack["home-espressif"]["mountPath"] == "/home/ubuntu/.espressif"
 
 
+def test_run_kubecoder_read_only_on_inline_and_toolchain_sidecars() -> None:
+    # slice 119 (#295): BOTH parity sidecar flavors — inline tool (D078) and catalog toolchain
+    # (D115) — mount the worker-written run-kubecoder emptyDir read-only at /run/kubecoder with
+    # no subPath, so /run/kubecoder/env-name is readable in-tool while the dev container's
+    # worker stays the sole writer.
+    composed = _compose_manifest(
+        {**SAMPLE_MANIFEST, "tools": [_TOOL_RENAMED, {"use": "esp-idf"}]}
+    )
+    for name in ("esp-idf-tool", "esp-idf"):
+        mount = next(
+            m for m in _sidecar(composed, name)["volumeMounts"] if m["name"] == "run-kubecoder"
+        )
+        assert mount == {
+            "name": "run-kubecoder",
+            "mountPath": "/run/kubecoder",
+            "readOnly": True,
+        }
+
+
 def test_tool_sidecar_excludes_dev_only_mounts() -> None:
     # TS-01 (invert of the old no-overlays assertion): the tool DOES mount the home overlays +
-    # .local now, and only the dev-container-exclusive mounts (worker ImageVolume, env-config,
-    # state, /run/kubecoder) remain absent from the sidecar.
+    # .local now (and, since slice 119, run-kubecoder read-only), and only the genuinely
+    # dev-container-exclusive mounts (worker ImageVolume, env-config, state, /etc/claude-code)
+    # remain absent from the sidecar.
     pod = _compose_manifest({**SAMPLE_MANIFEST, "tools": [_TOOL]}).pod
     sidecar = {c["name"]: c for c in pod["spec"]["initContainers"]}["esp-idf"]
     mount_names = {m["name"] for m in sidecar["volumeMounts"]}
     # the overlays + .local ARE present now
     assert {"home", "home-local", "home-cache", "home-npm-global"} <= mount_names
+    assert "run-kubecoder" in mount_names  # read-only since slice 119, asserted in its own test
     # the dev-only mounts are NOT
     assert mount_names.isdisjoint(_DEV_ONLY_MOUNTS)
 
@@ -2821,7 +2857,8 @@ def test_samba_sidecar_isolated_mount_set() -> None:
     names = {m["name"] for m in sidecar["volumeMounts"]}
     assert names == {"work", "samba-config"}
     assert not any(n.startswith("home") for n in names)  # no home base and no home-* overlay
-    assert names.isdisjoint(_DEV_ONLY_MOUNTS)  # no worker/env-config/state/run-kubecoder
+    # no worker/env-config/state/etc-claude-code AND no run-kubecoder (parity-only, slice 119)
+    assert names.isdisjoint(_NON_PARITY_BASE_MOUNTS)
     assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS)  # no shared /tmp or /run/user
     assert "kubeconfig" not in names
 
@@ -3129,7 +3166,9 @@ def test_kaniko_sidecar_mounts_exactly_work_busybox_build_script() -> None:
         "readOnly": True,
     }
     names = set(mounts)
-    assert names.isdisjoint(_DEV_ONLY_MOUNTS)  # no worker/env-config/state/run-kubecoder
+    # no worker/env-config/state/etc-claude-code AND no run-kubecoder — the isolated build tool
+    # stays outside the slice-119 parity extension (D144)
+    assert names.isdisjoint(_NON_PARITY_BASE_MOUNTS)
     assert names.isdisjoint(_SHARED_RUNTIME_MOUNTS)  # no shared /tmp or /run/user
     assert not any(n.startswith("home") for n in names)  # no home base / home-* overlay
     assert not any(n.startswith("shm-") for n in names)  # no /dev/shm volume

@@ -1393,13 +1393,15 @@ class PodComposer:
             {"name": "state", "mountPath": "/var/lib/kubecoder-worker"},
             # A per-pod writable emptyDir at /run/kubecoder (slice 052), so the worker can create
             # /run/kubecoder/env-name (the dev container is non-root and /run is root-owned).
-            # Dev-container-only, writable, no subPath — like ``state``. The volume is in _volumes.
+            # Writable here and ONLY here — the worker is the sole writer; tool-parity sidecars
+            # mount the same volume read-only (_sidecar_parity_mounts, slice 119). No subPath.
+            # The volume is in _volumes.
             {"name": RUN_KUBECODER_VOLUME_NAME, "mountPath": RUN_KUBECODER_MOUNT_PATH},
             # A per-pod writable emptyDir at /etc/claude-code (D137), where the worker renders the
             # per-env Claude preamble as Claude Code's system-level memory (/etc/claude-code/
             # CLAUDE.md). /etc is root-owned and the dev container is non-root, so the worker needs
-            # this writable mount. Dev-container-only, writable, no subPath — like /run/kubecoder.
-            # The volume is in _volumes.
+            # this writable mount. Dev-container-only, writable, no subPath. The volume is in
+            # _volumes.
             {"name": ETC_CLAUDE_CODE_VOLUME_NAME, "mountPath": ETC_CLAUDE_CODE_MOUNT_PATH},
         ]
         return (
@@ -1507,8 +1509,9 @@ class PodComposer:
             _host_path("work", f"{env_root}/work"),
             # The worker's private state dir, hostPath under <env-id>/state (D099 / slice 044).
             _host_path("state", f"{env_root}/state"),
-            # A per-pod writable emptyDir for the worker's /run/kubecoder/env-name (slice 052),
-            # mounted at RUN_KUBECODER_MOUNT_PATH on the dev container only (see _dev_mounts).
+            # A per-pod emptyDir for the worker's /run/kubecoder/env-name (slice 052), mounted
+            # writable on the dev container (_dev_mounts) and read-only on every tool-parity
+            # sidecar (_sidecar_parity_mounts, slice 119).
             {"name": RUN_KUBECODER_VOLUME_NAME, "emptyDir": {}},
             # A per-pod ephemeral emptyDir where the worker renders the per-env Claude preamble as
             # Claude Code's system-level memory at /etc/claude-code/CLAUDE.md (D137), mounted at
@@ -1741,14 +1744,27 @@ class PodComposer:
         self, manifest: Manifest, name: str, shm_size: str | None
     ) -> list[dict[str, Any]]:
         """The tool-container parity mount stack every tool/toolchain sidecar carries (D117):
-        ``/work``, the shared home stack (``_home_stack_mounts`` — the identical stack the dev
-        container mounts), the shared ``/tmp`` + ``/run/user`` runtime mounts, and — when the
-        tool/toolchain declares ``shm_size`` — its own ``/dev/shm`` Memory emptyDir. A tool sidecar
-        mounting these resolves the same identity, ``HOME``, home contents, and ``/tmp`` + socket
-        namespace as the dev container, differing only by the image's binaries. The
-        dev-container-exclusive mounts (``worker`` ImageVolume, ``env-config``, ``state``,
-        ``/run/kubecoder``) are NOT here."""
-        mounts: list[dict[str, Any]] = [{"name": "work", "mountPath": "/work"}]
+        ``/work``, the ``/run/kubecoder`` worker-scratch emptyDir read-only (slice 119 — the same
+        per-pod volume the dev container mounts writable, so the worker-maintained
+        ``/run/kubecoder/env-name`` file (D113) is readable in-tool and live on a rename), the
+        shared home stack (``_home_stack_mounts`` — the identical stack the dev container mounts),
+        the shared ``/tmp`` + ``/run/user`` runtime mounts, and — when the tool/toolchain declares
+        ``shm_size`` — its own ``/dev/shm`` Memory emptyDir. A tool sidecar mounting these resolves
+        the same identity, ``HOME``, home contents, and ``/tmp`` + socket namespace as the dev
+        container, differing only by the image's binaries. The dev-container-exclusive mounts
+        (``worker`` ImageVolume, ``env-config``, ``state``, ``/etc/claude-code``) are NOT here."""
+        mounts: list[dict[str, Any]] = [
+            {"name": "work", "mountPath": "/work"},
+            # The same per-pod emptyDir the dev container mounts writable — read-only here, so
+            # the dev container's worker stays the sole writer of /run/kubecoder/env-name. No
+            # subPath: the file must be able to be absent (no display name set → the worker
+            # removes it; readers fall back to the hostname, D113).
+            {
+                "name": RUN_KUBECODER_VOLUME_NAME,
+                "mountPath": RUN_KUBECODER_MOUNT_PATH,
+                "readOnly": True,
+            },
+        ]
         mounts += self._home_stack_mounts(manifest)
         mounts += self._shared_runtime_mounts()
         if shm_size is not None:
@@ -1775,12 +1791,13 @@ class PodComposer:
 
         NOT projected, deliberately: ``KUBECODER_ENV_JSON`` / ``KUBECODER_TOOL_ACTIVATION_JSON``
         (they point into ``/etc/kubecoder``, which tool sidecars do not mount) and
-        ``KUBECODER_ENVIRONMENT_NAME`` (stale by construction on a tool sidecar — it runs no worker
-        and does not mount ``/run/kubecoder``, so it can never learn a rename; its absence is also
-        what keeps a rename fingerprint-neutral). The block IS fingerprinted — only the parity
-        ``HOME`` is excluded (``restart_fingerprint.HOME_ENV_VAR``) — and that is the migration
-        mechanism: a running pod whose spec lacks the block trips a ``tools`` delta, and the restart
-        it asks for installs it."""
+        ``KUBECODER_ENVIRONMENT_NAME`` (stale by construction — baked into the pod spec, it can
+        never learn a rename; the live name is the worker-maintained /run/kubecoder/env-name
+        file, which the sidecar mounts read-only via the parity stack (slice 119); the var's
+        absence is also what keeps a rename fingerprint-neutral). The block IS fingerprinted —
+        only the parity ``HOME`` is excluded (``restart_fingerprint.HOME_ENV_VAR``) — and that is
+        the migration mechanism: a running pod whose spec lacks the block trips a ``tools`` delta,
+        and the restart it asks for installs it."""
         control_secret = naming.control_secret_name(env_id)
         block: list[dict[str, Any]] = [
             {"name": "HOME", "value": self._config.storage.home_path},
@@ -1801,8 +1818,9 @@ class PodComposer:
     ) -> dict[str, Any]:
         """A manifest-declared inline tool as a native sidecar (D078): an init container with
         ``restartPolicy: Always`` whose name is the tool name. It now mounts the full tool-container
-        parity stack (D117 — ``/work`` + the dev container's home stack + shared ``/tmp`` +
-        ``/run/user`` + an optional ``/dev/shm``, via ``_sidecar_parity_mounts``) and carries the
+        parity stack (D117 — ``/work`` + read-only ``/run/kubecoder`` + the dev container's home
+        stack + shared ``/tmp`` + ``/run/user`` + an optional ``/dev/shm``, via
+        ``_sidecar_parity_mounts``) and carries the
         controller's authoritative env (``HOME`` + the platform block, ``_tool_sidecar_env``) merged
         with any declared env, so a ``cexec`` into it looks like the dev container. It inherits the
         env uid/gid/fsGroup from the pod-level securityContext (no per-container ``runAsUser``). The
@@ -1876,8 +1894,8 @@ class PodComposer:
         - **Mounts are set to EXACTLY three**, dropping any raw-declared ``volumeMounts`` (strict
           ``/work``-only isolation, the samba "mounts ONLY {work, config}" precedent): ``/work``,
           the busybox share read-only at ``/busybox``, and the ``build.sh`` ConfigMap subPath
-          read-only at ``/usr/local/bin/build.sh``. NO home stack, NO shared ``/tmp``//run/user, NO
-          kubeconfig, NO catalog secret, NO ``/dev/shm``.
+          read-only at ``/usr/local/bin/build.sh``. NO home stack, NO read-only ``/run/kubecoder``,
+          NO shared ``/tmp``//run/user, NO kubeconfig, NO catalog secret, NO ``/dev/shm``.
         - **``workingDir`` is fixed to ``/work``** (a durable mounted path), overriding any
           catalog-declared ``workingDir`` — NOT the parity path's conditional passthrough. Without
           it the sidecar inherits the kaniko image's ``/workspace`` WORKDIR on the ephemeral root

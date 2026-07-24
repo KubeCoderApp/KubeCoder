@@ -385,6 +385,13 @@ of the `/work` they already share:
   and D085's kubeconfig-only-on-dev scoping — the kubeconfig files are still projected **by reference**
   read-only from the ESO catalog ([secrets-and-kubeconfig.md](secrets-and-kubeconfig.md)), so a second
   read-only consumer changes nothing about the projection posture.
+- **The worker-scratch `/run/kubecoder`, read-only.** The same per-pod `emptyDir` the dev container
+  mounts writable (slice 052) is mounted read-only — `{name, mountPath, readOnly}`, no `subPath` —
+  into every parity sidecar (slice 119), so the worker-maintained `/run/kubecoder/env-name` file
+  (D113) is readable from a tool prompt or script. The dev container's worker stays the sole writer,
+  and because both roles share the one `emptyDir`, a rename of a running env is live in-tool with no
+  extra machinery. The absent-when-unset semantics carry over unchanged and uncoded: with no display
+  name set the worker removes the file, and a reader falls back to the pod hostname (D113).
 - **`HOME` + the platform block.** Every tool sidecar's env is prepended (`_tool_sidecar_env`) with
   the controller's authoritative set — the parity `HOME` and the `KUBECODER_*` [platform
   block](#the-platform-env-block-d181) — **merged** with any env the tool declares: a same-named
@@ -412,8 +419,9 @@ construction, so no admission guard is needed.
 
 A catalog toolchain that declares both `buildScript` and `busyboxShareImage` is an **isolated build
 tool** (D144): it composes a root `/work`-only kaniko shape **instead of** this parity stack — none
-of the home stack, `HOME`, the `KUBECODER_*` platform block, shared `/tmp`//run/user, kubeconfig,
-catalog secret, or `/dev/shm`. See [build-toolchains.md](build-toolchains.md).
+of the home stack, `HOME`, the `KUBECODER_*` platform block, the read-only `/run/kubecoder`, shared
+`/tmp`//run/user, kubeconfig, catalog secret, or `/dev/shm`. See
+[build-toolchains.md](build-toolchains.md).
 
 ### The platform env block (D181)
 
@@ -442,11 +450,10 @@ Three of the dev container's `KUBECODER_*` vars are deliberately **left out**:
   sidecar does not mount — dev-container plumbing, not platform identity;
 - `KUBECODER_ENVIRONMENT_NAME` is **stale by construction** on a tool sidecar. The live display name
   is not this bootstrap var but the worker-maintained `/run/kubecoder/env-name` file (D113), which a
-  rename of a running env updates without a restart ([operations.md](../lifecycle/operations.md)); a
-  tool sidecar runs no worker and does not mount `/run/kubecoder` (that mount is dev-container-only,
-  `_dev_mounts`), so it could never learn a rename. Projecting the var would put a knowingly-wrong
-  value in the one container that can never correct it — a tool that needs the live name needs the
-  file, not the var.
+  rename of a running env updates without a restart ([operations.md](../lifecycle/operations.md)) and
+  which every parity sidecar mounts read-only (slice 119, above). No worker runs in the sidecar to
+  refresh a var, so projecting it would put a knowingly-wrong value right next to the live file — a
+  tool that needs the live name reads the file, not the var.
 
 **The block is fingerprinted, and that is load-bearing.** Unlike the parity `HOME` (excluded above as
 a deployment-wide constant), the block is **not** excluded from `_tool_content`'s tool-env comparison,
