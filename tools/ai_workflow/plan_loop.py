@@ -7,8 +7,9 @@ dispatches fresh plan-writer / plan-reviewer sessions until one of three
 terminal states:
 
   exit 0 — the reviewer signed off (GO): hygiene findings fixed in one
-           unreviewed pass, verification.json seeded from the acceptance
-           criteria, phase `done`.
+           unreviewed pass, the plans' CT-/G- references linted against their
+           definitions, ledger entries no plan cites pruned, verification.json
+           seeded from the acceptance criteria, phase `done`.
   exit 4 — questions pending: an agent raised something only the operator can
            rule on. The session briefs the operator from the named file
            (plan-briefer), has the rulings recorded to qa_log.md and slice.md
@@ -25,6 +26,12 @@ artifacts, the latest review). Rulings reach agents through those files only —
 dispatch prompts carry pointers, not relayed content. Round counts persist in
 <slice>/plan_state.json across invocations; the review budget spans the whole
 planning cycle, not one invocation.
+
+Before every writer/reviewer dispatch the loop re-anchors the slice's grounding
+ledger (grounding_check.py --repair, docs/conventions/grounding-ledger.md) and
+the dispatch carries the resulting freshness line: a trust line when the
+anchors hold, the drifted entries when they do not. No agent step is involved —
+the checker is deterministic and its repairs are committed by the loop.
 
 All loop and session output goes to <slice>/plan_log.txt; stdout stays silent —
 one line naming the log — unless -v/--verbose echoes it.
@@ -60,6 +67,14 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 REVIEW_BUDGET = 4  # total review rounds per planning cycle; --grant extends
 TIMEOUTS = {"plan-writer": 7200, "plan-reviewer": 3600}
 NUDGE_TIMEOUT = 900
+
+GROUNDING_CHECK = SCRIPT_DIR / "grounding_check.py"
+GROUNDING_TIMEOUT = 300
+
+# Task folders (tasks/NN[a]_slug/) and the ids the plans inside them cite.
+TASK_DIR_RE = re.compile(r"^\d{2}[a-z]?_")
+CT_ID_RE = re.compile(r"\bCT-(\d+)\b")
+G_ID_RE = re.compile(r"\bG-(\d+)\b")
 
 # Ephemeral sessions must not pay the 1-hour cache-write premium.
 SPAWN_ENV = {"FORCE_PROMPT_CACHING_5M": "1"}
@@ -114,6 +129,53 @@ def _protocol_failure_detail(role: str, returncode: int, verdict: dict | None,
             f"{verdict_name}: {vstate}")
 
 
+def grounding_check(slice_dir: Path, *flags: str) -> dict | None:
+    """Run grounding_check.py over a slice and return its JSON report.
+
+    None means no report — a usage/precondition error (exit 2), an unexpected
+    failure (exit 1), a timeout, or output that will not parse. The loop then
+    behaves as if no mechanical check ran; a broken checker must never end a
+    planning cycle. Exit 3 (tier 2: entries that no longer anchor) is a normal
+    report, not a failure — the drift rides the dispatch.
+    """
+    try:
+        result = subprocess.run(
+            [sys.executable, str(GROUNDING_CHECK), str(slice_dir), *flags,
+             "--json"],
+            capture_output=True, text=True, timeout=GROUNDING_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode not in (0, 3):
+        return None
+    try:
+        return json.loads(result.stdout)
+    except (json.JSONDecodeError, TypeError):
+        return None
+
+
+def _stamp_label(stamp: dict[str, str] | None) -> str:
+    """`Repo@sha` per stamped repo, shas cut to the length the checker's own
+    summary uses. A non-legacy report always carries a stamp."""
+    parts = [f"{name}@{sha[:12]}" for name, sha in (stamp or {}).items()]
+    return ", ".join(parts) if parts else "no stamp"
+
+
+def _drift_label(entry: dict) -> str:
+    return (f"{entry.get('id')} {entry.get('status')} "
+            f"({entry.get('file')}:{entry.get('cited_line')})")
+
+
+def _id_sort_key(item: tuple[str, list[str]]) -> tuple[str, int]:
+    prefix, _, num = item[0].partition("-")
+    return prefix, int(num)
+
+
+def _render_dangling(dangling: dict[str, list[str]]) -> str:
+    return "; ".join(f"{id_} (cited by {', '.join(plans)})"
+                     for id_, plans in dangling.items())
+
+
 def _transcript_path(cwd: Path | str, session_id: str | None) -> str | None:
     """The Claude Code transcript for a session spawned with this cwd (same
     munge as the task runner's — see task_runner._transcript_path)."""
@@ -139,9 +201,33 @@ def _orchestrator_record() -> dict | None:
 # rulings or findings.
 # ---------------------------------------------------------------------------
 
+# The freshness line every writer/reviewer dispatch carries. It states what the
+# checker established so the receiving pass does not re-derive it: distrust
+# framing on a two-hour-old ledger measured 46% duplicate re-verification.
+GROUNDING_LEGACY_LINE = (
+    "grounding.md predates the ledger format — no mechanical freshness check "
+    "ran."
+)
+
+GROUNDING_FRESH_LINE = (
+    "Deterministic fact from the loop: grounding.md was verified at {stamp}; "
+    "grounding_check.py re-anchored it against HEAD just now — {summary}."
+    "{drift_clause} Trust the ledger to this line: scope any Explore "
+    "dispatches to declared gaps{drift_ref}, never to re-confirming ledger "
+    "entries."
+)
+
+GROUNDING_DRIFT_CLAUSE = (
+    " These entries no longer anchor and are unverified: {entries}."
+)
+
+GROUNDING_DRIFT_REF = " and the drift listed above"
+
 WRITER_INITIAL_PROMPT = """\
 You are writing the task breakdown for slice {slice_name}.
 Slice folder: {slice_dir}
+
+{grounding_line}
 
 Read slice.md, qa_log.md, and grounding.md there, then produce the breakdown
 and slice-level artifacts per your contract. Commit to the specs repo (stage
@@ -152,6 +238,8 @@ by name), then write your verdict to {verdict_path}. Blocking questions go to
 WRITER_FIX_PROMPT = """\
 The plan-reviewer did not sign off on slice {slice_name}'s breakdown.
 Slice folder: {slice_dir}
+
+{grounding_line}
 
 Read {review_path} and qa_log.md — rulings logged after the review supersede
 it. Resolve every outstanding material and needs-ruling finding and apply
@@ -172,13 +260,27 @@ Slice folder: {slice_dir}
 
 Read {review_path} and fix its hygiene findings in one pass — and sweep the
 artifacts for further instances of the same defect classes. No design or
-scope changes. Commit (stage by name), then write your verdict to
+scope changes. Line-scoped edits only — no new research: a finding that cannot
+be fixed without opening an investigation is left unfixed and named in your
+verdict summary; material work goes back through review, never through this
+pass. Commit (stage by name), then write your verdict to {verdict_path}.
+"""
+
+WRITER_LINT_PROMPT = """\
+The loop's deterministic cross-reference lint found dangling ids in the task
+plans for slice {slice_name}: {dangling}
+Slice folder: {slice_dir}
+
+Fix the references or add the missing definitions — line-scoped edits only, no
+design or scope changes. Commit (stage by name), then write your verdict to
 {verdict_path}.
 """
 
 REVIEWER_PROMPT = """\
 Review the planning output for slice {slice_name} (round {round}).
 Slice folder: {slice_dir}
+
+{grounding_line}
 
 {scope}
 
@@ -295,6 +397,154 @@ class PlanLoop:
                 dirty.append(path)
         return dirty
 
+    # -- grounding ledger ----------------------------------------------------
+
+    def _commit_grounding(self, message: str) -> None:
+        """Commit the checker's own rewrite of grounding.md — stage by name,
+        the specs repo is a shared working tree. A failed commit is logged and
+        survived: the rewrite is on disk either way, and it is the next
+        dispatch's cleanliness check that turns a stuck tree into a bail."""
+        try:
+            self.git("add", str(self.slice_dir / "grounding.md"))
+            self.git("commit", "-m", message)
+        except Bailout as bail:
+            self.log(f"grounding commit failed — {bail.details}")
+            return
+        self.log(f"committed grounding.md ({message})")
+
+    def _grounding_line(self) -> str:
+        """The freshness line a writer/reviewer dispatch carries: what the
+        ledger was verified against, what re-anchoring it found just now, and
+        which entries no longer hold. MOVED line numbers are repaired and
+        committed here — the receiving pass must not find the slice folder
+        dirty, and it must not spend tokens re-confirming what holds."""
+        report = grounding_check(self.slice_dir, "--repair")
+        if report is None:
+            self.log("grounding check produced no report — dispatch carries "
+                     "the legacy line")
+            return GROUNDING_LEGACY_LINE
+        if report.get("legacy"):
+            self.log("grounding: legacy ledger — dispatch carries the legacy "
+                     "line")
+            return GROUNDING_LEGACY_LINE
+        entries = report.get("entries") or []
+        if any(e.get("repaired") for e in entries):
+            self._commit_grounding(
+                "grounding: repair drifted citations (plan loop)")
+        drifted = [e for e in entries if e.get("status") in ("MISSING", "GONE")]
+        clause = ref = ""
+        if drifted:
+            clause = GROUNDING_DRIFT_CLAUSE.format(
+                entries=", ".join(_drift_label(e) for e in drifted))
+            ref = GROUNDING_DRIFT_REF
+        self.log(report.get("summary", ""))
+        return GROUNDING_FRESH_LINE.format(
+            stamp=_stamp_label(report.get("stamp")),
+            summary=report.get("summary", ""),
+            drift_clause=clause, drift_ref=ref)
+
+    def _prune_grounding(self) -> None:
+        """At GO, drop the ledger entries no plan cites. A legacy ledger
+        prunes nothing — the checker says so and the loop moves on."""
+        report = grounding_check(self.slice_dir, "--prune")
+        if report is None:
+            self.log("grounding prune produced no report — nothing pruned")
+            return
+        pruned = report.get("pruned") or []
+        if not pruned:
+            return
+        self.log(f"grounding: pruned {len(pruned)} uncited "
+                 f"entr{'y' if len(pruned) == 1 else 'ies'} "
+                 f"({', '.join(pruned)})")
+        self._commit_grounding("grounding: prune entries no plan cites")
+
+    # -- cross-reference lint ------------------------------------------------
+
+    def _plan_files(self) -> list[Path]:
+        tasks_dir = self.slice_dir / "tasks"
+        if not tasks_dir.is_dir():
+            return []
+        return [d / "plan.md" for d in sorted(tasks_dir.iterdir())
+                if d.is_dir() and TASK_DIR_RE.match(d.name)
+                and (d / "plan.md").is_file()]
+
+    def _criteria_ids(self) -> set[int]:
+        ac = _read_json(self.slice_dir / "acceptance_criteria.json") or {}
+        return {int(n) for c in ac.get("criteria", [])
+                for n in CT_ID_RE.findall(str(c.get("id", "")))}
+
+    def _ledger_ids(self) -> set[int] | None:
+        """The ids grounding.md defines, or None when nothing mechanical can
+        read it (a legacy ledger, or a checker that produced no report) — the
+        G-side of the lint is skipped then rather than calling every reference
+        dangling."""
+        report = grounding_check(self.slice_dir)
+        if report is None or report.get("legacy"):
+            return None
+        return {int(n) for e in report.get("entries") or []
+                for n in G_ID_RE.findall(str(e.get("id", "")))}
+
+    def _dangling_ids(self) -> dict[str, list[str]]:
+        """Every CT-/G- id the task plans cite that nothing defines, mapped to
+        the plans citing it. CT ids resolve against acceptance_criteria.json,
+        G ids against grounding.md; both compare by number, so CT-7 and CT-07
+        are the same criterion."""
+        definitions = ((CT_ID_RE, self._criteria_ids()),
+                       (G_ID_RE, self._ledger_ids()))
+        dangling: dict[str, list[str]] = {}
+        for path in self._plan_files():
+            try:
+                text = path.read_text(errors="replace")
+            except OSError:
+                continue
+            label = str(path.relative_to(self.slice_dir))
+            for regex, defined in definitions:
+                if defined is None:
+                    continue
+                for match in regex.finditer(text):
+                    if int(match.group(1)) in defined:
+                        continue
+                    plans = dangling.setdefault(match.group(0), [])
+                    if label not in plans:
+                        plans.append(label)
+        return dict(sorted(dangling.items(), key=_id_sort_key))
+
+    def _cross_reference_lint(self) -> None:
+        """At GO: the plans' CT-/G- references against their definitions.
+
+        A dangling id buys one line-scoped writer fix pass — no review budget,
+        no re-review, the hygiene pass's mechanics — and must be gone after
+        it. A breakdown citing a criterion nothing defines is a protocol
+        failure, not something for the orchestrator's post-exit fidelity check
+        to find (slice 110's CT-34, cited by two plans and defined nowhere,
+        cost a --reopen cycle).
+        """
+        dangling = self._dangling_ids()
+        if not dangling:
+            self.log("cross-reference lint: clean")
+            return
+        self.log(f"cross-reference lint: {_render_dangling(dangling)} — "
+                 "one fix pass")
+        w, verdict_path, _ = self._writer_paths()
+        verdict = self._spawn(
+            "plan-writer",
+            WRITER_LINT_PROMPT.format(
+                slice_name=self.slice_name, slice_dir=self.slice_dir,
+                dangling=_render_dangling(dangling),
+                verdict_path=verdict_path),
+            verdict_path, w)
+        if verdict["outcome"] != "done":
+            raise Bailout("blocked",
+                          details="cross-reference lint pass did not report "
+                                  "done: " + verdict.get("summary", ""))
+        still = self._dangling_ids()
+        if still:
+            raise Bailout(
+                "protocol_failure",
+                details="dangling plan references survive the lint fix pass: "
+                        + _render_dangling(still))
+        self.log("cross-reference lint: clean after the fix pass")
+
     # -- session spawning ----------------------------------------------------
 
     def _nudge(self, prompt: str, session_id: str, label: str) -> None:
@@ -385,15 +635,18 @@ class PlanLoop:
 
     def _writer_pass(self, initial: bool) -> None:
         w, verdict_path, questions_path = self._writer_paths()
+        grounding_line = self._grounding_line()
         if initial:
             prompt = WRITER_INITIAL_PROMPT.format(
                 slice_name=self.slice_name, slice_dir=self.slice_dir,
+                grounding_line=grounding_line,
                 verdict_path=verdict_path, questions_path=questions_path)
         else:
             review_path = (self.slice_dir /
                            f"plan_review_r{self.state['pending_review']}.md")
             prompt = WRITER_FIX_PROMPT.format(
                 slice_name=self.slice_name, slice_dir=self.slice_dir,
+                grounding_line=grounding_line,
                 review_path=review_path, verdict_path=verdict_path,
                 questions_path=questions_path)
         if self.state.get("pending_questions"):
@@ -432,6 +685,7 @@ class PlanLoop:
                  if prev_sha else REVIEWER_SCOPE_FULL)
         prompt = REVIEWER_PROMPT.format(
             slice_name=self.slice_name, slice_dir=self.slice_dir,
+            grounding_line=self._grounding_line(),
             round=r, scope=scope, review_path=review_path,
             verdict_path=verdict_path)
 
@@ -522,7 +776,7 @@ class PlanLoop:
         if not self.state:
             tasks_dir = self.slice_dir / "tasks"
             has_tasks = tasks_dir.is_dir() and any(
-                d.is_dir() and re.match(r"^\d{2}[a-z]?_", d.name)
+                d.is_dir() and TASK_DIR_RE.match(d.name)
                 for d in tasks_dir.iterdir())
             self.state = {
                 "slice": self.slice_name,
@@ -597,6 +851,10 @@ class PlanLoop:
                 else:
                     raise Bailout("protocol_failure",
                                   details=f"unknown phase {phase!r}")
+            # GO reached: the plans are final, so the deterministic passes over
+            # them run before the loop hands anything to the orchestrator.
+            self._cross_reference_lint()
+            self._prune_grounding()
         except Bailout as bail:
             self._bail(bail)
         except KeyboardInterrupt:
