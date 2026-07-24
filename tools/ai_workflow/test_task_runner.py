@@ -12,7 +12,9 @@ import importlib.util
 import json
 import os
 import tempfile
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 _spec = importlib.util.spec_from_file_location(
     "task_runner", Path(__file__).resolve().parent / "task_runner.py"
@@ -104,6 +106,59 @@ class ScriptedRunner(Runner):
         self._record(task_id, role, round_, verdict["outcome"],
                      verdict.get("summary", ""), "sess-test", 1)
         return verdict, "sess-test"
+
+
+class SpawningRunner(ScriptedRunner):
+    """ScriptedRunner with the REAL _spawn — `run_claude` is faked instead, so
+    everything inside _spawn (verdict reading, nudges, the session-limit wait)
+    is exercised. A script step is the usual (role, verdict dict), or
+    (role, text) for a session that produced only that text and no verdict."""
+
+    def __init__(self, slice_dir, script, **kw):
+        super().__init__(slice_dir, script, **kw)
+        self.sleeps = []
+        self.sessions = []
+        self.session_prompts = []
+        self._pending = None
+
+    def _sleep(self, seconds):
+        self.sleeps.append(seconds)
+
+    def _spawn(self, role, prompt, cwd, verdict_path, task_id, round_,
+               agent=None, model=None):
+        self._pending = (role, Path(verdict_path))
+        verdict, session = Runner._spawn(
+            self, role, prompt, cwd, Path(verdict_path), task_id, round_,
+            agent=agent, model=model)
+        self.prompts.append((role, prompt))
+        self.spawned.append((role, task_id, round_, verdict["outcome"], None,
+                             model or task_runner.MODELS.get(role)))
+        return verdict, session
+
+    def run_claude(self, prompt, cwd, timeout, agent=None, model=None,
+                   resume_session=None, extra_env=None, progress=None,
+                   on_session=None):
+        role, verdict_path = self._pending
+        assert self.script, f"unexpected extra session: {role}"
+        want_role, payload = self.script.pop(0)
+        assert role == want_role, (
+            f"expected a {want_role} session, runner ran {role}")
+        self.sessions.append((role, payload))
+        self.session_prompts.append((role, prompt))
+        result = task_runner.StreamResult()
+        result.session_id = f"sess-{len(self.sessions)}"
+        if on_session:
+            on_session(result.session_id)
+        if isinstance(payload, str):
+            result.result_text = payload
+            return 1, result
+        verdict_path.write_text(json.dumps(payload))
+        result.result_text = payload.get("summary", "")
+        return 0, result
+
+
+SESSION_LIMIT_TEXT = ("You've hit your session limit · resets 10:10pm "
+                      "(Europe/Amsterdam)")
 
 
 def make_slice(tmp, tasks=("01_first",), project="controller", grade=None):
@@ -871,6 +926,118 @@ def test_writer_leftovers_nudge_then_bail():
         bail = json.loads((slice_dir / "bailout.json").read_text())
         assert bail["reason"] == "protocol_failure"
         assert "uncommitted" in bail["details"]
+
+
+def test_session_limit_waits_then_redispatches_the_same_round():
+    """A session the account's limit window killed did no work: the runner
+    sleeps until the stated reset and dispatches the SAME round again — no
+    nudge, no consult into the same wall, no round spent (the slice 110 task
+    07 stall)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [
+            ("code-writer", SESSION_LIMIT_TEXT),   # killed by the window
+            V["writer_done"],                      # the same round, redispatched
+            V["review_signoff"], V["verify_clean"],
+        ]
+        r = SpawningRunner(slice_dir, script)
+        with patched(task_runner, run_claude=r.run_claude,
+                     run_grounding_check=lambda *a, **kw: None):
+            assert run_to_exit(r) == 0
+        assert not r.script, "not every scripted session was consumed"
+        assert len(r.sleeps) == 1 and 0 < r.sleeps[0] <= 12 * 3600
+        assert [role for role, _ in r.sessions] == [
+            "code-writer", "code-writer", "code-reviewer", "test-agent"], (
+            "no nudge and no consult may be dispatched into the same wall")
+        writer_prompts = [p for role, p in r.session_prompts
+                          if role == "code-writer"]
+        assert writer_prompts[0] == writer_prompts[1], (
+            "the redispatch is the same round, dispatched fresh")
+        state = json.loads((slice_dir / "state.json").read_text())
+        ts = state["tasks"]["01_first"]
+        assert ts["writer_rounds"] == 1 and ts["status"] == "merged"
+        limits = [h for h in state["history"] if h["outcome"] == "session_limit"]
+        assert len(limits) == 1
+        assert limits[0]["role"] == "code-writer" and limits[0]["round"] == 1
+        assert "session limit" in limits[0]["summary"]
+
+
+def test_session_limit_in_review_spends_no_round_and_keeps_the_scope():
+    """The review loop is where a dead round costs most: it must not move the
+    funding bar, and the redispatched round must review exactly what it would
+    have reviewed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        script = [V["writer_done"],
+                  ("code-reviewer", SESSION_LIMIT_TEXT),
+                  V["review_signoff"], V["verify_clean"]]
+        r = SpawningRunner(slice_dir, script)
+        with patched(task_runner, run_claude=r.run_claude,
+                     run_grounding_check=lambda *a, **kw: None):
+            assert run_to_exit(r) == 0
+        assert not r.script
+        reviews = [p for role, p in r.session_prompts if role == "code-reviewer"]
+        assert len(reviews) == 2 and reviews[0] == reviews[1]
+        assert "review round 1" in reviews[1]
+        assert not any(role == "consult" for role, _ in r.sessions)
+        state = json.loads((slice_dir / "state.json").read_text())
+        ts = state["tasks"]["01_first"]
+        assert ts["review_rounds"] == 1
+        assert ts["reviewed_head"] == "abc123"
+
+
+def test_repeated_session_limits_keep_waiting_on_a_bounded_fallback():
+    """A notice with no parseable reset falls back to a fixed short wait, and
+    hitting the window again just waits again — each wait bounded and logged."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        vague = "You've hit your session limit. Try again later."
+        script = [("code-writer", vague), ("code-writer", vague),
+                  V["writer_done"], V["review_signoff"], V["verify_clean"]]
+        r = SpawningRunner(slice_dir, script)
+        with patched(task_runner, run_claude=r.run_claude,
+                     run_grounding_check=lambda *a, **kw: None):
+            assert run_to_exit(r) == 0
+        assert r.sleeps == [task_runner.SESSION_LIMIT_FALLBACK] * 2
+        state = json.loads((slice_dir / "state.json").read_text())
+        assert state["tasks"]["01_first"]["writer_rounds"] == 1
+        assert len([h for h in state["history"]
+                    if h["outcome"] == "session_limit"]) == 2
+
+
+def test_session_limit_reset_parsing():
+    """The notice's 12-hour clock, its IANA zone, and the day it means."""
+    parse = task_runner.parse_session_limit_reset
+    now = datetime(2026, 7, 24, 21, 0, tzinfo=ZoneInfo("Europe/Amsterdam"))
+    later = parse(SESSION_LIMIT_TEXT, now=now)
+    assert (later.day, later.hour, later.minute) == (24, 22, 10)
+    assert later.tzinfo == ZoneInfo("Europe/Amsterdam")
+    # a reset that already passed today is tomorrow's
+    morning = parse("You've hit your session limit · resets 7:30am "
+                    "(Europe/Amsterdam)", now=now)
+    assert (morning.day, morning.hour, morning.minute) == (25, 7, 30)
+    # the 12-hour clock's corners, and a bare hour
+    assert parse("resets 12:05am (Europe/Amsterdam)", now=now).hour == 0
+    assert parse("resets 12:05pm (Europe/Amsterdam)", now=now).hour == 12
+    assert parse("resets 11pm (Europe/Amsterdam)", now=now).hour == 23
+    # unparseable: no stated time, or a zone this host cannot resolve
+    assert parse("You've hit your session limit", now=now) is None
+    assert parse("resets 9pm (Mars/Olympus)", now=now) is None
+
+
+def test_session_limit_notice_detection():
+    """Only the API's own notice counts — an agent merely talking about limits
+    must still be routed as an ordinary missing-verdict failure."""
+    notice = task_runner.session_limit_notice
+    result = task_runner.StreamResult()
+    result.result_text = f"  {SESSION_LIMIT_TEXT}  "
+    assert notice(result) == SESSION_LIMIT_TEXT
+    result.result_text = "You’ve hit your session limit · resets 1am (UTC)"
+    assert notice(result) is not None, "the typographic apostrophe is the same notice"
+    result.result_text = "I stopped because the tests hit a limit"
+    assert notice(result) is None
+    result.result_text = ""
+    assert notice(result) is None
 
 
 def test_run_gate_runs_the_script_and_logs():

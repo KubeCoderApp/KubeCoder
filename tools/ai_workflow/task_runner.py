@@ -14,9 +14,13 @@ exit 3) for the /run-slice session to handle.
 Every spawned agent must end by writing the verdict JSON file named in its
 dispatch prompt and leave the worktree committed; a session that misses either
 gets one resume-nudge, after which a missing verdict counts as `blocked` and
-an uncommitted tree bails. The runner's own execution state lives in <slice>/state.json
-(written atomically; the runner is its only writer) and doubles as the resume
-point and the consult sessions' decision substrate.
+an uncommitted tree bails. A session the account's session-limit window killed
+is not an agent outcome at all: the runner waits out the stated reset and
+redispatches the same round — no nudge, no consult, nothing counted.
+
+The runner's own execution state lives in <slice>/state.json (written
+atomically; the runner is its only writer) and doubles as the resume point and
+the consult sessions' decision substrate.
 
 All runner and session output goes to <slice>/log.txt (tail -f to watch);
 stdout stays silent — one line naming the log file — unless -v/--verbose
@@ -38,8 +42,9 @@ import re
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from claude_session import StreamResult, run_claude  # noqa: E402
@@ -117,6 +122,20 @@ GROUNDING_DRIFT_STATUSES = ("MOVED", "MISSING", "GONE")
 # "stop": tier-2/3 escalation is /run-slice's preflight job.
 GROUNDING_UNVERIFIED_STATUSES = ("MISSING", "GONE")
 
+# The account's session-limit window: a session killed by it surfaces the
+# API's notice ("You've hit your session limit · resets 10:10pm
+# (Europe/Amsterdam)") as its whole output instead of doing any work. That is
+# an account state, not an agent outcome — the runner waits it out and
+# redispatches the same round (slice 110 task 07: nudging, then consulting into
+# the same wall, cost a protocol_failure and a 100-minute stall).
+SESSION_LIMIT_RE = re.compile(r"you[’']ve hit your session limit", re.IGNORECASE)
+SESSION_LIMIT_RESET_RE = re.compile(
+    r"resets\s+(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap]\.?m\.?)"
+    r"(?:\s*\((?P<zone>[^)]+)\))?", re.IGNORECASE)
+SESSION_LIMIT_GRACE = 300         # the stated reset is approximate: wait past it
+SESSION_LIMIT_FALLBACK = 1800     # no parseable reset: retry in half an hour
+SESSION_LIMIT_MAX_SLEEP = 12 * 3600   # no single wait may exceed this
+
 VERDICTS = {
     "code-writer": {"done", "blocked", "missing-task"},
     "test-fixer": {"clean", "issues", "blocked"},
@@ -168,6 +187,50 @@ def _protocol_failure_detail(role: str, returncode: int, verdict: dict | None,
         f"{verdict_name}: {vstate}"
         + (" (after one nudge)" if nudged else "")
     )
+
+
+def session_limit_notice(result) -> str | None:
+    """The API's session-limit notice in a session's final text, or None.
+
+    A session the account's limit window killed does no work at all: its whole
+    result text is the notice. Detecting it is what separates "the account is
+    out of window" (wait, then redispatch) from every other missing-verdict
+    ending (nudge, then consult)."""
+    text = getattr(result, "result_text", "") or ""
+    return text.strip() if SESSION_LIMIT_RE.search(text) else None
+
+
+def parse_session_limit_reset(text: str,
+                              now: datetime | None = None) -> datetime | None:
+    """The moment the limit window reopens, from the notice's stated reset
+    ("resets 10:10pm (Europe/Amsterdam)").
+
+    A 12-hour clock with no date, so a reset that already passed today is
+    tomorrow's. Returns None when the text states no parseable time, or names a
+    zone this host does not know — the caller then falls back to a short fixed
+    wait rather than guessing a wall-clock offset."""
+    match = SESSION_LIMIT_RESET_RE.search(text)
+    if not match:
+        return None
+    zone = match.group("zone")
+    if zone:
+        try:
+            tz = ZoneInfo(zone.strip())
+        except (KeyError, ValueError):
+            return None
+    else:
+        tz = datetime.now().astimezone().tzinfo
+    minute = int(match.group("minute") or 0)
+    if minute > 59:
+        return None
+    hour = int(match.group("hour")) % 12
+    if match.group("ampm").lower().startswith("p"):
+        hour += 12
+    now = now.astimezone(tz) if now else datetime.now(tz)
+    reset = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if reset <= now:
+        reset += timedelta(days=1)
+    return reset
 
 
 def run_grounding_check(slice_dir: Path, task: str | None = None,
@@ -873,22 +936,20 @@ class Runner:
 
         A session failure, timeout, or missing/invalid verdict raises Bailout
         via the caller's policy — here it returns outcome="blocked" with the
-        failure described, which callers route to a consult.
+        failure described, which callers route to a consult. The one exception
+        is a session the account's limit window killed (session_limit_notice):
+        it produced no outcome to route, so the loop below waits the window out
+        and redispatches the same round instead of nudging or consulting into
+        the same wall. Nothing is counted for such a round — the caller cannot
+        tell the wait happened.
         """
         label = f"[task {task_id}] [{role}]" if task_id else f"[{role}]"
         prompt, resume_session = self._resolve_reattach(
             role, task_id, prompt, verdict_path, label)
-        self.log(f"{label} session starting"
-                 + (" (resume)" if resume_session else ""))
-        verdict_path.unlink(missing_ok=True)
 
-        # Track the in-flight session so a crashed run can reattach on --resume.
-        self.state["in_flight"] = {
-            "task": task_id, "role": role, "round": round_,
-            "verdict_path": str(verdict_path), "session": resume_session,
-            "started_at": _now_iso(),
-        }
-        self._save_state()
+        def _valid(v: dict | None) -> bool:
+            return v is not None and (
+                role not in VERDICTS or v.get("outcome") in VERDICTS[role])
 
         def _note_session(sid: str) -> None:
             self.log(f"{label} session {sid} — transcript "
@@ -898,36 +959,60 @@ class Runner:
                 in_flight["session"] = sid
                 self._save_state()
 
-        t0 = time.monotonic()
-        try:
-            returncode, result = run_claude(
-                prompt=prompt,
-                cwd=str(cwd),
-                timeout=TIMEOUTS[role],
-                agent=agent,
-                model=model or MODELS.get(role),
-                resume_session=resume_session,
-                extra_env=SPAWN_ENV,
-                progress=lambda line: self._emit(f"    {label} {line}"),
-                on_session=_note_session,
-            )
-        except subprocess.TimeoutExpired:
-            # A timed-out session is stuck, not crashed — never reattach to it.
-            self.state["in_flight"] = None
+        while True:
+            self.log(f"{label} session starting"
+                     + (" (resume)" if resume_session else ""))
+            verdict_path.unlink(missing_ok=True)
+
+            # Track the in-flight session so a crashed run can reattach on
+            # --resume.
+            self.state["in_flight"] = {
+                "task": task_id, "role": role, "round": round_,
+                "verdict_path": str(verdict_path), "session": resume_session,
+                "started_at": _now_iso(),
+            }
             self._save_state()
-            raise Bailout(
-                "timeout", task=task_id,
-                details=f"{role} exceeded {TIMEOUTS[role]}s",
-            ) from None
-        duration_s = int(time.monotonic() - t0)
 
-        session_id = result.session_id if isinstance(result, StreamResult) else None
+            t0 = time.monotonic()
+            try:
+                returncode, result = run_claude(
+                    prompt=prompt,
+                    cwd=str(cwd),
+                    timeout=TIMEOUTS[role],
+                    agent=agent,
+                    model=model or MODELS.get(role),
+                    resume_session=resume_session,
+                    extra_env=SPAWN_ENV,
+                    progress=lambda line: self._emit(f"    {label} {line}"),
+                    on_session=_note_session,
+                )
+            except subprocess.TimeoutExpired:
+                # A timed-out session is stuck, not crashed — never reattach.
+                self.state["in_flight"] = None
+                self._save_state()
+                raise Bailout(
+                    "timeout", task=task_id,
+                    details=f"{role} exceeded {TIMEOUTS[role]}s",
+                ) from None
+            duration_s = int(time.monotonic() - t0)
 
-        def _valid(v: dict | None) -> bool:
-            return v is not None and (
-                role not in VERDICTS or v.get("outcome") in VERDICTS[role])
+            session_id = (result.session_id
+                          if isinstance(result, StreamResult) else None)
+            verdict = _read_json(verdict_path)
+            notice = None if _valid(verdict) else session_limit_notice(result)
+            if notice is None:
+                break
+            # The account's window, not this agent's failure: record it, wait
+            # it out, and dispatch the same round again. Each wait is bounded
+            # and logged, so a redispatch that lands in the window again just
+            # waits again.
+            self.state["in_flight"] = None
+            self._record(task_id, role, round_, "session_limit",
+                         notice.replace("\n", " ")[:200], session_id,
+                         duration_s,
+                         transcript=_transcript_path(cwd, session_id))
+            self._wait_out_session_limit(notice, label)
 
-        verdict = _read_json(verdict_path)
         nudged = False
         if not _valid(verdict) and session_id:
             outcomes = (f"; outcome must be one of {sorted(VERDICTS[role])}"
@@ -969,6 +1054,31 @@ class Runner:
         self.log(f"{label} reattaching to the interrupted session "
                  f"{r['session']}")
         return REATTACH_PROMPT.format(verdict_path=verdict_path), r["session"]
+
+    def _wait_out_session_limit(self, notice: str, label: str) -> None:
+        """Sleep until the notice's stated reset (plus a grace margin), so the
+        caller can redispatch the same round into a fresh window. An
+        unparseable reset falls back to a short fixed wait rather than a
+        guess; every wait is capped, so no single one can park the run for a
+        day."""
+        reset = parse_session_limit_reset(notice)
+        if reset is None:
+            seconds = float(SESSION_LIMIT_FALLBACK)
+            when = "no parseable reset time"
+        else:
+            seconds = (reset - datetime.now(reset.tzinfo)).total_seconds() \
+                + SESSION_LIMIT_GRACE
+            when = f"resets {reset.isoformat(timespec='minutes')}"
+        seconds = max(0.0, min(seconds, float(SESSION_LIMIT_MAX_SLEEP)))
+        self.log(f"{label} account session limit — {when}; sleeping "
+                 f"{int(seconds)}s, then redispatching the same round "
+                 "(no round spent, no nudge, no consult)")
+        self._sleep(seconds)
+
+    def _sleep(self, seconds: float) -> None:
+        """The runner's only wall-clock wait, isolated so tests can take it
+        out."""
+        time.sleep(seconds)
 
     def _consult(self, situation: str, actions: dict[str, str],
                  material: list[Path], task_id: str | None) -> dict:
