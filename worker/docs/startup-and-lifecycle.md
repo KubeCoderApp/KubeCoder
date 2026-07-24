@@ -41,8 +41,9 @@ The worker binds three HTTP servers, each on its own error channel (`serveLoop`)
 
 The control port defaults to 44555 but the controller injects the real one (D004); 44556 and 44557
 are fixed, adjacent high ports chosen so they never collide with a catalog or app port in the shared
-pod network namespace (the D063 reasoning). The loopback bind **is** the security boundary for the
-latter two: they carry no bearer token and are unreachable on the pod IP.
+pod network namespace (the D063 reasoning). The loopback bind on the latter two excludes **off-pod**
+callers — they carry no bearer token and are unreachable on the pod IP — but deliberately trusts every
+co-pod container (the [pod-internal trust model](../../docs/platform/pod-internal-trust.md)).
 
 A non-`ErrServerClosed` error from **any** of the three listeners is fatal and returned (the process
 exits non-zero), symmetric across all three — so a bind/serve failure on the localhost or MCP

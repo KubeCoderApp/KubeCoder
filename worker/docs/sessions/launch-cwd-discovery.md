@@ -67,7 +67,7 @@ list serialises with the key omitted (`omitempty`); the controller defaults `cwd
 - **Surface-③ `GET /sessions/cwds`** — token-protected, on the `0.0.0.0` control mux
   (`server.New`), alongside the other session routes. The controller proxies it on surface ①.
 - **Localhost `GET /local/sessions/cwds`** — unauthenticated, on the `127.0.0.1:44556` listener
-  (`server.NewLocal`); the bind is the boundary (D071). It is mounted **only** here, so a request
+  (`server.NewLocal`); the localhost bind excludes off-pod callers, not co-pod ones (D071). It is mounted **only** here, so a request
   for it against the surface-③ pod-IP mux is a 404.
 
 Only the server side is here; the in-pod client that consumes the localhost endpoint — the connect

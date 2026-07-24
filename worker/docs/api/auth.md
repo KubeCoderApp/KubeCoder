@@ -11,6 +11,7 @@ configured at all** (the `Config.ControlToken` empty-string case) yields `401` p
 
 The token is scoped to surface ③ on the control port only. The two localhost listeners
 ([localhost-subpath.md](localhost-subpath.md), [mcp-server.md](mcp-server.md)) carry **no** token —
-their `127.0.0.1` bind is the security boundary instead. This is the worker's end of the per-hop
+their `127.0.0.1` bind excludes off-pod callers instead, while deliberately trusting every co-pod
+container ([pod-internal trust model](../../../docs/platform/pod-internal-trust.md)). This is the worker's end of the per-hop
 token scheme described in the [wire-surfaces overview](../../../docs/architecture/wire-surfaces.md);
 tokens are never shared across hops.

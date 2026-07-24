@@ -3,14 +3,17 @@
 A second listener, bound to `127.0.0.1:44556` only, serves an **unauthenticated** session sub-path
 for in-pod callers (D071). It is the deliberate, localhost-scoped exception to the API boundary: same-
 pod callers (the connect CLI) shouldn't need the per-env control token, and binding to loopback keeps
-that token boundary intact for every external caller.
+that token boundary intact for every **off-pod** caller — while deliberately trusting every co-pod
+container (the [pod-internal trust model](../../../docs/platform/pod-internal-trust.md)).
 
-## The bind is the boundary
+## The bind excludes off-pod callers
 
 `server.NewLocal` (`internal/server/localserver.go`) mounts the `/local/*` routes and carries **no**
 `requireToken`. The surface-③ mux (`server.New`) keeps the token on every protected route and **never
-mounts a `/local/*` route**, so a `/local/*` request against the pod IP is a 404 — proving the
-boundary is the bind, not a path check. Both listeners reuse the **same** `rt.Sessions` seam; there is
+mounts a `/local/*` route**, so a `/local/*` request against the pod IP is a 404 — proving off-pod
+exclusion is enforced by the bind, not a path check. Within the pod the surface is unauthenticated by
+design: every co-pod container is deliberately inside the trust boundary
+([pod-internal trust model](../../../docs/platform/pod-internal-trust.md)). Both listeners reuse the **same** `rt.Sessions` seam; there is
 no second registry/tmux implementation.
 
 ## The routes
@@ -67,7 +70,7 @@ no second registry/tmux implementation.
   body folds nothing/zero, never a 4xx (the localhost surface is the trusted in-pod client). The daemon
   folds the report into the registry under the manager mutex (arrival-order-independent); the response
   is `204 No Content`. Mounted **only** here, so a pod-IP request for this path against the surface-③
-  mux is 404 (the bind is the boundary). It is a literal segment distinct from `GET /local/sessions/{name}`;
+  mux is 404 (off-pod exclusion, not co-pod isolation). It is a literal segment distinct from `GET /local/sessions/{name}`;
   the methods differ.
 - `POST /local/sessions/{name}/open` — ask the extension to **open an existing session** by name,
   **signal-only** (it creates no session, D103). The **name stays in the path**; the body is the
@@ -99,14 +102,14 @@ no second registry/tmux implementation.
   over one — a window that cannot subscribe is a total regression of session restore.
 
   Unauthenticated like every `/local/*`
-  route (the bind is the boundary), so a request against the surface-③ pod-IP mux is 404. The stream
+  route (off-pod exclusion, not co-pod isolation), so a request against the surface-③ pod-IP mux is 404. The stream
   is **best-effort with no replay** (parity with `/notifications`); on a no-flusher writer it is 500,
   a client disconnect (request ctx done) makes the handler return and unsubscribe, and a **worker
   shutdown broadcast** likewise ends the handler promptly (the open-session hub's drain, parity with
   `/notifications`; see [../startup-and-lifecycle.md](../startup-and-lifecycle.md)).
 - `GET /local/sessions/cwds` — the **launch-cwd candidate list** (the folders carrying a tracked
   `CLAUDE.md` across the configured repos), the **same** list as surface-③ `GET /sessions/cwds` from
-  the same discoverer (D104). Unauthenticated like every `/local/*` route (the bind is the boundary),
+  the same discoverer (D104). Unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation),
   so a request against the surface-③ pod-IP mux is 404. The discovery routine + its per-folder
   HEAD-keyed cache are in [../sessions/launch-cwd-discovery.md](../sessions/launch-cwd-discovery.md);
   the in-pod client that consumes it is the connect CLI, which fetches the candidates before it
@@ -125,7 +128,7 @@ no second registry/tmux implementation.
   reconnects with its last `offset`), `GET /local/sessions/headless/{name}/log` (head/tail), `POST
   /local/sessions/headless/{name}/interrupt` (→ 204). These mirror surface ③ one-for-one over the
   **same** Drive coordinator (one engine, two front doors) — see [surface-3.md](surface-3.md) — but
-  unauthenticated like every `/local/*` route (the bind is the boundary), so each is 404 against the
+  unauthenticated like every `/local/*` route (off-pod exclusion, not co-pod isolation), so each is 404 against the
   surface-③ pod-IP mux. The connect CLI's summary-enriched list stays on `GET /local/sessions`.
 
 ### Open-session push channel + the isolation / deliverability rules (D103)

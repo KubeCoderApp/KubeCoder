@@ -499,5 +499,5 @@ the controller and are forwarded none by the worker's `cexec`, which drops the w
 prefix from its env mirror. This **narrows** the boundary: before slice 088 that mirror handed the
 control token to any container `cexec` could exec into, service sidecars included. This is the
 sidecar-env half of the pod-internal trust model; the mirror's half is in
-[cexec.md](../../../worker/docs/cexec.md), and pending D136 (slice 065) will give the whole model a
-root topic.
+[cexec.md](../../../worker/docs/cexec.md), and the whole model has its root topic in
+[pod-internal-trust.md](../../../docs/platform/pod-internal-trust.md) (D136).

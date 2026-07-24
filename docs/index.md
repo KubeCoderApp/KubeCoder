@@ -62,6 +62,9 @@ doc. Read the entry for the area you're working in.
   `/work` sidecar (D139): env-pod infrastructure, not a catalog service; runs as root; the
   shareProcessNamespace + GH_TOKEN/control-token + smbd-pre-auth-RCE exposure and the LAN-narrow
   mitigation.
+- [platform/pod-internal-trust.md](platform/pod-internal-trust.md) — the env pod's internal trust
+  model (D136): which container holds the SA token / `KUBECODER_*` tokens / secrets, the pod-wide
+  network + PID namespaces that make a loopback bind co-pod-reachable, and the two accepted residuals.
 
 ## Operations (`operations/`)
 

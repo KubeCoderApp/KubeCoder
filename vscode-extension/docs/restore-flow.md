@@ -210,7 +210,7 @@ The one-shot restore only covers sessions present at boot. A session created **a
 (from Telegram or the in-pod connect CLI) is opened immediately because activation also starts
 a **long-lived consumer** of the worker's unauthenticated localhost SSE channel
 `GET http://127.0.0.1:44556/local/sessions/events` (D071, D103, slice 047). It sends **no**
-bearer token — the loopback bind is the boundary, exactly like the `GET /local/sessions` read.
+bearer token — the loopback bind excludes off-pod callers, not co-pod ones, exactly like the `GET /local/sessions` read.
 
 `lib/events.js` (`startOpenSessionConsumer`, `vscode`-free, `node:http` only — no SSE
 dependency) consumes the byte stream:

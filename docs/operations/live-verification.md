@@ -217,7 +217,7 @@ verb — `kc session`, with `--new` / `--ui` — beside `kc session attach <name
 You can exercise the worker's mid-session MCP tools **without a working in-pod Claude** by
 speaking the MCP protocol directly to the worker's loopback MCP server. It binds
 `127.0.0.1:44557` and serves the Streamable-HTTP transport at path `/mcp` (per-pod, loopback-only
-— the bind is the security boundary, no bearer). From inside the env pod's `dev` container, POST
+— the bind excludes off-pod callers, not co-pod ones, no bearer). From inside the env pod's `dev` container, POST
 the handshake and a tool call:
 
 1. `POST /mcp` `initialize` — capture the `Mcp-Session-Id` response header.
