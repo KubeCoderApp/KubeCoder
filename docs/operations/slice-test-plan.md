@@ -65,8 +65,9 @@ With the new digest deployed to dev, dispatch the `test-agent` to run the slice'
 techniques — the controller-API spine, a throwaway env/pod (point it at the disposable
 `pvginkel/KubeCoderTestRepo`), the worker SSE channel, `/zfs` inspection, and the wire-proof≠UX-proof
 caution (the pixel-level render is the operator's eyeball) — are in
-[`live-verification.md`](live-verification.md). This step needs no fresh permission; the §1 gate already
-covered it. Release the devlock when the checks are done.
+[`live-verification.md`](live-verification.md). Hand the test-agent that pointer; do not read
+`live-verification.md` in the orchestrating session — the test-agent reads it. This step needs no
+fresh permission; the §1 gate already covered it. Release the devlock when the checks are done.
 
 ## 4. Findings
 

@@ -24,10 +24,16 @@ re-derive what a prior round verified and the diff does not touch.
    PR-like (3–6 tasks; 10 is the limit). A cross-project interface must be stated identically in
    both plans, producer ordered first.
 3. **Grounding.** Verify the load-bearing citations against the code — `grounding.md` maps
-   claim→source; check that each citation supports its sentence rather than re-deriving every
-   claim from scratch. An uncited load-bearing claim, or a citation that does not support its
-   sentence, is a finding. Derive at least one load-bearing expectation independently (from the
-   code or contract, not the plan) and diff it against the plan.
+   claim→source (format: `docs/conventions/grounding-ledger.md`; the anchor names where to look);
+   check that each citation supports its sentence rather than re-deriving every claim from
+   scratch. An uncited load-bearing claim, or a citation that does not support its sentence, is a
+   finding. On a re-review, your grounding-verification scope is the **ledger delta** — entries
+   added or changed in the dispatch's git range, plus citations under re-checked findings; what a
+   prior round verified and the diff does not touch stays verified. A sweep entry is checked by
+   its stated method (rerun the search when load-bearing — you stay free to distrust one); a
+   universal with no method and no anchor on the deciding text is a finding. Derive at least one
+   load-bearing expectation independently (from the code or contract, not the plan) and diff it
+   against the plan.
 4. **Grading.** Each `task.json`'s `grade` (mechanical | standard | gnarly) routes the writer's
    first round to Sonnet / Opus / Fable; doubt must resolve to `standard`. Attack under-grades:
    `mechanical` is defensible only when the plan shows a clone-able in-tree precedent (or a fully
@@ -37,7 +43,8 @@ re-derive what a prior round verified and the diff does not touch.
    unjustified `gnarly` is worth flagging too; it is hygiene, never material.
 5. **Leanness.** Plans that restate docs, enumerate the obvious, prescribe implementations (symbol
    names, algorithms, code), carry unneeded reading, or narrate their own history (supersession
-   notices, reversal markers) cost every downstream session.
+   notices, reversal markers) cost every downstream session. Ledger entries breaking the one-line
+   format are hygiene findings.
 
 **Describe problems; never design corrections.** A finding that carries its own fix — a proposed
 seam, a rewritten rule, a soundness argument for a change — is invalid output: state the defect

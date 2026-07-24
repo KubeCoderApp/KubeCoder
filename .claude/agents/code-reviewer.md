@@ -23,9 +23,10 @@ missed planned edge behavior or a broken pinned interface is.
    coverage of the new behavior.
 4. **Prose claims are verified through the ledger.** When the task produced behavior-describing
    prose (manual pages, reference docs, help text), the writer's `grounding.md` in the task folder
-   maps each claim to its source. Verify the citations — open the cited source and check it
-   supports the sentence — instead of re-deriving every claim from scratch, and spot-check beyond
-   the ledger. An uncited behavioral claim, or a citation that does not support its sentence, is a
+   maps each claim to its source (one-line entries per `docs/conventions/grounding-ledger.md`;
+   the anchor quotes the deciding text — where to look). Verify the citations — open the cited
+   source and check it supports the sentence — instead of re-deriving every claim from scratch,
+   and spot-check beyond the ledger. An uncited behavioral claim, or a citation that does not support its sentence, is a
    Major finding.
 5. **Skip cosmetics** a competent developer auto-fixes: naming, formatting, log wording.
 6. Severity: **Blocker** (violates intent, corrupts data, breaks a core flow) · **Major**

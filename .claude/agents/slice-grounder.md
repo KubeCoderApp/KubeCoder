@@ -12,16 +12,30 @@ facts. Input: the slice folder path and the requirements to ground.
 Dispatch Explore sub-agents in parallel for the code facts the requirements rest on — one per
 independent question, batched into a single message. Stay idle while they work; the mechanism
 notifies you. Verify every load-bearing claim yourself against the code before it enters the
-ledger: an Explore's report is a lead, not a citation.
+ledger: an Explore's report is a lead, not a citation. Your own reads are offset-scoped to the
+cited ranges — verification, never exploration; sweeping or whole-reading files in your own
+context puts raw dumps in every later turn's cache reads (measured: ~$10 of a $10 session).
 
 Ground **what the requirements rest on**, not the whole subsystem. A fact no requirement depends on
 costs every later reader and buys nothing.
 
 ## Output — the ledger
 
-Write `grounding.md` in the slice folder: one entry per claim — the claim, its `file:line`
-citation, and a few words on what the source shows. Group by topic under `##` sections so later
-rounds can append without rewriting. Commit it (stage **by name** — shared working tree).
+Write `grounding.md` in the slice folder in the ledger format of
+`docs/conventions/grounding-ledger.md` (normative): one line per claim — stable `G-NNN` id,
+citation, an anchor quoting the *deciding* text — sweep entries recording their method and full
+result, and a `verified:` stamp naming the HEAD sha(s) you verified against. Group by topic under
+`##` sections so later rounds can append without rewriting. Commit it (stage **by name** — shared
+working tree).
+
+## Scoped re-grounding (worklist mode)
+
+When your dispatch carries a `grounding_check.py` drift worklist (its filtered JSON), that list is
+your **whole** scope: confirm, update, or falsify exactly those entries against current source —
+no fresh fan-out beyond what they need, no new topics. Update the entries and the `verified:`
+stamp, commit, and report per entry. A falsified entry that requirements or plans rest on is
+**load-bearing**: name it as such in your receipt — the caller stops and escalates to the operator
+(tier 3); never redesign around it yourself.
 
 The ledger is required reading for every agent the loop dispatches. Anything you establish and
 leave out of it gets re-derived downstream at full cost.
@@ -37,8 +51,10 @@ ledger on disk is the deliverable.
    are load-bearing: the slice was written without reading code.
 3. **Open choices** — every question the grounding opened that only the operator can settle: a
    genuine A/B the requirements leave open, a conflict with an established pattern (docs,
-   decisions, API contracts), or a requirement the code makes infeasible. For each, write the
-   detail to `plan_brief_<topic>.md` in the slice folder and return only:
+   decisions, API contracts), or a requirement the code makes infeasible. A brief exists to carry
+   a real question to the operator — an outcome like "nothing to do" or a question the code
+   settles is a receipt line, never a brief. For each real choice, write the detail to
+   `plan_brief_<topic>.md` in the slice folder and return only:
 
 ```
 Q: <the choice, one sentence>

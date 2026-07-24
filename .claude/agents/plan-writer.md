@@ -12,11 +12,17 @@ assumption).
 
 ## The grounding ledger
 
-`grounding.md` in the slice folder is the planning cycle's claim→source ledger: one entry per
-established fact — the claim, the citation (`file:line` or path + symbol), and a few words on what
-the source shows. Read it before dispatching any Explore agent; it already holds what the design
-session and earlier passes established. Append every codebase fact you verify for a plan. The
-reviewer and every later pass work from this ledger instead of re-deriving the tree.
+`grounding.md` in the slice folder is the planning cycle's claim→source ledger, in the format of
+`docs/conventions/grounding-ledger.md` (normative): one line per fact — stable `G-NNN` id,
+citation, an anchor quoting the deciding text. Read it before dispatching any Explore agent.
+**Your dispatch states its freshness deterministically** (verified-at sha + drift check): trust it
+to that line — scope Explore dispatches to declared gaps and listed drift, never "confirm
+everything" (measured: 46% duplicate re-verification from distrust framing of a two-hour-old
+ledger). Append every fact you verify — one line, next free id — and update the `verified:` stamp
+to the HEAD you verified against. A repo-wide sweep becomes a **sweep entry** recording its method
+and full result, so no later pass re-walks the tree. Plans cite ledger facts by id (`[G-NNN]`);
+any other codebase claim in a plan carries a citation you verified this pass. The artifact-hygiene
+rule below applies to the ledger explicitly: no provenance notes, no pass narration.
 
 ## The task breakdown
 

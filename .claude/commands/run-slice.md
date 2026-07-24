@@ -29,7 +29,18 @@ is [`docs/conventions/task-workflow.md`](../../docs/conventions/task-workflow.md
    **not** work around it and do **not** start the runner — fix the root cause if it is clearly
    environmental, otherwise notify the operator with the output and stop. A dirty working tree is
    never yours to clean up: surface it to the operator.
-3. **Board.** Move the slice's Kanban card (`[NNN] …`, in Ready) to **In Progress**.
+3. **Grounding freshness.** Run
+   `python3 tools/ai_workflow/grounding_check.py <slice_dir> --repair` — it re-anchors the slice
+   ledger and every plan citation against HEAD (tiers:
+   [`docs/conventions/grounding-ledger.md`](../../docs/conventions/grounding-ledger.md)).
+   Exit 0: commit any repaired citations (specs repo, stage `grounding.md` by name) and proceed.
+   Exit 3 (MISSING/GONE entries): dispatch the `slice-grounder` in worklist mode with the
+   checker's filtered `--json` output; it confirms/updates/falsifies exactly those entries. If it
+   reports a falsified **load-bearing** claim (tier 3): **stop — do not launch the runner, do not
+   patch plans.** Notify the operator naming the falsified claims; the slice needs regrounding,
+   and the operator will normally restart the run fresh from the corrected state — a clean stop
+   beats an orchestrator steering around a mid-session correction.
+4. **Board.** Move the slice's Kanban card (`[NNN] …`, in Ready) to **In Progress**.
 
 ## Step 2: Launch the runner
 
@@ -60,10 +71,11 @@ session when one was in flight); `--dry-run` lists the tasks without running.
    dissent.)
 3. Reconcile docs scoped to what the slice changed (drift between authored intent and what was
    built → fix the owning `docs/` topic or run `/update-docs` with a hint).
-4. Move the README slice entry **Pending → Completed** (same single line) and
-   `git mv` the slice folder to `slices/completed/`; commit with the slice artifacts, **including
-   `state.json` and `log.txt`** (they name every agent session id + transcript path — the run's
-   who-did-what record; only a stale `bailout.json` is dropped).
+4. Run `python3 tools/ai_workflow/close_slice.py <slice_dir>` (moves the README slice entry
+   Pending → Completed and `git mv`s the folder to `slices/completed/`, staging by name); commit
+   with the slice artifacts, **including `state.json` and `log.txt`** (they name every agent
+   session id + transcript path — the run's who-did-what record; only a stale `bailout.json` is
+   dropped).
 5. Move the Kanban card to **Done**, notify the operator
    (`python3 scripts/send_message.py --title "Slice <NNN>" "<summary>"`), and report: per-task
    rounds from `state.json`, verification outcome, flagged findings, anything owed.

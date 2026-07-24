@@ -52,7 +52,9 @@ every claim or citation the slice carries as **unverified input**.
 Bottom the ask out with the operator. Dispatch the `slice-grounder` sub-agent for the code facts
 the requirements rest on; it fans out, writes `grounding.md`, and returns a receipt plus the
 choices only the operator can settle (stay idle while it works — the mechanism notifies you; never
-poll). Walk the requirements that leave the *how* open, and bring its open choices, contradictions,
+poll). Never pre-explore the code yourself before dispatching it — name the requirements and let
+it fan out; ranges you read here ride your context for the rest of the slice (measured: an
+orchestrator pre-read the exact ranges grounding.md then cited). Walk the requirements that leave the *how* open, and bring its open choices, contradictions,
 and anything that changes the shape. Don't relitigate settled input — a requirement that arrives
 pinned (a debugged root cause, an operator-settled design) is absorbed as spec, not reopened.
 

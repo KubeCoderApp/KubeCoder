@@ -36,6 +36,12 @@ via a one-shot inline helper —
 `git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo "password=$GIT_TOKEN"; }; f' push origin main`.
 Track the build with `tools/ai_workflow/track_build.py` (never hand-poll Jenkins).
 
+**Which Jenkins job builds what.** This repo → `KubeCoder/Build-Main`; `/work/DockerImages` → the
+root-level `DockerImages` job; `/work/HelmCharts` → `IaC/HelmCharts`. The `AaC/*` jobs are
+architecture validation, never builds — tracking `AaC/DockerImages` to verify an image build
+watches the wrong job (measured mistake, slice 105). When unsure whether an image landed, verify
+via the registry instead: `curl -s http://registry:5000/v2/<image>/tags/list`.
+
 **Promotion to prd — the gated `Deploy-PRD` job.** prd is advanced only by running the manual
 `KubeCoder/Deploy-PRD` job (`Jenkinsfile.deploy-prd`). It takes a `source_build` parameter (a dev build
 number; empty = last successful `KubeCoder/Build-Main` build), **rebuilds nothing**, and `crane`-retags

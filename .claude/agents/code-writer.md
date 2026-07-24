@@ -31,9 +31,10 @@ folder; read `task.json` and `plan.md` there and implement exactly that in this 
 8. **Ground every claim you write about the system's behavior — and write the grounding down.**
    When the task produces prose that describes how the code behaves — manual pages, reference
    docs, help text — verify each claim against the source before you write it, never from memory
-   or inference. Maintain `grounding.md` in the task folder as you go: one entry per behavioral
-   claim — the claim, the source that grounds it (path + symbol), and a few words on what the
-   source shows. The code-reviewer verifies this ledger instead of re-deriving your prose from
+   or inference. Maintain `grounding.md` in the task folder as you go, in the one-line ledger
+   format of `docs/conventions/grounding-ledger.md`: one entry per behavioral claim — id, claim,
+   the source that grounds it (path + symbol is fine), and an anchor quoting the deciding
+   text. The code-reviewer verifies this ledger instead of re-deriving your prose from
    scratch; an uncited behavioral claim, or a citation that does not support its sentence, is a
    finding. Entries are claim + citation, never verification narratives — a reproduction worth
    certifying becomes a test, not a story the reviewer must re-run. A universally quantified
@@ -50,7 +51,16 @@ folder; read `task.json` and `plan.md` there and implement exactly that in this 
    together, and pair independent commands in a single message rather than one per turn. Writes
    too: when files have no dependency on each other — a set of new files, their test twins, an
    end-of-task doc pass — issue all the Write/Edit calls in one message. These land late in the
-   session, where an extra turn is most expensive.
+   session, where an extra turn is most expensive. Two anti-patterns, both measured at 25–31% of
+   whole sessions: consecutive single-`Edit` turns to one file (burst them into one message), and
+   the one-violation lint loop — run the linter **once**, collect every violation, fix all of
+   them in one message; never cycle lint → fix one → lint.
+10. **Read what the citation pins; trust what the dispatch asserts.** When `plan.md` cites
+    `file:line`, read the cited range (±40 lines), not the whole file; for multi-topic artifacts
+    (`grounding.md`, `qa_log.md`, design docs) grep the cited `G-NNN` id or section header and
+    read that section only. Plan citations were verified at planning, checked by the
+    plan-reviewer, and freshness-checked at dispatch (your prompt carries the result): re-open
+    what you edit; do not re-derive what you don't.
 
 ## Hand-back
 

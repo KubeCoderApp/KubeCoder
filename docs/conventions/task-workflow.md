@@ -46,9 +46,10 @@ adds the planning artifacts below and promotes the folder to `slices/NNN_slug/`.
   slice.md                   ← /triage: the change request (intent, absorbed sources, Q&A,
                                 operator-provided API/spec definitions at signature fidelity)
   qa_log.md                  ← /plan-slice: the operator's rulings, verbatim (Q:/A: pairs)
-  grounding.md               ← planning's claim→source ledger: one entry per established code
-                               fact (claim, citation, what the source shows); written by
-                               slice-grounder, appended by every plan-loop pass and by
+  grounding.md               ← planning's claim→source ledger: one line per established code
+                               fact — stable G-NNN id, citation, deciding-text anchor, verified:
+                               stamp (format + drift checker: conventions/grounding-ledger.md);
+                               written by slice-grounder, appended by every plan-loop pass and by
                                plan-scribe, read instead of re-derived
   acceptance_criteria.json   ← plan-writer (unchanged schema: id, area, description)
   api_contract.json          ← plan-writer, when the slice changes wire surfaces
@@ -67,7 +68,8 @@ adds the planning artifacts below and promotes the folder to `slices/NNN_slug/`.
       task.json              ← metadata (below)
       plan.md                ← plan-writer: the task's implementation plan
       grounding.md           ← code-writer: claim→source ledger for behavior-describing prose
-                               (path + symbol per claim; the code-reviewer verifies citations)
+                               (same one-line format; path + symbol citations are fine; the
+                               code-reviewer verifies citations)
       gate_r<N>.log          ← full output of the runner's Nth test-gate run for this task
       test_results_r<N>.md   ← test-fixer round-N escalation writeup (non-trivial failures only)
       code_review_r<N>.md    ← code-reviewer round-N review
@@ -162,6 +164,13 @@ three terminal states:
   cycle, spanning invocations — is spent without a GO; the session brings the contested points to
   the operator and reruns with `--grant N` on their say-so. The loop never extends its own budget.
 
+Before every writer/reviewer dispatch the loop runs `grounding_check.py --repair`
+(script-only; [`grounding-ledger.md`](grounding-ledger.md)) and the dispatch carries the resulting
+freshness line — a trust line when anchors hold, or the drifted entries for the pass to absorb; no
+extra agent step mid-loop. At GO the loop prunes ledger entries no plan cites (`--prune`) and
+lints the plans' `CT-`/`G-` references against their definitions — a dangling id re-enters a
+writer fix pass instead of surviving to the orchestrator's fidelity check.
+
 A review round with `material` findings loops internally: fresh writer fix pass → next review
 round, scoped to the changes since the last review (the dispatch names the git range) plus the
 prior findings' resolutions. After exit 0 the session verifies fidelity and presents to the
@@ -175,7 +184,9 @@ already has a task breakdown (a reset re-plan) enters at review.
 For each task, in order:
 
 1. **Branch.** `git checkout -b task/<slice>-<task-id>` from the clone's `main`.
-2. **Write.** Fresh `code-writer` session (task folder + plan). It implements, lints, runs only
+2. **Write.** Fresh `code-writer` session (task folder + plan). Its dispatch carries the
+   grounding freshness line (the runner runs `grounding_check.py --task NN --repair` at dispatch:
+   a trust line, or the drifted entries to treat as unverified). It implements, lints, runs only
    the tests it wrote or touched (full-suite runs belong to the gate; a pre-hand-back full-suite
    signal goes through a sub-agent), commits its work, then writes its verdict. When the task
    produces behavior-describing prose it maintains `grounding.md` — the claim→source ledger the
@@ -237,7 +248,9 @@ For each task, in order:
 5. **Merge.** Fast-forward the task branch into the clone's `main`; delete the branch. **A red
    gate cannot merge**: unless HEAD is the commit the gate last verified green, the gate re-runs
    here, and red bails (`gate_red`). Red can stall a task; it can never ship.
-6. **Checkpoint.** Fresh consult reads the slice state and the merged result: `proceed`, `amend`
+6. **Checkpoint.** Fresh consult reads the slice state, the merged result, and the checker's
+   drift summary for the remaining tasks (deterministic input — which cited files the merge
+   touched): `proceed`, `amend`
    (it edits upcoming task folders directly — inserting or adjusting tasks), or `bail`. Skipped
    after the slice's final task — there is no remaining breakdown to judge, and all 21 final-task
    checkpoints in the measured corpus chose `proceed`; post-slice gaps belong to final
@@ -342,3 +355,9 @@ cleanup, timeout handling), with:
 - Timeouts: code-writer/test-agent/plan-writer 7200s, fixers/reviewers 3600s, consults 1800s,
   nudges 900s; the gate subprocess 3600s. A timeout is a bail (`reason=timeout`), not a retry —
   a stuck agent is a problem to surface, not to mask.
+- **An account session-limit window is not an agent outcome.** A session killed by the API's
+  "You've hit your session limit · resets …" message is detected by the runner: it sleeps until
+  the stated reset and redispatches the same round fresh — the round is not counted, no consult
+  is spawned into the same wall, and `reviewed_head` is not stamped. More generally, a review
+  round that produced no review never advances `review_rounds` (measured: one dead round moved
+  the funding bar and forced a cold full re-review).
