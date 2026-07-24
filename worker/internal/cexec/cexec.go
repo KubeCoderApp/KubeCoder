@@ -511,9 +511,9 @@ var posixEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // denyEnvNames is the exact-name half of the env denylist (operator-tunable). It drops shell/runtime
 // bookkeeping (so the tool image's own login-shell PATH wins) and toolchain-poisoning vars (loaders,
-// per-language module/lib paths, CA-bundle overrides) that would make a mirrored dev-container value
-// override the tool image's own toolchain. The k8s service-link family is denied by pattern in
-// envDenied. HOME is deliberately NOT here — it always crosses.
+// per-language module/lib paths, language homes, CA-bundle overrides) that would make a mirrored
+// dev-container value override the tool image's own toolchain. The k8s service-link family is denied
+// by pattern in envDenied. HOME is deliberately NOT here — it always crosses.
 var denyEnvNames = map[string]struct{}{
 	// shell/runtime bookkeeping
 	"PATH": {}, "PWD": {}, "OLDPWD": {}, "SHLVL": {}, "_": {}, "HOSTNAME": {},
@@ -522,6 +522,9 @@ var denyEnvNames = map[string]struct{}{
 	"PYTHONPATH": {}, "PYTHONHOME": {}, "VIRTUAL_ENV": {}, "CONDA_PREFIX": {},
 	"NODE_OPTIONS": {}, "NODE_PATH": {}, "GEM_HOME": {}, "GEM_PATH": {},
 	"PERL5LIB": {}, "CLASSPATH": {}, "PKG_CONFIG_PATH": {},
+	// language homes — a dev-container value points a DIFFERENT tool image's toolchain at a root that
+	// does not exist there (Go / Java / Rust / Maven).
+	"GOROOT": {}, "GOPATH": {}, "JAVA_HOME": {}, "CARGO_HOME": {}, "RUSTUP_HOME": {}, "MAVEN_HOME": {},
 	"SSL_CERT_FILE": {}, "SSL_CERT_DIR": {}, "REQUESTS_CA_BUNDLE": {},
 	"CURL_CA_BUNDLE": {}, "NODE_EXTRA_CA_CERTS": {}, "GIT_SSL_CAINFO": {},
 }
@@ -582,15 +585,18 @@ type preflightResult struct {
 }
 
 // probeBody builds the single preflight probe body (WK-04), run under the same per-tool login shell
-// as the real command via `<shell> -lc`. It runs with the SAME export
-// prefix as the real command (A3) so the effective HOME and PATH match, then emits one
-// `CEXEC_PF <name> <status>` sentinel line per signal so cexec ignores any profile.d noise:
+// as the real command via `<shell> -lc`. Its export prefix carries HOME ALONE (not the real
+// command's full mirror): that is all the three signals need, and narrowing keeps every
+// secret-bearing mirrored value (GH_TOKEN, catalog vars) out of this purely diagnostic command line.
+// It then emits one `CEXEC_PF <name> <status>` sentinel line per signal so cexec ignores any
+// profile.d noise:
 //   - passwd: `getent passwd "$(id -u)"` — the env-independent shell proxy for getpwuid (the
-//     `I have no name!` case);
-//   - home: touch+rm a temp file under the EFFECTIVE $HOME (self-cleaning, gated on touch success);
-//   - wrapper (only when a wrapper is declared): `command -v -- <argv0>` in the login-shell + export
-//     context, so PATH resolution matches the real run (succeeds for an absolute path OR a
-//     PATH-resolved executable). argv0 is single-quote-escaped.
+//     `I have no name!` case); needs no mirrored var;
+//   - home: touch+rm a temp file under the EFFECTIVE $HOME (self-cleaning, gated on touch success) —
+//     the sole reason the prefix carries HOME;
+//   - wrapper (only when a wrapper is declared): `command -v -- <argv0>` resolves against the
+//     login-shell PATH (the mirror forwards no PATH to either run, so resolution matches the real
+//     run — succeeds for an absolute path OR a PATH-resolved executable). argv0 is single-quote-escaped.
 func probeBody(envPrefix, wrapperArgv0 string) string {
 	var b strings.Builder
 	b.WriteString(envPrefix)
@@ -649,6 +655,20 @@ func interpretPreflight(res preflightResult, wrapper []string, container string,
 	return warnings, hardErr
 }
 
+// homeEnv returns the mirrored HOME pair ("HOME=…") as a one-element slice, or nil when the mirror
+// carries no HOME. It is the ONLY var the preflight probe exports (its home-writability check reads
+// $HOME); the probe deliberately does NOT inherit the real command's full mirror, so no
+// secret-bearing value (GH_TOKEN, catalog vars) is written into the diagnostic probe command line.
+// When HOME is absent from the mirror the real command exports no HOME either, so the two still agree.
+func homeEnv(envVars []string) []string {
+	for _, kv := range envVars {
+		if strings.HasPrefix(kv, "HOME=") {
+			return []string{kv}
+		}
+	}
+	return nil
+}
+
 // preflight runs the on-connect probe and applies the pure interpretation (WK-04). It returns
 // (exitSetup, true) to STOP the run before the real exec on a declared-wrapper hard error; otherwise
 // (0, false) to proceed. The probe round-trip ALWAYS runs (it verifies a declared wrapper) even for a
@@ -658,7 +678,7 @@ func interpretPreflight(res preflightResult, wrapper []string, container string,
 // by skip-parity) — and, when a wrapper was declared, the warning states the wrapper was NOT verified
 // so a subsequent `command not found` (127) isn't mistaken for a preflight miss.
 func preflight(ctx context.Context, d Deps, plan ExecPlan, act toolActivation) (code int, stop bool) {
-	envPrefix := exportPrefix(plan.EnvVars)
+	envPrefix := exportPrefix(homeEnv(plan.EnvVars))
 	var argv0 string
 	if len(act.Wrapper) > 0 {
 		argv0 = act.Wrapper[0]

@@ -374,6 +374,13 @@ func TestForwardEnvDenylist(t *testing.T) {
 		"FOO_SERVICE_PORT":        "8080",     // service-link (_SERVICE_ and _PORT substrings)
 		"LD_PRELOAD":              "/evil.so", // poisoner
 		"PYTHONPATH":              "/x",       // poisoner
+		// language homes — each denied so a dev-container root can't aim a different image's toolchain.
+		"GOROOT":      "/usr/local/go",
+		"GOPATH":      "/root/go",
+		"JAVA_HOME":   "/usr/lib/jvm/x",
+		"CARGO_HOME":  "/root/.cargo",
+		"RUSTUP_HOME": "/root/.rustup",
+		"MAVEN_HOME":  "/opt/maven",
 	}
 	got := forwardEnv(src)
 	sort.Strings(got)
@@ -412,6 +419,13 @@ func TestForwardEnvDenylist(t *testing.T) {
 	}
 	if keys["LD_PRELOAD"] || keys["PYTHONPATH"] {
 		t.Error("a toolchain-poisoner var crossed — LD_*/PYTHON* must be denied")
+	}
+	// #117: the six language homes are denied — a mirrored dev-container root must not point a
+	// different tool image's toolchain at a root that does not exist there.
+	for _, k := range []string{"GOROOT", "GOPATH", "JAVA_HOME", "CARGO_HOME", "RUSTUP_HOME", "MAVEN_HOME"} {
+		if keys[k] {
+			t.Errorf("language-home var %s crossed — it must be denied (poisons a different image's toolchain)", k)
+		}
 	}
 }
 
@@ -472,6 +486,7 @@ func TestEnvDenied(t *testing.T) {
 	for _, k := range []string{
 		"PATH", "PWD", "OLDPWD", "SHLVL", "_", "HOSTNAME", // bookkeeping
 		"LD_PRELOAD", "PYTHONPATH", "NODE_OPTIONS", "SSL_CERT_FILE", // poisoners
+		"GOROOT", "GOPATH", "JAVA_HOME", "CARGO_HOME", "RUSTUP_HOME", "MAVEN_HOME", // language homes (#117)
 		"KUBERNETES_SERVICE_HOST", "KUBERNETES_PORT_443_TCP", // KUBERNETES_ prefix
 		"FOO_SERVICE_HOST", "APP_SERVICE_PORT", "REDIS_PORT_6379_TCP", // _SERVICE_/_PORT substrings
 	} {
@@ -479,10 +494,27 @@ func TestEnvDenied(t *testing.T) {
 			t.Errorf("envDenied(%q) = false, want true", k)
 		}
 	}
-	for _, k := range []string{"HOME", "GH_TOKEN", "FOO", "TERM", "LANG", "LC_ALL", "SUPPORT", "TRANSPORT"} {
+	for _, k := range []string{"HOME", "GH_TOKEN", "FOO", "TERM", "LANG", "LC_ALL", "SUPPORT", "TRANSPORT", "MY_JAVA_HOME", "GOROOT_HINT"} {
 		if envDenied(k) {
 			t.Errorf("envDenied(%q) = true, want false (must cross)", k)
 		}
+	}
+}
+
+// #117: the language-home denials are EXACT-name. HOME still crosses (it is not a language home), and
+// a user var that merely CONTAINS a language-home name (MY_JAVA_HOME) or has one as a prefix
+// (GOROOT_HINT) still crosses — over-matching the exact list to a substring rule would be a regression.
+func TestForwardEnvLanguageHomesAreExactName(t *testing.T) {
+	got := forwardEnv(map[string]string{
+		"HOME":         "/home/coder",  // not a language home — always crosses
+		"JAVA_HOME":    "/usr/lib/jvm", // exact language home — denied
+		"MY_JAVA_HOME": "/opt/custom",  // user var containing the name — crosses (exact-name denylist)
+		"GOROOT_HINT":  "/x",           // GOROOT as a prefix — crosses
+	})
+	sort.Strings(got)
+	want := []string{"GOROOT_HINT=/x", "HOME=/home/coder", "MY_JAVA_HOME=/opt/custom"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("forwardEnv = %v, want EXACTLY %v (HOME + non-exact matches cross; JAVA_HOME denied)", got, want)
 	}
 }
 
@@ -1282,14 +1314,16 @@ func TestPreflightProbeErrorIsAdvisory(t *testing.T) {
 	}
 }
 
-// TS-06-07: the probe runs `bash -lc <body>` where the body carries the SAME export prefix as the
-// real run (A3) and the `command -v` check for the declared argv0, at the discovered target.
+// TS-06-07: the probe runs `bash -lc <body>` at the discovered target, and its export prefix carries
+// HOME ALONE — NOT the real command's full mirror. The absence of a representative non-HOME var
+// (TERM) and of a secret-shaped one (GH_TOKEN) from the probe body is the security value of the
+// narrowing; the `command -v` check for the declared argv0 is still present.
 func TestPreflightProbeRequestShape(t *testing.T) {
 	rp := &recordedProbe{out: "CEXEC_PF passwd ok\nCEXEC_PF home ok\nCEXEC_PF wrapper ok\n"}
 	rec := &recordedExec{}
 	d, _, _ := baseDeps(rec)
 	d.Probe = rp.run
-	d.Env = map[string]string{"TERM": "xterm"}
+	d.Env = map[string]string{"HOME": "/home/coder", "TERM": "xterm", "GH_TOKEN": "ghp_secret"}
 	d.Activation = wrapperActivation("esp-idf", "/opt/esp/entrypoint.sh")
 	if code := Run(d, []string{"esp-idf", "idf.py", "build"}); code != 0 {
 		t.Fatalf("Run = %d, want 0", code)
@@ -1304,11 +1338,25 @@ func TestPreflightProbeRequestShape(t *testing.T) {
 		t.Fatalf("probe Command = %v, want [bash -lc <body>]", rp.req.Command)
 	}
 	probe := rp.req.Command[2]
-	// same export prefix as the real run (A3) …
-	if !strings.HasPrefix(probe, exportPrefix(rec.plan.EnvVars)) || !strings.Contains(probe, "TERM='xterm'") {
-		t.Errorf("probe body = %q, want it to start with the same export prefix as the real run", probe)
+	// The probe exports HOME and ONLY HOME.
+	if !strings.HasPrefix(probe, "export HOME='/home/coder'; ") {
+		t.Errorf("probe body = %q, want it to start with a HOME-only export prefix", probe)
 	}
-	// … and the command -v check for the declared argv0.
+	// The real command still mirrors the full set — so this proves the probe was NARROWED relative to
+	// the real run, not that the mirror itself shrank.
+	realPrefix := exportPrefix(rec.plan.EnvVars)
+	if !strings.Contains(realPrefix, "TERM='xterm'") || !strings.Contains(realPrefix, "GH_TOKEN='ghp_secret'") {
+		t.Fatalf("real export prefix = %q, want it to still carry TERM + the secret (mirror unchanged)", realPrefix)
+	}
+	// The security value of the change: NEITHER a representative non-HOME var NOR a secret-shaped one
+	// appears anywhere in the diagnostic probe body.
+	if strings.Contains(probe, "TERM=") {
+		t.Errorf("probe body = %q leaked a non-HOME mirrored var (TERM) — the probe must carry HOME only", probe)
+	}
+	if strings.Contains(probe, "GH_TOKEN") || strings.Contains(probe, "ghp_secret") {
+		t.Errorf("probe body = %q leaked a secret-bearing mirrored var (GH_TOKEN) — the security value of the narrowing", probe)
+	}
+	// … and the command -v check for the declared argv0 is still present.
 	if !strings.Contains(probe, "command -v -- '/opt/esp/entrypoint.sh'") {
 		t.Errorf("probe body = %q, want the command -v check for the declared wrapper", probe)
 	}

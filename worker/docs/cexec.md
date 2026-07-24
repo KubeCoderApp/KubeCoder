@@ -71,7 +71,10 @@ exclusions are separate layers, not one flat list.
      substring rule can over-match a legitimate `MY_APP_PORT`; accepted, operator-tunable);
    - **toolchain poisoners** — `LD_LIBRARY_PATH`/`LD_PRELOAD`; the per-language module/lib paths
      (`PYTHONPATH`/`PYTHONHOME`/`VIRTUAL_ENV`/`CONDA_PREFIX`, `NODE_OPTIONS`/`NODE_PATH`,
-     `GEM_HOME`/`GEM_PATH`, `PERL5LIB`, `CLASSPATH`, `PKG_CONFIG_PATH`); and the CA-bundle overrides
+     `GEM_HOME`/`GEM_PATH`, `PERL5LIB`, `CLASSPATH`, `PKG_CONFIG_PATH`); the **language homes**
+     (`GOROOT`/`GOPATH`, `JAVA_HOME`, `CARGO_HOME`/`RUSTUP_HOME`, `MAVEN_HOME` — a dev-container value
+     would point a *different* tool image's toolchain at a root that does not exist there); and the
+     CA-bundle overrides
      (`SSL_CERT_FILE`/`SSL_CERT_DIR`/`REQUESTS_CA_BUNDLE`/`CURL_CA_BUNDLE`/`NODE_EXTRA_CA_CERTS`/
      `GIT_SSL_CAINFO`).
 
@@ -167,10 +170,14 @@ the remote command runs exactly as today, byte-for-byte.
 ## On-connect preflight
 
 Before running the command, `cexec` runs a **single** cheap non-TTY probe exec (a second `pods/exec`
-round-trip, behind an injected seam) that gathers all preflight signals in one shot, with the **same
-export prefix** as the real command so `HOME`/`PATH` resolution match. The warn-vs-hard-error
-interpretation is pure Go (each signal is a `CEXEC_PF <name> <status>` sentinel line so profile.d
-noise is ignored).
+round-trip, behind an injected seam) that gathers all preflight signals in one shot. Its export
+prefix carries **`HOME` alone** — not the real command's full mirror — because that is all the three
+signals need: the **home** check reads `$HOME`; **passwd** (`getent passwd "$(id -u)"`) is
+environment-independent; and the **wrapper** `command -v` resolves against the login-shell `PATH`,
+which the mirror never forwards (`PATH` is denied), so it was never in the real command's prefix
+either. Narrowing keeps every secret-bearing mirrored value (`GH_TOKEN`, catalog vars) out of this
+purely diagnostic command line. The warn-vs-hard-error interpretation is pure Go (each signal is a
+`CEXEC_PF <name> <status>` sentinel line so profile.d noise is ignored).
 
 - **Warn (non-fatal — the command still runs, exit code unchanged):** the uid has **no passwd
   entry** (`getent passwd "$(id -u)"` empty — the `I have no name!` case; guidance: use an
