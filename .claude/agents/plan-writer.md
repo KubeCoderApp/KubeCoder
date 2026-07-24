@@ -83,7 +83,8 @@ under-grades.
 and `plan.md` — lean, implementation-ready: intent and scope; requirements (from `slice.md`,
 faithfully — see below); current state with verified `file:line` citations; data/contract shapes
 (shapes only, no code); error/edge behavior; what must be tested; and a short **required reading**
-list of the specific `docs/` topics this task touches (always the project's code-style doc). Cite
+list of the specific `docs/` topics this task touches (always the project's code-style doc; for
+sibling-repo work, `docs/conventions/cross-repo-tasks.md`). Cite
 what exists; never prescribe symbol names, algorithms, or target-state locations — outcomes, not
 implementations. Keep it as small as the task allows: the plan is re-read every turn by the writer.
 

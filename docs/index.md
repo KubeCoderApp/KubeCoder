@@ -24,6 +24,10 @@ doc. Read the entry for the area you're working in.
   `../KubeCoderSpecs/handovers/`; the YAML frontmatter format and the card pointer.
 - [conventions/change-discipline.md](conventions/change-discipline.md) — clean breaking changes, no
   backwards-compat, no API versioning, no tombstones; deployed as one set.
+- [conventions/cross-repo-tasks.md](conventions/cross-repo-tasks.md) — planning and executing slice
+  tasks whose change lands in a sibling repo (HelmCharts, DockerImages, Ansible): `project: root`,
+  what the runner's branch/gate/diff machinery does not cover, the `<thing>_change.md` artifact, and
+  the chart render→load and image static-verification recipes.
 - [conventions/env-var-naming.md](conventions/env-var-naming.md) — KubeCoder-owned env vars use a
   single `KUBECODER_` prefix; required upstream names (`GH_TOKEN`, `TZ`, `HOME`, …) are exempt.
 - [conventions/grounding-ledger.md](conventions/grounding-ledger.md) — the AI workflow's
