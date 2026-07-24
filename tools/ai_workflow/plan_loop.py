@@ -60,6 +60,7 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from claude_session import run_claude  # noqa: E402
+from grounding_dispatch import commit_ledger, run_check  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
@@ -67,9 +68,6 @@ REPO_ROOT = SCRIPT_DIR.parent.parent
 REVIEW_BUDGET = 4  # total review rounds per planning cycle; --grant extends
 TIMEOUTS = {"plan-writer": 7200, "plan-reviewer": 3600}
 NUDGE_TIMEOUT = 900
-
-GROUNDING_CHECK = SCRIPT_DIR / "grounding_check.py"
-GROUNDING_TIMEOUT = 300
 
 # Task folders (tasks/NN[a]_slug/) and the ids the plans inside them cite.
 TASK_DIR_RE = re.compile(r"^\d{2}[a-z]?_")
@@ -127,31 +125,6 @@ def _protocol_failure_detail(role: str, returncode: int, verdict: dict | None,
         vstate = f"valid outcome {verdict.get('outcome')!r}"
     return (f"{role} session ended rc={returncode}; verdict "
             f"{verdict_name}: {vstate}")
-
-
-def grounding_check(slice_dir: Path, *flags: str) -> dict | None:
-    """Run grounding_check.py over a slice and return its JSON report.
-
-    None means no report — a usage/precondition error (exit 2), an unexpected
-    failure (exit 1), a timeout, or output that will not parse. The loop then
-    behaves as if no mechanical check ran; a broken checker must never end a
-    planning cycle. Exit 3 (tier 2: entries that no longer anchor) is a normal
-    report, not a failure — the drift rides the dispatch.
-    """
-    try:
-        result = subprocess.run(
-            [sys.executable, str(GROUNDING_CHECK), str(slice_dir), *flags,
-             "--json"],
-            capture_output=True, text=True, timeout=GROUNDING_TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode not in (0, 3):
-        return None
-    try:
-        return json.loads(result.stdout)
-    except (json.JSONDecodeError, TypeError):
-        return None
 
 
 def _stamp_label(stamp: dict[str, str] | None) -> str:
@@ -400,17 +373,16 @@ class PlanLoop:
     # -- grounding ledger ----------------------------------------------------
 
     def _commit_grounding(self, message: str) -> None:
-        """Commit the checker's own rewrite of grounding.md — stage by name,
-        the specs repo is a shared working tree. A failed commit is logged and
-        survived: the rewrite is on disk either way, and it is the next
-        dispatch's cleanliness check that turns a stuck tree into a bail."""
-        try:
-            self.git("add", str(self.slice_dir / "grounding.md"))
-            self.git("commit", "-m", message)
-        except Bailout as bail:
-            self.log(f"grounding commit failed — {bail.details}")
-            return
-        self.log(f"committed grounding.md ({message})")
+        """Commit the checker's own rewrite of grounding.md — by name, since
+        the specs repo is a shared working tree (grounding_dispatch owns the
+        mechanics). A failed commit is logged and survived: the rewrite is on
+        disk either way, and it is the next dispatch's cleanliness check that
+        turns a stuck tree into a bail."""
+        if commit_ledger(self.slice_dir, message):
+            self.log(f"committed grounding.md ({message})")
+        else:
+            self.log(f"grounding commit failed ({message}) — the rewrite is "
+                     "on disk, uncommitted")
 
     def _grounding_line(self) -> str:
         """The freshness line a writer/reviewer dispatch carries: what the
@@ -418,7 +390,7 @@ class PlanLoop:
         which entries no longer hold. MOVED line numbers are repaired and
         committed here — the receiving pass must not find the slice folder
         dirty, and it must not spend tokens re-confirming what holds."""
-        report = grounding_check(self.slice_dir, "--repair")
+        report = run_check(self.slice_dir, repair=True)
         if report is None:
             self.log("grounding check produced no report — dispatch carries "
                      "the legacy line")
@@ -446,7 +418,7 @@ class PlanLoop:
     def _prune_grounding(self) -> None:
         """At GO, drop the ledger entries no plan cites. A legacy ledger
         prunes nothing — the checker says so and the loop moves on."""
-        report = grounding_check(self.slice_dir, "--prune")
+        report = run_check(self.slice_dir, prune=True)
         if report is None:
             self.log("grounding prune produced no report — nothing pruned")
             return
@@ -478,7 +450,7 @@ class PlanLoop:
         read it (a legacy ledger, or a checker that produced no report) — the
         G-side of the lint is skipped then rather than calling every reference
         dangling."""
-        report = grounding_check(self.slice_dir)
+        report = run_check(self.slice_dir)
         if report is None or report.get("legacy"):
             return None
         return {int(n) for e in report.get("entries") or []

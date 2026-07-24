@@ -390,13 +390,13 @@ def test_writer_dispatch_carries_the_grounding_trust_line():
         slice_dir = make_slice(tmp)
         calls = []
 
-        def fake_check(sdir, task=None, repair=False):
+        def fake_check(sdir, *, task=None, repair=False, prune=False):
             calls.append((Path(sdir).name, task, repair))
             return ledger_report([ledger_entry("G-007")])
 
         script = [V["writer_done"], V["review_signoff"], V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script)
-        with patched(task_runner, run_grounding_check=fake_check):
+        with patched(task_runner, run_check=fake_check):
             assert run_to_exit(r) == 0
         # scoped to the task (--task NN) and repairing, exactly once
         assert calls == [("074_test_slice", "01", True)]
@@ -412,7 +412,7 @@ def test_writer_dispatch_names_drifted_entries_and_does_not_bail():
     with tempfile.TemporaryDirectory() as tmp:
         slice_dir = make_slice(tmp)
 
-        def fake_check(sdir, task=None, repair=False):
+        def fake_check(sdir, *, task=None, repair=False, prune=False):
             return ledger_report([
                 ledger_entry("G-001"),
                 ledger_entry("G-012", status="MISSING",
@@ -422,7 +422,7 @@ def test_writer_dispatch_names_drifted_entries_and_does_not_bail():
 
         script = [V["writer_done"], V["review_signoff"], V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script)
-        with patched(task_runner, run_grounding_check=fake_check):
+        with patched(task_runner, run_check=fake_check):
             assert run_to_exit(r) == 0
         assert not (slice_dir / "bailout.json").exists()
         prompt = next(p for role, p in r.prompts if role == "code-writer")
@@ -441,7 +441,7 @@ def test_unreportable_or_legacy_ledger_falls_back_to_the_unverified_line():
             slice_dir = make_slice(tmp)
             script = [V["writer_done"], V["review_signoff"], V["verify_clean"]]
             r = ScriptedRunner(slice_dir, script)
-            with patched(task_runner, run_grounding_check=fake):
+            with patched(task_runner, run_check=fake):
                 assert run_to_exit(r) == 0
             prompt = next(p for role, p in r.prompts if role == "code-writer")
             assert "predates the ledger format" in prompt
@@ -456,13 +456,13 @@ def test_repaired_ledger_is_committed_and_the_check_runs_once_per_task():
         slice_dir = make_slice(tmp)
         checks, commits = [], []
 
-        def fake_check(sdir, task=None, repair=False):
+        def fake_check(sdir, *, task=None, repair=False, prune=False):
             checks.append(task)
             return ledger_report([ledger_entry("G-002", status="MOVED",
                                                repaired=True)])
 
-        def fake_commit(sdir, task):
-            commits.append((Path(sdir).name, task))
+        def fake_commit(sdir, message):
+            commits.append((Path(sdir).name, message))
             return True
 
         script = [
@@ -471,11 +471,13 @@ def test_repaired_ledger_is_committed_and_the_check_runs_once_per_task():
             V["writer_done"], V["review_signoff"], V["verify_clean"],
         ]
         r = ScriptedRunner(slice_dir, script)
-        with patched(task_runner, run_grounding_check=fake_check,
-                     commit_grounding_repair=fake_commit):
+        with patched(task_runner, run_check=fake_check,
+                     commit_ledger=fake_commit):
             assert run_to_exit(r) == 0
         assert checks == ["01"], "the checker runs once per task, not per round"
-        assert commits == [("074_test_slice", "01")]
+        assert commits == [("074_test_slice",
+                            "grounding: repair drifted citations "
+                            "(task 01 dispatch)")]
 
 
 def test_unrepaired_ledger_is_not_committed():
@@ -486,9 +488,9 @@ def test_unrepaired_ledger_is_not_committed():
         r = ScriptedRunner(slice_dir, script)
         with patched(
             task_runner,
-            run_grounding_check=lambda *a, **kw: ledger_report(
+            run_check=lambda *a, **kw: ledger_report(
                 [ledger_entry("G-001"), ledger_entry("G-002", status="MISSING")]),
-            commit_grounding_repair=lambda sdir, task: commits.append(task),
+            commit_ledger=lambda sdir, message: commits.append(message),
         ):
             assert run_to_exit(r) == 0
         assert commits == [], "nothing was rewritten, so nothing may be committed"
@@ -503,7 +505,7 @@ def test_fix_rounds_carry_no_grounding_freshness_line():
                   V["review_signoff"], V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script)
         with patched(task_runner,
-                     run_grounding_check=lambda *a, **kw: ledger_report(
+                     run_check=lambda *a, **kw: ledger_report(
                          [ledger_entry("G-001")])):
             assert run_to_exit(r) == 0
         writer_prompts = [p for role, p in r.prompts if role == "code-writer"]
@@ -519,7 +521,7 @@ def test_checkpoint_gets_the_whole_ledger_drift_paragraph():
         slice_dir = make_slice(tmp, tasks=("01_first", "02_second"))
         calls = []
 
-        def fake_check(sdir, task=None, repair=False):
+        def fake_check(sdir, *, task=None, repair=False, prune=False):
             calls.append((task, repair))
             if task is None:
                 return ledger_report(
@@ -534,7 +536,7 @@ def test_checkpoint_gets_the_whole_ledger_drift_paragraph():
         script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
                   V["writer_done"], V["review_signoff"], V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script)
-        with patched(task_runner, run_grounding_check=fake_check):
+        with patched(task_runner, run_check=fake_check):
             assert run_to_exit(r) == 0
         assert (None, False) in calls, "the checkpoint check never repairs"
         checkpoint = next(p for role, p in r.prompts if role == "consult")
@@ -551,7 +553,7 @@ def test_checkpoint_drift_paragraph_is_omitted_when_the_checker_says_nothing():
         script = [V["writer_done"], V["review_signoff"], V["checkpoint"],
                   V["writer_done"], V["review_signoff"], V["verify_clean"]]
         r = ScriptedRunner(slice_dir, script)
-        with patched(task_runner, run_grounding_check=lambda *a, **kw: None):
+        with patched(task_runner, run_check=lambda *a, **kw: None):
             assert run_to_exit(r) == 0
         checkpoint = next(p for role, p in r.prompts if role == "consult")
         assert "Deterministic drift input" not in checkpoint
@@ -946,7 +948,7 @@ def test_session_limit_waits_then_redispatches_the_same_round():
         ]
         r = SpawningRunner(slice_dir, script)
         with patched(task_runner, run_claude=r.run_claude,
-                     run_grounding_check=lambda *a, **kw: None):
+                     run_check=lambda *a, **kw: None):
             assert run_to_exit(r) == 0
         assert not r.script, "not every scripted session was consumed"
         assert len(r.sleeps) == 1 and 0 < r.sleeps[0] <= 12 * 3600
@@ -977,7 +979,7 @@ def test_session_limit_in_review_spends_no_round_and_keeps_the_scope():
                   V["review_signoff"], V["verify_clean"]]
         r = SpawningRunner(slice_dir, script)
         with patched(task_runner, run_claude=r.run_claude,
-                     run_grounding_check=lambda *a, **kw: None):
+                     run_check=lambda *a, **kw: None):
             assert run_to_exit(r) == 0
         assert not r.script
         reviews = [p for role, p in r.session_prompts if role == "code-reviewer"]
@@ -1000,7 +1002,7 @@ def test_repeated_session_limits_keep_waiting_on_a_bounded_fallback():
                   V["writer_done"], V["review_signoff"], V["verify_clean"]]
         r = SpawningRunner(slice_dir, script)
         with patched(task_runner, run_claude=r.run_claude,
-                     run_grounding_check=lambda *a, **kw: None):
+                     run_check=lambda *a, **kw: None):
             assert run_to_exit(r) == 0
         assert r.sleeps == [task_runner.SESSION_LIMIT_FALLBACK] * 2
         state = json.loads((slice_dir / "state.json").read_text())
@@ -1313,7 +1315,7 @@ def test_timed_out_review_round_resumes_as_the_same_round():
         r = SpawningRunner(slice_dir, [V["writer_done"],
                                        ("code-reviewer", TIMED_OUT)])
         with patched(task_runner, run_claude=r.run_claude,
-                     run_grounding_check=lambda *a, **kw: None):
+                     run_check=lambda *a, **kw: None):
             assert run_to_exit(r) == 3
         assert json.loads(
             (slice_dir / "bailout.json").read_text())["reason"] == "timeout"

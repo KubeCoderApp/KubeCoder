@@ -121,10 +121,10 @@ W_LINT_NOOP = ("plan-writer", {"outcome": "done", "summary": "nothing fixed"})
 
 # -- grounding_check.py stand-ins -------------------------------------------
 #
-# The loop shells out to grounding_check.py through the module-level
-# grounding_check() wrapper; these build reports in its published JSON shape
-# (legacy · stamp · entries[].status/repaired · summary · pruned) so the tests
-# pin the integration, not the checker's internals.
+# The loop reaches the checker through grounding_dispatch.run_check; these
+# build reports in the checker's published JSON shape (legacy · stamp ·
+# entries[].status/repaired · summary · pruned) so the tests pin the
+# integration, not the checker's internals.
 
 _UNSET = object()
 
@@ -156,27 +156,45 @@ def make_report(entries=(), stamp=None, pruned=(), summary="grounding: fine"):
 
 @contextlib.contextmanager
 def checker(read=_UNSET, repair=_UNSET, prune=_UNSET):
-    """Replace plan_loop.grounding_check with a scripted responder, keyed by
-    the flags the loop calls it with: `--repair` at every writer/reviewer
-    dispatch, `--prune` at GO, no flag for the lint's ledger read. Unset kinds
-    answer with a legacy report; an explicit None is a checker that produced
-    nothing. Yields the recorded call flags, in order."""
+    """Replace the loop's grounding_dispatch.run_check with a scripted
+    responder, keyed by what the loop asks for: `repair` at every
+    writer/reviewer dispatch, `prune` at GO, a plain read for the lint's ledger
+    read. Unset kinds answer with a legacy report; an explicit None is a
+    checker that produced nothing. Yields the recorded call kinds, in order."""
     calls = []
-    by_flag = {"--prune": prune, "--repair": repair, "": read}
+    by_kind = {"prune": prune, "repair": repair, "read": read}
 
-    def responder(slice_dir, *flags):
-        calls.append(flags)
-        for flag, report in by_flag.items():
-            if flag and flag in flags:
-                return LEGACY_REPORT if report is _UNSET else report
-        return LEGACY_REPORT if read is _UNSET else read
+    def responder(slice_dir, *, task=None, repair=False, prune=False):
+        kind = "prune" if prune else "repair" if repair else "read"
+        calls.append(kind)
+        report = by_kind[kind]
+        return LEGACY_REPORT if report is _UNSET else report
 
-    original = plan_loop.grounding_check
-    plan_loop.grounding_check = responder
+    original = plan_loop.run_check
+    plan_loop.run_check = responder
     try:
         yield calls
     finally:
-        plan_loop.grounding_check = original
+        plan_loop.run_check = original
+
+
+@contextlib.contextmanager
+def ledger_commits():
+    """Record the messages the loop commits grounding.md under. The commit
+    itself belongs to grounding_dispatch (stage AND commit by name, tested
+    there); what the loop owns is when it fires and what it says."""
+    messages = []
+    original = plan_loop.commit_ledger
+
+    def recorder(slice_dir, message):
+        messages.append(message)
+        return True
+
+    plan_loop.commit_ledger = recorder
+    try:
+        yield messages
+    finally:
+        plan_loop.commit_ledger = original
 
 
 def test_fresh_slice_happy_path():
@@ -466,8 +484,8 @@ def test_legacy_ledger_line_reaches_writer_and_reviewer():
                                                       "plan-reviewer"]
         for _, prompt in loop.prompts:
             assert plan_loop.GROUNDING_LEGACY_LINE in prompt
-        # One --repair check per dispatch, both before the session.
-        assert calls.count(("--repair",)) == 2
+        # One repairing check per dispatch, both before the session.
+        assert calls.count("repair") == 2
 
 
 def test_clean_ledger_line_states_the_stamp_without_drift():
@@ -510,25 +528,25 @@ def test_repair_commits_grounding_md():
         ledger_entry("G-001", status="MOVED", repaired=True),
         ledger_entry("G-002"),
     ])
-    with tempfile.TemporaryDirectory() as tmp, checker(repair=report):
+    with tempfile.TemporaryDirectory() as tmp, checker(repair=report), \
+            ledger_commits() as messages:
         slice_dir = make_slice(tmp)
         loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
         assert run_to_exit(loop) == 0
-        assert ("add", str(loop.slice_dir / "grounding.md")) in loop.git_calls
-        commits = [c for c in loop.git_calls if c[0] == "commit"]
-        assert commits[0] == ("commit", "-m",
-                              "grounding: repair drifted citations (plan loop)")
+        # one per dispatch, since the stub keeps reporting the repair
+        assert messages == [
+            "grounding: repair drifted citations (plan loop)"] * 2
 
 
 def test_unrepaired_check_commits_nothing():
     report = make_report(entries=[ledger_entry("G-001"),
                                   ledger_entry("G-002", status="MISSING")])
-    with tempfile.TemporaryDirectory() as tmp, checker(repair=report):
+    with tempfile.TemporaryDirectory() as tmp, checker(repair=report), \
+            ledger_commits() as messages:
         slice_dir = make_slice(tmp)
         loop = ScriptedLoop(slice_dir, [W_DONE, R_GO])
         assert run_to_exit(loop) == 0
-        assert not [c for c in loop.git_calls
-                    if c[0] == "commit" and "grounding:" in c[2]]
+        assert messages == []
 
 
 def test_checker_failure_falls_back_to_the_legacy_line():
@@ -634,28 +652,28 @@ def test_prune_runs_after_the_lint_and_commits_what_it_dropped():
                          pruned=["G-005", "G-006"])
     with tempfile.TemporaryDirectory() as tmp, checker(read=ledger,
                                                        repair=ledger,
-                                                       prune=pruned) as calls:
+                                                       prune=pruned) as calls, \
+            ledger_commits() as messages:
         slice_dir = make_slice(tmp)
         write_plan(slice_dir, "01_first", "Covers CT-01, CT-02 [G-001].\n")
         loop = ScriptedLoop(slice_dir, [R_GO])
         assert run_to_exit(loop) == 0
-        assert calls[-1] == ("--prune",), "the prune is the last check at GO"
-        assert ("commit", "-m",
-                "grounding: prune entries no plan cites") in loop.git_calls
+        assert calls[-1] == "prune", "the prune is the last check at GO"
+        assert "grounding: prune entries no plan cites" in messages
 
 
 def test_prune_that_dropped_nothing_commits_nothing():
     ledger = make_report(entries=[ledger_entry("G-001")])
     with tempfile.TemporaryDirectory() as tmp, checker(read=ledger,
                                                        repair=ledger,
-                                                       prune=ledger) as calls:
+                                                       prune=ledger) as calls, \
+            ledger_commits() as messages:
         slice_dir = make_slice(tmp)
         write_plan(slice_dir, "01_first", "Covers CT-01, CT-02 [G-001].\n")
         loop = ScriptedLoop(slice_dir, [R_GO])
         assert run_to_exit(loop) == 0
-        assert ("--prune",) in calls
-        assert not [c for c in loop.git_calls
-                    if c[0] == "commit" and "grounding:" in c[2]]
+        assert "prune" in calls
+        assert messages == []
 
 
 if __name__ == "__main__":

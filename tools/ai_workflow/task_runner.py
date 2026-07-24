@@ -48,6 +48,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from claude_session import StreamResult, run_claude  # noqa: E402
+from grounding_dispatch import commit_ledger, run_check  # noqa: E402
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
@@ -111,11 +112,10 @@ NUDGE_TIMEOUT = 900
 SPAWN_ENV = {"FORCE_PROMPT_CACHING_5M": "1"}
 
 # The deterministic grounding freshness check (its format, statuses and tiers
-# are normative in docs/conventions/grounding-ledger.md). The runner runs it as
-# a subprocess at every task's initial dispatch and once per checkpoint; its
-# JSON report is an input to a prompt, never a reason to stop the run.
-GROUNDING_SCRIPT = SCRIPT_DIR / "grounding_check.py"
-GROUNDING_TIMEOUT = 300
+# are normative in docs/conventions/grounding-ledger.md; the dispatch mechanics
+# are grounding_dispatch.py). The runner runs it at every task's initial
+# dispatch and once per checkpoint; its JSON report is an input to a prompt,
+# never a reason to stop the run.
 GROUNDING_COMMIT_MSG = "grounding: repair drifted citations (task {task} dispatch)"
 GROUNDING_DRIFT_STATUSES = ("MOVED", "MISSING", "GONE")
 # MISSING/GONE at dispatch means "treat these entries as unverified", not
@@ -231,56 +231,6 @@ def parse_session_limit_reset(text: str,
     if reset <= now:
         reset += timedelta(days=1)
     return reset
-
-
-def run_grounding_check(slice_dir: Path, task: str | None = None,
-                        repair: bool = False) -> dict | None:
-    """grounding_check.py's JSON report, or None when it could not produce one.
-
-    Exit 0 (tier 0/1, or a legacy ledger) and exit 3 (tier 2 — MISSING/GONE)
-    both carry a full report; a usage error (2) or an unexpected failure (1)
-    carries none, and so does a checker that cannot be run at all. The checker
-    is advisory input to a dispatch: nothing it does may kill the run, so every
-    failure mode collapses to None and the caller falls back to the legacy
-    line."""
-    cmd = [sys.executable, str(GROUNDING_SCRIPT), str(slice_dir), "--json"]
-    if task:
-        cmd += ["--task", task]
-    if repair:
-        cmd.append("--repair")
-    try:
-        result = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True,
-                                text=True, timeout=GROUNDING_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode not in (0, 3):
-        return None
-    try:
-        report = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
-    return report if isinstance(report, dict) else None
-
-
-def commit_grounding_repair(slice_dir: Path, task: str) -> bool:
-    """Commit the ledger `--repair` just rewrote, in the specs repo holding it.
-
-    Staged and committed by name with an explicit pathspec: that working tree
-    is shared with parallel sessions, so nothing but grounding.md may ride
-    along. Returns False (never raises) when git refuses — a lost repair commit
-    costs a re-repair at the next dispatch, not the run."""
-    ledger = "grounding.md"
-    for args in (["add", "--", ledger],
-                 ["commit", "-m", GROUNDING_COMMIT_MSG.format(task=task),
-                  "--", ledger]):
-        try:
-            result = subprocess.run(["git", "-C", str(slice_dir), *args],
-                                    capture_output=True, text=True, timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        if result.returncode != 0:
-            return False
-    return True
 
 
 def _stamp_text(stamp: dict | None) -> str:
@@ -887,7 +837,7 @@ class Runner:
         if task_id in self._grounding_lines:
             return self._grounding_lines[task_id]
         token = task_id.split("_")[0]
-        report = run_grounding_check(self.slice_dir, task=token, repair=True)
+        report = run_check(self.slice_dir, task=token, repair=True)
         if report is None:
             self.log(f"[task {task_id}] grounding check produced no report — "
                      "dispatching with the unverified line")
@@ -895,7 +845,8 @@ class Runner:
             self.log(f"[task {task_id}] "
                      + report.get("summary", "grounding: (no summary)"))
             if any(e.get("repaired") for e in report.get("entries", [])):
-                committed = commit_grounding_repair(self.slice_dir, token)
+                committed = commit_ledger(
+                    self.slice_dir, GROUNDING_COMMIT_MSG.format(task=token))
                 self.log(f"[task {task_id}] grounding.md repaired"
                          + (" and committed" if committed
                             else " — the commit failed (see the specs repo)"))
@@ -909,7 +860,7 @@ class Runner:
         the merge moved for the remaining tasks, it does not rewrite the
         ledger. Empty when the checker produced nothing — the checkpoint is
         never blocked on it."""
-        report = run_grounding_check(self.slice_dir)
+        report = run_check(self.slice_dir)
         if not report:
             return ""
         drifted = [e for e in report.get("entries", [])
