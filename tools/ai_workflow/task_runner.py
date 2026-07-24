@@ -1297,9 +1297,13 @@ class Runner:
                 # counter the funding bar reads nor the reviewed_head the next
                 # round's scope is measured from (slice 110 task 07: one dead
                 # round both raised the bar and forced a cold full re-review).
-                # A reattached round was already banked before the crash.
-                r = ts["review_rounds"] + (0 if reattach_pending("code-reviewer")
-                                           else 1)
+                # A reattached round keeps the number its interrupted dispatch
+                # ran under, which the in-flight record holds — that is also
+                # what a state written before rounds were banked-on-verdict
+                # recorded, so an old state resumes onto its own round.
+                r = ts["review_rounds"] + 1
+                if reattach_pending("code-reviewer"):
+                    r = (self._reattach or {}).get("round") or r
                 # Round 1 reviews the whole branch; later rounds verify the
                 # previous round's findings against just the fix range. Full
                 # review is the fallback whenever there is no usable range

@@ -1173,6 +1173,36 @@ def test_reviewer_reattach_resumes_without_advancing_the_round():
         assert ts["review_rounds"] == 4 and ts["status"] == "merged"
 
 
+def test_reattach_resumes_the_interrupted_round_number():
+    """A crash mid-round-2 leaves review_rounds at 1 (round 2 was never
+    banked); the reattached dispatch must still be round 2 — the in-flight
+    record's number — and its scope the fix range round 1 left behind."""
+    with tempfile.TemporaryDirectory() as tmp:
+        slice_dir = make_slice(tmp)
+        state = {
+            "slice": slice_dir.name, "created_at": "t", "phase": "tasks",
+            "base_branch": "main", "verification_rounds": 0, "consult_seq": 1,
+            "in_flight": {"task": "01_first", "role": "code-reviewer",
+                          "round": 2, "session": "sess-crashed",
+                          "verdict_path": "x", "started_at": "t"},
+            "flagged_findings": [],
+            "tasks": {"01_first": {
+                "status": "in_progress", "stage": "review",
+                "branch": "task/074-01", "writer_session": "sess-w",
+                "writer_rounds": 2, "test_rounds": 0, "review_rounds": 1,
+                "reviewed_head": "h1", "last_writer_commit": "abc123"}},
+            "history": [],
+        }
+        (slice_dir / "state.json").write_text(json.dumps(state))
+        r = ScriptedRunner(slice_dir, [V["review_signoff"], V["verify_clean"]],
+                           resume=True)
+        r.fake_git.branches.add("task/074-01")
+        assert run_to_exit(r) == 0
+        assert r.spawned[0][2] == 2, "the interrupted round keeps its number"
+        final = json.loads((slice_dir / "state.json").read_text())
+        assert final["tasks"]["01_first"]["review_rounds"] == 2
+
+
 def test_review_round2_gets_delta_prompt():
     """Round 1 reviews the whole branch; once fix commits move HEAD, round 2
     is scoped to the fix range <round-1 HEAD>..HEAD instead of re-reading the
