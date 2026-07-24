@@ -28,6 +28,12 @@ terminates flag parsing so a remote command may begin with a dash. `-s` reads th
 stdin (mutually exclusive with a remote command, and with `-t`). PTY is forced by `-t`/`-T`, else
 defaults on iff **both** stdin and stdout are TTYs (the ssh default).
 
+Because it's ssh semantics, arguments are flattened into one string and re-parsed in the container:
+the verbatim `RemoteArgv` is space-joined and handed to the remote `<shell> -lc`, which re-parses it.
+So a compound or other-directory command must be passed as a **single quoted string**
+(`cexec c 'cd web && npm run build'`), never wrapped in `sh -c` — the local shell already consumed
+that layer's quotes, so the wrapper collapses under the re-parse.
+
 ## The cwd mirror
 
 The local cwd is mirrored into the remote command — valid because `/work` and the home are identical

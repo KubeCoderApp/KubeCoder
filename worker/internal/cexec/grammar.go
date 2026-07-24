@@ -27,7 +27,12 @@ controller sets those on the tool sidecar directly) and a curated denylist (PATH
 bookkeeping, k8s service-links, toolchain-poisoning vars). When the target declares an activation
 wrapper it is prepended to the command, and a cheap on-connect preflight warns on parity gaps (no
 passwd entry, unwritable HOME — muted for a tool that declares skip-parity) and fails when a declared
-wrapper can't be run.`
+wrapper can't be run.
+
+Because it's ssh semantics, arguments are flattened into one string and re-parsed in the container:
+a compound or other-directory command must be passed as a single quoted string (e.g.
+cexec frontend 'cd web && npm run build'), and wrapping it in sh -c does not help — the wrapper
+collapses.`
 
 // Usage returns cexec's usage/help text — the single shared source for the cobra command's
 // Long/usage and the leading-help short-circuit (Q2).

@@ -25,6 +25,11 @@ wrapper it is prepended to the command, and a cheap on-connect preflight warns o
 passwd entry, unwritable HOME — muted for a tool that declares skip-parity) and fails when a declared
 wrapper can't be run.
 
+Because it's ssh semantics, arguments are flattened into one string and re-parsed in the container:
+a compound or other-directory command must be passed as a single quoted string (e.g.
+cexec frontend 'cd web && npm run build'), and wrapping it in sh -c does not help — the wrapper
+collapses.
+
 Usage:
   kc cexec <container> [-s | <command> [args…]] [flags]
 
