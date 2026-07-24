@@ -92,6 +92,29 @@ def test_invalid_manifest_message_names_the_problem_and_where_it_sits(tmp_path: 
     assert exc.value.errors  # the structural form is unchanged
 
 
+def test_duplicate_shared_repo_mount_path_rejected_at_parse(tmp_path: Path) -> None:
+    # R6/D134: the shared-only path-dedup check in validate_shared_repos is gone; the contract now
+    # rejects a repeated repos[].path across ALL repos at parse. Two shared repos on one mount path
+    # is therefore a ManifestInvalid from read_manifest (this seam), not from validate_shared_repos.
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "cwd": "App",
+                "repos": [
+                    {"url": "https://github.com/pvginkel/RepoA", "path": "shared", "shared": True},
+                    {"url": "https://github.com/pvginkel/RepoB", "path": "shared", "shared": True},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ManifestInvalid) as exc:
+        read_manifest(path)
+    assert "duplicate repo path" in str(exc.value)
+    assert "shared" in str(exc.value)  # names the offending path
+
+
 def test_format_loc_renders_indices_and_the_document_root() -> None:
     # The authoring path an operator can find in their YAML: list indices bracketed, nested
     # fields dotted, and a whole-model error labelled rather than rendered as an empty string.

@@ -15,7 +15,12 @@ pod (`gitclient.py`): the primary repo into `<work>/<RepoName>`, each manifest-d
   git work happens in it;
 - it clones with the controller's read-only GitHub token, then resets the remote to the clean
   token-less URL, so **no credential is ever written to ZFS** (the worker wires push/pull auth at
-  runtime from the per-env github level — see [secrets](../kubernetes/secrets-and-kubeconfig.md));
+  runtime from the per-env github level — see [secrets](../kubernetes/secrets-and-kubeconfig.md)).
+  The token is embedded into the clone URL **only when the host is github.com** (D135) — the one
+  host it is a valid credential for; the primary repo URL is always github.com, so this only bears
+  on manifest extra-repo URLs. Any other `https://` URL is cloned **token-less**, so a private
+  non-github repo simply fails to clone, which is the correct outcome (the token was never a valid
+  credential for another host — there is no fallback to add);
 - a **present checkout is never pulled, fetched, or reset** on any path — create, start, or sync alike
   (D045/D090). The ZFS folder may hold in-flight work, so the controller only ever clones what is
   **missing**. (The sync path's clone-if-absent is [sync.md](sync.md).)

@@ -106,8 +106,15 @@ class GitClient:
         self._run = run
 
     def _with_token(self, url: str) -> str:
-        """Embed the controller's read-only token into an ``https://`` URL for the clone."""
-        if not self._token or not url.startswith(GITHUB_HTTPS_PREFIX):
+        """Embed the controller's read-only token into a github.com HTTPS clone URL (D135).
+
+        The token can read every private ``pvginkel`` repo, so it is embedded ONLY when the URL's
+        host is github.com — the one host it is a valid credential for. The
+        ``GITHUB_HTTPS_HOST_PREFIX`` guard carries a trailing ``/`` so a look-alike host
+        (``github.com.evil.example``, ``notgithub.com``) cannot match. Any other URL — a non-github
+        https url, or any non-https form — is returned unchanged and cloned token-less; a private
+        non-github repo therefore simply fails to clone (:class:`GitError`), which is correct."""
+        if not self._token or not url.startswith(GITHUB_HTTPS_HOST_PREFIX):
             return url
         rest = url[len(GITHUB_HTTPS_PREFIX) :]
         return f"{GITHUB_HTTPS_PREFIX}x-access-token:{self._token}@{rest}"

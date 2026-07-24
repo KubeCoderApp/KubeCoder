@@ -272,6 +272,10 @@ outside `/work`. This is the **same rule** as [`cwd`](#cwd); neither key is spec
 may land the **same** `path` either — across shared and ordinary repos, whether written or derived —
 and a collision is a parse error too.
 
+**What it is cloned with.** An extra repo on **github.com** is cloned with the deployment's own
+read-only GitHub token (the same token the primary repo uses). An extra repo on **any other host**
+is cloned **anonymously** — so a private repository there cannot be cloned and its clone will fail.
+
 - An **ordinary** entry (`shared` absent or `false`): adding one is picked up by a sync — the missing
   checkout is cloned, no restart needed (class 1: a `safe-sync` does it as long as nothing
   restart-forcing is pending). Removing one changes nothing; the checkout stays on disk.

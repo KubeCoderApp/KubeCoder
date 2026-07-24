@@ -94,6 +94,7 @@ from kubecoder_contracts import (
     WorkerEnvConfig,
     WorkerGithub,
     WorkerPreamble,
+    port_type_l4_protocols,
 )
 
 from . import layout, naming
@@ -461,10 +462,10 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
     the repo-slug via the SINGLE :func:`gitclient.repo_slug` source; reject an unparseable url or a
     derived slug that is not a valid DNS-1123 label (e.g. an empty slug). Then reject two shared
     repos deriving the same repo-slug (a dedup collision on different urls → one clone folder for
-    two repos) or claiming the same mount ``path`` (first-collision-wins, like
-    :func:`_reject_colliding_service_ports`)."""
+    two repos). A duplicate mount ``path`` is the contract's job now: ``Manifest`` rejects a
+    repeated ``repos[].path`` across all repos at parse (D134), strictly broader than a shared-only
+    check."""
     seen_slug: dict[str, str] = {}  # repo-slug -> the url that first derived it
-    seen_path: set[str] = set()
     for extra in manifest.repos:
         if not extra.shared:
             continue
@@ -482,12 +483,7 @@ def validate_shared_repos(manifest: Manifest, config: ControllerConfig) -> None:
                 f"shared repo url {extra.url!r} derives the clone folder {slug!r}, already "
                 f"derived by {seen_slug[slug]!r} — two shared repos cannot share one clone folder"
             )
-        if extra.path in seen_path:
-            raise ManifestInvalid(
-                f"shared repo mount path {extra.path!r} is claimed by more than one shared repo"
-            )
         seen_slug[slug] = extra.url
-        seen_path.add(extra.path)
 
 
 # The catalog keys the CONTROLLER ITSELF composes with, as opposed to the names an operator's
@@ -2082,18 +2078,23 @@ class PodComposer:
 def _service_port_entries(
     base_name: str, port: int, port_type: PortType
 ) -> list[dict[str, Any]]:
-    """Map one logical port to its k8s Service ``spec.ports`` entries by L4 protocol (D-A4,
-    Service-only): http/https/tcp → one TCP entry; udp → one UDP entry; tcp/udp → two entries
-    on the same port number named ``<base>-tcp`` / ``<base>-udp`` (k8s requires unique names
-    when >1). Single-protocol ports keep their plain name and carry an explicit ``protocol``."""
-    if port_type == PortType.udp:
-        return [{"name": base_name, "port": port, "targetPort": port, "protocol": "UDP"}]
-    if port_type == PortType.tcp_udp:
-        return [
-            {"name": f"{base_name}-tcp", "port": port, "targetPort": port, "protocol": "TCP"},
-            {"name": f"{base_name}-udp", "port": port, "targetPort": port, "protocol": "UDP"},
-        ]
-    return [{"name": base_name, "port": port, "targetPort": port, "protocol": "TCP"}]
+    """Map one logical port to its k8s Service ``spec.ports`` entries, taking the PortType → L4
+    expansion from the contracts export :func:`port_type_l4_protocols` (D134, export-not-copy): a
+    single-protocol port keeps its plain ``base_name``; a ``tcp/udp`` port yields two entries on the
+    same port number named ``<base>-tcp`` / ``<base>-udp`` (k8s requires unique names when >1), in
+    the export's order. Every entry carries an explicit ``protocol``."""
+    protocols = port_type_l4_protocols(port_type)
+    if len(protocols) == 1:
+        return [{"name": base_name, "port": port, "targetPort": port, "protocol": protocols[0]}]
+    return [
+        {
+            "name": f"{base_name}-{protocol.lower()}",
+            "port": port,
+            "targetPort": port,
+            "protocol": protocol,
+        }
+        for protocol in protocols
+    ]
 
 
 def _reject_colliding_service_ports(ports: list[dict[str, Any]]) -> None:

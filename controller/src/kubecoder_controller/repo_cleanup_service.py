@@ -143,10 +143,11 @@ class RepoCleanupService:
     @staticmethod
     def _is_addressable(location: str) -> bool:
         """Whether a DETECTED location may be pointed at the removal primitives at all. A shadowed
-        copy's location is an ``ExtraRepo.path`` read straight off a hand-written on-disk manifest,
-        which is an unvalidated ``str``, so an empty, absolute or ``..``-traversing value can reach
-        here. An interior ``/`` is ALLOWED (a path may legitimately be ``a/b``). This is the
-        first-line guard; the storage delete adds a resolve()+is_relative_to escape guard (m4)."""
+        copy's location is an ``ExtraRepo.path`` and an orphaned copy's is a clone directory name;
+        the contract validates ``repos[].path`` at parse, so neither is empty, absolute or
+        ``..``-traversing. An interior ``/`` is ALLOWED (``a/b`` is legitimate). Kept as defence in
+        depth over the delete primitive, ahead of the storage resolve()+is_relative_to escape
+        guard (m4)."""
         if not location or location.startswith("/"):
             return False
         return ".." not in PurePosixPath(location).parts

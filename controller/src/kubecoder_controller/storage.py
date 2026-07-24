@@ -125,10 +125,11 @@ class StorageManager:
                     yield clone
 
     def remove_shadowed_copy(self, env_id: str, location: str) -> None:
-        """Delete a shadowed checkout at ``<slug>/envs/<hash>/work/<location>`` (EP-01). The
-        symlink-escape guard resolves the target and asserts it stays within this env's ``work/``
-        BEFORE any rmtree, so a crafted/symlinked ``location`` cannot escape (m4). ``location`` may
-        carry interior ``/`` (``ExtraRepo.path`` may be ``a/b``); the guard permits that."""
+        """Delete a shadowed checkout at ``<slug>/envs/<hash>/work/<location>`` (EP-01).
+        ``location`` is a contract-validated ``ExtraRepo.path`` (relative, traversal-free, interior
+        ``/`` allowed). The resolve()+is_relative_to guard still runs BEFORE any rmtree as defence
+        in depth over the delete primitive — it asserts the target stays within this env's ``work/``
+        so a symlink in the tree cannot redirect the delete outside it (m4)."""
         self._bounded_rmtree(self.work_dir(env_id), location)
 
     def remove_orphaned_shared_repo(self, env_id: str, location: str) -> None:
