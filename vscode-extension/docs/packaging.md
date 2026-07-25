@@ -57,7 +57,7 @@ belong to the scopes named:
 2. The worker's `scratch` image carries it as a **plain file** alongside the binaries — there is no
    Go embed and nothing is written at runtime.
 3. The controller mounts that image into the env pod as a read-only **ImageVolume** at
-   `/opt/kubecoder` (D121, `controller/docs/kubernetes/pod-composition.md`).
+   `/opt/kubecoder` (D121, `controller/docs/kubernetes/worker-delivery.md`).
 4. On every `code tunnel` start the worker resolves the file relative to its own executable and
    passes `--install-extension` when it is present (D095).
 

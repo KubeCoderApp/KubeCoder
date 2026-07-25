@@ -37,7 +37,7 @@ container:
   sidecar, kubelet-set so nothing in a container can spoof them; service, kaniko, Samba and init
   containers receive none, and the worker's `cexec` forwards none (it drops the whole `KUBECODER_*`
   prefix from its env mirror). Both halves:
-  [pod-composition.md](../../controller/docs/kubernetes/pod-composition.md#the-platform-env-block-d181)
+  [pod-env.md](../../controller/docs/kubernetes/pod-env.md#the-kubecoder_-platform-block-on-tool-sidecars-d181)
   and [cexec.md](../../worker/docs/cexec.md).
 - **The manifest `secrets` and `GH_TOKEN`** reach the dev container only; the Samba sidecar carries its
   own dedicated single-key SMB credential and nothing else.
